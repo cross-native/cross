@@ -1545,6 +1545,12 @@ bool thread_relative(const machine::SymbolOperand& symbol) {
     return symbol.relocation.value == static_cast<std::uint16_t>(AddressRelocation::ThreadOffset);
 }
 
+// In a memory operand GOTTPOFF denotes the offset already loaded
+// into the fixed address scratch by the preceding relocation.
+bool initial_exec_memory(const machine::SymbolOperand& symbol) {
+    return symbol.relocation.value == static_cast<std::uint16_t>(AddressRelocation::GotThreadOffset);
+}
+
 // A copy loop needs the full address for its cursor. LEA cannot
 // include the thread pointer from the segment base.
 bool direct_thread_access(const machine::Instruction& op) {
@@ -1966,8 +1972,19 @@ public:
                     {static_cast<std::uint16_t>(AddressRelocation::ThreadOffset)};
             } else if (kind != SymbolAddress::Rip) {
                 const auto temp = gpr("r11", 64);
-                symbol_address(*symbol, kind, temp, large_pic, next_anchor);
-                address = machine::FrameAddressOperand{temp, 0};
+                if (kind == SymbolAddress::ElfInitialExec && direct_thread_access(value_) &&
+                    std::in_range<std::int32_t>(symbol->addend)) {
+                    // The GOT entry contains the offset, without any
+                    // field displacement. FS supplies the thread pointer.
+                    auto base = *symbol;
+                    base.addend = 0;
+                    relocation(Op::RelocMovq, std::move(base), AddressRelocation::GotThreadOffset, temp);
+                    std::get<machine::SymbolOperand>(address).relocation =
+                        {static_cast<std::uint16_t>(AddressRelocation::GotThreadOffset)};
+                } else {
+                    symbol_address(*symbol, kind, temp, large_pic, next_anchor);
+                    address = machine::FrameAddressOperand{temp, 0};
+                }
             }
             global_access(address);
         } else {
@@ -3952,7 +3969,12 @@ private:
                                std::optional<Operand> output = {}, bool tied = false) {
         auto& inst = step(opcode);
         inst.operands.assign(inputs);
+        const auto thread_base = [&](const Operand& operand) {
+            const auto* symbol = std::get_if<machine::SymbolOperand>(&operand);
+            if (symbol && initial_exec_memory(*symbol)) inst.uses.push_back(gpr("r11", 64));
+        };
         for (const auto& input : inputs) {
+            thread_base(input);
             if (const auto* reg = std::get_if<machine::RegisterOperand>(&input))
                 inst.uses.push_back(reg->value);
             if (std::holds_alternative<machine::StackSlotOperand>(input) ||
@@ -3973,6 +3995,7 @@ private:
                 }
             } else {
                 inst.may_store = true;
+                thread_base(*output);
                 if (const auto* address = std::get_if<machine::FrameAddressOperand>(&*output))
                     inst.uses.push_back(address->base);
             }
@@ -29737,6 +29760,8 @@ private:
     }
 
     std::string symbol_memory(const machine::SymbolOperand& symbol) const {
+        if (initial_exec_memory(symbol))
+            return "%fs:" + (symbol.addend ? std::to_string(symbol.addend) : std::string{}) + "(%r11)";
         return symbol_displacement(symbol) + (thread_relative(symbol) ? "" : "(%rip)");
     }
 

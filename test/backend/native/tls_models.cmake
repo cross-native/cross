@@ -19,7 +19,7 @@ if(NOT status EQUAL 0)
 endif()
 file(READ "${OUTPUT}.s" assembly)
 foreach(pattern ".tdata" "awT" "@tls_object" "%fs:0"
-                "%fs:local_tls@TPOFF" "external_tls@GOTTPOFF")
+                "%fs:local_tls@TPOFF" "external_tls@GOTTPOFF" "%fs:(%r11)")
     string(FIND "${assembly}" "${pattern}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR "TLS assembly lacks '${pattern}'\n${assembly}")

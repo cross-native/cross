@@ -30,7 +30,8 @@ def main():
             ("relocation_models", (encoding, "x86.address.relocmovq @external_data reloc(gotpcrel)")
              if args.model == "small" else (encoding, "x86.address.reloclabel",
                                            "@_GLOBAL_OFFSET_TABLE_ reloc(got-base-delta)")),
-            ("tls_models", ("x86.address.segmentmovq", "x86.address.segmentaddq")),
+            ("tls_models", ("x86.address.segmentmovq", "x86.address.segmentaddq",
+                            "x86.simd.movq @external_tls reloc(gottpoff)")),
         ):
             obj = args.output / (name + plt_flag + ".o")
             result = subprocess.run(

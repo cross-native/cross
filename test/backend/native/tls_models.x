@@ -17,3 +17,8 @@ global i64 tls_models_entry() {
 global i64 *tls_address_entry() {
     return &local_tls;
 }
+
+[[runtime_only, link_name("tls_external_address_entry")]]
+global i64 *tls_external_address_entry() {
+    return &external_tls;
+}

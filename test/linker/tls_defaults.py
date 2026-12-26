@@ -84,6 +84,8 @@ if test_arch != "mips":
         assembly = compile_unit(target, mode, "-S", "static-models.x", "-")
         for name in ("remote_tls", "explicit_ie"):
             assert any(ie in line and name in line for line in assembly.splitlines()), assembly
+        if target == x86:
+            assert assembly.count("%fs:(%r11)") == 2 and "addq\t%fs:" not in assembly, assembly
         for name in ("exported_tls", "private_tls"):
             marker = "%fs:" + name + le if target == x86 else le + name
             assert marker in assembly, assembly

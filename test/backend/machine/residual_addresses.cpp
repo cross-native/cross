@@ -18,6 +18,7 @@ TEST_ABI std::int64_t relocation_models_entry();
 TEST_ABI std::int64_t* relocation_address_entry();
 TEST_ABI std::int64_t tls_models_entry();
 TEST_ABI std::int64_t* tls_address_entry();
+TEST_ABI std::int64_t* tls_external_address_entry();
 }
 
 int main() {
@@ -27,12 +28,14 @@ int main() {
     if (relocation_models_entry() != 48) return 2;
 
     auto* const local = tls_address_entry();
-    if (*local != 5 || tls_models_entry() != 36 || *local != 6) return 3;
+    if (*local != 5 || tls_external_address_entry() != &external_tls ||
+        tls_models_entry() != 36 || *local != 6) return 3;
     bool worker_ok = false;
     std::thread worker([&] {
         auto* const worker_local = tls_address_entry();
         external_tls = 40;
         worker_ok = worker_local != local && *worker_local == 5 &&
+                    tls_external_address_entry() == &external_tls &&
                     tls_models_entry() == 46 && *worker_local == 6;
     });
     worker.join();
