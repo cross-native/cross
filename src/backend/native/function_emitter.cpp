@@ -214,7 +214,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     if (!directives->empty()) out_ << *directives << '\n';
     out_ << ".type " << symbol_name << ",@function\n" << symbol_name << ":\n";
     BlockProfile block_profile(format_ == ObjectFormat::Elf && !options_.profile_sample_use.empty(),
-                                       true);
+                               subtarget_.abi_info().address_bits > 32);
     const auto profile_label = own_label("profile");
     block_profile.begin(out_, profile_label);
     cfi_ = !entity.naked && (options_.unwind_tables || options_.asynchronous_unwind_tables ||

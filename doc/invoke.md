@@ -508,7 +508,9 @@ Options that have no meaning without a hosted runtime, such as `-fno-builtin`,
 When compiling managed functions to ELF, `-fprofile-sample-use` also
 writes their final block ranges and counts in the excluded section
 described in [Object formats](targets.md#object-formats). A split function
-writes counts for its hot and cold parts. Linkers discard these counts
+writes counts for its hot and cold parts. Each range table uses the
+target address width for its base symbol, including on 32-bit PowerPC.
+Linkers discard these counts
 from final images.
 
 `-fprofile-sample-use=FILE` reads LLVM's sample profile text format, as
