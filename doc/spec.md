@@ -2043,10 +2043,14 @@ u64 lookup(in const u8 *runtime_text) {
 }
 ```
 
-Failure of an opportunistic attempt is not an error and produces no speculative
-diagnostic; the runtime expression simply remains. Evaluation is mandatory in
-an enumerator, case label, fixed array bound, attribute constant,
-static-duration non-relocatable initializer, generic value argument,
+An opportunistic attempt stops at a call to a weak definition because the
+linker may select another implementation. Required evaluation uses the
+visible definition. A failed opportunistic attempt leaves the runtime
+expression in place without a diagnostic.
+
+Evaluation is mandatory in an enumerator, case label, fixed array bound,
+attribute constant, static-duration non-relocatable initializer,
+generic value argument,
 `$::static_assert`, and every other translation-time-only context. A
 source-constant check such as a fixed-vector index bound or an
 integer-zero-to-null conversion also accepts a direct call to a visible

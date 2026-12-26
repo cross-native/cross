@@ -12623,7 +12623,7 @@ if(BUILD_TESTING)
     endforeach()
     cross_target_tests(cross_replaceable_calls "${CMAKE_SOURCE_DIR}/test/middle/replaceable_calls.cmake"
         ARCHS x86_64 aarch64 mips
-        LABELS check.runtime middle backend.native feature.effects feature.memory feature.optimization feature.inline opt.O2
+        LABELS check.runtime middle backend.native feature.effects feature.memory feature.optimization feature.inline feature.evaluation opt.O2
         MIPS_LABELS isa.vr4300 isa.r3000 endian.big endian.little
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
              -DHOST_CXX=${CMAKE_CXX_COMPILER})

@@ -17423,7 +17423,10 @@ private:
                        candidate.attribute("runtime_only") == nullptr &&
                        candidate.attribute("macro") == nullptr;
             });
-        if (!function) {
+        // A weak definition cannot predict the result or effects of the
+        // linked call, even inside a wrapper with constant arguments.
+        if (!function || (resource_reporting_ == ResourceReporting::Speculative &&
+                          function_entity_attribute(program_, *function, "weak"))) {
             fail(expression.location,
                  "call has no visible translation-time implementation");
             co_return std::nullopt;
