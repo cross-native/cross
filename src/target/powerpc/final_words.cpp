@@ -201,10 +201,20 @@ private:
             keep_ = false;
             return;
         }
+        case Opcode::GotBase: {
+            const auto to = i.defs.front(), lr = hard(link_register);
+            const auto reg = register_operand(to);
+            word(Opcode::GetPc, {lr}, {}, {});
+            word(Opcode::Mflr, {to}, {lr}, {});
+            word(Opcode::GotHigh, {to}, {to}, {reg});
+            word(Opcode::GotLow, {to}, {to}, {reg});
+            keep_ = false;
+            return;
+        }
         case Opcode::InitialExec: {
             const auto to = i.defs.front();
             word(Opcode::TlsLoad, {to}, {i.uses[0]}, {i.operands[0], i.operands.back()}).may_load = true;
-            word(Opcode::TlsAdd, {to}, {to, hard(2)}, {register_operand(to), i.operands.back()});
+            word(Opcode::TlsAdd, {to}, {to, i.uses[1]}, {register_operand(to), i.operands.back()});
             keep_ = false;
             return;
         }

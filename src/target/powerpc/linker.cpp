@@ -31,6 +31,10 @@ constexpr std::pair<std::uint32_t, const char*> relocation_names[] = {
     {r_ppc_rel14_brntaken, "R_PPC_REL14_BRNTAKEN"}, {r_ppc_pltrel24, "R_PPC_PLTREL24"},
     {r_ppc_local24pc, "R_PPC_LOCAL24PC"}, {r_ppc_uaddr32, "R_PPC_UADDR32"}, {r_ppc_uaddr16, "R_PPC_UADDR16"},
     {r_ppc_rel32, "R_PPC_REL32"}, {r_ppc_sdarel16, "R_PPC_SDAREL16"},
+    {r_ppc_got16, "R_PPC_GOT16"}, {r_ppc_got16_lo, "R_PPC_GOT16_LO"},
+    {r_ppc_got16_hi, "R_PPC_GOT16_HI"}, {r_ppc_got16_ha, "R_PPC_GOT16_HA"},
+    {r_ppc_rel16, "R_PPC_REL16"}, {r_ppc_rel16_lo, "R_PPC_REL16_LO"},
+    {r_ppc_rel16_hi, "R_PPC_REL16_HI"}, {r_ppc_rel16_ha, "R_PPC_REL16_HA"},
     {r_ppc_tls, "R_PPC_TLS"}, {r_ppc_tprel16, "R_PPC_TPREL16"}, {r_ppc_tprel16_lo, "R_PPC_TPREL16_LO"},
     {r_ppc_tprel16_hi, "R_PPC_TPREL16_HI"}, {r_ppc_tprel16_ha, "R_PPC_TPREL16_HA"},
     {r_ppc_tprel32, "R_PPC_TPREL32"}, {r_ppc_dtprel32, "R_PPC_DTPREL32"}, {r_ppc_got_tprel16, "R_PPC_GOT_TPREL16"},
@@ -111,7 +115,19 @@ std::uint64_t branch_target(const linker::RelocationContext& view, const assembl
 
 constexpr std::uint64_t tp_bias = 0x7000;
 
-bool got_entry(std::uint32_t type) { return type == r_ppc_got_tprel16; }
+bool got_entry(std::uint32_t type) {
+    return type == r_ppc_got_tprel16 || (type >= r_ppc_got16 && type <= r_ppc_got16_ha);
+}
+
+bool moves(const linker::SymbolValue& symbol) {
+    return !symbol.undefined && !symbol.absolute && !symbol.removed;
+}
+
+auto got_key(const InputSection& section, const assembler::Relocation& rel) {
+    auto key = destination(section, rel);
+    key.addend = 0;
+    return std::pair{key, rel.type == r_ppc_got_tprel16};
+}
 
 struct Stub : linker::ThunkSection {
     struct Veneer {
@@ -159,6 +175,7 @@ public:
                 if (symbol.undefined || symbol.removed) continue;
                 const auto delta = distance(branch_target(*view, relocation), view->place(relocation.offset));
                 if (reaches(delta) || (delta & 3)) continue;
+                if (view->position_independent()) continue;
                 if (stub->offsets.emplace(destination(*section, relocation), 4 + 16 * stub->veneers.size()).second)
                     stub->veneers.push_back({section, relocation});
             }
@@ -168,10 +185,36 @@ public:
         });
     }
 
+    [[nodiscard]] bool uses_rela(bool) const override { return true; }
+    [[nodiscard]] std::uint32_t relative_relocation() const override { return r_ppc_relative; }
+
+    [[nodiscard]] std::size_t relative_relocations(std::span<InputSection* const> sections,
+                                                   const linker::ContextFactory& context) const override {
+        std::size_t count = 0;
+        for (auto* section : sections) {
+            if (!section->alloc() || section->relocations.empty() || section->nobits() ||
+                (section->output && section->output->nobits())) continue;
+            const auto view = context(*section);
+            for (const auto& rel : section->relocations)
+                if ((rel.type == r_ppc_addr32 || rel.type == r_ppc_uaddr32) && moves(view->symbol(rel.symbol.value)))
+                    ++count;
+        }
+        for (const auto& [key, entry] : entries_)
+            if (!key.second && moves(context(*entry.section)->symbol(entry.index))) ++count;
+        return count;
+    }
+
     void fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) override {
         for (const auto& [key, entry] : entries_) {
             const auto view = context(*entry.section);
             const auto symbol = view->symbol(entry.index);
+            if (!key.second) {
+                const auto value = symbol.undefined ? 0 : symbol.value;
+                write_bytes(got_->data, entry.slot, value, 4);
+                if (view->position_independent() && moves(symbol))
+                    context(*got_)->relative(entry.slot, value, "a GOT entry");
+                continue;
+            }
             const auto tls = view->tls_base();
             if (!tls || !symbol.output || !(symbol.output->flags & elf::shf_tls)) {
                 view->error(entry.offset, "initial-exec TLS needs a thread-local definition");
@@ -270,7 +313,7 @@ public:
         entries_.clear();
         for (auto* section : sections) for (const auto& rel : section->relocations) {
             if (!got_entry(rel.type)) continue;
-            entries_.try_emplace(destination(*section, rel), Entry{section, rel.symbol.value, rel.offset,
+            entries_.try_emplace(got_key(*section, rel), Entry{section, rel.symbol.value, rel.offset,
                                                                   entries_.size() * 4});
         }
         got_->size = entries_.size() * 4;
@@ -296,7 +339,7 @@ private:
         std::uint64_t offset, slot;
     };
     InputSection* got_{};
-    std::map<Destination, Entry> entries_;
+    std::map<std::pair<Destination, bool>, Entry> entries_;
     linker::ThunkGroups<Stub> groups_;
     InputSection* areas_[std::size(small_data)]{};
 };
@@ -321,7 +364,7 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
         const bool half = type == r_ppc_addr16 || type == r_ppc_uaddr16 || type == r_ppc_addr16_lo ||
                           type == r_ppc_addr16_hi || type == r_ppc_addr16_ha || type == r_ppc_sdarel16 ||
                           type == r_ppc_emb_sda2rel || (type >= r_ppc_tprel16 && type <= r_ppc_tprel16_ha) ||
-                          got_entry(type);
+                          got_entry(type) || (type >= r_ppc_rel16 && type <= r_ppc_rel16_ha);
         const unsigned size = half ? 2 : 4;
         if (offset > bytes.size() || size > bytes.size() - offset) {
             context.error(offset, relocation_name(type) + " lies outside its section");
@@ -371,9 +414,21 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
             if (!address) context.error(offset, what + " needs a definition of '" + small_data[area].base + "'");
             return address;
         };
+        const bool pie = section.alloc() && context.position_independent();
+        if (pie && moves(symbol) && ((type >= r_ppc_addr24 && type <= r_ppc_addr14_brntaken) ||
+                                     type == r_ppc_uaddr16)) {
+            context.error(offset, what + " needs an absolute address in position-independent code");
+            continue;
+        }
+        if (pie && symbol.absolute && (branch24(type) || (type >= r_ppc_rel14 && type <= r_ppc_rel14_brntaken) ||
+            type == r_ppc_rel32 || (type >= r_ppc_rel16 && type <= r_ppc_rel16_ha))) {
+            context.error(offset, what + " cannot reach an absolute symbol in position-independent code");
+            continue;
+        }
         switch (type) {
         case r_ppc_addr32:
         case r_ppc_uaddr32:
+            if (pie && moves(symbol)) context.relative(offset, s_a, what);
             context.absolute(offset, 4, symbol, s_a);
             write_bytes(bytes, offset, s_a, 4);
             break;
@@ -416,14 +471,27 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
             context.pc_relative(offset);
             write_bytes(bytes, offset, symbol.undefined ? a : s_a - p, 4);
             break;
+        case r_ppc_rel16: case r_ppc_rel16_lo: case r_ppc_rel16_hi: case r_ppc_rel16_ha:
+        case r_ppc_got16: case r_ppc_got16_lo: case r_ppc_got16_hi: case r_ppc_got16_ha:
         case r_ppc_got_tprel16: {
-            const auto slot = entries_.find(destination(section, relocation));
-            if (slot == entries_.end() || relocation.addend) {
-                context.error(offset, what + " needs a GOT slot without an addend");
-                break;
+            std::uint64_t value;
+            if (got_entry(type)) {
+                const auto slot = entries_.find(got_key(section, relocation));
+                if (slot == entries_.end() || !got_->included()) {
+                    context.error(offset, what + " needs a GOT slot");
+                    break;
+                }
+                value = slot->second.slot + a;
+            } else {
+                context.pc_relative(offset);
+                value = s_a - p;
             }
-            const auto value = static_cast<std::int64_t>(slot->second.slot);
-            if (in_range(value, -32768, 32767)) write_bytes(bytes, offset, slot->second.slot, 2);
+            if ((type == r_ppc_rel16 || type == r_ppc_got16 || type == r_ppc_got_tprel16) &&
+                !in_range(distance(value, 0), -32768, 32767)) break;
+            if (type == r_ppc_rel16_ha || type == r_ppc_got16_ha) value += 0x8000;
+            if (type == r_ppc_rel16_hi || type == r_ppc_rel16_ha ||
+                type == r_ppc_got16_hi || type == r_ppc_got16_ha) value >>= 16;
+            write_bytes(bytes, offset, value, 2);
             break;
         }
         case r_ppc_tls:
@@ -496,12 +564,19 @@ std::string PowerPcLinker::default_script(linker::OutputKind kind) const {
                "  .bss 0 : { *(.bss) }\n"
                "}\n";
     }
+    const bool pie = kind == linker::OutputKind::PositionIndependent;
+    const std::string base = pie ? "0" : "0x10000000";
     std::string text =
         "ENTRY(_start)\n"
         "SECTIONS\n"
         "{\n"
-        "  PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", 0x10000000));\n"
-        "  . = SEGMENT_START(\"text-segment\", 0x10000000) + SIZEOF_HEADERS;\n"
+        "  PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", " + base + "));\n"
+        "  . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n"
+        "  .hash : { *(.hash) }\n"
+        "  .gnu.hash : { *(.gnu.hash) }\n"
+        "  .dynsym : { *(.dynsym) }\n"
+        "  .dynstr : { *(.dynstr) }\n"
+        "  .rela.dyn : { *(.rela.dyn) }\n"
         "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n"
         "  .init : { KEEP (*(SORT_NONE(.init))) } =0x60000000\n"
         "  .text :\n"
@@ -534,6 +609,7 @@ std::string PowerPcLinker::default_script(linker::OutputKind kind) const {
     text += "  .ctors : { KEEP (*(SORT(.ctors.*))) KEEP (*(.ctors)) }\n"
             "  .dtors : { KEEP (*(SORT(.dtors.*))) KEEP (*(.dtors)) }\n"
             "  .data.rel.ro : { *(.data.rel.ro.local*) *(.data.rel.ro .data.rel.ro.*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
             "  .got : { *(.got) }\n"
             "  .data : { PROVIDE (__data_start = .); *(.data .data.* .gnu.linkonce.d.*) }\n"
             "  .sdata : { *(.sdata .sdata.* .gnu.linkonce.s.*) }\n"

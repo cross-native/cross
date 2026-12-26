@@ -17,6 +17,19 @@
 
 namespace cross::powerpc {
 
+void insert_got_base(machine::Function& function, machine::Register base) {
+    machine::Instruction setup;
+    setup.location = function.location;
+    setup.opcode = Opcode::GotBase;
+    setup.defs = {base};
+    setup.clobbers = {hard(link_register)};
+    using C = machine::OperandConstraint;
+    setup.constraints.push_back({C::Role::Def, 0, C::Kind::Subset, 1, {}});
+    auto& code = function.blocks[function.entry.value].instructions;
+    const auto start = std::ranges::find_if(code, [](const auto& i) { return i.opcode != Opcode::Phi; });
+    code.insert(start, std::move(setup));
+}
+
 std::string table_label(const hir::Module& module, const machine::Function& function, std::size_t index) {
     return ".Lcross.ppc." + hir::label_stem(module.function(function.source)) + ".jump.table." + std::to_string(index);
 }
@@ -211,7 +224,7 @@ std::optional<native::EqualityBranch> equality_branch(const machine::Block& bloc
 
 // The range check and the indirect jump have different successors. The
 // shared pass has already split off landing blocks for edges with PHIs.
-void expand_table(machine::Function& f, const hir::Module& module, std::size_t at, std::size_t index) {
+void expand_table(machine::Function& f, const hir::Module& module, std::size_t at, std::size_t index, bool pic) {
     const auto& table = f.jump_tables[index];
     auto& head = f.blocks[at];
     auto dispatch = std::move(head.instructions.back());
@@ -284,7 +297,12 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
          {register_operand(key), immediate_operand(2), immediate_operand(0), immediate_operand(29)});
     make(Opcode::TableAddress, base, {}, {symbol});
     make(Opcode::Lwz, entry, {base, offset}, {register_operand(base), register_operand(offset)}).may_load = true;
-    make(Opcode::Mtctr, hard(ctr), {entry}, {register_operand(entry)});
+    auto destination = entry;
+    if (pic) {
+        destination = temp();
+        make(Opcode::Add, destination, {base, entry}, {register_operand(base), register_operand(entry)});
+    }
+    make(Opcode::Mtctr, hard(ctr), {destination}, {register_operand(destination)});
     dispatch.uses = {hard(ctr)};
     dispatch.operands = {register_operand(hard(ctr))};
     for (auto id : destinations) dispatch.operands.push_back(block_operand(id.value));
@@ -293,7 +311,18 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
 
 // Keep a hoisted table base in a register for lwzx. Otherwise split
 // the relocation over addis and lwz, taking one word off the dispatch.
-void lower_table_addresses(machine::Function& f) {
+void lower_table_addresses(machine::Function& f, bool pic) {
+    std::optional<machine::Register> got;
+    if (pic) {
+        for (auto& block : f.blocks) for (auto& i : block.instructions) {
+            if (i.opcode == Opcode::GotBase) got = i.defs[0];
+        }
+        if (!got) {
+            for (auto& block : f.blocks) for (auto& i : block.instructions)
+                if (!got && i.opcode == Opcode::TableAddress) got = native::clone_register(f, i.defs[0]);
+            if (got) insert_got_base(f, *got);
+        }
+    }
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         for (std::size_t n = 0; n < code.size(); ++n) {
@@ -301,6 +330,13 @@ void lower_table_addresses(machine::Function& f) {
             if (addr.opcode != Opcode::TableAddress) continue;
             const auto base = addr.defs[0];
             const auto symbol = addr.operands[0];
+            if (got) {
+                addr.opcode = Opcode::GotLoad;
+                addr.uses = {*got};
+                addr.operands = {register_operand(*got), symbol};
+                addr.may_load = true;
+                continue;
+            }
             auto& next = code[n + 1];
             if (next.opcode == Opcode::Lwz && next.uses.size() == 2 && next.uses[0] == base) {
                 const auto offset = next.uses[1];
@@ -822,7 +858,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
         for (std::size_t at = 0; at < f.blocks.size(); ++at) {
             const auto& code = f.blocks[at].instructions;
             if (code.empty()) continue;
-            if (auto table = native::jump_table_index(code.back())) expand_table(f, lowering.module, at, *table);
+            if (auto table = native::jump_table_index(code.back())) expand_table(f, lowering.module, at, *table, options.position_independent);
         }
         if (options.machine_combine && options.register_allocation && fold_fields(f))
             (void)native::eliminate_dead_definitions(f, {}, true);
@@ -880,13 +916,13 @@ void optimize_selected(native::FunctionLowering& lowering) {
                options.optimize_for == OptimizationGoal::Speed && schedule_values(lowering);
     });
     (void)passes.run(function, lowering.printer);
-    if (!function.jump_tables.empty()) lower_table_addresses(function);
+    if (!function.jump_tables.empty()) lower_table_addresses(function, options.position_independent);
 
     // A zero RA field substitutes zero for r0. Constrain only that input.
     for (auto& block : function.blocks) for (auto& i : block.instructions) {
         const auto op = decode_opcode(i.opcode);
-        if (op != Opcode::Addi && op != Opcode::Addis && op != Opcode::PatchLoad && op != Opcode::InitialExec && !memory(op) &&
-            !reversed_memory(op)) continue;
+        if (op != Opcode::Addi && op != Opcode::Addis && op != Opcode::PatchLoad &&
+            op != Opcode::InitialExec && op != Opcode::GotLoad && !memory(op) && !reversed_memory(op)) continue;
         const std::uint16_t base = i.may_store ? 1 : 0;
         if (base >= i.uses.size() || (reversed_memory(op) && i.uses.size() == base + 1U)) continue;
         using C = machine::OperandConstraint;

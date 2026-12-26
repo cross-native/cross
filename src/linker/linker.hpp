@@ -368,6 +368,8 @@ public:
                             const Insert& /*insert*/) {
         return false;
     }
+    // Relocatable output and dynamic relocations use the target's addend convention.
+    [[nodiscard]] virtual bool uses_rela(bool elf64) const { return elf64; }
     // The type of relative dynamic relocations, which position-independent
     // executables need; 0 when the target has none.
     [[nodiscard]] virtual std::uint32_t relative_relocation() const { return 0; }

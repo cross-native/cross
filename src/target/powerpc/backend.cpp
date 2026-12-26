@@ -49,8 +49,8 @@ public:
         if (subtarget.object_format() != ObjectFormat::Elf) {
             diagnostics.command_error("PowerPC code generation supports ELF objects only");
         }
-        if (options.position_independent)
-            diagnostics.command_error("PowerPC does not support position-independent code");
+        if (options.position_independent && !options.data_bases.empty())
+            diagnostics.command_error("PowerPC position-independent code requires -mdata-bases=none");
         for (const auto& object : hir_module.objects) {
             if (!object.is_thread_local) continue;
             if (native::uses_tls_descriptor(native::elf_tls_model(object, options)))

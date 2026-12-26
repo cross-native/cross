@@ -25,7 +25,12 @@ enum : std::uint32_t {
     r_ppc_rel14 = 11,
     r_ppc_rel14_brtaken = 12,
     r_ppc_rel14_brntaken = 13,
+    r_ppc_got16 = 14,
+    r_ppc_got16_lo = 15,
+    r_ppc_got16_hi = 16,
+    r_ppc_got16_ha = 17,
     r_ppc_pltrel24 = 18,
+    r_ppc_relative = 22,
     r_ppc_local24pc = 23,
     r_ppc_uaddr32 = 24,
     r_ppc_uaddr16 = 25,
@@ -41,6 +46,10 @@ enum : std::uint32_t {
     r_ppc_got_tprel16 = 87,
     r_ppc_emb_sda2rel = 108,
     r_ppc_emb_sda21 = 109,
+    r_ppc_rel16 = 249,
+    r_ppc_rel16_lo = 250,
+    r_ppc_rel16_hi = 251,
+    r_ppc_rel16_ha = 252,
 };
 
 } // namespace cross::powerpc

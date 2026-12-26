@@ -1342,7 +1342,8 @@ and the operators `@l`, `@h`, `@ha`, `@sda21`, and `@sdarel` after a symbol
 or expression ([models.md](models.md#powerpc-instructions)). TLS offsets
 use `@tprel`, optionally followed by `@l`, `@h` or `@ha`. An initial-exec
 load uses `@got@tprel` and the following `add` names its third operand
-as `symbol@tls` for `r2`. A symbol named
+as `symbol@tls` for `r2`. PIC uses `@got`, `@plt`, `@local` and differences from
+a local label as in `(_GLOBAL_OFFSET_TABLE_-1b)@ha`. A symbol named
 like a register needs quotes. Conditional branches are spelled by condition,
 `blt`, `bgt`, `beq`, `bso`, `bun`, `bge`, `bnl`, `ble`, `bng`, `bne`, `bns`,
 or `bnu` with an optional condition field before the target, by condition bit,
@@ -2702,7 +2703,7 @@ sections, the initializer tables, `.data.rel.ro`, `.dynamic`, `.got`,
 `.data`, and `.bss`, with `__executable_start`, `_etext`, `__tdata_start`,
 `_edata`, `__bss_start`, `__end__`, and `_end`, and the debugging sections at
 address 0. For PowerPC it follows GNU ld's `elf32ppclinux`: the headers at
-0x10000000, code, read-only data with `.sdata2` and `.sbss2`, then the
+0x10000000 (0 for `-pie`), code, read-only data with `.sdata2` and `.sbss2`, then the
 initializer tables, `.data`, `.sdata`, `.sbss`, and `.bss`. On x86-64 the
 `elf_x86_64` layout starts at 0x400000 (0 for
 `-pie`). The headers, executable code, and read-only data start on separate
@@ -2756,7 +2757,7 @@ relative relocations may also target read-only sections and the dynamic
 table advertises text relocations. `-z text` restores the default. The
 linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
-`PT_PHDR` when a load segment maps the header table. AArch64 and x86-64 objects link this way.
+`PT_PHDR` when a load segment maps the header table. AArch64, PowerPC and x86-64 objects link this way.
 
 **Dynamic linking on x86-64 and AArch64.** Supply shared libraries by path, by `-l`, or
 through a GNU `INPUT` or `GROUP` script. A retained library's SONAME becomes
@@ -2922,7 +2923,11 @@ and `.sbss`, `r2` for `.sdata2` and `.sbss2`. `_SDA_BASE_` and `_SDA2_BASE_`
 lie 32 KiB past the start of `.sdata` and `.sdata2`; `ld` defines each when an
 object uses its area, unless an input or the script does. `ld` inserts
 range-extension thunks for `REL24`, `PLTREL24` and `LOCAL24PC`. A conditional
-branch that does not reach its target is an error.
+branch that does not reach its target is an error. In a static PIE all
+branches must be in range. `REL16` and `GOT16` with their `_LO`, `_HI` and
+`_HA` forms reach PC-relative addresses and GOT slots. Static PIE uses
+`R_PPC_RELATIVE` for pointers in the GOT and data. For dynamic linking,
+pass the objects to GNU ld with `--secure-plt`.
 
 `PT_TLS` describes the initialized bytes in `.tdata` followed by zeroed
 storage in `.tbss`. TLS symbols hold offsets from the block start.

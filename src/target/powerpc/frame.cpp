@@ -64,7 +64,8 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     frame.has_frame_pointer = needs_fp(f);
     bool link = false;
     machine::for_each_instruction(f, [&](const auto& i) {
-        if (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer) link = true;
+        if (i.opcode == Opcode::GotBase ||
+            (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer)) link = true;
     });
     const auto sp = hard(stack_pointer);
     const auto fp = hard(frame_pointer);

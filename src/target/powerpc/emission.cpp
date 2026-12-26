@@ -23,7 +23,7 @@ private:
         const auto sep = text.find(' ');
         const auto op = text.substr(0, sep);
         native::DenseSet writes(77);
-        if (op == "bl" || op == "bctrl" || op == "mtlr") writes.insert(link_register);
+        if (op == "bl" || op == "bcl" || op == "bctrl" || op == "mtlr") writes.insert(link_register);
         else if (op == "cror" || op == "stwcx.") writes.insert(flags);
         else if (op == "creqv" || op == "crxor") writes.insert(65);
         else if (op == "mtctr" || op == "bdnz" || op == "bdz") writes.insert(ctr);
@@ -82,6 +82,22 @@ private:
         auto text = std::string(opcode_name(i.opcode));
         switch (op) {
         case Opcode::Builtin: builtin(i); return;
+        case Opcode::GetPc:
+            line("bcl 20,31," + own_label("pc"));
+            out_ << own_label("pc") << ":\n";
+            return;
+        case Opcode::GotHigh: case Opcode::GotLow:
+            line(text + " " + register_name(i.defs[0].id) + "," + operand(i.operands[0]) +
+                 ",(_GLOBAL_OFFSET_TABLE_-" + own_label("pc") + (op == Opcode::GotHigh ? ")@ha" : ")@l"));
+            return;
+        case Opcode::GotLoad: {
+            const auto& value = i.operands.back();
+            const auto* sym = std::get_if<machine::SymbolOperand>(&value);
+            const auto name = std::holds_alternative<machine::LiteralPoolOperand>(value) ? literal(value)
+                              : sym ? symbol(*sym) : branch_target(value);
+            line("lwz " + register_name(i.defs[0].id) + "," + name + "@got(" + operand(i.operands[0]) + ")");
+            return;
+        }
         case Opcode::TlsLoad: case Opcode::TlsAdd: {
             const auto dst = register_name(i.defs.front().id);
             const auto base = operand(i.operands.front());
@@ -107,7 +123,11 @@ private:
         }
         case Opcode::B: case Opcode::Bl: {
             const auto* sym = std::get_if<machine::SymbolOperand>(&i.operands[0]);
-            line(text + " " + (sym ? symbol(*sym) : branch_target(i.operands[0])));
+            std::string suffix;
+            if (sym && sym->relocation == plt_call) suffix = "@plt";
+            else if (sym && sym->function && options_.position_independent && !options_.pie &&
+                     hir_.function(*sym->function).linkage == Linkage::Global) suffix = "@local";
+            line(text + " " + (sym ? symbol(*sym) : branch_target(i.operands[0])) + suffix);
             return;
         }
         case Opcode::Bc: {
@@ -205,7 +225,9 @@ private:
     std::string local_label(std::uint64_t id) const override { return own_label("local." + std::to_string(id)); }
     void emit_jump_table(const machine::Function& function, std::size_t index) override {
         out_ << ".p2align 2\n" << table_label(hir_, function, index) << ":\n";
-        for (const auto entry : function.jump_tables[index].entries) out_ << "\t.long " << block_label(entry) << '\n';
+        const auto suffix = options_.position_independent ? "-" + table_label(hir_, function, index) : "";
+        for (const auto entry : function.jump_tables[index].entries)
+            out_ << "\t.long " << block_label(entry) << suffix << '\n';
     }
 };
 

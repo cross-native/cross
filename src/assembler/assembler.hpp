@@ -384,6 +384,8 @@ struct FixupInfo {
     std::int8_t absolute_bias{}; // PC-relative ELF fields measured from their end
     unsigned place_alignment{1};
     unsigned place_back{};
+    // The same field for a symbol minus a label in the fixup's section.
+    FixupKind difference{};
 };
 
 struct RelocationChoice {

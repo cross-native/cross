@@ -4,6 +4,7 @@
 
 #include "backend/native/literal_pool.hpp"
 #include "backend/native/tls.hpp"
+#include "backend/native/symbols.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_transform.hpp"
@@ -222,6 +223,11 @@ private:
     void floating_constant(Register to, std::uint64_t bits) override {
         if (to.mode.bits == 32) bits &= 0xffffffff;
         const machine::LiteralPoolOperand pool{{bits, 0, to.mode, false}, {}, 0, machine::LiteralPoolKind::Floating};
+        if (options_.position_independent) {
+            const auto address = got_load(pool);
+            load_bytes(to, Address::at(address), to.mode.bits / 8, false, false);
+            return;
+        }
         const auto* area = native::literal_data_base(options_, to.mode.bits / 8);
         const auto base = area && !binds_data_base_ ? hard(*physical_register(area->base)) : high(pool);
         auto& load = define(to.mode.bits == 32 ? Opcode::Lfs : Opcode::Lfd, to, {base});
@@ -830,20 +836,38 @@ private:
     }
     void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
         if (fixed) constant(to, *fixed + static_cast<std::uint64_t>(symbol.addend));
-        else {
+        else if (options_.position_independent) {
+            const auto offset = std::exchange(symbol.addend, 0);
+            const auto base = got_load(symbol);
+            copy(to, address_register(Address::at(base, offset)));
+        } else {
             const auto base = symbol_base(symbol);
             define(Opcode::Addi, to, {base}).operands.push_back(symbol);
         }
     }
     void block_address(Register to, std::uint32_t block) override {
         const auto label = block_operand(block);
+        if (options_.position_independent) return copy(to, got_load(label));
         const auto base = high(label);
         define(Opcode::Addi, to, {base}).operands.push_back(label);
     }
     bool calls_through_register(const hir::Function& callee) const override {
         return callee.fixed_address || options_.code_model == CodeModel::Large;
     }
+    std::optional<Register> got_;
+    Register got_load(const machine::Operand& symbol) {
+        const auto base = got_pointer();
+        const auto to = new_register(32);
+        auto& load = define(Opcode::GotLoad, to, {base});
+        load.may_load = true;
+        load.operands.push_back(symbol);
+        return to;
+    }
     Register got_pointer() {
+        if (options_.position_independent) {
+            if (!got_) got_ = new_register(32);
+            return *got_;
+        }
         const auto to = new_register(32);
         machine::SymbolOperand base{"_GLOBAL_OFFSET_TABLE_", 0, false, {}};
         base.relocation = got_base;
@@ -877,6 +901,10 @@ private:
         if (object.fixed_address)
             return Address::at(constant(32, *object.fixed_address + static_cast<std::uint64_t>(offset)));
         machine::SymbolOperand symbol{object.link_symbol, offset, false, id};
+        if (options_.position_independent) {
+            symbol.addend = 0;
+            return Address::at(got_load(symbol), offset);
+        }
         return Address::low(symbol_base(symbol), symbol);
     }
     Address advanced(const Address& address, std::int64_t delta, unsigned) override {
@@ -1839,12 +1867,42 @@ private:
         }
         block_ = nullptr;
     }
+    void prepare_plt(std::vector<Instruction>& code, std::size_t& i) {
+        auto& call = code[i];
+        auto* symbol = std::get_if<machine::SymbolOperand>(&call.operands.front());
+        if (!symbol || !native::reaches_through_got(hir_, options_, *symbol)) return;
+        const auto got = got_pointer();
+        Instruction setup;
+        setup.location = call.location;
+        setup.uses = {got};
+        setup.operands = {register_operand(got)};
+        if (!options_.use_plt || call.must_tail || call.tail_transfer) {
+            // The epilogue restores r30 before the jump. Use CTR instead.
+            const auto address = new_register(32);
+            setup.opcode = Opcode::GotLoad;
+            setup.defs = {address};
+            setup.operands.push_back(*symbol);
+            setup.may_load = true;
+            call.direct_callee.reset();
+            call.operands.front() = register_operand(address);
+            call.uses.insert(call.uses.begin(), address);
+        } else {
+            // Secure PLT stubs read r30. It is an ordinary register elsewhere.
+            setup.kind = machine::InstructionKind::Copy;
+            setup.defs = {hard(30)};
+            call.uses.push_back(hard(30));
+            symbol->relocation = plt_call;
+        }
+        code.insert(code.begin() + static_cast<std::ptrdiff_t>(i), std::move(setup));
+        ++i;
+    }
     void complete() override {
         expand_control_flow();
         using Kind = machine::InstructionKind;
         for (auto& block : result_.function.blocks) {
             auto& code = block.instructions;
             for (std::size_t i = 0; i < code.size(); ++i) {
+                if (options_.position_independent && code[i].kind == Kind::Call) prepare_plt(code, i);
                 auto& insn = code[i];
                 if (insn.kind != Kind::Call && insn.kind != Kind::IndirectBranch) continue;
                 if (!std::holds_alternative<machine::RegisterOperand>(insn.operands.front())) continue;
@@ -1859,6 +1917,10 @@ private:
                 code.insert(code.begin() + static_cast<std::ptrdiff_t>(i), std::move(set));
                 ++i;
             }
+        }
+        if (got_) {
+            if (hir_.function(source_->source).naked) unsupported(location_, "a GOT pointer in a naked function");
+            insert_got_base(result_.function, *got_);
         }
     }
 };

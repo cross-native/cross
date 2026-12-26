@@ -4903,11 +4903,13 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
     if (value.subtract) {
         const auto& subtracted = as.symbols_[value.subtract->value];
         if (value.add && subtracted.section && subtracted.section->value == section_index &&
-            (fixup.kind == fixup::data2 || fixup.kind == fixup::data4 || fixup.kind == fixup::data8)) {
+            (info.difference.value || fixup.kind == fixup::data2 || fixup.kind == fixup::data4 ||
+             fixup.kind == fixup::data8)) {
             value.constant += static_cast<std::int64_t>(place) -
                               static_cast<std::int64_t>(address(subtracted));
             value.subtract.reset();
-            fixup.kind = fixup.kind == fixup::data2 ? fixup::data2_pc
+            fixup.kind = info.difference.value ? info.difference
+                         : fixup.kind == fixup::data2 ? fixup::data2_pc
                          : fixup.kind == fixup::data4 ? fixup::data4_pc
                                                       : fixup::data8_pc;
             info.pc_relative = true;

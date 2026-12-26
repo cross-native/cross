@@ -2065,7 +2065,7 @@ families. `as` assembles their instructions into ELF32 objects
 ([invoke.md](invoke.md#assembling)) with the instructions of
 `model/powerpc_instructions.xm`
 ([models.md](models.md#powerpc-instructions)), and `ld` links them into
-static executables ([invoke.md](invoke.md#linking)). `cc -S` writes
+static executables, including PIE ([invoke.md](invoke.md#linking)). `cc -S` writes
 GNU-syntax assembly and `cc -c` produces big-endian ELF32 objects.
 
 For example, save this function in `scale.x`:
@@ -2163,7 +2163,17 @@ entry, `r2` must point 0x7000 bytes past the start of the current thread's
 TLS block. A profile that uses `r2` for small data cannot also use TLS.
 See [ELF thread-local storage](invoke.md#linking) for the model selection.
 
-Code generation uses absolute addresses. Position-independent code,
+`-fPIE` and `-fPIC` select position-independent code. A function that needs
+the GOT uses `bcl 20,31` and the link register to form its address in an
+allocated register. Local and external addresses use GOT-relative loads.
+Calls through the secure PLT pass the GOT address in `r30`. With
+`-fno-plt`, indirect calls through CTR replace PLT calls. A tail call
+through the GOT jumps through CTR after restoring the caller's registers.
+Jump table entries are offsets from the table. A GOT offset must fit a
+signed halfword. Disable small-data bases with `-mdata-bases=none` when
+selecting PIC. Naked functions cannot use the managed GOT setup.
+Use GNU ld with `--secure-plt` for a dynamically linked PIE or shared object.
+
 128-bit integers, integer and `f64` vectors,
 software floating point and atomics wider than 32 bits are unsupported.
 

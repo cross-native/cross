@@ -841,7 +841,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         return false;
     }
     target_ = factory(object_);
-    object_.rela = object_.elf64;
+    object_.rela = target_->uses_rela(object_.elf64);
     page_size_ = options_.page_size.value_or(target_->page_size());
 
     for (auto& item : loaded) {
