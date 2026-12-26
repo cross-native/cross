@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_pass.hpp"
+#include "middle/mir_transform.hpp"
 
 #include "common/workers.hpp"
 
@@ -107,6 +108,7 @@ bool FunctionPassManager::run(ManagedModule& module,
                 const auto copies = copies_bindings(pass.id) ? DebugCopyCounts{} : count_debug_copies(function);
                 const auto result = pass.run(function, analyses);
                 if (result.changed) {
+                    if (drops_values_) compact_managed_values(function);
                     function_changed = true;
                     analyses.invalidate(result.preserved);
                     refresh_debug_bindings(function);

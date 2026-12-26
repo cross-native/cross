@@ -80,6 +80,10 @@ using PassObserver =
 
 class FunctionPassManager {
 public:
+    FunctionPassManager() = default;
+    // Passes leave the values they take out of a block to dead code
+    // elimination. Without it, drop them after each pass.
+    explicit FunctionPassManager(const CompilerOptions& options) : drops_values_(!options.tree_dce) {}
     void add(PassId id, FunctionPass pass);
     // This pass may intern types in the compilation group's HIR.
     void add_serial(PassId id, FunctionPass pass);
@@ -95,6 +99,7 @@ private:
         bool serial{};
     };
     std::vector<Entry> passes_;
+    bool drops_values_{};
 };
 
 } // namespace cross::mir

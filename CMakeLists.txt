@@ -18524,6 +18524,9 @@ if(BUILD_TESTING)
     native_choice_tests(stack_records stack-records -fno-tree-sra feature.sra feature.records feature.abi)
     native_choice_tests(load_choices load-choices -fno-tree-sink feature.branch)
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
+    # Without dead code elimination nothing else drops what a pass replaced.
+    add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records"
+        -fno-tree-dce -fno-tree-fre -fno-tree-cfg-cleanup -fno-tree-loop-rotate)
     cross_target_tests(cross_member_ranges_codegen "${CMAKE_SOURCE_DIR}/test/middle/member_ranges_codegen.py"
         ARCHS mips aarch64 x86_64
         LABELS check.codegen middle backend.native feature.optimization feature.records

@@ -3900,6 +3900,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
         value.operands.clear();
     }
     ValueReplacements replacements;
+    bool removed = false;
     for (const auto& [block, id, maximum] : divisions) {
         const auto source = function.values[id.value];
         const auto x = source.operands[0];
@@ -3913,6 +3914,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
             } else {
                 replacements.add(id, x);
                 std::erase(function.blocks[block.value].values, id);
+                removed = true;
             }
             continue;
         }
@@ -3940,6 +3942,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
         }
     }
     replacements.apply(function);
+    if (removed) compact_managed_values(function);
     return !tests.empty() || !divisions.empty() || !nonnegative_divisions.empty();
 }
 

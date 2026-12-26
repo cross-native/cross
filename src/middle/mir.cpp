@@ -30,6 +30,7 @@
 #include <bit>
 #include <charconv>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <iterator>
@@ -40185,7 +40186,7 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
     }
 
     std::optional<GroupEffects> effects;
-    FunctionPassManager pipeline;
+    FunctionPassManager pipeline(options);
     pipeline.add(PassId::LoopRotation,
         [&](ManagedFunction& function, FunctionAnalysisManager&) {
             if (!rotate_guarded_loops(function, hir_module, false,
@@ -40707,12 +40708,24 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
     }
 }
 
+// With CROSS_VERIFY_MIR=1 every pass is followed by the verifier, and the
+// first one that leaves an invalid function is named.
+static PassObserver pass_checks(const hir::Module& hir_module, Diagnostics& diagnostics) {
+    const auto* verify = std::getenv("CROSS_VERIFY_MIR");
+    if (!verify || std::string_view(verify) != "1") return {};
+    return [&hir_module, &diagnostics](PassId pass, const ManagedFunction& function, const PassResult&) {
+        if (diagnostics.errors() || verify_function(function, hir_module, diagnostics)) return;
+        diagnostics.note(function.location, "after the pass '" + std::string(pass_name(pass)) + "'");
+    };
+}
+
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              Diagnostics& diagnostics, const data::Module* data_module,
                              const SwitchConversion* switches) {
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
+    const auto checked = pass_checks(hir_context, diagnostics);
 
     // Use one name within a function for each string the ELF data
     // emitter already shares. Equal addresses can then meet at a join
@@ -40736,7 +40749,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // machine stack traffic. Promote eligible cells before the remaining SSA
     // passes so loops, the allocator, and target selection see their values.
     if (options.tree_copy_prop || options.tree_sra) {
-        FunctionPassManager promotion;
+        FunctionPassManager promotion(options);
         if (options.register_allocation && options.tree_copy_prop)
             promotion.add(PassId::TailMerging, [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 return join_indirect_branches(function, hir_context, options)
@@ -40751,7 +40764,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         std::optional<FitCache::Passes> reuse;
         if (module.fit_cache)
             reuse.emplace(*module.fit_cache, hir_context, nullptr, "promotion", !data_module);
-        (void)promotion.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
+        (void)promotion.run(module, checked, options.jobs, reuse ? &*reuse : nullptr);
     }
     std::optional<ConstantObjects> constant_objects;
     if (options.tree_ccp && data_module)
@@ -40962,7 +40975,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         return result;
     };
 
-    FunctionPassManager pipeline;
+    FunctionPassManager pipeline(options);
     if (options.tree_dse) {
         pipeline.add(
             PassId::DeadStoreElimination,
@@ -41117,8 +41130,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         std::optional<FitCache::Passes> prefix;
         if (module.fit_cache)
             prefix.emplace(*module.fit_cache, hir_module, group_effects, "scalar-prefix", !data_module);
-        (void)pipeline.run(module, {}, options.jobs, prefix ? &*prefix : nullptr);
-        pipeline = {};
+        (void)pipeline.run(module, checked, options.jobs, prefix ? &*prefix : nullptr);
+        pipeline = FunctionPassManager(options);
     }
     // A thread through the join may bypass its constant default input.
     // Build the tables serially while every incoming edge is still visible.
@@ -42054,7 +42067,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (module.fit_cache)
         reuse.emplace(*module.fit_cache, hir_module, group_effects,
                       options.ipa_vrp ? "scalar-ranges" : "scalar", !data_module);
-    (void)pipeline.run(module, {}, options.jobs, reuse ? &*reuse : nullptr);
+    (void)pipeline.run(module, checked, options.jobs, reuse ? &*reuse : nullptr);
     if (options.ipa_vrp)
         for (auto& function : module.functions) function.private_call_ranges.reset();
 
@@ -42088,6 +42101,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (keep_packed_byte_division(function, hir_context, subtarget)) refresh_debug_bindings(function);
         });
     }
+    if (!options.tree_dce)
+        for (auto& function : module.functions) compact_managed_values(function);
 }
 
 void optimize(ManagedModule& module, hir::Module& hir_context,
