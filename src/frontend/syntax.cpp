@@ -471,9 +471,10 @@ bool validate_pattern_progress(const Pattern& root, PatternAnalysis& analysis,
 SyntaxExecution::SyntaxExecution(SourceManager& sources, Diagnostics& diagnostics,
     unsigned address_bits, LayoutQuery size_of, LayoutQuery align_of,
     EvaluationLimits limits, EvaluationLayout layout, EvaluationLayoutInstaller install_evaluation,
-    std::string mangling, GenericAbiCanonicalizer canonical_abi)
+    std::string mangling, GenericAbiCanonicalizer canonical_abi, bool parser_expansion)
     : sources_(sources), diagnostics_(diagnostics), address_bits_(address_bits),
-      size_of_(std::move(size_of)), align_of_(std::move(align_of)), limits_(limits), layout_(layout) {
+      size_of_(std::move(size_of)), align_of_(std::move(align_of)), limits_(limits), layout_(layout),
+      parser_expansion_(parser_expansion) {
     declarations_.address_bits = address_bits_;
     declarations_.evaluation_sources = &sources_;
     declarations_.evaluation_limits = limits_;
@@ -493,6 +494,10 @@ std::vector<Token> SyntaxExecution::prepare(const SourceFile& source) {
 
 void SyntaxExecution::publish_declarations(Program& program,
     std::span<const RecordDecl> pending_records, std::span<const EnumDecl> pending_enumerations) {
+    // A unit with only [[expand]] calls still needs definition contexts
+    // for quotation. Those calls run on the completed program. No parser
+    // macro or syntax expander can consult a snapshot of its declarations.
+    if (!parser_expansion_) return;
     const auto published = [&] {
         return declarations_.functions.size() + declarations_.objects.size() +
             declarations_.records.size() + declarations_.enumerations.size();

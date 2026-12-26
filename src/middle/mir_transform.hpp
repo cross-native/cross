@@ -192,8 +192,10 @@ bool fold_decided_branches(ManagedFunction& function, const ManagedModule& modul
 
 // Copy the loaded test on the dedicated loop entry. If a separate
 // conditional header precedes it, the caller proves it continues there.
+// Only build the trial when the blocks can be duplicated.
 [[nodiscard]] std::optional<BlockId> copy_loop_entry_test(
-    ManagedFunction& function, const hir::Module& module, const NaturalLoop& loop, BlockId test);
+    ManagedFunction& function, const hir::Module& module, const NaturalLoop& loop, BlockId test,
+    ManagedFunction& trial);
 
 // Thread invariant header predicates and specialize loop-carried truth tests.
 [[nodiscard]] bool thread_loop_latches(ManagedFunction& function, const ManagedModule& module,

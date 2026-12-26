@@ -193,6 +193,7 @@ private:
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
                           const Subtarget& subtarget, const CompilerOptions& options,
                           Diagnostics& diagnostics) const override {
+        if (!machine::verify(module, diagnostics)) return false;
         const auto is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
         for (auto& function : module.functions) {
             const auto* abi = native::interfaces::abi_model(function.abi, subtarget.target());

@@ -13,10 +13,9 @@ namespace cross::native {
 bool prepare_machine_assembly(machine::Module& module, const TargetBackend& backend,
                               const hir::Module& hir_module, const Subtarget& subtarget,
                               const CompilerOptions& options, Diagnostics& diagnostics) {
-    if (diagnostics.errors() != 0 || !machine::verify(module, diagnostics)) {
-        return false;
-    }
-    if (!backend.finalize_machine(module, hir_module, subtarget, options, diagnostics) ||
+    // Backends with a final lowering step also verify its input.
+    if (diagnostics.errors() != 0 ||
+        !backend.finalize_machine(module, hir_module, subtarget, options, diagnostics) ||
         !machine::verify(module, diagnostics)) return false;
     if (!backend.verify_machine(module, subtarget, options, diagnostics) ||
         !audit_standalone(module, hir_module, backend, subtarget, diagnostics)) {

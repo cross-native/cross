@@ -224,7 +224,8 @@ public:
                     unsigned address_bits, LayoutQuery size_of, LayoutQuery align_of,
                     EvaluationLimits limits, EvaluationLayout layout,
                     EvaluationLayoutInstaller install_evaluation = {},
-                    std::string mangling = {}, GenericAbiCanonicalizer canonical_abi = {});
+                    std::string mangling = {}, GenericAbiCanonicalizer canonical_abi = {},
+                    bool parser_expansion = true);
     std::vector<Token> prepare(const SourceFile& source);
     bool validate_functions();
     ContinuationTask<bool> validate_functions_async();
@@ -318,6 +319,7 @@ private:
     EvaluationLimits limits_;
     EvaluationLayout layout_;
     std::vector<Function> functions_;
+    bool parser_expansion_;
     Program declarations_;
     std::unique_ptr<ExpansionSemantics> semantics_;
     std::unordered_set<const FunctionDecl*> published_functions_;

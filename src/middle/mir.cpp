@@ -40068,8 +40068,8 @@ static bool copy_loaded_loop_test(ManagedFunction& function, const ManagedModule
                            op.is_volatile_access || op.rare->patch_sink;
                 });
             })) continue;
-        auto trial = function;
-        const auto copy = copy_loop_entry_test(trial, hir_module, loop, test);
+        ManagedFunction trial;
+        const auto copy = copy_loop_entry_test(function, hir_module, loop, test, trial);
         if (!copy) continue;
         propagate_trivial_copies(trial, hir_module);
         (void)fold_constants(trial, hir_module, options.floating_environment, subtarget.nan_encoding());

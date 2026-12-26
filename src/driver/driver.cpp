@@ -1967,7 +1967,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 tokens.clear();
             return tokens;
         };
+        enum class Expansion { None, Calls, Syntax };
         const auto needs_expansion = [](const std::vector<Token>& tokens) {
+            auto result = Expansion::None;
             bool in_attributes = false;
             for (std::size_t at = 0; at < tokens.size(); ++at) {
                 if (tokens[at].is("[[")) in_attributes = true;
@@ -1979,23 +1981,25 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 // A role attribute list begins with "[["; starting the head scan
                 // at every token would be quadratic in a long statement.
                 if (tokens[at].is("syntax") || invocation ||
-                    (in_attributes && tokens[at].is("expand") && at > 0 &&
-                     (tokens[at - 1].is("[[") || tokens[at - 1].is(",")) &&
-                     at + 1 < tokens.size() && tokens[at + 1].is("(")) ||
                     (tokens[at].is("[[") && expansion_function_head(tokens, at)))
-                    return true;
+                    return Expansion::Syntax;
+                if (in_attributes && tokens[at].is("expand") && at > 0 &&
+                    (tokens[at - 1].is("[[") || tokens[at - 1].is(",")) &&
+                    at + 1 < tokens.size() && tokens[at + 1].is("("))
+                    result = Expansion::Calls;
             }
-            return false;
+            return result;
         };
         const auto parse_unit = [&](const SourceFile& source, std::vector<Token> tokens,
                                     Diagnostics& messages, std::shared_ptr<GroupTypeDefinitions> definitions,
-                                    bool expand) {
+                                    Expansion expand) {
             std::shared_ptr<SyntaxExecution> execution;
-            if (expand) {
+            if (expand != Expansion::None) {
                 execution = std::make_shared<SyntaxExecution>(sources, messages,
                     program.address_bits, macro_size, macro_align,
                     program.evaluation_limits, program.evaluation_layout,
-                    install_expansion_evaluation, options.mangling, canonical_abi);
+                    install_expansion_evaluation, options.mangling, canonical_abi,
+                    expand == Expansion::Syntax);
             }
             Parser parser(std::move(tokens), messages, std::move(execution), program.address_bits);
             parser.share_group_definitions(std::move(definitions), source.source_unit_at(1));
@@ -2034,6 +2038,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 std::vector<Token> tokens;
                 std::shared_ptr<GroupTypeDefinitions> definitions;
                 std::optional<Program> unit;
+                Expansion expand{};
             };
             for (std::size_t first = 1; first < group.units.size();) {
                 const auto count = std::min(2 * workers, group.units.size() - first);
@@ -2044,11 +2049,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     Diagnostics messages(diagnostics, result.messages);
                     messages.defer_warning_errors(true);
                     result.tokens = read_unit(source, messages);
-                    if (result.tokens.empty() || needs_expansion(result.tokens)) return;
+                    if (result.tokens.empty()) return;
+                    result.expand = needs_expansion(result.tokens);
+                    if (result.expand != Expansion::None) return;
                     result.definitions = std::make_shared<GroupTypeDefinitions>();
                     result.definitions->prior = group_definitions.get();
                     result.unit.emplace(parse_unit(source, std::move(result.tokens), messages,
-                                                   result.definitions, false));
+                                                   result.definitions, result.expand));
                 });
                 for (std::size_t offset = 0; offset < count; ++offset) {
                     auto& result = pending[offset];
@@ -2063,7 +2070,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     if (result.unit) append(std::move(*result.unit));
                     else if (!result.tokens.empty())
                         append(parse_unit(source, std::move(result.tokens), diagnostics,
-                                          group_definitions, true));
+                                          group_definitions, result.expand));
                     else return false;
                 }
                 first += count;
@@ -2200,6 +2207,15 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto& program = group.program;
         for (auto* functions : {&program.functions, &program.evaluation_definitions, &program.expansion_definitions})
             for (auto& function : *functions) {
+                // Data, raw lowering and the checks on naked declarations
+                // have consumed the prototypes. HIR owns the resolved
+                // signature. Keep the declaration for attributes and locations.
+                if (!function->body) {
+                    function->parameters = std::vector<ParameterDecl>();
+                    function->return_type.reset();
+                    function->required_types = std::vector<TypeRequirement>();
+                    function->translation_context.reset();
+                }
                 if (!managed.contains(function.get())) function->body.reset();
                 else if (function->body) bodies->emplace(function.get(), function->body.get());
             }

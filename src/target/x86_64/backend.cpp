@@ -453,11 +453,8 @@ public:
             result.functions.resize(managed_module.functions.size());
             lower_jobs(managed_module, hir_module, dynamic_plans, options, diagnostics,
                 [&](std::size_t index, Diagnostics& local, bool summarize) -> std::optional<native::PrivateCallSummary> {
-                    mir::ManagedModule single;
-                    single.functions.push_back(managed_module.functions[index]);
-                    single.sample_profile = managed_module.sample_profile;
-                    auto selected = lower_managed_machine(single, hir_module, manual_plans, dynamic_plans,
-                                                          subtarget, options, local);
+                    auto selected = lower_managed_machine(managed_module, hir_module, manual_plans, dynamic_plans,
+                                                          subtarget, options, local, &managed_module.functions[index]);
                     if (selected.functions.empty()) return {};
                     auto& body = result.functions[index];
                     body = std::move(selected.functions.front());
@@ -555,6 +552,7 @@ public:
         if (options.call_interfaces)
             list_call_interfaces(managed, hir_module, manual, dynamic, subtarget, options);
         mir::ManagedAssembly result;
+        result.functions.reserve(count);
         for (auto& function : functions) result.functions.push_back(std::move(function->assembly));
         if (cache) cache->report(hits);
         return result;

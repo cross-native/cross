@@ -9631,6 +9631,7 @@ private:
         }
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
             bool tail = false;
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 auto& value = block.instructions[index];
@@ -12323,6 +12324,7 @@ private:
             : mir::CarrySelection{};
         const auto counts = mir::sample_block_counts(managed_, source, hir_);
         const auto predictions = mir::predict_branches(source);
+        current_.blocks.reserve(source.blocks.size());
         for (const auto& block : source.blocks) {
             word_products_.reset();
             machine::Block target;
@@ -12332,6 +12334,9 @@ private:
             target.reachable = true;
             if (block.id.value < counts.size()) target.count = counts[block.id.value];
             target.prediction = predictions[block.id.value];
+            target.instructions.reserve(block.values.size() + 1);
+            target.predecessors.reserve(block.predecessors.size());
+            target.successors.reserve(block.terminator.successors.size());
             for (const auto predecessor : block.predecessors) {
                 target.predecessors.push_back({predecessor.value});
             }
@@ -19314,6 +19319,7 @@ private:
             for (auto& block : current_.blocks) {
                 if (!depths[block.id.value] || !std::ranges::any_of(block.instructions, conversion)) continue;
                 std::vector<machine::Instruction> code;
+                code.reserve(block.instructions.size());
                 for (auto& op : block.instructions) {
                     if (conversion(op)) {
                         auto zero = target_instruction(Opcode::ScalarClearFloat, op.location);
@@ -19934,6 +19940,7 @@ private:
         };
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
             for (auto& op : block.instructions) {
                 bool split = false;
                 wide_operands(op, [&](Reg reg) { split |= eligible[reg.id]; });
@@ -20253,6 +20260,7 @@ private:
         }
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
             std::unordered_set<const machine::Instruction*> fused_shifts;
             for (auto at = block.instructions.begin(); at != block.instructions.end(); ++at) {
                 auto& op = *at;
@@ -20778,6 +20786,7 @@ private:
         const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> selected;
+            selected.reserve(block.instructions.size());
             for (auto& operation : block.instructions) {
                 const auto pair_op = operation.opcode;
                 if (pair_op == Opcode::PairUdiv || pair_op == Opcode::PairUrem || pair_op == Opcode::PairUdivrem) {
@@ -21016,6 +21025,7 @@ private:
         };
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
             for (auto& instruction : block.instructions) {
                 const bool bmi2 = !three_operand_shift(instruction.opcode).empty();
                 const bool legacy_shift = !variable_shift(instruction.opcode).empty() &&
@@ -21604,6 +21614,7 @@ private:
             };
             if (std::ranges::none_of(block.instructions, narrow)) continue;
             std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
             for (auto& op : block.instructions) {
                 if (narrow(op)) {
                     auto extension = target_instruction(
@@ -27575,22 +27586,22 @@ public:
                 if (wide && owner.id == function.entry)
                     code.push_back(layout_step(owner.instructions.front(), Opcode::LayoutVexEncoding));
                 for (std::size_t offset = 0; offset < owner.instructions.size(); ++offset) {
-                    const auto& value = owner.instructions[offset];
+                    auto& value = owner.instructions[offset];
                     if (value.kind == machine::InstructionKind::Call) {
                         code.push_back(value);
                         select_call_transfer(function, value, homes, code, framed[owner.id.value], wide);
                         if (value.tail_transfer) {
                             // The tail jump replaces the rest of the block's code.
-                            code.push_back(owner.instructions.back());
+                            code.push_back(std::move(owner.instructions.back()));
                             break;
                         }
                     } else if (offset + 1 == owner.instructions.size() &&
                                value.kind != machine::InstructionKind::Target) {
                         select_block_transfer(function, owner, value, next, homes, depths, code,
                                               stubs, next_label, framed[owner.id.value], wide);
-                        code.push_back(value);
+                        code.push_back(std::move(value));
                     } else {
-                        code.push_back(value);
+                        code.push_back(std::move(value));
                     }
                 }
                 owner.instructions = std::move(code);
@@ -28883,7 +28894,7 @@ private:
             const auto early_tests = plan_early_select_tests(function, block);
             std::vector<bool> moved(block.instructions.size());
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
-                const auto& operation = block.instructions[index];
+                auto& operation = block.instructions[index];
                 audit.step(code);
                 if (const auto* test = early_tests[index]) {
                     moved[static_cast<std::size_t>(test - block.instructions.data())] = true;
@@ -28910,7 +28921,7 @@ private:
                     selection.wrapped_dword_offset(producer.uses.front(), add);
                     debug_result(function, operation, std::span(code).subspan(first));
                 } else if (!selection.integer_arithmetic(dword_sum)) {
-                    code.push_back(operation);
+                    code.push_back(std::move(operation));
                 } else {
                     debug_result(function, operation, std::span(code).subspan(first));
                 }
@@ -28967,7 +28978,7 @@ private:
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
             audit.enter(block);
-            for (const auto& op : block.instructions) {
+            for (auto& op : block.instructions) {
                 audit.step(code);
                 if (op.opcode == Opcode::Patch) {
                     const bool first = op.patch && selected_patch_cells_.insert(op.patch->identity).second;
@@ -28981,7 +28992,7 @@ private:
                 const auto count = code.size();
                 if (!SimdSelection(function, subtarget_, options_, homes, op, code, &next_local_label)
                         .storage_access(kind, symbol, elf_large_pic_model(), next_anchor, diagnostics_)) {
-                    code.push_back(op);
+                    code.push_back(std::move(op));
                 } else if (symbol && !safe_assembly_text(symbol->name)) {
                     code.resize(count);
                     diagnostics_.error(op.location,

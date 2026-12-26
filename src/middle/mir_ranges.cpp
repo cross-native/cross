@@ -2401,7 +2401,7 @@ public:
 
     // Keep the backedges and their effects in place. An entry copy gets
     // exactly the PHI and effect inputs of the original incoming edge.
-    std::optional<BlockId> copy_entry_test(const NaturalLoop& loop, BlockId test) {
+    std::optional<BlockId> copy_entry_test(const NaturalLoop& loop, BlockId test, ManagedFunction& trial) {
         const auto can_copy = [&](BlockId id) {
             const auto& block = function_.blocks[id.value];
             return duplicable(block) && std::ranges::all_of(block.values, [&](ValueId v) {
@@ -2413,14 +2413,16 @@ public:
             });
         };
         if (!can_copy(loop.header) || (test != loop.header && !can_copy(test))) return {};
+        trial = function_;
+        JumpThreader threader(trial, module_, limit_);
         auto entry = *loop.preheader;
         if (test != loop.header) {
-            const BlockId guard{static_cast<std::uint32_t>(function_.blocks.size())};
-            apply({entry, 0, {loop.header}, test}, Copy::Decided);
+            const BlockId guard{static_cast<std::uint32_t>(trial.blocks.size())};
+            threader.apply({entry, 0, {loop.header}, test}, Copy::Decided);
             entry = guard;
         }
-        const BlockId copy{static_cast<std::uint32_t>(function_.blocks.size())};
-        apply({entry, 0, {test}, {}}, Copy::Branch);
+        const BlockId copy{static_cast<std::uint32_t>(trial.blocks.size())};
+        threader.apply({entry, 0, {test}, {}}, Copy::Branch);
         return copy;
     }
 
@@ -3488,8 +3490,8 @@ bool profitable_thread_growth(std::uint64_t instructions, std::uint64_t runs,
 }
 
 std::optional<BlockId> copy_loop_entry_test(ManagedFunction& function, const hir::Module& module,
-                                            const NaturalLoop& loop, BlockId test) {
-    return JumpThreader(function, module, 0).copy_entry_test(loop, test);
+                                            const NaturalLoop& loop, BlockId test, ManagedFunction& trial) {
+    return JumpThreader(function, module, 0).copy_entry_test(loop, test, trial);
 }
 
 bool thread_decided_branches(ManagedFunction& function,
