@@ -6088,6 +6088,19 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;middle;backend.native;feature.loop;feature.optimization;profile.o32;isa.vr4300;endian.${order};opt.Os"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(level O1 O2)
+        add_test(NAME cross_mips_slot_scratches_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/slot_scratches.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-slot-scratches-${level}
+                    -DEXPECTED=P "-DCC_FLAGS=-${level}"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_slot_scratches_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     foreach(frame FIXED REALIGNED)
         add_test(NAME cross_mips_distant_edges_${frame}
             COMMAND "${CMAKE_COMMAND}"

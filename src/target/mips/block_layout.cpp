@@ -209,7 +209,7 @@ bool FunctionPlanner::may_lead(const machine::Function& function,
     }
     const auto reads = registers(value.uses);
     auto writes = registers(value.defs);
-    if (speculative) writes |= registers(value.clobbers);
+    if (speculative || opcode == Opcode::Machine) writes |= registers(value.clobbers);
     // An expansion can overwrite the low floating temporaries without
     // naming them in Machine IR. A frame result can also write the
     // very slot from which a prospective donor reloads.
@@ -314,6 +314,10 @@ void FunctionPlanner::lead_branch_targets(machine::Function& function) {
                     continue;
                 }
                 auto moved = std::move(instructions[candidate]);
+                // One word needs no scratch. The clobbers of a longer
+                // expansion would end registers that the passed operations
+                // still read.
+                if (moved.opcode != Opcode::Machine) moved.clobbers.clear();
                 instructions.erase(instructions.begin() +
                                    static_cast<std::ptrdiff_t>(candidate));
                 instructions.insert(instructions.begin() +
