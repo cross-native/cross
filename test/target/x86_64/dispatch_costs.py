@@ -42,6 +42,8 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         assert "(%rsp)" not in before.rstrip().splitlines()[-1], body("accumulate")
         assert "(%rsp)" not in after.splitlines()[1], body("accumulate")
     if flags == ["-O2"]:
+        for name in ("parallel", "dispatch"):
+            assert "movl" not in body(name), body(name)
         wide = body("biased_word")
         assert "movslq" in wide and "8(%" in wide and "addq" not in wide, wide
         narrow = body("halfword")

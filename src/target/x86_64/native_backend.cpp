@@ -20609,10 +20609,11 @@ private:
             late(1);
         }
         if (instruction.defs.size() == 1) {
-            // A dword write can share storage with its zero extension. Keep
-            // the preference where the post-allocation pass can erase it.
+            // A dword write and a narrow load both clear the upper
+            // bits. Keep the low view available after widening it.
             if (share_dwords && op == Opcode::Zext && count == 1 &&
-                input.mode.bits == 32 && target.mode.bits == 64 && same_class(input) &&
+                ((input.mode.bits == 32 && target.mode.bits == 64) ||
+                 (input.mode.bits < 32 && target.mode.bits == 32)) && same_class(input) &&
                 class_of(target) == Class::Integer &&
                 !overwritten.contains(input.id) && !overwritten.contains(target.id))
                 add(Kind::PreserveLowBits, 0);
@@ -20717,8 +20718,13 @@ private:
                     !instruction.uses.empty() &&
                     instruction.uses.front().kind == machine::RegisterKind::Virtual &&
                     dword_writes.contains(instruction.uses.front().id);
-                select_allocation_operands(instruction, options_.peephole2 && (leaf || local_write), overwritten);
-                if (!leaf && options_.peephole2 && writes_dword_value(instruction) &&
+                const bool leaf_dword = leaf && instruction.uses.size() == 1 &&
+                    instruction.uses.front().mode.bits == 32;
+                select_allocation_operands(instruction, options_.peephole2 && (leaf_dword || local_write), overwritten);
+                const bool narrow_load = options_.optimize_for == OptimizationGoal::Speed &&
+                    (instruction.opcode == Opcode::PointerLoad || instruction.opcode == Opcode::IndexedLoad) &&
+                    instruction.defs.size() == 1 && instruction.defs.front().mode.bits < 32;
+                if (options_.peephole2 && (narrow_load || (!leaf && writes_dword_value(instruction))) &&
                     instruction.defs.front().kind == machine::RegisterKind::Virtual)
                     dword_writes.insert(instruction.defs.front().id);
                 const auto require_home = [&](machine::Register reg) {

@@ -163,8 +163,32 @@ static i32 check_address() {
     return halfword((const u8*)words, &half) != 255;
 }
 
+[[noinline, runtime_only]] global u32 dispatch(const u8 *p, u32 n) {
+    u8 x = *p;
+    u32 z = x;
+    switch (x) {
+    case 1: case 7: return z + n;
+    case 2: case 5: return z - n;
+    case 3: case 6: return z ^ n;
+    case 4: case 9: return z * n;
+    default: return z | (n + 8);
+    }
+}
+[[noinline, runtime_only]] global u32 parallel(const u16 *p, volatile u16 *q) {
+    u16 x = *p;
+    u32 z = x;
+    *q = x;
+    return z * z;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
+    u16 hi = 65535, lo = 0;
+    if (parallel(&hi, &lo) != 0xfffe0001u32 || lo != hi) return 37;
+    u8 sel = 7;
+    if (dispatch(&sel, 19) != 26) return 38;
+    sel = 255;
+    if (dispatch(&sel, 256) != 511) return 39;
     if (check_address()) return 35;
     if (check_loop()) return 34;
     u64 a[2] = {0u64, 7u64};
