@@ -3,6 +3,8 @@
 #include "target/arm/target.hpp"
 
 #include "common/options.hpp"
+#include "target/arm/assembler.hpp"
+#include "target/arm/elf.hpp"
 #include "target/arm/instructions.hpp"
 #include "target/subtarget.hpp"
 
@@ -71,6 +73,8 @@ TargetInfo make_target() {
     result.instruction_model = &instructions;
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
+    result.elf_machine = arm::em_arm;
+    result.integrated_assembler = &arm::assemble;
     return result;
 }
 

@@ -213,6 +213,7 @@ add_library(cross_targets
     src/target/aarch64/instructions.cpp
     src/target/aarch64/linker.cpp
     src/target/aarch64/target.cpp
+    src/target/arm/assembler.cpp
     src/target/arm/instructions.cpp
     src/target/arm/target.cpp
     src/target/mips/assembler.cpp
@@ -10129,6 +10130,17 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/models")
     set_tests_properties(cross_arm_models PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.model;feature.driver;diagnostics;check.compile")
+    add_test(NAME cross_arm_encodings
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/arm_forms.py" $<TARGET_FILE:cross_as>
+                "${CMAKE_SOURCE_DIR}/model/arm_instructions.xm"
+                "${CMAKE_CURRENT_BINARY_DIR}/arm/encodings" "${CROSS_LLVM_MC}")
+    set_tests_properties(cross_arm_encodings PROPERTIES
+        LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.model;check.compile")
+    add_test(NAME cross_arm_diagnostics
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/tools.py" diagnostics
+                $<TARGET_FILE:cross_as> - "${CMAKE_CURRENT_BINARY_DIR}/arm/diagnostics")
+    set_tests_properties(cross_arm_diagnostics PROPERTIES
+        LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.model;diagnostics;check.compile")
 
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
     find_program(DOLPHIN_EXECUTABLE dolphin-emu-nogui)

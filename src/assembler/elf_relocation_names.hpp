@@ -8,8 +8,7 @@
 
 namespace cross::assembler {
 
-// Relocation names accepted by the ELF64 x86/AArch64 and ELF MIPS and PowerPC
-// assemblers.
+// Relocation names accepted by the ELF assemblers.
 inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::string_view name, bool elf64) {
     struct Name { std::string_view spelling; std::uint32_t type; unsigned bits{}; };
     static constexpr Name x86_64[] = {
@@ -302,6 +301,16 @@ inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::stri
         {"R_MIPS_PC32", 248},
         {"R_MIPS_EH", 249},
     };
+    static constexpr Name arm[] = {
+        {"R_ARM_NONE", 0}, {"R_ARM_PC24", 1}, {"R_ARM_ABS32", 2}, {"R_ARM_REL32", 3},
+        {"R_ARM_ABS16", 5}, {"R_ARM_ABS8", 8}, {"R_ARM_THM_CALL", 10}, {"R_ARM_BASE_PREL", 25},
+        {"R_ARM_GOT_BREL", 26}, {"R_ARM_PLT32", 27}, {"R_ARM_CALL", 28}, {"R_ARM_JUMP24", 29},
+        {"R_ARM_THM_JUMP24", 30}, {"R_ARM_TARGET1", 38}, {"R_ARM_V4BX", 40}, {"R_ARM_TARGET2", 41},
+        {"R_ARM_PREL31", 42}, {"R_ARM_MOVW_ABS_NC", 43}, {"R_ARM_MOVT_ABS", 44},
+        {"R_ARM_MOVW_PREL_NC", 45}, {"R_ARM_MOVT_PREL", 46}, {"R_ARM_THM_MOVW_ABS_NC", 47},
+        {"R_ARM_THM_MOVT_ABS", 48}, {"R_ARM_THM_MOVW_PREL_NC", 49}, {"R_ARM_THM_MOVT_PREL", 50},
+        {"R_ARM_ABS32_NOI", 55}, {"R_ARM_REL32_NOI", 56}, {"R_ARM_GOT_PREL", 96},
+    };
     static constexpr Name powerpc[] = {
         {"BFD_RELOC_NONE", 0},
         {"R_PPC_NONE", 0},
@@ -338,6 +347,7 @@ inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::stri
     case 62: return lookup(x86_64);
     case 183: return lookup(aarch64);
     case 8: return lookup(mips);
+    case 40: return lookup(arm);
     case 20: return lookup(powerpc);
     default: return std::nullopt;
     }

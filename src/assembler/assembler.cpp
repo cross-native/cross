@@ -1551,6 +1551,7 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
         } else if ((c == '#' &&
                     (as.target_.hash_comments() ||
                      text.find_first_not_of(" \t") == index)) ||
+                   (c == '@' && as.target_.at_comments() && (!index || text[index - 1] != '\\')) ||
                    (c == '/' && !as.target_.hash_comments() &&
                     text.compare(index, 2, "//") == 0)) {
             text.resize(index);

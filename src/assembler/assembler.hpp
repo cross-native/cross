@@ -436,6 +436,8 @@ public:
     // A private label name of the target, beyond the format's `.L` (`L` in
     // Mach-O); private labels stay out of the symbol table.
     [[nodiscard]] virtual bool private_label(std::string_view) const { return false; }
+    // ARM unified syntax uses '@' for line comments.
+    [[nodiscard]] virtual bool at_comments() const { return false; }
     // Whether '#' starts a comment anywhere, as in GNU as for MIPS and x86;
     // otherwise only as the first character of a line that is not blank,
     // and "//" starts one anywhere, as in GNU as for AArch64.
