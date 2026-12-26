@@ -146,7 +146,7 @@ private:
         branch.kind = InstructionKind::ConditionalBranch;
         branch.operands.resize(target + 1);
         branch.operands[target] = machine::BlockOperand{second};
-        branch.operands.push_back(machine::BlockOperand{first});
+        branch.operands.emplace_back(machine::BlockOperand{first});
         at(id).successors = {second, first};
         if (!has_fallthrough) at(id).instructions.pop_back();
         auto insert = function_.layout.insert(function_.layout.begin() + static_cast<std::ptrdiff_t>(site.block + 1), first);
@@ -230,8 +230,8 @@ private:
                     words[2].operands = {destination};
                     words[3].operands = {resume};
                     if (state) {
-                        words[1].operands.push_back(machine::BlockOperand{*state});
-                        words[3].operands.push_back(island);
+                        words[1].operands.emplace_back(machine::BlockOperand{*state});
+                        words[3].operands.emplace_back(island);
                     }
                     code.insert(code.begin() + static_cast<std::ptrdiff_t>(index), std::make_move_iterator(words.begin()),
                                 std::make_move_iterator(words.end()));

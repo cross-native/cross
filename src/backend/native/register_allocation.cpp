@@ -688,15 +688,15 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         };
         for (auto copy : problem.copies_of[id]) {
             std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
-            std::vector<bool> own;
+            std::vector<bool> own_edges;
             for (const auto& move : problem.copies[copy]) {
                 const auto from = color_of(move.source), to = color_of(move.target);
                 if (!from || !to || *from == *to) continue;
                 edges.emplace_back(*from, *to);
-                own.push_back(move.source.value == id || move.target.value == id);
+                own_edges.push_back(move.source.value == id || move.target.value == id);
             }
             for (std::size_t edge = 0; edge < edges.size(); ++edge) {
-                if (!own[edge]) continue;
+                if (!own_edges[edge]) continue;
                 std::vector<std::uint32_t> pending{edges[edge].second};
                 std::unordered_set<std::uint32_t> seen;
                 while (!pending.empty()) {
@@ -815,7 +815,7 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
             const auto cost = [&](RegisterCandidate color) {
                 const bool tied = std::any_of(value.destructive.begin(), value.destructive.end(),
                     [&](auto other) { return assignments[other] == machine::PhysicalRegisterId{color.first}; });
-                const auto traffic = policy.price_register_saves
+                const auto save_traffic = policy.price_register_saves
                     ? splits[color.first].value_or(0) + fresh_save_cost(color) : 0;
                 const bool shares_affinity = policy.encoding_cost && std::any_of(
                     value.affinities.begin(), value.affinities.end(), [&](auto other) {
@@ -823,7 +823,7 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                     });
                 const auto edges = policy.parallel_exchange_cost ? edge_cost(id, color, !move_bytes) : 0;
                 const auto encoding = policy.encoding_cost ? policy.encoding_cost(id, color) : 0U;
-                const auto copies = move_bytes ? (edges + !tied) * move_bytes + traffic + encoding
+                const auto copies = move_bytes ? (edges + !tied) * move_bytes + save_traffic + encoding
                     : policy.parallel_exchange_cost ? edges + (!tied ? entry_edge_weight : 0)
                     : static_cast<std::uint64_t>(closes_cycle(id, color));
                 // Prefer an intact volatile or already paid color. Only
@@ -834,7 +834,7 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                 return std::tuple{rank, -static_cast<std::int64_t>(endpoint_rank(value, color.first)),
                                   !move_bytes && !policy.parallel_exchange_cost && !tied, splits_partner(color),
                                   copies, !tied,
-                                  traffic, !shares_affinity,
+                                  save_traffic, !shares_affinity,
                                   encoding};
             };
             std::vector<std::pair<decltype(cost(RegisterCandidate{})), RegisterCandidate>> ranked;
@@ -893,8 +893,8 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         assign(id, *selected);
         // Reserve a selected endpoint for the connected part of its copy
         // web before an unrelated range can take it.
-        if (!splits[selected->first] && std::ranges::any_of(value.ranked_endpoints, [&](const auto& endpoint) {
-                return endpoint.unit == selected->first && endpoint.reserve_affinities;
+        if (!splits[selected->first] && std::ranges::any_of(value.ranked_endpoints, [&](const auto& edge) {
+                return edge.unit == selected->first && edge.reserve_affinities;
             })) {
             std::vector<std::uint32_t> connected{id};
             const auto reserve = [&](std::uint32_t other) {
@@ -1369,9 +1369,9 @@ static void recolor_loop_phi_copies(machine::Function& function, const RegisterF
             }
             if (moves >= 0 || traffic.size() != edges_of[id].size()) continue;
             if (!frequency) frequency = estimated_block_frequencies(function, 1024);
-            __int128 weighted = 0;
+            __int128_t weighted = 0;
             for (const auto& [from, delta] : traffic)
-                weighted += static_cast<__int128>((*frequency)[from]) * delta;
+                weighted += static_cast<__int128_t>((*frequency)[from]) * delta;
             if (weighted >= 0) continue;
             colors[id] = color;
             function.virtual_register_assignments[id] = machine::PhysicalRegisterId{color.first};
@@ -1821,10 +1821,10 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             }
             return costs;
         };
-        const auto price = [&](const SpillCost& cost) {
+        const auto price = [&](const SpillCost& trial) {
             const auto unit = policy.frame_cost_unit;
             const auto scale = degree_traffic.empty() ? 1U : 65536U;
-            return cost.weighted + (unit ? scale * ((cost.frame_bytes + unit - 1) / unit) : 0);
+            return trial.weighted + (unit ? scale * ((trial.frame_bytes + unit - 1) / unit) : 0);
         };
         auto best = cost();
         std::vector<bool> memory_bank(best.size());

@@ -2840,7 +2840,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             ManagedSlot cell;
             cell.id = SlotId{static_cast<std::uint32_t>(function.slots.size())};
             cell.location = source.location;
-            cell.type = vector.whole ? *vector.whole : module.vector_of(lane, vector.bytes / lane_bytes);
+            cell.type = vector.whole ? *vector.whole : module.vector_of(lane, static_cast<std::uint32_t>(vector.bytes / lane_bytes));
             vector_cells.push_back(cell.id);
             cells[index].push_back({cell.id, 0, vector.bytes, false});
             if (const auto variable = variables.find(static_cast<std::uint32_t>(index)); variable != variables.end())

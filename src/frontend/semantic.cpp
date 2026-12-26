@@ -1439,9 +1439,9 @@ struct ScopedGenericBindings {
     GenericExpansionState& state;
     FunctionBindings saved;
     const FunctionBindings* previous;
-    explicit ScopedGenericBindings(GenericExpansionState& state, const FunctionBindings* bindings = nullptr)
-        : state(state), saved(std::exchange(static_cast<FunctionBindings&>(state), {})),
-          previous(std::exchange(state.record_bindings, bindings)) {}
+    explicit ScopedGenericBindings(GenericExpansionState& context, const FunctionBindings* bindings = nullptr)
+        : state(context), saved(std::exchange(static_cast<FunctionBindings&>(context), {})),
+          previous(std::exchange(context.record_bindings, bindings)) {}
     ~ScopedGenericBindings() {
         static_cast<FunctionBindings&>(state) = std::move(saved);
         state.record_bindings = previous;
@@ -6629,9 +6629,9 @@ struct EvaluationError {
     std::string message;
     std::string_view note;
 
-    EvaluationError(std::string message, std::string_view note = {})
-        : message(std::move(message)), note(note) {}
-    EvaluationError(const char* message) : message(message) {}
+    EvaluationError(std::string text, std::string_view detail = {})
+        : message(std::move(text)), note(detail) {}
+    EvaluationError(const char* text) : message(text) {}
 };
 
 template<class TypeOf>
@@ -9859,11 +9859,11 @@ public:
         const FunctionDecl* owner;
         LayoutBindings* previous;
         FunctionBindings storage;
-        LayoutBindings(Evaluator& evaluator, const FunctionDecl* owner)
-            : evaluator(evaluator), owner(owner), previous(evaluator.layout_bindings_) {
-            if (!previous || previous->owner != owner) {
-                if (owner) collect_function_types(*owner, storage);
-                evaluator.layout_bindings_ = this;
+        LayoutBindings(Evaluator& context, const FunctionDecl* function)
+            : evaluator(context), owner(function), previous(context.layout_bindings_) {
+            if (!previous || previous->owner != function) {
+                if (function) collect_function_types(*function, storage);
+                context.layout_bindings_ = this;
             }
         }
         ~LayoutBindings() { evaluator.layout_bindings_ = previous; }

@@ -2622,15 +2622,15 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             if (const auto& sections = observation.group.options.group_sections)
                 text += group_preamble(*sections);
             text += observation.assembly.body;
-            SourceManager sources;
-            const auto* listing = sources.add("<store-pack-size>", std::move(text));
+            SourceManager probe_sources;
+            const auto* listing = probe_sources.add("<store-pack-size>", std::move(text));
             assembler::CodeAndReadOnlySize result;
             assembler::Options as;
             as.compiler_output = true;
             as.code_and_read_only_size = &result;
             std::ostringstream discarded;
             Diagnostics quiet(discarded);
-            if (!target->integrated_assembler({listing}, *subtarget, as, sources, quiet)) return {};
+            if (!target->integrated_assembler({listing}, *subtarget, as, probe_sources, quiet)) return {};
             return result;
         };
         Observation packed, scalar;
@@ -2709,20 +2709,20 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             std::uint64_t bytes{};
         };
         const auto trial_options = [&](std::uint64_t budget, bool listed = false) {
-            auto options = opt;
+            auto settings = opt;
             if (opt.group_sections)
-                options.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
-            options.inline_group_growth = budget;
-            options.emit = EmitKind::Assembly;
-            options.measure_inline_sizes = true;
+                settings.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
+            settings.inline_group_growth = budget;
+            settings.emit = EmitKind::Assembly;
+            settings.measure_inline_sizes = true;
             if (resolved_text(opt, "f.incremental-cache").empty())
-                options.fit_function_cache = &*native_cache;
-            options.print_inlining = listed && opt.print_inlining;
-            options.verbose = false;
-            options.print_machine_after.clear();
-            options.call_interfaces = listed && opt.call_interfaces
+                settings.fit_function_cache = &*native_cache;
+            settings.print_inlining = listed && opt.print_inlining;
+            settings.verbose = false;
+            settings.print_machine_after.clear();
+            settings.call_interfaces = listed && opt.call_interfaces
                 ? std::make_shared<native::CallInterfaces>() : nullptr;
-            return options;
+            return settings;
         };
         const auto assembled_bytes = [&](std::string text, std::span<assembler::SymbolExtent> sizes)
             -> std::optional<std::uint64_t> {
@@ -2767,10 +2767,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         };
         const auto requested = *opt.inline_group_growth;
         const auto goal = requested - requested / 32;
-        const auto project = [](long double next, std::uint64_t lower, std::uint64_t upper) {
+        const auto project = [](long double next, std::uint64_t minimum, std::uint64_t upper) {
             const auto projected = next >= static_cast<long double>(upper)
                 ? upper : static_cast<std::uint64_t>(next);
-            return std::max(lower, projected);
+            return std::max(minimum, projected);
         };
         // Price a sparse change with paired native probes. Both sides omit
         // the same unchanged bodies and use fixed call interfaces. The
@@ -2790,13 +2790,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             DiagnosticBuffer buffer;
             Diagnostics quiet(diagnostics, buffer);
             const auto plan = [&](mir::ManagedModule& module, hir::Module& hir,
-                                  const CompilerOptions& options, mir::InlineBudgetUsage* usage) {
+                                  const CompilerOptions& settings, mir::InlineBudgetUsage* usage) {
                 for (auto& body : module.functions)
                     body.interface_registers = backend->interface_registers();
                 module.fit_cache = &*fit_cache;
-                mir::inline_calls(module, hir, *subtarget, options, quiet, &lowered.data,
+                mir::inline_calls(module, hir, *subtarget, settings, quiet, &lowered.data,
                     [&](const hir::Function& callee) {
-                        return backend->call_transport(hir, *subtarget, options, callee);
+                        return backend->call_transport(hir, *subtarget, settings, callee);
                     }, usage);
                 mir::discard_unreferenced_functions(module, hir, lowered.data);
             };
@@ -2844,30 +2844,30 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             prune(zero, zero_hir);
 
             const auto probe = [&](mir::ManagedModule module, hir::Module hir,
-                                   CompilerOptions& options) -> std::optional<std::uint64_t> {
+                                   CompilerOptions& settings) -> std::optional<std::uint64_t> {
                 if (module.functions.empty()) return 0;
-                options.ipa_ra = false;
-                options.ipa_vrp = false;
-                options.private_abi = false;
-                options.ipa_cp_clone = false;
-                options.debug_info.reset();
-                if (options.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
+                settings.ipa_ra = false;
+                settings.ipa_vrp = false;
+                settings.private_abi = false;
+                settings.ipa_cp_clone = false;
+                settings.debug_info.reset();
+                if (settings.jobs != 1) hir.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
                 hir.index_names();
-                fit_cache->trial(*options.inline_group_growth, true);
-                mir::optimize_after_inlining(module, hir, *subtarget, options, quiet, &lowered.data);
-                if (sample_profile) mir::assign_discriminators(module, options.jobs);
+                fit_cache->trial(*settings.inline_group_growth, true);
+                mir::optimize_after_inlining(module, hir, *subtarget, settings, quiet, &lowered.data);
+                if (sample_profile) mir::assign_discriminators(module, settings.jobs);
                 {
                     mir::FitCache::Observation observation(*fit_cache, "abi", module, hir);
                     if (quiet.errors() ||
-                        !backend->prepare_managed(module, hir, *subtarget, options, quiet))
+                        !backend->prepare_managed(module, hir, *subtarget, settings, quiet))
                         return std::nullopt;
                 }
                 if (target->round_overaligned_locals)
                     mir::round_overaligned_slots(module, hir, *subtarget);
-                native::DebugFiles files(options, unit_names.size() > 1, false);
-                native::DebugInfo debug(options, hir, module, group.program, *subtarget, files);
+                native::DebugFiles files(settings, unit_names.size() > 1, false);
+                native::DebugInfo debug(settings, hir, module, group.program, *subtarget, files);
                 auto assembly = backend->emit_managed_assembly(
-                    module, hir, *subtarget, options, debug, quiet);
+                    module, hir, *subtarget, settings, debug, quiet);
                 if (quiet.errors()) return std::nullopt;
                 std::vector<assembler::SymbolExtent> sizes;
                 for (const auto& body : assembly.functions)
@@ -2879,7 +2879,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 const mir::AssemblyBundle raw_assembly;
                 const codegen::ModuleView view{hir, lowered.data, module, lowered.raw, raw_assembly};
                 assembly.header += native::emit_module_assembly(
-                    view, std::move(assembly.functions), *subtarget, options, quiet);
+                    view, std::move(assembly.functions), *subtarget, settings, quiet);
                 if (quiet.errors()) return std::nullopt;
                 return assembled_bytes(std::move(assembly.header), sizes);
             };

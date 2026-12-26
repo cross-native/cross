@@ -109,7 +109,7 @@ struct Link::OutputState {
         Placement::Item* native{};
     };
 
-    explicit OutputState(Link& link) : link(link) {}
+    explicit OutputState(Link& output) : link(output) {}
 
     Link& link;
     std::map<std::string, std::unique_ptr<Link>> scopes;

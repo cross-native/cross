@@ -441,9 +441,9 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
             return std::nullopt;
         }
         if (!rule->merge_banks.empty() && !result.pieces.empty()) {
-            const auto requires_full_chunk = [&](const AbiRegisterBank* bank) {
-                return bank && std::ranges::find(
-                    rule->merge_full_chunk_banks, bank->canonical_name) !=
+            const auto requires_full_chunk = [&](const AbiRegisterBank* register_bank) {
+                return register_bank && std::ranges::find(
+                    rule->merge_full_chunk_banks, register_bank->canonical_name) !=
                     rule->merge_full_chunk_banks.end();
             };
             // A single wide child (notably a fixed vector) already names one

@@ -139,7 +139,7 @@ private:
             } else {
                 instruction.opcode = bytes == 1 ? Opcode::Store8 : bytes == 2 ? Opcode::Store16
                     : bytes == 4 ? Opcode::Store32 : bytes == 8 ? Opcode::Store64 : Opcode::Store128;
-                instruction.operands.insert(instruction.operands.begin(), reg(value));
+                instruction.operands.emplace(instruction.operands.begin(), reg(value));
             }
             frame_access(instruction, bytes);
             return;
@@ -154,7 +154,7 @@ private:
         instruction.operands = {reg(from)};
         if (to.mode.bits > 64) {
             instruction.opcode = Opcode::VectorMov;
-            instruction.operands.push_back(imm(1));
+            instruction.operands.emplace_back(imm(1));
         } else {
             instruction.opcode = vector_register(to.id) || vector_register(from.id) ? Opcode::Fmov : Opcode::Mov;
         }

@@ -670,17 +670,17 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
                 auto& program = plan.programs[index];
                 program.code.resize(3);
                 const auto dst = compare.defs.front();
-                const auto gpr = [](unsigned id) {
-                    return machine::Register::physical_register({id}, machine::i32);
+                const auto gpr = [](unsigned number) {
+                    return machine::Register::physical_register({number}, machine::i32);
                 };
                 const auto t0 = gpr(staging_gpr(function, compare, 0).value);
                 const auto t1 = gpr(staging_gpr(function, compare, 1).value);
                 // MTC1 and the conversion can both write the destination.
                 // A double conversion also keeps the low bit separately.
-                const auto fp = [&](unsigned id, machine::IntegerMode mode) {
-                    machine::PhysicalRegisterId unit{fpr_physical_base + id};
+                const auto fp = [&](unsigned number, machine::IntegerMode mode) {
+                    machine::PhysicalRegisterId unit{fpr_physical_base + number};
                     if (hir_.function(function.source).naked) {
-                        if (id == 4 && dst.mode.bits > 32)
+                        if (number == 4 && dst.mode.bits > 32)
                             unit = *expansion_scratch(function, compare, machine::VirtualRegisterClass::Floating, 0);
                         else unit = dst.kind == machine::RegisterKind::Physical ? machine::PhysicalRegisterId{dst.id}
                             : *machine::storage_register(function, dst.id);

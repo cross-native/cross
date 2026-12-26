@@ -1847,11 +1847,11 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
             for (const auto& alt : entry.x86->alternatives) shipped.insert(alt.mnemonic);
             if (spelled_entry(table, entry).x86->encoding) shipped.insert(entry.mnemonic);
         }
-        const auto spelled = [&](const auto& names, std::string_view name) {
-            if (names.contains(name) || x86_64::assembler_alias(name)) return true;
+        const auto spelled = [&](const auto& known, std::string_view name) {
+            if (known.contains(name) || x86_64::assembler_alias(name)) return true;
             if (name.size() < 2) return false;
             const auto base = name.substr(0, name.size() - 1);
-            if (!names.contains(base)) return false;
+            if (!known.contains(base)) return false;
             if (x86_64::mnemonic_suffix(name.back())) return true;
             return (name.back() == 'x' || name.back() == 'y' || name.back() == 'z') &&
                 std::ranges::any_of(table.x86_forms(base), [](const auto& item) {

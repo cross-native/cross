@@ -166,8 +166,8 @@ struct CompressedPc {
 
 std::optional<CompressedPc> compressed_pc(unsigned kind) {
     using compressed::Field;
-    const auto imm = [](Field kind, unsigned bits, unsigned scale) {
-        return compressed::Operand{.field = kind, .bits = bits, .scale = scale};
+    const auto imm = [](Field field, unsigned bits, unsigned scale) {
+        return compressed::Operand{.field = field, .bits = bits, .scale = scale};
     };
     if (kind >= fixup_mips16_slot_pc8 && kind <= fixup_mips16_slot_pc5_double + 1) {
         const auto form = (kind - fixup_mips16_slot_pc8) / 2;
@@ -356,7 +356,7 @@ struct Interlocks {
 
 // Features as bits by mips::Feature, the order of the target's feature
 // table.
-using FeatureBits = unsigned __int128;
+using FeatureBits = __uint128_t;
 static_assert(static_cast<unsigned>(Feature::Count) <= 128);
 
 constexpr FeatureBits bit(Feature feature) {
@@ -3384,9 +3384,9 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
             case Field::Jump:
             case Field::Exchange:
                 if (operand.relocation) return {};
-                fix = m16 ? (field.field == Field::Exchange ? fixup_mips16_jalx
+                fix = m16 ? (field.field == Field::Exchange ? static_cast<unsigned>(fixup_mips16_jalx)
                                                            : fixup_compressed_reloc + r_mips16_26)
-                           : field.field == Field::Exchange ? fixup_micro_jalx
+                           : field.field == Field::Exchange ? static_cast<unsigned>(fixup_micro_jalx)
                              : fixup_compressed_reloc + r_micromips_26_s1;
                 break;
             case Field::Branch:
@@ -3394,7 +3394,7 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
                 result.pc_relative = true;
                 if (m16) {
                     fix = form.extended ? fixup_compressed_reloc + r_mips16_pc16_s1
-                        : field.bits == 8 ? fixup_mips16_b8 : fixup_mips16_b11;
+                        : static_cast<unsigned>(field.bits == 8 ? fixup_mips16_b8 : fixup_mips16_b11);
                 } else {
                     fix = fixup_compressed_reloc + (field.bits == 7 ? r_micromips_pc7_s1
                         : field.bits == 10 ? r_micromips_pc10_s1 : field.bits == 21 ? r_micromips_pc21_s1
@@ -3481,9 +3481,9 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
         result.word = *word;
         return result;
     };
-    const auto short_gp = [&](const Match& match) {
-        return size == 0 && match.fixup &&
-               match.fixup->kind == fixup_compressed_reloc + r_micromips_gprel7_s2;
+    const auto short_gp = [&](const Match& candidate) {
+        return size == 0 && candidate.fixup &&
+               candidate.fixup->kind == fixup_compressed_reloc + r_micromips_gprel7_s2;
     };
     std::optional<Match> chosen;
     std::optional<std::pair<std::uint32_t, std::uint16_t>> longer;

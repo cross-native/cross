@@ -302,7 +302,7 @@ void expand(machine::Function& function, const hir::Module& module, std::size_t 
     jump.operands.push_back(machine::RegisterOperand{target});
     jump.uses = {target};
     for (const auto destination : destinations) {
-        jump.operands.push_back(machine::BlockOperand{destination});
+        jump.operands.emplace_back(machine::BlockOperand{destination});
     }
     body.push_back(std::move(jump));
     auto& dispatch_block = function.blocks[dispatch_index];

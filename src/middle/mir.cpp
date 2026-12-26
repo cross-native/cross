@@ -3533,8 +3533,8 @@ private:
         const auto scaled_index = convert_integer(UInt128{value.integer},
                                                   {bits, signed_type(hir_, value.type)}, iptr);
         const auto integer = convert_integer(scaled_index, iptr, {64, true}).low;
-        const auto start = static_cast<__int128>(*offset) +
-                           static_cast<__int128>(static_cast<std::int64_t>(integer)) * *stride;
+        const auto start = static_cast<__int128_t>(*offset) +
+                           static_cast<__int128_t>(static_cast<std::int64_t>(integer)) * *stride;
         if (start < 0 || start > std::numeric_limits<std::int64_t>::max()) return std::nullopt;
         return static_cast<std::uint64_t>(start);
     }
@@ -4174,8 +4174,8 @@ private:
                 continue;
             }
             // Each copy of a repeated region is `stride` bytes after the last.
-            repeat(region.count, 2, [&](ValueId index) {
-                const auto extra = integer_binary(BinaryOperation::Multiply, uptr, index,
+            repeat(region.count, 2, [&](ValueId element) {
+                const auto extra = integer_binary(BinaryOperation::Multiply, uptr, element,
                                                   constant(region.stride, uptr, location), location);
                 copy(region, extra, aligned(source->alignment, region.stride),
                      aligned(item.alignment, region.stride));
@@ -7885,7 +7885,7 @@ private:
         const bool signed_right = operation == ShiftRightSigned;
         const auto type = *hir_.builtin(bits == 64 ? (signed_right ? BuiltinType::I64 : BuiltinType::U64)
                                                   : (signed_right ? BuiltinType::I32 : BuiltinType::U32));
-        BinaryOperation opcode;
+        BinaryOperation opcode{};
         switch (operation) {
         case Add: opcode = BinaryOperation::Add; break;
         case Subtract: opcode = BinaryOperation::Subtract; break;
@@ -13185,11 +13185,11 @@ struct CallBinder {
     std::optional<ConstantObjects> objects{};
     bool enabled{};
 
-    CallBinder(const ManagedModule& module, const hir::Module& hir_module, const Subtarget& subtarget,
-               const CompilerOptions& options, const data::Module* data_module)
-        : hir_module(hir_module), subtarget(subtarget), options(options),
-          enabled(options.tree_ccp && std::ranges::any_of(module.functions, has_indirect_calls)) {
-        if (enabled && data_module) objects.emplace(hir_module, *data_module, options);
+    CallBinder(const ManagedModule& module, const hir::Module& hir, const Subtarget& target,
+               const CompilerOptions& settings, const data::Module* data_module)
+        : hir_module(hir), subtarget(target), options(settings),
+          enabled(settings.tree_ccp && std::ranges::any_of(module.functions, has_indirect_calls)) {
+        if (enabled && data_module) objects.emplace(hir, *data_module, settings);
     }
 
     // Returns the functions that calls of `function` name from now on.
@@ -13298,7 +13298,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         bool indirect{};
         bool bound{};
 
-        Caller(ManagedFunction& body, std::ptrdiff_t size) : body(body), size(size) {}
+        Caller(ManagedFunction& function, std::ptrdiff_t estimate) : body(function), size(estimate) {}
     };
     struct Candidate {
         std::size_t caller{};
@@ -13479,9 +13479,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         };
         const auto required = [&](const ManagedValue& value) {
             if (value.kind != ValueKind::Call || !value.callee || value.bound) return false;
-            const auto& entity = hir_module.function(*value.callee);
-            return has_function_attribute(entity, "always_inline") ||
-                   (naked && has_function_attribute(entity, "raw_inline"));
+            const auto& called_function = hir_module.function(*value.callee);
+            return has_function_attribute(called_function, "always_inline") ||
+                   (naked && has_function_attribute(called_function, "raw_inline"));
         };
         // A required call introduced at this site cannot target a function
         // already on the resulting inline chain.
@@ -21704,15 +21704,15 @@ bool if_convert_one_diamond(ManagedFunction& function,
         BinaryOperation operation;
         bool on_true;
     };
-    const auto conditional_step = [&](hir::TypeId type, ValueId truth, ValueId falsity)
+    const auto conditional_step = [&](hir::TypeId type, ValueId yes, ValueId no)
         -> std::optional<ConditionalStep> {
         if (function.values[condition.value].type != hir_module.builtin(BuiltinType::Bool) ||
             !integer_type(hir_module, type) || type_bits(hir_module, type) > hir_module.address_bits ||
             subtarget.select_cost({type_bits(hir_module, type), false, false}))
             return std::nullopt;
         for (const bool on_true : {true, false}) {
-            const auto base = on_true ? falsity : truth;
-            const auto& step = function.values[(on_true ? truth : falsity).value];
+            const auto base = on_true ? no : yes;
+            const auto& step = function.values[(on_true ? yes : no).value];
             if (step.kind != ValueKind::Binary || step.type != type ||
                 (step.binary != BinaryOperation::Add && step.binary != BinaryOperation::Subtract))
                 continue;
@@ -23447,8 +23447,8 @@ public:
                 if (!reg || (modeled_ && reg->register_class != banks_[bank].register_class) ||
                     !subtarget.supports_registry_feature(reg->feature) ||
                     (abi && register_reserved(target_, options, *abi, name))) continue;
-                const auto reserved = [&](std::string_view name) {
-                    const auto* other = find_register(target_, name);
+                const auto reserved = [&](std::string_view symbol) {
+                    const auto* other = find_register(target_, symbol);
                     return other && other->storage == reg->storage;
                 };
                 if (std::any_of(options.data_bases.begin(), options.data_bases.end(),
@@ -25449,9 +25449,9 @@ bool move_loop_invariants(ManagedFunction& function,
                 if (samples.empty()) return false;
                 const auto source = definition_block[root.value]->value;
                 const auto original = samples[source].executions;
-                const auto entered = samples[loop.preheader.value].executions;
-                if (original <= entered) return false;
-                auto saved = original - entered;
+                const auto entries = samples[loop.preheader.value].executions;
+                if (original <= entries) return false;
+                auto saved = original - entries;
                 for (const auto block : loop.blocks) {
                     if (block_peaks[block][bank] + added[bank] < cap[bank]) continue;
                     const auto count = samples[block].executions;
@@ -26649,10 +26649,10 @@ bool promote_carried_loop_load(
             }
             std::vector<Guard> conditions;
             if (from != entry || !first_enters) {
-                for (const auto& test : tests) {
-                    const auto value = address.on_edge(test.value, from, to);
+                for (const auto& predicate : tests) {
+                    const auto value = address.on_edge(predicate.value, from, to);
                     if (!value) return false;
-                    conditions.push_back({*value, test.when_true});
+                    conditions.push_back({*value, predicate.when_true});
                 }
             }
             const auto& source = function.blocks[from.value];
@@ -26688,8 +26688,8 @@ bool promote_carried_loop_load(
             if ((from != entry && !outermost_edge(from, to)) || labeled[from.value] ||
                 !std::ranges::all_of(translated, [&](ValueId root) {
                     return address.available(root, from, dominators);
-                }) || !std::ranges::all_of(conditions, [&](const Guard& test) {
-                    return address.available(test.value, from, dominators);
+                }) || !std::ranges::all_of(conditions, [&](const Guard& predicate) {
+                    return address.available(predicate.value, from, dominators);
                 })) return false;
             const auto runs = edge_frequency(from, to);
             added = add(added, UInt128{runs});
@@ -26773,11 +26773,11 @@ bool promote_carried_loop_load(
                         function.values.push_back(std::move(zero));
                     }
                     std::unordered_map<std::uint32_t, ValueId> formed;
-                    const auto append_test = [&](ManagedValue test) {
-                        test.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-                        const auto result = test.id;
+                    const auto append_test = [&](ManagedValue condition) {
+                        condition.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                        const auto result = condition.id;
                         function.blocks[incoming.value].values.push_back(result);
-                        function.values.push_back(std::move(test));
+                        function.values.push_back(std::move(condition));
                         return result;
                     };
                     std::optional<ValueId> predicate;
@@ -27604,7 +27604,7 @@ BlockId branch_for_select(detail::LoopBuilder& builder, BlockId head, ValueId fi
 bool floating_placement_fits(const ManagedFunction& function, const hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              BlockId owner, PressureJoin join,
-                             std::optional<unsigned __int128> spill_budget) {
+                             std::optional<__uint128_t> spill_budget) {
     const RegisterBudget budget(function, module, subtarget, options, 0, std::nullopt, true);
     if (!budget.modeled()) return false;
     const auto live = block_liveness(function);
@@ -27770,7 +27770,7 @@ bool distribute_floating_operations(ManagedFunction& function, const ManagedModu
             const auto kind = function.values[id.value].kind;
             return kind != ValueKind::Binary && kind != ValueKind::Cast;
         });
-        using Cost = unsigned __int128;
+        using Cost = __uint128_t;
         Cost saved = 0, added = 0;
         const auto frequency = select ? std::vector<std::uint64_t>{}
             : block_frequencies(managed, function, module, branch_certain);
@@ -30696,22 +30696,22 @@ bool reduce_affine_address_inductions(
                         // An address already formed on entry needs no guard,
                         // including when the first index test fails.
                         if (group.scale == 1 && index_bits == hir_module.address_bits) {
-                            auto start = initial_id;
-                            const auto& initial = function.values[start.value];
+                            auto first = initial_id;
+                            const auto& initial = function.values[first.value];
                             if (group.anchor != 0 && initial.kind == ValueKind::Binary &&
                                 initial.operands.size() == 2 &&
                                 ((initial.binary == BinaryOperation::Subtract &&
                                   signed_constant(initial.operands[1]) == group.anchor) ||
                                  (initial.binary == BinaryOperation::Add &&
                                   signed_constant(initial.operands[1]) == -group.anchor))) {
-                                start = initial.operands[0];
+                                first = initial.operands[0];
                             }
-                            if (group.anchor == 0 || start != initial_id) {
+                            if (group.anchor == 0 || first != initial_id) {
                                 for (const auto id : function.blocks[loop.preheader.value].values) {
                                     const auto& address = function.values[id.value];
                                     if (address.kind == ValueKind::IndexedAddress &&
                                         address.type == group.pointer_type && address.operands.size() == 2 &&
-                                        address.operands[0] == group.base && address.operands[1] == start) {
+                                        address.operands[0] == group.base && address.operands[1] == first) {
                                         group.start_address = id;
                                         break;
                                     }
@@ -33013,10 +33013,10 @@ bool factor_loop_address_bases(ManagedFunction& function,
                         const auto word = *module.builtin(BuiltinType::Uptr);
                         const auto bits_of = [&](ValueId operand) {
                             if (function.values[operand.value].type == word) return operand;
-                            const auto bits = append(make_cast(function, module, word,
+                            const auto word_bits = append(make_cast(function, module, word,
                                 CastOperation::Reinterpret, operand), loop.preheader);
-                            preheader.push_back(bits);
-                            return bits;
+                            preheader.push_back(word_bits);
+                            return word_bits;
                         };
                         const auto origin = bits_of(base);
                         const auto bias = bits_of(offset);
@@ -33900,9 +33900,9 @@ std::optional<UInt128> decided_constant_read(
                 ? std::max<std::uint64_t>(
                       1, storage_size(hir_module, *type.pointee, target))
                 : 1U;
-        const auto sum = static_cast<__int128>(offset) +
-                         static_cast<__int128>(*value) *
-                             static_cast<__int128>(stride);
+        const auto sum = static_cast<__int128_t>(offset) +
+                         static_cast<__int128_t>(*value) *
+                             static_cast<__int128_t>(stride);
         if (sum < std::numeric_limits<std::int64_t>::min() ||
             sum > std::numeric_limits<std::int64_t>::max()) {
             return false;
@@ -35069,7 +35069,7 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
                 if (to.predecessors.size() != 1) continue;
                 const auto n = std::min(total, counts[to.id.value].executions);
                 const auto probability = static_cast<std::uint64_t>(
-                    static_cast<unsigned __int128>(n) * branch_certain / total);
+                    static_cast<__uint128_t>(n) * branch_certain / total);
                 return i == 0 ? probability : branch_certain - probability;
             }
         }
@@ -35180,7 +35180,7 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
         if (!specializes && (growth > fetch || !calls || entries / 2 < calls)) return false;
         if (entries < calls) {
             const auto frequency = static_cast<std::uint64_t>(
-                static_cast<unsigned __int128>(entries) * branch_certain / calls);
+                static_cast<__uint128_t>(entries) * branch_certain / calls);
             expected = apply_branch_probability(expected, frequency);
         }
     }
@@ -35189,7 +35189,7 @@ bool profitable_exit_copies(const ManagedFunction& function, const ManagedFuncti
     const auto extra_tests = new_tests - std::min(old_tests, new_tests);
     const auto prediction_cost = growth ? extra_tests * branch * branch_certain : 0;
     return expected > prediction_cost &&
-        static_cast<unsigned __int128>(expected - prediction_cost) * fetch > growth * branch_certain;
+        static_cast<__uint128_t>(expected - prediction_cost) * fetch > growth * branch_certain;
 }
 
 // Combine the constant parts of a specialized unsigned index within its

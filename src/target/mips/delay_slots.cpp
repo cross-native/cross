@@ -550,7 +550,7 @@ bool FunctionPlanner::short_epilogue(const machine::Function& function) const {
     if (!options_.reorder_blocks || options_.optimize_for == OptimizationGoal::Debug ||
         !function.frame.program || pinned_frame(function)) return false;
     const auto& code = function.frame.program->epilogue;
-    unsigned words = 2;
+    std::size_t words = 2;
     for (const auto& value : code) {
         const auto& effect = *value.frame_effect;
         words += effect.operation == machine::FrameOperation::Restore
@@ -579,7 +579,7 @@ std::vector<bool> FunctionPlanner::price_epilogue_copies(
     }
     // A local return and a jump to the shared return each issue a transfer
     // and its slot. Each extra restore adds one word to the local return.
-    unsigned growth = 0;
+    std::size_t growth = 0;
     for (const auto& op : function.frame.program->epilogue) {
         if (op.opcode != Opcode::FrameAdjust) {
             growth += std::max<std::size_t>(1, op.frame_effect->transfers.size());
@@ -1895,7 +1895,7 @@ std::optional<std::uint64_t> FunctionPlanner::previous_element_load(
         const auto& seen = *prior.memory;
         if (!seen.size || seen.size * 8 != prior.defs.front().mode.bits ||
             seen.size % wanted.size != 0) return false;
-        const auto delta = static_cast<__int128>(displacement(load)) - displacement(prior);
+        const auto delta = static_cast<__int128_t>(displacement(load)) - displacement(prior);
         if (delta % wanted.size != 0) return false;
         if (delta >= 0 && delta + wanted.size <= seen.size) return true;
         const auto& x = wanted.address;
@@ -1904,11 +1904,11 @@ std::optional<std::uint64_t> FunctionPlanner::previous_element_load(
             wanted.sharing->placement && !wanted.sharing->placement->loose &&
             wanted.record_offset && seen.record_offset &&
             x.base == y.base && x.id == y.id && x.index == y.index && x.scale == y.scale &&
-            delta == static_cast<__int128>(x.offset) - y.offset &&
-            delta == static_cast<__int128>(*wanted.record_offset) - *seen.record_offset &&
-            static_cast<__int128>(*wanted.record_offset) + wanted.size <=
+            delta == static_cast<__int128_t>(x.offset) - y.offset &&
+            delta == static_cast<__int128_t>(*wanted.record_offset) - *seen.record_offset &&
+            static_cast<__int128_t>(*wanted.record_offset) + wanted.size <=
                 wanted.sharing->placement->size &&
-            static_cast<__int128>(*seen.record_offset) + seen.size <=
+            static_cast<__int128_t>(*seen.record_offset) + seen.size <=
                 wanted.sharing->placement->size;
     };
     const auto barrier = [&](const machine::Instruction& op) {
@@ -1927,7 +1927,7 @@ std::optional<std::uint64_t> FunctionPlanner::previous_element_load(
         for (auto next = at->instructions.rbegin() + 1; next != at->instructions.rend(); ++next) {
             if (barrier(*next)) return std::nullopt;
             if (covers(*next)) {
-                const auto delta = static_cast<__int128>(displacement(load)) - displacement(*next);
+                const auto delta = static_cast<__int128_t>(displacement(load)) - displacement(*next);
                 return static_cast<std::uint64_t>(delta < 0 ? -delta : delta);
             }
             if (!no_output_prefix(function, *next) &&
@@ -2280,7 +2280,7 @@ machine::Instruction FunctionPlanner::moved_delay_instruction(
     if (immediate) {
         *immediate = moved;
     } else {
-        result.operands.push_back(moved);
+        result.operands.emplace_back(moved);
     }
     return result;
 }

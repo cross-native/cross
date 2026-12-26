@@ -16721,8 +16721,8 @@ private:
                 return std::nullopt;
             }
             const auto displacement =
-                static_cast<__int128>(constant->second) *
-                static_cast<__int128>(scale->value);
+                static_cast<__int128_t>(constant->second) *
+                static_cast<__int128_t>(scale->value);
             if (displacement < std::numeric_limits<std::int32_t>::min() ||
                 displacement > std::numeric_limits<std::int32_t>::max()) {
                 return std::nullopt;
@@ -16760,7 +16760,7 @@ private:
                     const auto& definition = *address->second;
                     const auto bytes = offset(definition);
                     if (!bytes) break;
-                    const auto sum = static_cast<__int128>(displacement) + *bytes;
+                    const auto sum = static_cast<__int128_t>(displacement) + *bytes;
                     if (sum < std::numeric_limits<std::int32_t>::min() ||
                         sum > std::numeric_limits<std::int32_t>::max()) {
                         break;
@@ -17305,9 +17305,9 @@ private:
                                        std::numeric_limits<std::int32_t>::max())) {
                     continue;
                 }
-                const __int128 elements = static_cast<std::int64_t>(immediate->value);
+                const __int128_t elements = static_cast<std::int64_t>(immediate->value);
                 auto displacement = (additive.opcode == Opcode::SubImm ? -elements : elements) *
-                                    static_cast<__int128>(scale->value);
+                                    static_cast<__int128_t>(scale->value);
                 // A fused address can already have a displacement,
                 // including an explicit zero for a non-natural scale.
                 const auto slot = indexed_store ? 4U : 3U;
@@ -17361,7 +17361,7 @@ private:
     // With three parts LEA is shorter than two instructions, but no faster on
     // several processors.
     void fold_address_index_offsets() {
-        std::unordered_map<std::uint32_t, std::pair<machine::Register, __int128>> sums;
+        std::unordered_map<std::uint32_t, std::pair<machine::Register, __int128_t>> sums;
         for (const auto& block : current_.blocks) {
             for (const auto& add : block.instructions) {
                 if ((add.opcode != Opcode::AddImm && add.opcode != Opcode::SubImm) || add.patch ||
@@ -17370,7 +17370,7 @@ private:
                     add.uses[0].mode != machine::i64) continue;
                 const auto* literal = std::get_if<machine::ImmediateOperand>(&add.operands[1]);
                 if (!literal) continue;
-                const __int128 bytes = static_cast<std::int64_t>(literal->value);
+                const __int128_t bytes = static_cast<std::int64_t>(literal->value);
                 sums[add.defs[0].id] = {add.uses[0], add.opcode == Opcode::SubImm ? -bytes : bytes};
             }
         }
@@ -17383,7 +17383,7 @@ private:
                 const auto* scale = std::get_if<machine::ImmediateOperand>(&address.operands[2]);
                 if (sum == sums.end() || !scale || !std::has_single_bit(scale->value) || scale->value > 8) continue;
                 const auto [index, elements] = sum->second;
-                const auto bytes = elements * static_cast<__int128>(scale->value);
+                const auto bytes = elements * static_cast<__int128_t>(scale->value);
                 if (bytes < std::numeric_limits<std::int32_t>::min() ||
                     bytes > std::numeric_limits<std::int32_t>::max()) continue;
                 address.uses[1] = index;
@@ -20320,14 +20320,14 @@ private:
                 const auto temp = [&] { return integer_temporary(machine::i64, op.location); };
                 const auto emit = [&](Opcode opcode, machine::Register result,
                                       std::initializer_list<machine::Register> uses,
-                                      std::optional<std::uint64_t> immediate = {}) {
+                                      std::optional<std::uint64_t> immediate_value = {}) {
                     auto step = target_instruction(opcode, op.location);
                     step.inline_site = op.inline_site;
                     step.debug_state = op.debug_state;
                     step.defs = {result};
                     step.uses = uses;
                     for (auto reg : uses) step.operands.push_back(register_operand(reg));
-                    if (immediate) step.operands.push_back(immediate_operand(*immediate, 0, machine::i64, true));
+                    if (immediate_value) step.operands.push_back(immediate_operand(*immediate_value, 0, machine::i64, true));
                     code.push_back(std::move(step));
                 };
                 const auto extended = temp();
@@ -23446,7 +23446,7 @@ private:
                 }
                 return {};
             };
-            auto problem = native::build_allocation_problem(current_, file, policy);
+            auto allocation = native::build_allocation_problem(current_, file, policy);
             std::vector<std::uint64_t> frequencies;
             const auto move = subtarget_.instruction_cost(Instruction::Movq);
             const auto push = find_instruction_cost(subtarget_.target(), "pushq");
@@ -23454,15 +23454,15 @@ private:
             if (push && pop && !dynamic_stack && !realigned_stack &&
                 options_.shrink_wrap && options_.shrink_wrap_separate &&
                 options_.optimize_for == OptimizationGoal::Speed &&
-                !problem.calls.empty() && !current_.frame.elide_incoming_saves && move.available) {
+                !allocation.calls.empty() && !current_.frame.elide_incoming_saves && move.available) {
                 // A frame save runs on entry and on one exit. A caller save
                 // pays the reload latency but only on paths through the call.
                 frequencies = native::estimated_block_frequencies(current_, 65536);
                 policy.cheaper_split = [&](std::uint32_t id, native::RegisterCandidate color) {
                     if (!general(id)) return false;
                     std::uint64_t calls = 0;
-                    for (const auto index : problem.values[id].calls) {
-                        const auto& call = problem.calls[index];
+                    for (const auto index : allocation.values[id].calls) {
+                        const auto& call = allocation.calls[index];
                         if (!call.preservation.preserves(color, current_.virtual_registers[id].bits))
                             calls += frequencies[call.block];
                     }
@@ -23475,7 +23475,7 @@ private:
             std::vector<std::uint64_t> integer_home_bytes(count);
             // Settling scratch conflicts consumes these effects and may
             // repeat allocation. Keep them for the final recoloring test.
-            const auto home_effects = problem.home_effects;
+            const auto home_effects = allocation.home_effects;
             if (for_size && !preserved_integer_colors.empty()) {
                 // Count each operand once per instruction. Homes used directly
                 // by an instruction only add the address bytes, while a
@@ -23558,7 +23558,7 @@ private:
             }
             shared_gpr_ranges_.assign(count, false);
             for (std::uint32_t id = 0; id < count; ++id) {
-                auto& value = problem.values[id];
+                auto& value = allocation.values[id];
                 const bool integer = general(id);
                 if (!eligible[id]) {
                     value.active = false;
@@ -23571,7 +23571,7 @@ private:
                     // x86 SIMD expansions already supply the physical
                     // exclusions, including their legal scratch endpoints.
                     value.forbidden = file.reserved;
-                    if (!problem.reservations.empty()) value.forbidden.unite(problem.reservations[id]);
+                    if (!allocation.reservations.empty()) value.forbidden.unite(allocation.reservations[id]);
                     // Selected code can retain homes for unused SIMD ranges;
                     // give those ranges a color as the local selector did.
                     value.active = true;
@@ -23614,7 +23614,7 @@ private:
                 // A split stores and reloads the home at each call.
                 if (literal || ((!policy.call_split || !integer) && value.uses + 1 < 2 * value.calls.size())) {
                     std::erase_if(value.candidates, [&](auto color) {
-                        return problem.needs_call_split(id, color, current_.virtual_registers[id].bits) &&
+                        return allocation.needs_call_split(id, color, current_.virtual_registers[id].bits) &&
                                (literal || !policy.cheaper_split || !policy.cheaper_split(id, color));
                     });
                 }
@@ -23644,8 +23644,8 @@ private:
             };
             policy.split_cost = [&](std::uint32_t id, native::RegisterCandidate color) -> std::uint64_t {
                 std::uint64_t cost = 0;
-                for (const auto index : problem.values[id].calls) {
-                    const auto& call = problem.calls[index];
+                for (const auto index : allocation.values[id].calls) {
+                    const auto& call = allocation.calls[index];
                     if (call.preservation.preserves(color, current_.virtual_registers[id].bits)) continue;
                     const auto depth = block_loop_depth[current_.blocks[call.block].id.value];
                     cost += for_size ? (general(id) ? 10U : 12U)
@@ -23653,25 +23653,25 @@ private:
                 }
                 return cost;
             };
-            (void)native::color_registers(current_, file, own, policy, problem);
+            (void)native::color_registers(current_, file, own, policy, allocation);
             for (const auto& block : current_.blocks)
                 for (const auto& value : block.instructions)
                     for (const auto reg : value.defs)
                         if (reg.kind == machine::RegisterKind::Virtual) defining[reg.id] = &value;
             const auto can_recolor = [&](std::uint32_t member, auto old, auto color,
                                          std::optional<std::uint32_t> join) {
-                const auto& candidate = problem.values[member];
+                const auto& candidate = allocation.values[member];
                 if (!eligible[member] || !general(member) || !defining[member] ||
                     is_phi(*defining[member]) || parameter_endpoints[member] ||
                     fixed_result_endpoints[member] || fixed_argument_endpoints[member] ||
                     direct_return_endpoints[member] || !candidate.backedges.empty() ||
                     !candidate.endpoints.empty() || !candidate.ranked_endpoints.empty() ||
                     std::ranges::any_of(candidate.forward_phis, [&](auto phi) { return phi != join; }) ||
-                    (!problem.reservations.empty() && problem.reservations[member].contains(color->value)) ||
+                    (!allocation.reservations.empty() && allocation.reservations[member].contains(color->value)) ||
                     candidate.forbidden.contains(color->value) ||
                     std::ranges::find(candidate.candidates, color->value, &native::RegisterCandidate::first)
                         == candidate.candidates.end() ||
-                    problem.needs_call_split(member, {static_cast<std::uint16_t>(color->value)},
+                    allocation.needs_call_split(member, {static_cast<std::uint16_t>(color->value)},
                                              current_.virtual_registers[member].bits) ||
                     std::ranges::any_of(candidate.neighbors, [&](auto other) {
                         return current_.virtual_register_assignments[other] == color;
@@ -23691,15 +23691,15 @@ private:
                 if (!defining[id] || !is_phi(*defining[id])) continue;
                 const auto color = current_.virtual_register_assignments[id];
                 if (!color) continue;
-                for (const auto source : problem.values[id].forward_phis) {
+                for (const auto source : allocation.values[id].forward_phis) {
                     const auto* definition = defining[source];
-                    const auto& range = problem.values[source];
+                    const auto& range = allocation.values[source];
                     const auto old = current_.virtual_register_assignments[source];
                     if (!definition || !eligible[source] || !range.backedges.empty() ||
                         parameter_endpoints[source] || fixed_result_endpoints[source] ||
                         fixed_argument_endpoints[source] || direct_return_endpoints[source] ||
-                        (!problem.reservations.empty() && problem.reservations[source].contains(color->value)) ||
-                        problem.needs_call_split(source, {static_cast<std::uint16_t>(color->value)},
+                        (!allocation.reservations.empty() && allocation.reservations[source].contains(color->value)) ||
+                        allocation.needs_call_split(source, {static_cast<std::uint16_t>(color->value)},
                                                  current_.virtual_registers[source].bits)) continue;
                     if (definition->opcode != Opcode::Load && definition->opcode != Opcode::PointerLoad &&
                         definition->opcode != Opcode::IndexedLoad && definition->opcode != Opcode::Constant) {
@@ -23710,7 +23710,7 @@ private:
                         std::vector<std::uint32_t> group{source};
                         std::size_t i = 0;
                         for (; i < group.size() && can_recolor(group[i], old, color, id); ++i) {
-                            const auto& member = problem.values[group[i]];
+                            const auto& member = allocation.values[group[i]];
                             for (const auto* partners : {&member.destructive, &member.affinities})
                                 for (const auto other : *partners)
                                     if (current_.virtual_register_assignments[other] == old &&
@@ -23734,7 +23734,7 @@ private:
             if (!avx && options_.optimize_for == OptimizationGoal::Speed) {
                 auto& colors = current_.virtual_register_assignments;
                 for (std::uint32_t id = 0; id < count; ++id) {
-                    auto& range = problem.values[id];
+                    auto& range = allocation.values[id];
                     if (!colors[id] || !current_.rematerialized_immediates[id] ||
                         !defining[id] || defining[id]->opcode != Opcode::Fconstant ||
                         range.uses < 2 || range.destructive.size() != range.uses) continue;
@@ -23751,10 +23751,10 @@ private:
                     }
                 }
             }
-            native::settle_home_register_effects(current_, file, own, policy, problem);
+            native::settle_home_register_effects(current_, file, own, policy, allocation);
             if (options_.cprop_registers) {
-                problem.home_effects = home_effects;
-                native::recolor_copies(current_, file, own, policy, problem,
+                allocation.home_effects = home_effects;
+                native::recolor_copies(current_, file, own, policy, allocation,
                                        native::estimated_block_frequencies(current_, 65536));
             }
             // A dword write clears the upper half. Allocation can tie the
@@ -23767,7 +23767,7 @@ private:
                         op->uses.front().kind != machine::RegisterKind::Virtual ||
                         op->uses.front().mode != machine::i32 || current_.virtual_registers[id].bits != 64) continue;
                     const auto input = op->uses.front().id;
-                    const auto& range = problem.values[id];
+                    const auto& range = allocation.values[id];
                     const auto old = current_.virtual_register_assignments[id];
                     auto color = current_.virtual_register_assignments[input];
                     const auto* producer = defining[input];
@@ -23777,7 +23777,7 @@ private:
                     if (old == color) {
                         if (!options_.cprop_registers || producer->uses.size() != 1 ||
                             producer->uses.front().kind != machine::RegisterKind::Virtual ||
-                            problem.values[input].uses != 1 || !problem.values[input].calls.empty() ||
+                            allocation.values[input].uses != 1 || !allocation.values[input].calls.empty() ||
                             overwritten_sources(*producer).empty()) continue;
                         // MOVZX and LEA already take an independent source.
                         if (producer->opcode == Opcode::AndImm || producer->opcode == Opcode::ShlImm) {
@@ -23798,7 +23798,7 @@ private:
                     }
                 }
             }
-            return problem;
+            return allocation;
         }();
 
         for (auto* store : deferred_store_scratch)
@@ -33439,8 +33439,8 @@ private:
             return;
         }
         const auto reg = [&](std::size_t index) {
-            const auto reg = std::get<machine::RegisterOperand>(value.operands[index]).value;
-            return register_name(canonical_storage_view({reg.id})->storage_name, reg.mode.bits);
+            const auto operand = std::get<machine::RegisterOperand>(value.operands[index]).value;
+            return register_name(canonical_storage_view({operand.id})->storage_name, operand.mode.bits);
         };
         const auto destination = reg(value.operands.size() - 1);
         if (value.opcode == Opcode::SegmentMovq || value.opcode == Opcode::SegmentAddq) {

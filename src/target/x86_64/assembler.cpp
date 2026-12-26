@@ -1997,7 +1997,7 @@ void X86Target::emit_branch(Assembler& as, const Instruction& instruction, const
         if (form.near_opcode > 0xff) near.push_back(0x0f);
         near.push_back(static_cast<std::uint8_t>(form.near_opcode));
         const auto field = static_cast<std::uint32_t>(near.size());
-        near.resize(field + near_bytes);
+        near.insert(near.end(), near_bytes, 0);
         as.emit_relaxable({form.opcode, 0}, 1, FixupKind{fixup_pcrel1}, std::move(near),
                           field, near_kind, *target.expression, instruction.location);
         return;

@@ -637,7 +637,8 @@ private:
     void memory_word(O opcode, R data, const Address& address) {
         auto& w = word(opcode, {data, address.base});
         if (address.reference) reference(w, *address.reference);
-        else w.operands.push_back(Field(address.offset).operand);
+        else w.operands.emplace_back(machine::ImmediateOperand{
+            static_cast<std::uint64_t>(address.offset), 0, machine::i64, true});
     }
 
     bool split_fp_access(bool load) const {

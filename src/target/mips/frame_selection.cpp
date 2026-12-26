@@ -304,8 +304,8 @@ void FunctionPlanner::materialize_frame(machine::Function& function) {
                     return frame_schedule_silent(function, op);
                 }) &&
                 std::ranges::any_of(pred.predecessors, [&](auto parent) {
-                    const auto& code = function.blocks[parent.value].instructions;
-                    return !code.empty() && code.back().kind == InstructionKind::ConditionalBranch;
+                    const auto& parent_code = function.blocks[parent.value].instructions;
+                    return !parent_code.empty() && parent_code.back().kind == InstructionKind::ConditionalBranch;
                 })) {
                 break;
             }

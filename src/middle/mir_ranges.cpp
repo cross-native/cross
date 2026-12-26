@@ -3713,7 +3713,7 @@ bool profitable_small_quotient(const Subtarget& target, const CompilerOptions& o
         const auto branch = costs.conditional_branch;
         const auto transfer = branch && target.has_instruction(*branch) ? target.latency(*branch) : 2U;
         const auto select = size && costs.select ? costs.select(target, query).size() : 0;
-        cost += *sub + (size ? std::max<std::size_t>(1, select) * bytes
+        cost += *sub + static_cast<unsigned>(size ? std::max<std::size_t>(1, select) * bytes
                              : target.select_cost(query).value_or(transfer));
     }
     // Require a strict saving for a multi-instruction replacement. The

@@ -46,7 +46,7 @@ machine::Instruction target(std::uint32_t opcode,
     instruction.defs = defs;
     instruction.uses = uses;
     for (const auto use : uses) {
-        instruction.operands.push_back(machine::RegisterOperand{use});
+        instruction.operands.emplace_back(machine::RegisterOperand{use});
     }
     return instruction;
 }
@@ -71,7 +71,7 @@ machine::Function partition_fixture(const std::vector<std::vector<std::uint32_t>
         for (const auto next : cfg[id]) {
             block.successors.push_back({next});
             function.blocks[next].predecessors.push_back({id});
-            end.operands.push_back(machine::BlockOperand{{next}});
+            end.operands.emplace_back(machine::BlockOperand{{next}});
         }
         function.layout.push_back({id});
     }
@@ -910,10 +910,10 @@ bool linear_merge_test() {
                 : machine::InstructionKind::ConditionalBranch;
             instruction.uses = uses;
             for (const auto use : uses) {
-                instruction.operands.push_back(machine::RegisterOperand{use});
+                instruction.operands.emplace_back(machine::RegisterOperand{use});
             }
             for (const auto block : targets) {
-                instruction.operands.push_back(machine::BlockOperand{{block}});
+                instruction.operands.emplace_back(machine::BlockOperand{{block}});
             }
             return instruction;
         };
@@ -1097,7 +1097,7 @@ bool allocated_crossjump_test() {
             f.stack_slots.push_back(slot);
             auto& store = f.blocks[i + 1].instructions[1];
             store.may_store = true;
-            store.operands.push_back(machine::StackSlotOperand{slot.id, 0});
+            store.operands.emplace_back(machine::StackSlotOperand{slot.id, 0});
         }
         return f;
     };

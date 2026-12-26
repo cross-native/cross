@@ -88,7 +88,7 @@ void duplicate_dispatch(machine::Function& function, const Subtarget& subtarget,
             // The conditional alone now reaches both successors.
             code.pop_back();
             code.back().kind = Kind::ConditionalBranch;
-            code.back().operands.push_back(machine::BlockOperand{copy.id});
+            code.back().operands.emplace_back(machine::BlockOperand{copy.id});
             std::swap(from.successors[0], from.successors[1]);
         } else {
             code.back().opcode = Opcode::None;

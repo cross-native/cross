@@ -82,10 +82,10 @@ bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
         return true;
     }
     if (x.index != y.index || x.scale != y.scale) return !distinct_members(left, right);
-    const auto x_begin = static_cast<__int128>(x.offset);
-    const auto y_begin = static_cast<__int128>(y.offset);
-    return x_begin < y_begin + static_cast<__int128>(right.size) &&
-           y_begin < x_begin + static_cast<__int128>(left.size);
+    const auto x_begin = static_cast<__int128_t>(x.offset);
+    const auto y_begin = static_cast<__int128_t>(y.offset);
+    return x_begin < y_begin + static_cast<__int128_t>(right.size) &&
+           y_begin < x_begin + static_cast<__int128_t>(left.size);
 }
 
 namespace {
@@ -1487,9 +1487,9 @@ bool AccessAnalysis::displace(MemoryAddress& address, ValueId index,
                               std::uint64_t scale, const IndexValue& index_value) const {
     const auto constant = index_value ? index_value(index) : constant_index(index);
     if (constant) {
-        const auto offset = static_cast<__int128>(address.offset) +
-                            static_cast<__int128>(*constant) *
-                                static_cast<__int128>(scale);
+        const auto offset = static_cast<__int128_t>(address.offset) +
+                            static_cast<__int128_t>(*constant) *
+                                static_cast<__int128_t>(scale);
         if (offset < std::numeric_limits<std::int64_t>::min() ||
             offset > std::numeric_limits<std::int64_t>::max()) {
             return false;
@@ -1703,7 +1703,7 @@ bool covers_bytes(const Available& entry, const Access& access) {
     if (entry.typed || entry.pathed) return false;
     const auto& from = entry.access.address;
     const auto& to = access.address;
-    const auto offset = static_cast<__int128>(to.offset) - from.offset;
+    const auto offset = static_cast<__int128_t>(to.offset) - from.offset;
     return from.base == to.base && from.id == to.id && from.index == to.index && from.scale == to.scale &&
         offset >= 0 && offset + access.size <= entry.access.size;
 }
@@ -2591,17 +2591,17 @@ bool disjoint_loop_displacements(
         return false;
     }
 
-    const auto limit = static_cast<__int128>(1) << (module.address_bits - 1U);
-    const auto end = [&](const MemoryAccess& access) -> std::optional<__int128> {
+    const auto limit = static_cast<__int128_t>(1) << (module.address_bits - 1U);
+    const auto end = [&](const MemoryAccess& access) -> std::optional<__int128_t> {
         const auto& at = access.address;
-        const auto begin = static_cast<__int128>(at.offset);
+        const auto begin = static_cast<__int128_t>(at.offset);
         const auto first_end = begin + access.size;
         if (begin < -limit || first_end > limit) return std::nullopt;
         if (!at.index) return first_end;
         const auto index_max = nonnegative_index_max(function, module, target, *at.index);
         if (!index_max || (at.scale != 0 && *index_max > (limit - first_end) / at.scale))
             return std::nullopt;
-        return first_end + static_cast<__int128>(*index_max) * at.scale;
+        return first_end + static_cast<__int128_t>(*index_max) * at.scale;
     };
     const auto x_end = end(left);
     const auto y_end = end(right);

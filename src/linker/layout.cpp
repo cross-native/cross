@@ -478,8 +478,8 @@ void Link::place_orphans(std::vector<InputSection*>& orphans) {
                 placement->items.front().sections.front()->group)) return false;
             // An allocated common joins an existing .bss, or creates one
             // in orphan order when garbage collection removed its inputs.
-            return sections.front()->name == name || std::ranges::any_of(placement->items, [](const auto& item) {
-                return std::ranges::any_of(item.sections, [](const auto* input) { return input->included(); });
+            return sections.front()->name == name || std::ranges::any_of(placement->items, [](const auto& part) {
+                return std::ranges::any_of(part.sections, [](const auto* input) { return input->included(); });
             });
         });
         if (existing != placements_.end()) {
@@ -1422,7 +1422,7 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
                 item.order_offset = *at - start;
                 order_pad(item.order_offset);
             }
-            auto reserved_end = item.order_end;
+            bool pad_end = item.order_end.has_value();
             for (auto* section : item.sections) {
                 // An input folded into another has no placement or padding of its own.
                 if (!section->included() || (section->merged && section->merged != section)) {
@@ -1438,9 +1438,9 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
                             if (final) diagnostics_.command_error("stable section order misaligns " + section->name);
                             expression_failed_ = true;
                         }
-                    } else if (reserved_end && section->size == 0) {
-                        order_pad(*reserved_end, item.order_offset);
-                        reserved_end.reset();
+                    } else if (pad_end && section->size == 0) {
+                        order_pad(*item.order_end, item.order_offset);
+                        pad_end = false;
                     }
                 }
                 const auto from = dot_;
@@ -1450,7 +1450,7 @@ void Link::lay_out_body(Placement& placement, std::uint64_t start, std::optional
                 section->offset = dot_ - start;
                 dot_ += section->size;
             }
-            if (reserved_end) order_pad(*reserved_end, item.order_offset);
+            if (pad_end) order_pad(*item.order_end, item.order_offset);
         } else if (const auto* emit = std::get_if<script::Emit>(item.item)) {
             item.offset = dot_ - start;
             if (!size_statement(item, *emit)) break;

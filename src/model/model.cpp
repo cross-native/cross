@@ -2464,8 +2464,8 @@ private:
                 (!state.type.ends_with('*') ||
                  std::any_of(std::begin(cursor_properties),
                              std::end(cursor_properties),
-                             [&](const char* name) {
-                                 return block.properties.contains(name);
+                             [&](const char* spelling) {
+                                 return block.properties.contains(spelling);
                              }))) {
                 fail(block.line,
                      "ABI variadic record_address state requires a pointer "
@@ -2629,8 +2629,8 @@ private:
             }
             // Keep the partial-preservation spelling equivalent to omitting
             // that storage from the volatile set on every target.
-            std::erase_if(entry.call_clobbers, [&](const std::string& name) {
-                const auto* reg = find_register(*target_info, name);
+            std::erase_if(entry.call_clobbers, [&](const std::string& reg_name) {
+                const auto* reg = find_register(*target_info, reg_name);
                 return reg && std::ranges::any_of(
                     entry.call_preserved_views, [&](const std::string& kept) {
                         return find_register(*target_info, kept)->storage ==
@@ -2843,12 +2843,12 @@ private:
         bool needs_argument_stack{};
         bool needs_result_stack{};
         const auto validate_features = [&](const auto& item, const std::string& description,
-                                           unsigned line) {
+                                           unsigned source_line) {
             for (const auto* features :
                  {&item.required_features, &item.forbidden_features}) {
                 for (const auto& feature : *features) {
                     if (target_extension(target, feature)) continue;
-                    fail(line, description + " names unknown " +
+                    fail(source_line, description + " names unknown " +
                                         std::string(target.architecture) +
                                         " feature '" + feature + "'");
                     return false;
@@ -2857,7 +2857,7 @@ private:
             std::unordered_set<std::string_view> required_features;
             for (const auto& feature : item.required_features) {
                 if (!required_features.insert(feature).second) {
-                    fail(line, description + " contains a duplicate required feature");
+                    fail(source_line, description + " contains a duplicate required feature");
                     return false;
                 }
             }
@@ -2865,7 +2865,7 @@ private:
             for (const auto& feature : item.forbidden_features) {
                 if (!forbidden_features.insert(feature).second ||
                     required_features.contains(feature)) {
-                    fail(line, description + " contains a duplicate or contradictory forbidden feature");
+                    fail(source_line, description + " contains a duplicate or contradictory forbidden feature");
                     return false;
                 }
             }

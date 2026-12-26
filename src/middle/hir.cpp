@@ -3591,7 +3591,7 @@ const RecordSharing& Module::record_sharing(RecordId id, const TargetInfo& targe
 
 namespace {
 
-using WideOffset = __int128;
+using WideOffset = __int128_t;
 
 // The runs that a placement keeps of one record, and the pairs of runs that
 // a query through one union compares, before they merge or meet anywhere.

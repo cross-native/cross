@@ -1804,8 +1804,8 @@ ContinuationTask<bool> normalize_generic_pointer_async(Program& program, std::un
         const auto* value = unparen(&node);
         if (value->kind != Expr::Kind::Address || !value->type || !value->rare->evaluated_address ||
             value->rare->evaluated_address->kind != cross::AddressConstant::Kind::Absolute) return false;
-        const auto* space = find_address_space(subtarget.target(), value->type->address_space);
-        return space && value->rare->evaluated_address->absolute == UInt128{space->null_low, space->null_high};
+        const auto* address_space = find_address_space(subtarget.target(), value->type->address_space);
+        return address_space && value->rare->evaluated_address->absolute == UInt128{address_space->null_low, address_space->null_high};
     };
     const auto check_casts = [&](const Expr& root) -> bool {
         std::vector<const Expr*> pending{&root};

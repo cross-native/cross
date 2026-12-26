@@ -50,8 +50,8 @@ bool disconnected_loops() {
             const auto source = reg(count + (pred.value - 10) / 2);
             phi.opcode = 1;
             phi.uses.push_back(source);
-            phi.operands.push_back(machine::BlockOperand{pred});
-            phi.operands.push_back(machine::RegisterOperand{source});
+            phi.operands.emplace_back(machine::BlockOperand{pred});
+            phi.operands.emplace_back(machine::RegisterOperand{source});
         }
         f.blocks[b].instructions.emplace_back().defs = {reg(count + b)};
     }

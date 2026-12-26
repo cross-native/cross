@@ -1251,9 +1251,9 @@ std::shared_ptr<const SyntaxParseEnvironment> Parser::refine_namespace_environme
     const auto copy_entry = [&](const auto& from, auto& to, const std::string& name) {
         const auto* found = from.find(name);
         if (!found || to.contains(name)) return true;
-        const auto storage = entry_storage(name, *found);
-        if (!charge(storage)) return false;
-        to.set(name, *found, storage);
+        const auto entry = entry_storage(name, *found);
+        if (!charge(entry)) return false;
+        to.set(name, *found, entry);
         return true;
     };
     const auto copy_name = [&](const std::string& name, FragmentNameDomain domain) {

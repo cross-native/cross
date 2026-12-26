@@ -6254,7 +6254,7 @@ private:
             } else if (variadic_save_slot_) {
                 result.opcode = Opcode::StackAddress;
                 auto slot = std::get<machine::StackSlotOperand>(frame_record(*variadic_save_slot_).base);
-                slot.offset += resolved.offset;
+                slot.offset = static_cast<std::int32_t>(slot.offset + resolved.offset);
                 result.operands = {slot};
             } else {
                 diagnostics_.error(value.location, "MIPS variadic register-save area has no frame slot");
@@ -11118,8 +11118,8 @@ private:
                 phi.defs = {*names.merge};
                 for (const auto pred : block.predecessors) {
                     const auto value = reaching[pred.value].out.value_or(original_reg);
-                    phi.operands.push_back(machine::BlockOperand{pred});
-                    phi.operands.push_back(machine::RegisterOperand{value});
+                    phi.operands.emplace_back(machine::BlockOperand{pred});
+                    phi.operands.emplace_back(machine::RegisterOperand{value});
                     if (std::ranges::find(phi.uses, value) == phi.uses.end()) phi.uses.push_back(value);
                 }
                 joins[sites.block].push_back(std::move(phi));
@@ -12732,8 +12732,8 @@ private:
             };
             // A preserved color that a call changes costs its save anyway.
             std::unordered_set<std::uint32_t> saved_anyway;
-            call_required_saves(function, file).each([&](std::size_t unit) {
-                saved_anyway.insert(save_register_identity({static_cast<std::uint32_t>(unit)}).value);
+            call_required_saves(function, file).each([&](std::size_t saved_unit) {
+                saved_anyway.insert(save_register_identity({static_cast<std::uint32_t>(saved_unit)}).value);
             });
             const auto costs_save = [&](machine::PhysicalRegisterId color) {
                 return preserved(color) &&
@@ -16058,9 +16058,9 @@ private:
             for (unsigned side = 0; side < 2; ++side) {
                 const auto* left = single(instruction.uses[side], Opcode::Shl, bits);
                 const auto* right = single(instruction.uses[1 - side], Opcode::ShrU, bits);
-                const auto count = left ? amount_of(*left, bits) : std::nullopt;
-                if (count && *count % 8 == 0 && right && amount_of(*right, bits) == bits - *count) {
-                    replace(Opcode::AlignBytes, right->uses.front(), left->uses.front(), *count / 8);
+                const auto shift_count = left ? amount_of(*left, bits) : std::nullopt;
+                if (shift_count && *shift_count % 8 == 0 && right && amount_of(*right, bits) == bits - *shift_count) {
+                    replace(Opcode::AlignBytes, right->uses.front(), left->uses.front(), *shift_count / 8);
                     return true;
                 }
             }
@@ -16682,8 +16682,8 @@ private:
                         zero(right, offset, width, 0)) {
                         return none;
                     }
-                    const auto all = [&](machine::Register mask) {
-                        const auto bits_of = constant_of(mask);
+                    const auto all = [&](machine::Register bits_set) {
+                        const auto bits_of = constant_of(bits_set);
                         return bits_of && ((*bits_of >> offset) &
                                            low_mask(width)) == low_mask(width);
                     };
@@ -19217,9 +19217,9 @@ private:
         }
         // One register holds each value: a word, or a doubleword from
         // MIPS III on.
-        const auto single = [&](const machine::Register& value) {
-            return value.mode.bits <= 32 ||
-                (value.mode.bits <= 64 &&
+        const auto single = [&](const machine::Register& reg) {
+            return reg.mode.bits <= 32 ||
+                (reg.mode.bits <= 64 &&
                  subtarget_.has_feature(Feature::Mips3));
         };
         const auto definition = value.defs.front();
@@ -20723,14 +20723,14 @@ private:
         const auto greedy = [&](bool latency, bool avoid_waits,
                                 const std::array<unsigned, 4>* peaks = nullptr)
             -> std::optional<std::vector<std::size_t>> {
-            auto indegree = ready_indegree;
-            auto remaining_uses = ready_uses;
+            auto pending = ready_indegree;
+            auto uses_left = ready_uses;
             std::vector<bool> emitted(count);
             // Ties are broken by the original index, independently of
             // the order in which instructions become ready.
             std::vector<std::size_t> ready;
             for (std::size_t index = 0; index < count; ++index)
-                if (!indegree[index]) ready.push_back(index);
+                if (!pending[index]) ready.push_back(index);
             std::vector<std::size_t> order;
             order.reserve(count);
             std::vector<bool> scheduled_live(ids.size());
@@ -20745,13 +20745,13 @@ private:
                 for (const auto value : reads[index]) ++uses[value];
                 for (const auto [value, consumed] : uses) {
                     if (scheduled_live[value] &&
-                        remaining_uses[value] <= consumed &&
+                        uses_left[value] <= consumed &&
                         projected[banks[value]] != 0) {
                         --projected[banks[value]];
                     }
                 }
                 for (const auto value : writes[index]) {
-                    if (remaining_uses[value] != 0 && !scheduled_live[value]) {
+                    if (uses_left[value] != 0 && !scheduled_live[value]) {
                         ++projected[banks[value]];
                     }
                 }
@@ -20829,7 +20829,7 @@ private:
                     const auto& candidate = instructions[begin + index];
                     int pressure_delta{};
                     for (const auto value : writes[index]) {
-                        if (remaining_uses[value] != 0) {
+                        if (uses_left[value] != 0) {
                             pressure_delta -=
                                 pressure_weight(ids[value], latency);
                         }
@@ -20837,7 +20837,7 @@ private:
                     std::unordered_map<std::uint32_t, unsigned> consumed_uses;
                     for (const auto value : reads[index]) ++consumed_uses[value];
                     for (const auto [value, consumed] : consumed_uses) {
-                        if (remaining_uses[value] <= consumed) {
+                        if (uses_left[value] <= consumed) {
                             pressure_delta +=
                                 pressure_weight(ids[value], latency);
                         }
@@ -20938,9 +20938,9 @@ private:
                     }
                 }
                 for (const auto value : reads[*best]) {
-                    if (remaining_uses[value] == 0) continue;
-                    --remaining_uses[value];
-                    if (remaining_uses[value] == 0 && scheduled_live[value]) {
+                    if (uses_left[value] == 0) continue;
+                    --uses_left[value];
+                    if (uses_left[value] == 0 && scheduled_live[value]) {
                         scheduled_live[value] = false;
                         if (scheduled_live_counts[banks[value]] != 0) {
                             --scheduled_live_counts[banks[value]];
@@ -20948,7 +20948,7 @@ private:
                     }
                 }
                 for (const auto value : writes[*best]) {
-                    if (remaining_uses[value] == 0 || scheduled_live[value]) {
+                    if (uses_left[value] == 0 || scheduled_live[value]) {
                         continue;
                     }
                     scheduled_live[value] = true;
@@ -20956,7 +20956,7 @@ private:
                 }
                 std::erase(ready, *best);
                 for (const auto successor : successors[*best])
-                    if (--indegree[successor] == 0) ready.push_back(successor);
+                    if (--pending[successor] == 0) ready.push_back(successor);
             }
             return order;
         };
@@ -23890,14 +23890,14 @@ private:
             options_.optimize_for == OptimizationGoal::MinimumSize;
         // The NOPs that the emitter pads before `next` when it follows `node`
         // after `gap` other instructions, apart from a result's delay.
-        const auto pads = [&](std::size_t node, std::size_t next,
+        const auto pads = [&](std::size_t node, std::size_t successor,
                               std::size_t gap) {
             const auto first = decode_opcode(at(node).opcode);
-            const auto second = decode_opcode(at(next).opcode);
+            const auto second = decode_opcode(at(successor).opcode);
             unsigned nops = 0;
             if (hilo_window && gap < 2 &&
                 (split_hilo_read(first) || atomic_hilo_operation(at(node))) &&
-                (split_hilo_start(second) || atomic_hilo_operation(at(next)))) {
+                (split_hilo_start(second) || atomic_hilo_operation(at(successor)))) {
                 nops = static_cast<unsigned>(2 - gap);
             }
             if (separate_multiplies && gap == 0 && first == Opcode::Fmul &&
@@ -26770,11 +26770,11 @@ private:
             const auto cell = std::ranges::find(function.stack_slots, "$aggregate.carrier", &machine::StackSlot::name);
             if (cell == function.stack_slots.end() || cell->elided || cell->size < bytes) return false;
             const auto byte = naked_ ? scratch(machine::i32) : R::physical_register({1}, machine::i32);
-            const auto stack = [&](Opcode word, R value, unsigned offset, machine::IntegerMode mode, bool read) {
+            const auto stack = [&](Opcode word, R value, unsigned displacement, machine::IntegerMode mode, bool read) {
                 auto insn = target_instruction(word, op.location);
                 insn.debug_state = op.debug_state;
                 insn.inline_site = op.inline_site;
-                insn.operands = {machine::StackSlotOperand{cell->id, static_cast<std::int32_t>(offset), mode}};
+                insn.operands = {machine::StackSlotOperand{cell->id, static_cast<std::int32_t>(displacement), mode}};
                 if (read) {
                     insn.defs = {value};
                     insn.may_load = true;
@@ -26866,10 +26866,10 @@ private:
         const auto scratch = fixed(staging(0), subtarget_.has_feature(Feature::Mips3)
                                          ? machine::i64 : machine::i32);
         const auto first = words.size();
-        const auto append = [&](Opcode opcode, R destination,
+        const auto append = [&](Opcode op, R destination,
                                 std::vector<R> sources,
                                 std::vector<machine::Operand> operands = {}) {
-            auto part = target_instruction(opcode, value.location);
+            auto part = target_instruction(op, value.location);
             part.inline_site = value.inline_site;
             part.defs = {destination};
             part.uses = std::move(sources);
@@ -26877,9 +26877,9 @@ private:
             part.debug_state = value.debug_state;
             words.push_back(std::move(part));
         };
-        const auto append_immediate = [&](Opcode opcode, R dest,
+        const auto append_immediate = [&](Opcode op, R dest,
                                           std::vector<R> uses, std::int64_t imm) {
-            append(opcode, dest, std::move(uses),
+            append(op, dest, std::move(uses),
                    {machine::ImmediateOperand{static_cast<std::uint64_t>(imm), 0,
                                               machine::i32, imm < 0}});
         };
@@ -27485,7 +27485,7 @@ private:
         // Price memory transfers against those two ALU instructions
         // using the same reload and store costs as register homes.
         if (new_frame) {
-            unsigned __int128 saving = 0;
+            __uint128_t saving = 0;
             for (const auto& [reg, budget] : candidates) {
                 if (budget <= costs[reg.value]) continue;
                 const bool fp = reg.value >= fpr_physical_base;
@@ -27494,7 +27494,7 @@ private:
                     : kept_register_bits(hir_, subtarget_, options_, function, reg) > 32
                         ? Instruction::Sd : Instruction::Sw;
                 const auto transfer = size ? 2 : frame_access_cycles + memory_issue_cycles(store);
-                saving += static_cast<unsigned __int128>(budget - costs[reg.value]) * transfer;
+                saving += static_cast<__uint128_t>(budget - costs[reg.value]) * transfer;
             }
             const auto adjust = hir_.address_bits > 32 ? Instruction::Daddiu : Instruction::Addiu;
             const auto issue = size ? 1 : subtarget_.instruction_cost(adjust).issue;
@@ -27703,7 +27703,7 @@ private:
                     for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
                         if (auto reg = home(std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value)) {
                             access.operands.push_back(instruction.operands[i]);
-                            access.operands.push_back(machine::RegisterOperand{*reg});
+                            access.operands.emplace_back(machine::RegisterOperand{*reg});
                             access.uses.push_back(*reg); used[reg->id] = true;
                         }
                     }
@@ -29745,7 +29745,7 @@ bool plan_dynamic_interfaces(const mir::ManagedModule& managed, hir::Module& mod
     // registers a body will need. Allocation will check actual writes and
     // the paths on which their saves would execute.
     const bool pairs = paired_fprs(subtarget);
-    using Runs = unsigned __int128;
+    using Runs = __uint128_t;
     std::vector<std::array<Runs, 64>> exposure(count);
     std::vector<Runs> incoming(count);
     std::vector<Runs> entries(count);

@@ -288,8 +288,8 @@ bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> b
         return true;
     };
     if (input.as_needed) {
-        const bool needed_by_object = visit_shared_names(*library, [&](const auto& name, const auto&) {
-            const auto* use = find(name);
+        const bool needed_by_object = visit_shared_names(*library, [&](const auto& symbol, const auto&) {
+            const auto* use = find(symbol);
             return use && use->referenced && !use->weak && !use->defined() &&
                    (use->other & 3u) == elf::stv_default && !use->hidden && !shared_definition(*use);
         });
@@ -307,7 +307,7 @@ bool Link::add_shared_object(const Input& input, std::span<const std::uint8_t> b
                     if (!shared_definitions_.contains(key)) unresolved.insert(std::move(key));
                 }
             }
-            if (!visit_shared_names(*library, [&](const auto& name, const auto&) { return unresolved.contains(name); }))
+            if (!visit_shared_names(*library, [&](const auto& symbol, const auto&) { return unresolved.contains(symbol); }))
                 return defer();
         }
     }

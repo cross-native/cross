@@ -644,8 +644,8 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
             }
         }
         key.append(callees);
-        auto& result = cached->results[position];
-        result = cached->cache.evaluate(key, hir_module.function(id), local, cached->hits[position],
+        auto& cached_result = cached->results[position];
+        cached_result = cached->cache.evaluate(key, hir_module.function(id), local, cached->hits[position],
             [&](Diagnostics& fresh) -> std::optional<FunctionResult> {
                 AllocatedInterface interface;
                 lower_one(position, fresh, interface);
@@ -658,7 +658,7 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
                 return FunctionResult{std::move(emitted.functions.front()), summary[position],
                                               std::move(interface)};
             });
-        if (result) summary[position] = result->summary;
+        if (cached_result) summary[position] = cached_result->summary;
     });
     if (cached) return {};
     for (auto& function : lowered) {

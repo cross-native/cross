@@ -666,8 +666,8 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             insn.opcode = machine_opcode(op);
             insn.defs = {dst};
             insn.uses = rs;
-            for (auto r : rs) insn.operands.push_back(machine::RegisterOperand{r});
-            for (auto c : constants) insn.operands.push_back(imm(c));
+            for (auto r : rs) insn.operands.emplace_back(machine::RegisterOperand{r});
+            for (auto c : constants) insn.operands.emplace_back(imm(c));
             out.push_back(std::move(insn));
         };
         pack.result = temporary(fn, width);
@@ -700,17 +700,17 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             }
         } else {
             const auto a = packs[pack.left].result, b = packs[pack.right].result;
-            const auto rotate = [&](unsigned source, unsigned lanes) {
+            const auto rotate = [&](unsigned source, unsigned distance) {
                 const auto input = packs[source].result;
-                if (!lanes) return input;
+                if (!distance) return input;
                 const auto result = temporary(fn, width);
                 // With three active elements one wrapped lane needs INS.
-                const auto offset = n == 3 && lanes == 2 ? 3 : lanes;
-                const bool fix_wrap = rotation_words(source, lanes) == 2;
+                const auto offset = n == 3 && distance == 2 ? 3 : distance;
+                const bool fix_wrap = rotation_words(source, distance) == 2;
                 const auto shifted = fix_wrap ? temporary(fn, width) : result;
                 emit(Opcode::VectorExt, shifted, {input, input}, {offset * pack.bits / 8, width == 128 ? 1U : 0U});
                 if (fix_wrap) {
-                    const bool one = lanes == 1;
+                    const bool one = distance == 1;
                     emit(Opcode::VectorInsertLane, result, {shifted, input}, {one ? 2U : 0U, one ? 0U : 2U, 32});
                 }
                 return result;
@@ -775,7 +775,7 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             if (insn.opcode == Opcode::VectorFmulElement) insn.operands[2] = imm(lane.index);
             else if (insn.opcode == Opcode::Fmul && lane.index) {
                 insn.opcode = machine_opcode(Opcode::FmulElement);
-                insn.operands.push_back(imm(lane.index));
+                insn.operands.emplace_back(imm(lane.index));
             }
         }
         const auto& users = readers[at - begin];

@@ -913,10 +913,10 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
     site.callee = call.callee;
     if (!interfaces_.contains(call.callee->value)) return;
     const auto& parameters = interfaces_.at(call.callee->value);
-    const auto stored = [&](mir::ValueId id) -> DebugLocation {
-        const auto& source = body_->values[id.value];
+    const auto stored = [&](mir::ValueId source_id) -> DebugLocation {
+        const auto& source = body_->values[source_id.value];
         for (const auto& [var, place] : surviving) {
-            if (var < single_values_.size() && single_values_[var] == id &&
+            if (var < single_values_.size() && single_values_[var] == source_id &&
                 body_->debug_variables[var].type == source.type &&
                 (place.kind == DebugLocation::Kind::Register || place.kind == DebugLocation::Kind::Memory))
                 return place;
@@ -927,18 +927,18 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
     // The supported integer operations commute with truncation. Restrict the
     // tree to a single width and mask the result to that width, even if an
     // unwound register contains unspecified high bits.
-    const auto reconstruct = [&](auto&& self, mir::ValueId id, hir::TypeId type,
+    const auto reconstruct = [&](auto&& self, mir::ValueId source_id, hir::TypeId type,
                                  unsigned bytes, unsigned& budget, CallValue& code) -> bool {
         if (!budget) return false;
         --budget;
-        const auto& value = body_->values[id.value];
+        const auto& value = body_->values[source_id.value];
         if (value.type != type) return false;
         if (value.kind == mir::ValueKind::ConstantInteger) {
             code.emplace_back(DebugLocation{DebugLocation::Kind::Constant, 0,
                                             static_cast<std::int64_t>(value.integer)});
             return true;
         }
-        if (auto place = stored(id); place.kind != DebugLocation::Kind::None) {
+        if (auto place = stored(source_id); place.kind != DebugLocation::Kind::None) {
             place.bytes = bytes;
             code.emplace_back(std::move(place));
             return true;

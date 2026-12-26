@@ -608,23 +608,23 @@ std::uint32_t relocation_type(Operator op, Field field) {
                             r_aarch64_ldst128_abs_lo12_nc});
         }
         return 0;
-    case Operator::PgHi21: return field == Field::Page21 ? r_aarch64_adr_prel_pg_hi21 : 0;
-    case Operator::PgHi21Nc: return field == Field::Page21 ? r_aarch64_adr_prel_pg_hi21_nc : 0;
+    case Operator::PgHi21: return field == Field::Page21 ? r_aarch64_adr_prel_pg_hi21 : r_aarch64_none;
+    case Operator::PgHi21Nc: return field == Field::Page21 ? r_aarch64_adr_prel_pg_hi21_nc : r_aarch64_none;
     case Operator::Got:
         return field == Field::Page21 ? r_aarch64_adr_got_page :
-               field == Field::Literal19 ? r_aarch64_got_ld_prel19 : 0;
-    case Operator::GotLo12: return field == Field::Ldst64 ? r_aarch64_ld64_got_lo12_nc : 0;
+               field == Field::Literal19 ? r_aarch64_got_ld_prel19 : r_aarch64_none;
+    case Operator::GotLo12: return field == Field::Ldst64 ? r_aarch64_ld64_got_lo12_nc : r_aarch64_none;
     case Operator::Gottprel:
         return field == Field::Page21 ? r_aarch64_tlsie_adr_gottprel_page21 :
-               field == Field::Literal19 ? r_aarch64_tlsie_ld_gottprel_prel19 : 0;
+               field == Field::Literal19 ? r_aarch64_tlsie_ld_gottprel_prel19 : r_aarch64_none;
     case Operator::GottprelLo12:
-        return field == Field::Ldst64 ? r_aarch64_tlsie_ld64_gottprel_lo12_nc : 0;
+        return field == Field::Ldst64 ? r_aarch64_tlsie_ld64_gottprel_lo12_nc : r_aarch64_none;
     case Operator::GottprelG1:
-        return field == Field::Move16 ? r_aarch64_tlsie_movw_gottprel_g1 : 0;
+        return field == Field::Move16 ? r_aarch64_tlsie_movw_gottprel_g1 : r_aarch64_none;
     case Operator::GottprelG0Nc:
-        return field == Field::Move16 ? r_aarch64_tlsie_movw_gottprel_g0_nc : 0;
+        return field == Field::Move16 ? r_aarch64_tlsie_movw_gottprel_g0_nc : r_aarch64_none;
     case Operator::TprelHi12:
-        return field == Field::Add12 ? r_aarch64_tlsle_add_tprel_hi12 : 0;
+        return field == Field::Add12 ? r_aarch64_tlsle_add_tprel_hi12 : r_aarch64_none;
     case Operator::TprelLo12:
         if (field == Field::Add12) return r_aarch64_tlsle_add_tprel_lo12;
         if (ldst(field)) {
@@ -643,15 +643,15 @@ std::uint32_t relocation_type(Operator op, Field field) {
                             r_aarch64_tlsle_ldst128_tprel_lo12_nc});
         }
         return 0;
-    case Operator::TprelG2: return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g2 : 0;
-    case Operator::TprelG1: return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g1 : 0;
+    case Operator::TprelG2: return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g2 : r_aarch64_none;
+    case Operator::TprelG1: return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g1 : r_aarch64_none;
     case Operator::TprelG1Nc:
-        return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g1_nc : 0;
-    case Operator::TprelG0: return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g0 : 0;
+        return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g1_nc : r_aarch64_none;
+    case Operator::TprelG0: return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g0 : r_aarch64_none;
     case Operator::TprelG0Nc:
-        return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g0_nc : 0;
+        return field == Field::Move16 ? r_aarch64_tlsle_movw_tprel_g0_nc : r_aarch64_none;
     case Operator::DtprelHi12:
-        return field == Field::Add12 ? r_aarch64_tlsld_add_dtprel_hi12 : 0;
+        return field == Field::Add12 ? r_aarch64_tlsld_add_dtprel_hi12 : r_aarch64_none;
     case Operator::DtprelLo12:
         if (field == Field::Add12) return r_aarch64_tlsld_add_dtprel_lo12;
         if (ldst(field)) {
@@ -671,33 +671,33 @@ std::uint32_t relocation_type(Operator op, Field field) {
         }
         return 0;
     case Operator::DtprelG2:
-        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g2 : 0;
+        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g2 : r_aarch64_none;
     case Operator::DtprelG1:
-        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g1 : 0;
+        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g1 : r_aarch64_none;
     case Operator::DtprelG1Nc:
-        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g1_nc : 0;
+        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g1_nc : r_aarch64_none;
     case Operator::DtprelG0:
-        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g0 : 0;
+        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g0 : r_aarch64_none;
     case Operator::DtprelG0Nc:
-        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g0_nc : 0;
+        return field == Field::Move16 ? r_aarch64_tlsld_movw_dtprel_g0_nc : r_aarch64_none;
     case Operator::Tlsdesc:
         return field == Field::Page21 ? r_aarch64_tlsdesc_adr_page21 :
-               field == Field::TlsdescCall ? r_aarch64_tlsdesc_call : 0;
+               field == Field::TlsdescCall ? r_aarch64_tlsdesc_call : r_aarch64_none;
     case Operator::TlsdescLo12:
         if (field == Field::Add12) return r_aarch64_tlsdesc_add_lo12;
-        return field == Field::Ldst64 ? r_aarch64_tlsdesc_ld64_lo12 : 0;
-    case Operator::Tlsgd: return field == Field::Page21 ? r_aarch64_tlsgd_adr_page21 : 0;
-    case Operator::TlsgdLo12: return field == Field::Add12 ? r_aarch64_tlsgd_add_lo12_nc : 0;
-    case Operator::AbsG0: return field == Field::Move16 ? r_aarch64_movw_uabs_g0 : 0;
-    case Operator::AbsG0Nc: return field == Field::Move16 ? r_aarch64_movw_uabs_g0_nc : 0;
-    case Operator::AbsG1: return field == Field::Move16 ? r_aarch64_movw_uabs_g1 : 0;
-    case Operator::AbsG1Nc: return field == Field::Move16 ? r_aarch64_movw_uabs_g1_nc : 0;
-    case Operator::AbsG2: return field == Field::Move16 ? r_aarch64_movw_uabs_g2 : 0;
-    case Operator::AbsG2Nc: return field == Field::Move16 ? r_aarch64_movw_uabs_g2_nc : 0;
-    case Operator::AbsG3: return field == Field::Move16 ? r_aarch64_movw_uabs_g3 : 0;
-    case Operator::AbsG0S: return field == Field::Move16 ? r_aarch64_movw_sabs_g0 : 0;
-    case Operator::AbsG1S: return field == Field::Move16 ? r_aarch64_movw_sabs_g1 : 0;
-    case Operator::AbsG2S: return field == Field::Move16 ? r_aarch64_movw_sabs_g2 : 0;
+        return field == Field::Ldst64 ? r_aarch64_tlsdesc_ld64_lo12 : r_aarch64_none;
+    case Operator::Tlsgd: return field == Field::Page21 ? r_aarch64_tlsgd_adr_page21 : r_aarch64_none;
+    case Operator::TlsgdLo12: return field == Field::Add12 ? r_aarch64_tlsgd_add_lo12_nc : r_aarch64_none;
+    case Operator::AbsG0: return field == Field::Move16 ? r_aarch64_movw_uabs_g0 : r_aarch64_none;
+    case Operator::AbsG0Nc: return field == Field::Move16 ? r_aarch64_movw_uabs_g0_nc : r_aarch64_none;
+    case Operator::AbsG1: return field == Field::Move16 ? r_aarch64_movw_uabs_g1 : r_aarch64_none;
+    case Operator::AbsG1Nc: return field == Field::Move16 ? r_aarch64_movw_uabs_g1_nc : r_aarch64_none;
+    case Operator::AbsG2: return field == Field::Move16 ? r_aarch64_movw_uabs_g2 : r_aarch64_none;
+    case Operator::AbsG2Nc: return field == Field::Move16 ? r_aarch64_movw_uabs_g2_nc : r_aarch64_none;
+    case Operator::AbsG3: return field == Field::Move16 ? r_aarch64_movw_uabs_g3 : r_aarch64_none;
+    case Operator::AbsG0S: return field == Field::Move16 ? r_aarch64_movw_sabs_g0 : r_aarch64_none;
+    case Operator::AbsG1S: return field == Field::Move16 ? r_aarch64_movw_sabs_g1 : r_aarch64_none;
+    case Operator::AbsG2S: return field == Field::Move16 ? r_aarch64_movw_sabs_g2 : r_aarch64_none;
     }
     return 0;
 }

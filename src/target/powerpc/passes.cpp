@@ -455,15 +455,15 @@ bool count_loops(machine::Function& f, bool speed) {
         const auto guard = [&](machine::Register a, std::optional<machine::Register> b) -> I* {
             auto& before = pre.instructions;
             if (before.size() < 2 || before.back().kind != InstructionKind::ConditionalBranch) return nullptr;
-            auto& test = before[before.size() - 2];
+            auto& branch_test = before[before.size() - 2];
             const auto condition = imm(before.back(), 0);
-            const bool same = test.opcode == Opcode::Cmpw || test.opcode == Opcode::Cmplw
-                ? b && test.uses[0] == a && test.uses[1] == *b
-                : (test.opcode == Opcode::Cmpwi || test.opcode == Opcode::Cmplwi) && !b &&
-                  test.uses[0] == a && imm(test, 1) == 0;
+            const bool same = branch_test.opcode == Opcode::Cmpw || branch_test.opcode == Opcode::Cmplw
+                ? b && branch_test.uses[0] == a && branch_test.uses[1] == *b
+                : (branch_test.opcode == Opcode::Cmpwi || branch_test.opcode == Opcode::Cmplwi) && !b &&
+                  branch_test.uses[0] == a && imm(branch_test, 1) == 0;
             return same && (condition & 3) == 2 &&
                    std::get<machine::BlockOperand>(before.back().operands[condition == 6 ? 1 : 2]).target == header.id
-                ? &test : nullptr;
+                ? &branch_test : nullptr;
         };
         for (const auto& iv : inductions(header, latch)) {
             if (cmp.uses.front() != (top ? iv.current : iv.next) || !virt(iv.first) || !iv.step) continue;

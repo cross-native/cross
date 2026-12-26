@@ -117,10 +117,10 @@ void WordSelector::select_condition(Instruction& instruction, machine::Block& bl
     const auto taken = inverted ? falsity : truth;
     const auto other = inverted ? truth : falsity;
     branch(instruction, inverted);
-    instruction.operands.push_back(taken);
+    instruction.operands.emplace_back(taken);
     instruction.condition_predicate = {};
     if (next == other.target) {
-        instruction.operands.push_back(other);
+        instruction.operands.emplace_back(other);
         block.successors = {taken.target, other.target};
         return;
     }
