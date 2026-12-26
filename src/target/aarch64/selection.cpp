@@ -4426,13 +4426,11 @@ private:
 
     // --- Lane accesses ---
 
-    // Whether `id` loads one scalar through a pointer in a register, which
-    // no volatile access, other use, or other block shares, at an alignment
-    // that its access keeps under -mstrict-align.
-    bool lone_load(mir::ValueId id, std::uint32_t block, unsigned bytes) {
+    // A single-use scalar load through a register at sufficient alignment.
+    bool lone_load(mir::ValueId id, unsigned bytes) const {
         const auto& item = value(id);
         if (item.kind != mir::ValueKind::PointerLoad || item.is_volatile_access || uses_[id.value] != 1 ||
-            block_of(id) != block || !registers_[id.value] || claimed(id) || extended_loads_.contains(id.value)) {
+            !registers_[id.value] || claimed(id) || extended_loads_.contains(id.value)) {
             return false;
         }
         const auto& pointer = value(through_casts(item.operands.front()));
@@ -4486,8 +4484,10 @@ private:
         if (!options_.machine_combine) return;
         const bool strict = resolved_bool(options_, "m.strict-align");
         for (const auto& block : source_->blocks) {
+            std::optional<mir::ValueId> last_effect;
             for (const auto id : block.values) {
                 const auto& item = value(id);
+                if (item.effect_output) last_effect = id;
                 if (item.kind == mir::ValueKind::Splat && registers_[id.value]) {
                     const auto shape = shape_of(id);
                     const auto scalar = item.operands.front();
@@ -4499,8 +4499,9 @@ private:
                             !constant_of(value(base).operands[1]) && scalar_lane_uses(id))
                             pair_bases_.insert(base.value);
                     }
-                    if (shape && bits_of(scalar) == shape->element_bits &&
-                        lone_load(loaded, block.id.value, shape->element_bits / 8U) && !scalar_lane_uses(id)) {
+                    // LD1R reads at the splat. Never delay the load past another effect.
+                    if (shape && loaded == last_effect && bits_of(scalar) == shape->element_bits &&
+                        lone_load(loaded, shape->element_bits / 8U) && !scalar_lane_uses(id)) {
                         carry(scalar, loaded);
                     }
                     continue;

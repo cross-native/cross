@@ -65,6 +65,14 @@ static u64 f64_bits(in f64 value) {
 [[noinline]] static f32x4 splat_f32(in f32 x) { return (f32x4)x; }
 [[noinline]] static f64x2 splat_f64(in f64 x) { return (f64x2)x; }
 [[noinline]] static u32x2 splat_u32x2(in u32 x) { return (u32x2)x; }
+
+[[noinline]] static u32 splat_before_store(const u32 *p, u32 *q, u32 x) {
+    u32 old = *p;
+    *q = x;
+    u32x4 sum = (u32x4)old + (u32x4)x;
+    return sum[1] + sum[2] + sum[3];
+}
+
 [[noinline]] static u32x4 zeros() { return (u32x4)0u32; }
 [[noinline]] static u64x2 ones() { return (u64x2)0xffffffffffffffffu64; }
 [[noinline]] static u8x16 bytes() { return (u8x16)0x5au8; }
@@ -289,6 +297,8 @@ global i32 test_main() {
     if (f32_bits(splat_f32(xf)[2]) != f32_bits(2.5f32)) return 4;
     if (f64_bits(splat_f64(yf)[1]) != f64_bits(-0.75f64)) return 5;
     if (splat_u32x2(x)[1] != 0x12345678u32) return 6;
+    u32 shared = 2;
+    if (splat_before_store(&shared, &shared, 3) != 15 || shared != 3) return 74;
     if (zeros()[2] != 0u32 || ones()[1] != 0xffffffffffffffffu64) return 7;
     if (bytes()[9] != 0x5au8 || halves()[7] != 200u16 || words()[1] != 77u32) return 8;
     if (large_words()[3] != 0x10001u32 || large_doublewords()[0] != 0x8000000000000001u64) return 9;
