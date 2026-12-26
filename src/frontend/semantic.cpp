@@ -1233,25 +1233,34 @@ std::optional<std::string> value_namespace(
 const ObjectDecl* resolve_object(const Program& program,
                                 const FunctionDecl* caller, NameUse name);
 
+// Resolve the namespace and linkage once when a call needs both a
+// declaration and a definition. The spans last until the next declaration.
+auto function_candidates(Program& program, const FunctionDecl* caller, NameUse name) {
+    const auto selected = value_namespace(program, caller, name);
+    std::array<std::span<FunctionDecl* const>, 2> candidates{};
+    if (selected)
+        candidates = {program.functions_named(*selected), program.evaluation_definitions_named(*selected)};
+    return [candidates, unit = selected ? lookup_source_unit(name, caller) : std::string{}]
+           (const auto& predicate) -> FunctionDecl* {
+        FunctionDecl* shared = nullptr;
+        for (const auto declarations : candidates) {
+            for (auto* candidate : declarations) {
+                if (!predicate(*candidate)) continue;
+                if (candidate->linkage == Linkage::Static) {
+                    if (unit.empty() || candidate->source_unit == unit) return candidate;
+                } else if (!shared) {
+                    shared = candidate;
+                }
+            }
+        }
+        return shared;
+    };
+}
+
 template <typename Predicate>
 FunctionDecl* resolve_function(Program& program, const FunctionDecl* caller,
                                NameUse name, Predicate predicate) {
-    const auto selected = value_namespace(program, caller, name);
-    if (!selected) return nullptr;
-    const auto unit = lookup_source_unit(name, caller);
-    FunctionDecl* shared = nullptr;
-    for (const auto declarations : {program.functions_named(*selected),
-                                     program.evaluation_definitions_named(*selected)}) {
-        for (auto* candidate : declarations) {
-            if (!predicate(*candidate)) continue;
-            if (candidate->linkage == Linkage::Static) {
-                if (unit.empty() || candidate->source_unit == unit) return candidate;
-            } else if (!shared) {
-                shared = candidate;
-            }
-        }
-    }
-    return shared;
+    return function_candidates(program, caller, name)(predicate);
 }
 
 std::uint64_t stable_hash(std::string_view text) {
@@ -3375,21 +3384,19 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
         co_return;
     }
     const auto name = designator->text;
-    auto* declared_generic = resolve_function(
-        program, caller, *designator,
+    const auto candidates = function_candidates(program, caller, *designator);
+    auto* declared_generic = candidates(
         [](const FunctionDecl& candidate) {
             return !candidate.generic_parameters.empty();
         });
-    auto* generic = resolve_function(
-        program, caller, *designator,
+    auto* generic = candidates(
         [](const FunctionDecl& candidate) {
             return !candidate.generic_parameters.empty() &&
                    candidate.body != nullptr;
         });
     if (!generic && !declared_generic &&
         expression->rare->generic_arguments.empty()) {
-        if (auto* function = resolve_function(
-                       program, caller, *designator,
+        if (auto* function = candidates(
                        [](const FunctionDecl& candidate) { return candidate.body != nullptr; })) {
             // An ordinary helper used by a generic constant may itself call
             // generics. Prepare its definition before any evaluator enters it,
@@ -20584,14 +20591,13 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
         co_return;
     }
 
-    auto* function = resolve_function(
-        program, caller, *expression->left,
+    const auto candidates = function_candidates(program, caller, *expression->left);
+    auto* function = candidates(
         [](const FunctionDecl& candidate) {
             return candidate.body != nullptr &&
                    candidate.attribute("macro") == nullptr;
         });
-    auto* required_declaration = resolve_function(
-        program, caller, *expression->left,
+    auto* required_declaration = candidates(
         [](const FunctionDecl& candidate) {
             return evaluation_only(candidate);
         });
@@ -23117,6 +23123,10 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
     // The walk includes bodies introduced by expanders, even those in
     // initializers and assertions. Check the roots once after source bodies.
     bool roots_pending = typed_warnings;
+    // Validation can append instances. Without translation-only functions
+    // there is no runtime address of one to diagnose.
+    bool check_addresses = program.expansion_constant_reads || !program.evaluation_definitions.empty();
+    std::size_t examined = 0;
     for (std::size_t index = 0; index < program.functions.size() || roots_pending; ++index) {
         if (index == program.functions.size()) {
             if (diagnostics.errors() || !(co_await check_roots())) co_return false;
@@ -23126,22 +23136,26 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
         auto* function = program.functions[index].get();
         if (!function->body) continue;
         const auto body_errors = diagnostics.errors();
+        while (!check_addresses && examined < program.functions.size())
+            check_addresses = evaluation_only(*program.functions[examined++]);
         std::vector<NameMap<bool>> scopes(1);
         for (const auto& parameter : function->parameters)
             scopes.back()[name_key(parameter)] = parameter.type->is_const;
+        struct Frame { const Expr* expression; bool direct_callee; };
+        std::vector<Frame> expressions;
         const auto check_expression = [&](const Expr* root) {
-            struct Frame { const Expr* expression; bool direct_callee; };
-            std::vector<Frame> pending{{root, false}};
-            while (!pending.empty()) {
-                const auto [expression, direct_callee] = pending.back();
-                pending.pop_back();
+            if (!root) return;
+            expressions.push_back({root, false});
+            while (!expressions.empty()) {
+                const auto [expression, direct_callee] = expressions.back();
+                expressions.pop_back();
                 if (!expression) continue;
                 if (expression->kind == Expr::Kind::Call && expression->left &&
                     expression->left->kind == Expr::Kind::Name &&
                     expression->left->text == "$::io::write" && !evaluation_only(*function))
                     diagnostics.error(expression->location,
                         "$::io::write can be called only in an eval_only function or a file-scope $::eval item");
-                if (expression->kind == Expr::Kind::Name && !direct_callee &&
+                if (check_addresses && expression->kind == Expr::Kind::Name && !direct_callee &&
                     std::none_of(scopes.rbegin(), scopes.rend(),
                         [key = name_key(*expression)](const auto& scope) {
                             return scope.contains(key);
@@ -23175,17 +23189,17 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
 
                 for (auto entry = expression->initializer_entries.rbegin();
                      entry != expression->initializer_entries.rend(); ++entry) {
-                    pending.push_back({entry->value.get(), false});
+                    expressions.push_back({entry->value.get(), false});
                     for (auto designator = entry->designators.rbegin();
                          designator != entry->designators.rend(); ++designator)
-                        { pending.push_back({designator->last_index.get(), false}); pending.push_back({designator->index.get(), false}); }
+                        { expressions.push_back({designator->last_index.get(), false}); expressions.push_back({designator->index.get(), false}); }
                 }
                 for (auto argument = expression->arguments.rbegin();
                      argument != expression->arguments.rend(); ++argument)
-                    pending.push_back({argument->get(), false});
-                pending.push_back({expression->third.get(), false});
-                pending.push_back({expression->right.get(), false});
-                pending.push_back({expression->left.get(), expression->kind == Expr::Kind::Call ||
+                    expressions.push_back({argument->get(), false});
+                expressions.push_back({expression->third.get(), false});
+                expressions.push_back({expression->right.get(), false});
+                expressions.push_back({expression->left.get(), expression->kind == Expr::Kind::Call ||
                     (direct_callee && expression->kind == Expr::Kind::Parenthesized)});
             }
         };

@@ -79,31 +79,36 @@ TypePtr classify_source_type(const Expr& expression, bool decay,
         return found == memo->types.end() ? nullptr : &found->second;
     };
     if (const auto* known = remembered({&expression, decay})) return *known;
-    std::vector<Frame> frames{{{&expression, decay}, {}}};
-    while (!frames.empty()) {
+    Frame root{{&expression, decay}, {}};
+    std::vector<Frame> frames;
+    for (;;) {
         if (stopped()) return {};
-        auto& frame = frames.back();
+        auto& frame = frames.empty() ? root : frames.back();
         std::size_t next{};
         std::optional<SourceTypeRequest> pending;
         const auto child = [&](const Expr& source, bool child_decay = true) -> TypePtr {
             if (pending) return {};
-            if (next < frame.children.size()) return frame.children[next++];
+            // A completed child can satisfy the classifier immediately.
+            // Only queries without a memo need a separate replay list.
+            if (memo) {
+                if (const auto* known = remembered({&source, child_decay})) return *known;
+            } else if (next < frame.children.size()) {
+                return frame.children[next++];
+            }
             pending = SourceTypeRequest{&source, child_decay};
             return {};
         };
         auto result = classify(*frame.request.expression, frame.request.decay, child);
         if (stopped()) return {};
         if (pending) {
-            if (const auto* known = remembered(*pending)) frame.children.push_back(*known);
-            else frames.push_back({*pending, {}});
+            frames.push_back({*pending, {}});
             continue;
         }
         if (memo) memo->types.emplace(frame.request, result);
-        frames.pop_back();
         if (frames.empty()) return result;
-        frames.back().children.push_back(std::move(result));
+        frames.pop_back();
+        if (!memo) (frames.empty() ? root : frames.back()).children.push_back(std::move(result));
     }
-    return {};
 }
 
 } // namespace cross
