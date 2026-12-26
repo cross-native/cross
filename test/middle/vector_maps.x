@@ -454,6 +454,18 @@ static i32 check_partials() {
     return s;
 }
 
+[[noinline]] global void wide_map(u64 *restrict d, const u32 *a, const u32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u64)a[i] * (u64)b[i];
+}
+
+[[noinline]] global void signed_wide_map(i64 *restrict d, const i32 *a, const i32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (i64)a[i] * (i64)b[i];
+}
+
+[[noinline]] global void mixed_wide_map(i64 *restrict d, const i32 *a, const u32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (i64)a[i] * (i64)b[i];
+}
+
 [[noinline]] global u32 shared_input(const u16 *a, const u16 *b, uptr n, u32 s) {
     for (uptr i = 0; i < n; ++i) {
         u32 term = a[i];
@@ -464,16 +476,32 @@ static i32 check_partials() {
 
 static i32 check_products() {
     u32 a[201], b[201];
+    i32 c[201], d[201];
+    u64 u[201];
+    i64 s[201], t[201];
     u16 x[201], y[201];
     for (u32 i = 0; i <= 200; ++i) {
         a[i] = 0xffffffffu32 - i*46684119u32;
         b[i] = 0xffffffffu32 - i*24171717u32;
+        c[i] = i == 1 ? (i32)0x80000000u32 : (i32)a[i];
+        d[i] = i == 1 ? (i32)0x80000000u32 : (i32)b[i];
         x[i] = (u16)a[i];
         y[i] = (u16)b[i];
     }
     volatile u64 wide = 3;
     volatile u32 shared = 17;
     for (uptr n = 0; n <= 200; ++n) {
+        u[n] = 55;
+        s[n] = 66;
+        t[n] = 77;
+        wide_map(u, a, b, n);
+        signed_wide_map(s, c, d, n);
+        mixed_wide_map(t, c, b, n);
+        if (u[n] != 55 || s[n] != 66 || t[n] != 77) return 101;
+        for (uptr i = 0; i < n; ++i) {
+            if (u[i] != (u64)a[i] * (u64)b[i] || s[i] != (i64)c[i] * (i64)d[i] ||
+                t[i] != (i64)c[i] * (i64)b[i]) return 102;
+        }
         if (long_products(a, b, n, 3) != wide) return 82;
         if (shared_input(x, y, n, 17) != shared) return 83;
         wide += (u64)a[n] * (u64)b[n];

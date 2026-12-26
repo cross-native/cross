@@ -10,6 +10,11 @@
 
 namespace cross::x86_64 {
 
+inline bool widening_dword_product(const Subtarget& subtarget, unsigned width, bool sign) {
+    return (!sign || subtarget.has_feature(Feature::Sse41)) &&
+           (width == 128 || (width == 256 && subtarget.has_feature(Feature::Avx2)));
+}
+
 // Whether x86-64 has a packed integer form of an operation at one width:
 // SSE2, SSE4.1 PMULLD, SSE4.2/AVX2 64-bit comparisons, AVX2 variable shifts
 // and 256-bit forms, and AVX-512F/BW/DQ 512-bit forms. A uniform shift
@@ -164,6 +169,11 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
             return cost;
         }
     }
+    using Extension = VectorOperationCostQuery::Extension;
+    if (query.operation == O::Multiply && !query.floating && query.element_bits == 64 &&
+        query.factors != Extension::None &&
+        widening_dword_product(subtarget, query.vector_bits, query.factors == Extension::Sign))
+        return {I::Pmuludq};
     if (query.operation == O::PairedWideningMultiply && !query.floating && query.element_bits == 32 &&
         query.vector_bits == 128 && !subtarget.has_feature(Feature::Sse41))
         return {I::Movdqa, I::Pmullw, I::Pmulhw, I::Movdqa, I::Punpcklwd, I::Punpckhwd};

@@ -933,6 +933,10 @@ struct VectorOperationCostQuery {
     std::optional<std::uint64_t> constant_multiplier{};
     // A comparison or an extremum orders its lanes without a sign.
     bool unsigned_order{};
+    // Both factors were widened from half-width lanes. The extensions
+    // remain in the graph and are priced separately.
+    enum class Extension { None, Zero, Sign };
+    Extension factors{Extension::None};
 };
 
 // Function facts that affect the target's allocation palette before selection.

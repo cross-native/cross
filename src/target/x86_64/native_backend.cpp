@@ -1922,7 +1922,8 @@ public:
                    value_.opcode == Op::VcountBytes || value_.opcode == Op::VdotPairs) {
             partial_sum();
         } else if (value_.opcode == Op::Vaverage || value_.opcode == Op::VsaturatingAdd ||
-                   value_.opcode == Op::Vfraction || value_.opcode == Op::VabsDiff) {
+                   value_.opcode == Op::Vfraction || value_.opcode == Op::VabsDiff ||
+                   value_.opcode == Op::VmulDwordsSigned || value_.opcode == Op::VmulDwordsUnsigned) {
             packed_pair(shape);
         } else if (value_.opcode == Op::Vextremum) {
             vector_extremum(shape);
@@ -5323,7 +5324,11 @@ private:
         const auto result = resident(target, width).value_or(xmm(0, width));
         // All pair operations commute. SSE overwrites its first input.
         if (!avx() && result == right) std::swap(left, right);
-        if (value_.opcode == Op::Vfraction) {
+        if (value_.opcode == Op::VmulDwordsSigned || value_.opcode == Op::VmulDwordsUnsigned) {
+            const bool sign = value_.opcode == Op::VmulDwordsSigned;
+            packed_operation(sign ? Op::SimdPmuldq : Op::SimdPmuludq,
+                             sign ? Op::SimdVpmuldq : Op::SimdVpmuludq, left, right, result, avx());
+        } else if (value_.opcode == Op::Vfraction) {
             // Bit 15 of the low product becomes bit zero of the result.
             const auto low = xmm(2, width);
             packed_operation(Op::SimdPmullw, Op::SimdVpmullw, left, right, low, avx());
@@ -10543,6 +10548,28 @@ private:
                          word_products_->low, word_products_->high, reg(value.id));
     }
 
+    // PMUL(U)DQ reads the low dword of each qword. Keep the two input
+    // extensions, which also place each dword in its even lane.
+    Opcode dword_product(const mir::ManagedValue& product) const {
+        using C = mir::CastOperation;
+        if (!options_.machine_combine || product.binary != mir::BinaryOperation::Multiply ||
+            product.operands.size() != 2) return Opcode::Vmul;
+        const auto& a = source_->values[product.operands[0].value];
+        const auto& b = source_->values[product.operands[1].value];
+        if (a.kind != mir::ValueKind::Cast || b.kind != mir::ValueKind::Cast || a.cast != b.cast ||
+            (a.cast != C::SignExtend && a.cast != C::ZeroExtend)) return Opcode::Vmul;
+        const auto& result = hir_.type(product.type);
+        if (!result.element || type_bits(hir_, *result.element) != 64 ||
+            !widening_dword_product(subtarget_, type_bits(hir_, product.type), a.cast == C::SignExtend))
+            return Opcode::Vmul;
+        for (const auto* cast : {&a, &b}) {
+            const auto& type = hir_.type(source_->values[cast->operands.front().value].type);
+            if (!type.element || type.lanes != result.lanes || type_bits(hir_, *type.element) != 32)
+                return Opcode::Vmul;
+        }
+        return a.cast == C::SignExtend ? Opcode::VmulDwordsSigned : Opcode::VmulDwordsUnsigned;
+    }
+
     // Four low and four high word products interleave into four exact dwords.
     // A scalar broadcast needs only its low word in each of the four lanes.
     std::optional<machine::Instruction> select_widening_word_product(
@@ -11880,7 +11907,8 @@ private:
                 source_->values[value.operands.front().value].type;
             if (auto product = select_widening_word_product(value, before)) return *product;
             auto instruction = target_instruction(
-                vector_binary_opcode(value.binary),
+                value.binary == mir::BinaryOperation::Multiply ? dword_product(value)
+                                                               : vector_binary_opcode(value.binary),
                 value.location);
             // byte_multiply splits even and odd products even when all
             // operands are resident in an AVX2 leaf.
@@ -21382,6 +21410,7 @@ private:
                     Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
                     Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
+                    Opcode::VmulDwordsSigned, Opcode::VmulDwordsUnsigned,
                     Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned, Opcode::VwordLowProduct,
                     Opcode::VwordSignedHigh, Opcode::VwordUnsignedHigh, Opcode::VwordZipLow, Opcode::VwordZipHigh,
                     Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
@@ -22972,7 +23001,8 @@ private:
                 code == O::Vand || code == O::Vor || code == O::Vxor ||
                 code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff ||
                 code == O::Vfraction || code == O::VsumBytes || code == O::Vsad || code == O::VcountBytes ||
-                code == O::VdotPairs) return true;
+                code == O::VdotPairs || code == O::VmulDwordsSigned || code == O::VmulDwordsUnsigned)
+                return true;
             if (code == O::Vmul) {
                 // Integer multiply may synthesize the product in fixed
                 // registers even when the inputs themselves are resident.
@@ -26576,7 +26606,7 @@ std::optional<std::pair<std::string, std::string>> vex_spelling(
         "punpcklwd", "punpckldq", "punpcklqdq", "punpckhbw", "punpckhwd",
         "punpckhdq", "punpckhqdq", "packsswb", "packssdw", "packuswb",
         "packusdw", "paddb", "paddw", "paddd", "paddq", "psubb", "psubw",
-        "psubd", "psubq", "pmullw", "pmulhw", "pmulhuw", "pmulld", "pmuludq", "pcmpeqb",
+        "psubd", "psubq", "pmullw", "pmulhw", "pmulhuw", "pmulld", "pmuludq", "pmuldq", "pcmpeqb",
         "pcmpeqw", "pcmpeqd", "pcmpeqq", "pcmpgtb", "pcmpgtw", "pcmpgtd",
         "pcmpgtq", "psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq",
         "psraw", "psrad", "pslldq", "psrldq", "pshufb", "insertps", "pinsrb",

@@ -1177,8 +1177,18 @@ struct Prices {
             const bool real = map.real_width(input) != 0;
             const bool fused = product && !product->empty();
             std::optional<std::uint64_t> factor;
+            using Extension = VectorOperationCostQuery::Extension;
+            auto factors = Extension::None;
             if (r.kind == RecipeKind::Binary && r.operation == O::Multiply && !real) {
-                for (auto id : map.get(r.source).operands)
+                const auto& operands = map.get(r.source).operands;
+                const auto& a = map.get(operands[0]);
+                const auto& b = map.get(operands[1]);
+                if (options.machine_combine && a.kind == K::Cast && b.kind == K::Cast && a.cast == b.cast &&
+                    map.narrow.contains(a.operands[0].value) && map.narrow.contains(b.operands[0].value)) {
+                    if (a.cast == C::ZeroExtend) factors = Extension::Zero;
+                    if (a.cast == C::SignExtend) factors = Extension::Sign;
+                }
+                for (auto id : operands)
                     if (map.constant(id)) factor = map.get(id).integer & mask(map.bits);
             }
             if (fused && r.kind == RecipeKind::Extend && map.product_inputs.contains(r.source.value)) continue;
@@ -1191,7 +1201,7 @@ struct Prices {
             auto code = fused && r.kind == RecipeKind::Binary && r.operation == O::Multiply &&
                 map.product_inputs.contains(map.get(r.source).operands[0].value)
                 ? product : target.vector_operation({extremum ? O::Extremum : r.operation, map.bits, width, real,
-                                                     r.immediate, false, factor, ordered});
+                                                     r.immediate, false, factor, ordered, factors});
             if (r.kind == RecipeKind::IndexTest) s.setup += 4;
             if (!code || code->empty()) return {};
             if (ordered && !extremum && map.flips(r.predicate, width)) {
