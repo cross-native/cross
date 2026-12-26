@@ -5,6 +5,11 @@
 // implements as a MIPS I callee does: it saves and restores s0-s7 with sw and
 // lw, so only their low 32 bits survive the call.
 
+#ifdef NAKED_CALLEE
+// Leave only the ABI's saved registers available across the call.
+[[naked, clobber("v1", "a1", "a2", "a3", "t0", "t1", "t2", "t3",
+                 "t4", "t5", "t6", "t7", "t8", "t9")]]
+#endif
 global u32 narrow_callee(u32 value);
 
 global u32 wide_across(u32 seed) {

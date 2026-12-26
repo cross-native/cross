@@ -17,7 +17,10 @@ endforeach()
 foreach(case "o32|-target,mips-unknown-elf,-march=vr4300,-mabi=o32|split"
              "x32|-target,mips-unknown-elf,-march=vr4300,-mabi=x32|split"
              "x64-32|-target,mips-unknown-elf,-march=vr4300,-mabi=x64|kept"
-             "x64-64|-mprofile=mips64-n64|kept")
+             "x64-64|-mprofile=mips64-n64|kept"
+             "naked-o32|-mprofile=vr4300-o32,-DNAKED_CALLEE|split"
+             "naked-x32|-target,mips-unknown-elf,-march=vr4300,-mabi=x32,-DNAKED_CALLEE|split"
+             "naked-x64|-target,mips-unknown-elf,-march=vr4300,-mabi=x64,-DNAKED_CALLEE|kept")
     string(REPLACE "|" ";" parts "${case}")
     list(GET parts 0 name)
     list(GET parts 1 flags)
