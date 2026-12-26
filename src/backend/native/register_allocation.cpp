@@ -10,6 +10,7 @@
 #include <numeric>
 #include <tuple>
 #include <bit>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2627,6 +2628,9 @@ void Allocator::keep_region_reloads(bool across_blocks) {
         std::vector<std::size_t> blocks;
         Register first;
         std::unordered_set<std::uint32_t> redundant;
+        // The first and last instruction that name one of its registers.
+        std::size_t begin{}, end{};
+        std::size_t round{};
     };
     using Available = std::unordered_map<std::uint32_t, std::size_t>;
     std::vector<ReloadGroup> groups;
@@ -2672,11 +2676,41 @@ void Allocator::keep_region_reloads(bool across_blocks) {
         if (across_blocks && block.edge_programs.empty())
             outgoing.emplace(block.id.value, std::move(current));
     }
-    for (const auto& group : groups) {
-        if (group.redundant.empty()) continue;
-        auto trial = function_;
+    std::erase_if(groups, [](const auto& group) { return group.redundant.empty(); });
+    std::unordered_multimap<std::uint32_t, ReloadGroup*> members;
+    for (auto& group : groups) {
+        members.emplace(group.first.id, &group);
+        for (const auto id : group.redundant) members.emplace(id, &group);
+    }
+    std::size_t position = 0;
+    machine::for_each_instruction(function_, [&](const Instruction& instruction) {
+        ++position;
+        for (const auto* registers : {&instruction.defs, &instruction.uses}) {
+            for (const auto reg : *registers) {
+                if (!virtual_reg(reg)) continue;
+                const auto [first, last] = members.equal_range(reg.id);
+                for (auto member = first; member != last; ++member) {
+                    auto& group = *member->second;
+                    if (!group.begin) group.begin = position;
+                    group.end = position;
+                }
+            }
+        }
+    });
+    // Each trial needs the interference of the whole function. Groups that
+    // never meet do not influence each other and share one; a group comes a
+    // round after every earlier one that it meets.
+    std::size_t rounds = 0;
+    for (auto group = groups.begin(); group != groups.end(); ++group) {
+        for (auto earlier = groups.begin(); earlier != group; ++earlier) {
+            if (earlier->begin <= group->end && group->begin <= earlier->end)
+                group->round = std::max(group->round, earlier->round + 1);
+        }
+        rounds = std::max(rounds, group->round + 1);
+    }
+    const auto merge = [](machine::Function& function, const ReloadGroup& group) {
         for (const auto index : group.blocks) {
-            auto& instructions = trial.blocks[index].instructions;
+            auto& instructions = function.blocks[index].instructions;
             std::erase_if(instructions, [&](const Instruction& instruction) {
                 return instruction.may_load && instruction.defs.size() == 1 &&
                        virtual_reg(instruction.defs.front()) && group.redundant.contains(instruction.defs.front().id);
@@ -2688,23 +2722,30 @@ void Allocator::keep_region_reloads(bool across_blocks) {
                         replace(instruction, use, group.first, false);
             }
         }
+    };
+    for (std::size_t round = 0; round < rounds; ++round) {
+        const auto tried = [&](const ReloadGroup& group) { return group.round == round; };
+        auto trial = function_;
+        for (const auto& group : groups | std::views::filter(tried)) merge(trial, group);
         const auto problem = build_allocation_problem(trial, file_, policy_, spilled_, unspillable_);
-        const auto& range = problem.values[group.first.id];
-        if (!range.calls.empty()) continue;
-        auto busy = range.forbidden;
-        const auto& colors = trial.virtual_register_assignments;
-        for (const auto other : range.neighbors) {
-            if (!colors[other]) continue;
-            for (const auto candidate : problem.values[other].candidates)
-                if (candidate.first == colors[other]->value) file_.insert_units(busy, candidate);
+        for (const auto& group : groups | std::views::filter(tried)) {
+            const auto& range = problem.values[group.first.id];
+            if (!range.calls.empty()) continue;
+            auto busy = range.forbidden;
+            auto& colors = function_.virtual_register_assignments;
+            for (const auto other : range.neighbors) {
+                if (!colors[other]) continue;
+                for (const auto candidate : problem.values[other].candidates)
+                    if (candidate.first == colors[other]->value) file_.insert_units(busy, candidate);
+            }
+            const auto color = std::find_if(range.candidates.begin(), range.candidates.end(), [&](auto candidate) {
+                return candidate.count == 1 && file_.available(candidate) &&
+                       !own_.preserved_bits[candidate.first] && !file_.intersects(busy, candidate);
+            });
+            if (color == range.candidates.end()) continue;
+            merge(function_, group);
+            colors[group.first.id] = machine::PhysicalRegisterId{color->first};
         }
-        const auto color = std::find_if(range.candidates.begin(), range.candidates.end(), [&](auto candidate) {
-            return candidate.count == 1 && file_.available(candidate) &&
-                   !own_.preserved_bits[candidate.first] && !file_.intersects(busy, candidate);
-        });
-        if (color == range.candidates.end()) continue;
-        trial.virtual_register_assignments[group.first.id] = machine::PhysicalRegisterId{color->first};
-        function_ = std::move(trial);
     }
 }
 
