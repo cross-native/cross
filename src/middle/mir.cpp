@@ -14481,6 +14481,10 @@ ContainedSlots contained_slot_addresses(const ManagedFunction& function) {
         if (const auto slot = pointee[id.value]) escaped[slot->value] = true;
     };
     for (const auto& value : function.values) {
+        if (value.slot && value.kind != ValueKind::Load && value.kind != ValueKind::Store &&
+            value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd &&
+            value.kind != ValueKind::SlotAddress)
+            escaped[value.slot->value] = true;
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
             const bool access =
                 index == 0 && !value.is_volatile_access &&
@@ -14505,15 +14509,11 @@ ContainedSlots contained_slot_addresses(const ManagedFunction& function) {
     }
     ContainedSlots result{std::move(pointee),
                           std::vector<bool>(function.slots.size())};
-    for (auto& slot : result.pointee) {
-        if (slot && (escaped[slot->value] ||
-                     function.slots[slot->value].is_volatile ||
-                     function.slots[slot->value].physical_location ||
-                     function.slots[slot->value].live_on_return)) {
-            slot.reset();
-        }
-        if (slot) result.slots[slot->value] = true;
-    }
+    for (const auto& slot : function.slots)
+        result.slots[slot.id.value] = !escaped[slot.id.value] && !slot.is_volatile &&
+                                      !slot.physical_location && !slot.live_on_return;
+    for (auto& slot : result.pointee)
+        if (slot && !result.slots[slot->value]) slot.reset();
     return result;
 }
 
