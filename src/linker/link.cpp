@@ -727,6 +727,12 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             // A file that is neither an object nor an archive is an
             // implicit linker script, which augments the main one.
             std::string text(bytes->begin(), bytes->end());
+            if (text.find('\0') != std::string::npos) {
+                diagnostics_.command_error(path +
+                    ": unrecognized binary input format (use -b binary for raw data)");
+                ok = false;
+                continue;
+            }
             const auto* source = options_.process_script ? options_.process_script(path, sources_, diagnostics_, {})
                                                          : sources_.add(path, std::move(text));
             if (!source) { ok = false; continue; }

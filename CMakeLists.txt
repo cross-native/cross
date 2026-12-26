@@ -533,6 +533,10 @@ if(BUILD_TESTING)
         ARCHS x86_64 aarch64 mips powerpc
         LABELS feature.attributes feature.vector feature.abi check.diagnostic
         ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_unrecognized_binary "${CMAKE_SOURCE_DIR}/test/linker/unrecognized_binary.cmake"
+        ARCHS x86_64
+        LABELS feature.linker check.diagnostic
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>)
     add_test(NAME cross_doc_examples
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

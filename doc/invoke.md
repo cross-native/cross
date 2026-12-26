@@ -2626,7 +2626,8 @@ Wrap an intentional optional request in `optional(...)` to omit the warning.
 Ordinary assignments and `--defsym` expressions are evaluated in command-line
 and script order: an assignment after `-T` replaces the final symbol value,
 while earlier script expressions use the value at their position.
-An input file that is neither an object nor
+An unrecognized binary file containing a null byte is rejected unless
+read as raw data with `-b binary`. A text file that is neither an object nor
 an archive is an implicit linker script, which adds to the main one; files
 its `INPUT` names are searched in its own directory first. A script with
 `INSERT` adds to the default layout instead of replacing it: the statements
