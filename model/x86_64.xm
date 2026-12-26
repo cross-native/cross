@@ -380,6 +380,13 @@ abi "x" {
         llvm_va_list_offset = 16;
     }
 
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "record_address";
+        fields = ["gp_offset", "fp_offset", "overflow_arg_area",
+                  "reg_save_area"];
+    }
+
     rule "zero" {
         match = ["zero"];
         action = "ignore";
@@ -1016,6 +1023,16 @@ abi "ms_abi" {
     rule "zero" {
         match = ["zero"];
         action = "ignore";
+    }
+
+    # As in C, an unnamed 128-bit integer takes one pointer slot.
+    rule "variadic-wide-integer" {
+        match = ["integer"];
+        action = "indirect";
+        bank = "integer";
+        min_bits = 128;
+        max_bits = 128;
+        applies_to = ["variadic_arguments"];
     }
 
     rule "integer" {

@@ -553,8 +553,12 @@ The `va_list` state of `sysv_abi` is the address of a `__va_list_tag` that
 the definition fills in from `gp_offset`, `fp_offset`, `overflow_arg_area`,
 and `reg_save_area`, and that of `ms_abi` the address of the next argument
 slot, so a `variadic(void *arguments "va_list")` binding can be passed to a
-C function that takes a `va_list`. The Cross ABI `x` has no `va_list`
-state.
+C function that takes a `va_list`. Use `$::variadic_next(arguments, T)`
+to read the next promoted argument or `$::variadic_copy(arguments)` to
+save the position. System V updates the record, and Win64 updates the
+pointer. An unnamed `i128` or `u128` on Win64 travels indirectly in one
+pointer slot. The Cross ABI `x` has a `va_list` record with offsets into
+its saved banks. Use matching ABIs when forwarding.
 
 `$::trap()`, like a failed `-fbounds-trap` check, executes `ud2`.
 
@@ -1416,10 +1420,9 @@ diagnosed.
 
 A variadic definition reads its unnamed arguments through the states of its
 ABI. Under `o32` and `n64`, `va_list` is the same state as `arg_area`, the
-value C passes for a `va_list`. `eabi32` has no `va_list` state: GCC's
-`va_list` there is `arg_area` without a double-precision FPU and a record
-with one, as described below. Under `o32`, `arg_area` (`void *`) is the C
-`va_start` address: the
+value C passes for a `va_list`. On `eabi32`, `va_list` is `arg_area`
+without a double-precision FPU and a pointer to a record with one.
+Under `o32`, `arg_area` (`void *`) is the C `va_start` address. The
 definition stores `a0`–`a3` in the 16 bytes that the caller reserves for them,
 so the unnamed arguments form one sequence of 4-byte slots in which `f64` and
 `i64` values start at a multiple of 8, and the pointer may be passed to a C
@@ -1448,9 +1451,11 @@ struct va_list_record {
 
 Under `x32` and `x64`, `gp_arg_area` and `fp_arg_area` point at the saved
 integer and floating argument registers that follow the named arguments, and
-`overflow_arg_area` at the stack arguments that follow them. These Cross ABIs
-have no C `va_list`; a definition that forwards its unnamed arguments to C
-selects `o32`, `eabi32`, or `n64`, for example with `[[abi("n64")]]`.
+`overflow_arg_area` at the stack arguments that follow them. Their `va_list`
+records hold two 16-bit register counts followed by the current stack,
+integer and floating argument pointers. A definition that forwards its
+unnamed arguments to C selects `o32`, `eabi32`, or `n64`, for example with
+`[[abi("n64")]]`.
 
 ### Small data
 
@@ -1591,10 +1596,11 @@ above it unspecified. Without floating-point registers (`-mno-fp`),
 The `va_list` state of `aapcs64` is the address of a record of `__stack`,
 `__gr_top`, `__vr_top`, `__gr_offs`, and `__vr_offs`, the five states of
 AAPCS64's `va_list`, so a `variadic(void *arguments "va_list")` binding can
-be passed to a C function that takes a `va_list`. The Cross ABI `x` has no
-`va_list` state; its `gp_arg_area` and `fp_arg_area` point at the saved
-argument registers that follow the named arguments, and `overflow_arg_area`
-at the stack arguments that follow them.
+be passed to a C function that takes a `va_list`. The Cross ABI `x` has its
+own `va_list` record with two 32-bit register counts followed by the
+stack, integer and floating argument pointers. Its `gp_arg_area` and
+`fp_arg_area` point at the saved argument registers that follow the named
+arguments, and `overflow_arg_area` at the stack arguments that follow them.
 
 ### AArch64 code generation
 
@@ -2177,7 +2183,10 @@ For `sysv_ppc`, a variadic call sets `cr1eq` if it uses floating argument
 registers and clears it otherwise. A definition can bind `va_list` as a
 `void *` pointing to the System V record: the one-byte counts `gpr` and
 `fpr` of argument registers already used, two bytes of padding, then the
-`overflow_arg_area` and `reg_save_area` pointers. Under `x`, `gp_arg_area` and `fp_arg_area` point to the first
+`overflow_arg_area` and `reg_save_area` pointers. The same layout applies
+to `eabi_ppc`. Under `x`, the `va_list` record holds two 32-bit register counts
+followed by the stack, integer and floating argument pointers.
+The `gp_arg_area` and `fp_arg_area` states point to the first
 unnamed arguments in the saved register banks and `overflow_arg_area`
 points to the unnamed stack arguments.
 

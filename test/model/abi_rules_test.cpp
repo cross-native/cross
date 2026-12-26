@@ -119,15 +119,15 @@ bool validate_shipped_abis() {
         std::cerr << "shipped ABI name resolution mismatch\n";
         return false;
     }
-    // The va_list area holds three pointers rounded up to eight bytes.
+    // The derived area holds four pointers and two 16-bit counters.
     if (mips_x32->address_bits != 32 ||
         mips_x32->address_bits_from_triple ||
         mips_x64_32->address_bits != 32 ||
         !mips_x64_32->address_bits_from_triple ||
-        mips_x64_32->variadic_va_list_bytes != 16 ||
+        mips_x64_32->variadic_va_list_bytes != 24 ||
         mips_x64_64->address_bits != 64 ||
         !mips_x64_64->address_bits_from_triple ||
-        mips_x64_64->variadic_va_list_bytes != 24 ||
+        mips_x64_64->variadic_va_list_bytes != 40 ||
         x_abi->variadic_va_list_bytes != 24) {
         std::cerr << "x64 address widths or va_list sizes mismatch\n";
         return false;
@@ -1135,11 +1135,11 @@ int main(int argc, char** argv) {
         return fail("inherited ABI identity");
     const auto* copy = registry.find_abi("mips", "state-copy", "mips-unknown-elf");
     const auto* drop = registry.find_abi("mips", "drop-choice", "mips-unknown-elf");
-    if (!copy || copy->variadic_states.size() != 6 ||
-        copy->variadic_states[3].canonical_name != "choice" ||
-        copy->variadic_states[4].canonical_name != "middle" ||
-        copy->variadic_states[5].canonical_name != "choice" ||
-        !drop || drop->variadic_states.size() != 4 ||
+    if (!copy || copy->variadic_states.size() != 9 ||
+        copy->variadic_states[6].canonical_name != "choice" ||
+        copy->variadic_states[7].canonical_name != "middle" ||
+        copy->variadic_states[8].canonical_name != "choice" ||
+        !drop || drop->variadic_states.size() != 7 ||
         drop->variadic_states.back().canonical_name != "middle")
         return fail("inherited variadic state order or removal of guarded variants");
     const auto* shadows = registry.find_abi("x86-64", "unnamed-shadow", {});

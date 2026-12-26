@@ -28,6 +28,8 @@ inline std::span<const CoreBuiltinEntry> core_expression_builtins() {
         {"$::unreachable", K::Intrinsic, "intrinsic"},
         {"$::trap", K::Intrinsic, "intrinsic"},
         {"$::variadic_start", K::Intrinsic, "runtime variadic intrinsic"},
+        {"$::variadic_next", K::Intrinsic, "runtime variadic intrinsic"},
+        {"$::variadic_copy", K::Intrinsic, "runtime variadic intrinsic"},
         {"$::alignof", K::Intrinsic, "intrinsic"},
         {"$::offsetof", K::Intrinsic, "intrinsic"},
         {"$::sqrt", K::Intrinsic, "floating intrinsic"},

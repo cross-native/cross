@@ -521,13 +521,39 @@ Other rules:
 - A variadic parameter list ends in `...`. It can consist of `...` alone,
   as in `i32 count(...)`. In that case the default argument promotions
   apply from the first argument, and a call may pass no arguments.
-  Cross has no `va_list` type. A definition reads its unnamed arguments
-  through `[[variadic(...)]]` bindings of the target ABI's state. Each
-  starts at the first unnamed argument like a separate `va_start`.
-  `$::variadic_start(binding)` starts one again, as `va_start` inside a
-  loop does. The C ABIs'
-  `va_list` state is the value C passes for a `va_list`, so a definition can
-  forward its unnamed arguments to a C `v*` function:
+  Bind `void *ap "va_list"` to start at the first unnamed argument.
+  `$::variadic_next(ap, T)` reads one value and advances `ap`, like C's
+  `va_arg`. Match the promoted type. Read a character as `i32` and a
+  single-precision number as `f64`. This formatter handles `%d` and `%s`.
+
+```x
+void emit_byte(in u8 c);
+void emit_decimal(in i32 n);
+void emit_text(in const u8 *s);
+
+[[variadic(void *ap "va_list")]]
+global void print(in const u8 *format, ...) {
+    while (*format) {
+        if (*format != '%') {
+            emit_byte(*format++);
+            continue;
+        }
+        ++format;
+        if (*format == 'd') emit_decimal($::variadic_next(ap, i32));
+        else if (*format == 's') emit_text($::variadic_next(ap, const u8 *));
+        else return;
+        ++format;
+    }
+}
+```
+
+  Each binding starts independently. `$::variadic_start(ap)` restarts a
+  binding. To save the current position, write
+  `void *saved = $::variadic_copy(ap);` and read from `saved`. This also
+  works when `ap` is a parameter. With a C ABI the binding is the value C
+  passes to a function taking a `va_list`. Use the same ABI in the reader,
+  or give the operation an ABI name, as in
+  `$::variadic_next(ap, i32, "sysv_abi")`. You can also forward the list.
 
 ```x
 [[abi("sysv_abi")]] i32 vprintf(in const u8 *format, in void *arguments);

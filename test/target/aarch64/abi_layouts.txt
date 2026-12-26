@@ -350,3 +350,5 @@ x: (ptr, ... i32, f64) -> void
   overflow_arg_area: arguments+0
   gp_arg_area: saved+8
   fp_arg_area: saved+208
+  gp_offset: 1
+  fp_offset: 0

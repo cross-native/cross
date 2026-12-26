@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/abi_lowering.hpp"
+#include "target/variadic.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1418,6 +1419,152 @@ std::size_t variadic_save_bank_offset(const AbiEntry& abi,
                   std::max<unsigned>(1, entry->register_bits / 8U);
     }
     return offset;
+}
+
+std::optional<VariadicArgument> classify_variadic_read(
+    const AbiEntry& abi, const AbiVariadicState& state,
+    const AbiValue& value, AbiFeatureSet features) {
+    using K = AbiVariadicStateKind;
+    const auto lowered = lower_value(abi, value, RuleUse::VariadicArgument, features);
+    // A list contains bank positions, not an argument index or call history.
+    if (!lowered || lowered->ignored || lowered->rule->argument_limit ||
+        !lowered->rule->requires_unused_banks.empty() ||
+        (lowered->indirect && lowered->pieces.size() != 1)) return {};
+
+    VariadicArgument result;
+    result.failure = failure_policy(abi, *lowered, true);
+    result.cursor_alignment = lowered->cursor_alignment;
+    result.indirect = lowered->indirect;
+    const auto& transport = variadic_stack_value(value, *lowered);
+    const auto bytes = value_bytes(transport, abi);
+    const bool low = value.byte_order == ByteOrder::Big &&
+        (result.indirect || lowered->rule->stack_low_bytes ||
+         value.mode.kind == ScalarKind::Integer || value.mode.kind == ScalarKind::Pointer ||
+         value.mode.kind == ScalarKind::Floating);
+    const auto slot = abi.stack_slot_bytes;
+    result.stack_alignment = stack_value_alignment(abi, transport, *lowered);
+    if (!checked_align(std::max<std::size_t>(bytes, lowered->rule->stack_size),
+                       slot, result.stack_size)) return {};
+    if (low && bytes < slot) result.stack_offset = slot - bytes;
+
+    // Home slots and stack slots form one array, including a value that
+    // straddles the two. A shadow may supply the saved view of a slot.
+    if (state.kind == K::CursorAddress) {
+        const auto* home = find_bank(abi, abi.variadic_home_bank);
+        if (!home || state.cursor != home->cursor || state.base != abi.variadic_home_base ||
+            state.stride != static_cast<int>(abi.variadic_home_stride) ||
+            abi.variadic_home_stride != slot || state.limit || lowered->force_stack ||
+            state.base + static_cast<std::int64_t>(slot * home->arguments.size()) !=
+                abi.argument_stack_base) return {};
+        for (const auto& piece : lowered->pieces) {
+            if (piece.bank->cursor != home->cursor ||
+                (piece.bank != home && std::ranges::none_of(abi.variadic_shadows,
+                    [&](const AbiVariadicShadow& shadow) {
+                        return shadow.unnamed_arguments &&
+                            shadow.source_bank == piece.bank->canonical_name &&
+                            shadow.target_bank == home->canonical_name;
+                    }))) return {};
+        }
+        result.stack_alignment = result.cursor_alignment * slot;
+        const auto advance = lowered->rule->cursor_advance;
+        result.stack_size = (advance ? advance : lowered->pieces.size()) * slot;
+        return result;
+    }
+    if (state.kind == K::StackAddress && lowered->force_stack) return result;
+    if (state.kind != K::RecordAddress) return {};
+    const auto member = [&](const AbiVariadicField& field) -> const AbiVariadicState& {
+        return abi.variadic_states[field.state.value];
+    };
+    for (const auto& field : state.fields)
+        if (member(field).kind == K::StackAddress && member(field).type.ends_with('*'))
+            result.stack = &field;
+    if (!result.stack) return {};
+    if (lowered->force_stack) return result;
+
+    for (const auto& piece : lowered->pieces) {
+        const auto& bank = *piece.bank;
+        const auto positions = bank.arguments.size();
+        if (positions == 0) return result.pieces.empty()
+            ? std::optional{result} : std::nullopt;
+        const auto field = std::ranges::find_if(state.fields, [&](const AbiVariadicField& f) {
+            return member(f).kind == K::CursorOffset && member(f).cursor == bank.cursor;
+        });
+        if (field == state.fields.end() || !member(*field).stride ||
+            member(*field).limit.value_or(~0U) < positions) return {};
+        const auto kind = builtin_kind(member(*field).type);
+        if (!kind || *kind < BuiltinType::I8 || *kind > BuiltinType::Uptr) return {};
+        auto cursor = std::ranges::find(result.cursors, &*field, &VariadicCursor::field);
+        if (cursor == result.cursors.end()) {
+            result.cursors.push_back({&*field, positions, 0});
+            cursor = result.cursors.end() - 1;
+        }
+        if (cursor->capacity != positions) return {};
+
+        // Match a saved view of the bank. Aliased positions (a register
+        // pair) may be represented once in the save area.
+        const bool home = bank.canonical_name == abi.variadic_home_bank;
+        std::int64_t origin = abi.variadic_home_base;
+        std::size_t scale = abi.variadic_home_stride;
+        if (!home) {
+            scale = 0;
+            for (const auto& name : abi.variadic_save_banks) {
+                const auto* saved = find_bank(abi, name);
+                if (!saved || saved->cursor != bank.cursor || saved->arguments.empty() ||
+                    positions % saved->arguments.size()) continue;
+                const auto step = positions / saved->arguments.size();
+                bool same = true;
+                for (std::size_t i = 0; i < positions; ++i)
+                    same &= bank.arguments[i] == saved->arguments[i / step];
+                if (!same) continue;
+                scale = saved->register_bits / (8U * step);
+                origin = static_cast<std::int64_t>(variadic_save_bank_offset(abi, name));
+                break;
+            }
+        }
+        if (!scale) return {};
+        // An ABI may expose one common save base, or the top of each
+        // bank separately. C need not keep distinct areas adjacent.
+        const AbiVariadicField* area{};
+        for (const auto& f : state.fields) {
+            const auto& anchor = member(f);
+            if (anchor.kind != (home ? K::CursorAddress : K::RegisterSaveAddress) ||
+                !anchor.cursor.empty() || !anchor.type.ends_with('*')) continue;
+            if (!area || anchor.base == origin) area = &f;
+            if (anchor.base == origin + static_cast<std::int64_t>(scale * positions)) {
+                area = &f;
+                break;
+            }
+        }
+        // A list can instead carry the current address alongside its
+        // position. Its stride must describe the actual saved slots.
+        if (!area) {
+            for (const auto& f : state.fields) {
+                const auto& anchor = member(f);
+                if (anchor.kind == (home ? K::CursorAddress : K::RegisterSaveAddress) &&
+                    anchor.cursor == bank.cursor && anchor.type.ends_with('*') &&
+                    anchor.stride == static_cast<std::int64_t>(scale) &&
+                    anchor.limit.value_or(~0U) >= positions) {
+                    area = &f;
+                    break;
+                }
+            }
+        }
+        if (!area) return {};
+        const auto offset = origin - member(*area).base +
+            static_cast<std::int64_t>(cursor->advance++ * scale);
+        const auto size = (piece.value_bits + 7U) / 8U;
+        const auto pad = low && size < scale ? scale - size : 0;
+        result.pieces.push_back({static_cast<std::size_t>(cursor - result.cursors.begin()),
+            area, offset + static_cast<std::int64_t>(pad), scale,
+            piece.value_bit_offset / 8U, size});
+    }
+    for (auto& cursor : result.cursors) {
+        if (lowered->rule->cursor_advance) {
+            if (cursor.advance > lowered->rule->cursor_advance) return {};
+            cursor.advance = lowered->rule->cursor_advance;
+        }
+    }
+    return result;
 }
 
 std::size_t variadic_save_area_size(const AbiEntry& abi) {

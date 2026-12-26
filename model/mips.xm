@@ -87,6 +87,27 @@ abi "x32" {
         stride = 8;
     }
 
+    variadic_state "gp_offset" {
+        type = "u16";
+        kind = "cursor_offset";
+        cursor = "integer";
+        stride = 1;
+    }
+
+    variadic_state "fp_offset" {
+        type = "u16";
+        kind = "cursor_offset";
+        cursor = "floating";
+        stride = 1;
+    }
+
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "record_address";
+        fields = ["gp_offset", "fp_offset", "overflow_arg_area",
+                  "gp_arg_area", "fp_arg_area"];
+    }
+
     rule "zero" {
         match = ["zero"];
         action = "ignore";
@@ -159,7 +180,7 @@ abi "x32" {
 # address_bits so the triple decides: 32-bit addresses and ELF32 objects for
 # mips and mipsel triples, 64-bit addresses and ELF64 objects for mips64 and
 # mips64el triples. Pointers, hidden result channels, and the va_list area
-# (its three states, rounded up to 8 bytes) follow that width. Each scalar
+# (its states rounded up to 8 bytes) follow that width. Each scalar
 # through 64 bits consumes one GPR and wider integers split into 64-bit
 # carriers. The s-register bank remains stable across a call and doubles as
 # the overflow register-argument bank after every volatile channel is

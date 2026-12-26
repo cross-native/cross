@@ -80,6 +80,27 @@ abi "x" {
         stride = 8;
     }
 
+    variadic_state "gp_offset" {
+        type = "u32";
+        kind = "cursor_offset";
+        cursor = "integer";
+        stride = 1;
+    }
+
+    variadic_state "fp_offset" {
+        type = "u32";
+        kind = "cursor_offset";
+        cursor = "floating";
+        stride = 1;
+    }
+
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "record_address";
+        fields = ["gp_offset", "fp_offset", "overflow_arg_area",
+                  "gp_arg_area", "fp_arg_area"];
+    }
+
     rule "zero" {
         match = ["zero"];
         action = "ignore";

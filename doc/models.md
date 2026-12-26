@@ -981,6 +981,31 @@ resolved first, and no conversion applies. The names of a definition's
 bindings must be unique. A definition without bindings
 reserves no storage for them.
 
+The traversal operations use the active state of the binding or, for a
+pointer, the state named `va_list`. The unnamed argument rules determine the
+pieces, cursor alignment and advance, register failure policy, indirect
+transport, and stack layout. A rule requiring call history absent from the
+cursor cannot be traversed. The following states support traversal.
+
+- A `stack_address` points to the next slot for stack-only arguments.
+- A `cursor_address` with the home bank's cursor, base and slot stride
+  walks a continuous sequence of home and stack slots. A register shadow
+  in the home bank supplies the same slot as its source.
+- A `record_address` contains a stack address and, for each register cursor
+  used, an integer `cursor_offset` and an area address. Each offset must
+  distinguish the positions up to the end of that bank. The address of a
+  saved bank is relative to a cursorless `register_save_address`, or for a
+  home bank to a cursorless `cursor_address`. A field at the bank's end
+  designates its top. Otherwise a field at its start or the common base
+  addresses the bank. A list without such a fixed address can instead
+  store the current address with the same cursor and the bank's slot
+  stride. That address advances with its offset. The order of
+  `variadic_save_banks` determines the displacements independently of
+  field order. A read updates the offsets
+  and stack address in place. A copy duplicates the record, sharing the
+  underlying argument areas.
+
+`llvm_va_list_offset` describes serialization only.
 `-emit-llvm` describes the `llvm.va_start` area with
 `variadic_va_list_bytes`, `variadic_va_list_alignment`, and each state's
 `llvm_va_list_offset`, which must be less than `variadic_va_list_bytes`.

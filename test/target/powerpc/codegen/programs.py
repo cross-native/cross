@@ -18,7 +18,8 @@ OTHERS = {
     "vectors": """middle/packed_bytes middle/vector_identities middle/vector_limits middle/vector_loop_entry
         backend/native/vector/wide_integer_runtime""",
     "ABIs and models of other targets": """backend/abi/large_record_runtime backend/native/atomic/wide
-        backend/native/record_argument_models frontend/address_taken_statics language/address_space""",
+        backend/native/record_argument_models backend/native/variadic/two_banks frontend/address_taken_statics
+        language/address_space""",
     "a second file or macros": """backend/native/aggregate/bit_field_rules backend/native/merge_constants
         backend/native/merge_strings_second backend/native/range_designators/runtime backend/native/tail_returns/shared
         backend/native/variadic/unnamed_caller""",

@@ -1884,6 +1884,10 @@ TypePtr translation_intrinsic_type(const Expr& expression, bool procedural, Type
         return builtin_type(BuiltinType::Void);
     case ControlIntrinsic::ReturnAddress: case ControlIntrinsic::StackAddress:
         return builtin_type(BuiltinType::Uptr);
+    case ControlIntrinsic::VariadicNext:
+        return variadic_read_type(expression.type);
+    case ControlIntrinsic::VariadicCopy:
+        return pointer_type(builtin_type(BuiltinType::Void));
     case ControlIntrinsic::None: break;
     }
     if (memory_intrinsic(expression) != MemoryIntrinsic::None)
@@ -7318,6 +7322,28 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_control_intrinsic_er
     if (const auto* reason = control_intrinsic_arity_error(call))
         co_return SourceExpressionIssue{call.location, reason};
     switch (control_intrinsic(call)) {
+    case ControlIntrinsic::VariadicNext:
+    case ControlIntrinsic::VariadicCopy: {
+        const auto& operand = *call.arguments.front();
+        const auto cursor = type_of(operand, true);
+        if (cursor && cursor->kind != Type::Kind::Generic &&
+            (cursor->kind != Type::Kind::Pointer || !cursor->pointee ||
+             cursor->pointee->kind == Type::Kind::Function))
+            co_return SourceExpressionIssue{operand.location,
+                call.left->text + " requires a variadic cursor pointer"};
+        if (control_intrinsic(call) == ControlIntrinsic::VariadicCopy) break;
+        const auto type = variadic_read_type(call.type);
+        if (type->kind == Type::Kind::Generic) break;
+        if (type->kind == Type::Kind::Builtin && (type->builtin == BuiltinType::F32 ||
+                (is_integer(type) && type->builtin <= BuiltinType::U16)))
+            co_return SourceExpressionIssue{call.location,
+                "$::variadic_next cannot read " + type_name(type) + "; read " +
+                (type->builtin == BuiltinType::F32 ? "f64" : "i32") + " after promotion"};
+        if (is_void_type(type) || type->kind == Type::Kind::Array || type->kind == Type::Kind::Function)
+            co_return SourceExpressionIssue{call.location,
+                "$::variadic_next requires an argument value type"};
+        break;
+    }
     case ControlIntrinsic::Expect: {
         const auto& value = *call.arguments[0];
         const auto type = type_of(value, true);
@@ -17560,7 +17586,9 @@ private:
         const auto& name = expression.left->text;
         if (control_intrinsic(expression) == ControlIntrinsic::ReturnAddress ||
             control_intrinsic(expression) == ControlIntrinsic::StackAddress ||
-            control_intrinsic(expression) == ControlIntrinsic::VariadicStart) {
+            control_intrinsic(expression) == ControlIntrinsic::VariadicStart ||
+            control_intrinsic(expression) == ControlIntrinsic::VariadicNext ||
+            control_intrinsic(expression) == ControlIntrinsic::VariadicCopy) {
             if (!(co_await validate_control_intrinsic_async(expression))) co_return std::nullopt;
             fail(expression.location, name + " is not permitted during translation-time evaluation");
             co_return std::nullopt;

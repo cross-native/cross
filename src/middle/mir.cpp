@@ -11,6 +11,7 @@
 #include "common/uint128.hpp"
 #include "common/workers.hpp"
 #include "frontend/intrinsic_constraints.hpp"
+#include "middle/abi_value.hpp"
 #include "middle/data_ir.hpp"
 #include "middle/initializer.hpp"
 #include "middle/mir_analysis.hpp"
@@ -23,6 +24,7 @@
 #include "middle/mir_transform.hpp"
 #include "target/instruction_constraints.hpp"
 #include "target/subtarget.hpp"
+#include "target/variadic.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -539,7 +541,9 @@ bool eligible_expression(const Expr& expression) {
         }
         if (expression.left->text == "$::unreachable" ||
             expression.left->text == "$::trap" ||
-            expression.left->text == "$::variadic_start") {
+            expression.left->text == "$::variadic_start" ||
+            expression.left->text == "$::variadic_next" ||
+            expression.left->text == "$::variadic_copy") {
             return true;
         }
         if (floating_intrinsic(expression) != FloatingIntrinsic::None ||
@@ -743,7 +747,25 @@ void collect_address_taken_names(const Statement& statement,
 }
 
 void collect_modified_names(const Expr& expression, NameSet& names,
-                            const NameSet& vector_parameters) {
+                            const NameSet& vector_parameters, NameMap<const Expr*>& private_cursors) {
+    if (control_intrinsic(expression) == ControlIntrinsic::VariadicNext && !expression.arguments.empty()) {
+        const auto* cursor = expression.arguments.front().get();
+        while (cursor->kind == Expr::Kind::Parenthesized) cursor = cursor->left.get();
+        if (cursor->kind == Expr::Kind::Name) {
+            const auto key = name_key(*cursor);
+            names.insert(key);
+            if (auto entry = private_cursors.find(key); entry != private_cursors.end()) {
+                if (!entry->second) entry->second = &expression;
+                else if (!same_type(entry->second->type, expression.type))
+                    private_cursors.erase(entry);
+            }
+            return;
+        }
+    }
+    // Taking, assigning, copying, restarting or passing the binding
+    // requires the actual record. Only uniform direct reads can use a pointer.
+    if (!private_cursors.empty() && expression.kind == Expr::Kind::Name)
+        private_cursors.erase(name_key(expression));
     const bool modifying = expression.kind == Expr::Kind::Assign ||
         (expression.kind == Expr::Kind::Unary &&
          (expression.text == "++" || expression.text == "--" ||
@@ -765,23 +787,23 @@ void collect_modified_names(const Expr& expression, NameSet& names,
             }
         }
     }
-    if (expression.left) collect_modified_names(*expression.left, names, vector_parameters);
-    if (expression.right) collect_modified_names(*expression.right, names, vector_parameters);
-    if (expression.third) collect_modified_names(*expression.third, names, vector_parameters);
+    if (expression.left) collect_modified_names(*expression.left, names, vector_parameters, private_cursors);
+    if (expression.right) collect_modified_names(*expression.right, names, vector_parameters, private_cursors);
+    if (expression.third) collect_modified_names(*expression.third, names, vector_parameters, private_cursors);
     for (const auto& argument : expression.arguments)
-        collect_modified_names(*argument, names, vector_parameters);
+        collect_modified_names(*argument, names, vector_parameters, private_cursors);
     for (const auto& entry : expression.initializer_entries) {
-        if (entry.value) collect_modified_names(*entry.value, names, vector_parameters);
+        if (entry.value) collect_modified_names(*entry.value, names, vector_parameters, private_cursors);
         for (const auto& designator : entry.designators)
             if (designator.index)
-                collect_modified_names(*designator.index, names, vector_parameters);
+                collect_modified_names(*designator.index, names, vector_parameters, private_cursors);
     }
 }
 
 void collect_modified_names(const Statement& statement, NameSet& names,
-                            const NameSet& vector_parameters) {
+                            const NameSet& vector_parameters, NameMap<const Expr*>& private_cursors) {
     const auto collect = [&](const auto& node) {
-        if (node) collect_modified_names(*node, names, vector_parameters);
+        if (node) collect_modified_names(*node, names, vector_parameters, private_cursors);
     };
     if (statement.declaration) {
         collect(statement.declaration->dynamic_array_bound);
@@ -1338,6 +1360,7 @@ private:
         loops_.clear();
         copy_outs_.clear();
         variadic_records_.clear();
+        variadic_copies_.clear();
         current_ = {};
         current_.source = function.id;
         address_taken_names_.clear();
@@ -1348,7 +1371,13 @@ private:
         for (const auto& parameter : function.parameters) {
             if (vector_type(hir_, parameter.type)) vector_parameters.insert(name_key(parameter));
         }
-        collect_modified_names(*function.definition->body, modified_names_, vector_parameters);
+        NameMap<const Expr*> private_cursors;
+        if (options_.tree_sra) {
+            for (const auto& state : function.variadic_bindings)
+                if (!state.fields.empty()) private_cursors.emplace(name_key(state), nullptr);
+        }
+        collect_modified_names(*function.definition->body, modified_names_, vector_parameters, private_cursors);
+        variadic_ranges_.clear();
         local_names_.clear();
         for (const auto& parameter : function.parameters)
             local_names_.insert(name_key(parameter));
@@ -1456,11 +1485,15 @@ private:
                         state.state.value < abi->variadic_states.size()
                     ? &abi->variadic_states[state.state.value]
                     : nullptr;
-            const auto record = state.fields.empty()
+            const auto reads = private_cursors.find(name_key(state));
+            const auto range = reads != private_cursors.end() && reads->second && abi && state_model
+                ? variadic_range(*abi, *state_model, state, *reads->second) : std::nullopt;
+            variadic_ranges_.push_back(range);
+            const auto record = state.fields.empty() || range
                 ? std::nullopt
                 : std::optional(variadic_record(state, state_model));
             variadic_records_.push_back(record);
-            const auto value = variadic_value(state, record, state.location);
+            const auto value = range ? range->first : variadic_value(state, record, state.location);
             const SlotId slot{
                 static_cast<std::uint32_t>(current_.slots.size())};
             current_.slots.push_back(
@@ -2074,6 +2107,372 @@ private:
             (void)store_pointer(field_address, initial, location);
         }
         return cast(base, binding.type, location);
+    }
+
+    // For private cursors whose reads all have one type and stride,
+    // a single running address suffices. The end of the saved bank and
+    // the beginning of the stack arguments are invariant across reads.
+    struct VariadicRange { ValueId first, end, stack; };
+
+    std::optional<VariadicRange> variadic_range(const AbiEntry& abi, const AbiVariadicState& state,
+                                                const hir::VariadicBinding& binding, const Expr& read) {
+        const auto type = hir_.intern_type(variadic_read_type(read.type));
+        if (!scalar_type(hir_, type)) return {};
+        const auto value = hir::abi_value_for(hir_, type, target_, abi);
+        const auto plan = classify_variadic_read(abi, state, value, subtarget_.enabled_features());
+        if (!plan || !plan->stack || plan->pieces.size() != 1 || plan->cursor_alignment != 1 ||
+            plan->stack_alignment > abi.stack_slot_bytes) return {};
+        const auto& piece = plan->pieces.front();
+        const auto& cursor = plan->cursors.front();
+        const auto& encoding = abi.variadic_states[cursor.field->state.value];
+        if (cursor.advance != 1 || piece.offset || piece.scale != plan->stack_size) return {};
+        const auto& area = abi.variadic_states[piece.area->state.value];
+
+        const auto at = binding.location;
+        const auto word = *hir_.builtin(BuiltinType::Uptr);
+        const auto field = [&](const AbiVariadicField* member) {
+            const auto& f = binding.fields[static_cast<std::size_t>(member - state.fields.data())];
+            return variadic_state(f.state, f.type, at);
+        };
+        const auto raw = cast(field(cursor.field), word, at);
+        const auto base = constant(static_cast<std::uint64_t>(encoding.base), word, at);
+        auto index = encoding.stride > 0
+            ? integer_binary(BinaryOperation::Subtract, word, raw, base, at)
+            : integer_binary(BinaryOperation::Subtract, word, base, raw, at);
+        const auto stride = static_cast<std::uint64_t>(std::abs(std::int64_t{encoding.stride}));
+        if (stride != piece.scale) {
+            index = integer_binary(BinaryOperation::UnsignedDivide, word, index,
+                                   constant(stride, word, at), at);
+            index = integer_binary(BinaryOperation::Multiply, word, index,
+                                   constant(piece.scale, word, at), at);
+        }
+        const auto origin = variadic_offset(field(piece.area), piece.displacement, at);
+        const auto saved = cast(origin, word, at);
+        const auto bytes = constant(piece.scale * cursor.capacity, word, at);
+        // A moving bank address already includes the initial cursor offset.
+        const auto first = area.cursor.empty()
+            ? integer_binary(BinaryOperation::Add, word, saved, index, at) : saved;
+        const auto remaining = area.cursor.empty()
+            ? bytes : integer_binary(BinaryOperation::Subtract, word, bytes, index, at);
+        const auto end = integer_binary(BinaryOperation::Add, word, saved, remaining, at);
+        const auto stack = variadic_offset(field(plan->stack), static_cast<std::int64_t>(plan->stack_offset), at);
+        const auto overflow = cast(stack, word, at);
+        const auto fits = integer_binary(BinaryOperation::UnsignedLess, *hir_.builtin(BuiltinType::Bool),
+                                         index, bytes, at);
+        const auto selected = add_value(ValueKind::Select, word, at);
+        current_.values[selected.value].operands = {fits, first, overflow};
+        return VariadicRange{cast(selected, binding.type, at), end, overflow};
+    }
+
+    ValueId variadic_offset(ValueId address, std::int64_t displacement, SourceLocation location) {
+        const auto byte = *hir_.builtin(BuiltinType::U8);
+        const auto base = cast(address, hir_.pointer_to(byte), location);
+        if (!displacement) return base;
+        const auto offset = constant(static_cast<std::uint64_t>(displacement),
+                                     *hir_.builtin(BuiltinType::Iptr), location);
+        return indexed_address(base, offset, byte, location);
+    }
+
+    ValueId variadic_field(const AbiEntry& abi, ValueId base, const AbiVariadicField& field,
+                           SourceLocation location) {
+        const auto& state = abi.variadic_states[field.state.value];
+        const auto type = state.type.ends_with('*')
+            ? hir_.pointer_to(*hir_.builtin(BuiltinType::Void))
+            : *hir_.builtin(*builtin_kind(state.type));
+        const auto address = variadic_offset(base, field.offset, location);
+        return cast(address, hir_.pointer_to(type), location);
+    }
+
+    // Copy scattered register pieces into an object in source address order.
+    void variadic_piece(ValueId to, unsigned offset, ValueId from, unsigned bytes,
+                        SourceLocation location) {
+        for (unsigned i = 0; i < bytes;) {
+            const auto width = std::bit_floor(std::min(8U, bytes - i));
+            const auto type = *hir_.builtin(width == 8 ? BuiltinType::U64 :
+                width == 4 ? BuiltinType::U32 : width == 2 ? BuiltinType::U16 : BuiltinType::U8);
+            const auto pointer = hir_.pointer_to(type);
+            const auto source = cast(variadic_offset(from, i, location), pointer, location);
+            const auto dest = cast(variadic_offset(to, offset + i, location), pointer, location);
+            const auto value = load_pointer(source, location, 1);
+            (void)store_pointer(dest, *value, location, 1);
+            i += width;
+        }
+    }
+
+    ValueId variadic_align(ValueId value, std::size_t alignment, SourceLocation location) {
+        if (alignment <= 1) return value;
+        const auto type = current_.values[value.value].type;
+        const auto mask = alignment - 1;
+        const auto padded = integer_binary(BinaryOperation::Add, type, value,
+                                            constant(mask, type, location), location);
+        return integer_binary(BinaryOperation::BitAnd, type, padded,
+                              constant(~mask, type, location), location);
+    }
+
+    // Select a saved image or the next stack image. Keep the load itself
+    // after the join, including the extra indirection of a reference rule.
+    ValueId variadic_record_read(const AbiEntry& abi, ValueId list, const VariadicArgument& plan,
+                                 hir::TypeId type, SourceLocation location) {
+        const auto byte = *hir_.builtin(BuiltinType::U8);
+        const auto bytes = hir_.pointer_to(byte);
+        const auto uptr = *hir_.builtin(BuiltinType::Uptr);
+        const auto word = *hir_.builtin(BuiltinType::U32);
+        const auto boolean = *hir_.builtin(BuiltinType::Bool);
+        const auto stack = [&](std::size_t alignment, std::size_t size, std::size_t offset) {
+            const auto field = variadic_field(abi, list, *plan.stack, location);
+            const auto pointer = *load_pointer(field, location);
+            auto base = pointer;
+            if (alignment > abi.stack_slot_bytes) {
+                const auto raw = cast(pointer, uptr, location);
+                base = cast(variadic_align(raw, alignment, location), bytes, location);
+            }
+            const auto next = variadic_offset(base, static_cast<std::int64_t>(size), location);
+            (void)store_pointer(field, next, location);
+            return variadic_offset(base, static_cast<std::int64_t>(offset), location);
+        };
+        if (plan.pieces.empty()) return stack(plan.stack_alignment, plan.stack_size, plan.stack_offset);
+
+        // A partial placement consumes successive positions even when a
+        // register bank runs out in the middle of the argument.
+        const bool split = plan.failure == AbiRegisterFailure::Partial && plan.pieces.size() > 1;
+        const auto& first = plan.pieces.front();
+        const bool gather = split || first.offset || std::ranges::any_of(plan.pieces,
+            [&](const VariadicPiece& piece) {
+                return piece.cursor != first.cursor || piece.area != first.area ||
+                       piece.displacement != first.displacement + piece.offset;
+            });
+        std::optional<ValueId> memory;
+        if (gather) {
+            const auto temp = compound_storage(type, location, false);
+            memory = variadic_offset(slot_address(temp, location), 0, location);
+        }
+        std::vector<std::size_t> consumed(plan.cursors.size());
+        for (const auto& part : plan.pieces) {
+            struct Position {
+                ValueId address, distance, index, next;
+                std::size_t advance{};
+            };
+            std::vector<Position> positions(plan.cursors.size());
+            std::optional<ValueId> fits;
+            for (std::size_t i = 0; i < plan.cursors.size(); ++i) {
+                if (split && part.cursor != i) continue;
+                const auto& cursor = plan.cursors[i];
+                const auto& state = abi.variadic_states[cursor.field->state.value];
+                const auto field = variadic_field(abi, list, *cursor.field, location);
+                const auto raw = *load_pointer(field, location);
+                const auto encoded = cast(raw, word, location);
+                const auto stride = static_cast<std::uint64_t>(std::abs(std::int64_t{state.stride}));
+                const auto base = constant(static_cast<std::uint32_t>(state.base), word, location);
+                const auto distance = state.stride > 0
+                    ? integer_binary(BinaryOperation::Subtract, word, encoded, base, location)
+                    : integer_binary(BinaryOperation::Subtract, word, base, encoded, location);
+                const auto alignment = consumed[i] ? 1 : plan.cursor_alignment;
+                auto index = distance;
+                if (alignment > 1) {
+                    index = integer_binary(BinaryOperation::UnsignedDivide, word, index,
+                                           constant(stride, word, location), location);
+                    index = variadic_align(index, alignment, location);
+                    index = integer_binary(BinaryOperation::Multiply, word, index,
+                                           constant(stride, word, location), location);
+                }
+                const auto advance = split && consumed[i] + 1 < cursor.advance ? 1 : cursor.advance - consumed[i];
+                const auto last = constant((cursor.capacity - advance) * stride, word, location);
+                const auto ok = advance > cursor.capacity ? constant(0, boolean, location)
+                    : integer_binary(BinaryOperation::UnsignedLessEqual, boolean, index, last, location);
+                fits = fits ? integer_binary(BinaryOperation::BitAnd, boolean, *fits, ok, location) : ok;
+                const auto moved = integer_binary(BinaryOperation::Add, word, index,
+                                                   constant(advance * stride, word, location), location);
+                const auto next = integer_binary(state.stride > 0 ? BinaryOperation::Add : BinaryOperation::Subtract,
+                                                 word, base, moved, location);
+                positions[i] = {field, distance, index, next, advance};
+            }
+
+            const auto saved = new_block(location);
+            const auto overflow = new_block(location);
+            const auto join = new_block(location);
+            terminate(TerminatorKind::ConditionalBranch, location, fits, {saved, overflow});
+            enter(saved);
+            for (std::size_t i = 0; i < positions.size(); ++i)
+                if (!split || part.cursor == i)
+                    (void)store_pointer(positions[i].address, positions[i].next, location);
+            auto address = memory.value_or(ValueId{});
+            std::vector<std::pair<ValueId, ValueId>> updates;
+            for (const auto& piece : plan.pieces) {
+                if (split && &part != &piece) continue;
+                const auto& state = abi.variadic_states[plan.cursors[piece.cursor].field->state.value];
+                const auto stride = static_cast<std::uint64_t>(std::abs(std::int64_t{state.stride}));
+                const auto& position = positions[piece.cursor];
+                const bool moving = !abi.variadic_states[piece.area->state.value].cursor.empty();
+                auto offset = position.index;
+                if (moving)
+                    offset = integer_binary(BinaryOperation::Subtract, word, offset, position.distance, location);
+                if (stride != piece.scale) {
+                    if (stride > 1)
+                        offset = integer_binary(BinaryOperation::UnsignedDivide, word, offset,
+                                                constant(stride, word, location), location);
+                    offset = integer_binary(BinaryOperation::Multiply, word, offset,
+                                            constant(piece.scale, word, location), location);
+                }
+                const auto field = variadic_field(abi, list, *piece.area, location);
+                const auto origin = *load_pointer(field, location);
+                if (moving) {
+                    const auto current = indexed_address(variadic_offset(origin, 0, location), offset, byte, location);
+                    const auto next = variadic_offset(current, static_cast<std::int64_t>(position.advance * piece.scale),
+                                                      location);
+                    updates.emplace_back(field, next);
+                }
+                const auto disp = piece.displacement -
+                    static_cast<std::int64_t>(consumed[piece.cursor] * piece.scale);
+                const auto base = variadic_offset(origin, disp, location);
+                const auto source = indexed_address(base, offset, byte, location);
+                if (!gather || split) {
+                    address = source;
+                    break;
+                }
+                variadic_piece(*memory, piece.offset, source, piece.bytes, location);
+            }
+            for (const auto& [field, next] : updates) (void)store_pointer(field, next, location);
+            terminate(TerminatorKind::Branch, location, std::nullopt, {join});
+            enter(overflow);
+            if (plan.failure == AbiRegisterFailure::Exhaust || split) {
+                for (std::size_t i = 0; i < positions.size(); ++i) {
+                    if (split && part.cursor != i) continue;
+                    const auto& cursor = plan.cursors[i];
+                    const auto& state = abi.variadic_states[cursor.field->state.value];
+                    const auto end = state.base + static_cast<std::int64_t>(cursor.capacity) * state.stride;
+                    const auto full = constant(static_cast<std::uint32_t>(end), word, location);
+                    (void)store_pointer(positions[i].address, full, location);
+                }
+            }
+            const auto spilled = split
+                ? stack(std::max(abi.stack_slot_bytes, part.bytes),
+                        std::max(abi.stack_slot_bytes, part.bytes), 0)
+                : stack(plan.stack_alignment, plan.stack_size, plan.stack_offset);
+            terminate(TerminatorKind::Branch, location, std::nullopt, {join});
+            enter(join);
+            const auto selected = add_value(ValueKind::Phi, bytes, location);
+            current_.values[selected.value].incoming = {{saved, address}, {overflow, spilled}};
+            if (!split) return selected;
+            variadic_piece(*memory, part.offset, selected, part.bytes, location);
+            ++consumed[part.cursor];
+        }
+        return *memory;
+    }
+
+    ContinuationTask<std::optional<ValueId>> lower_variadic_async(const Expr& expression) {
+        const auto location = expression.location;
+        const auto& function = hir_.function(current_.source);
+        const auto* abi = expression.text.empty() ? find_abi(target_, function.abi)
+            : find_abi(target_, expression.text, options_.target);
+        if (!abi || !abi->variadic_supported || abi->address_bits != hir_.address_bits) {
+            diagnostics_.error(location, "no compatible variadic ABI '" + expression.text + "'");
+            co_return std::nullopt;
+        }
+        const auto& operand = *expression.arguments.front();
+        const auto name = local_name(operand);
+        const auto* local = name ? find_local(*name) : nullptr;
+        const auto binding = local ? current_.slots[local->slot.value].variadic_binding : std::nullopt;
+        const AbiVariadicState* state{};
+        if (binding && abi->id == function.abi) {
+            state = &abi->variadic_states[function.variadic_bindings[*binding].state.value];
+        } else if (!binding) {
+            const auto enabled = [&](const std::string& feature) {
+                return resolved_target_feature(options_, feature);
+            };
+            for (const auto& candidate : abi->variadic_states)
+                if (candidate.canonical_name == "va_list" &&
+                    std::ranges::all_of(candidate.required_features, enabled) &&
+                    std::ranges::none_of(candidate.forbidden_features, enabled)) {
+                    state = &candidate;
+                    break;
+                }
+        }
+        const auto cursor = infer_type(operand);
+        if (!state || !cursor || !pointer_type(hir_, *cursor) ||
+            (state->fields.empty() && state->kind != AbiVariadicStateKind::CursorAddress &&
+             state->kind != AbiVariadicStateKind::StackAddress)) {
+            diagnostics_.error(operand.location, "expected an iterable variadic cursor of ABI '" +
+                               abi->canonical_name + "'");
+            co_return std::nullopt;
+        }
+        const auto copy = control_intrinsic(expression) == ControlIntrinsic::VariadicCopy;
+        const auto pointer = hir_.pointer_to(*hir_.builtin(BuiltinType::Void));
+        std::optional<DesignatorAddress> place;
+        std::optional<ValueId> list;
+        if (!copy && state->fields.empty() && !local) {
+            place = co_await lower_designator_address_async(operand);
+            if (!place) {
+                diagnostics_.error(operand.location, "a linear variadic cursor requires a modifiable pointer");
+                co_return std::nullopt;
+            }
+            list = load_pointer(place->address, location, place->alignment);
+        } else list = co_await lower_expression_async(operand);
+        if (!list) co_return std::nullopt;
+        if (copy) {
+            if (state->fields.empty()) co_return cast(*list, pointer, location);
+            const auto array = hir_.array_of(*hir_.builtin(BuiltinType::U8), state->record_bytes);
+            const auto storage = compound_storage(array, location, false);
+            current_.slots[storage.slot.value].minimum_alignment = state->record_alignment;
+            variadic_copies_.push_back(storage.slot);
+            const auto dest = slot_address(storage, location);
+            for (const auto& field : state->fields) {
+                const auto from = variadic_field(*abi, *list, field, location);
+                const auto to = variadic_field(*abi, dest, field, location);
+                const auto value = load_pointer(from, location);
+                (void)store_pointer(to, *value, location);
+            }
+            co_return cast(dest, pointer, location);
+        }
+
+        const auto type = hir_.intern_type(variadic_read_type(expression.type));
+        if (!supported_call_type(hir_, type, CallTypeUse::Variadic) || !check_record_transfer(type, location)) {
+            diagnostics_.error(location, "unsupported variadic argument type");
+            co_return std::nullopt;
+        }
+        const auto value = hir::abi_value_for(hir_, type, target_, *abi);
+        const auto plan = classify_variadic_read(*abi, *state, value, subtarget_.enabled_features());
+        if (!plan) {
+            diagnostics_.error(location, "variadic state '" + state->canonical_name +
+                "' cannot traverse this argument type under ABI '" + abi->canonical_name + "'");
+            co_return std::nullopt;
+        }
+        ValueId address;
+        if (binding && variadic_ranges_[*binding]) {
+            // A homogeneous stream visits the register image first and
+            // changes over to the stack exactly at the bank boundary.
+            const auto& range = *variadic_ranges_[*binding];
+            const auto word = *hir_.builtin(BuiltinType::Uptr);
+            const auto current = cast(*list, word, location);
+            const auto boundary = integer_binary(BinaryOperation::Equal, *hir_.builtin(BuiltinType::Bool),
+                                                 current, range.end, location);
+            const auto selected = add_value(ValueKind::Select, word, location);
+            current_.values[selected.value].operands = {boundary, range.stack, current};
+            address = cast(selected, pointer, location);
+            const auto next = variadic_offset(address, static_cast<std::int64_t>(plan->stack_size), location);
+            (void)store_slot(*local, next, location);
+        } else if (plan->stack) {
+            address = variadic_record_read(*abi, *list, *plan, type, location);
+        } else {
+            if (hir_.type(local ? local->type : place->type).is_const) {
+                diagnostics_.error(location, "a linear variadic cursor requires a modifiable pointer");
+                co_return std::nullopt;
+            }
+            auto base = *list;
+            if (plan->stack_alignment > abi->stack_slot_bytes) {
+                const auto raw = cast(base, *hir_.builtin(BuiltinType::Uptr), location);
+                base = cast(variadic_align(raw, plan->stack_alignment, location), pointer, location);
+            }
+            const auto next = variadic_offset(base, static_cast<std::int64_t>(plan->stack_size), location);
+            if (local) (void)store_slot(*local, next, location);
+            else (void)store_pointer(place->address, next, location, place->alignment);
+            address = variadic_offset(base, static_cast<std::int64_t>(plan->stack_offset), location);
+        }
+        const auto object = hir_.pointer_to(type);
+        if (plan->indirect) {
+            const auto indirect = cast(address, hir_.pointer_to(object), location);
+            address = *load_pointer(indirect, location);
+        }
+        co_return load_pointer(cast(address, object, location), location);
     }
 
     ValueId global_address(const hir::Object& object,
@@ -4789,6 +5188,10 @@ private:
                 const auto type = infer_type(*expression.arguments.front());
                 return type ? std::optional(hir_.unqualified(*type)) : std::nullopt;
             }
+            if (expression.left->text == "$::variadic_next")
+                return hir_.intern_type(variadic_read_type(expression.type));
+            if (expression.left->text == "$::variadic_copy")
+                return hir_.pointer_to(*hir_.builtin(BuiltinType::Void));
             if (expression.left->text == "$::assume" ||
                 expression.left->text == "$::_nop" ||
                 expression.left->text == "$::unreachable" ||
@@ -8006,6 +8409,8 @@ private:
             }
             co_return record_assumption(condition, expression.location);
         }
+        if (expression.left->text == "$::variadic_next" || expression.left->text == "$::variadic_copy")
+            co_return co_await lower_variadic_async(expression);
         if (expression.left->text == "$::variadic_start") {
             if (const auto* reason = control_intrinsic_arity_error(expression)) {
                 diagnostics_.error(expression.location, reason);
@@ -9078,6 +9483,19 @@ private:
                 result = lower_expression(*statement.expression, current_.result_type);
                 musttail_call_ = nullptr;
             }
+            if (result && pointer_type(hir_, current_.result_type) &&
+                (!variadic_records_.empty() || !variadic_copies_.empty())) {
+                auto id = *result;
+                while (current_.values[id.value].kind == ValueKind::Cast)
+                    id = current_.values[id.value].operands.front();
+                const auto& value = current_.values[id.value];
+                if (value.slot &&
+                    ((value.kind == ValueKind::Load && current_.slots[value.slot->value].variadic_binding) ||
+                     (value.kind == ValueKind::SlotAddress &&
+                      std::ranges::find(variadic_copies_, *value.slot) != variadic_copies_.end())))
+                    diagnostics_.warning(Warning::Varargs, statement.location,
+                        "returning a variadic cursor that expires when this definition returns");
+            }
             if (musttail && result) {
                 auto& call = current_.values[result->value];
                 if (call.kind != ValueKind::Call) {
@@ -9623,6 +10041,8 @@ private:
     bool has_dynamic_arrays_{};
     // The frame record of each variadic binding of a record_address state.
     std::vector<std::optional<SlotId>> variadic_records_;
+    std::vector<SlotId> variadic_copies_;
+    std::vector<std::optional<VariadicRange>> variadic_ranges_;
     // A naked body: hard-bound registers only, raw exits, no frame.
     bool naked_{};
     // The register of each parameter of a naked body and then its result.

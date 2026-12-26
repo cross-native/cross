@@ -20332,6 +20332,15 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_native_variadics PROPERTIES
         LABELS "check.runtime;arch.x86_64;backend.native;feature.variadic;opt.O2")
     set(variadic_dir ${CMAKE_SOURCE_DIR}/test/backend/native/variadic)
+    if(Python3_Interpreter_FOUND AND CROSS_TEST_CLANG)
+        cross_target_tests(cross_variadic_next "${variadic_dir}/next.py"
+            ARCHS x86_64 aarch64 powerpc mips
+            LABELS check.runtime backend.native feature.variadic feature.abi feature.records opt.O0 opt.O2
+            MIPS_LABELS endian.big endian.little
+            X86_64_LABELS feature.model
+            ARGS $<TARGET_FILE:cross_cc> ${CROSS_TEST_CLANG}
+            SKIP_RETURN_CODE 77)
+    endif()
     set(unnamed_caller ${variadic_dir}/unnamed_caller.x)
     set(unnamed_callee ${variadic_dir}/unnamed.x)
     foreach(level O0 O2)

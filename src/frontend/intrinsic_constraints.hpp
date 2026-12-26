@@ -86,7 +86,19 @@ inline TypePtr atomic_value_type(const TypePtr& type) {
     return value;
 }
 
-enum class ControlIntrinsic { None, Expect, Assume, Unreachable, Trap, ReturnAddress, StackAddress, VariadicStart };
+enum class ControlIntrinsic {
+    None, Expect, Assume, Unreachable, Trap, ReturnAddress, StackAddress,
+    VariadicStart, VariadicNext, VariadicCopy,
+};
+
+// Enumerations request the promoted underlying type. Other type operands
+// name the actual value type after default argument promotions.
+inline TypePtr variadic_read_type(const TypePtr& type) {
+    if (!type) return {};
+    if (type->kind == Type::Kind::Builtin && !type->nominal_name.empty())
+        return builtin_type(type_bits(type) < 32 ? BuiltinType::I32 : type->builtin);
+    return atomic_value_type(type);
+}
 
 inline ControlIntrinsic control_intrinsic(const Expr& expression) {
     if (expression.kind != Expr::Kind::Call || !expression.left ||
@@ -99,6 +111,8 @@ inline ControlIntrinsic control_intrinsic(const Expr& expression) {
     if (name == "$::unreachable") return ControlIntrinsic::Unreachable;
     if (name == "$::trap") return ControlIntrinsic::Trap;
     if (name == "$::variadic_start") return ControlIntrinsic::VariadicStart;
+    if (name == "$::variadic_next") return ControlIntrinsic::VariadicNext;
+    if (name == "$::variadic_copy") return ControlIntrinsic::VariadicCopy;
     return ControlIntrinsic::None;
 }
 
@@ -119,6 +133,11 @@ inline const char* control_intrinsic_arity_error(const Expr& expression) {
     case ControlIntrinsic::VariadicStart:
         return expression.arguments.size() == 1 && expression.arguments.front()->kind == Expr::Kind::Name
             ? nullptr : "$::variadic_start requires the name of a variadic binding";
+    case ControlIntrinsic::VariadicNext:
+        return expression.arguments.size() == 1 && expression.type
+            ? nullptr : "$::variadic_next requires a cursor and a type";
+    case ControlIntrinsic::VariadicCopy:
+        return expression.arguments.size() == 1 ? nullptr : "$::variadic_copy requires a cursor";
     case ControlIntrinsic::None: return nullptr;
     }
     return nullptr;

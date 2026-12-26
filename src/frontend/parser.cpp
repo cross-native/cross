@@ -8769,7 +8769,26 @@ Parser::ExpressionTask Parser::parse_postfix_async(std::unique_ptr<Expr> seed) {
             call->left = std::move(expression);
             {
                 ProductionScope argument_list(*this, SyntaxProduction::ArgumentList);
-                if (!(co_await current_async()).is(")")) {
+                if (call->left->kind == Expr::Kind::Name &&
+                    (call->left->text == "$::variadic_next" || call->left->text == "$::variadic_copy")) {
+                    call->arguments.push_back(co_await parse_assignment_async());
+                    if (call->left->text == "$::variadic_next") {
+                        (co_await expect_async(",", "before variadic argument type"));
+                        ProductionScope type_name(*this, SyntaxProduction::TypeName);
+                        call->type = co_await parse_type_async();
+                        std::optional<std::string> name;
+                        call->type = co_await parse_declarator_async(
+                            std::move(call->type), name, DeclaratorContext::TypeName);
+                        if (name) diagnostics_.error(call->location,
+                            "a variadic argument type cannot declare an object");
+                    }
+                    if (co_await consume_async(",")) {
+                        const auto abi = co_await consume_string_async();
+                        if (!abi || !abi->value || abi->value->empty())
+                            diagnostics_.error(call->location, "expected variadic ABI name as a string");
+                        else call->text = *abi->value;
+                    }
+                } else if (!(co_await current_async()).is(")")) {
                     do { call->arguments.push_back(co_await parse_assignment_async()); } while ((co_await consume_async(",")));
                 }
             }

@@ -18,6 +18,9 @@ static u32 walk(in u64 tag, ...) {
     if (*(u64 **)(bytes + 16) != incoming || incoming[0] != 13u64 ||
         incoming[1] != 14u64)
         failures |= 8u32;
+    for (u64 i = 11u64; i <= 14u64; ++i) {
+        if ($::variadic_next(record, u64) != i) failures |= 32u32;
+    }
     return tag == 7u64 ? failures : 16u32;
 }
 

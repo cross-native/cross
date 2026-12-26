@@ -3453,13 +3453,13 @@ promotes to `f64`. The selected ABI model defines all remaining
 classification, placement, register/overflow areas, hidden state, supported
 types, and named incoming-state resources.
 
-Cross supplies no `va_list` or traversal API. A definition may bind ABI
-state into local cells:
+A definition may bind ABI state into local cells. A binding can expose a
+complete cursor or one component of it.
 
 ```x
 [[variadic(u32 gp "gp_offset", void *overflow "overflow_arg_area")]]
 global i32 log(in const u8 *format, ...) {
-    // user traversal reads and advances gp and overflow
+    // gp and overflow expose two components of the cursor.
     return 0;
 }
 ```
@@ -3491,6 +3491,35 @@ Like a C `va_list` after `va_start`, the value designates the unnamed
 arguments from the first one on, until the definition returns. A callee that
 reads arguments through it may change what it designates, as `va_arg` does
 in C, so after such a call it designates unspecified arguments.
+
+`$::variadic_next(cursor, T)` evaluates the cursor once, fetches the next
+unnamed argument as a value of type `T`, and advances the cursor past that
+argument. `T` is a type name. Its top-level qualifiers are discarded. An
+enumeration designates its promoted underlying integer type. A request for
+`bool`, an 8- or 16-bit integer, or `f32` is invalid. Use `i32` for the first
+two groups and `f64` for the last. The type must be a value type that the
+ABI can pass as an unnamed argument. Reading past the end or reading an
+argument of a different promoted type has undefined behavior.
+
+The cursor may be a binding of an iterable state of the enclosing
+definition or a pointer to the argument list in the representation of
+the ABI's `va_list` state. For a record address the operation changes the
+record. For a linear list it replaces the pointer itself, which must be a
+modifiable lvalue. An `in` parameter in the latter case advances locally.
+A pointer uses the enclosing function's ABI unless the operation names an
+ABI in a final string literal, as in
+`$::variadic_next(ap, i64, "sysv_abi")`. A binding uses its own ABI.
+The pointer must designate a live cursor with that representation.
+
+`$::variadic_copy(cursor)` evaluates the cursor once and returns a `void *`
+that traverses the same remaining arguments independently. It accepts the
+same optional ABI name. For a linear list the result is the current
+pointer value. For a record the operation copies the fields into an
+unnamed automatic object with the lifetime of a compound literal at the
+call site. Repeating the operation there reinitializes that object.
+No cursor or copy may be used after the variadic definition that received
+the arguments returns. Neither operation executes during translation-time
+evaluation.
 
 Each binding is a separate cell initialized when the definition is entered,
 and a state may be bound more than once. A state built from other states,
@@ -4565,6 +4594,8 @@ Required intrinsics are:
 | --- | --- |
 | `$::return_address()` | Runtime-only `uptr` address to which the current machine frame returns; the frame is the containing function after inlining, including in leaves, with no frame or frame pointer required. Only level zero exists; there is no frame walk. |
 | `$::stack_address()` | Runtime-only `uptr` value of the stack pointer at this expression, sequenced with variable-length allocations and stack restoration; no frame or frame pointer is required. |
+| `$::variadic_next(cursor, T)` | Read the next promoted argument and advance the cursor. An optional final string literal names its ABI. |
+| `$::variadic_copy(cursor)` | Return an independent `void *` cursor at the current position. An optional final string literal names its ABI. |
 | `$::variadic_start(binding)` | Runtime-only `void` operation that initializes the named variadic binding of the enclosing definition again, as on entry (see “Variadic calls and implementation”). |
 | `$::expect(value, constant)` | Evaluate `value` once; return its unchanged boolean/integer/enumeration type; use the converted integer constant only as a frequency hint. |
 | `$::assume(condition)` | Type-check but do not evaluate a side-effect-free, non-volatile scalar condition; reaching it false is undefined. |
