@@ -56,6 +56,18 @@ function(check name expected source)
         endif()
     endforeach()
 endfunction()
+check(function_result "cannot return a function or array by value"
+    "typedef void *Callback(); global Callback entry() { return (Callback)0; }")
+check(array_result "cannot return a function or array by value"
+    "typedef u32 Row[2]; global Row entry() { Row x; return x; }")
+check(callback_result "cannot return a function or array by value"
+    "typedef void Callback(); global Callback (*entry)();")
+check(result_pointers pass [=[
+typedef void Callback();
+typedef u32 Row[2];
+global Callback *select(Callback fn) { return fn; }
+global Row *select_row(Row *p) { return p; }
+]=])
 function(reject_expression name expression expected)
     foreach(query sizeof "$::alignof")
         string(MAKE_C_IDENTIFIER "${query}" query_case)

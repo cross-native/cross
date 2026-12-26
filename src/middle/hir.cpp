@@ -386,6 +386,13 @@ public:
     }
 
     void validate_target_types() {
+        // Parameter adjustment does not apply to results. Check the
+        // resolved type, including typedefs and nested function pointers.
+        const auto result = [&](const TypePtr& type, SourceLocation location) {
+            if (!type) return;
+            if (type->kind == cross::Type::Kind::Function || type->kind == cross::Type::Kind::Array)
+                diagnostics_.error(location, "a function cannot return a function or array by value");
+        };
         std::unordered_set<const cross::Type*> visited;
         std::unordered_set<std::string> reported;
         std::vector<const Expr*> retained_bounds;
@@ -438,6 +445,7 @@ public:
                 self(self, source->element, fallback);
             } else if (source->kind == cross::Type::Kind::Function &&
                        source->function) {
+                result(source->function->result, fallback);
                 self(self, source->function->result, fallback);
                 for (const auto& parameter : source->function->parameters) {
                     self(self, parameter.type, parameter.location);
@@ -511,6 +519,7 @@ public:
         for (const auto& label : program_.global_labels)
             attributes(label.attributes);
         for (const auto& function : program_.functions) {
+            result(function->return_type, function->name_location.valid() ? function->name_location : function->location);
             type(type, function->return_type, function->location);
             for (const auto& requirement : function->required_types) {
                 type(type, requirement.type, requirement.location);

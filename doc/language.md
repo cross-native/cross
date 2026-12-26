@@ -495,6 +495,8 @@ Other rules:
 
 - `f()` and `f(void)` both declare a function with no parameters. There are no
   unprototyped functions, no implicit declarations, and no overloading.
+- A function can return a pointer to a function or array. The compiler
+  rejects a function or array returned by value, including through a typedef.
 - `inline` permits inlining; it never changes linkage. `[[always_inline]]`,
   `[[noinline]]`, `[[hot]]`, `[[cold]]`, and `[[noreturn]]` work as in GCC.
   A `[[noreturn]]` function cannot contain a `return` statement. The compiler
