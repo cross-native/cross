@@ -59,6 +59,12 @@ abi "deep_link" {
     link_word = 8;
 }
 ]=])
+expect_rejected(wrapped-link-word 1 "ABI link_word must be an aligned word within argument_stack_base" [=[
+abi "wrapped_link" {
+    inherits = "sysv_ppc";
+    link_word = 4294967292;
+}
+]=])
 expect_rejected(back-chain 1 "ABI back_chain must be an aligned word within argument_stack_base" [=[
 abi "odd_chain" {
     inherits = "sysv_ppc";

@@ -1994,7 +1994,7 @@ private:
             const auto value = unsigned_property(properties, key);
             if (!value) continue;
             const auto bytes = std::max(result.address_bits, 32U) / 8U;
-            if (*value % bytes != 0 || *value + bytes > result.argument_stack_base) {
+            if (*value % bytes != 0 || std::uint64_t{*value} + bytes > result.argument_stack_base) {
                 fail(line, "ABI " + std::string(key) + " must be an aligned word within argument_stack_base");
                 return std::nullopt;
             }
