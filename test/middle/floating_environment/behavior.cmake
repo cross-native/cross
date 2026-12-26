@@ -47,9 +47,11 @@ endfunction()
 
 set(trapping "--model=${MODEL}" -mprofile=trapping-fp)
 set(x86_flags -target x86_64-unknown-linux-gnu)
+set(x86_comparison "\tv?comiss\t")
 set(x86_product "\tv?mulss\t")
 set(x86_call "\t(call|jmp)\t")
 set(mips_flags -target mips-unknown-elf -march=vr4300 -mabi=o32)
+set(mips_comparison "\tc[.]lt[.]s\t")
 set(mips_product "\tmul[.]s\t")
 set(mips_call "\tj(al)?\t")
 set(architectures_x86_64 x86)
@@ -57,6 +59,7 @@ set(architectures_mips mips)
 foreach(architecture IN LISTS architectures_${TEST_ARCH})
     set(flags ${${architecture}_flags})
     set(product "${${architecture}_product}")
+    set(comparison "${${architecture}_comparison}")
     set(call "${${architecture}_call}")
 
     set(label ${architecture}-ignore)
@@ -74,6 +77,10 @@ foreach(architecture IN LISTS architectures_${TEST_ARCH})
     expect(${label} discard_strict "${product}" TRUE)
     expect(${label} discard_maytrap "${product}" FALSE)
     expect(${label} discard_ignore "${product}" FALSE)
+
+    # A rolled loop needs one comparison, a fully peeled loop at most two.
+    expect(${label} leave_count "${comparison}" TRUE)
+    expect(${label} leave_count "${comparison}.*${comparison}.*${comparison}" FALSE)
 
     # The profile's maytrap, and the command line over it.
     set(label ${architecture}-profile)

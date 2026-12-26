@@ -34380,15 +34380,18 @@ void leave_bounded_peel(ManagedFunction& function,
                    value.cast == CastOperation::Truncate ||
                    value.cast == CastOperation::Reinterpret;
         case ValueKind::Unary:
-        case ValueKind::Binary:
-            if (floating_type(hir_module, value.type)) {
+        case ValueKind::Binary: {
+            // A floating comparison returns a boolean. Carry that result
+            // out of the loop instead of repeating a signaling operation.
+            const auto input = function.values[value.operands.front().value].type;
+            if (floating_type(hir_module, input) || vector_floating_type(hir_module, input))
                 return false;
-            }
             return value.kind == ValueKind::Unary ||
                    (value.binary != BinaryOperation::SignedDivide &&
                     value.binary != BinaryOperation::UnsignedDivide &&
                     value.binary != BinaryOperation::SignedRemainder &&
                     value.binary != BinaryOperation::UnsignedRemainder);
+        }
         default: return false;
         }
     };

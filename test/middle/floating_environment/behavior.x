@@ -6,6 +6,8 @@
 [[noinline, fp_exceptions(maytrap)]] global void discard_maytrap(in f32 a, in f32 b) { a * b; }
 [[noinline, fp_exceptions(ignore)]] global void discard_ignore(in f32 a, in f32 b) { a * b; }
 
+#include "peel_comparison.x"
+
 global f32 kept;
 
 [[fp_exceptions(maytrap)]] static void store_product(in f32 a, in f32 b) { kept = a * b; }

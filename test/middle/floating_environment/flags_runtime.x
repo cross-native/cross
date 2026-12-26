@@ -46,6 +46,8 @@ global const f32 quiet = constant_f32(0x7fc00000u32);
     return h;
 }
 
+#include "peel_comparison.x"
+
 [[noinline]] global u32 to_pair(in f32 x) { return (u32)(u128)x; }
 [[noinline]] global i32 to_signed_pair(in f64 x) { return (i32)(i128)x; }
 
@@ -74,6 +76,7 @@ global f32 magnitude(in f32 a);
 global f32 root(in f32 a);
 global void discard(in f32 a, in f32 b);
 global u32 strict_test(in u32 n);
+global u32 leave_count(u32 n, f32 a, f32 b);
 global u32 to_pair(in f32 x);
 global i32 to_signed_pair(in f64 x);
 global u32 strict_split(in u32 n, in f32 x);
@@ -247,6 +250,13 @@ global u32 test_entry() {
     if ($::runtime(trapping::to_signed_pair(-42.0)) != -42 || raised()) return 37u32;
     clear(flushing);
     if ($::runtime(trapping::to_pair(1125899906842624.0f32)) != 0 || raised()) return 38u32;
+    // The result at the exit belongs to the last comparison executed.
+    clear(flushing);
+    if ($::runtime(trapping::leave_count(0, x, 0.0f32)) != 0 || raised()) return 39u32;
+    clear(flushing);
+    if ($::runtime(trapping::leave_count(1, x, 0.0f32)) != 1 || raised()) return 40u32;
+    clear(flushing);
+    if ($::runtime(trapping::leave_count(1, qnan, x)) != 0 || raised() != invalid) return 41u32;
     clear(gradual);
     return 0u32;
 }
