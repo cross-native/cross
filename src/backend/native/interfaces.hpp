@@ -28,10 +28,6 @@ namespace cross::native::interfaces {
 // The model entry of an ABI of the target's architecture, or none.
 [[nodiscard]] const AbiEntry* abi_model(AbiId id, const TargetInfo& target);
 
-[[nodiscard]] AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
-                                     const TargetInfo& target, const AbiEntry& abi,
-                                     ValueTransport transport = ValueTransport::Direct);
-
 [[nodiscard]] std::optional<std::string_view> manual_register(const std::optional<std::string>& location);
 
 // Whether a planned function does not read its parameter `index`, which

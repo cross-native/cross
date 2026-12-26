@@ -247,6 +247,7 @@ add_library(cross_middle
     src/middle/codegen_module.cpp
     src/middle/data_ir.cpp
     src/middle/hir.cpp
+    src/middle/abi_value.cpp
     src/middle/initializer.cpp
     src/middle/initialization.cpp
     src/middle/naked.cpp
