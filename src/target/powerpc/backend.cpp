@@ -82,7 +82,6 @@ protected:
         auto& file = lowering.file;
         optimize_selected(lowering);
         native::widen_integer_registers(function);
-        if (needs_fp(function)) file.reserved.insert(frame_pointer);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || entity.naked;
         policy.track_fixed_operands = entity.naked;
@@ -124,7 +123,7 @@ protected:
             return speed ? costs.use_weight + costs.hottest_use >= 2 * costs.call_weight
                          : costs.uses + 1 >= 2 * costs.calls;
         };
-        plan_frame_registers(function, file);
+        if (!plan_frame_registers(function, file, lowering.diagnostics)) return std::nullopt;
         native::place_implicit_defs(function, policy.is_phi);
         auto original = selected;
         bool scratch = false;
@@ -206,7 +205,7 @@ private:
                     if (const auto unit = physical_register(piece.location.reg)) results.push_back(*unit);
                 native::constrain_naked_registers(file, entity, results, target_facts());
             }
-            if (function.frame.has_frame_pointer) file.reserved.insert(frame_pointer);
+            if (function.frame.has_frame_pointer) file.reserved.insert(frame_base(function));
             const auto own =
                 native::preserved_by_function(file, subtarget, options, hir_module, entity, target_facts());
             native::AllocationVerification verification;

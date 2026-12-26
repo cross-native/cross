@@ -168,7 +168,7 @@ private:
             binary(Opcode::Sub, a, a, b);
         }
         if (chain_) {
-            const auto fp = hard(frame_pointer);
+            const auto fp = hard(frame_base(function_));
             binary(Opcode::Sub, a, a, sp);
             word(Opcode::Lwz, {b}, {fp}, {reg(fp), imm(0)}).may_load = true;
             word(Opcode::Stwux, {sp}, {b, sp, a}, {reg(b), reg(sp), reg(a)}).may_store = true;

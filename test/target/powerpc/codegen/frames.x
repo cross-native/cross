@@ -64,6 +64,18 @@
     return words[16999] + 2u32;
 }
 
+[[noinline, abi("sysv_ppc")]] global u32 take_base(u32 n "r31") -> "r3" {
+    volatile u32 values[(n & 7) + 2];
+    values[0] = n;
+    return values[0];
+}
+
+[[noinline, abi("sysv_ppc")]] global u32 give_base(u32 n "r3") -> "r31" {
+    volatile u32 values[(n & 7) + 2];
+    values[1] = n;
+    return values[1];
+}
+
 [[noinline]] global f64 square_plus_one(f64 a "f2") -> "f3" {
     return a * a + 1.0;
 }
@@ -142,6 +154,8 @@ global i32 test() {
     if (give_zero(word) != 5u32) return 31;
     if (take_address(word) != 5u32) return 32;
     if (keep_scratch(word) != 5u32) return 33;
+    if (take_base(word) != 3u32) return 34;
+    if (give_base(word) != 3u32) return 35;
     if (narrow_bounds(0x80000003u32) != 26u32) return 8;
     return 0;
 }

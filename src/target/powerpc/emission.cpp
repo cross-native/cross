@@ -231,7 +231,7 @@ private:
         return Place{slot_base(f, slot), *slot.frame_offset};
     }
     Place frame_base(const machine::Function& f) const override {
-        return {f.frame.has_frame_pointer ? frame_pointer : stack_pointer, f.frame.program->stack_size};
+        return {f.frame.has_frame_pointer ? powerpc::frame_base(f) : stack_pointer, f.frame.program->stack_size};
     }
     std::string local_label(std::uint64_t id) const override { return own_label("local." + std::to_string(id)); }
     void emit_jump_table(const machine::Function& function, std::size_t index) override {

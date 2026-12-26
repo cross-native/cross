@@ -17,14 +17,24 @@ constexpr unsigned align_up(unsigned n, unsigned alignment) { return (n + alignm
 
 constexpr unsigned unavailable = 32;
 
+bool needs_fp(const machine::Function& function) {
+    return function.frame.dynamic_stack || function.frame.cfa_anchor_register ||
+           std::ranges::any_of(function.stack_slots, [](const auto& slot) {
+               return !slot.elided && slot.alignment > 16;
+           });
+}
+
 } // namespace
 
-void plan_frame_registers(machine::Function& function, const native::RegisterFile& file) {
+bool plan_frame_registers(machine::Function& function, native::RegisterFile& file, Diagnostics& diagnostics) {
     // The address temporary is used throughout the body. The other
     // temporary carries LR and large adjustments only at entry and exit.
+    const bool anchor = needs_fp(function);
+    auto clobbered = file.reserved;
     auto body = file.reserved;
     auto boundary = file.reserved;
     machine::for_each_instruction(function, [&](const auto& i) {
+        if (anchor) for (const auto reg : i.clobbers) clobbered.insert(reg.id);
         for (const auto* regs : {&i.uses, &i.defs}) for (const auto reg : *regs) {
             if (reg.kind != machine::RegisterKind::Physical) continue;
             body.insert(reg.id);
@@ -32,6 +42,18 @@ void plan_frame_registers(machine::Function& function, const native::RegisterFil
                 boundary.insert(reg.id);
         }
     });
+    // A fixed input is live before the frame pointer is established.
+    // A fixed output can overwrite it before SP has been restored.
+    if (anchor) {
+        unsigned base = frame_pointer;
+        while (base >= 14 && (body.contains(base) || clobbered.contains(base))) --base;
+        if (base < 14) {
+            diagnostics.error(function.location, "no stable PowerPC frame pointer for this interface");
+            return false;
+        }
+        if (base != frame_pointer) function.frame.cfa_anchor_register = machine::PhysicalRegisterId{base};
+        file.reserved.insert(base);
+    }
     if (body.contains(0) || body.contains(11) || body.contains(12)) {
         const auto phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
         const auto live = native::unit_liveness(function, file.units.size(), phi);
@@ -46,18 +68,12 @@ void plan_frame_registers(machine::Function& function, const native::RegisterFil
             break;
         }
     }
-}
-
-bool needs_fp(const machine::Function& function) {
-    return function.frame.dynamic_stack || function.frame.cfa_anchor_register ||
-           std::ranges::any_of(function.stack_slots, [](const auto& slot) {
-               return !slot.elided && slot.alignment > 16;
-           });
+    return true;
 }
 
 unsigned slot_base(const machine::Function& function, const machine::StackSlot& slot) {
     return function.frame.has_frame_pointer && slot.kind != StackSlotKind::OutgoingArgument
-        ? frame_pointer : stack_pointer;
+        ? frame_base(function) : stack_pointer;
 }
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
@@ -102,7 +118,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     const auto address = frame_scratch(f);
     const auto data = (*f.expansion_registers)[1].value;
     const auto sp = hard(stack_pointer);
-    const auto fp = hard(frame_pointer);
+    const auto fp = hard(frame_base(f));
     auto& program = frame.program.emplace();
     program.stack_pointer = sp;
     program.entry_alignment = program.body_alignment = abi.stack_alignment;
@@ -117,7 +133,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
                 diagnostics.error(f.location, "PowerPC cannot save a full paired-single register across a call");
                 return false;
             }
-            if (reg.id < 64 && !(frame.has_frame_pointer && reg.id == frame_pointer)) saves.push_back(reg);
+            if (reg.id < 64 && !(frame.has_frame_pointer && reg.id == fp.id)) saves.push_back(reg);
         } else if (slot.kind == StackSlotKind::OutgoingArgument) {
             slot.frame_offset = 0;
             outgoing = std::max(outgoing, slot.size);
