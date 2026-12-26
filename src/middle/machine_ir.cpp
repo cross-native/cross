@@ -520,14 +520,15 @@ void share_frame_slots(Function& function, const mir::SlotConflicts& conflicts) 
     });
     std::vector<std::optional<std::size_t>> group(conflicts.shared.size());
     std::vector<std::vector<std::uint32_t>> groups;
-    std::vector<std::size_t> blocked;
+    // Stamp the groups blocked for this slot, without clearing the
+    // marks or walking the same conflicts again for each candidate.
+    std::vector<std::uint32_t> blocked(order.size(), UINT32_MAX);
     for (const auto id : order) {
         for (const auto other : conflicts.conflicts[id]) {
-            if (group[other]) blocked.push_back(*group[other]);
+            if (group[other]) blocked[*group[other]] = id;
         }
         std::size_t chosen = 0;
-        while (std::find(blocked.begin(), blocked.end(), chosen) != blocked.end()) ++chosen;
-        blocked.clear();
+        while (blocked[chosen] == id) ++chosen;
         if (chosen == groups.size()) groups.emplace_back();
         groups[chosen].push_back(id);
         group[id] = chosen;
