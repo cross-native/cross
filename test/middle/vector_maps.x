@@ -477,6 +477,17 @@ static i32 check_products() {
     return 0;
 }
 
+[[noinline]] global u16 peak(const u16 *a, uptr n, u16 seed) {
+    for (uptr i = 0; i < n; ++i) seed = a[i] > seed ? a[i] : seed;
+    return seed;
+}
+
+[[noinline]] global u16 keep_lane(const u16 *a) {
+    u16 s = a[0];
+    for (uptr i = 1; i < 64; ++i) s = s < a[i] ? a[i] : s;
+    return s ^ a[31];
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -687,6 +698,14 @@ global i32 test_main() {
     if (partial_status) return partial_status;
     i32 product_status = check_products();
     if (product_status) return product_status;
+    u16 extrema[201];
+    for (u32 i = 0; i < 201; ++i) extrema[i] = (u16)(i * 19771u32 + 1u32);
+    volatile u16 high = 0;
+    for (u32 n = 0; n <= 200; ++n) {
+        if (peak(extrema, n, 0) != high) return 80;
+        if (extrema[n] > high) high = extrema[n];
+        if (n == 63 && keep_lane(extrema) != (high ^ extrema[31])) return 81;
+    }
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

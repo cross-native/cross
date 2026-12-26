@@ -4674,6 +4674,32 @@ private:
         }
     }
 
+    static Op packed_extremum(unsigned kind, unsigned bits, bool three) {
+        static constexpr Op legacy[][3] = {
+            {Op::SimdPminub, Op::SimdPminuw, Op::SimdPminud},
+            {Op::SimdPmaxub, Op::SimdPmaxuw, Op::SimdPmaxud},
+            {Op::SimdPminsb, Op::SimdPminsw, Op::SimdPminsd},
+            {Op::SimdPmaxsb, Op::SimdPmaxsw, Op::SimdPmaxsd},
+        };
+        static constexpr Op vex[][3] = {
+            {Op::SimdVpminub, Op::SimdVpminuw, Op::SimdVpminud},
+            {Op::SimdVpmaxub, Op::SimdVpmaxuw, Op::SimdVpmaxud},
+            {Op::SimdVpminsb, Op::SimdVpminsw, Op::SimdVpminsd},
+            {Op::SimdVpmaxsb, Op::SimdVpmaxsw, Op::SimdVpmaxsd},
+        };
+        const auto lane = std::countr_zero(bits) - 3;
+        return three ? vex[kind][lane] : legacy[kind][lane];
+    }
+
+    // Unsigned saturated subtraction gives the excess over the
+    // smaller operand. Taking it away from the first operand yields
+    // the minimum, adding it to the second yields the maximum.
+    void word_extremum(bool maximum, Reg left, Reg right, Reg dest, Reg excess) {
+        packed_operation(Op::SimdPsubusw, {}, left, right, excess, false);
+        packed_operation(maximum ? Op::SimdPaddw : Op::SimdPsubw, {},
+                         maximum ? right : left, excess, dest, false);
+    }
+
     void integer_reduce(const VectorShape& shape, Reg source, Reg target, bool seeded) {
         const auto bits = shape.element_bits;
         const auto width = source.mode.bits;
@@ -4681,7 +4707,11 @@ private:
         const auto partial = xmm(1);
         const auto acc = xmm(2);
         const auto op = value_.opcode;
-        const auto packed = op == Op::VreduceAdd ? (avx()
+        const bool extremum = op == Op::VreduceExtremum;
+        const auto kind = extremum ? static_cast<unsigned>(
+            std::get<machine::ImmediateOperand>(value_.operands.front()).value) : 0U;
+        const auto packed = extremum ? packed_extremum(kind, bits, avx())
+            : op == Op::VreduceAdd ? (avx()
             ? by_lane(bits, Op::SimdVpaddb, Op::SimdVpaddw, Op::SimdVpaddd, Op::SimdVpaddq)
             : by_lane(bits, Op::SimdPaddb, Op::SimdPaddw, Op::SimdPaddd, Op::SimdPaddq))
             : op == Op::VreduceXor ? (avx() ? Op::SimdVpxor : Op::SimdPxor)
@@ -4709,7 +4739,9 @@ private:
                 form(Op::SimdMovdqa, {r(acc)}, r(partial));
                 form(Op::SimdPsrldq, {imm(shift)}, r(partial), true);
             }
-            if (avx()) form(packed, {r(partial), r(acc)}, r(acc));
+            if (extremum && bits == 16 && kind < 2 && !subtarget_.has_feature(Feature::Sse41))
+                word_extremum(kind == 1, acc, partial, acc, xmm(0));
+            else if (avx()) form(packed, {r(partial), r(acc)}, r(acc));
             else form(packed, {r(partial)}, r(acc), true);
         }
         const auto destination = color(target).value_or(gpr("rax", bits));
@@ -5211,25 +5243,17 @@ private:
     }
 
     void vector_extremum(const VectorShape& shape) {
-        static constexpr Op legacy[][3] = {
-            {Op::SimdPminub, Op::SimdPminuw, Op::SimdPminud},
-            {Op::SimdPmaxub, Op::SimdPmaxuw, Op::SimdPmaxud},
-            {Op::SimdPminsb, Op::SimdPminsw, Op::SimdPminsd},
-            {Op::SimdPmaxsb, Op::SimdPmaxsw, Op::SimdPmaxsd},
-        };
-        static constexpr Op vex[][3] = {
-            {Op::SimdVpminub, Op::SimdVpminuw, Op::SimdVpminud},
-            {Op::SimdVpmaxub, Op::SimdVpmaxuw, Op::SimdVpmaxud},
-            {Op::SimdVpminsb, Op::SimdVpminsw, Op::SimdVpminsd},
-            {Op::SimdVpmaxsb, Op::SimdVpmaxsw, Op::SimdVpmaxsd},
-        };
         const auto target = value_.defs.front();
         const auto width = target.mode.bits;
-        const auto kind = std::get<machine::ImmediateOperand>(value_.operands[2]).value;
-        const auto lane = std::countr_zero(shape.element_bits) - 3;
+        const auto kind = static_cast<unsigned>(std::get<machine::ImmediateOperand>(value_.operands[2]).value);
         const auto left = load_vector(value_.uses[0], 0, 0, width);
         const auto right = load_vector(value_.uses[1], 1, 0, width);
-        const auto result = resident(target, width).value_or(xmm(2, width));
+        // xmm0..2 are the staging registers. If a word result
+        // needs a home, reuse the left staging register after the
+        // saturated subtract has read both inputs.
+        const bool excess = !shape.floating && shape.element_bits == 16 && kind < 2 &&
+                            !subtarget_.has_feature(Feature::Sse41);
+        const auto result = resident(target, width).value_or(xmm(excess ? 0 : 2, width));
         if (shape.floating) {
             const bool single = shape.element_bits == 32;
             const auto sse = kind ? (single ? Op::SimdMaxps : Op::SimdMaxpd)
@@ -5237,10 +5261,13 @@ private:
             const auto vex_op = kind ? (single ? Op::SimdVmaxps : Op::SimdVmaxpd)
                                      : (single ? Op::SimdVminps : Op::SimdVminpd);
             packed_operation(sse, vex_op, left, right, result, avx());
-        } else if (avx() || result != right) {
-            packed_operation(legacy[kind][lane], vex[kind][lane], left, right, result, avx());
+        } else if (excess) {
+            word_extremum(kind == 1, left, right, result, xmm(2));
         } else {
-            packed_operation(legacy[kind][lane], vex[kind][lane], right, left, result, false);
+            const bool exchange = !avx() && result == right;
+            packed_operation(packed_extremum(kind, shape.element_bits, false),
+                             packed_extremum(kind, shape.element_bits, true),
+                             exchange ? right : left, exchange ? left : right, result, avx());
         }
         store_vector(target, result);
     }
@@ -13741,6 +13768,7 @@ private:
                 const auto first_operation_position = lane_one_follows
                     ? lane_one_position + 1U : first_position + 1U;
                 machine::TargetOpcodeId reduction_operation;
+                std::optional<unsigned> extremum;
                 if (floating) {
                     reduction_operation = Opcode::Fadd;
                 } else if (first_operation_position <
@@ -13750,6 +13778,16 @@ private:
                     if (candidate == Opcode::Add || candidate == Opcode::Xor ||
                         candidate == Opcode::And || candidate == Opcode::Or) {
                         reduction_operation = candidate;
+                    } else if (lane_one_follows && element_bits <= 32 &&
+                               (vector.mode.bits == 128 || vector.mode.bits == 256)) {
+                        const bool sign = candidate == Opcode::CmpSlt || candidate == Opcode::CmpSgt;
+                        const bool maximum = candidate == Opcode::CmpSgt || candidate == Opcode::CmpUgt;
+                        if ((sign || maximum || candidate == Opcode::CmpUlt) &&
+                            (subtarget_.has_feature(Feature::Sse41) || element_bits == 16 ||
+                             (!sign && element_bits == 8))) {
+                            extremum = (sign ? 2U : 0U) | (maximum ? 1U : 0U);
+                            reduction_operation = candidate;
+                        }
                     }
                 }
                 bool matches = reduction_operation.valid() &&
@@ -13822,6 +13860,11 @@ private:
                     }
                     matches = tree;
                 }
+                const auto single_use = [&](machine::Register reg) {
+                    return reg.kind == machine::RegisterKind::Virtual && reg.id < count && use_counts[reg.id] == 1;
+                };
+                if (extremum && (initial.kind != machine::RegisterKind::Virtual || initial.id >= count ||
+                                 use_counts[initial.id] != 2 || initial.mode.bits != element_bits)) matches = false;
                 for (unsigned lane = first_add_lane;
                      !tree && matches && lane < lanes; ++lane) {
                     while (dead_lane_constant(cursor)) ++cursor;
@@ -13851,11 +13894,30 @@ private:
                               extract.defs.front().kind ==
                                   machine::RegisterKind::Virtual &&
                               extract.defs.front().id < count &&
-                              use_counts[extract.defs.front().id] == 1 &&
+                              use_counts[extract.defs.front().id] == (extremum ? 2U : 1U) &&
                               add.opcode == reduction_operation &&
-                              add.uses.size() == 2 && add.defs.size() == 1 &&
-                              add.uses[1] == extract.defs.front();
+                              add.uses.size() == 2 && add.defs.size() == 1;
                     if (!matches) break;
+                    if (extremum) {
+                        // A lane and the previous partial both feed
+                        // exactly their comparison and its select.
+                        if (cursor + 2 >= block.instructions.size()) { matches = false; break; }
+                        const auto& select = block.instructions[cursor + 2];
+                        matches = extract.defs.front().mode.bits == element_bits &&
+                                  add.uses[0] == extract.defs.front() && add.uses[1] == previous &&
+                                  single_use(add.defs.front()) && select.opcode == Opcode::Select &&
+                                  select.uses.size() == 3 && select.defs.size() == 1 &&
+                                  select.uses[0] == add.defs.front() && select.uses[1] == add.uses[0] &&
+                                  select.uses[2] == previous;
+                        if (!matches) break;
+                        final = previous = select.defs.front();
+                        matches = final.mode.bits == element_bits && (lane + 1 == lanes ||
+                                  (final.kind == machine::RegisterKind::Virtual && final.id < count &&
+                                   use_counts[final.id] == 2));
+                        cursor += 3U;
+                        continue;
+                    }
+                    if (add.uses[1] != extract.defs.front()) { matches = false; break; }
                     if (lane == 0) {
                         initial = add.uses.front();
                     } else {
@@ -13875,7 +13937,9 @@ private:
                 }
 
                 machine::TargetOpcodeId reduction_opcode;
-                if (floating && !floating_reassociation(options_)) {
+                if (extremum) {
+                    reduction_opcode = Opcode::VreduceExtremum;
+                } else if (floating && !floating_reassociation(options_)) {
                     reduction_opcode = Opcode::VreduceAddOrdered;
                 } else if (reduction_operation == Opcode::Fadd ||
                            reduction_operation == Opcode::Add) {
@@ -13899,7 +13963,11 @@ private:
                     constants[initial.id]->value == 0 &&
                     constants[initial.id]->high == 0;
                 const bool lane_zero_initial = first_add_lane == 1;
-                if (zero_initial) {
+                if (extremum) {
+                    reduction.operands.push_back(immediate_operand(*extremum, 0, machine::i8));
+                    if (element_bits == 16 && *extremum < 2 && !subtarget_.has_feature(Feature::Sse41))
+                        append_fixed_clobber(reduction, "xmm0", machine::i128);
+                } else if (zero_initial) {
                     reduction.operands.push_back(*constants[initial.id]);
                 } else if (lane_zero_initial) {
                     reduction.operands.push_back(
@@ -16348,7 +16416,7 @@ private:
                     (bits == 8 || bits == 16 || bits == 32) &&
                     ((width == 128 &&
                       (subtarget_.has_feature(Feature::Sse41) ||
-                       (signed_order ? bits == 16 : bits == 8))) ||
+                       (bits == 16 || (!signed_order && bits == 8)))) ||
                      (width == 256 && subtarget_.has_feature(Feature::Avx2)))) {
                     const auto metadata = *shape;
                     const bool minimum = less == direct;
@@ -16358,6 +16426,8 @@ private:
                         immediate_operand((signed_order ? 2U : 0U) | (minimum ? 0U : 1U),
                                           0, machine::i8), metadata};
                     select.clobbers.clear();
+                    if (!signed_order && bits == 16 && !subtarget_.has_feature(Feature::Sse41))
+                        append_fixed_clobber(select, "xmm2", machine::i128);
                     removed_definitions.insert(condition.id);
                     continue;
                 }
@@ -23004,7 +23074,7 @@ private:
                 price_prefix(op.uses.empty() ? first_def : op.uses.front());
                 return;
             }
-            if ((base == Opcode::VreduceAdd || base == Opcode::VreduceXor ||
+            if ((base == Opcode::VreduceExtremum || base == Opcode::VreduceAdd || base == Opcode::VreduceXor ||
                  base == Opcode::VreduceAnd || base == Opcode::VreduceOr) &&
                 first_def.kind == machine::RegisterKind::Virtual && general(first_def.id) &&
                 first_def.mode.bits <= 32) {
