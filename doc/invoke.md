@@ -7,16 +7,34 @@ as [options] input.s ...
 ld [options] file ...
 ```
 
-`cc` preprocesses and compiles Cross source (`.x`) to assembly or object
-files, or runs it as a script ([Scripts](#scripts)). `cpp` only preprocesses,
-writing Cross to standard output or to `-o`.
-`as` assembles hand-written assembly into an object file
-([Assembling](#assembling)) -- GNU-syntax MIPS, AArch64, and PowerPC, or AT&T-syntax
-x86-64. `ld` links x86-64, MIPS, AArch64, and PowerPC ELF executables and x86-64 and AArch64
-shared libraries ([Linking](#linking)).
-`cc --help`, `cpp --help`, `as --help`, and
-`ld --help` list every option. Options of `cc`, `cpp`, and `as` taking a value
-accept it joined or separate (`-oout.s`, `-o out.s`).
+`cc` compiles Cross source or runs it as a [script](#scripts).
+`cpp` only preprocesses. [`as`](#assembling) assembles hand-written or
+compiler output. [`ld`](#linking) links objects and libraries.
+
+```sh
+cc -target x86_64-unknown-linux-gnu -O2 -g -Wall -c main.x util.x -o app.o
+```
+
+| To | Use |
+| --- | --- |
+| Choose a [goal](#optimization) | `-Og` to debug, `-O2` for speed, `-Os` or `-Oz` for size |
+| Select a [target](#targets-abis-and-profiles) | `-target TRIPLE` and optionally `-march=CPU`, or `-mprofile=NAME` |
+| Choose [output](#output) | `-E` for source, `-S` for assembly, `-c` for an object, `-o FILE` to name it |
+| [Debug](#debugging-information) | `-g` for full information, `-g=dwarf-lines` for lines only |
+| Enable [warnings](#warnings) | `-Wall -Wextra`, optionally `-Werror` |
+| Compile a [whole program](#whole-program-compilation) | `-fwhole-program` with `[[export]]` or `-fwhole-program-exports=FILE` |
+| Use [execution counts](#sample-profiles) | `-fprofile-sample-use=FILE` when compiling, `--sample-profile=FILE` when linking |
+| Check [effective settings](#inspecting-the-compiler) | `cc --print-options` with the same target and options |
+
+Options come first in each reference table. Switches take a negative
+form such as `-fno-inline`, `-mno-avx` or `-Wno-format`. A value shown
+with `=` belongs to the same argument. Short options such as `-o` and
+`-I` also take joined arguments. See [Preprocessing](#preprocessing)
+for options shared with `cpp` and [Diagnostics](#diagnostics) for errors.
+
+For switches the default column lists **all** presets that turn them on.
+A single **on** or **off** holds at every level. For values, a slash
+introduces exceptions to the default. **empty** means no setting supplied.
 
 ## Output
 
@@ -27,40 +45,26 @@ accept it joined or separate (`-oout.s`, `-o out.s`).
 | `-E` | Preprocessed Cross, also accepted by `cc` as `.i` input | `input.i` |
 | `-emit-llvm` | LLVM IR text of the compiled program, for debugging and comparison | `input.ll` |
 | `-emit-gimple`, `-emit-gimple=rtl` | GCC GIMPLE text, for comparison with GCC's back end | `input.gimple.c` |
-| `-fstack-usage` | With `-S` or `-c`, also the stack each function uses, in GCC's format | the output's name with `.su` |
+| `-o FILE`, `-o NAME=FILE` | Main output or a declared [script output](#scripts) | first input's stem for `cc`, standard output for `cpp` |
+| `-save-temps` | Keep the assembly with `-c` | object's stem with `.s` |
+| `-j [N]` | Code generation jobs per group | 1 |
 
-With a single input, `cpp` and `cc -E` write `#line` directives that can be
-read again as Cross source (`.x`). A saved `.i` skips macro expansion and
-also accepts the source-unit boundaries emitted for multiple inputs.
+With no output mode or ordinary `-o`, `cc` runs a [script](#scripts).
+An ordinary `-o FILE` alone selects object output. `-o -` writes text
+to standard output. Objects need a file. Side files then use their names
+as if `-o` were absent. `-jN` also works. Bare `-j` or zero uses hardware
+concurrency, falling back to one. The number of jobs leaves decisions
+and output order unchanged.
 
-Where preprocessing changes positions within a line, the output prefixes
-the line with one `/*@c ...*/` comment. Its space-separated runs have the
-form `OUTPUT[!][:COLUMN][@LINE][ "FILE"]`. Columns are one-based byte
-positions and `OUTPUT` counts from the text after the comment. `COLUMN`
-defaults to `OUTPUT`. The presumed line and file default to those of the
-output line, as set by `#line`. A file uses the string-literal syntax of
-`#line`.
+`cc -c` assembles in process on every target. `cc` runs no external
+tools and rejects linker options. Supply your own startup code, libraries
+and entry symbol to `ld`. `main` has no special meaning. The optional
+LLVM and GIMPLE text serializers have [additional limits](targets.md#limits-on-all-targets).
+Use `-emit-gimple=rtl` for optimized GIMPLE input to GCC's RTL passes.
 
-Each run ends at the next run or the end of the line. The source column
-advances with the output column unless `!` holds the position fixed,
-as for macro expansions. Text before the first run uses its output
-columns. For example, `/*@c 12! 20:15*/` fixes columns 12 through 19 at
-column 12 and maps column 20 onward starting at column 15.
-
-`-o FILE` names the output, and `-o -` writes it to standard output, which an
-object file (`-c`) cannot use; files written beside the output, such as those
-of `-fstack-usage` and `-MD`, then take the names they have without `-o`.
-Without `-S` or `-E`, `-o FILE` writes an object, as `-c` does.
-`-c` assembles the output in process with the assembler of `as`, for every
-target and object format. `-save-temps` keeps the assembly beside the object,
-named like it with `.s`. `cc` never runs another program: not a C compiler,
-LLVM's code generator, an assembler, or a linker. The target manual lists
-the code-generation subsets for [AArch64](targets.md#aarch64-code-generation)
-and [32-bit big-endian PowerPC](targets.md#powerpc). For example,
-`cc -target powerpc-unknown-linux-gnu -mabi=sysv_ppc -O2 -c example.x -o example.o`
-produces an ELF32 object using the Linux C calling convention.
-Use `-mabi=x` (the default) for [PowerPC](targets.md#powerpc) functions
-that take or return 128-bit integers.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fstack-usage` | off | With `-S` or `-c` write a GCC-style stack report beside the output with suffix `.su`. |
 
 `-fstack-usage` writes one line per emitted function, in output order:
 `FILE:LINE:COLUMN:NAME`, a tab, the bytes, a tab, and `static` or `dynamic`.
@@ -70,11 +74,6 @@ arguments, on x86-64 also the return address (as GCC counts), but not the
 stack of its callees; a naked function counts what its own instructions
 push. `dynamic` marks a function that also allocates variable-length arrays,
 whose sizes the bytes do not include.
-
-`cc` does not link: linker options such as `-e`, `-L`, and `-l` are
-rejected. Link the objects with `ld` or another linker, and with your own
-startup code and libraries. Nothing is added implicitly, and `main` has no
-special meaning: choose the entry symbol with the linker.
 
 All inputs of one command form a single compilation group with one output, named
 after the first input when `-o` is absent, unless the command names groups
@@ -133,11 +132,6 @@ requires an ELF target. With `-g`, each group has a compilation unit named
 after its first input and its own line program. Patch labels are numbered per
 primary input. Primary paths have reserved line-table indices.
 
-`-j N` (also `-jN`) runs independent code generation work within a group
-using up to N threads. The default is one thread. With `-j` or `-j 0`,
-`cc` uses the host's hardware concurrency, or one thread if it is unknown.
-Group-wide decisions and output order are the same for every job count.
-
 The text serializers write one module per group. A named group defaults to
 `GROUP.ll` for `-emit-llvm` and `GROUP.gimple.c` for `-emit-gimple` or
 `-emit-gimple=rtl`. The unnamed group uses its first input's stem. Use
@@ -157,6 +151,13 @@ directory, such as `./-x.x`. `-M` and `-MD` list the response files with the
 inputs.
 
 ### Whole-program compilation
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-femit-source-names` | on | Record differing source and link names in ELF assembly and objects for linker source selectors. |
+| `-fmark-cross-object` | off | Mark ELF output for `ld --print-export-list`. |
+| `-fwhole-program` | off | Make unexported globals private to their compilation group. |
+| `-fwhole-program-exports=FILE` | empty | Keep the named symbols external in whole-program mode. Repeat to accumulate lists. |
 
 Use `-fwhole-program` when the inputs contain the Cross code for an entire
 program. Eligible `global` definitions become private to their compilation
@@ -187,16 +188,8 @@ ordinary assembler directives. `-fno-emit-source-names` omits the table
 from either output. A definition without a record uses its link name
 as its source name, including definitions in C and older objects.
 Repeated local names within a compilation group use the same `.1`, `.2`,
-and later suffixes as unmangled link names.
-
-The `.cross.names` section is excluded from final images. In the object's
-byte order, each table starts with two 32-bit integers for version (1)
-and record count. Each record contains an address-sized absolute
-relocation to the definition, its NUL-terminated link and source names
-in that order, and zero padding to the next address-width boundary.
-The link spelling distinguishes symbols at the same section offset.
-Partial links can concatenate tables. The linker consumes the records
-without keeping their referenced sections alive during garbage collection.
+and later suffixes as unmangled link names. See [Object formats](targets.md#object-formats)
+for the table layout.
 
 The default linker entry `_start` is kept automatically. Export a custom
 entry selected by the linker script or `ld -e`. References between the
@@ -209,50 +202,35 @@ object alive just because it once took its address. Reads can use an
 internal object's initializer when all uses of its address through
 private calls and pointer cells preserve the object. See
 [the whole-program rules](spec.md#whole-program-linkage) for all exceptions.
-`-fno-whole-program` is the default.
 
-With `-fwhole-program -ffunction-sections`, `-fincremental-cache=DIR`
-lets the native compiler reuse eligible function results across builds.
-Use a directory owned by the build user. The default is off. On Linux,
-the MIPS, x86-64 and AArch64 ELF back ends can reuse independently
-emitted managed functions. Results are keyed by the contents of the
-model files the build loads, so editing a model invalidates them. Debug
-information, sample probe maps and named groups use ordinary
-compilation; when the option has no effect, the compiler notes the
-reason once.
-Functions that use a shared unit literal pool emit in the current
-compilation. MIPS PIC groups that require a new GOT base during branch
-relaxation run the ordinary group-wide retry. The compiler checks each function's
-current inputs, including the private calling conventions or allocated
-register summaries its target uses. Hits also supply
-stack usage and the allocated registers in call-interface reports. A
-missing, incompatible or unreadable entry triggers normal compilation.
-The inlining-budget fit reuses eligible per-function MIR pass groups
-within one compilation. With the cache enabled, whole-program MIPS,
-x86-64 and AArch64 ELF builds can also reuse these MIR results across
-builds.
-The compiler checks the current MIR, type layout, profile, and group facts
-for each result. Group analyses run on the current bodies.
-Set `CROSS_VERIFY_INCREMENTAL_CACHE=1` to recompute hits and report a
-mismatch as an error. The budget runs the same search with the cache enabled. Unbudgeted
-parallel rebuilds can take longer with the cache.
+#### Incremental compilation
 
-`-fincremental-cache-size=BYTES` sets the shared limit for native and MIR
-cache files. The default is 4 GiB (4,294,967,296 bytes), and zero disables
-disk reuse for the invocation. The limit counts the logical sizes of
-records and their namespace manifests in the compiler's current cache
-format. Directory metadata and files from older formats are outside the
-limit. The compiler evicts least-recently-used records, with verified key
-and payload reads refreshing their recency. To make room for a new entry,
-it never evicts a record that the current compile or the previous compile
-to open the directory wrote or read; such records give way only to a
-lowered limit. A build larger than the limit therefore keeps the part that
-fits instead of evicting what the next build reads first. Eviction can free
-extra space for later writes. Entries that cannot fit are skipped.
-Processes can share the directory and should use the same limit. A process opening the cache or
-publishing an entry applies its own limit, so a later process with a higher
-limit can grow it again. Eviction affects only reuse. Remove the directory
-between builds to reclaim all its space.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fincremental-cache=DIR` | empty | Reuse native function results between builds with `-fwhole-program -ffunction-sections`. |
+| `-fincremental-cache-size=BYTES` 0..18446744073709551615 | 4294967296 | Limit disk reuse to this many bytes (4 GiB by default). Zero disables it for this run. |
+
+Use a directory owned by the build user. Linux hosts can reuse managed
+MIPS, x86-64 and AArch64 ELF functions and intermediate results, including
+during inlining trials. Debug information, probe maps and named groups
+use ordinary compilation. The compiler notes an ineffective option once.
+Functions sharing a unit literal pool compile afresh. MIPS PIC relaxation
+can still require a group retry. Parallel builds without a budget can
+take longer with a cache.
+
+Changes to loaded models invalidate results. Missing, incompatible or
+unreadable entries cause recompilation. Hits include stack and register
+reports. Set `CROSS_VERIFY_INCREMENTAL_CACHE=1` to recompute hits and
+diagnose mismatches. Caching leaves the budget search unchanged.
+
+Processes sharing a directory should use the same limit. Each applies
+its limit on opening or writing. The limit counts records and manifests
+in the current format, excluding directory metadata and older formats.
+Verified reads refresh recency. Eviction takes least recently used entries
+first and can free extra space. Only lowering the limit can displace
+records used by this or the preceding compilation to open the cache.
+New entries that do not fit are skipped. Remove the directory between
+builds to reclaim all space.
 
 ### Scripts
 
@@ -275,17 +253,30 @@ cc tables.x -o table=table.h         # runs tables.x, writes table.h
 Model files use UTF-8 throughout, including comments and entries for
 other targets. A malformed sequence is reported at its first byte.
 
-| Option | Selects |
-| --- | --- |
-| `-target TRIPLE` | Target architecture, object format, and default ABI. |
-| `-march=CPU`, `-mtune=CPU` | A `cpu` model entry ([models.md](models.md#cpu-entries)): `-march` the instruction set, `-mtune` the instruction costs that guide instruction choice and scheduling (default: the `-march` CPU). `-march` also takes `+FEATURE` and `+noFEATURE` modifiers after the CPU, as in `-march=armv8-a+crc+nofp`. |
-| `-mFEATURE`, `-mno-FEATURE` | Target features, such as `-mavx2` or `-mno-red-zone`. |
-| `-mOPTION=VALUE` | Other target options, such as `-mcmodel=large`. |
-| `-mabi=NAME` | ABI for global, unresolved, and indirect calls (normally the Cross ABI, which `-mabi=x` names on every target). |
-| `-mmangling=NAME` | Link-name encoding: `cross` (default), `plain` (`cross` with `static` and group-local definitions named by their source names, as C compilers name them; the `n64` profile's choice), `simple`, `itanium`, or `msvc`. `itanium` and `msvc` match C++ names only for scalar and pointer-to-scalar types. |
-| `-mprofile=NAME` | A profile: target, ABI, mangling, optimization preset, and options together. |
-| `-mdata-bases=NAME[,NAME...]` | `data_base` model entries ([models.md](models.md#data-base-entries)): small objects placed where one register reaches them, on MIPS through `$gp` and on PowerPC through `r13` or `r2`; `-mdata-bases=none` selects none. Targets without base-relative data addressing, such as x86-64, reject an entry. |
-| `-mms-bitfields`, `-mno-ms-bitfields` | Place bit-fields by the rules of Microsoft's compilers, the default on Windows targets, or by those of the architecture's ABI ([Bit-fields](targets.md#bit-fields)). |
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-target TRIPLE` | build target | Select architecture, object format and default ABI. |
+| `-mprofile=NAME` | target profile | Set target, ABI, mangling, optimization preset and options together. |
+| `-march=CPU` | generic / PowerPC 750 | Select a [CPU](models.md#cpu-entries) and its instructions. |
+| `-mtune=CPU` | generic / PowerPC 750 | Use a CPU's instruction costs for selection and scheduling. Defaults to the `-march` CPU. |
+| `-mabi=NAME` | Cross | Choose the ABI for global, unresolved and indirect calls. `x` names the Cross ABI. |
+| `-mmangling=NAME` | cross | Choose link-name encoding. |
+| `-mdata-bases=NAME[,NAME...]` | none | Place small objects within reach of [base registers](models.md#data-base-entries). `none` clears the selection. |
+| `-mms-bitfields` | off | Use [Microsoft layout](targets.md#bit-fields). On by default on Windows. |
+| `-mrisc-cisc-balance=N` 0..100 | 0 / x86-64 100 | Weigh costs from load/store (0) to complex instructions (100). Leaves ISA unchanged. |
+| `-ffixed-REG` | none | Reserve a register and all its aliases. Repeat to reserve more. |
+| `--model=FILE` | shipped models | Load an additional model file. |
+| `--model-path=DIR` | none | Add a directory to search for `--model` names. |
+
+Manglings are `cross`, `plain`, `simple`, `itanium` and `msvc`. The
+`n64` profile uses `plain`, like `cross` with source names for static
+and group-local definitions. The last two match C++ names only for
+scalars and pointers to scalars.
+
+Data bases use `$gp` on MIPS or `r13` and `r2` on PowerPC. A target
+without base-relative addressing rejects an entry. See the target
+switches for [x86-64](targets.md#x86-64), [MIPS](targets.md#mips),
+[AArch64](targets.md#aarch64) and [PowerPC](targets.md#powerpc).
 
 A `-march` modifier enables a feature, as `-mFEATURE` would, or disables
 one together with the features that require it, as `-mno-FEATURE` would,
@@ -325,203 +316,447 @@ MIPS can select other general registers for expansion staging when the
 preferred registers are reserved. A register may still carry a value at its
 fixed ABI endpoint.
 
-`-fcheck-machine-writes` audits register writes in managed AArch64, MIPS,
-and x86-64 code against Machine IR definitions and clobbers. It diagnoses
-undeclared writes outside compiler-owned or reserved storage and is
-disabled by default. On x86-64 it also diagnoses an operation whose
-expansion overwrites a register that holds another value.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fcheck-machine-writes` | off | Audit managed AArch64, MIPS and x86-64 register writes. Diagnose undeclared writes outside reserved or compiler-owned storage and, on x86-64, instruction sequences that overwrite another live value. |
 
 ## Optimization
 
-`-O0` (the default), `-Og`, `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz` select
-presets; `-O` means `-O1`, and `-O=NAME` selects any loaded preset. A preset
-only sets `-f` options. Explicit `-fNAME`, `-fno-NAME`, and `-fNAME=VALUE`
-options override the preset regardless of order, so `-O0 -ftree-ccp` and
-`-fno-inline-functions -O3` work as written. No preset changes floating-point
-semantics, the ABI, or the required instruction set.
+Choose one preset. Without a preset or profile, `cc` uses `-O0`. Use
+`--print-options` to see the result, including the source of each setting.
+A preset changes neither floating-point semantics nor the public ABI or
+instruction set.
 
-`-O0` keeps every value in a frame slot. From `-Og`, local variables and
-temporaries live in registers (`-fregister-allocation`), and copy and
-constant propagation, value numbering, dead-code removal, block layout, and
-jump tables apply. `-Og` leaves out what moves code away from its lines or
-removes what a debugger reads: it inlines only `[[always_inline]]`
-functions, and does not move loop invariants, remove dead stores, turn calls
-into jumps, or fill delay slots. `-O1` adds those.
-
-`--print-options` lists every option with its value, its origin (default,
-preset, profile, or command line), and whether it is `implemented` or only
-`partial`. Commonly useful options:
-
-| Option | Effect |
+| Option | Goal |
 | --- | --- |
-| `-ffunction-sections`, `-fdata-sections` | Put each function or object in its own section. A function's jump tables and ordinary pooled constants go to a read-only section named after it ([targets.md](targets.md#object-formats)). |
-| `-fmerge-constants`, `-fno-merge-constants` | Share equal string literals within a source unit and emit eligible literal pools in mergeable sections in native ELF output. Enabled at `-Og`, `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz`. Disabled at `-O0`. COFF and Mach-O use their ordinary literal storage for either setting. |
-| `-fstore-merging`, `-fno-store-merging` | For native output, join accesses of consecutive pieces of memory where the target prices one wider access below them, as GCC's option does for stores. Stores of the pieces of one integer, in either byte order, or of constants become one store. Loads that shifts and `\|`, `^` or `+` gather into one integer become one load. The other byte order uses the target's byte swap. An access without proven alignment uses the unaligned form that the target's options allow. Volatile and atomic accesses keep their widths. Enabled at `-O2`, `-O3`, `-Os` and `-Oz`. |
-| `-ftree-switch-conversion`, `-fno-tree-switch-conversion` | For native output, replace profitable chains of integer equality tests that select constant integer results with a range check and a read-only lookup, linear expression or packed boolean result per value. Gaps use the default result. A default that computes a value or has effects keeps its path. Enabled at `-O2`, `-O3`, `-Os` and `-Oz`. |
-| `-fbit-tests`, `-fno-bit-tests` | For native output, permit word-sized masks to dispatch several case values to a common destination or to guard a lookup with gaps. This control is independent of `-fjump-tables` and of packing boolean results under `-ftree-switch-conversion`. Enabled at `-O2`, `-O3`, `-Os` and `-Oz`. |
-| `-fjump-tables`, `-fno-jump-tables` | Permit or disable dispatching a `switch` through a jump table. From `-Og`, a chain of tests of one value against constants may become a load of the matching case's block address from a table in the function's read-only data and an indirect branch, after a range check that sends other values to the default unless the value cannot leave the table's range. On x86-64 with the small code model, MIPS and AArch64, the compiler compares the cost of a table with that of the tests it replaces. Speed presets use estimated cycles on the selected CPU. `-Os` and `-Oz` count bytes, including the table entries. Cases may appear in any order, leave gaps or share destinations. |
-| `-ffast-math` | Relax floating-point rules: finite math only, no signed zeros, `-ffp-contract=fast`. Under a profile that traps floating exceptions ([models.md](models.md#profiles)), it reassociates floating operations only when no exception but divide-by-zero traps, and `-ffp-contract=fast` fuses a multiply and an add only when overflow and underflow do not trap. |
-| `-ffp-exception-behavior=ignore`, `=maytrap`, `=strict` | Select what optimization assumes of a floating operation that may raise an exception that the profile traps, with the meanings of Clang's option ([spec.md](spec.md#types-and-object-model)): `ignore`, the default, assumes that none raises one, so such operations are speculated, moved, and removed as under a masked profile; `maytrap` never runs one where the source does not, but lets it move past other operations and memory accesses and removes it when its result is unused, as GCC's default `-ftrapping-math` does; `strict` also keeps it where the source runs it, in order, even when its result is unused. `[[fp_exceptions(...)]]` on a function definition selects a function's own behavior, and a profile may set `f.fp-exception-behavior`. Under a masked profile the three are the same. |
-| `-funwind-tables`, `-fasynchronous-unwind-tables` | Emit unwind tables without linking an unwinder. Both default off. Asynchronous tables describe instruction ranges and require a range-capable format. |
-| `-funwind-format=NAME` | Choose an [unwind entry](models.md#unwind-entries) for either table option. This overrides the profile's `unwind` property. The default is `cfi` on ELF and Mach-O, `seh` on COFF. Selecting a format alone leaves tables off. |
-| `-finline`, `-fno-inline` | Permit or disable discretionary inlining; `-finline` also enables ordinary inlining explicitly. A weak definition, an alias or a definition the dynamic loader may replace cannot supply the body for inlining. For other definitions `[[always_inline]]` still applies. |
-| `-fspill-to-registers`, `-fno-spill-to-registers` | Permit or disable keeping a value that gets no register of its own bank in a free register of another bank instead of a frame slot, as GCC's spill classes do, where moving it there and back costs less than the slot's loads and stores. From `-O1`. MIPS keeps floating values in general registers and, in functions with floating values, integers in floating registers ([targets.md](targets.md#mips)); the other targets keep frame slots. |
-| `-fno-inline-functions` | Disable inlining under the small-callee budget. Called-once inlining has its own control. |
-| `-finline-functions-called-once`, `-fno-inline-functions-called-once` | Permit or disable inlining a private function with exactly one remaining direct call site in the compilation group, when its address is not taken and no exported label, alias, patch site, `used`, or `retain` keeps the original alive. The call may lie on a longer cycle. This rule excludes a call to the caller itself and a callee that directly calls the caller. Enabled at `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz`. After ordinary inlining, this rule bypasses `-finline-limit` and the expansion budget. The resulting caller is subject to `-finline-once-insns` and `-finline-once-growth`. Estimated stack storage may exceed 256 bytes only within eleven times the largest original caller frame in the inline chain. Scalar locals that become registers take no stack storage; sibling inline frames count conservatively. The usual attribute, frame, VLA, and `musttail` restrictions apply. At a minimum-size goal, a target that prices a nonleaf frame can also retire a small private wrapper when every remaining call is in one caller and the combined estimate fits the original wrapper and its frame. This rule uses the preset inline limit and requires both ordinary and called-once inlining. |
-| `-fpartial-inlining`, `-fno-partial-inlining` | Allow or disable copying a small returning path of a larger private helper into a loop. An entry test can skip a call and reach a second test. When both tests reach a cheap return, the caller can execute it directly. Either miss calls the original helper with its original arguments. Only ordinary reads and repeatable computations may precede a miss. The copy and fallback share the ordinary limits for a caller and the byte budgets, but not the percentage of `-finline-unit-growth`. This requires ordinary inlining, scalar promotion and a target cost for conditional branches. It excludes recursive, address-taken and noinline functions and builds using sample profiles. Enabled at `-O2` and `-O3`. |
-| `-finline-limit=N` | Under ordinary inlining, inline a call that `[[always_inline]]` does not require only when the callee is estimated at most N instructions (2N for an `inline` function), until the calls that ordinary inlining expands in one function add up to 8N from `-O1` to `-O3`, 4N at `-Os`, and 2N otherwise, but at least 12. The estimate counts what the target emits for the callee as it is when inlined, with the constants the call passes, which a parameter holds until the callee assigns to it: operations on constants, the branches they decide and the code those skip, reinterpretations, truncations, extensions of loaded values, constant offsets and frame addresses that fold into an access, the loads and stores of locals that become registers, and an address, operation, or load that every path to it has already computed (as value numbering finds them) count nothing; a constant counts the instructions it needs beyond an immediate operand, memory accesses, multiplications, divisions, and indexed addresses what the target's cost model gives them, each other operation and conditional branch one, and a call one more per argument. The call's own instructions are one and those that pass its arguments and result as the ABI of the callee's interface places them: one for each register of the value's class, two for each stack slot or register of another class, such as an `f32` that o32 passes in a general register. Remaining calls in an inlined body are decided at their new position, including after called-once inlining. The destination supplies the loop depth or sample count and shares its existing expansion and group budgets. Without a sample profile, a call that runs only after a branch went against `$::expect`, or from which every path ends in a trap, is inlined only when that makes its caller or the compilation group no larger. The presets set 14 at `-O1`, 48 at `-O2` and `-O3`, 10 at `-Os`, and 4 at `-Oz`. At speed goals with a preset limit, the compiler can inline a private function of up to twice the ordinary limit if the estimated total growth across all remaining calls, less the body that can then be removed, fits the ordinary limit and trial inlining exposes a profitable map or straight-line pack to an enabled vectorizer. The usual weighting and expansion budgets apply. An explicit `-finline-limit` disables this allowance. A function that allocates a variable-length array is inlined only when required, and a `[[naked]]` function inlines only `[[raw_inline]]` and `[[always_inline]]` functions. |
-| `-finline-growth-outside-loops=N` | Under ordinary inlining, inline a call that no loop of its caller contains when that adds at most N estimated instructions (2N for an `inline` function): the callee's estimate (see `-finline-limit`) less the call's own instructions and less the loads and stores through `out` and `inout` parameters that become accesses of a caller's local that becomes a register. `-finline-callee-growth` admits more such calls. Calls in loops are inlined within `-finline-limit` and, at size goals, `-finline-callee-growth`. The presets set 40 at `-O2` and `-O3` and 0 at `-Os` and `-Oz`, and `-O1` leaves it unlimited; 0 inlines such a call only when the caller does not grow. |
-| `-finline-callee-growth=N` | Under ordinary inlining, also inline a call outside loops when inlining its callee at every call that remains to it adds at most N estimated instructions to the compilation group (2N for an `inline` function): the call's growth (see `-finline-growth-outside-loops`) times the number of those calls, less the callee's estimate when nothing but those calls keeps its body. At size goals this limit also applies inside loops. The default is 0, so the group must cover the cost of the copies, for example by removing the out-of-line body. Hot calls and the separate called-once pass keep their own rules. |
-| `-finline-large-function=N` | Under ordinary inlining, a caller whose estimated size, with what it has inlined, exceeds N instructions pays for a callee in proportion to its size: the callee's estimate counts size/N times against `-finline-limit`, and its growth size/N times against `-finline-growth-outside-loops` and `-finline-callee-growth`. A large function's loops thus inline only small helpers; like GCC's `--param large-function-insns`. The presets set 2700 from `-O1` and none otherwise. |
-| `-finline-once-insns=N` | Apply the called-once percentage growth limit when the estimated result exceeds N instructions. The shipped presets use 2700. |
-| `-finline-once-growth=N` | Above the called-once size threshold, allow a result up to N percent larger than the largest original body among the caller, its inline chain at the call, and the callee, measured after ordinary and required inlining. The shipped presets use 10 percent. |
-| `-finline-cold-ws-permille=N` | With a sample profile, ordinary inlining may grow the caller only at calls inside the working set covering N thousandths of all line counts. The cutoff is the smallest count needed to reach that share, counting the largest lines first. Ties at the cutoff are inside. A zero-count call is outside. Calls without a matching profile record use the ordinary budgets. The presets set 0, which restricts only zero-count calls and permits those where inlining adds nothing at the call or to the compilation group; GCC's rule for profiled calls corresponds to 990. The hot-call size limit uses its own 99% cutoff. |
-| `-finline-hot-limit=N` | Under ordinary inlining with `-fprofile-sample-use`, inline a call that the profile shows hot when the callee is estimated at most N instructions (2N for an `inline` function; never less than `-finline-limit` allows), wherever the call is: it needs neither `-finline-growth-outside-loops` nor `-finline-callee-growth` and does not spend the expansion budget of `-finline-limit`, while `-finline-large-function` and the group budget still apply. A call is hot when it ran at least as often as the code that holds 99% of the profile's counts: sorting the counts of all lines of all records, largest first, the count at which they add up to 99% of their sum, the hot working set of LLVM's and GCC's profile summaries. 0 inlines hot calls by the other rules. Where the profile's call targets show that a hot indirect call reached one function in at least half of its executions, the compiler can inline that function behind a test of the pointer and keep the indirect call for the others (indirect call promotion). When the call makes at least nine tenths of all runs of that function, `-finline-once-insns` limits the size of the resulting caller instead. The presets set 72 at `-O2`, 160 at `-O3`, and 0 otherwise. |
-| `-flarge-unit-insns=N` | Use at least N estimated instructions as the group size when computing percentage budgets for inlining and constant specialization. The default is 4096. |
-| `-finline-unit-growth=N`, `-fno-inline-unit-growth` | Budget N percent of the estimated group size for ordinary and hot inlining, or set no such budget. The compiler ranks calls by benefit per estimated instruction of growth in one pass without assembling trial groups. With a sample profile, the benefit is the number of the call's own instructions times its count. Without one, how often a function runs is unknown, and the benefit is the share of time that the call takes: its own instructions over those that its caller and the callee execute, as branch predictions and loops estimate them, times the number of remaining direct calls of the caller, with a minimum of one. It charges the callee estimate less the call and the accesses eliminated by promotion, crediting a removable body at its last call. Only the byte budgets reserve extra space for argument moves, control-flow edges and possible loop copies. An explicit byte budget or allowance takes precedence. The presets set 30 at `-O2` and 40 at `-O3`; the others leave this budget unset. |
-| `-finline-group-growth=BYTES` | Budget function-code growth from ordinary and hot-call inlining across each compilation group. Growth counts from the group with only the inlining that adds no estimated code, so the cap also covers the inlining that the presets do without a profile, and a small cap can leave less code than the default. Existing limits determine eligible calls. The inliner takes calls with no estimated growth first, then ranks the rest by estimated call and argument/result transport saved, weighted by the sample count or loop depth, per byte of growth. The estimate can credit a callee body removed at its last use. Zero allows only inlining with no estimated growth. Required inlining and called-once inlining follow their own rules. For a growing decision the charge allows for argument moves that may coalesce, control transfers and copies exposed to loop peeling. For native output the compiler measures the zero-budget group and checks positive allowances against it. With function sections, it can use the functions changed by inlining to estimate a starting allowance for a sparse batch. It tightens an overshoot and can reprice the remaining decisions to use spare room. The compiler keeps a fit measured by assembling the complete group, with up to five positive allowances in the fit search. When the group cannot be assembled independently it uses the conservative charge alone. The option measures assembled function bodies, including their cold parts. Alignment between functions, other sections and final linker layout can change how much room the image needs. The option is unset by default and no shipped preset sets it. |
-| `-finline-group-seed=N` | Start the fit for a positive `-finline-group-growth` budget at N estimated bytes. The compiler measures the complete group at zero and at N. If the measured growth fits, it keeps N even when room remains. Otherwise it searches below N with the same limit of five positive trials including the seed. It keeps a measured fit, falling back to zero if necessary. A seeded fit requires a measurable zero-allowance group. Zero is a valid seed. Without a positive budget or with inlining disabled the seed has no effect. An explicit `-finline-group-allowance` takes precedence in either order. The seed is unset by default. The compiler reads no build history. |
-| `-finline-group-allowance=N` | Give the inliner N estimated bytes of growth for each compilation group instead of fitting `-finline-group-growth` against assembled sizes, so the group compiles once. The `inline-budget` record of a fitted compile gives the allowance it selected; passing that allowance reproduces its inlining while other code generation changes, such as another ABI. The option is unset by default and no shipped preset sets it. |
-| `-fno-code-hoisting` | Do not hoist expressions out of branches. From `-O2`, a pure expression that every successor of a conditional branch computes from values the branch already has runs once before the branch, where value numbering shares it with the successors' copies, while the values live into and in the successors fit the target's registers; divisions stay where they are, and so do operations that may raise a trapped floating exception under `-ffp-exception-behavior=maytrap` or `strict`. |
-| `-ftree-tail-merge` | Share identical tails. Before scalar promotion, local computed gotos with the same targets can share the code that computes the destination and matching call paths leading to it. With merging disabled, the indirect branch itself can still be a join so that the incoming direct edges carry the assignments to promoted locals. Size builds can also factor common expressions feeding a phi. |
-| `-fno-tree-sink` | Do not move code down to the paths that use it. When sinking is enabled, two arms that read the same fields or elements through different pointers or indices can select that input and read once after the join. This requires matching types and alignment and preserves the order of the reads. At speed goals the target must support an inexpensive select. Size goals can also share the reads across a branch. From `-O1`, an operation without side effects, or a non-volatile load, whose result only some paths need moves down toward the block that dominates its uses, to the start of a block that runs on fewer paths than the operation's own block, or within a loop on fewer of its passes, and never more often: not into a loop the operation is not in, a labeled block, or an empty block that only branches back to the start of its loop. Of the blocks on the way that qualify, it takes the deepest; an operation that reads two or more values other than constants takes instead the one nearest itself that runs whenever the deepest does. A load moves only past stores, calls, and other effects that cannot write its bytes. A non-volatile store to a local at a constant offset moves likewise to the start of the one following block from which its bytes may still be read, by a load, a call that receives the local or may reach it through a pointer the program keeps, or another effect, before they are overwritten or the local's lifetime ends, when no other block leads there and another path leaves them unread; it moves only past operations that neither read nor overwrite its bytes and no call, and only while its value fits the target's registers. Stores of one local's bytes that end every block leading to a join merge into one there when that one can move on, and under `-ftree-dse` a store whose bytes no path reads goes. Under a profile that traps floating exceptions and `-ffp-exception-behavior=strict`, an operation that may raise one stays where the source computes it, and stores stay before it. A function with a loop that `goto` enters other than through its first block keeps its code, and one that calls a `returns_twice` function keeps its stores. |
-| `-fstrict-aliasing`, `-fno-strict-aliasing` | At `-O2`, `-O3`, `-Os`, and `-Oz`, assume that the program follows the effective-type rules ([spec.md](spec.md#effective-type-and-aliasing)): a load does not read what a store wrote through an lvalue type that may not access the loaded object, so memory forwarding, loop-invariant and store motion, and MIPS instruction scheduling take or move a load past such a store, and, with `-fipa-modref`, memory forwarding, loop-invariant motion, and `-ftree-pre` take a later load past a call whose body only makes such stores to the memory that its pointer arguments do not point into, unless the load names an object. Accesses through `i8`, `u8`, or a `[[may_alias]]` type may access any type, and accesses through a record, array, or union, or through a union member, any type that it holds; an integer type's signed and unsigned variants, and all pointer types, count as one type. A member access also accesses its record or union: a load through members of one does not read what a store through members of another wrote when the two may not share storage, as when neither holds the other and no union holds both, even when the members' types agree, and a member of byte type is no exception. When they may share storage and the offsets of both accesses in their records are known, where a variable subscript of an array member may select any of that member's elements but no other member, the load reads the store only where one record lies within the other, as a member or an array element at any depth, or both lie within members of one union, so that the bytes meet. A load through a member does not read what a store to a local or global object that a definition names wrote, and a load of such an object does not read what a store through a member wrote, unless the object's type holds the member's record where the bytes of the two accesses meet. Fixed-address, `weak`, alias, and `[[storage]]` objects are exempt, as are objects of types that are or hold a `[[may_alias]]` type. Two accesses that both name one local or global object, or that overlap at one pointer and index, are told apart by their bytes alone. A store never moves before a load of another type, since it may give storage a new effective type. A profile may set `f.strict-aliasing`. |
-| `-fno-ipa-modref` | Do not summarize what calls do. From `-O1`, no code follows a direct call of a function that the compilation group defines, other than a `weak` one, an alias, or one the dynamic loader may replace, when no path through its body returns, as after a call of a `[[noreturn]]` function. Memory forwarding, loop-invariant motion, `-ftree-pre`, and code sinking treat a direct call of such a definition as writing only what its body may write: the objects its pointer arguments point into, and other memory only when it stores to an object or through a loaded pointer, calls an unknown or indirect callee, or performs a volatile, atomic, or machine operation. A local whose address reaches only calls that do not keep it (store, return, or pass it where it may be kept) is out of reach of other pointers and of calls that do not receive it, which also lets MIPS instruction scheduling move loads through pointers past its stores. |
-| `-fno-ipa-vrp` | Disable the use of integer bounds from direct private calls in MIR optimizations, including comparison, select, branch, and mask folds and value-range threading. From `-O2`, the optimizer joins the arguments of every direct call to bound the callee's integer parameters and joins the callee's returns to bound those call results. Eligible callees have private dynamic linkage within the compilation group. Global, weak, aliased, variadic, naked, address-taken, recursive, tail-called, retained, custom-section, fixed-address, and explicit-ABI functions are excluded. |
-| `-fno-ipa-reference-addressable` | Keep objects that no emitted code reads, and let any pointer reach any object. From `-O1`, an object that is not `global`, `weak`, `used`, `retain`, `noinit`, volatile, in a section, an alias, a weak reference, or the target of one, and that no `$::patch` and no initializer of an emitted object names, is not emitted when code uses its address only to store to it, and those stores are removed. Debugging information still describes the object, without a location. With `-fipa-modref`, a store through a pointer leaves its value known, as does a call whose body neither writes the object by name nor performs a volatile, atomic, or machine operation, and a store to the object what pointers read, when the object meets the same conditions, no initializer at all names it, and the compilation group uses its address only for accesses that name the object and for comparisons. An object that meets the same conditions and that no code of the group can write is constant: with `-ftree-ccp`, its reads give its initial value. |
-| `-fipa-pure-const`, `-fno-ipa-pure-const` | From `-O1`, infer which functions of the group have no other effect than their result, as an `effects` declaration states: an unused call of one that always returns goes away. Inference excludes weak definitions, aliases, definitions the dynamic loader may replace, naked functions and functions that can return twice. With `-fipa-modref` and `-ftree-fre`, a call with the arguments of an earlier one on every path to it gives the earlier result while the memory that the function reads stays as it was. |
-| `-fipa-cp-clone`, `-fno-ipa-cp-clone` | On x86-64, specialize surviving direct calls to private dynamic functions for constant arguments. Enabled at `-O3`. Calls with the same constants share a copy. The estimated instructions saved on paths that still run must cover the size of the copy, counting calls by sample frequency or estimated block visits per entry. Copies with more savings per instruction come first. Each function has at most four copies, placed after it and named `NAME.const.I_V` with the origin's link name `NAME`, index `I` and hexadecimal value `V` of each constant argument. |
-| `-fprivate-abi`, `-fno-private-abi`; `-fipa-ra`, `-fno-ipa-ra` | Let direct calls of the compilation group depend on the function they call: on an interface chosen for its body when only such calls reach it, and on the registers that its body leaves unchanged. With both, a function that only direct calls reach reads, instead of a parameter, a small integer constant that every call passes, and does not compute a result that no call reads. [targets.md](targets.md) describes each target's interfaces, and [`--print-call-interfaces`](#direct-call-interfaces) lists them. |
-| `-fipa-cp-unit-growth=N` | Limit the combined estimated size of constant copies to N percent of the group before specialization, subject to `-flarge-unit-insns`. The default is 10. |
-| `-fipa-cp-function-growth=N` | Limit the combined estimated size of one function's constant copies to N percent of its size before specialization. The default is 100. Both specialization limits count the full copy including a return, even when the original function can be removed. Zero for either prevents cloning. |
-| `-ftree-loop-distribute-patterns`, `-fno-tree-loop-distribute-patterns` | At speed goals from `-O2`, replace a counted loop that fills consecutive integer elements with an inline `$::memset` when the byte count is known and the target can expand it in straight-line code. The stored value must be an invariant byte or a constant with every byte equal. Volatile stores stay separate. A loop that counts one-bit shifts until an integer becomes zero can use a leading or trailing zero count when the target has a profitable instruction sequence. A negative arithmetic right shift still repeats indefinitely. A bounded scan for the first nonzero integer in either direction can skip groups using word loads when the whole range is safe to read. This option never adds a library call. |
-| `-ftree-loop-rotate`, `-fno-tree-loop-rotate` | From `-O2`, eligible loops can test continuation at their latch after a zero-trip guard. A speed goal may copy an inner loop's dynamic scalar test when the estimated saved transfers pay for the guard, live-out values and edge copies within the target's register budget. It may also specialize a loaded test on the loop entry when memory forwarding reuses its value on an exit and the estimated work saved pays for the copy. A preceding short-circuit guard must be known to continue on that entry. With block reordering, the hottest unconditional path into a merge can fall through. A sample profile weights the remaining transfers and the entry guard. Size goals require the entry test to fold away. |
-| `-funroll-register-pressure`, `-fno-unroll-register-pressure` | Limit loop unrolling by estimated peak live registers in each target bank. Enabled by the `O2` preset and its descendants. The estimate includes carried values, invariants, cloned temporaries, and loop bounds, using the target allocation palette and reserved registers. A bank may hold up to its allocatable registers plus the share `-mrisc-cisc-balance` gives of them (twice as many at `100`, where spills become memory operands). It can reduce the factor to one; `-funroll-factor=N` remains an upper bound. Disabling this control removes the register limit. For runtime unrolling, the largest power of two up to `-funroll-factor=N` is tried first. Each additional group must repay its estimated lowered instructions, entry and remainder with fewer tests, branches and induction updates or independent work. The estimate uses sampled trip counts when available, entry bounds, target issue width and instruction-cache capacity. At speed presets, x86-64 can test a short indirect loop before setting up an unrolled group when the addressing mode absorbs the scale. A failed price or register check halves the factor. A per-function work limit bounds the search across loops. Later loops can stay rolled when earlier trials exhaust the limit. When the trip count is a compile-time constant, a factor up to N that divides it but is not a power of two is also priced, over the whole count, against the power-of-two choice and its remainder, and replaces it when cheaper under the same limits. The speed presets allow up to four, the shipped AArch64 profiles six, and the size presets leave runtime unrolling disabled. |
-| `-fpeel-loops`, `-fpeel-limit=N` | Replace a loop whose trip count is known at compile time with one copy of its body per iteration, so that each copy computes with constant induction values, when the loop makes at most `-fpeel-times` passes and its copies keep at most N operations; like GCC's `-fpeel-loops` with `--param max-completely-peeled-insns=N`. A loop qualifies when it has one exit, tested on every iteration, and integer arithmetic on its induction variables decides the trip count. A loop tested at its header may have additional exits when an exact count, integer range or array extent bounds its passes. Each copy keeps those exits and their values. With an integer range bound, earlier copies keep their trip tests and the proven last header leaves the loop. For speed, the compiler compares the target cost of the surviving work in a call-free loop with the cost of the original, accounting for added code and register pressure. At speed goals with `-ftree-reassoc`, the compiler can combine constant offsets in unsigned indices at their original width when a load in a copy supplies an exit read on every incoming path. A sample profile weights the loop entry and the chances of reaching later copies. Growth needs evidence that the header runs. Growth beyond one target fetch group needs an entry count in the profile's 99% working set. Without a profile the compiler uses static branch predictions. When copies add code and only save loop control and address updates, the loop must have an enclosing loop to reuse the added code. With a profile, this case also needs at least two entries per function call on average and growth within the target fetch budget. Copies may also share floating arithmetic under the selected floating environment. Under `-ftree-ccp`, which folds the copies, a copy does not keep what the constant induction values decide: integer arithmetic on them (on counters and on other integer recurrences that start from constants), the exit test, the branches they decide and the code those branches skip, addresses at indices they decide, and loads through such addresses from `const` objects that the compilation group defines, with integer arithmetic and comparisons on the values read. For an exact single-exit loop at a speed goal, this estimate also follows numeric conversions and floating arithmetic that the constant folder evaluates under the selected floating environment. It charges for distinct new literals that need materialization, addresses used as values, displacements that do not fit a memory operand and remaining scalar conversions at target costs. The copies may hold at most 16N operations before folding. A loop whose trip count is not known also qualifies when the bounds of its integer values decide its exit test within `-fpeel-times` passes: the bounds of the values its recurrences enter with, under the branch conditions that hold where the loop is entered, and after each pass that the test continues, those of the values the pass leaves for the next; a `u32` divided by 10 until it is zero makes at most ten passes, and `t % 60` divided so at most two. With `-floop-bounds-from-extents`, a loop whose exit test reads memory also qualifies when its passes are bounded by an access to an array of known extent. Each bounded copy before the last keeps its exit test. If the bound decides the last test, that copy leaves unconditionally. If an extent bounds a loop with additional exits, the last copy keeps all its feasible exits and cannot branch back for another access. The compiler applies the same folding estimate to a peel bounded by an access. When it estimates folding, it also omits same-width integer and pointer views that emit no instruction. With redundant-expression elimination enabled, it counts a repeated load once when an earlier copy must read the same location and no reachable copy may write it. In an exact single-exit loop at a speed goal, this also credits a repeated binary operation on such a load and the same constant when it cannot trap in place. For speed, in an exact nested loop with a single exit, this also covers equal loads within one copy when both reads must run on the way to the latch and the target charges two such loads separately. A loop that makes a call is peeled only when its copies keep no more operations than the loop has, since the call outweighs the loop's own control. For speed, a fixed-trip floating loop that fits one native vector may also be tried with straight-line packing when floating exceptions are ignored. This trial must produce a profitable pack and save estimated instructions over all trips. Its additional static instructions must fit N plus those saved instructions. Floating operations within each lane retain their evaluation order. The presets enable peeling at `-O2` with N = 72 and at `-O3` with N = 192. |
-| `-fpeel-times=N` | Completely peel only a loop that makes at most N passes: N iterations of its body, or, for a loop bounded by the extent of an array it accesses, N accesses to it; like GCC's `--param max-completely-peel-times=N`. N is 16 by default and in the presets. At speed goals with `-fexpensive-optimizations`, a target with paired scalar accesses may price a larger exact inner loop against its grouped form. When the parent loop's known visits repay expansion and the copies fit the register estimate, this trial may use up to twice the preset's trip and operation limits. On targets that need separate instructions for scaled addresses, a scalar floating sum can use up to twice the preset trip limit under the same parent and register checks. Its folded body must fit the ordinary operation limit and save enough loop control to pay for fetching the copies. The additions and subtractions retain their order. On such targets a read-only integer recurrence can use the same cost and register checks with the estimated visits of a runtime parent. The ordinary operation limit bounds both its trial passes and its surviving operations. At speed goals, in an exact outermost loop that stores values, repeated reads and expressions removed from the copies can pay for extra literal and address setup and the cost of fetching all the copies. When only stores of decided values remain, folded work other than the induction may pay those costs instead. With `-fexpensive-optimizations` the compiler may try as many passes of such an initializer as the preset operation limit. The surviving operations other than setup must still fit that limit. Values set by the user or a target profile remain hard limits. |
-| `-fno-loop-bounds-from-extents` | Do not bound a loop's trip count by its accesses. By default from `-O1`, when every pass of a loop begins by accessing `a[i]`, an element of an array object of known extent (a static or automatic array, not a pointer), with no call, store, volatile access, or operation that may trap in place (`-ffp-exception-behavior=strict`) before it, and integer arithmetic on the loop's induction variables decides `i`, the loop is assumed to make only the passes that keep `a[i]` inside the array, since an access past an object's extent is undefined; `-fpeel-loops` uses that bound, and `-fpeel-limit` still decides whether the copies are made. This is no relaxation: a program whose loop would make another pass already has undefined behavior. GCC's `-faggressive-loop-optimizations` corresponds to this option together with the no-wrap assumption for signed arithmetic that Cross makes unless `-fwrapv` is given. |
-| `-ftree-slsr` | Reduce multiplication by an integer constant to shifts, additions, and subtractions when profitable. For speed, a product on a loop-carried dependency uses the selected tuning CPU's instruction latencies; other products retain the target's operation budget. Indexing an array whose element size is not a power of two, such as an array of 12-byte records, multiplies the index by that size and is reduced the same way. On targets where scaling an index costs an instruction, an index `x >> s` into elements of `2^k` bytes, with `k <= s` and bits `s - k` through `s - 1` of `x` known to be zero, becomes the byte offset `x >> (s - k)`; an index `x << s` as wide as an address becomes `x << (s + k)`; and `x >> s & m` becomes `(x >> (s - k)) & (m << k)` when the target needs no more instructions for that than for the index. |
-| `-ffold-constant-additions`, `-fno-fold-constant-additions` | Allow integer simplification to combine successive constant additions and subtractions in a value. For example, `(x + 12) - 5` can become `x + 7`. Pointer steps must use the same element type. Enabled by default. Disabling it leaves other constant folding and memory addressing optimizations available. |
-| `-ftree-ccp` | Fold integer constants and simplify integer operations, including combining constants in chains of bitwise `&`, `\|`, and `^`, and factoring `(x & c1) \| (x & c2)` and its AND/OR dual into one operation with a combined constant. This local fold does not require `-ftree-reassoc`. Without `-fwrapv`, the constant part of a signed index that is narrower than an address, as in `p[i + 1]` for an `i32 i` on a 64-bit target, moves out of the index's extension into the displacement of the access. Integer bounds and ordering facts from dominating tests and `$::assume` can also simplify comparisons, quotients and remainders. For a positive divisor, a nonnegative dividend below the divisor has quotient zero. A dividend below twice the divisor needs at most one conditional subtraction for its remainder. The compiler uses this expansion when the target costs favor it. After peeling for speed, when every incoming edge of a join proves the same integer value for a variable used both in a test and elsewhere and the target can form it in one instruction, subsequent tests and uses can fold with that value. A call through a pointer that can only hold the address of one function of the call's type is a direct call, which inlining treats like any other: the pointer may come from an argument of an inlined call, an immutable object, a local variable or record field, or be what every call of a private function passes. A small integer that every call of a private function passes likewise becomes part of its body before inlining is decided. The address of an object or function that is not weak differs from null. |
-| `-ftree-bit-ccp`, `-fno-tree-bit-ccp` | Use what is known about the bits of integers: load or combine only the low bits when nothing reads the others, and drop masks and extensions that clear only bits that are clear already, as in `(u32)(u8)(x >> 24)` for a `u32 x`. All presets except `-O0` enable it. |
-| `-ftree-reassoc` | Reassociate eligible integer expressions. Unsigned recurrences, and signed recurrences under `-fwrapv`, can combine independent terms before updating carried state when the target's latency and register-pressure costs favor it. On x86-64 at speed presets, a running sum and a sum of its successive values can share partial sums across four integer steps when scaled additions shorten the dependency chain and the intermediate values have no other uses. Speed presets can also replace proved polynomial updates with independent XOR terms, a read-only table, or a matching target instruction. |
-| `-fno-tree-sra` | Disable scalar replacement of addressed locals and copy whole records through a temporary. In a leaf after inlining, an addressed scalar can use ordinary scalar promotion when all uses of its address are direct, nonvolatile accesses of its own type. A local record in a function with labels can also be split when no calls remain and the control flow permits scalar promotion. With SRA enabled, constant-offset scalar accesses to a local record whose address does not escape become register values after inlining and copy expansion; narrow accesses extract or update parts of the copy units. A zero vector fill initializes each covered scalar cell. Small copies between local records can use scalar units for promotion. Conditional expressions and inlined returns can join record fields separately or select an address for a single read when no intervening operation can change the record. Native targets can assemble nonescaping records directly in their classified argument and result registers, and read fields from incoming arguments and call results in those registers. The resolved ABI specifies the register pieces. With `writable_stack_arguments`, a record parameter passed entirely in contiguous and suitably aligned stack storage can use it in place, including for writes and address-taking. Scalar replacement packs narrow fields in target byte order and can share a packed image across calls or arguments that read the same snapshot. Volatile records, compared or escaping addresses, and dynamic offsets retain storage. An array or record that is initialized entirely with constants and static addresses and afterwards only read is instead read from one read-only copy, not built in the frame, when a variable index reads it or it is larger than four integer registers and the target's costs favor the copy; at `-Os` and `-Oz` the copy must be no larger than the code it replaces. A write, a volatile access, or a use of its address other than reading keeps it in the frame. Under `-fPIC`, a copy that holds addresses goes to `.data.rel.ro` on ELF, and other object formats keep such an aggregate in the frame. From `-O2`, with register allocation, a record that is loaded only to be stored is copied in the widest units that the target loads and stores at the record's alignment, such as words or doublewords on MIPS III and 16-, 32-, or 64-byte vectors on x86-64 as the ISA allows, without a temporary. An assignment or initialization that copies an object, like a copy between objects that the compiler proves distinct, moves the units in address order, a few at a time; when half a register bank cannot hold them all, each run of more than 16 units of one size (6 at `-Os` and `-Oz`) becomes a loop. Another copy, such as of a record that an inlined call returns, loads all of its units before storing them when half a register bank holds them; otherwise, when its one store directly follows its load, it moves them in the order that the addresses of the source and destination choose, as `memmove` does, and any other copy keeps the temporary. |
-| `-ftree-pre`, `-fno-tree-pre` | From `-O2`, but not under `-Os` or `-Oz`, keep the value of a load in a loop in a register across the loop when only some of the loop's paths may write its bytes, as GCC's partial redundancy elimination does for loads: the location is read once before the loop and again on each edge where a path that may have written it joins paths that have not, and the loop's reads of it take the value that reaches them. For speed, a store of the load's type to exactly its bytes can supply the new value without a reload when the loop has no other kind of write to the location. The store stays at its original site. The read before the loop needs what `-fmove-loop-invariants` needs to move a read: the bytes lie at a constant place, aligned as the read requires, within a local or an object that the compilation group defines, or the loop's first pass reads them before anything that may not return or raise an enabled floating-point trap, and when only the loop's body reads them, the loop is entered through a copy of its first test. A read on an edge needs such bytes, or that every path from the edge reads the location before it leaves the loop, calls, or may trap, or that every path to the edge in the same pass has read it since its last call; no read is added inside an inner loop. A loop with a volatile or atomic access, a machine instruction, a patch value, or a labeled block keeps its reads, and so does a function with a cycle entered other than through one block. A location is kept only when the reads it removes outnumber those it adds, by the profile's counts (`-fprofile-sample-use`) or an estimate of how often blocks run, and while the kept value fits the target's registers in the loop, and in a loop that calls, in those that the calls preserve, as for `-fmove-loop-invariants`. On MIPS targets whose loads take more than one cycle, a loop's bound can also be carried along the paths to its latch that write nothing and read again only after the paths that may write it, and a naturally aligned integer global that a guard tests on every pass of a loop that writes nothing can be read once at the loop's single conditional entry, also on the paths that bypass the guard; each is kept only when the allocated and scheduled loop costs less on every clean path, by block frequency, without growing the code, the frame, or the saved registers, and only when profile probes are disabled. Position-independent code includes GOT setup and reloads in this comparison. |
-| `-fmove-loop-invariants`, `-fno-move-loop-invariants` | From `-O1`, move the operations whose operands a loop does not change, and the loads of memory that no store, call, atomic, or volatile access in the loop may write, to before the loop. A load moves only when it cannot fault, as at a constant place, aligned as the load requires, within an object that the compilation group defines, or when the loop's first pass reads it before any call and anything else that may not return, raise an enabled floating-point trap, or leave the pass; when only the loop's body reads it, the loop must be entered only when its first test passes, so for speed such a loop is entered through a copy of that test. No load that may fault runs where the source would not run it. Loads, and operations about as cheap to compute again as to reload, move only while the values live in the loop fit the target's registers, and in a loop that calls, the registers that the calls preserve; as for `-funroll-register-pressure`, `-mrisc-cisc-balance` lets a bank hold up to twice its registers. At size goals with `-mrisc-cisc-balance` above 50, literals and simple addresses move only as operands of another moved computation so that a loop can use an immediate or displacement directly. At speed goals, indexed loads and stores from a common loop-invariant base can be told apart when their bounded byte displacements cannot overlap, including across iterations. A comparison that dominates an access can also distinguish unequal indices from a common base, when each access stays within its element and the offsets cannot wrap. A read of an indexed location may run before a loop when its bounded byte displacement stays within known storage and the base, offset, and stride prove the required alignment. Sample counts can keep a cold read on its original path when reading on entry would not save work. A bound loaded before the loop this way can enable loop vectorization. On targets with register pairs, a call-free loop with only single-register integer values can use the narrow register budget for a bound read on its header test. For speed, a literal used in a loop with calls is also priced by how often its block and the loop entry run, using sample counts when available, and so is the address of an object or a function on AArch64 and PowerPC. A scalar location that a loop stores, named or behind a pointer that the loop does not change, stays in a register during the loop when no other access or call in the loop may reach its bytes: the stores move to the loop's exits, and a load before the loop supplies the first value only where every path through the loop's first pass accesses the location. |
-| `-fivopts` | Coalesce equivalent loop counters and replace profitable affine array addresses with pointer recurrences. Counters may ascend or descend and start at a loop-invariant value when a fixed header bound proves that they do not wrap; an inclusive constant bound, as in `i <= 24`, is the strict bound after it. For speed on a 64-bit address model, a signed 32-bit counter can advance at address width when doing so eliminates a sign extension on each pass. The comparison can still use its low 32 bits even if the loop reloads its bound. This widening requires a nonwrapping update and is disabled by `-fwrapv`. Constant scales, reversed accesses, and record members keep constant displacements from the pointer. An index as wide as an address may also add a value fixed before the loop, as `row[start + i]` does. Only the accesses need to lie in the array: the pointer's last step may leave it, as `data[4 * i]` does. With loop rotation enabled for speed, a loop that may run no pass starts behind one test, which also skips the setup of its pointers. A counter that steps by one then leaves by an equality test where the target branches on equality alone, as MIPS does, or counts the passes in a register, as PowerPC does. An ordering of the indices can prove the initial pointers distinct if the byte offsets cannot wrap. When the target's loads and stores take a scaled index plus a displacement, as on x86-64, a neighbor offset of a narrow unsigned counter that the counter's range proves cannot wrap, as in `data[k + 1u32]`, folds into the displacement of a load or store in the block that computes it; for speed, this includes the loop's header when the latch tests the updated counter against a reachable constant endpoint. For speed, x86-64 also uses the trip bound and largest possible step of a second unsigned index to prove that adding a constant offset cannot wrap before widening. If a loop normally uses the difference between a fixed base and a rising unsigned index, x86-64 with speculative cross-block scheduling can count that difference down to the exact endpoint and recover the original index only on a side path. Target costs, register pressure, and size budgets decide profitability. For new starts or directions, a known upper bound on the pass count must repay the guarded start and endpoint setup; address arithmetic absorbed by the target's loads and stores does not count as a saving. For speed, loop-invariant motion can form a nested loop's invariant part of an index as a base address when integer ranges preserve the index arithmetic and the base is within known storage. When a constant trip count is divisible by the unroll factor, strided accesses in each group can share an address and use the target's encodable displacements for the remaining copies. `-fno-ivopts` disables these transforms. |
-| `-fvect-cost-model=dynamic`, `-fvect-cost-model=very-cheap` | For contiguous maps, the default `dynamic` policy compares the scalar loop with packed loops including setup, dependence checks and remainders. When checks succeed and the packed groups cover every iteration, execution can go directly to the exit. The `very-cheap` policy requires a proven whole number of packed groups and no checks. |
-| `-fvector-loop-growth=N` | Limit estimated additional instructions for a contiguous map, including checks and cleanup, to N (0 to 4096). The common presets set 96 at `-O2` and 192 at `-O3`. Zero disables these plans. The compiler skips loops entered less than once per eight function calls, using sample counts when available and branch estimates otherwise. |
-| `-fvector-max-alias-checks=N` | Allow at most N run-time dependence checks per contiguous map (0 to 64). The common presets set 4 at `-O2` and 8 at `-O3`. Zero requires static proof. |
-| `-fvector-interleave=N` | Limit eligible packed reduction and store loops to at most N vectors per main iteration (1 to 16). Under speed goals the compiler prices power-of-two group sizes against loop control, register pressure and the expected remainder. For promoted integer inputs the vectorizer can recognize a rounded unsigned average, an unsigned saturating sum, a magnitude or an absolute difference if the target supports the operation. For a left shift by a constant smaller than the stored integer width, the vectorizer can shift the low bits of a promoted operand. A contiguous loop with an exact trip count also considers any group size within the limit that covers the whole loop in one iteration. When two packed index strides compete for registers, it compares the cost of reloading a stride with the dependent adds saved by keeping both. The common `-O2` and `-O3` presets set the ceiling to 4. A value of 1 keeps one vector per iteration. |
-| `-ftree-loop-vectorize` | Vectorize eligible loops when the selected ISA and target cost model support their operations. For speed, a counted loop can map adjacent integer inputs to one output with addition, subtraction, multiplication, bitwise operations and shifts. A narrower store can retain just the low bits through integer promotions. Negation and bitwise complement can appear in these maps. An ascending loop index of the same width as the stored integer can participate in the calculation or in a conditional choice. The same policy covers contiguous copies and invariant fills. Each input can have its own unit index or advancing pointer. An integer countdown or a reachable end pointer can control the loop. The compiler can pack offset reads, comparisons, conditional values and same-precision `f32` and `f64` arithmetic. A conditional choice retains its operand order on ties and unordered comparisons. Enabled traps can prevent packing, and `-ffp-contract` controls contraction. Distinct storage and an independent input parameter alongside a `restrict` output parameter can remove dependence checks. A run-time test can admit exactly in-place updates and overlaps that preserve the order of dependent accesses. The planner uses known bounds on the count to rule out unreachable groups. A loop on an explicitly unlikely path, or one that a profile saw entered in less than one of eight calls, keeps its scalar form. Short counts and unsafe overlaps use the original loop. A single known group needs no loop branch. After the main loop, one packed vector per iteration can handle part of the remainder before scalar iterations finish it. Integer minimum, maximum, sum and bitwise AND, OR and XOR reductions over contiguous arrays support run-time bounds and scalar remainders, including signed zero-based unit inductions. An input load can sign-extend or zero-extend from half the computation width. A 32-bit sum can use groups of unsigned bytes, absolute byte differences, equal-byte counts or signed 16-bit products. Partial sums keep the low 32 bits even when two products or several groups overflow. A signed 16-bit product shifted right by 15 and converted back to 16 bits retains the low result even for two minimum inputs, without saturation or rounding. When only a product uses two identical kinds of extension, the planner can price a widening multiply directly. Separate packed results keep the element order and read only their own input bytes. When a wider output could overwrite a later read, the vector path requires disjoint ranges. An integer term may use a running value advanced by a fixed or loop-invariant stride, or an index multiplied by such a stride. The packed update and scalar remainder keep the original low bits. A short fixed reduction competes with complete scalar peeling within the peel budgets. When sample counts give a mean trip count, the compiler prices that count including the loss of scalar unrolling on a short entry. A conditional update can contribute the neutral value in inactive lanes. Its mask can combine floating comparisons with a test of the loop index. For an unsigned index known to stay strictly below the lane maximum, a wider invariant can be clamped to that maximum before comparison. A sum or bitwise operation applies its initial value once. A cleanup loop of the same width can continue with the packed partial result and combine the lanes only at the end. Minima and maxima can start each lane with the incoming value. On x86-64, a chain selecting the minimum or maximum of every integer lane can finish in vector registers. SSE2 can compute unsigned 16-bit extrema using a saturated subtraction and a second add or subtraction. A floating sum can compute terms in parallel while retaining the original order and operand positions of the scalar additions. Independent floating accumulators and packed minimum and maximum reductions require permission to reassociate. At speed goals, a counted loop that writes independent adjacent outputs can carry one accumulator per vector lane through a nested fixed-count loop. The compiler checks input and output storage and index ranges. For pointer streams with bounded affine subscripts, it can test the byte ranges at run time and use the scalar loop when they overlap. The inner steps keep their source order. A fixed-count loop that reads rows of one `f32`, `i32`, or `u32` array before updating them can process adjacent columns together. The supported operations are addition, subtraction, multiplication, and for integers, shifts by a constant. A run-time check of the row stride keeps overlapping rows and potentially wrapping indices on the scalar path. With `-fpeel-loops`, the compiler can copy a group of terms that divides the term count, up to `-fpeel-times` copies. The selected operations must fit `-fpeel-limit` and the register budget, including broadcasts kept live across groups of outputs. Adjacent native accumulators can share coefficients, and a known output count can fill a whole group. When the broadcasts from a fully copied group would exceed the available registers, the compiler can reload selected coefficients at their uses. A fully copied group removes the term loop. A scalar loop completes any remaining outputs. Floating sums retain their order unless reassociation is enabled. On PowerPC with [paired singles](targets.md#paired-singles), loops and straight-line groups can pack two `f32` lanes, including on the `gamecube` and `wii` profiles. On x86-64, four adjacent halfwords can be loaded in eight bytes and widened to four signed or unsigned 32-bit lanes with SSE2. The full product of two such signed or unsigned halfwords can combine their low and high word products. Two four-lane accumulators can use both halves of the same eight word products. Packed 32-bit multiplication uses SSE2 partial products or the selected ISA's packed multiply instruction. Under speed goals, contiguous nonvolatile byte and halfword fill, copy, and bitwise store loops can pack lanes into a general register when target memory costs favor it over native vectors. The unit width follows the resolved integer registers. Alignment peeling, run-time overlap checks, and scalar remainders preserve element order. At speed goals with `-fvector-combine`, x86-64 and AArch64 can also process eight iterations that each read consecutive signed or unsigned bytes and write two adjacent bytes. The two outputs can use both the current value and the previous iteration's value when each new value is independent of the previous one. The compiler checks that 16-bit arithmetic preserves the stored bytes and the carried result. Short counts and overlapping input and output ranges use the scalar loop. | |
-| `-ftree-early-exit-vectorize` | Compare a whole vector of integers at a time in a counted loop that searches an array for the first element that fails a comparison with a value the loop does not change. The scalar loop then finds the element within its vector. The array must be a local, or an object that the compilation group defines, and no vector reads past its end, whatever the loop's bound. A search through any other pointer stays scalar, because memory after the element that ends it may not be readable. The common presets enable this at `-O3`. |
-| `-fthread-jumps-limit=N` | With `-fthread-jumps`, which the presets enable from `-O2`, a branch that the bounds of integers decide on every path to it is folded, and an edge into a join continues past the branches that the path from it decides, through copies of the path's blocks, when the copies keep at most N operations; each value that code after the path reads counts one more, since it then arrives in a new phi. Bounds come from constants, arithmetic, masks, shifts, and conversions, from the comparisons of the branches on the way, and from the values that phis take on the path. A path may thread to an exit of one or more enclosing loops when it preserves each loop's single entry. An exit copy is priced by the target's estimated instructions and branch cost, weighted by block frequencies from the sample profile when available. Size goals keep loop exits shared because a new incoming edge can duplicate a phi move or a jump even when the copied block is empty. Within a loop, a path through the latch can bypass the invariant tests whose outcomes it already knows, one after another. The copied path still checks the trip bound and executes its memory operations in order. Each copy preserves the lifetime starts and ends on its path; calls, volatile accesses, atomics, and dynamic stack operations prevent copying. A join that only tests a phi needs no copies: when each predecessor passes it a constant, or ends in a jump and passes a `bool` or a value widened from one, a test of the phi, of its negation, or of its comparison with zero becomes each predecessor's own branch, as `if (f(x))` branches on the comparisons of an inlined `i32 f(...) { return a < b \|\| c == d; }`. A join that stores the tested boolean can store its constant value on each continuation. A return whose incoming edges all decide a comparison can merge its constant outcomes and retain one copy of the exit stores. A loop that carries a boolean solely to its first test can branch on the producing comparisons at entry and on the backedge. Both transformations use the same frequency and target-cost budget. On x86-64 and AArch64, a positive limit also bounds the cost of copying the instructions leading to a shared computed goto on hot loop edges at speed when the tuning CPU predicts indirect branches per site. The presets set 6 at `-O2` and `-O3`, and 0 at `-Os` and `-Oz`, which thread only paths without estimated growth; like GCC's `--param max-jump-thread-duplication-stmts`. |
-| `-fsize-loop-growth=N` | Under `-Os` and `-Oz`, let a pointer that steps through an array in place of a scaled index add up to N instructions for each instruction it saves in every pass of its loop, counting a register it keeps live across the loop as an instruction. Under these presets a loop tests at its bottom only when the values it starts with decide its first test, which then needs no guard, whatever N. The presets set 2 at `-Os` and 0 at `-Oz`. |
-| `-fif-conversion-limit=N`, `-fif-conversion-memory-limit=N` | With `-fif-conversion`, replace a branch with selects, or combine the branches of `&&` and `\|\|`, when the operations that then run unconditionally, and the selects, cost at most N operations. The larger of the two limits applies to masked loaded data compared with a constant and to tests of the top bit of an unsigned value derived from a load. For a single selected result, the larger limit also applies to a sign test in the branching block (`v < 0` or `v >= 0`, including reversed operands) of a sum, difference, product or bitwise XOR that depends on an ordinary load. The select keeps the ordinary limit if the two paths have odds of at least 8 to 1, using observed sample counts when available and static odds otherwise. With a preset's limits, a branch stays when samples saw one of its paths at least 64 times as often as the other and a select would add the work of a path to every run. The presets set 6 and 12 at `-O2` and 12 and 12 at `-O3`. With `-fcompare-select-fusion`, x86-64 counts a floating `<` or `>` and the choice between its operands as one operation when a single minimum or maximum preserves the result and exception behavior. At speed goals, targets that model scaled addressing charge an extra operation for a variable index in a speculative arm when the address cannot encode its stride. With `-Os` and `-Oz`, native AArch64 and x86-64 price single-result scalar diamonds in bytes and cap speculation at two operations. The size policy prices only the transfers the select can replace and uses the ordinary speculation limit by default. An explicit `-fif-conversion` requests the ordinary operation-based policy, and `-fno-if-conversion` disables either policy. With the default limits and `-fexpensive-optimizations`, a test of an additive counter against a constant gives a branch more weight when scalar floating selection needs an integer condition converted to a vector mask and at least one selected value is computed. Two sign tests of integers of the same type (`a < 0` or `a >= 0`), both zero tests joined by `&&`, and nonzero tests joined by `\|\|` combine into one comparison of a bitwise or/and. These tests need no select and pay with the removed branch when their operands require no extra work, including after factoring masks of the same value. With the default limits at speed presets, x86-64 can keep a branch on a merged condition or a bitwise and/or when the selects alone cost more than two transfers. Setting either limit explicitly restores the ordinary speculation budget for these cases. A preset's limits apply only where the target selects without a branch, which MIPS CPUs without conditional moves cannot do; a limit that a profile or the command line sets applies everywhere. With `-ftree-loop-vectorize`, an innermost loop whose branches the limits keep is converted with both limits multiplied by the lanes of a reduction or contiguous map when the converted loop then vectorizes, since its packed selects run once per vector of elements. Under `-ftree-reassoc`, which the presets enable from `-O2`, `&&` and `\|\|` of two comparisons of one integer with constants become one unsigned comparison of the integer's offset when the second comparison needs no other work, whatever the limit and also without `-fif-conversion`, for a branch as well as for a value such as `c >= 'a' && c <= 'z'`. Two integers that differ in one bit take one test as well, as in `c == 'e' \|\| c == 'E'`, unless more such tests of the same integer surround them. |
-| `-fcprop-registers` | During register allocation, let phi inputs take their phi's register where nothing conflicts. After allocation, AArch64 omits a full-width general-register copy when both registers still hold the same value within a block or along a chain of blocks with one predecessor each; x86-64 also omits a repeated 32-bit copy. MIPS, x86-64, and the other targets give the two sides of a copy one register after coloring where the other values allow it, on x86-64 also a result and the input that its instruction overwrites. On x86-64 a copy moves before a branch when its destination is dead on the other edge. Requires register allocation. |
-| `-fdelayed-branch`, `-fno-delayed-branch` | Fill eligible MIPS branch, call, and return delay slots. Under speed goals an ordinary conditional slot can use a common read from both arms or a load proved accessible and aligned on both paths. Sampled edge counts can keep a safe load out of a slot when the bypass would see too much extra memory traffic, including a read in a different known cache line. A slot that is still empty after scheduling can take the first instruction of the jump's destination, which the jump then skips, the first restore of a shared return, or, before a direct call, the save or move ahead of it. Enabled at `-O1`, `-O2`, `-O3`, `-Os`, and `-Oz`, and disabled at `-O0` and `-Og`. The option is independent of `-fschedule-insns2`, which controls post-allocation latency scheduling. |
-| `-fschedule-insns`, `-fno-schedule-insns` | Schedule instructions before register allocation. At speed goals, AArch64 tunes with scheduling costs and an issue width of at least two can separate loads and multiplies from their users within a block. The scheduler limits live values in the integer and SIMD/FP register banks separately, preserves memory order, and stops at calls and flag changes. Debug bindings move with their instructions. This option also controls clustering AArch64 memory accesses for pairing. On PowerPC, the same kinds of tunes and goals overlap the latencies of a block's independent integer and floating-point operations and loads while the values live at once fit the registers that calls change. |
-| `-fschedule-insns2`, `-fno-schedule-insns2` | Schedule instructions after register allocation. At speed goals, AArch64 tunes with scheduling costs and an issue width of at least two can reorder independent scalar instructions within a block. The generic and Cortex-A53 tunes use costs measured on Cortex-A53. The Cortex-A57 and `cortex-a57.cortex-a53` tunes use costs measured on Cortex-A57. With `-fschedule-insns` and `-fmachine-combine`, these tunes can also use one comparison for two conditional selects when only the out-of-range arm needs the sign test. This requires an issue width of at least two and a one-cycle ALU result in the tuning CPU's schedule. If the sign test chooses between zero and a register, the compiler can instead mask the register using the sign bit. This also requires ALU pairing and a shift latency of at most two cycles. The mask can move ahead of an independent select before allocation. When the schedule charges extra cycles for using an arithmetic result in an address (`address.extra`), as on generic and Cortex-A53, the compiler can also advance a loop counter update that feeds the next iteration's addresses. With both scheduling options enabled, if advancing the counter separates a comparison and its flag user across an issue-width boundary, an independent store between them can move after the user at equal estimated cost. Independent ordinary scalar loads can change order when that reduces both estimated cycles and stalls without increasing either data or address waits. Stores keep their order with every access. Volatile and atomic accesses stay in place. At speed goals, PowerPC tunes with scheduling costs and an issue width of at least two reorder a block's independent instructions, loads among them, to shorten the block and to have the condition or the count of its branch ready early. |
-| `-frename-registers`, `-fno-rename-registers` | After register allocation, give a value another free register where the one it shares keeps its definition behind an earlier instruction that reads or writes that register, so that scheduling after allocation can separate its result from its readers, as GCC's option does. Enabled from `-O2`, including size presets. On AArch64, the post-allocation scheduler can give a load or shift the register of its only reader when that register is free and the change further reduces the estimated cycles. On MIPS, a value that one block defines and reads, whose result takes longer to reach its readers than its definition takes to issue (a load, on CPUs that interlock loads or not), moves to a register of its class that nothing holds over its range and that needs no further save, preferring the one free longest before it, when the block's estimated cost then drops. A function that the group calls directly and whose callers keep what it leaves unchanged (`-fipa-ra`) takes only registers that it changes anyway. |
-| `-foptimize-sibling-calls`, `-fno-optimize-sibling-calls` | Permit or disable optional sibling calls on targets that support them. AArch64, MIPS, and x86-64 can return a call directly through a shared return-only block, including a PHI that forwards the call result on that edge. A function without a result can also leave through a call whose result it ignores, when that result is in registers. All three can reuse the incoming area for scalar stack arguments that fit. MIPS can choose a private callee's interface to match fixed ABI tail callers, and for `[[musttail]]` either private side of a call with a fixed ABI function. ABI, preservation, and result requirements still apply. `[[musttail]]` remains mandatory with either setting. |
-| `-fcrossjumping`, `-fno-crossjumping` | Merge identical allocated instruction tails and blocks that reach the same successor, using the same registers and operands. Enabled from `-O2`, including size presets. MIPS runs it before delay-slot filling. On AArch64 a return counts the instructions that give the frame back. For speed, AArch64 and PowerPC keep the code of the block that runs more often in place and share only what rarely runs: each instruction removed is worth a jump in one of 32 calls of the function. At the size goals x86-64 can share integer operations, memory accesses and transfers, including compatible fixed-frame return tails. A merge that adds a jump must remove more than the jump costs, including an empty delay slot on MIPS; a whole duplicate block can instead redirect its incoming edges. Source-visible entries stay in place; their tails may still be shared. Incompatible successor PHI copies prevent sharing. |
-| `-fno-rematerialize` | Keep values that are cheap to compute again in registers and frame homes. From `-O1`, register allocation computes such a value again where it is read instead of reloading it from the frame: on x86-64 a floating literal, which its readers take from the constant pool, a frame address or integer constant restored after a call, or, for speed with `-fmove-loop-invariants`, a spilled object address that a call-free loop can keep in a register after a call; on AArch64 a constant that one instruction forms, wherever it is copied or passed to a join, a constant or an address that would be spilled, or a one-instruction local address whose reads weigh no more than the calls it crosses (a single read for size); on PowerPC a constant or an address that would be spilled, or has one read after a call; on both the address of a symbol, two instructions, where they cost no more than the frame accesses they replace; on MIPS a constant that one `li` loads, at each call that passes it, and an integer constant, or outside `-mabicalls` and `-mcmodel=large` an object's address, that allocation leaves without a register or in one that the calls it crosses clobber, when it takes no more instructions than a load takes cycles under `-mtune` (one under `-Os` and `-Oz`) and its computations cost no more than the frame accesses they replace. A load or store through such an address computes only the high part of the address it accesses. MIPS gives eligible formed reads short register ranges for delay-slot scheduling and reuses a high-part formation in its block while its register remains available; calls may also place a single-instruction argument formation in their delay slot. |
-| `-ffold-frame-offsets`, `-fno-fold-frame-offsets` | With `-fcombine-addresses`, allow a constant addition or subtraction to become part of a stack address after frame layout when the intermediate address has no other use and the target can encode the result. Enabled by default. Disabling it leaves other address combinations available. |
-| `-fmachine-combine` | Combine selected machine instructions into cheaper target forms: on MIPS, narrowed truncations and bitwise operations, byte and halfword loads that zero-extend when only the low bits matter to other readers, and selects that test a value against zero; on x86-64, carry and borrow chains at speed presets, immediate XOR for `C - (x & M)` when every set bit of M is set in C and the immediate fits, comparisons that reuse the flags of an equivalent arithmetic instruction (`-fcompare-branch-fusion` also lets branches read them), zero extension in place of sign extension for values proven nonnegative, loads that extend their result even when a branch also tests the original value against zero, and byte-reversing loads and stores using `movbe` when the target enables it; on AArch64, carry and borrow chains at speed presets and one instruction for an operation and an operand that only it reads ([AArch64 code generation](targets.md#aarch64-code-generation)); on PowerPC, one rotate for a shift and a mask or for a field insertion, record forms (`add.`) in place of a comparison with zero, loads that sign-extend their result (`lha`), and loops that count down in `ctr` (`bdnz`). At AArch64 speed presets with `-fcompare-branch-fusion` and `-freorder-blocks`, the compiler can reuse comparison flags after register allocation. If a branch testing zero or bit zero is the only reader of a `cset` result and the flags still hold, it can branch directly on them. |
-| `-fpeephole2` | Give shifts, masks, and joins of one integer their shortest form for the target: byte swaps and rotations ([Bit intrinsics](targets.md#bit-intrinsics)), one shift and one mask for a mask between two shifts and for a tested bit read as an integer, as in `(x & 4) != 0 ? 8 : 0`, no mask for `x >> 24 & 0xff` of a signed `x`, and the counts of variable shifts as `n` for `n & 31` or `n - 32` and as `-n` for `32 - n` on targets that read a count modulo the width. Apply verified machine rewrites after selection, for example register extensions read directly from their sources, on x86-64 comparisons that read the low word of a 64-bit counter in place and reuse of byte, word and dword extensions when every incoming path supplies the required register bits, on AArch64 pairs of adjacent loads or stores (`ldp`, `stp`) and base-register updates as pre- and post-indexed writeback, and on PowerPC loads and stores that also advance their base register (`lwzu`, `stwu`). At size goals on x86-64 ELF, fill an unused word of call alignment with a register save and restore. A push and pop can also shorten a small immediate or a copy between low registers when the function uses no red-zone storage. |
-| `-fno-shrink-wrap` | Set up the stack frame and save preserved registers at function entry, not only on the paths that need them (the default from `-O1`). |
-| `-fshrink-wrap-separate`, `-fno-shrink-wrap-separate` | With `-fshrink-wrap`, save each preserved register or target save pair around the blocks that use it or call code that changes it, and restore it where they end, when the estimated frequencies of those blocks add up to less than the frame's entry and exits; the frame itself stays where `-fshrink-wrap` places it. Enabled from `-O1`, as `-fshrink-wrap` is; under `-Os` and `-Oz` a register moves only when that takes fewer instructions. MIPS and AArch64 use it for eligible fixed frames. Unwind tables keep the entry prologue. x86-64 uses whole-frame shrink-wrapping with its push-based saves. For speed, separate wrapping also lets the allocator save an integer value around sufficiently infrequent calls instead of using another preserved register. A sibling jump can bypass that frame when its path needs no frame storage or saved registers. With private call analysis, the frame on a less frequent path can also protect volatile registers left intact on the sibling path. |
-| `-fstack-reuse=all\|named_vars\|none` | Let automatic objects whose lifetimes are disjoint share frame storage, as GCC does: `all` lets every object share, `named_vars` only the objects that declarations define (not temporaries such as compound literals), and `none` gives each object storage of its own. An object's lifetime ends when its block exits, and that of a local of an inlined call when the call returns. A `stack` object, and an object whose creation a `goto` or `case` label jumps past into the object's scope (as `goto` may, unless the object is variably modified), always keep their own storage, and a function that calls a `[[returns_twice]]` function shares none. DWARF location lists describe shared storage during each variable’s lifetime. The presets set `none` at `-O0` and `-Og` and `all` from `-O1`. This option controls source objects. The compiler can reuse spill slots for disjoint temporary values even at `-O0`. |
-| `-fprofile-sample-use=FILE` | Read how often code ran from a sample profile ([Sample profiles](#sample-profiles)) and use those counts instead of estimates. Ordinary inlining inlines calls that ran often within `-finline-hot-limit`, and a call that never ran only where that adds nothing at the call or to the compilation group (see `-finline-callee-growth`); `-finline-cold-ws-permille` extends that limit to infrequent calls. On MIPS the counts weigh register allocation, where separately wrapped registers are saved, and the interfaces of private functions; on every target they select the blocks that `-freorder-blocks-and-partition` moves. At speed goals, a loop is unrolled only when its body ran as often as the code that holds 99% of the profile's counts, and complete peeling (`-fpeel-loops`) adds more than one target fetch group of code only to a loop that was entered that often. |
-| `-fprofile-sample-capture`, `-fno-profile-sample-capture` | Emit the [ELF sample probe map](targets.md#elf-sample-probe-map) for managed functions in native MIPS output. The map is non-allocated. It can coexist with `-g` and either sample profile format. Disabled by default. |
-| `-fprofile-sample-module=ID` | Supply the logical module name used in local probe identities. Use the same ID when collecting and applying a profile, and distinct IDs for modules that share local symbol names. |
-| `-freorder-blocks`, `-fno-reorder-blocks` | Arrange native blocks in traces of fallthrough edges. With `-fprofile-sample-use`, a function with a positive entry count and no addressable labels uses inferred edge counts to keep frequently connected traces close together. Static estimates choose the fallthroughs and loop rotations within a trace. At speed goals on x86-64, a guard with equally likely successors can fall through to the next test when the other path returns a constant. On MIPS CPUs whose model has an instruction cache, code that fewer than half of a function's calls enter goes behind the rest of the function at speed goals, if the cache lines that the other calls save outweigh its jump back and a delay slot that its place would fill. |
-| `-freorder-blocks-and-partition`, `-fno-reorder-blocks-and-partition` | Move a function's blocks with a zero sample count or a sufficiently small inferred count to a cold part after the rest of its code: a local function `NAME.cold` in a section of its own ([targets.md](targets.md#object-formats)). Enabled from `-O2`, except under `-Os` and `-Oz`; it changes nothing without `-fprofile-sample-use` or for a function without a record. The entry, blocks with source labels, and a group of connected never-run blocks that holds no more instructions than the jumps into it stay in place; on MIPS, so does never-run code that would leave a part with the `%hi` of an address but no `%lo` against it, since an o32 object pairs them in each section. The parts reach each other with jumps (MIPS `j`, x86-64 `jmp`, AArch64 `b`), and on MIPS and AArch64 a conditional branch into the other part goes through one. Currently ELF output only; MIPS keeps functions whole under `-mabicalls`, `-fpic`, `-mlong-calls`, and `-mcmodel=large`, and every target keeps `[[naked]]`, `[[cold]]`, COMDAT, and patched functions and those in a named section whole. |
-| `-fno-div-by-constant` | Keep the divide instruction for division and remainder by a constant. From `-Og`, such a divide becomes a multiplication by a fixed-point reciprocal with shifts and adds when the target prices that sequence lower; `-Os` and `-Oz` replace only a divide that a single shift or mask performs. A floating division by a power of two whose reciprocal is a normal number becomes a multiplication by that reciprocal, which rounds and raises exceptions exactly as the division does. |
-| `-fno-wide-digit-division` | Divide an integer twice as wide as the target's registers, such as a `u64` on a CPU with 32-bit registers, with a bit-at-a-time loop. From `-O2`, except under `-Os` and `-Oz`, such a division by a variable uses the half-width hardware divider one digit at a time, with at most two corrections per digit, when the target has one and prices it lower; the code is longer and much faster. On x86-64 a one-word divisor can use two hardware divides, while a two-word divisor needs at most 64 restoring steps. |
-| `-fno-eval-calls` | Stop evaluating ordinary calls during compilation; required evaluation still happens. |
-| `-fwrapv` | Make signed `+`, `-`, `*`, and `<<` wrap modulo 2^N, at run time and in compile-time evaluation alike. Division of the minimum value by -1 and invalid shift counts stay undefined. No preset sets it. |
-| `-fbounds-trap` | Check subscripts of arrays with known fixed or variable-length bounds. An out-of-range index executes the inline `$::trap()` sequence. `&a[n]` may form the address one past the end. Optimization can remove proven checks and can give a loop an unchecked path guarded by its entry bounds. An out-of-range access traps at the original access with its preceding effects intact. A null `out` or `inout` channel or captured destination traps before access or forwarding. The option uses no helper and is off in every preset. Functions with `[[naked]]` or `[[no_sanitize("bounds")]]` are exempt. |
-| `-feval-step-limit=N` | Limit instructions in one compile-time evaluation or macro expansion (1 to 18446744073709551615, default 1000000). If a table generator reports “translation-time instruction budget exceeded”, try `-feval-step-limit=50000000`. |
-| `-feval-opportunistic-step-limit=N` | Limit instructions in an optional evaluation, such as folding a call with constant arguments (1 to 18446744073709551615, default 100000). At the smaller of the two step limits, the compiler leaves the computation to run time. |
-| `-feval-depth-limit=N` | Limit call depth and expansion nesting (1 to 512, default 256). |
-| `-feval-memory-limit=N` | Limit the total memory of one evaluation in bytes (0 to 1073741824, default 67108864). |
-| `-feval-byte-limit=N` | Limit the bytes in one sequence or buffer (0 to 1073741824, default 16777216). |
-| `-fgeneric-instance-limit=N`, `-fgeneric-depth-limit=N` | Limits for the instances of generic functions, records, and unions per compilation (default 4096) and for nested instantiation (default 128). |
-| `-fzero-init-in-data` | Put zero-valued static objects with the initialized data instead of zero-filled storage such as `.bss`, so that an image patcher can change them; reads of such an object keep reading memory even when it is `const`. |
-| `-ffile-prefix-map=OLD=NEW` | Spell source paths that start with `OLD` as `NEW` in `$::source::file`, internal symbol names, and debugging information; line markers and diagnostics show the unmapped presumed file name, and dependency files list the actual inputs. Repeatable; the last matching mapping applies. |
+| `-O0` | Debug with local values in frame slots. |
+| `-Og` | Debug with register allocation and simple optimizations. Keep ordinary calls, loop invariants and dead stores in place. |
+| `-O1`, `-O` | Optimize for speed with limited inlining and loop changes. |
+| `-O2` | Optimize for speed, including scheduling, unrolling and vectorization. Enables strict aliasing. |
+| `-O3` | Spend more compile time and code space on speed. |
+| `-Os` | Optimize for size. Allow some growth to reduce work in loops. |
+| `-Oz` | Minimize size, with tighter inlining and loop budgets. |
+| `-O=NAME` | Select any loaded [optimization preset](models.md). |
 
-With `-ftree-ccp`, the compiler may replace floating `x * 1`, `1 * x`,
-`x / 1`, `x + (-0.0)`, `-0.0 + x`, and `x - (+0.0)` with `x`. These
-identities preserve the sign of zero and may leave a NaN unchanged.
-They require no fast-math options. Under `maytrap` or `strict`, an
-operation that may trap stays. When the profile flushes denormal results,
-the replacement requires a denormal-operand trap and `ignore`, since
-a copy would otherwise preserve a subnormal that arithmetic flushes.
-It also drops the negations of two factors, as in `-x * -y`, and lets a
-sum or difference take over the negation of an operand, or of a factor
-of a product or quotient that nothing else reads: `a + -b` is `a - b`,
-and `a + -x * y` is `a - x * y`. The results have the same values, signs
-of zero, and exceptions. So has `x + x`, which replaces `x * 2` unless
-`-ffp-contract=fast` may fuse the product.
+Explicit settings override the preset in either order. For example,
+`-fno-inline-functions -O3` leaves called-once inlining on. To disable
+both, use `-fno-inline`. A negative switch disables the named optimization.
+Other optimizations can produce the same code. A limit by itself does
+not enable the optimization it controls.
 
-With `-ftree-pre` under a speed goal, when a branch or conditional
-expression supplies such an identity operand on one path, the compiler
-can perform the arithmetic only on the other paths. It weighs saved
-operations, branches and copies by how often their paths run, using
-sample counts where available and static estimates elsewhere. It also
-checks register demand at the join. When callers use the registers a
-callee leaves alone, the compiler keeps the original placement if the
-move could increase the callee's register needs. The same floating
-environment and exception rules apply.
+For options with values, the default column gives the `-O0` value followed by any exceptions. For example,
+**2 / 4 O2 O3** means 4 at `-O2` and `-O3` and 2 elsewhere. The tables
+use the default ELF profiles. A value after a target name overrides all
+seven presets on that target. Ranges include both ends. **off** for a
+numeric budget means unset. Use `-fno-` with its name to unset it again.
 
-With `-ftree-pre` under a speed goal, a loop may carry a loaded value
-when the loop preserves its address operands along some paths and
-leaves the location's bytes alone. The compiler reads the new address
-on the incoming paths that change it. A copied loop test guards the
-read when the address may fault and the loop could skip the read.
+- [Program semantics](#program-semantics) and [compile-time evaluation](#compile-time-evaluation)
+- [Sections and addresses](#sections-and-addresses)
+- [Inlining](#inlining) and [calls between functions](#calls-between-functions)
+- [Expressions and memory](#expressions-and-memory), [branches](#branches), [loops](#loops) and [vectors](#vectors)
+- [Instructions and registers](#instructions-and-registers), [stack frames](#stack-frames) and [code layout](#code-layout)
+- [Sample profiles](#sample-profiles)
 
-With `-fmerge-constants`, the native ELF compiler puts terminated string
-literals in `.rodata.strE.A`, where `E` is the element size and `A` the
-literal's alignment, both in bytes. With both `-fdata-sections` and
-`-ffunction-sections`, a function's pool uses
-`.rodata.FUNCTION.strE.A` with the function's link name. The first copy
-of a shared literal supplies its storage. The section has the ELF flags
-`SHF_ALLOC | SHF_MERGE | SHF_STRINGS` and entry size `E`, so linkers
-can share equal strings and suitably aligned tails across objects.
-Literals with an embedded NUL keep contiguous ordinary storage. Literals
-reached through a data base keep that base's section. A string used to
-initialize a named array initializes the array's own storage.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-foptimize-for=GOAL` debug, speed, size, minimum-size | debug / speed O1 O2 O3 / size Os / minimum-size Oz | Change how the compiler weighs speed against code size. This leaves the individual switches and budgets alone. |
+| `-fexpensive-optimizations` | O3 | Try more alternatives, including larger loop transformations. This can increase compilation time. |
 
-Native ELF also puts eligible fixed-size constant pool entries in
-`.rodata.cstN` with `SHF_ALLOC | SHF_MERGE` and entry size `N`, so linkers
-can share equal entries within and across objects. Eligible entries have
-size 4, 8, 16, or 32 bytes, with alignment at most their size. The section
-names are the same with either section-splitting option enabled. Data-base
-relative constants, other pool entries, and declared objects keep their
-ordinary storage.
+Speed estimates use the tuning CPU's costs. Size estimates include data
+such as jump table entries. Inspect the costs with `--print-costs`.
+`cc` always emits freestanding code. It rejects hosted built-in controls
+and the combined fast-math optimization level. Use `-O3 -ffast-math`
+to request both.
 
-Options that have no meaning without a hosted runtime, such as `-fno-builtin`,
-`-nostdlib`, or `-Ofast`, are rejected rather than ignored.
+### Program semantics
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fbounds-trap` | off | Trap on an out-of-range array access or a null `out` or `inout` destination. See below. |
+| `-fstrict-aliasing` | O2 O3 Os Oz | Assume accesses obey the [effective-type rules](spec.md#effective-type-and-aliasing). With this off, the optimizer cannot use type alone to rule out overlap. |
+| `-fwrapv` | off | Make signed `+`, `-`, `*` and `<<` wrap modulo 2^N at run time and during compilation. Invalid shift counts and division of the minimum by −1 remain undefined. |
+
+Bounds checks cover known fixed and variable array bounds. Pointer
+subscripts have no inferred bound. `&a[n]` can
+still form a one-past address. A bad access traps in place, after preceding
+effects. A null channel or captured destination traps before access or
+forwarding. Checks use `$::trap()` inline. `[[naked]]` and
+`[[no_sanitize("bounds")]]` functions are exempt.
+
+With strict aliasing, even accesses to members of the same type can be
+independent if their enclosing records cannot overlap. Byte accesses
+through `i8` or `u8` and types marked `[[may_alias]]` can access any type.
+A byte member still belongs to its enclosing record. Signed and unsigned
+variants count as one type, as do all pointer types.
+
+#### Floating point
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-ffast-math` | off | Allow reassociation and set `-ffinite-math-only -fno-signed-zeros -ffp-contract=fast`. The negative form resets all three. |
+| `-ffinite-math-only` | off | Assume floating values are finite. Code that tests for infinities or NaNs can lose those tests. |
+| `-ffp-contract=MODE` off, on, fast | off | Allow a multiply and add to round once on hardware with fused operations. Only `fast` enables this optimization. `on` currently behaves like `off`. |
+| `-ffp-exception-behavior=MODE` ignore, maytrap, strict | ignore | Control motion and removal of operations that may raise an exception the profile traps. |
+| `-fsigned-zeros` | on | Preserve the distinction between positive and negative zero. |
+
+The last command-line setting wins, including settings implied by
+`-ffast-math`. In a [profile](models.md#profiles) individual settings
+take precedence. Reassociation requires all exceptions except possibly
+division by zero to be masked. Contraction requires masked overflow and
+underflow.
+
+The exception modes follow Clang. `ignore` assumes no enabled exception
+occurs. `maytrap` forbids running an operation on a new path, but allows
+reordering and deletion of unused results. `strict` also keeps order and
+unused operations. `[[fp_exceptions(...)]]` overrides this per function.
+All three agree when the profile masks all exceptions.
+
+Even without fast math, `-ftree-ccp` can replace `x * 1`, `x / 1`,
+`x + (-0.0)` or `x - (+0.0)` with `x`, preserving signed zero but
+possibly leaving a signaling NaN unchanged. It can also absorb a negation
+into subtraction, changing a NaN's sign. An identity that could trap stays
+under `maytrap` or `strict`. With denormal results flushed, replacing
+arithmetic by a copy requires a denormal-operand trap and `ignore`.
+
+### Compile-time evaluation
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-feval-byte-limit=N` 0..1073741824 | 16777216 | Maximum bytes in one sequence or buffer. |
+| `-feval-calls` | on | Try ordinary calls at compile time. Weak or [interposable](#sections-and-addresses) calls stay at run time. Required evaluation still uses the visible definition, even with this off. |
+| `-feval-depth-limit=N` 1..512 | 256 | Maximum call depth and expansion nesting. |
+| `-feval-memory-limit=N` 0..1073741824 | 67108864 | Maximum total bytes per evaluation. |
+| `-feval-opportunistic-step-limit=N` 1..18446744073709551615 | 100000 | Instruction limit for optional evaluation. At the smaller of the two step limits the computation stays in the program. |
+| `-feval-step-limit=N` 1..18446744073709551615 | 1000000 | Instruction limit per evaluation or macro expansion. Increase this for a required evaluation that exceeds its instruction budget. |
+| `-fgeneric-depth-limit=N` 1..1024 | 128 | Maximum nesting of generic instantiations. |
+| `-fgeneric-instance-limit=N` 1..1048576 | 4096 | Maximum instances of generic functions, records and unions per compilation. |
+
+### Sections and addresses
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fdata-sections` | off | Give each data object its own section so the linker can discard it separately. |
+| `-fdirect-access-external-data` | off | Allow direct references to external data on x86-64 where position-independent code would use the global offset table (GOT). |
+| `-ffunction-sections` | off | Give each function its own section. Its jump tables and ordinary constant pools use a corresponding read-only section. |
+| `-fmerge-constants` | Og O1 O2 O3 Os Oz | Share equal strings within a source unit and emit mergeable ELF literal pools. COFF and Mach-O keep ordinary literal storage. |
+| `-fpic`, `-fPIC` | off | Generate position-independent code for shared libraries. |
+| `-fpie`, `-fPIE` | off | Generate position-independent code for an executable. Link it with `ld -pie`. |
+| `-fplt` | on | Allow external calls through the procedure linkage table (PLT). On x86-64 and PowerPC, `-fno-plt` permits indirect calls through the GOT instead. |
+| `-fsemantic-interposition` | on | With `-fPIC`, allow the loader to replace a default-visible `global` definition. Turning this off permits local binding. PIE assumes local binding. |
+| `-fzero-init-in-data` | off | Put zero-valued static objects in initialized data so an image patcher can change them. Even `const` reads then use memory. |
+
+Each uppercase spelling selects the same mode as its lowercase spelling.
+Both position-independent modes select MIPS abicalls unless explicitly
+disabled. See [Object formats](targets.md#object-formats) for section
+names and [Linking](#linking) for section collection and dynamic links.
+
+### Inlining
+
+Inlining replaces a call with the body of its callee. It saves call overhead
+and can expose constants, at a cost in code size and sometimes stack space.
+Use [`--print-inlining`](#inlining-decisions-and-sizes) to see the decisions.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-finline` | on | Permit discretionary inlining. Explicit `-finline` also enables `-finline-functions`. |
+| `-finline-functions` | O1 O2 O3 Os Oz | Inline small functions under the ordinary budgets. |
+| `-finline-functions-called-once` | O1 O2 O3 Os Oz | Inline a private function at its last direct call even beyond the ordinary budget if the original can go away. |
+| `-fpartial-inlining` | O2 O3 | Copy a short return path into a loop and call the original helper on a miss. Requires ordinary inlining and scalar replacement. Disabled with sample profiles. |
+
+Weak definitions, aliases and definitions the loader may replace cannot
+supply a body for inlining. For other definitions `[[always_inline]]`
+still applies with `-fno-inline`. `[[noinline]]` excludes discretionary
+inlining. A function with a variable-length array inlines only when
+required. A naked caller can
+inline only `[[raw_inline]]` and `[[always_inline]]` functions. At minimum
+size, both ordinary and called-once inlining together can also eliminate
+a private wrapper called several times by one caller.
+
+#### Per-call limits
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-finline-callee-growth=N` 0..1048576 | 0 | Allow growth beyond the per-call limit if inlining all remaining calls adds at most N instructions to the group, counting removal of the original. |
+| `-finline-cold-ws-permille=N` 0..1000 | 0 | Restrict growth at profiled calls outside the hottest N thousandths of counts. Zero restricts only calls with zero count. |
+| `-finline-growth-outside-loops=N` 0..1048576 | 1048576 / 40 O2 O3 / 0 Os Oz | Maximum growth at an ordinary call outside a loop. Zero requires no growth unless the callee-wide test passes. |
+| `-finline-hot-limit=N` 0..1048576 | 0 / 72 O2 / 160 O3 | Raise the ordinary limit for [hot calls](#sample-profiles). Zero leaves the ordinary rules in force. |
+| `-finline-large-function=N` 1..1048576 | 1048576 / 2700 O1 O2 O3 Os Oz | Above N instructions, charge a caller its size divided by N times the usual callee size and growth. |
+| `-finline-limit=N` 0..1048576 | 36 / 14 O1 / 48 O2 O3 / 10 Os / 4 Oz | Maximum estimated instructions in an ordinary callee. An explicit limit also disables the extra allowance for exposing vector operations. |
+| `-finline-once-growth=N` 0..1048576 | 10 | Maximum percentage growth above the largest original body in the inline chain for a large called-once result. |
+| `-finline-once-insns=N` 0..1048576 | 2700 | Apply the called-once percentage limit above this result size. |
+
+Counts are estimates after folding the arguments. Growth deducts the
+call, argument and result transfers and eliminated local accesses. For
+an `inline` callee double the per-call size and growth limits. The ordinary
+expansion budget per caller is at least 12 instructions, otherwise 8 times
+`-finline-limit` for speed, 4 times for size and twice for other goals.
+Nested calls use their new caller's remaining budget and frequency.
+Without samples, calls against `$::expect` or on paths ending in a trap
+must leave the caller or group no larger.
+
+Calls in loops must fit `-finline-limit` and, at size goals, also
+`-finline-callee-growth`. A zero growth limit still allows copies paid
+for by removing the original. Called-once inlining has its own rules.
+
+Hot calls bypass these growth limits and the ordinary expansion budget.
+Large-caller charges and group budgets still apply. A hot indirect call
+can test for a target taken at least half the time and inline it, keeping
+the indirect call as fallback. If the site accounts for at least 90% of
+that function's executions, the called-once size threshold can apply.
+
+#### Group budgets
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-finline-group-allowance=N` 0..18446744073709551615 | off | Use N estimated bytes without trial assemblies. Overrides growth and seed in either order. Reuse the allowance in an `inline-budget` record to repeat a fit. |
+| `-finline-group-growth=BYTES` 0..18446744073709551615 | off | Limit function code growth per compilation group against a baseline with only cost-free discretionary expansions. |
+| `-finline-group-seed=N` 0..18446744073709551615 | off | Start a positive byte budget at N estimated bytes. Keep that allowance if it fits, even with space left. Zero is valid. |
+| `-finline-unit-growth=N` 0..10000 | off / 30 O2 / 40 O3 | Budget N percent of the estimated group size for ordinary and hot calls. A byte budget or allowance overrides this. |
+| `-flarge-unit-insns=N` 0..1048576 | 4096 | Minimum group size in estimated instructions for percentage budgets, including constant specialization. |
+
+The inliner takes calls with no estimated growth first, then ranks
+savings by frequency and cost per unit of growth. Zero budget permits
+only the first set. Required and called-once inlining have separate rules.
+Partial inlining counts against byte budgets only.
+
+A percentage budget takes one pass. A positive byte budget can assemble
+the baseline and up to five trials, including a seed. A seed requires a
+measurable baseline. Otherwise a group that cannot be assembled alone
+uses estimates. The compiler reads no build history. Measured growth
+includes cold parts and excludes padding between functions, other
+sections and final link layout. Allow for these when sizing an image.
+
+### Calls between functions
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fipa-cp-clone` | O3 | Specialize private x86-64 functions for constant arguments. Matching calls share a copy. |
+| `-fipa-cp-function-growth=N` 0..10000 | 100 | Limit the estimated size of a function's copies to N percent of its original size. |
+| `-fipa-cp-unit-growth=N` 0..10000 | 10 | Limit all copies to N percent of group size, subject to `-flarge-unit-insns`. |
+| `-fipa-modref` | O1 O2 O3 Os Oz | Track which memory a direct call can read, change or retain and whether the call returns. This can save reloads across calls. |
+| `-fipa-pure-const` | O2 O3 Os Oz | Infer when a function has no effects besides its result. A call that always returns can disappear if its result is unused. |
+| `-fipa-ra` | O2 O3 Os Oz | Keep values across a direct call in registers the callee leaves unchanged. |
+| `-fipa-reference-addressable` | O1 O2 O3 Os Oz | Remove unread private objects and writes to them. Track objects inaccessible through pointers. |
+| `-fipa-vrp` | O2 O3 Os Oz | Use integer argument ranges from direct private calls to simplify the callee. |
+| `-fprivate-abi` | O2 O3 Os Oz | Choose an interface for functions reached only by direct calls in the group. Explicit and externally visible interfaces stay fixed. |
+
+The compiler cannot infer call effects from weak definitions, aliases,
+definitions the loader may replace, naked functions or functions that
+can return twice. With `-fipa-pure-const -fipa-modref -ftree-fre`,
+repeated calls can share a result when their arguments and the memory
+they read stay unchanged.
+
+Together `-fprivate-abi` and `-fipa-ra` can remove constant arguments
+and unused results. Private `out` and `inout` results avoid reserved
+registers and their aliases. Fixed ABI inputs still use their declared
+registers. See [Direct call interfaces](#direct-call-interfaces).
+
+Constant specialization emits at most four copies after the original,
+named `NAME.const.I_V` with each argument index `I` and hexadecimal value
+`V`. Both limits count entire copies, even if the original disappears.
+Zero for either prevents cloning.
+
+### Expressions and memory
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fccp-rounds=N` 1..16 | 1 / 2 O2 Os Oz / 3 O3 | Limit repeated propagation of constants and the simplifications it makes possible. |
+| `-fcode-hoisting` | O2 O3 Os Oz | Compute an expression shared by the arms of a branch once before the branch. |
+| `-fdiv-by-constant` | Og O1 O2 O3 Os Oz | Replace integer division and remainder by constants with cheaper arithmetic. Floating division by a power of two can use an exact normal reciprocal. |
+| `-ffold-constant-additions` | on | Combine successive additions and subtractions, as in `(x + 12) - 5`. Turning this off leaves other constant and address folding available. |
+| `-fstore-merging` | O2 O3 Os Oz | Combine adjacent stores **and loads** into wider accesses in either byte order. Target alignment rules apply. Atomic and volatile widths stay fixed. |
+| `-ftree-bit-ccp` | Og O1 O2 O3 Os Oz | Track known bits to remove masks, extensions and unused parts of integer operations. |
+| `-ftree-ccp` | Og O1 O2 O3 Os Oz | Propagate constants, fold expressions and branches and resolve known indirect calls. See [Floating point](#floating-point) for identities. |
+| `-ftree-copy-prop` | Og O1 O2 O3 Os Oz | Replace copies by their original values. |
+| `-ftree-dce` | Og O1 O2 O3 Os Oz | Remove unused computations without side effects. |
+| `-ftree-dse` | O1 O2 O3 Os Oz | Remove stores whose results cannot be read. |
+| `-ftree-fre` | Og O1 O2 O3 Os Oz | Reuse an expression or load already available on every path. |
+| `-ftree-pre` | O2 O3 | Compute missing values on some paths to avoid repeating work on others. A loop can reload only after a possible write. |
+| `-ftree-reassoc` | O2 O3 Os Oz | Regroup integer expressions to expose constants or independent work. Signed wrapping uses `-fwrapv`. |
+| `-ftree-sink` | O1 O2 O3 Os Oz | Delay computations and loads until the paths that need them. |
+| `-ftree-slsr` | O2 O3 Os Oz | Replace multiplication by constants and index scaling with cheaper shifts, additions or subtractions. |
+| `-ftree-sra` | O2 O3 Os Oz | Replace local records and arrays by individual values. Read-only initializers can move from the frame to a constant pool. |
+| `-fwide-digit-division` | O2 O3 Os Oz | Use narrower hardware division for double-width integers in place of a bit-at-a-time loop. This trades space for speed. |
+
+### Branches
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fbit-tests` | O2 O3 Os Oz | Test membership in a set of case values with a bit mask. Independent of jump tables and packed results. |
+| `-fif-conversion` | O2 O3 Os Oz | Replace branches with conditional values or combine short-circuit tests. This can execute more instructions on a predictable path. |
+| `-fif-conversion-limit=N` 0..1024 | 6 / 12 O3 / 2 Os Oz | Limit the cost of operations made unconditional, including selects. |
+| `-fif-conversion-memory-limit=N` 0..1024 | 6 / 12 O2 O3 Os Oz | For unpredictable tests of loaded data, allow the larger of the two limits. |
+| `-fjump-tables` | Og O1 O2 O3 Os Oz | Dispatch a switch or chain of equality tests by an indirect jump through a read-only table. Disable this to avoid such jumps. |
+| `-fthread-jumps` | O2 O3 Os Oz | Bypass branches whose outcome is known on a particular path. This can duplicate code. |
+| `-fthread-jumps-limit=N` 0..1024 | 0 / 6 O2 O3 | Limit work copied per path, counting live results. Zero allows threading without estimated growth. |
+| `-ftree-cfg-cleanup` | Og O1 O2 O3 Os Oz | Remove unreachable blocks and unnecessary transfers. |
+| `-ftree-switch-conversion` | O2 O3 Os Oz | Replace switches selecting integer constants with arithmetic, packed bits or a table of results. Disabling jump tables still permits this. |
+| `-ftree-tail-merge` | O2 O3 Os Oz | Share identical ends of paths before instruction selection. |
+
+Preset conversion limits apply where the target can select without a
+branch. Explicit limits also apply on other CPUs, including MIPS without
+conditional moves. For size, AArch64 and x86-64 count bytes for simple
+selections and cap speculation at two operations. Explicit `-fif-conversion`
+requests the ordinary cost test. For speed on x86-64, either explicit limit
+overrides the preference for a branch over costly selects. Simple range
+tests can still combine with conversion off.
+
+For speed on x86-64 and AArch64, a positive threading limit can also
+give a hot computed goto its own branch site when the tuning CPU predicts
+indirect branches by site.
+
+### Loops
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fivopts` | O2 O3 Os Oz | Share loop counters and replace repeated index arithmetic with running pointers. |
+| `-floop-bounds-from-extents` | O1 O2 O3 Os Oz | Infer a bound from accesses to an array of known size. This relies on out-of-bounds accesses being undefined. |
+| `-fmove-loop-invariants` | O1 O2 O3 Os Oz | Compute values that do not change during a loop once before it. A repeatedly updated value can stay in a register until loop exit. |
+| `-fpeel-limit=N` 0..4096 | 0 / 72 O2 Os Oz / 192 O3 | Limit the operations left in all copies of a completely peeled loop. |
+| `-fpeel-loops` | O2 O3 | Replace a short loop with a copy of its body for each iteration. This can expose constant indices and remove loop control. |
+| `-fpeel-times=N` 0..4096 | 16 | Limit the iterations copied by complete peeling, counting accesses for an array-derived bound. |
+| `-fsize-loop-growth=N` 0..64 | 0 / 2 Os | For size goals, allow N extra instructions per instruction saved on each iteration by using a running pointer. |
+| `-ftree-loop-distribute-patterns` | O2 O3 Os Oz | Recognize fills, bit counts and bounded searches and replace loops with inline operations. No library call is introduced. |
+| `-ftree-loop-rotate` | O2 O3 Os Oz | Test continuation at the bottom of the loop. A guard can skip the first pass. Size goals avoid adding the guard. |
+| `-funroll-factor=N` 1..16 | 2 / 4 O2 O3 / AArch64 6 | Maximum number of original iterations per unrolled iteration. |
+| `-funroll-loops` | O2 O3 | Run several iterations per test. This saves branches and exposes independent work at the cost of larger code and sometimes a remainder loop. |
+| `-funroll-register-pressure` | O2 O3 Os Oz | Limit unrolling by the registers the copies need in each register bank. Turning it off can increase spills. |
+
+At size goals with `-mrisc-cisc-balance` above 50, a literal or simple
+address moves out only with another computation. This keeps immediate
+operands and displacements available in the loop.
+
+Peeling and unrolling are independent. Speed optimizations can exceed
+preset peeling limits when the copies simplify or pack well. Explicit
+and profile limits are hard bounds. With [samples](#sample-profiles),
+speed builds unroll hot loops and require a hot entry for peeling that
+adds more than one instruction fetch group.
+
+### Vectors
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-ftree-early-exit-vectorize` | O3 | Search integer arrays a vector at a time and locate the first mismatch with scalar code. Reads stay inside known storage. Searches through arbitrary pointers stay scalar. |
+| `-ftree-loop-vectorize` | O2 O3 Os Oz | Process several loop iterations together, including elementwise operations, sums, extrema and bitwise reductions. Short or overlapping ranges can use scalar code. |
+| `-ftree-slp-vectorize` | O2 O3 Os Oz | Pack independent straight-line operations into vector instructions. This can apply even with loop vectorization off. |
+| `-fvect-cost-model=MODEL` dynamic, very-cheap | dynamic | For contiguous elementwise loops, `dynamic` includes setup, checks and tails in the cost. `very-cheap` requires exact groups and no run-time checks. |
+| `-fvector-combine` | O2 O3 Os Oz | Combine vector operations and move repeated vector work out of loops. |
+| `-fvector-interleave=N` 1..16 | 2 / 4 O2 O3 / AArch64 4 | Maximum vectors per main iteration of packed reductions and store loops. |
+| `-fvector-loop-growth=N` 0..4096 | 96 / 192 O3 | Maximum estimated extra instructions per vectorized elementwise loop, including checks and cleanup. Zero disables these plans. |
+| `-fvector-max-alias-checks=N` 0..64 | 4 / 8 O3 | Maximum run-time dependence checks per such loop. Zero requires independence known at compile time. |
+
+The instruction set and tuning costs determine the width. Even without
+SIMD, byte and halfword operations can share an integer register.
+PowerPC can pack two `f32` values with [paired singles](targets.md#paired-singles).
+
+A loop on an explicitly unlikely path or entered less than once per
+eight calls in the [profile](#sample-profiles) stays scalar. With
+`dynamic`, checks can select a vector path that skips cleanup when
+vectors cover the range. Widening stores that might overwrite later
+inputs require disjoint ranges on that path.
+
+Integer reductions preserve the low bits even if partial sums overflow.
+A signed 16-bit product shifted right by 15 and narrowed to 16 bits
+keeps the low result without rounding or saturation. Floating sums keep
+addition order unless reassociation is enabled. Independent floating
+accumulators and packed floating extrema require reassociation.
+
+### Instructions and registers
+
+Register pressure is the number of values needed at once. Keeping a
+result across a loop or a call can save work but occupy a register for
+longer. When too many values compete, the compiler can spill some to the
+stack, use another register bank or recompute them. Reserving registers
+with `-ffixed-REG` leaves fewer available.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fcombine-addresses` | Og O1 O2 O3 Os Oz | Fold address calculations into memory operands. |
+| `-fcompare-branch-fusion` | Og O1 O2 O3 Os Oz | Combine comparisons with branches or reuse condition flags. |
+| `-fcompare-select-fusion` | O2 O3 Os Oz | Combine comparisons with conditional selects. |
+| `-fcprop-registers` | Og O1 O2 O3 Os Oz | Give copies the same register where possible and remove redundant register moves. |
+| `-fcrossjumping` | O2 O3 Os Oz | Share identical instruction tails after register allocation. A shared tail can cost an extra jump. |
+| `-fdelayed-branch` | O1 O2 O3 Os Oz | Fill MIPS branch, call and return delay slots with useful work. Independent of latency scheduling. |
+| `-ffold-frame-offsets` | on | Fold constant offsets into stack addresses after frame layout with `-fcombine-addresses`. Other address folding is independent. |
+| `-ffold-memory-operands` | O2 O3 Os Oz | Use an x86-64 memory operand in place of a separate load. |
+| `-fmachine-combine` | Og O1 O2 O3 Os Oz | Combine operations into cheaper target instructions. |
+| `-fmachine-cse` | O2 O3 Os Oz | Reuse repeated machine computations. |
+| `-fmachine-dce` | Og O1 O2 O3 Os Oz | Delete unused machine computations. |
+| `-fmachine-load-cse` | O2 O3 Os Oz | Reuse repeated nonvolatile loads after instruction selection. |
+| `-fpeephole2` | O1 O2 O3 Os Oz | Simplify short instruction sequences, including [bit operations](targets.md#bit-intrinsics). |
+| `-fregister-allocation` | Og O1 O2 O3 Os Oz | Keep local values in registers. With this off, managed code uses frame slots for values between operations. |
+| `-frematerialize` | O2 O3 Os Oz | Recompute cheap constants and addresses to save spill traffic. On x86-64 this includes restoring them after calls at size goals. |
+| `-frename-registers` | O2 O3 Os Oz | Use a different free register to break false dependencies after allocation, notably on MIPS and AArch64. |
+| `-fschedule-insns` | O2 O3 Os Oz | Reorder instructions before register allocation to overlap independent work. On AArch64 this also groups memory accesses for pairing. |
+| `-fschedule-insns2` | O2 O3 Os Oz | Reorder instructions after allocation to reduce stalls using the tuning CPU's instruction costs. |
+| `-fspill-to-registers` | O1 O2 O3 Os Oz | On MIPS, spill to a free register of another bank when cheaper than a stack slot. Other targets use stack slots. |
+
+On x86-64 ELF at size goals, `-fpeephole2` can use a register save
+and restore for call alignment. Without red-zone storage a push and
+pop can also shorten a small immediate or a copy between low registers.
+
+Disabling scheduling leaves required hazard separation in place. See
+[MIPS](targets.md#mips), [AArch64](targets.md#aarch64-code-generation)
+and [PowerPC](targets.md#powerpc) for CPU and instruction restrictions.
+
+### Stack frames
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-felide-noreturn-saves` | O1 O2 O3 Os Oz | Omit saves for register changes confined to paths that cannot return. Unwind tables or platform unwinding keep the saves. |
+| `-fomit-frame-pointer` | Og O1 O2 O3 Os Oz | Free the frame pointer for other uses when the target can address the frame without it. |
+| `-foptimize-sibling-calls` | O1 O2 O3 Os Oz | Return through a jump to the callee when its interface permits. This can remove a frame from backtraces. `[[musttail]]` applies either way. |
+| `-fshrink-wrap` | O1 O2 O3 Os Oz | Set up a frame and save registers only on paths that need them. With this off the prologue runs at entry. |
+| `-fshrink-wrap-separate` | O1 O2 O3 Os Oz | With shrink-wrapping, save registers or pairs separately on MIPS and AArch64. x86-64 moves the frame as a whole. |
+| `-fstack-reuse=MODE` all, named_vars, none | none / all O1 O2 O3 Os Oz | Share frame storage across disjoint object lifetimes. `all` includes temporaries, `named_vars` only declared objects and `none` neither. |
+
+Block exit or return from an inlined call ends the corresponding lifetimes.
+Explicit `stack` objects and objects whose creation a jump bypasses keep
+separate storage. A call to a `[[returns_twice]]` function prevents object
+sharing. Spill slots can be reused even at `-O0`. See also
+[Debugging information](#debugging-information).
+
+### Code layout
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-falign-functions=N` 0..65536 | 0 | Align functions to N bytes. Zero uses the target and tuning policy. |
+| `-falign-loops=N` 0..65536 | 0 / 16 O1 O2 O3 | Pad hot x86-64 loop headers to N bytes. Zero disables padding. |
+| `-freorder-blocks` | Og O1 O2 O3 Os Oz | Arrange blocks so likely successors follow one another. Profiles guide placement. Without samples the compiler estimates frequencies. |
+| `-freorder-blocks-and-partition` | O2 O3 | Split seldom executed blocks into a local `NAME.cold` function in a separate ELF section. Requires a matching sample profile. |
+
+Both alignments must be zero or powers of two. Bare `-falign-loops`
+selects 16. Padding takes space even when no instruction executes it.
+Partitioning adds jumps between the parts. Named-section, naked, cold,
+COMDAT and patched functions stay whole. MIPS also keeps functions
+whole with abicalls, PIC, long calls or the large code model.
 
 ### Sample profiles
 
-When compiling managed functions to ELF, `-fprofile-sample-use` also
-writes their final block ranges and counts in the excluded section
-described in [Object formats](targets.md#object-formats). A split function
-writes counts for its hot and cold parts. Each range table uses the
-target address width for its base symbol, including on 32-bit PowerPC.
-Linkers discard these counts
-from final images.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fprofile-sample-capture` | off | Emit a non-allocated [probe map](targets.md#elf-sample-probe-map) for managed functions. Requires native MIPS ELF. Compatible with `-g` and either profile format. |
+| `-fprofile-sample-module=ID` | empty | Name the module in local probe identities. Use the same ID for capture and use, distinct IDs for modules sharing local symbols. |
+| `-fprofile-sample-use=FILE` | empty | Read execution counts from an LLVM line profile or a Cross probe profile. Without a record the compiler uses static estimates. |
 
-`-fprofile-sample-use=FILE` reads LLVM's sample profile text format, as
-Clang's option of that name does. On MIPS, when saving a preserved
-register and spilling around calls have equal measured cost, a value can
-stay in its incoming or outgoing ABI register to save a copy. Any tool that knows how often code ran,
-such as a sampling profiler or an emulator that counts the instructions it
-executes, can write one from the line table of a `-g` build; `cc` only reads
-the file. `cc` and `ld` also read a profile compressed with zstd or gzip,
-recognized by its first bytes. A profile holds a record per function:
+Counts guide inlining, loop expansion, block placement and splitting.
+On MIPS they also guide register allocation, placement of register saves,
+delay slots and private interfaces. Managed ELF functions carry
+[block counts](targets.md#object-formats) for the linker, including both
+parts of a split function.
+
+To find the hot working set, sort counts across the profile from largest
+to smallest until their sum reaches 99% of the total. Include ties at
+the cutoff. Zero counts are cold. The cold inlining limit can choose a
+different percentile. A call with no matching function record uses the
+ordinary budgets. A cold call can inline if it adds nothing to the caller
+or the group.
+
+#### Line sample text
+
+A profiler or emulator can use a `-g` build's line table to write LLVM
+sample text. Both `cc` and `ld` recognize gzip and zstd by the file's
+first bytes. Each function has one record.
 
 ```text
 NAME:TOTAL:HEAD
@@ -594,26 +829,11 @@ matching code, at most half the sampled offsets match code, and they
 cover at most half the function's nonzero code offsets. A sampled direct
 call or inline call matching both offset and callee keeps the record.
 
-A malformed line is an error at its line of `FILE`. Records of functions that
-a compilation does not define, and lines that match no code, are ignored, so
-a profile may cover a whole program and come from an older build. Blocks
-without a count of their own take one that agrees with their neighbors'
-counts. In a two-way branch whose arms run straight to a common join with no
-other entrances, a sample attributed to one arm can count the whole branch.
-When just one arm agrees with both the split and join counts to within one
-part in a thousand, the compiler caps that arm's count at the split count
-minus the other arm's count, provided the latter is positive and below both
-endpoint counts. If the other arm has no sample, its inferred count is zero.
-Functions without a record keep the compiler's static estimate.
-
-Hot/cold partitioning can also move a block whose positive count comes from
-flow inference. Its count must be at most one part in 100,000 of
-the counts of the function entry, one predecessor and one successor. A
-positive count from the block's own samples keeps it hot. Before splitting,
-the compiler fits the counts to the control-flow graph and keeps candidates
-that carry substantial traffic relative to the entry and the busiest block.
-For flow below the entry count, samples and recovered inline counts must
-support the decision independently of counts spread over unknown edges.
+A malformed line is an error at its line of `FILE`. Unmatched lines and
+functions are ignored. Missing block counts are inferred from surrounding
+flow. A line sample can cover a whole branch. A block with its own positive
+samples stays hot for partitioning. A small positive inferred count can
+still move to the cold section.
 
 A call ran as often as its line's `TARGET:COUNT` items give its callee, or
 else as the line's largest count, where an inlined call of the callee on that
@@ -793,19 +1013,22 @@ unavailable when its lanes hold different values. A local name or typedef is
 visible from its declaration within its lexical scope. Each inline copy has
 its own scopes.
 
-From `-O1`, `-felide-noreturn-saves` omits saves of incoming preserved
-registers changed only on paths that cannot return. For example, a call to
-a `[[noreturn]]` function on an error path needs no save for its clobbers
-or for the link register it overwrites. A change on any returning path
-still requires preservation. The compiler keeps local storage, call alignment
-and values live across calls. A jump table keeps control within its listed
-destinations. An indirect transfer with unknown destinations keeps the
-incoming saves.
+### Unwinding
 
-Elision requires the default `-funwind-model=none` and no unwind tables.
-`-fno-elide-noreturn-saves`, `-funwind-model=platform`, `-funwind-tables`
-and `-fasynchronous-unwind-tables` keep the saves. For a function with no
-return, call-frame information marks the omitted values undefined.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-fasynchronous-unwind-tables` | off | Emit unwind tables valid at instruction boundaries. Requires a format that describes ranges. |
+| `-funwind-format=NAME` | cfi | Override the profile's [unwind entry](models.md#unwind-entries) for either table option. COFF defaults to `seh`. Selecting a format alone leaves tables off. |
+| `-funwind-model=MODE` none, platform | none | With `platform`, preserve frame state for a platform unwinder even without tables. `none` permits elision on nonreturning paths. |
+| `-funwind-tables` | off | Emit unwind tables without linking an unwinder. |
+
+With `-felide-noreturn-saves`, a register changed only on a path
+that cannot return needs no save, including a link register overwritten
+by a nonreturning call. Any returning path or unknown transfer keeps
+the necessary saves. For a function with no return, call-frame information
+marks omitted values undefined. See [Stack frames](#stack-frames).
+
+### Using a debugger
 
 Debuggers read the compile unit as C++, so qualified names work as in
 `break app::run`, which also stops in the inlined copies, and backtraces show
@@ -835,36 +1058,58 @@ warnings at once, as in GCC; a warning that the command line names itself
 keeps that setting whatever groups it also enables, wherever they appear, so
 `-Wno-unused-parameter -Wall -Wextra` leaves parameters unchecked.
 
-| Warning | Enabled by | Reports |
-| --- | --- | --- |
-| `-Waddress-of-packed-member` | default | Taking the address of a packed member that may be under-aligned. |
-| `-Waligned-typedef-size` | default | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
-| `-Wprofile-mismatch` | default | Notes about ignored stale line and probe records of a [sample profile](#sample-profiles). These remain notes under `-Werror`. |
-| `-Wcpp` | default | `#warning` directives. |
-| `-Wnaked-tail-clobbers` | default | A naked `[[musttail]]` jumps to a returning callee whose interface or declared clobbers allow it to change a register the caller promises to keep. |
-| `-Wunreachable-code` | default | A statement after one that cannot complete normally, in the same block with no label between them: `return`, `goto`, `break`, `continue`, a call of a `[[noreturn]]` function, `$::unreachable`, or `$::trap`, a target instruction whose every form jumps, returns, or traps (such as MIPS `$::_jr` and `$::_eret`), an `if` whose branches all end so, a `switch` with its own `default` label whose last statement ends so and that no `break` leaves, or a loop whose condition is a constant true that no `break` leaves. The first statement of each such run is reported, with a note at the statement that ends control; empty statements, static assertions, and declarations that initialize no automatic object are not. |
-| `-Wvarargs` | default | A call that passes a variadic binding of a record state, such as `sysv_abi`'s `va_list`, again without an intervening assignment or `$::variadic_start`. If a previous callee read through the binding, the arguments it designates are unspecified. Restarting begins at the first unnamed argument. Also warns on directly returning a binding or a copy that points into the returning function's frame. |
-| `-Warray-bounds` | `-Wall` | A constant subscript outside its array, such as `a[4]` for `u32 a[4]`, except where `&` takes the address past the end; and a subscript other than a constant 0 of the address of an object that is not an array element, such as `(&point->x)[axis]`, which has only element 0. A branch that a constant condition does not select is not checked. |
-| `-Wformat` | `-Wall` | Calls whose arguments do not match their format string, as checked by `$::format::printf` and `$::format::scanf` ([language.md](language.md#abis-and-interoperability)) or by any call checker declared for this warning ([metaprogramming.md](metaprogramming.md#call-checkers)). |
-| `-Winvalid-noreturn` | default | Control may reach the closing brace of a `[[noreturn]]` function. |
-| `-Wreturn-type` | `-Wall` | Control may reach the closing brace of a non-`void` function. A switch without a default can leave the switch even when every named enumerator has a case. |
-| `-Wmissing-field-initializers` | `-Wextra` | The first trailing member omitted by a positional structure initializer, at each brace level. An empty list, a single scalar zero, a base, or a designator suppresses the warning for that level. |
-| `-Wuninitialized` | `-Wall`, `-Wextra` | A read of a scalar of a local object that no path to the read assigns. |
-| `-Wmaybe-uninitialized` | `-Wuninitialized` | A read of a scalar of a local object that some path to the read leaves unassigned. |
-| `-Wunused-but-set-variable` | `-Wunused`, which `-Wall` enables | A local assigned after its declaration whose value is never used. A discarded assignment, increment, or compound assignment to the variable counts as a write, as does passing it as an `out` argument. In a naked function a write to a bound register counts as used if it can reach a raw exit or outgoing jump, even after the name goes out of scope. |
-| `-Wunused-variable` | `-Wunused`, which `-Wall` enables | A local variable that nothing uses, and a `static` object outside functions that nothing uses; a `const` one only in the input file itself, not in a file it includes. |
-| `-Wunused-function` | `-Wunused` | A `static` function definition that nothing outside its own definition uses. Inline, translation-only, and generic functions do not count. |
-| `-Wunused-parameter` | `-Wunused` with `-Wextra` | A parameter of a function definition that the body does not use. Unnamed parameters, the parameter of a macro, syntax expander, or call checker, and those of `[[naked]]` functions do not count. |
-| `-Wimplicit-fallthrough` | `-Wextra` | A statement that can complete normally before a `case` or `default` label of the same `switch`. |
-| `-Wsign-compare` | `-Wextra` | A comparison that converts a signed operand to an unsigned type, unless the operand is known to be nonnegative. |
-| `-Wpointer-to-int-cast` | none | An explicit cast from an object or function pointer to an integer type other than `uptr` or `iptr`, even when the integer matches the target's pointer width. |
-| `-Wint-to-pointer-cast` | none | An explicit cast to an object or function pointer from an integer type other than `uptr` or `iptr`. A source-constant integer zero is exempt. A nonzero literal address is checked. |
-| `-Wcast-function-type` | `-Wextra` | An explicit cast between function pointers whose callable types are incompatible. This includes differences in result or parameter types, parameter modes, ABI, variadicness, or manual locations, clobbers, and stack cleanup. |
-| `-Wnamespace-shadow` | none | A relative name use resolves to a namespace member that hides a top-level declaration of the same spelling. The diagnostic gives the selected name and the absolute spelling for the top-level declaration. |
-| `-Wconversion` | none | An implicit integer conversion that may change a value: in an initializer, an assignment, an argument, or a `return`. |
-| `-Wsign-conversion` | `-Wconversion` | An implicit integer conversion that may change the sign of a value. |
-| `-Wfloat-conversion` | `-Wconversion` | An implicit conversion from a floating type to an integer or to a narrower floating type. |
-| `-Wenum-conversion` | none | A number or a value of another enumeration where an enumeration is expected: in an initializer, an assignment, an argument, a `return`, a `case` label, or a comparison with a variable of enumeration type. A cast, a constant zero, and `+`, `-`, `\|`, `&` or `^` with a value of the enumeration on the left are accepted. An enumerator may be compared with an integer. |
+| Warning | Default | Enabled by | Reports |
+| --- | --- | --- | --- |
+| `-Waddress-of-packed-member` | on | — | Taking the address of a packed member that may be under-aligned. |
+| `-Waligned-typedef-size` | on | — | A typedef's requested alignment increases its size beyond its record's size; put `[[aligned(...)]]` after the record's tag to align the record itself. |
+| `-Wall` | off | — | Enable the warnings marked `-Wall` below, including the unused group. |
+| `-Warray-bounds` | off | `-Wall` | A constant subscript outside its array or a nonzero or variable index on a single object such as `(&p->x)[i]`. One-past addresses are allowed. |
+| `-Wcast-function-type` | off | `-Wextra` | An explicit cast between function pointers whose callable types are incompatible. This includes differences in result or parameter types, parameter modes, ABI, variadicness, or manual locations, clobbers, and stack cleanup. |
+| `-Wconversion` | off | — | An implicit integer conversion that may change a value: in an initializer, an assignment, an argument, or a `return`. |
+| `-Wcpp` | on | — | `#warning` directives. |
+| `-Wenum-conversion` | off | — | An integer or another enumeration in an initializer, assignment, argument, return, case or comparison expecting this enumeration. |
+| `-Werror` | off | — | Treat warnings as errors. `-Werror=NAME` also enables NAME. `-Wno-error=NAME` exempts it without enabling it. |
+| `-Wextra` | off | — | Enable the warnings marked `-Wextra` below. Combine with `-Wunused` for unused parameters. |
+| `-Wfatal-errors` | off | — | Stop at the first error, including a promoted warning. |
+| `-Wfloat-conversion` | off | `-Wconversion` | An implicit conversion from a floating type to an integer or to a narrower floating type. |
+| `-Wformat` | off | `-Wall` | Arguments that fail a [format check](language.md#abis-and-interoperability) or a [call checker](metaprogramming.md#call-checkers) for this warning. |
+| `-Wimplicit-fallthrough` | off | `-Wextra` | A statement that can complete normally before a `case` or `default` label of the same `switch`. |
+| `-Wint-to-pointer-cast` | off | — | An explicit cast to an object or function pointer from an integer type other than `uptr` or `iptr`. A source-constant integer zero is exempt. A nonzero literal address is checked. |
+| `-Winvalid-noreturn` | on | — | Control may reach the closing brace of a `[[noreturn]]` function. |
+| `-Wmaybe-uninitialized` | off | `-Wuninitialized` | A read of a scalar of a local object that some path to the read leaves unassigned. |
+| `-Wmissing-field-initializers` | off | `-Wextra` | The first trailing member omitted by a positional structure initializer, at each brace level. An empty list, a single scalar zero, a base, or a designator suppresses the warning for that level. |
+| `-Wnaked-tail-clobbers` | on | — | A naked `[[musttail]]` jumps to a returning callee whose interface or declared clobbers allow it to change a register the caller promises to keep. |
+| `-Wnamespace-shadow` | off | — | A relative name use resolves to a namespace member that hides a top-level declaration of the same spelling. The diagnostic gives the selected name and the absolute spelling for the top-level declaration. |
+| `-Wpointer-to-int-cast` | off | — | An explicit cast from an object or function pointer to an integer type other than `uptr` or `iptr`, even when the integer matches the target's pointer width. |
+| `-Wprofile-mismatch` | on | — | Notes about ignored stale line and probe records of a [sample profile](#sample-profiles). These remain notes under `-Werror`. |
+| `-Wreturn-type` | off | `-Wall` | Control may reach the closing brace of a non-`void` function. A switch without a default can leave the switch even when every named enumerator has a case. |
+| `-Wsign-compare` | off | `-Wextra` | A comparison that converts a signed operand to an unsigned type, unless the operand is known to be nonnegative. |
+| `-Wsign-conversion` | off | `-Wconversion` | An implicit integer conversion that may change the sign of a value. |
+| `-Wuninitialized` | off | `-Wall` or `-Wextra` | A read of a scalar of a local object that no path to the read assigns. |
+| `-Wunreachable-code` | on | — | The first unreachable statement after control ends in a block. A note identifies the exit. A label starts a new run. |
+| `-Wunused` | off | `-Wall` | Enable warnings about unused variables and functions. Parameters also require `-Wextra`. |
+| `-Wunused-but-set-variable` | off | `-Wunused` | A local assigned after declaration but never read. Assignments, increments and `out` arguments count as writes. |
+| `-Wunused-function` | off | `-Wunused` | A `static` function definition that nothing outside its own definition uses. Inline, translation-only, and generic functions do not count. |
+| `-Wunused-parameter` | off | `-Wunused` and `-Wextra` | A parameter of a function definition that the body does not use. Unnamed parameters, the parameter of a macro, syntax expander, or call checker, and those of `[[naked]]` functions do not count. |
+| `-Wunused-variable` | off | `-Wunused` | A local variable that nothing uses, and a `static` object outside functions that nothing uses; a `const` one only in the input file itself, not in a file it includes. |
+| `-Wvarargs` | on | — | Passing a possibly consumed record binding again without assignment or `$::variadic_start`, or directly returning a binding or copy that points into the current frame. |
+
+| Option | Effect |
+| --- | --- |
+| `-w` | Suppress all warnings. |
+
+Unreachable runs exclude empty statements, static assertions and
+declarations without automatic initialization. Exits include jumps,
+returns, traps, nonreturning calls or instructions, branches with no
+fallthrough and constant-true loops without a break. A switch needs a
+default and no escaping break. Array bounds checks skip branches excluded
+by a constant condition. A naked function's register write counts as used
+if it reaches a raw exit or outgoing jump, even after scope exit.
+
+For enumeration conversions, casts, constant zero and arithmetic or
+bitwise `+`, `-`, `|`, `&` and `^` with the enumeration on the left
+are accepted. An enumerator can be compared with an integer. Restarting
+a variadic binding starts at the first unnamed argument.
 
 For `-Wcast-function-type`, a cast to `void (*)()` may erase the signature if
 both types use the same ABI, are nonvariadic, and use automatic locations,
@@ -874,7 +1119,7 @@ different callable type is checked normally.
 `[[maybe_unused]]` on a variable, parameter, or function and
 `[[fallthrough]];` before a label mark the intended cases
 ([language.md](language.md#other-attributes)). `-Wimplicit-fallthrough`
-recognizes only the attribute, as GCC's `-Wimplicit-fallthrough=5`; comments
+recognizes only the attribute, as in GCC's strictest mode. Comments
 never matter. Conversions of constants are reported only when they change the
 value: `u8 x = 200;` is quiet and `u8 x = 300;` is not. Initializers and
 assertions outside functions are checked too. A compound assignment checks
@@ -898,22 +1143,13 @@ the label it reaches. A note about code that an expansion generated shows the
 source token that the code was copied from, if any, and otherwise the
 expansion.
 
-Each warning ends with the option that controls it, as in `warning: unused
-variable 'count' [-Wunused-variable]`. `-Werror` makes every warning an
-error, `-Werror=NAME` makes one warning, or the warnings of a group, errors
-and enables them, and `-Wno-error=NAME` keeps a warning a warning under
-`-Werror`. `-w` reports no warnings. A profile may set warnings, such as
-`w.all = true` ([models.md](models.md#option-properties)), and
-`--print-options=warning` lists every warning option with its value and the
-groups that enable it. On valid input, promotion preserves the order of diagnostics and
-allows file-scope `$::eval` items and lowering checks, including assignment
-warnings, to run. The command fails and publishes no assembly, object,
-dependencies, or evaluation output. Scripts run their usual evaluation checks.
-A source or evaluation error still stops stages that require valid input.
-`-Wfatal-errors` stops at the first error, including a promoted warning.
-`-Wno-fatal-errors` restores the usual handling.
-If several tokens in a macro expansion cause the same machine selection
-error, the compiler reports it once at that invocation.
+Warnings name their controlling option. A profile can set warnings, for
+example `w.all = true`. Use `--print-options=warning` to see the result.
+Promotion preserves diagnostic order and lets evaluation and lowering
+checks run on valid input. The command fails without publishing assembly,
+objects, dependencies or evaluation output. A source or evaluation error
+still stops stages that need valid input. Repeated machine selection errors
+at one macro invocation are reported once.
 
 An unknown `-WNAME` is an error. As in GCC, an unknown `-Wno-NAME` is accepted
 and noted only when the compilation reports a diagnostic that it may have been
@@ -922,19 +1158,58 @@ C compilers.
 
 ## Preprocessing
 
-`-DNAME[=VALUE]`, `-UNAME`, `-I DIR`, `-isystem DIR`, `-include FILE`, and
-`-imacros FILE` work as in C compilers. Quoted includes search the including
-file's directory, then `-I`, then `-isystem`; angle includes search only `-I`
-and `-isystem`. There are no implicit include directories. `-include` and
-`-imacros` files are looked up relative to the current directory first and
-apply to every input; all `-imacros` files are processed before the `-include`
-files. `-M`, `-MM`, `-MD`, `-MMD`, `-MF`, `-MT`, and `-MQ` write Make
-dependencies, including files read by `$::embed`; `-MF -` writes them to
-standard output. `cpp` writes one rule per input and `cc` one rule for its
-output and the outputs it declares with `-o NAME=FILE`, whose prerequisites
-are the files of every input and the response files. `-MP` adds an
-empty rule for each prerequisite other than an input, so that Make does not
-fail when a header is deleted.
+`cpp` and `cc -E` emit Cross. Both tools accept the following options
+and share the [target](#targets-abis-and-profiles), model and
+[warning](#warnings) settings.
+
+| Option | Effect |
+| --- | --- |
+| `-D NAME[=VALUE]` | Define a macro. The omitted value is 1. |
+| `-U NAME` | Undefine a macro. Macro options apply in order. |
+| `-I DIR` | Add an include directory. |
+| `-isystem DIR` | Search DIR after all `-I` directories. |
+| `-imacros FILE` | Read macros from FILE before the forced includes. Discard its text. |
+| `-include FILE` | Process FILE before each input. |
+| `-M`, `-MM` | Write Make dependencies only. Both include system headers. |
+| `-MD`, `-MMD` | Also write Make dependencies beside the output. Both include system headers. |
+| `-MF FILE` | Name the dependency file. Use `-` for standard output. |
+| `-MT TARGET`, `-MQ TARGET` | Set the Make target literally or with Make quoting. |
+| `-MP` | Add an empty rule for each prerequisite except primary inputs, so deleted headers do not stop Make. |
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-ffile-prefix-map=OLD=NEW` | empty | Replace a file prefix in `$::source::file`, internal symbols and debug information. Last matching map wins. |
+
+Quoted includes search the including file's directory first. Angle
+includes use only the explicit search paths. Forced includes and macro
+files start in the working directory. No include directories are implicit.
+
+Line markers and diagnostics keep presumed names. Dependencies use
+actual paths, including `$::embed` inputs. `cpp` writes one rule per
+input. `cc` writes one for its outputs, including declared outputs, with
+all inputs and response files as prerequisites. Use `-MF`, `-MP`, `-MT` and `-MQ` only with a dependency mode.
+By default `-M` uses `-o` or standard output and `-MD` uses the output
+name with suffix `.d`, or the first input stem with `.d` on standard output.
+
+### Preprocessed positions
+
+With a single input, `cpp` and `cc -E` write `#line` directives that can be
+read again as Cross source (`.x`). A saved `.i` skips macro expansion and
+also accepts the source-unit boundaries emitted for multiple inputs.
+
+Where preprocessing changes positions within a line, the output prefixes
+the line with one `/*@c ...*/` comment. Its space-separated runs have the
+form `OUTPUT[!][:COLUMN][@LINE][ "FILE"]`. Columns are one-based byte
+positions and `OUTPUT` counts from the text after the comment. `COLUMN`
+defaults to `OUTPUT`. The presumed line and file default to those of the
+output line, as set by `#line`. A file uses the string-literal syntax of
+`#line`.
+
+Each run ends at the next run or the end of the line. The source column
+advances with the output column unless `!` holds the position fixed,
+as for macro expansions. Text before the first run uses its output
+columns. For example, `/*@c 12! 20:15*/` fixes columns 12 through 19 at
+column 12 and maps column 20 onward starting at column 15.
 
 ## Assembling
 
@@ -947,19 +1222,40 @@ little-endian ELF64 (`aarch64-unknown-linux-gnu`, `aarch64-none-elf`), or
 GNU-syntax PowerPC into big-endian ELF32 (`powerpc-unknown-linux-gnu`,
 `powerpc-none-eabi`).
 
-| Option | Selects |
+| Option | Effect |
 | --- | --- |
-| `-o FILE` | The object file (default `a.out`). |
-| `-target TRIPLE`, `-mprofile=NAME` | The target and its defaults, as for `cc`. |
-| `-march=CPU`, `-mips1` ... `-mips64r6` | The CPU or ISA level whose instructions are accepted, until a directive changes it: MIPS `.set`, or AArch64 `.arch`, `.cpu`, and `.arch_extension`. AArch64 levels and CPUs take `+FEATURE` and `+noFEATURE`, as `-march=armv8-a+crc`. |
-| `-mabi=NAME`, `-32`, `-64` | The ABI, which fixes the ELF class and ABI flags: `-mabi=32` and `-32` select o32, `-mabi=64` and `-64` n64 (also switching the triple to `mips64`), `-mabi=eabi` EABI32. An ABI without a fixed address width, such as `x64`, takes the ELF class of the triple. |
-| `-EB`, `-EL` | Big- or little-endian output. |
-| `-mFEATURE`, `-mno-FEATURE`, `-mnan=2008\|legacy` | Target features: for MIPS, such as `-msoft-float`, `-msingle-float`, `-mfp32`, `-mfpxx`, and `-mfp64`, which set the floating-point ABI that `.MIPS.abiflags` records, and the errata workarounds `-mfix-r5900` and `-mfix-loongson3-llsc`, which the `-march` CPU may enable ([targets.md](targets.md#mips)); for AArch64, the extensions whose instructions are accepted, such as `-mlse` and `-mno-fp`. |
-| `-mgp32`, `-mgp64` | MIPS: the width of the general registers that `.MIPS.abiflags` records and the macros assume, as `.module gp=32` or `gp=64` sets it; by default the narrower of the ISA's and the ABI's registers, 32 bits for o32. |
-| `-KPIC`, `-call_shared`, `-mabicalls`, `-call_nonpic`, `-non_shared` | MIPS PIC modes, of which the last applies: SVR4 PIC code as after `.abicalls` (the first three), abicalls code without PIC as after `.abicalls` and `.option pic0`, or neither (the default). With `-mno-shared`, `.cpload` takes `$gp` from `__gnu_local_gp`. |
-| `-O0`, `-O1`, `-O2` | MIPS `.set reorder` code: keep every hazard `nop` the CPU might need, keep only the needed ones, or also fill delay slots (the default; `-O` is `-O1`). |
-| `-I DIR` | A further directory to search for `.include` and `.incbin` files. |
-| `--fatal-warnings`, `-W` | Treat warnings as errors, or suppress them. |
+| `-o FILE` | Name the object. Default `a.out`. |
+| `-I DIR` | Search DIR for `.include` and `.incbin`. |
+| `-target TRIPLE`, `-mprofile=NAME` | Choose [target and defaults](#targets-abis-and-profiles) as for `cc`. |
+| `--model=FILE`, `--model-path=DIR` | Load a model or extend the model search path. |
+| `-march=CPU`, `-mtune=CPU` | Select instructions and tuning. AArch64 accepts CPU modifiers. Assembly directives can change the ISA. |
+| `-mabi=NAME` | Set ABI flags and ELF class. For an ABI of variable address width such as `x64` the triple sets the class. |
+| `-mFEATURE`, `-mno-FEATURE` | Adjust the [target features](targets.md) of the selected CPU. |
+| `-g`, `--gdwarf-2`, `--gen-debug` | Generate DWARF lines for assembly source. Off by default. |
+| `--fatal-warnings` | Treat warnings as errors. |
+| `-W`, `--no-warn` | Suppress warnings. |
+| `--help`, `--version` | Print usage or version information. |
+
+### MIPS assembler options
+
+| Option | Effect |
+| --- | --- |
+| `-mipsN` | Select an ISA level, for example `-mips1` or `-mips64r6`. |
+| `-mips16`, `-no-mips16` | Select or leave MIPS16 mode. |
+| `-32`, `-64` | Select o32 or n64 as with `-mabi=32` or `-mabi=64`. The latter switches to a 64-bit triple. `-mabi=eabi` selects EABI32. |
+| `-EB`, `-EL` | Select big or little endian in place of the triple's byte order. |
+| `-G N` | Maximum small common size in bytes (8, zero with abicalls). |
+| `-mgp32`, `-mgp64` | Override the general-register width for macros and `.MIPS.abiflags`. Default to the narrower of ISA and ABI widths. |
+| `-msym32`, `-mno-sym32` | Assume 32-bit symbol addresses or use full addresses, as with `.module sym32` or `nosym32`. |
+| `-mnan=2008`, `-mnan=legacy` | Select the NaN encoding. Other floating options follow the [MIPS ABI](targets.md#mips). |
+| `-KPIC`, `-call_shared`, `-mabicalls` | Assemble SVR4 PIC code as after `.abicalls`. |
+| `-call_nonpic`, `-non_shared` | Use abicalls without PIC, or neither (default). Last PIC mode wins. With `-mno-shared`, `.cpload` uses `__gnu_local_gp`. |
+| `-O0`, `-O1`, `-O2` | In reorder mode keep all potential hazard nops, drop unnecessary ones, or also fill delay slots (default). `-O` means 1 and higher levels mean 2. |
+| `--break`, `-break`, `--no-trap` | Use breakpoints for divide checks (default). |
+| `--trap`, `-trap`, `--no-break` | Use traps for divide checks. |
+| `--traditional-format` | Use the native embedded MIPS ELF32 layout. |
+
+### Assembly directives
 
 Without `-target` or `-mprofile`, `as` uses the default target of `cc`. Accepted
 directives include sections and their flags and COMDAT groups (`.section`,
@@ -1002,6 +1298,8 @@ the current section. A label or `.` with an optional displacement selects a
 location after layout. Use a target relocation name such as `R_X86_64_PC32`,
 `R_AARCH64_ABS64`, or `R_MIPS_32`. The expression supplies the symbol and
 addend. Omitting it requests a relocation against symbol zero.
+
+### MIPS assembly
 
 For MIPS, `as` reads the GNU as dialect of GCC output and hand-written
 assembly and writes the object GNU as writes for embedded MIPS ELF. The MIPS
@@ -1174,6 +1472,8 @@ allocated `.reginfo`, register masks of every operand, no `.gnu.attributes` or
 empty `.pdr`, and data that does not align itself; there `.set mipsN` changes
 only the ISA level of the selected CPU.
 
+### x86-64 assembly
+
 On x86-64, the default is 64-bit AT&T syntax. Source operands precede the
 destination, registers take `%`, immediates take `$`, and memory uses
 `disp(base,index,scale)`. The suffixes `b`, `w`, `l`, and `q` select the
@@ -1238,6 +1538,8 @@ format. Win64 `.seh_*` directives produce `.pdata` and `.xdata`. Mach-O
 honors `.subsections_via_symbols`, and `.data_region` and `.end_data_region`
 mark inline data. An optional `jt8`, `jt16`, or `jt32` identifies the width
 of jump-table entries.
+
+### AArch64 assembly
 
 For an AArch64 target `as` reads the A64 syntax of GNU as and LLVM MC: `//`
 comments, and `#` comments only at the start of a line; `#` before an
@@ -1349,6 +1651,8 @@ unsigned `:abs_g` operators of constants, and `movz` immediates that only
 layout settles; `prfm` with an unscaled offset becomes `prfum` as in GNU as.
 AArch64 assembler output uses little-endian ELF64 with LP64.
 
+### PowerPC assembly
+
 For a PowerPC target `as` reads GNU as's syntax with `-mregnames`: `#`
 comments; registers as numbers or by name, with or without a percent sign;
 and the operators `@l`, `@h`, `@ha`, `@sda21`, and `@sdarel` after a symbol
@@ -1373,7 +1677,7 @@ zeros.
 
 `ld` links ELF and AMD64 COFF objects, indexed archives, raw binary files,
 and the symbol addresses of other images into an ELF or PE32+ executable,
-laid out by a GNU ld script or an image script. An image script can also
+laid out by a GNU ld script or an image script. A single top-level image can also
 define the output file format. On x86-64 and AArch64, `ld` also produces
 ELF shared libraries and links ELF executables against explicitly supplied
 shared libraries. It links MIPS objects of either class and byte order
@@ -1387,7 +1691,134 @@ the TLS block as the thread pointer. Initial-exec loads and the psABI general-
 and local-dynamic resolver sequences relax to local-exec addressing. It accepts GNU ld's spelling of the options below,
 and runs no other program.
 
-**AMD64 COFF input.** A static final link accepts ordinary AMD64 COFF
+For scripts see [image scripts](#image-scripts), [GNU linker scripts](#gnu-linker-scripts),
+[layout](#layout) and [link scopes](#link-scopes). For executable formats
+see [Windows](#windows-executables), [static PIE](#static-position-independent-executables),
+[dynamic linking](#dynamic-linking-on-x86-64-and-aarch64) and [RPX](#rpx-output).
+
+### Link inputs and symbols
+
+| Option | Effect |
+| --- | --- |
+| `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |
+| `-b binary`, `--format=binary` | Read subsequent files as raw data. Use an ELF format such as `-b elf32-bigmips` or `--format=default` to stop. |
+| `-D NAME[=VALUE]`, `-U NAME` | Define (default value 1) or remove a script macro. Apply in command-line order. |
+| `--defsym SYMBOL=EXPRESSION` | Define SYMBOL with a script expression. |
+| `-d`, `-dc`, `-dp` | Allocate common symbols with `-r` too. |
+| `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. The Windows layout defaults to `mainCRTStartup`. Otherwise use `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
+| `-G N`, `--gpsize=N` | MIPS small common size limit in bytes. Default 8. |
+| `-I DIR`, `--include-path=DIR` | Search DIR for script preprocessor `#include` files. |
+| `-L DIR`, `--library-path=DIR` | Add a library and `INCLUDE` search directory. |
+| `-l NAME`, `--library=NAME` | Search `-L` and `SEARCH_DIR` for `libNAME.so` on x86-64 and AArch64, then `libNAME.a`. `-l:NAME` requires the exact name. |
+| `-R FILE`, `--just-symbols=FILE` | Import global symbol addresses from an ELF file without its contents. |
+| `--start-group`, `--end-group`, `-(`, `-)` | Accepted for compatibility. Archives are searched in any order. |
+| `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
+| `-u SYMBOL`, `--undefined=SYMBOL` | Require SYMBOL, pulling an archive member that defines it. |
+
+Each binary input gives writable `.data` and the symbols
+`_binary_NAME_start`, `_binary_NAME_end` and `_binary_NAME_size`.
+Replace every non-alphanumeric character of the input path by `_` for
+NAME. With `-R` and garbage collection, a live relocation keeps bindings
+from the same source section. Other section-defined imports become local
+absolute symbols unless named as entry or required by `-u` or `EXTERN`.
+
+### Link output and sections
+
+| Option | Effect |
+| --- | --- |
+| `-o FILE`, `--output=FILE`, `-o NAME=FILE` | Name the result (default `a.out`). Repeat for named images, output blocks or link scopes. An output script without an image layout requires named outputs. |
+| `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
+| `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
+| `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
+| `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
+| `-EB`, `-EL` | Select big or little endian. |
+| `--oformat=FORMAT` | Choose an ELF format, `binary`, `dol` or `rpx`. |
+| `-Ttext=ADDR`, `-Tdata=ADDR`, `-Tbss=ADDR` | Place the named section at a hexadecimal address. Double-dash forms `--Ttext`, `--Tdata` and `--Tbss` also work. |
+| `--section-start=NAME=ADDR` | Set the hexadecimal address of output section NAME. |
+| `--gc-sections`, `--no-gc-sections` | Discard unreachable sections or keep them (default). With `-r`, give a defined root with `-e` or `-u` or use `--gc-keep-exported`. |
+| `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
+| `--print-gc-sections` | List sections removed by garbage collection. |
+| `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
+| `-s`, `--strip-all` | Omit the symbol table. |
+| `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Replace [removed addresses](#debugging-data-of-removed-code) in matching nonallocated inputs with the low bytes of a nonnegative integer. Last match wins. |
+| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
+
+| Output | Emulations | Formats |
+| --- | --- | --- |
+| Windows | `i386pep` | PE32+ |
+| x86-64 ELF | `elf_x86_64` | `elf64-x86-64` |
+| AArch64 ELF | `aarch64linux`, `aarch64elf` | `elf64-littleaarch64` |
+| PowerPC ELF | `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi` | `elf32-powerpc` |
+| MIPS ELF | `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip` | `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips` and their `elf64-` counterparts |
+
+Raw binary output starts at the lowest load address with allocated,
+loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS` and nonallocated
+sections add no bytes. [GameCube and Wii](targets.md#gamecube-and-wii)
+use `dol` with the embedded `model/dol.ld` or a `-T` image marked
+`[[format(dol)]]`. [Wii U](#rpx-output) uses `rpx` with `model/rpx.ld`.
+
+### Shared library options
+
+| Option | Effect |
+| --- | --- |
+| `-Bstatic`, `-static`, `-dn`, `-non_shared` | Search only archives for subsequent libraries. |
+| `-Bdynamic`, `-dy`, `-call_shared` | Allow subsequent shared inputs (default). |
+| `--as-needed`, `--no-as-needed` | Record a following shared input when it satisfies a strong undefined reference from an object seen so far or from a retained shared library that needs the dependency. By default record each shared input in `DT_NEEDED`. |
+| `--copy-dt-needed-entries`, `--no-copy-dt-needed-entries` | Allow following shared inputs to supply regular-object symbols through their dependencies. Record indirect providers of strong references in `DT_NEEDED`. The default searches direct shared inputs for regular-object symbols. |
+| `--allow-shlib-undefined`, `--no-allow-shlib-undefined` | Allow or diagnose unresolved strong references from input shared libraries. Shared outputs allow them by default. Executables diagnose them. |
+| `-soname NAME`, `--soname=NAME`, `-h NAME` | Set `DT_SONAME`. |
+| `--version-script=FILE` | Set symbol versions and visibility. See [version scripts](#dynamic-linking-on-x86-64-and-aarch64). |
+| `--dynamic-linker=PATH`, `-dynamic-linker PATH`, `--no-dynamic-linker` | Set or omit the interpreter. Defaults are `/lib64/ld-linux-x86-64.so.2` and `/lib/ld-linux-aarch64.so.1`. |
+| `-rpath PATH`, `--rpath=PATH` | Append colon-separated directories for run time and link-time search for indirect libraries. Repeatable. |
+| `-rpath-link PATH`, `--rpath-link=PATH` | Search these directories first for indirect libraries at link time. Repeatable, colon-separated. |
+| `--sysroot=DIR` | Use DIR as the target root for indirect shared libraries. In `-L`, `SEARCH_DIR` and `-rpath-link`, start a search directory with `=` or `$SYSROOT` to look under DIR. |
+| `-nostdlib` | Omit native system directories from the search for indirect shared libraries. |
+| `--enable-new-dtags`, `--disable-new-dtags` | Record runtime search paths as `DT_RUNPATH` (the default) or `DT_RPATH`. |
+| `-z now`, `-z lazy` | Resolve dynamic PLT entries at startup or on first call (the default). |
+| `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
+| `-z text`, `-z notext` | Reject PIE text relocations (default) or allow them. |
+
+### Maps and diagnostics
+
+| Option | Effect |
+| --- | --- |
+| `--dependency-file=FILE` | Write a Make rule for `-o` outputs depending on all files read, including headers, profiles, maps and models. Add an empty rule for each prerequisite. |
+| `-Map FILE`, `--Map FILE`, `-Map NAME=FILE` | Write a link map, optionally for scope NAME, including patterns, expressions and final symbol values. |
+| `-M`, `--print-map` | Write the map to standard output. |
+| `--print-export-list=FILE` | Write the whole-program export list to FILE. |
+| `--fatal-warnings` | Treat warnings as errors. |
+| `--help` | Print usage. |
+| `--version`, `-v`, `-V` | Print the version. |
+
+### Link profiles and placement
+
+| Option | Effect |
+| --- | --- |
+| `--sample-profile=FILE` | Choose [code order](#code-order) from a line or probe profile. |
+| `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
+| `--print-sample-profile ELF` | Write a [probe profile](#probe-sample-text) from the specified image and counts. |
+| `--sample-counts=FILE[,images=NAME:...]` | Supply execution counts for `--print-sample-profile`. Repeat per run. |
+| `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
+| `--temporal-profile=FILE` | Use measured reuse between functions or parts of functions. See [Temporal profiles](#temporal-profiles). |
+| `--print-cache-map=FILE` | Write the position of each input section. See [Cache placement](#cache-placement). |
+| `--cache-map=FILE` | Give the input sections the places in FILE. With `--cache-trace`, FILE is the map of the captured image. |
+| `--cache-trace=FORMAT:FILE[,images=NAME:...]` | Place code and data to avoid the cache misses of a `line` or `run` capture. Repeat it for each capture. Without `--cache-map`, the captured image is the one that this link writes without captures. |
+| `--cache-trace-slack=BYTES` | Let each reordered input description grow by up to BYTES. Zero keeps its size. |
+| `--verbose` | Report the cache misses of each capture before and after placement. |
+| `--profile-link=NAME` | Apply profile, order and cache map options to the named image link scope. Required with cache maps in a script with link scopes. |
+| `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
+| `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
+| `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
+| `--section-order-reserve=BYTES` | Reserve space before each fresh ordered range and record its absolute start. The default is 64 bytes. |
+| `--section-order-padding=BYTES` | Limit discretionary growth per seeded range when cache facts are available. |
+| `--section-order-range-conflicts`, `--no-section-order-range-conflicts` | Weigh cache interference across the linked image against the space used to shift displaced seeded ranges. Off by default. |
+| `--section-order-report=FILE` | Write stable order changes and padding totals to FILE. |
+
+See [Stable code order](#stable-code-order) for reusing a layout.
+
+### AMD64 COFF input
+
+A static final link accepts ordinary AMD64 COFF
 objects and short import objects, directly or in `ar` archives with GNU
 or Microsoft linker members. Use one object format per link. COFF input
 also works with ELF and binary output and with image scripts. Use
@@ -1437,7 +1868,9 @@ and sort each set by file, for example with `KEEP(SORT(*)(.idata$5))`.
 The layout supplies a 20-byte zero directory terminator after the
 directory entries.
 
-**Windows executables.** AMD64 COFF input selects the `i386pep` emulation
+### Windows executables
+
+AMD64 COFF input selects the `i386pep` emulation
 and PE32+ output by default. Use `-m i386pep` to select it explicitly.
 The default entry is `mainCRTStartup`. Use `-e NAME` for another entry,
 including a program with its own startup code. The subsystem option changes
@@ -1534,89 +1967,33 @@ error. The checksum is zero. The file has no debug directory, debugging
 sections or COFF symbol table. Section names are limited to eight bytes.
 There is no AArch64 PE support or COFF relocatable writer for `ld -r`.
 
-**ELF thread-local storage.** With `-fPIC`, thread-local objects use
-initial-exec, which needs no call. A shared library then needs static TLS
-space from the loader, which glibc reserves for libraries loaded at startup
-and, in a small amount, for `dlopen`. On x86-64 and AArch64 without `-fPIC`,
-including with `-fPIE`, definitions use local-exec and declarations of
-objects defined elsewhere use initial-exec.
-An explicit `[[tls_model("global-dynamic")]]` or `local-dynamic` uses the
-TLS descriptors of x86-64 and AArch64, whose resolver the dynamic loader
-supplies; the compiler never selects them by itself, and MIPS and PowerPC support
-only local-exec and initial-exec. A supported explicit `[[tls_model("...")]]` selection takes
-precedence. Local-exec TLS requires an executable. For an explicit
-local-dynamic access, provide a definition in the group or declare the
-symbol with non-default visibility.
+### ELF thread-local storage
 
-| Option | Selects |
-| --- | --- |
-| `-o FILE` | Write the executable, usually ELF. A single top-level image with a format definition selects that format. The default file is `a.out` unless named outputs are given. An output script without an image layout requires named outputs. |
-| `-o NAME=FILE` | Write the named image, output block or link scope. Repeat for several files. |
-| `--dependency-file=FILE` | Write a make rule to FILE: the files that the link writes with `-o` depend on every file that it read, such as inputs, scripts and the headers they include, models, profiles and cache maps. Each of these also gets an empty rule, so that make does not stop when one disappears. |
-| `NAME=FILE` | Read FILE in compilation group NAME when it has no `.cross.groups` table. |
-| `-D NAME[=VALUE]`, `-DNAME[=VALUE]` | Define a script preprocessor macro, with value 1 when omitted. |
-| `-U NAME`, `-UNAME` | Remove a script preprocessor macro. `-D` and `-U` apply in command-line order. |
-| `-I DIR`, `-IDIR`, `--include-path=DIR` | Search DIR for script preprocessor `#include` files. |
-| `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
-| `-e SYMBOL`, `--entry=SYMBOL` | The entry point, a symbol or an address. The Windows layout defaults to `mainCRTStartup`. Otherwise use `ENTRY` in the script, then `_start`, then the start of `.text` (with a warning). |
-| `-L DIR`, `-l NAME` | Search each `-L` and `SEARCH_DIR` directory for `libNAME.so` on x86-64 and AArch64, then `libNAME.a`. `-l:NAME` searches for the exact file name. |
-| `-Bstatic`, `-static`, `-Bdynamic` | Select archive-only linking or allow shared inputs for the following files and libraries. |
-| `--as-needed`, `--no-as-needed` | Record a following shared input when it satisfies a strong undefined reference from an object seen so far or from a retained shared library that needs the dependency. By default record each shared input in `DT_NEEDED`. |
-| `--copy-dt-needed-entries`, `--no-copy-dt-needed-entries` | Allow following shared inputs to supply regular-object symbols through their dependencies. Record indirect providers of strong references in `DT_NEEDED`. The default searches direct shared inputs for regular-object symbols. |
-| `--allow-shlib-undefined`, `--no-allow-shlib-undefined` | Allow or diagnose unresolved strong references from input shared libraries. Shared outputs allow them by default. Executables diagnose them. |
-| `-R FILE`, `--just-symbols=FILE` | The addresses of the global symbols that the ELF file FILE defines, without its contents. Under `--gc-sections`, a live relocation preserves the bindings of imports from the same source section. Other section-defined imports become local absolute symbols unless named as entry or required by `-u` or `EXTERN`. |
-| `-b binary`, `--format=binary` | Read the following inputs as raw data, each as a writable `.data` section with the symbols `_binary_NAME_start`, `_binary_NAME_end`, and `_binary_NAME_size`, where NAME is the path as written with each character other than a letter or digit replaced by `_`. `-b elf32-bigmips` (any ELF format) or `--format=default` ends raw input. |
-| `-u SYMBOL` | Require SYMBOL, linking an archive member that defines it. |
-| `--defsym SYMBOL=EXPRESSION` | Define SYMBOL with a script expression. |
-| `-Ttext=ADDRESS`, `-Tdata=ADDRESS`, `-Tbss=ADDRESS`, `--section-start=NAME=ADDRESS` | Place an output section at ADDRESS, read as hexadecimal. |
-| `-r`, `--relocatable` | Write a relocatable object instead of an executable. |
-| `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
-| `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
-| `-soname NAME`, `--soname=NAME` | Record the shared library's name in `DT_SONAME`. |
-| `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. Supports wildcards, quoted literals, named nodes with inheritance, and a single anonymous node. Patterns match link names directly. `extern "C++"` blocks require demangling and are unsupported. |
-| `--dynamic-linker=PATH`, `--no-dynamic-linker` | Set or omit the interpreter of a dynamically linked executable. The defaults are `/lib64/ld-linux-x86-64.so.2` for x86-64 and `/lib/ld-linux-aarch64.so.1` for AArch64. |
-| `-rpath PATH` | Add PATH to the runtime library search path and the link-time search for indirect shared libraries. Accepts colon-separated paths and can be repeated. |
-| `--sysroot=DIR` | Use DIR as the target root for indirect shared libraries. In `-L`, `SEARCH_DIR` and `-rpath-link`, start a search directory with `=` or `$SYSROOT` to look under DIR. |
-| `-rpath-link PATH` | Search PATH first for indirect shared libraries at link time. Accepts colon-separated paths and can be repeated. |
-| `--enable-new-dtags`, `--disable-new-dtags` | Record runtime search paths as `DT_RUNPATH` (the default) or `DT_RPATH`. |
-| `-z now`, `-z lazy` | Resolve dynamic PLT entries at startup or on first call (the default). |
-| `-d`, `-dc`, `-dp` | Allocate common symbols with `-r` too. |
-| `--gc-sections`, `--print-gc-sections` | Remove the sections that nothing reaches, and report each one removed. With `-r`, `-e` or `-u` must name a defined symbol, or `--gc-keep-exported` must be given. |
-| `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
-| `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
-| `-Map FILE`, `-M`, `-Map NAME=FILE` | Write a link map to FILE, to standard output, or to FILE for link scope NAME. It lists input patterns and script assignment expressions with the final symbol values. |
-| `--print-export-list=FILE` | Write the whole-program export list to FILE. |
-| `-m EMULATION`, `--oformat=FORMAT`, `-EB`, `-EL` | Select the output explicitly. Windows uses `i386pep`. ELF uses the emulations `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip`, `aarch64linux`, `aarch64elf`, `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi`, and `elf_x86_64`, or the formats `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips`, their `elf64-` counterparts, `elf64-littleaarch64`, `elf32-powerpc`, and `elf64-x86-64`. |
-| `--oformat=binary`, `--oformat binary` | Write the final link as a raw image to the ordinary output file. The first byte is at the lowest load address of a nonempty, allocated section with loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS`, and nonallocated sections contribute no bytes. |
-| `--oformat=rpx` | Write a [Wii U executable](#rpx-output) with the embedded `model/rpx.ld` layout. |
-| `--oformat=dol` | Write a [GameCube or Wii](targets.md#gamecube-and-wii) executable with the embedded `model/dol.ld` layout. A `-T` layout can supply its own `image` with `[[format(dol)]]`. |
-| `-z relro`, `-z norelro` | Emit or disable the GNU RELRO segment for protected data. Dynamic links enable it by default. The last option wins. |
-| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
-| `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Store the low-order bytes of VALUE, a non-negative integer, in place of each address of removed code in the nonallocated input sections whose names match the wildcard GLOB; see **Debugging data of removed code**. When several of these options match a section, the last one wins. |
-| `-s`, `--strip-all` | Omit the symbol table. |
-| `--fatal-warnings` | Treat warnings as errors. |
-| `--start-group`, `--end-group` | Accepted; archives are searched in any order. |
-| `-nostdlib` | Omit native system directories from the search for indirect shared libraries. |
-| `--sample-profile=FILE` | Order hot code by the line or probe sample profile FILE ([Linking](#linking), code order). |
-| `--dump-sample-probes ELF` | Print the versioned probe map of one linked ELF image to standard output. Give this command the linked resident image or overlay ELF. |
-| `--print-sample-profile ELF --sample-counts=FILE[,images=NAME:...]` | Print the [probe sample profile](#probe-sample-text) that execution counts of ELF give. Repeat `--sample-counts` for each run. |
-| `-march=CPU`, `--model=FILE` | The CPU whose instruction cache the order follows: a `cpu` model entry of the inputs' architecture, spelled as for `cc`, from the shipped models or a model file of your own. |
-| `--temporal-profile=FILE` | Order hot code using the measured reuse between functions or pieces of functions. See [Linking](#linking). |
-| `--print-cache-map=FILE` | Write the place of every input section to FILE. See cache placement under [Linking](#linking). |
-| `--cache-map=FILE` | Give the input sections the places in FILE. With `--cache-trace`, FILE is the map of the captured image. |
-| `--cache-trace=FORMAT:FILE[,images=NAME:...]` | Place code and data to avoid the cache misses of a `line` or `run` capture. Repeat it for each capture. Without `--cache-map`, the captured image is the one that this link writes without captures. |
-| `--cache-trace-slack=BYTES` | Let each reordered input description grow by up to BYTES. Zero keeps its size. |
-| `--verbose` | Report the cache misses of each capture before and after placement. |
-| `--profile-link=NAME` | Apply profile, order and cache map options to the named image link scope. Required with cache maps in a script with link scopes. |
-| `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
-| `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
-| `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
-| `--section-order-reserve=BYTES` | Reserve space before each fresh ordered range and record its absolute start. The default is 64 bytes. |
-| `--section-order-padding=BYTES` | Limit discretionary growth per seeded range when cache facts are available. |
-| `--section-order-range-conflicts`, `--no-section-order-range-conflicts` | Weigh cache interference across the linked image against the space used to shift displaced seeded ranges. Off by default. |
-| `--section-order-report=FILE` | Write stable order changes and padding totals to FILE. |
+A [profile](models.md#profiles) can restrict `tls_models`. An empty
+list disables the `thread_local` feature and rejects even unused
+`[[thread_local]]` declarations. An explicit `[[tls_model("...")]]`
+must be supported by both the target and the profile. If the profile
+allows just one static model, that is the default. With only dynamic
+models, specify one explicitly.
 
-**Whole-program exports.** `--print-export-list=FILE` writes one ELF link
+On x86-64, AArch64 and PowerPC with both static models available,
+`-fPIC` defaults to `initial-exec`. Otherwise, including with `-fPIE`,
+definitions use `local-exec` and references to definitions outside the
+group use `initial-exec`. See [MIPS](targets.md#mips-position-independent-code)
+for the effect of `-mabicalls`.
+
+`local-exec` requires an executable. `initial-exec` needs no call but
+requires static TLS space from the loader. glibc reserves it for startup
+libraries and a small amount for `dlopen`.
+
+Only x86-64 and AArch64 support `global-dynamic` and `local-dynamic`.
+Both require an explicit model and a TLS descriptor resolver supplied
+by the loader. For `local-dynamic`, define the symbol in the group or
+declare it with non-default visibility.
+
+### Whole-program exports
+
+`--print-export-list=FILE` writes one ELF link
 name per line, sorted and without duplicates, after a successful link.
 It lists global and weak definitions resolved to Cross objects marked by
 `-fmark-cross-object` when an unmarked object or an extracted unmarked
@@ -1627,17 +2004,14 @@ The scan precedes section garbage collection and leaves the link unchanged.
 For references from a separate image that no input records, add those
 names with `EXTERN` or `-u`.
 
-**Code order.** `--sample-profile=FILE` reads a sample profile in the
-format of `-fprofile-sample-use` ([Sample profiles](#sample-profiles)) and
-orders the code of each input section description whose sections include two
-or more that ran, as lld's `--call-graph-profile-sort` does but for the
-cache: the description's ordered sections come first, then its others in
-input order. For a line profile, an input section's counts are those of the functions
-(`STT_FUNC` symbols) it defines, by link name, so code needs a section per
-function (`cc -ffunction-sections`); a cold part `NAME.cold` has no counts of
-its own unless the profile has a record of that name. The profile should
-cover all code that runs: a section without samples counts as code that never
-ran.
+### Code order
+
+Use `--sample-profile` with [line or probe samples](#sample-profiles).
+Compile with `-ffunction-sections`. In each input description with at least
+two sampled sections, hot code goes first. The remaining sections follow
+in input order except where cold code fills alignment gaps. Line counts
+use `STT_FUNC` names. `NAME.cold` needs a record of its own. Missing
+sections count as never run, so include all code that runs.
 
 For a probe profile, a managed function supplies totals, entry counts and
 direct call-target observations when a relocatable object descriptor agrees
@@ -1647,39 +2021,12 @@ block-range estimates only when the object records the same probe input
 signature. Capture PCs belong to their linked capture ELF and are joined
 with execution counts before producing the sample text.
 
-- Calls: the profile's call targets count the calls between functions,
-  indirect ones included. The calls of a function that its callers' call
-  targets do not account for (its `HEAD` samples less those) go to the
-  sections that refer to it by a relocation, in proportion to their samples.
-- Clustering: call-chain clustering (C3, as in lld). Densest section first
-  (samples per byte), a section goes after the cluster of the caller that
-  calls it most, when that caller makes more than a tenth of its calls, the
-  joined cluster is no larger than the instruction cache (1 MiB without one),
-  and it keeps more than an eighth of the caller cluster's density. Clusters
-  follow densest first.
-- Placement: `-march=CPU` gives the CPU's level-1 instruction cache, or its
-  level-1 unified cache, with its sets, ways, and line size. Each cluster,
-  densest first, goes at the number of lines past the previous one, below one
-  way's worth, at which it interferes least with the code already in the
-  sets it takes, the smallest of equal ones. Code of the same output section
-  outside the description that ran counts as already there. Code that never
-  ran from the description fills the gap in descending size, taking sections
-  that fit after alignment. The cluster follows the fillers with ordinary
-  alignment. Set conflicts
-  occur when the number of lines exceeds the ways. The model weighs calls
-  between the sections, including observed paths up to four calls deep, and
-  co-activity among callees of a common ancestor. The path weight accounts
-  for the share of intermediate calls made under that ancestor and
-  decreases with each additional hop. Samples per line bound the call
-  weight and account for interference the call graph leaves unexplained.
-  When an object includes block counts, the linker distributes the
-  section's samples across cache lines in proportion to its blocks'
-  execution counts and their bytes in each line. It keeps a small uniform
-  share for paths missed by the compiler profile. Sections without usable
-  counts use uniform weights.
-  The linker tries several shifts of the first cluster with the available
-  gap fillers and keeps the complete order with the lowest modeled
-  interference score. Without cache facts, the order follows the clusters.
+The linker groups frequent callers and callees, starting with the most
+samples per byte. It estimates unaccounted calls from relocations. Without
+cache facts the clusters follow in density order. With `-march` the
+linker can shift clusters within one way of the L1 instruction or unified
+cache. It weighs conflicts using calls, shared callers and samples per
+cache line. Block counts improve the estimate where available.
 
 The order depends only on the inputs, the script, the profile, and the
 cache, and is the same on every host. For an unsorted description ordered
@@ -1721,7 +2068,9 @@ FILE as empty, so linking with the same script regenerates the order.
 Section ordering applies to final links. `--print-section-order` requires
 a sample profile or a temporal profile.
 
-**Temporal profiles.** Pass `--temporal-profile=FILE` to use measured
+### Temporal profiles
+
+Pass `--temporal-profile=FILE` to use measured
 instruction reuse when placing code. Use it with `--sample-profile=FILE`
 to retain function counts, block heat and call-chain information. Alone,
 the temporal profile supplies function heat from piece visits. The
@@ -1792,7 +2141,9 @@ their call chains. Uncovered pairs use
 the ordinary cache model. The same section order can be written with
 `--print-section-order` and included in a linker script.
 
-**Cache placement.** `ld` can place code and data so that what runs
+### Cache placement
+
+`ld` can place code and data so that what runs
 together does not share cache sets. It takes the misses from captures of
 the running program, made by an emulator or a simulator, and the cache
 sizes from the `cpu` model of `-march`. Three kinds of link take part:
@@ -1874,7 +2225,9 @@ of the first instruction in the MIPS segment `kseg0`, then the number of
 instructions in the low half and of repetitions in the high half. Records of
 other segments are skipped.
 
-**Stable code order.** Pass any of `--section-order-seed`,
+### Stable code order
+
+Pass any of `--section-order-seed`,
 `--section-order-slack`, `--section-order-reserve`, or `--section-order-report` with
 `--print-section-order` and a sample or temporal profile to generate a
 stable fragment. Use the same
@@ -1909,66 +2262,15 @@ and sizes. Use `--section-order-slack=0 --section-order-reserve=0` to keep
 its packed layout when importing it. A stable fragment records the code ranges, cluster
 boundaries, and slots in versioned comments.
 
-`--section-order-slack=BYTES` reserves that many bytes after each hot
-cluster when it is first placed. With both slack and reserve set to
-zero, a fresh order records the placement of a profile link with an
-empty INCLUDE. A seed keeps its existing reserves.
-Fitting sections retain their offsets except for a profile update,
-growth repair or the range conflict check on shrinkage described below.
-Shrinkage and removal free space.
-An unmatched section inherits an old slot when its bytes and relocation
-fingerprint match a single removed section and the match is unique in
-both directions.
-A profile update can make an existing section eligible to move when
-another cluster has a free slot and accounts for at least 60% of the
-section's recorded call weight, and the home cluster's share falls by at
-least 20 percentage points from the seed.
+A seed keeps its reserves. With both slack and reserve zero, a fresh
+fragment records the packed layout of a profile link with an empty
+`INCLUDE`. Shrinkage and removal free space. A unique match of contents
+and relocation fingerprint can preserve a slot across a rename. Growth,
+changed call weights and cache conflicts can move sections.
 
-With cache facts, new, outgrown, and profile-moved sections try the
-aligned start and line shifts of each gap and of an append at the end
-of the range. The linker combines interference with sections already placed
-and the cost of extending the range. Interference uses the temporal
-reuse, sample heat, and call-path costs of fresh placement. On a
-direct-mapped cache, when the incoming section has at least a quarter
-of the hottest linked section's heat, the search charges four times
-the measured reuse with sections placed earlier from the same queue.
-This gives extra weight to conflicts between two moving bodies whose
-hot lines may both have shifted within their profile pieces.
-
-With a temporal profile and a direct-mapped cache, a returning section
-with zero heat still uses its first fitting gap. If it is at least two
-lines long and fits at both ends without overlap, the linker chooses
-the end that would evict less line heat from sections at or above the
-same quarter-peak threshold. A tie keeps the aligned front.
-
-The price of one cache way's worth of bytes is the hottest linked
-section's average heat per cache line. Each additional slot estimated
-to move in a following seeded range of the same output section costs
-one line at that price. The estimate uses the seed's recorded starts
-and capacities.
-Equal costs favor existing space, the home cluster
-for growth or the preferred cluster for a profile move, then descending
-call weight and cluster order. An outgrown section can also keep its
-offset by moving an overlapping suffix by whole cache-way periods
-within its cluster. If the best append would advance a following range
-with a recorded absolute start, the linker also tries keeping the old
-offset by moving consecutive overlapping slots the smallest aligned
-distance. The score includes interference, any additional range extent,
-and one cache line's byte price for each retained slot this trial moves,
-as well as the charge for displacing later ranges. Any extension past
-the range end must fit the remaining padding budget. The linker can use
-the new cluster's remaining space for subsequent sections in the same link.
-
-An append can use the range's trailing slack before extending its end.
-The linker prices the extension beyond the old end.
-On a direct-mapped cache, an outgrown section may require an append
-that displaces a later absolute start even at minimum alignment. If the
-linker stretched relative profile pieces to fit a larger function, the
-predicted best line shift is uncertain. After choosing the append, it
-reduces the extra padding by up to half the growth, rounded down to
-whole search steps. Growth is limited to the smaller of the section's
-increase over its seed and the largest projected function increase in
-the section. Subsequent sections see the actual placement.
+The linker tries gaps and appends, including line shifts when cache
+facts are available. Without cache facts it prefers an outgrown section's
+home cluster, then aligned gaps in call-weight order, then a new cluster.
 
 `--section-order-padding=BYTES` sets a cumulative byte budget for each
 seeded range. When a gap in the range could hold the section, an append
@@ -1981,12 +2283,6 @@ capacity. Heat comes from samples when present and temporal visits
 otherwise. A zero budget allows reuse and minimally aligned appends.
 The option requires `--section-order-seed`. Use
 `--section-order-slack` to set the reserve after a hot cluster.
-
-Without cache facts, an outgrown section tries its home cluster first.
-New and outgrown sections otherwise use the first aligned gap in
-descending call weight to placed sections, breaking ties by cluster
-order. They append a cluster if no gap fits. Profile-moved sections use
-the first gap in the preferred cluster.
 
 `--section-order-reserve=BYTES` leaves space before each fresh ordered
 description, at least 64 bytes by default. The linker rounds the reserve
@@ -2016,37 +2312,9 @@ the address space, memory regions and script assertions. An explicit
 The default shift limit is independent of the range's heat. Ranges that
 still fit keep their starts.
 
-Each step beyond the minimum aligned start costs the same per byte as
-an append. If the shift advances a later range in the same output
-section past a start it could still keep, each of that range's seed
-slots costs one additional cache line. The linker counts this charge
-once, even if several shifts advance the same range. It takes a larger
-shift only when the reduction in interference exceeds the extra cost.
-
-When appending an outgrown section displaces a later range, the linker
-compares the append with fitting gaps and growth repairs. It can also
-place the section at the end of the last seeded range in the same output
-section across adjacent descriptions with matching `KEEP` semantics.
-The new seed records the original description of a section moved this
-way. Either setting of the option honors that record on subsequent links.
-
-With a temporal profile and a direct-mapped cache, this option also
-checks sections that shrank in place and have measured reuse with other
-sections. In layout order, the linker tries aligned line shifts forward
-within the unoccupied part of each section's old slot, up to one cache
-period. It keeps the smallest shift that minimizes whole-link interference,
-including zero. These shifts leave neighboring slots and range ends
-in place and consume no padding budget.
-
-The comparison uses the change in interference across the whole link,
-including lines of code outside ordered ranges. A pair contributes once
-using the reuse observed in both directions. Mutually exclusive members
-of an `OVERLAY` do not compete. The linker uses sample heat and call
-paths where temporal pieces lack coverage. Equal total costs favor the
-lower space charge. On a direct-mapped cache, a remaining tie between
-placements favors less measured heat exposed to code missing from
-the profile. Only the selected link contributes when using
-`--profile-link`. A fresh order is unaffected.
+The linker weighs interference against the extra padding and displacement
+of later ranges. A temporal profile can also move code within a range.
+Check the report when addresses must remain fixed.
 
 Stable ranges require explicit code-only input descriptions without
 `SUBALIGN`. Regenerate the fragment for changed objects before consuming
@@ -2064,7 +2332,9 @@ also gives the number of clusters, occupied bytes, and padding bytes per range.
 Padding includes ordinary alignment, reserved space, and holes left by
 edits. The initial generation has no old offsets or sizes to compare.
 
-**Symbols.** Repeated strong definitions of an absolute symbol are accepted
+### Symbols
+
+Repeated strong definitions of an absolute symbol are accepted
 when their values agree. A definition in a section discarded by a symbols-only input
 does not cause a multiple-definition error. Other strong definitions must be
 unique. A strong definition replaces a weak one in either input order,
@@ -2080,7 +2350,9 @@ archive on the command line that defines the symbol provides it. ELF weak
 references link no member. A linker-script assignment defines its symbol
 even when an object also defines it.
 
-**Image scripts.** Scripts pass through the in-process Cross preprocessor,
+### Image scripts
+
+Scripts pass through the in-process Cross preprocessor,
 which supports `#include`, `#define`, and `#if`, with command-line definitions
 from `-D` and removals from `-U`. The linker predefines `$::source::layout` as
 1 in every script it preprocesses, and `cpp` and `cc` never define it, so a
@@ -2282,7 +2554,9 @@ selected image's sections and load segment. The image places sections in
 the usual way. `entry(EXPRESSION)` overrides the link entry and
 `flags(EXPRESSION)` overrides the ELF header flags.
 
-**Containers and record outputs.** An `output NAME { ... }` block assembles
+### Containers and record outputs
+
+An `output NAME { ... }` block assembles
 bytes in statement order. Its format defaults to binary.
 `[[format(text)]]` declares a text output, with byte encoding still given
 by its statements. Within the block, `.p` is the file offset of the
@@ -2392,7 +2666,9 @@ output index {
   bytes. At the start of each BLOCK-row block it gives zero. The
   `suffix(BLOCK, LIMIT)` statement writes the rest of the truncated name.
 
-**Format definitions.** Use a format when several images share a file
+### Format definitions
+
+Use a format when several images share a file
 layout, or when an image needs a header, a directory or extra mapped
 data. This format writes a short header, then a directory of addresses,
 sizes and file offsets, then the loaded bytes with no gaps between them.
@@ -2453,7 +2729,9 @@ definition, write `format NAME(...) [[replaces]] { ... }`. A replacement
 must name a shipped definition. The built-in names `binary`, `elf` and
 `text` cannot be redeclared.
 
-**Section, fixup and relocation records.** Declare these tables at top level before
+### Section, fixup and relocation records
+
+Declare these tables at top level before
 use or inside a format. The statement `sections(app)` still writes
 bytes. A declaration such as `sections parts [[from("app")]];` names a
 table. All three kinds of table accept the following filters.
@@ -2513,7 +2791,9 @@ All tables support `records(TABLE)`, zero-based `index`, `.count`,
 row and adds the results modulo 2^64. Empty tables have sum zero. For
 example, `sum(parts, align(size, 512))` measures individually padded parts.
 
-**Generated sections and groups.** A loadable section can mix output
+### Generated sections and groups
+
+A loadable section can mix output
 statements with input descriptions. Here `.` and marks are run addresses,
 `.p` is the load address and `pad(ADDRESS)` fills to a run address.
 Checksum ranges also use run addresses. Integer fields may refer forward
@@ -2557,7 +2837,9 @@ equal keys. It preserves table order. The body sees the first row's fields,
 number. Marks in this body are indexed by group. Inside it,
 `records(group)` visits the members with their original table indices.
 
-**Sorted entries.** Use `[[sort_entries(SIZE, KEY)]]` on a loadable output
+### Sorted entries
+
+Use `[[sort_entries(SIZE, KEY)]]` on a loadable output
 section to sort its relocated bytes as fixed-size entries. For example,
 `[[sort_entries(12, read32(0))]] ranges { *(.ranges) };` sorts 12-byte
 records by their first 32-bit field. SIZE must be positive and divide the
@@ -2568,7 +2850,9 @@ a byte offset within the entry, in target byte order. A read or fixup
 cannot cross an entry boundary. A PC-relative relocation in a sorted
 section is an error. Fixup addresses follow their entries.
 
-**Link scopes.** `link NAME ("layout.ld");` links the `NAME=FILE` inputs
+### Link scopes
+
+`link NAME ("layout.ld");` links the `NAME=FILE` inputs
 using that GNU or image layout in a separate symbol namespace. A script
 can contain both images and scopes. The top-level images place inputs
 whose command-line groups do not name a scope. Use `-L` for the linker
@@ -2596,7 +2880,9 @@ writes its map from the same link. Scope, image, and output names share a
 namespace. Plain `-o FILE` and `-Map FILE` select the top-level image link
 when the script has one.
 
-**GNU linker scripts.** The accepted commands are `SECTIONS`, `MEMORY` (with
+### GNU linker scripts
+
+The accepted commands are `SECTIONS`, `MEMORY` (with
 region attributes `R`, `W`, `X`, `A`, `I`, `L`, and `!`), `PHDRS`, `ENTRY`,
 `INCLUDE` (searched in the current directory, the `-L` and `SEARCH_DIR`
 directories, and the including script's directory; also inside output
@@ -2677,7 +2963,9 @@ format names. When reading binary input, select an ELF output with
 `--oformat` or `OUTPUT_FORMAT`. `CREATE_OBJECT_SYMBOLS` adds no symbols on
 ELF. `SPECIAL` requires no input filter on MIPS or AArch64.
 
-**Layout.** Addresses, load addresses, empty sections, and the location
+### Layout
+
+Addresses, load addresses, empty sections, and the location
 counter follow GNU ld. An omitted section still has an address for `ADDR`
 and `LOADADDR`, and its `SIZEOF` is zero. An output section that is empty before `.eh_frame`
 and `.pdr` editing is left out unless a `KEEP` input section or an
@@ -2753,7 +3041,9 @@ initializer and finalizer arrays, the GOT, data, and zero-filled storage.
 A `-r` link preserves RELA records and individual function sections for
 the final link.
 
-**Segments.** Without `PHDRS`, allocated sections share a loadable segment
+### Segments
+
+Without `PHDRS`, allocated sections share a loadable segment
 unless a section's load and virtual addresses differ by another amount, it
 overlaps the previous section or starts more than a page after its end, it
 holds data after a zero-filled section, or it is writable after read-only
@@ -2778,7 +3068,9 @@ exposes the merged note through `PT_GNU_PROPERTY`. In a BTI image, a
 range-extension veneer that would jump indirectly to an unmarked target
 jumps to a nearby `bti c` landing pad that branches directly to the target.
 
-**Static position-independent executables.** With `-pie` and static
+### Static position-independent executables
+
+With `-pie` and static
 inputs, the output is a position-independent executable (ELF type `ET_DYN`) that names no dynamic
 linker: the program or its loader adds the load address to the addresses
 the image holds, as static-pie startup code and Nintendo Switch homebrew
@@ -2800,7 +3092,14 @@ linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
 `PT_PHDR` when a load segment maps the header table. AArch64, PowerPC and x86-64 objects link this way.
 
-**Dynamic linking on x86-64 and AArch64.** Supply shared libraries by path, by `-l`, or
+### Dynamic linking on x86-64 and AArch64
+
+In a version script, `global:` and `local:` match link names by wildcard
+or quoted literal. Use named version nodes with optional inheritance
+or one anonymous node. `extern "C++"` blocks require demangling and
+are unsupported.
+
+Supply shared libraries by path, by `-l`, or
 through a GNU `INPUT` or `GROUP` script. A retained library's SONAME becomes
 its `DT_NEEDED` name when present. The linker uses the shared object's dynamic
 symbol table and records the required symbol versions. `-pie` selects a
@@ -2854,7 +3153,9 @@ protects the GOT with
 `PT_GNU_RELRO` and leaves lazy PLT slots writable. With `-z now` it
 protects the PLT slots too. A stack note can request an executable stack.
 
-**x86-64 indirect functions.** A call or function pointer to a defined
+### x86-64 indirect functions
+
+A call or function pointer to a defined
 `STT_GNU_IFUNC` uses a callable PLT entry backed by a writable GOT slot.
 Each `R_X86_64_IRELATIVE` record names the slot and gives the resolver
 address as its addend. Startup calls the resolver and stores its return
@@ -2862,12 +3163,16 @@ value in the slot before the program calls the function. The default
 static executable script supplies `__rela_iplt_start` and `__rela_iplt_end`
 when referenced. Static PIE exposes the records through `DT_JMPREL`.
 
-**Compressed debug sections.** For `SHF_COMPRESSED` input, `ld` expands
+### Compressed debug sections
+
+For `SHF_COMPRESSED` input, `ld` expands
 `ELFCOMPRESS_ZLIB` and `ELFCOMPRESS_ZSTD` sections to their original size
 and alignment before applying relocations. Both final and partial links
 write them uncompressed. Zstandard frames use dictionary-free compression.
 
-**Debugging data of removed code.** In a final ELF link, an absolute or
+### Debugging data of removed code
+
+In a final ELF link, an absolute or
 DTP-relative field of a nonallocated `.debug*` input section whose symbol is
 in a removed section (a duplicate COMDAT copy, a `/DISCARD/` match, or a
 section `--gc-sections` collects) holds a tombstone instead of an address,
@@ -2882,7 +3187,9 @@ In other nonallocated sections an absolute field keeps its addend alone.
 `-z 'dead-reloc-in-nonalloc=.debug_*=0'` stores 0 for consumers that expect
 it. Sections from COFF objects take no tombstones.
 
-**Unwind tables.** The input sections of the `.eh_frame` output section are
+### Unwind tables
+
+The input sections of the `.eh_frame` output section are
 edited as GNU ld edits them: an FDE whose function is in a removed section
 (a duplicate COMDAT copy, a `/DISCARD/` match, or a section `--gc-sections`
 collects) or whose address range is empty is dropped, CIEs that no remaining
@@ -2899,7 +3206,9 @@ overlap are an error. An `.eh_frame` section the linker cannot read stays
 whole, with a warning, and the header then omits its table. `-r` edits
 unwind tables the same way, without sharing CIEs.
 
-**MIPS.** `ld` applies `R_MIPS_16`, `_32`, `_64`, `_26`, `_HI16`, `_LO16`,
+### MIPS
+
+`ld` applies `R_MIPS_16`, `_32`, `_64`, `_26`, `_HI16`, `_LO16`,
 `_GPREL16`, `_GPREL32`, `_LITERAL`, `_PC16`, `_PC32`, the Release 6
 `_PC21_S2`, `_PC26_S2`, `_PC18_S3`, `_PC19_S2`, `_PCHI16`, `_PCLO16`, `_HIGHER`, and
 `_HIGHEST`, the n64 combinations with `R_MIPS_64` and with `R_MIPS_SUB` and
@@ -2963,7 +3272,9 @@ IRIX-compatible formats (all but the `ts` emulations and `trad` formats)
 `.reginfo` has an entry size of 1, and in their ELF32 forms the symbol
 table's `sh_info` counts only the section symbols.
 
-**PowerPC.** `ld` applies `R_PPC_ADDR32`, `ADDR16` with its `_LO`, `_HI`, and
+### PowerPC
+
+`ld` applies `R_PPC_ADDR32`, `ADDR16` with its `_LO`, `_HI`, and
 `_HA` forms, `ADDR24`, `ADDR14`, `REL24`, `REL14`, `REL32`, `LOCAL24PC` and
 `PLTREL24`, which calls the function itself, the unaligned `UADDR32` and
 `UADDR16`, the hinted `_BRTAKEN` and `_BRNTAKEN` branches, and
@@ -2988,7 +3299,9 @@ the same nonzero register with `GOT_TPREL16` and `TLS` on the same symbol,
 loads read a thread pointer offset from the GOT. For debugger locations,
 `DTPREL32` (`symbol@dtprel`) uses the module bias of 0x8000.
 
-**AArch64.** `ld` applies `R_AARCH64_ABS64`, `ABS32`, `ABS16`, `PREL64`,
+### AArch64
+
+`ld` applies `R_AARCH64_ABS64`, `ABS32`, `ABS16`, `PREL64`,
 `PREL32`, `PREL16`, `ADR_PREL_LO21`, `ADR_PREL_PG_HI21` and its `_NC` form,
 `ADD_ABS_LO12_NC`, `LDST8_ABS_LO12_NC` to `LDST128_ABS_LO12_NC`, `CALL26`,
 `JUMP26`, `CONDBR19`, `TSTBR14`, `LD_PREL_LO19`, `MOVW_UABS_G0` to `G3` with
@@ -3039,7 +3352,9 @@ input section to a symbol other than a function, a branch to an undefined
 weak symbol, `CONDBR19`, and `TSTBR14` take no veneer. Output header flags
 are 0, the page size is 64 KiB, and objects must be little-endian ELF64.
 
-**Other rules.** Relocation-free `SHF_MERGE` sections of one output section
+### Other rules
+
+Relocation-free `SHF_MERGE` sections of one output section
 are merged as GNU ld merges them: one copy of each string or constant, and
 strings that end other strings share their tails. `--gc-sections` keeps the
 entry, `-u`, and `EXTERN` roots, `KEEP` sections, sections whose
@@ -3128,6 +3443,8 @@ with `-target`, `-march`, or `-mprofile` to inspect another configuration.
 
 | Option | Lists |
 | --- | --- |
+| `--help`, `--version` | Usage or version and default target. Also available in `cpp`. |
+| `-v` | Compilation stages on standard error. |
 | `--print-targets` | Compiled-in architectures and their triples. |
 | `--print-profiles`, `--print-abis` (`-mabi=help`), `--print-manglings`, `--print-optimizations`, `--print-models` | Model entries. |
 | `--print-model-entry=KIND:NAME` | Write the resolved entry as reloadable model source. Select its architecture with `-target`. Repeat to print several entries in order. |
@@ -3139,7 +3456,15 @@ with `-target`, `-march`, or `-mprofile` to inspect another configuration.
 | `--print-keywords`, `--print-builtins`, `--print-attributes` | The language surface. |
 | `--print-features` | Language features and the enabled or disabled state of each target extension and CPU fact. Query a listed name with `$::has_feature($::feature::NAME)`. CPU facts come from the resolved `-march` CPU, including its inherited features. |
 | `--print-registers` | Target register names. |
-| `--print-instructions` | The machine-instruction built-ins with their feature gates and whether they are privileged or volatile, then, for a target whose instruction table models give, each instruction form: `MNEMONIC OPERANDS  [FEATURES]` (the features of which the form needs one, then `!NAME` for each it excludes), `alias of NAME` or `macro` where it is one, its built-in or `no built-in (REASON)`, and `source: FILE:LINE`. |
+| `--print-instructions` | Built-ins, features, privilege and volatility. Models with instruction tables also list the forms below. |
+| `--print-machine-after=NAME[,NAME...]` | [Machine IR](#machine-ir) at the chosen passes. |
+| `--print-inlining` | [Inlining decisions and sizes](#inlining-decisions-and-sizes). |
+| `--print-call-interfaces` | [Direct call interfaces](#direct-call-interfaces). |
+
+An instruction form gives `MNEMONIC OPERANDS [FEATURES]`, an optional
+`alias of NAME` or `macro`, the built-in or `no built-in (REASON)`
+and `source: FILE:LINE`. One listed feature suffices. `!NAME` excludes a
+feature.
 
 ### Machine IR
 
