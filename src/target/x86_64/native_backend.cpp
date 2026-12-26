@@ -21704,13 +21704,22 @@ private:
         const auto floating_pointer = [](const machine::Instruction& instruction) {
             return instruction.opcode == Opcode::FpointerLoad || instruction.opcode == Opcode::FpointerStore;
         };
+        // The packed shift expansion uses SIMD registers even when
+        // its vectors have homes. Keep the GPR reservations for scalar
+        // lane expansion and for folded addresses.
+        const auto packed_shift = [&](const machine::Instruction& instruction) {
+            const auto op = instruction.opcode;
+            if ((op != Opcode::Vshl && op != Opcode::VshrS && op != Opcode::VshrU) ||
+                instruction.may_load || instruction.defs.size() != 1) return false;
+            return integer_operation_width(subtarget_, options_, instruction, vector_shape(instruction)) != 0;
+        };
         const auto safe_without_extra_integer_scratch =
             [&](const machine::Instruction& instruction) {
                 if (instruction.kind != machine::InstructionKind::Target) {
                     return true;
                 }
                 const auto& opcode = instruction.opcode;
-                if (floating_pointer(instruction) ||
+                if (floating_pointer(instruction) || packed_shift(instruction) ||
                     opcode == Opcode::ScalarMove || opcode == Opcode::ExtractField || fixed_arithmetic(opcode) ||
                     !three_operand_shift(opcode).empty()) return true;
                 const auto base = binary_base_opcode(opcode);
@@ -21887,7 +21896,7 @@ private:
         };
         const auto leaf_scratch_free =
             [&](const machine::Instruction& instruction) {
-                if (floating_pointer(instruction)) return true;
+                if (floating_pointer(instruction) || packed_shift(instruction)) return true;
                 if (has_operand_of_class(
                         instruction, machine::VirtualRegisterClass::Memory)) {
                     return false;

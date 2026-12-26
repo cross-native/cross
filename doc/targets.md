@@ -533,6 +533,8 @@ a const-qualified object. Fixed vectors also accept `i128` and `u128` lanes.
 Operations on these lanes use the scalar 128-bit integer sequences, and the
 ABI carries their vector representation like any fixed vector of the same
 size.
+With AVX2, per-lane shifts of 32-bit integers can keep their operands and
+results in vector registers without reserving integer scratch registers.
 Sixteen-byte unsigned vectors use packed shifts and packed division when
 the operands and quotient fit in byte lanes. At speed goals,
 `-fvector-combine` can build integer lanes that differ from one broadcast

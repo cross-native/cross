@@ -81,6 +81,10 @@ static u8 left[128], right[128], output[128];
     for (uptr i = 0; i < n; ++i) d[i] = (u8)(((u32)a[i] + 256u32) >> 2);
 }
 
+[[noinline]] global void shift_lanes(u32 *d, const u32 *a, const u32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[i] << b[i];
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -259,6 +263,9 @@ global i32 test_main() {
     }
     promoted_right(actual, left, 127);
     for (u32 i = 0; i < 127; ++i) if (actual[i] != (u8)((left[i]+256) >> 2)) return 33;
+    for (u32 i = 0; i < 128; ++i) b[i] = (31u32 - i) & 31u32;
+    shift_lanes(d, a, b, 125);
+    for (u32 i = 0; i < 125; ++i) if (d[i] != (a[i] << b[i])) return 34;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)
