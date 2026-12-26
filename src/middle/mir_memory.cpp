@@ -787,9 +787,7 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
         if (value.kind == ValueKind::SlotAddress && value.slot) {
             pointee[value.id.value] = value.slot->value;
             addresses.push_back(value.id);
-        } else if ((value.kind == ValueKind::IndexedAddress ||
-                    (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret)) &&
-                   !value.operands.empty()) {
+        } else if (pointer_arithmetic(value, module)) {
             address_users[value.operands[0].value].push_back(value.id);
         }
     }
@@ -819,10 +817,9 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
         const bool compared = value.kind == ValueKind::Binary &&
                               value.binary >= BinaryOperation::Equal;
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
-            const bool address = index == 0 &&
-                (access || value.kind == ValueKind::IndexedAddress ||
-                 (value.kind == ValueKind::Cast &&
-                  value.cast == CastOperation::Reinterpret));
+            // Converting to an integer captures the address even if a
+            // later call has no pointer parameter for it.
+            const bool address = index == 0 && (access || pointer_arithmetic(value, module));
             // A call's operands repeat its argument values, which the
             // arguments below account for.
             const bool argument = value.kind == ValueKind::Call &&

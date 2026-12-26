@@ -98,6 +98,20 @@ global uptr encoded;
     return *p - before;
 }
 
+// A callee can use or return an integer argument as an address.
+[[noinline]] global void write_at(uptr address, u32 value) { *(u32 *)address = value; }
+[[noinline]] global uptr pass_address(uptr address) { return address; }
+[[noinline]] global u32 integer_argument(u32 value) {
+    u32 cell = 3u32;
+    write_at((uptr)&cell, value);
+    return cell;
+}
+[[noinline]] global u32 integer_result(u32 value) {
+    u32 cell = 3u32;
+    *(u32 *)pass_address((uptr)&cell) = value;
+    return cell;
+}
+
 // Both inputs and the previously computed sum arrive through PHIs.
 [[noinline]] global f32 sum_at_join(bool choose, f32 *p) {
     f32 x, y, prior;
@@ -131,6 +145,8 @@ global u32 test_entry() {
     f32 values[4] = {1.0f32, 2.0f32, 4.0f32, 8.0f32};
     if ($::runtime(sum_at_join((bool)1u32, values)) != 3.0f32 || observed[0] != 3.0f32 ||
         $::runtime(sum_at_join((bool)0u32, values)) != 12.0f32 || observed[0] != 12.0f32) return 9u32;
+    if ($::runtime(integer_argument(37u32)) != 37u32) return 10u32;
+    if ($::runtime(integer_result(41u32)) != 41u32) return 11u32;
     return 0u32;
 }
 
