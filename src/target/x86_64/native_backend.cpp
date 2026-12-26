@@ -16435,7 +16435,8 @@ private:
                  ++index) {
                 auto& address = block.instructions[index];
                 if ((address.opcode == Opcode::ShrUImm || address.opcode == Opcode::AndImm ||
-                     address.opcode == Opcode::Zext) && address.defs.size() == 1 &&
+                     address.opcode == Opcode::Zext || address.opcode == Opcode::Sext ||
+                     address.opcode == Opcode::MulImm) && address.defs.size() == 1 &&
                     address.defs.front().kind == machine::RegisterKind::Virtual)
                     definitions[address.defs.front().id] = index;
                 const auto* scale = address.opcode == Opcode::IndexedAddress &&
@@ -16445,11 +16446,31 @@ private:
                     ? std::get_if<machine::ImmediateOperand>(
                           &address.operands[2])
                     : nullptr;
-                if (!scale || scale->high != 0 || scale->value <= 8 ||
-                    !std::has_single_bit(scale->value) ||
+                if (!scale || scale->high != 0 || !std::has_single_bit(scale->value) ||
                     scale->value > (std::uint64_t{1} << 30U) ||
                     address.uses[1].kind != machine::RegisterKind::Virtual ||
                     address.uses[1].mode.bits != 64) {
+                    continue;
+                }
+                // An unsigned byte or word times a legal scale still
+                // fits in a signed dword. Move the multiply past the
+                // extension and into the address. An arbitrary dword
+                // could wrap or change sign before it is widened.
+                if (scale->value <= 8) {
+                    auto* wide = single(address.uses[1], Opcode::Sext);
+                    if (!wide) wide = single(address.uses[1], Opcode::Zext);
+                    auto* mul = wide && wide->uses.front().mode == machine::i32
+                        ? single(wide->uses.front(), Opcode::MulImm) : nullptr;
+                    auto* narrow = mul ? single(mul->uses.front(), Opcode::Zext) : nullptr;
+                    if (!narrow || narrow->uses.front().mode.bits > 16) continue;
+                    const auto factor = std::get<machine::ImmediateOperand>(mul->operands.back());
+                    if (factor.high || !std::has_single_bit(factor.value) || factor.value > 8 / scale->value)
+                        continue;
+                    wide->opcode = Opcode::Zext;
+                    wide->uses.front() = mul->uses.front();
+                    wide->operands.front() = mul->operands.front();
+                    rescaled[wide->defs.front().id] = true;
+                    address.operands[2] = immediate_operand(scale->value * factor.value, 0, machine::i64);
                     continue;
                 }
                 // Absorb the part of a stride above the largest SIB scale
@@ -16709,12 +16730,11 @@ private:
                     (indexed_load &&
                      (consumer.defs.size() != 1 ||
                       consumer.uses.size() < 2 ||
-                      (consumer.operands.size() != 2 &&
-                       consumer.operands.size() != 3))) ||
+                      consumer.operands.size() < 2 || consumer.operands.size() > 4)) ||
                     (indexed_store &&
                      (!consumer.defs.empty() ||
                       consumer.uses.size() != 3 ||
-                      consumer.operands.size() != 4)) ||
+                      consumer.operands.size() < 4 || consumer.operands.size() > 5)) ||
                     consumer.uses[1].kind !=
                         machine::RegisterKind::Virtual) {
                     continue;
@@ -16778,7 +16798,7 @@ private:
                 const auto* explicit_scale = indexed_store
                     ? std::get_if<machine::ImmediateOperand>(
                           &consumer.operands[3])
-                    : consumer.operands.size() == 3
+                    : consumer.operands.size() >= 3
                         ? std::get_if<machine::ImmediateOperand>(
                               &consumer.operands[2])
                         : nullptr;
@@ -16800,8 +16820,19 @@ private:
                     continue;
                 }
                 const __int128 elements = static_cast<std::int64_t>(immediate->value);
-                const auto displacement = (additive.opcode == Opcode::SubImm ? -elements : elements) *
-                                          static_cast<__int128>(scale->value);
+                auto displacement = (additive.opcode == Opcode::SubImm ? -elements : elements) *
+                                    static_cast<__int128>(scale->value);
+                // A fused address can already have a displacement,
+                // including an explicit zero for a non-natural scale.
+                const auto slot = indexed_store ? 4U : 3U;
+                if (consumer.operands.size() > slot) {
+                    const auto* offset = std::get_if<machine::ImmediateOperand>(&consumer.operands[slot]);
+                    if (!offset || offset->high) continue;
+                    displacement += static_cast<std::int64_t>(offset->value);
+                    // Repeating a four-byte displacement across several
+                    // lanes can cost more than a shared base adjustment.
+                    if (displacement < -128 || displacement > 127) continue;
+                }
                 if (displacement > std::numeric_limits<std::int32_t>::max() ||
                     displacement < std::numeric_limits<std::int32_t>::min()) {
                     continue;
@@ -16811,6 +16842,7 @@ private:
                 if (!explicit_scale) {
                     consumer.operands.push_back(implicit_scale);
                 }
+                if (consumer.operands.size() > slot) consumer.operands.pop_back();
                 consumer.operands.push_back(machine::ImmediateOperand{
                     static_cast<std::uint64_t>(static_cast<std::int64_t>(displacement)), 0,
                     machine::i64, true});

@@ -140,8 +140,32 @@ static i32 check_loop() {
     return 0;
 }
 
+// A signed dword can wrap before the pointer-width extension.
+// A scaled unsigned word fits even at its maximum value.
+[[noinline, runtime_only]] global u32 biased_word(const u8 *p, const i32 *i) {
+    return *(const u32*)(p + ((iptr)(*i * 4) + 8));
+}
+
+[[noinline, runtime_only]] global u16 halfword(const u8 *p, const u16 *i) {
+    return *(const u16*)(p + (iptr)(*i * 2));
+}
+
+static i32 check_address() {
+    u32 dwords[4] = {41, 42, 43, 44};
+    u16 words[3] = {0, 255, 65535};
+    i32 index = -1;
+    if (biased_word((const u8*)dwords, &index) != 42) return 1;
+    index = 0x40000001;
+    if (biased_word((const u8*)dwords, &index) != 44) return 2;
+    u16 half = 2;
+    if (halfword((const u8*)words, &half) != 65535) return 3;
+    half = 1;
+    return halfword((const u8*)words, &half) != 255;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
+    if (check_address()) return 35;
     if (check_loop()) return 34;
     u64 a[2] = {0u64, 7u64};
     u64 b[2] = {4u64, 13u64};

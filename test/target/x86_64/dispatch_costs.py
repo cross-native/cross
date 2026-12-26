@@ -42,6 +42,10 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         assert "(%rsp)" not in before.rstrip().splitlines()[-1], body("accumulate")
         assert "(%rsp)" not in after.splitlines()[1], body("accumulate")
     if flags == ["-O2"]:
+        wide = body("biased_word")
+        assert "movslq" in wide and "8(%" in wide and "addq" not in wide, wide
+        narrow = body("halfword")
+        assert ",2)" in narrow and "movslq" not in narrow and "shll" not in narrow, narrow
         leaf = asm.split("_pick:\n", 1)[1].split(".size ", 1)[0]
         assert not re.search(r"movq\s+%\w+, %\w+", leaf), leaf
     if flags[0] == "-O2" and "-fno-register-allocation" not in flags:
