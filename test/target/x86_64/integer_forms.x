@@ -166,3 +166,17 @@ global void volatile_output(Fields *p) {
 global void wide_left(Fields *p) { p->tag = (u8)((u64)p->tag << 32); }
 global void wide_right(Fields *p) { p->code = (u16)((u64)p->code >> 33); }
 global void wide_literal(Fields *p) { p->count = 0x100000003u64; }
+
+global i32 guarded_arms(Fields *p, i32 mode) {
+    if (mode < 0) return mode;
+    if (mode == 0) {
+        p->tag = 1;
+        i32 n = 91;
+        p->count = 73;
+        return observe(&n) + 11;
+    }
+    p->tag = 2;
+    i32 m = 91;
+    p->count = 73;
+    return observe(&m) + 11;
+}

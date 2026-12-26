@@ -1050,6 +1050,41 @@ bool allocated_crossjump_test() {
     auto incompatible = make();
     incompatible.virtual_register_assignments[4] = machine::PhysicalRegisterId{9};
     ok &= expect(!native::crossjump_allocated_tails(incompatible, policy), "different PHI-edge storage must prevent sharing");
+    const auto slots = [&] {
+        auto f = make();
+        for (std::uint32_t i = 0; i < 2; ++i) {
+            machine::StackSlot slot;
+            slot.id = {i};
+            slot.size = slot.alignment = 8;
+            slot.frame_offset = 16;
+            slot.spill_for = machine::VirtualRegisterId{1 + 2 * i};
+            f.virtual_register_assignments[slot.spill_for->value].reset();
+            f.stack_slots.push_back(slot);
+            auto& store = f.blocks[i + 1].instructions[1];
+            store.may_store = true;
+            store.operands.push_back(machine::StackSlotOperand{slot.id, 0});
+        }
+        return f;
+    };
+    auto same_slot = slots();
+    ok &= expect(!native::crossjump_allocated_tails(same_slot, policy), "unfinalized homes stay distinct");
+    policy.final_storage = true;
+    ok &= expect(native::crossjump_allocated_tails(same_slot, policy), "stores to the same frame offset may share");
+    auto different_slot = slots();
+    different_slot.stack_slots[1].frame_offset = 24;
+    ok &= expect(!native::crossjump_allocated_tails(different_slot, policy), "distinct spill offsets must not share");
+    auto edges = make();
+    for (std::uint32_t i = 1; i <= 2; ++i) {
+        auto copy = target(22, {reg(5)}, {reg(i == 1 ? 2 : 4)});
+        edges.blocks[i].edge_programs.push_back({machine::BlockId{3}, {copy}});
+    }
+    auto different_edge = edges;
+    different_edge.blocks[2].edge_programs.front().instructions.front().opcode = 23;
+    ok &= expect(!native::crossjump_allocated_tails(different_edge, policy), "distinct edge programs must not share");
+    ok &= expect(native::crossjump_allocated_tails(edges, policy) && edges.blocks.size() == 5 &&
+                 edges.blocks[4].edge_programs.size() == 1 && edges.blocks[1].edge_programs.empty() &&
+                 edges.blocks[2].edge_programs.empty(), "only the shared tail should run the edge copies");
+    policy.final_storage = false;
     auto split_call = make();
     split_call.blocks[1].instructions[2].live_across_call = {reg(0)};
     ok &= expect(!native::crossjump_allocated_tails(split_call, policy), "implicit split homes must not merge");

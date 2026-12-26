@@ -952,25 +952,55 @@ bool duplicate_branch_blocks(machine::Function& function,
 
 namespace {
 
-machine::Register allocated_register(const machine::Function& function,
-                                      machine::Register reg) {
-    if (reg.kind == machine::RegisterKind::Virtual &&
-        reg.id < function.virtual_register_assignments.size()) {
-        if (const auto color = function.virtual_register_assignments[reg.id])
-            return machine::Register::physical_register(*color, reg.mode);
+// Names of storage after allocation: the register of a value, and otherwise
+// one value or slot for all that have the same place in the frame.
+class AllocatedStorage {
+public:
+    AllocatedStorage(const machine::Function& function, bool final_storage) : function_(function) {
+        if (!final_storage) return;
+        homes_.resize(function.virtual_registers.size());
+        std::unordered_map<std::int32_t, machine::StackSlotId> slots;
+        std::unordered_map<std::int32_t, std::uint32_t> values;
+        for (const auto& slot : function.stack_slots) {
+            if (!slot.frame_offset || slot.elided || slot.address_home) continue;
+            const auto [first, added] = slots.emplace(*slot.frame_offset, slot.id);
+            if (!added) slots_.emplace(slot.id.value, first->second);
+            if (slot.spill_for && slot.spill_for->value < homes_.size() && !homes_[slot.spill_for->value])
+                homes_[slot.spill_for->value] = values.emplace(*slot.frame_offset, slot.spill_for->value).first->second;
+        }
     }
-    return reg;
-}
 
-bool same_allocated_instruction(const machine::Function& function,
-                                machine::Instruction left,
+    [[nodiscard]] machine::Register operator()(machine::Register reg) const {
+        if (reg.kind != machine::RegisterKind::Virtual) return reg;
+        if (reg.id < function_.virtual_register_assignments.size()) {
+            if (const auto color = function_.virtual_register_assignments[reg.id])
+                return machine::Register::physical_register(*color, reg.mode);
+        }
+        if (reg.id < homes_.size() && homes_[reg.id])
+            return machine::Register::virtual_register({*homes_[reg.id]}, reg.mode);
+        return reg;
+    }
+
+    [[nodiscard]] machine::StackSlotId operator()(machine::StackSlotId slot) const {
+        const auto found = slots_.find(slot.value);
+        return found == slots_.end() ? slot : found->second;
+    }
+
+private:
+    const machine::Function& function_;
+    std::vector<std::optional<std::uint32_t>> homes_;
+    std::unordered_map<std::uint32_t, machine::StackSlotId> slots_;
+};
+
+bool same_allocated_instruction(const AllocatedStorage& storage, machine::Instruction left,
                                 machine::Instruction right) {
     const auto normalize = [&](machine::Instruction& value) {
         for (auto* regs : {&value.defs, &value.uses, &value.clobbers})
-            for (auto& reg : *regs) reg = allocated_register(function, reg);
-        for (auto& operand : value.operands)
-            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand))
-                reg->value = allocated_register(function, reg->value);
+            for (auto& reg : *regs) reg = storage(reg);
+        for (auto& operand : value.operands) {
+            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand)) reg->value = storage(reg->value);
+            else if (auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) slot->slot = storage(slot->slot);
+        }
     };
     normalize(left);
     normalize(right);
@@ -1000,7 +1030,9 @@ bool same_allocated_instruction(const machine::Function& function,
         left.result_composition == right.result_composition &&
         left.may_load == right.may_load && left.may_store == right.may_store &&
         left.has_side_effects == right.has_side_effects &&
-        left.must_tail == right.must_tail;
+        left.must_tail == right.must_tail && left.tail_transfer == right.tail_transfer &&
+        left.noreturn_call == right.noreturn_call && left.fixed_arguments == right.fixed_arguments &&
+        left.deferred_frame_restore == right.deferred_frame_restore;
 }
 
 } // namespace
@@ -1013,6 +1045,7 @@ void share_rare_tails(CrossjumpPolicy& policy, const machine::Function& function
 
 bool crossjump_allocated_tails(machine::Function& function,
                                const CrossjumpPolicy& policy) {
+    const AllocatedStorage storage(function, policy.final_storage);
     std::unordered_set<std::uint32_t> address_taken;
     for (const auto& label : function.labels) address_taken.insert(label.block.value);
     for (const auto& table : function.jump_tables) {
@@ -1024,7 +1057,8 @@ bool crossjump_allocated_tails(machine::Function& function,
             address_taken.contains(id.value) || (policy.is_addressable && policy.is_addressable(id));
     };
     const auto eligible = [&](const machine::Instruction& value) {
-        return !policy.is_phi(value) && !value.patch && !value.frame_effect &&
+        return !policy.is_phi(value) && !value.patch && !value.frame_effect && !value.delay_slot &&
+            !value.local_program && value.frame_unwind.empty() &&
             value.constraints.empty() && value.live_across_call.empty() &&
             policy.eligible(value);
     };
@@ -1046,29 +1080,38 @@ bool crossjump_allocated_tails(machine::Function& function,
         if (key) peers[*key].erase(id.value);
         key.reset();
         const auto& block = function.blocks[id.value];
-        // A shared suffix would also have to execute identical edge copies.
-        if (!block.reachable || block.instructions.empty() || !block.edge_programs.empty() ||
-            (policy.shares && !policy.shares(id))) return;
+        if (!block.reachable || block.instructions.empty() || (policy.shares && !policy.shares(id))) return;
         const auto kind = block.instructions.back().kind;
         if (kind != machine::InstructionKind::Branch &&
             kind != machine::InstructionKind::ConditionalBranch &&
             kind != machine::InstructionKind::Return) return;
+        // The copies of a block's only edge are part of its tail.
+        if (!block.edge_programs.empty() &&
+            (!policy.final_storage || block.edge_programs.size() != 1 ||
+             kind != machine::InstructionKind::Branch)) return;
         Key suffix{block.successors.size()};
         for (const auto next : block.successors) suffix.push_back(next.value);
         unsigned cost = 0;
-        for (auto i = block.instructions.rbegin(); i != block.instructions.rend(); ++i) {
-            if (!eligible(*i)) return;
-            suffix.push_back(static_cast<unsigned>(i->kind));
-            suffix.push_back(i->opcode.value);
-            suffix.push_back(i->operands.size());
-            for (const auto& operand : i->operands) {
+        const auto add = [&](const machine::Instruction& value) {
+            if (!eligible(value)) return false;
+            suffix.push_back(static_cast<unsigned>(value.kind));
+            suffix.push_back(value.opcode.value);
+            suffix.push_back(value.operands.size());
+            for (const auto& operand : value.operands) {
                 suffix.push_back(operand.index());
                 if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand))
-                    suffix.push_back(allocated_register(function, reg->value).id);
+                    suffix.push_back(storage(reg->value).id);
                 else if (const auto* imm = std::get_if<machine::ImmediateOperand>(&operand))
                     suffix.push_back(imm->value);
             }
-            cost += policy.instruction_cost(*i);
+            cost += policy.instruction_cost(value);
+            return true;
+        };
+        for (const auto& program : block.edge_programs)
+            for (const auto& copy : program.instructions)
+                if (!add(copy)) return;
+        for (auto i = block.instructions.rbegin(); i != block.instructions.rend(); ++i) {
+            if (!add(*i)) return;
             if (cost > policy.jump_cost) break;
         }
         if (cost <= policy.jump_cost && pinned(id)) return;
@@ -1092,7 +1135,7 @@ bool crossjump_allocated_tails(machine::Function& function,
     // A lone jump between the code that enters it and the code it leads to
     // costs nothing. Merged into another block it would become a jump.
     const auto lone_jump = [](const machine::Block& block) {
-        return block.instructions.size() == 1 &&
+        return block.edge_programs.empty() && block.instructions.size() == 1 &&
             block.instructions.front().kind == machine::InstructionKind::Branch;
     };
     const auto falls_through = [&](const machine::Block& block) {
@@ -1135,7 +1178,10 @@ bool crossjump_allocated_tails(machine::Function& function,
     bool changed = false;
     auto frequencies = policy.frequencies;
     std::vector<ReplacementMap> renamings;
-    while (!pending.empty()) {
+    // Common cheap suffixes can have many incompatible peers, each of
+    // which may require inspecting every incoming edge of a large join.
+    std::size_t budget = std::size_t{1} << 22;
+    while (!pending.empty() && budget) {
         const auto a = *pending.begin();
         pending.erase(pending.begin());
         if (!keys[a]) continue;
@@ -1146,21 +1192,46 @@ bool crossjump_allocated_tails(machine::Function& function,
         for (auto peer = next; peer != group.end(); ++peer) {
             const auto b = *peer;
             const auto& right = function.blocks[b];
+            std::size_t work = 1 + std::min(left.instructions.size(), right.instructions.size());
+            if (!left.edge_programs.empty()) work += left.edge_programs.front().instructions.size();
+            for (const auto successor : left.successors) {
+                const auto& join = function.blocks[successor.value];
+                work += join.instructions.size();
+                for (const auto& op : join.instructions)
+                    if (policy.is_phi(op)) work += op.operands.size();
+            }
+            if (work > budget) {
+                budget = 0;
+                break;
+            }
+            budget -= work;
             if (!right.reachable || right.instructions.empty() ||
                 std::find(left.successors.begin(), left.successors.end(), right.id) != left.successors.end() ||
                 std::find(right.successors.begin(), right.successors.end(), left.id) != right.successors.end()) continue;
             // One shared outgoing edge must perform the same PHI copies
             // whichever predecessor reaches the shared tail.
+            const auto* copies = left.edge_programs.empty() ? nullptr : &left.edge_programs.front().instructions;
+            const auto* others = right.edge_programs.empty() ? nullptr : &right.edge_programs.front().instructions;
+            if ((copies == nullptr) != (others == nullptr) || (copies && !std::ranges::equal(*copies, *others, [&](const auto& x, const auto& y) {
+                    return same_allocated_instruction(storage, x, y);
+                }))) continue;
             bool phis_match = true;
             for (auto successor : left.successors) {
                 for (const auto& phi : function.blocks[successor.value].instructions) {
                     if (!policy.is_phi(phi)) continue;
+                    // A copy that forms a constant does not read the PHI's input.
+                    if (copies && std::ranges::any_of(*copies, [&](const auto& copy) {
+                            return std::ranges::any_of(copy.defs, [&](auto reg) {
+                                return storage(reg).id == storage(phi.defs.front()).id &&
+                                       storage(reg).kind == storage(phi.defs.front()).kind;
+                            });
+                        })) continue;
                     std::optional<machine::Register> x, y;
                     for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
                         const auto edge = std::get<machine::BlockOperand>(phi.operands[i]).target;
                         const auto reg = std::get<machine::RegisterOperand>(phi.operands[i + 1]).value;
-                        if (edge == left.id) x = allocated_register(function, reg);
-                        if (edge == right.id) y = allocated_register(function, reg);
+                        if (edge == left.id) x = storage(reg);
+                        if (edge == right.id) y = storage(reg);
                     }
                     if (!x || x != y) phis_match = false;
                 }
@@ -1168,11 +1239,12 @@ bool crossjump_allocated_tails(machine::Function& function,
             if (!phis_match) continue;
             std::size_t length = 0;
             unsigned cost = 0;
+            if (copies) for (const auto& copy : *copies) cost += policy.instruction_cost(copy);
             while (length < left.instructions.size() && length < right.instructions.size()) {
                 const auto& x = left.instructions[left.instructions.size() - length - 1];
                 const auto& y = right.instructions[right.instructions.size() - length - 1];
                 if (!eligible(x) || !eligible(y) ||
-                    !same_allocated_instruction(function, x, y)) break;
+                    !same_allocated_instruction(storage, x, y)) break;
                 cost += policy.instruction_cost(x);
                 ++length;
             }
@@ -1224,6 +1296,8 @@ bool crossjump_allocated_tails(machine::Function& function,
                 auto& x = kept[kept.size() - length + i];
                 const auto& y = removed[removed.size() - length + i];
                 x.may_access_frame |= y.may_access_frame;
+                x.may_trap |= y.may_trap;
+                x.is_volatile_access |= y.is_volatile_access;
                 if (x.call_probe && (x.call_probe != y.call_probe ||
                     x.inline_site != y.inline_site || x.probe_callee != y.probe_callee))
                     ambiguous_calls.push_back(i);
@@ -1244,6 +1318,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                 tail.prediction = function.blocks[host_index].prediction;
                 tail.origins = left.origins;
                 tail.origins.insert(tail.origins.end(), right.origins.begin(), right.origins.end());
+                tail.edge_programs = std::exchange(function.blocks[host_index].edge_programs, {});
                 auto& head = function.blocks[host_index].instructions;
                 tail.instructions.assign(head.end() - static_cast<std::ptrdiff_t>(length), head.end());
                 head.resize(head.size() - length);
@@ -1254,6 +1329,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                 positions.push_back(layout.insert(std::next(positions[host_index]), host));
             }
             auto& duplicate = function.blocks[other_index];
+            duplicate.edge_programs.clear();
             auto& prediction = function.blocks[host.value].prediction;
             if (prediction != duplicate.prediction) prediction.reset();
             duplicate.prediction.reset();

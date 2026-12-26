@@ -60,6 +60,9 @@ for level in ("-Os", "-Oz", "-O2", "-O3"):
             assert re.search(rf"\t{op}\s+[^\n]*\(%", body(code, name)), (name, body(code, name))
         assert re.search(r"\torl\s+\$-1, %eax", body(code, "minus_one"))
         assert body(code, "arms").count("$72,") == 1, body(code, "arms")
+        for text in (code, assembly(level, "-fno-shrink-wrap")):
+            arms = body(text, "guarded_arms")
+            assert arms.count("$91,") == 1 and arms.count("call") == 1, arms
         assert len(re.findall(r"\bset\w+", body(code, "bounded"))) == 1
         assert "xorl" not in body(code, "test_path"), body(code, "test_path")
         live = body(code, "live_condition")

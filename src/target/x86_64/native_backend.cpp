@@ -31688,14 +31688,10 @@ private:
         return target;
     }
 
-    bool share_allocated_tails(machine::Function& function, bool wide) {
-        if (!options_.crossjumping ||
-            (options_.optimize_for != OptimizationGoal::Size &&
-             options_.optimize_for != OptimizationGoal::MinimumSize) ||
-            !function.frame.program || function.frame.program->addresses->dynamic ||
-            std::ranges::any_of(function.blocks, &machine::Block::cold)) return false;
-
+    // The bytes that the epilogue takes before a return.
+    unsigned epilogue_bytes(const machine::Function& function) const {
         unsigned bytes = 0;
+        if (!function.frame.program) return bytes;
         for (const auto& op : function.frame.program->epilogue) {
             switch (decode_opcode(op.opcode)) {
             case Opcode::FramePop:
@@ -31706,11 +31702,6 @@ private:
                 bytes += std::in_range<std::int8_t>(op.frame_effect->stack_delta) ? 4U : 7U;
                 break;
             case Opcode::FrameCopy:
-                // Win64 recognizes an ADD or a frame-register LEA as
-                // stack deallocation in an epilogue, not a register MOV.
-                if (format_ == ObjectFormat::Coff) return false;
-                bytes += 3;
-                break;
             case Opcode::FrameRestore:
                 bytes += 3;
                 break;
@@ -31718,9 +31709,25 @@ private:
                 break;
             }
         }
+        return bytes;
+    }
+
+    bool share_allocated_tails(machine::Function& function, bool wide) {
+        if (!options_.crossjumping ||
+            (options_.optimize_for != OptimizationGoal::Size &&
+             options_.optimize_for != OptimizationGoal::MinimumSize) ||
+            !function.frame.program || function.frame.program->addresses->dynamic ||
+            std::ranges::any_of(function.blocks, &machine::Block::cold)) return false;
+
+        // Win64 requires an ADD or a frame-register LEA to release the stack.
+        if (format_ == ObjectFormat::Coff &&
+            std::ranges::any_of(function.frame.program->epilogue, [](const auto& op) {
+                return op.opcode == Opcode::FrameCopy;
+            })) return false;
+        const auto bytes = epilogue_bytes(function);
         // A branch to a return tail may require the full rel32 encoding.
         constexpr unsigned jump_bytes = 5;
-        const auto framed = machine::framed_blocks(function);
+        auto framed = machine::framed_blocks(function);
         std::vector<machine::BlockId> exits;
         for (const auto& block : function.blocks) {
             const auto& code = block.instructions;
@@ -31745,24 +31752,15 @@ private:
                 if (program.target) edge_destinations[program.target->value] = true;
         native::CrossjumpPolicy policy;
         policy.is_phi = phi_instruction;
+        policy.final_storage = true;
         policy.is_addressable = [&](machine::BlockId id) {
-            return id.value < edge_destinations.size() &&
-                (edge_destinations[id.value] || !framed[id.value]);
+            return id.value < edge_destinations.size() && edge_destinations[id.value];
         };
         policy.eligible = [&](const auto& op) {
             using K = machine::InstructionKind;
-            // In a shrink-wrapped function only the explicitly selected
-            // epilogues above guarantee the same frame state.
-            if (op.kind == K::Return || op.opcode == Opcode::LayoutReturn ||
-                op.opcode == Opcode::LayoutFrameExit) return true;
-            if (function.frame.prologue_block || op.tail_transfer || op.may_trap || op.is_volatile_access ||
-                !op.required_homes.empty() || op.spill_value || op.source_parameter) return false;
-            if (op.kind == K::Branch) return true;
-            if (op.kind == K::ConditionalBranch) return !flags_condition(op.condition_predicate).empty();
-            return op.kind == K::Target && (explicit_simd_form(op.opcode) ||
-                op.opcode == Opcode::RelocLeaq || op.opcode == Opcode::RelocMovl ||
-                op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarPointerStore ||
-                op.opcode == Opcode::ScalarIndexedLoad || op.opcode == Opcode::ScalarIndexedStore);
+            if (op.kind == K::Scratch || op.source_parameter || op.opcode == Opcode::LateLabel ||
+                op.opcode == Opcode::RelocLabel) return false;
+            return op.kind != K::ConditionalBranch || !flags_condition(op.condition_predicate).empty();
         };
         policy.condition_is_pure = [](const auto& op) { return !flags_condition(op.condition_predicate).empty(); };
         policy.instruction_cost = [&](const auto& op) {
@@ -31771,7 +31769,15 @@ private:
             return instruction_bytes(op);
         };
         policy.jump_cost = jump_bytes;
-        return native::crossjump_allocated_tails(function, policy);
+        // A tail runs either with the frame or without it.
+        bool changed = false;
+        for (const bool frame : {true, false}) {
+            if (std::ranges::find(framed, frame) == framed.end()) continue;
+            policy.shares = [&](machine::BlockId id) { return id.value >= framed.size() || framed[id.value] == frame; };
+            changed |= native::crossjump_allocated_tails(function, policy);
+            framed.resize(function.blocks.size(), frame);
+        }
+        return changed;
     }
 
     void select_block_transfer(machine::Function& function, const machine::Block& owner,

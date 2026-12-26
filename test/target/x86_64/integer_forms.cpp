@@ -47,6 +47,7 @@ void device(Fields*);
 void observed(Fields*, volatile uint64_t*);
 uint32_t fetch();
 int arms(Fields*, int);
+int guarded_arms(Fields*, int);
 int bounded(int, int, int);
 int guarded(int, int, int*);
 int test_path(int, int*);
@@ -107,6 +108,8 @@ int main() {
         device(&p);
         observed(&p, &p.count);
         assert(p.count == start - 26);
+        assert(guarded_arms(&p, i % 2) == 102 && p.tag == i % 2 + 1 && p.count == 73);
+        assert(guarded_arms(&p, -1) == -1 && p.count == 73);
         assert(arms(&p, i % 3) == 51 && p.tag == i % 3 + 1 && p.value == 27 && p.count == 72);
     }
     assert(flag_users(UINT64_MAX) == 2 && flag_users(0) == 1);

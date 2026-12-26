@@ -198,6 +198,8 @@ struct CrossjumpPolicy {
     MachineBlockPredicate is_addressable;
     // Whether a block may share its tail, by default every one.
     MachineBlockPredicate shares;
+    // Slot offsets and the instructions implementing edge copies are final.
+    bool final_storage{};
     std::function<unsigned(const machine::Instruction&)> instruction_cost;
     unsigned jump_cost{1};
     // Estimated executions by block. With them, the block that runs more
