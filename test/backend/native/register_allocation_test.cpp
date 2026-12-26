@@ -1328,6 +1328,26 @@ bool split_eviction_test() {
             ok &= expect(f.virtual_register_assignments[id].has_value(), "evicted values take other colors");
         }
     }
+    // A preserved register costs less to take from the other value
+    // than either value pays to split. An even eviction limit gives
+    // the register back to its first owner.
+    auto f = pressure_function(2, true);
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.evict_splits = true;
+    unsigned prices = 0;
+    policy.split_cost = [&](std::uint32_t, native::RegisterCandidate) {
+        ++prices;
+        return 4U;
+    };
+    auto problem = native::build_allocation_problem(f, file, policy);
+    problem.values[0].split_weight = problem.values[1].split_weight = 2;
+    (void)native::color_registers(f, file, {{0, 0, 0}}, policy, problem);
+    ok &= expect(f.virtual_register_assignments[0] == machine::PhysicalRegisterId{2} &&
+                 f.virtual_register_assignments[1] == machine::PhysicalRegisterId{0},
+                 "alternating evictions preserve the last coloring");
+    ok &= expect(prices && prices < 20, "skip repeated eviction pairs");
     return ok;
 }
 
