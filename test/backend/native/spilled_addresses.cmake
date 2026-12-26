@@ -3,7 +3,7 @@
 
 # Addresses that get no register are formed again on the cold paths that read
 # them, and never stored to the frame. At speed one read in every round of a
-# loop is formed ahead of it.
+# loop is formed ahead of it, and one read on an unlikely path is not.
 cmake_minimum_required(VERSION 3.20)
 
 foreach(required CC SOURCE OUTPUT TEST_ARCH)
@@ -50,5 +50,9 @@ foreach(level O2 O3 Os Oz)
     # At a size goal it may move to its only read.
     if(NOT count EQUAL 1 OR level MATCHES "[23]$" AND NOT text MATCHES "^\nweigh:\n[^:]*:\n[^:]*${formed}")
         message(FATAL_ERROR "-${level}: the address of the table is formed in the loop\n${text}")
+    endif()
+    body(watch text)
+    if(level MATCHES "[23]$" AND text MATCHES "^\nwatch:\n[^:]*:\n[^:]*string")
+        message(FATAL_ERROR "-${level}: the rare message holds a register in the loop\n${text}")
     endif()
 endforeach()

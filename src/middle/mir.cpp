@@ -24750,15 +24750,33 @@ bool move_loop_invariants(ManagedFunction& function,
             return value.kind == ValueKind::ConstantInteger ||
                    value.kind == ValueKind::ConstantFloating;
         };
+        // Without a register budget the address of a symbol has a price as
+        // well, two instructions, also after a cast or a constant offset.
+        const auto symbol = [&](ValueId id) -> const ManagedValue* {
+            if (subtarget.target().cost_model.register_pressure || !rematerializable_invariant(function, id))
+                return nullptr;
+            const auto* root = &function.values[id.value];
+            while (!root->operands.empty()) root = &function.values[root->operands[0].value];
+            return root->kind == ValueKind::GlobalAddress || root->kind == ValueKind::FunctionAddress ? root : nullptr;
+        };
+        // An argument takes a move from the preserved register anyway.
+        const auto passed = [&](const auto& self, ValueId id) -> bool {
+            if (!uses) uses.emplace(function);
+            return std::ranges::all_of(uses->uses(id), [&](const ValueUse& use) {
+                return use.user && (function.values[use.user->value].kind == ValueKind::Call ||
+                                    (symbol(*use.user) && self(self, *use.user)));
+            });
+        };
         const auto key = [](const ManagedValue& value) {
-            return std::tuple{value.type.value, value.integer, value.integer_high};
+            return std::tuple{value.type.value, value.integer, value.integer_high, value.kind,
+                              value.object ? value.object->value : 0U, value.callee ? value.callee->value : 0U};
         };
         std::map<decltype(key(ManagedValue{})), UInt128> formations;
         if (!calls.empty() && options.optimize_for == OptimizationGoal::Speed) {
             for (const auto id : moved) {
                 const auto& value = function.values[id.value];
-                if (!literal(value) || !safely_loop_invariant(value, function, hir_module, subtarget))
-                    continue;
+                if ((!literal(value) && symbol(id) != &value) ||
+                    !safely_loop_invariant(value, function, hir_module, subtarget)) continue;
                 if (!frequencies) {
                     const auto* record = sample_record(module, function, hir_module);
                     const auto head = record ? record->head : 0;
@@ -24784,19 +24802,21 @@ bool move_loop_invariants(ManagedFunction& function,
         }
         for (const auto id : moved) {
             const auto& value = function.values[id.value];
-            const auto formed = literal(value) ? formations.find(key(value)) : formations.end();
+            const auto* const root = literal(value) ? &value : symbol(id);
+            const auto formed = root ? formations.find(key(*root)) : formations.end();
             if (formed != formations.end()) {
                 const auto entries = (*frequencies)[loop.preheader.value];
                 const auto saved = std::min(entries, (*frequencies)[function.entry.value]);
                 const bool floating = value.kind == ValueKind::ConstantFloating;
-                const auto cost = subtarget.integer_constant_materialization_cost(
+                const auto cost = !literal(value) ? 2U : subtarget.integer_constant_materialization_cost(
                     {type_bits(hir_module, value.type), value.integer, value.integer_high,
                      !floating && signed_type(hir_module, value.type)}) + unsigned(floating);
+                const auto saving = cost - unsigned(!literal(value) && passed(passed, id));
                 // A call-preserved home adds a save and restore. A frame
                 // confined to this region need only pay when it is entered.
                 const auto setup = multiply(entries, cost);
                 const auto held = add(setup, multiply(saved, 2));
-                if (!(held < multiply(formed->second, cost))) continue;
+                if (!(held < multiply(formed->second, saving))) continue;
             }
             if (loads.contains(id.value)) {
                 optional_roots.push_back(id);

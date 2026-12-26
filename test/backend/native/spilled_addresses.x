@@ -37,6 +37,17 @@ static void (*volatile tell)(in const u8 *, in u32) = report;
     return a + b + c + d + e + f + g + h + k + l;
 }
 
+// Registers are free here, but a preserved one costs a save and a restore.
+[[noinline, runtime_only]] global u32 watch(in u32 *position) {
+    i32 rc = 0;
+    u32 sum = 0;
+    while ((rc = next(position)) > 0) {
+        if ($::expect(rc == 19, 0)) tell("rare message", sum);
+        sum += (u32)rc;
+    }
+    return sum;
+}
+
 static u32 weights[16] = {3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3};
 
 [[noinline]] static u32 mix(in u32 value) {
@@ -59,6 +70,9 @@ static u32 (*volatile mixed)(in u32) = mix;
 global u32 test_entry() {
     u32 position = 0;
     if (retry(&position, 21) != 4294912090u32 || position != 16 || reports != 1850072799u32) return 1;
+    position = 0;
+    reports = 0;
+    if (watch(&position) != 156 || reports != 1049) return 3;
     if (weigh(40) != 44936173u32) return 2;
     return 0;
 }
