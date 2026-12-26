@@ -26,6 +26,9 @@ for opts in (["-O2"], ["-Os"], ["-O3", *few], ["-Os", *few], ["-O2", "-fno-fold-
     cmd = [*args, *opts, source]
     text = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
     if len(opts) == 1:
+        for name in ("count_word", "read_word"):
+            assert re.search(r"212\(%\w+,%\w+,4\)", body(name)), body(name)
+            assert "$212" not in body(name)
         for name, op in (("bump", "incl|addl"), ("drop", "decq|subq"), ("add_byte", "addb"),
                          ("sub_word", "subw"), ("clear_bits", "andw"), ("set_bits", "orb"),
                          ("flip_bits", "xorq"), ("invert_word", "notl"), ("negate_word", "negl"),

@@ -30348,6 +30348,98 @@ private:
         op.clobbers.push_back(machine::Register::physical_register({src->storage_id}, machine::i64));
     }
 
+    // Selection may have reduced two displacements to one by turning a
+    // load and store into an update. Reconsider a single remaining use.
+    static bool fold_address_sum(const machine::Function& function, std::span<machine::Instruction> code,
+                                 std::size_t i, const std::vector<bool>& removed,
+                                 const std::vector<native::LiveSet>& after) {
+        using O = Opcode;
+        const auto& sum = code[i];
+        if (sum.defs.empty() || sum.patch || sum.frame_effect || sum.has_side_effects ||
+            sum.may_load || sum.may_store || !sum.clobbers.empty()) return false;
+        const auto dest = sum.defs.front();
+        if (dest.kind != machine::RegisterKind::Physical || dest.mode != machine::i64) return false;
+        auto base = dest;
+        std::optional<machine::Register> index;
+        unsigned scale = 1;
+        std::int64_t offset{};
+        if (sum.opcode == O::SimdAddq && sum.operands.size() == 2 &&
+            sum.operands.back() == register_operand(dest)) {
+            const auto* imm = std::get_if<machine::ImmediateOperand>(&sum.operands.front());
+            if (!imm) return false;
+            offset = static_cast<std::int64_t>(imm->value);
+        } else if (sum.opcode == O::FrameLea && sum.operands.size() == 2) {
+            const auto* address = std::get_if<machine::FrameAddressOperand>(&sum.operands.front());
+            if (!address) return false;
+            base = address->base;
+            offset = address->offset;
+        } else if ((sum.opcode == O::ScalarLeaqIndexed || sum.opcode == O::ScalarIndexedPointer) &&
+                   sum.operands.size() == 5 && std::holds_alternative<machine::RegisterOperand>(sum.operands[0])) {
+            base = std::get<machine::RegisterOperand>(sum.operands[0]).value;
+            index = std::get<machine::RegisterOperand>(sum.operands[1]).value;
+            scale = static_cast<unsigned>(std::get<machine::ImmediateOperand>(sum.operands[2]).value);
+            offset = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(sum.operands[3]).value);
+        } else return false;
+        if (!std::in_range<std::int32_t>(offset)) return false;
+        const auto same = [&](auto reg) { return register_unit(function, reg) == dest.id; };
+        for (auto k = i + 1; k < code.size() && k - i <= 12; ++k) {
+            if (removed[k]) continue;
+            auto& op = code[k];
+            if (op.kind != machine::InstructionKind::Target || op.patch || op.frame_effect) return false;
+            const auto use = std::ranges::find_if(op.uses, same);
+            if (use == op.uses.end()) {
+                if (sum.opcode == O::SimdAddq && reads_unit(function, op, flags_storage.value)) return false;
+                for (const auto* writes : {&op.defs, &op.clobbers})
+                    for (const auto reg : *writes)
+                        if (const auto id = register_unit(function, reg);
+                            id && (*id == dest.id || *id == base.id || (index && *id == index->id))) return false;
+                continue;
+            }
+            if (sum.opcode == O::SimdAddq && after[i].contains(flags_storage.value)) {
+                // INC and DEC preserve carry, which can die at the update.
+                if (after[k].contains(flags_storage.value) || !op.may_store ||
+                    !reads_unit(function, op, flags_storage.value)) return false;
+                bool step = false;
+                for (unsigned bits : {8U, 16U, 32U, 64U})
+                    step |= op.opcode == SimdSelection::step_form(bits, true) ||
+                            op.opcode == SimdSelection::step_form(bits, false);
+                if (!step) return false;
+            }
+            if ((!op.may_load && !op.may_store) || std::ranges::count_if(op.uses, same) != 1 ||
+                (after[k].contains(dest.id) && !std::ranges::any_of(op.defs, same))) return false;
+            const bool indexed = op.opcode == O::ScalarIndexedLoad || op.opcode == O::ScalarIndexedStore;
+            if (indexed || op.opcode == O::ScalarPointerLoad || op.opcode == O::ScalarPointerStore) {
+                if (use != op.uses.begin() || (indexed && index) || !integer_address(function, op, indexed)) return false;
+                const auto slot = op.uses.size() + indexed;
+                offset += pointer_displacement(op, slot);
+                if (!std::in_range<std::int32_t>(offset)) return false;
+                op.operands.resize(slot);
+                op.operands[0] = register_operand(base);
+                op.uses[0] = base;
+                if (index) {
+                    op.opcode = op.may_load ? O::ScalarIndexedLoad : O::ScalarIndexedStore;
+                    op.uses.insert(op.uses.begin() + 1, *index);
+                    op.operands.insert(op.operands.begin() + 1, register_operand(*index));
+                    op.operands.push_back(immediate_operand(scale, 0, machine::i64));
+                }
+                op.operands.push_back(immediate_operand(static_cast<std::uint64_t>(offset), 0, machine::i64, true));
+                return true;
+            }
+            if (index) return false;
+            for (auto& operand : op.operands) {
+                auto* address = std::get_if<machine::FrameAddressOperand>(&operand);
+                if (!address || address->base != dest) continue;
+                offset += address->offset;
+                if (!std::in_range<std::int32_t>(offset)) return false;
+                *address = {base, static_cast<std::int32_t>(offset)};
+                *use = base;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
     void compact_integer_forms(machine::Function& function) const {
         if (!options_.peephole2 && !options_.fold_memory_operands) return;
         const auto live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
@@ -30464,6 +30556,15 @@ private:
             }
             if (options_.fold_memory_operands) {
                 walk();
+                if (options_.combine_addresses) {
+                    bool changed = false;
+                    for (auto i = code.size(); i-- > 0;)
+                        if (!removed[i] && fold_address_sum(function, code, i, removed, after)) {
+                            discard(i);
+                            changed = true;
+                        }
+                    if (changed) walk();
+                }
                 for (std::size_t i = 0; i < code.size(); ++i) {
                     if (removed[i]) continue;
                     auto unneeded = options_.combine_addresses ? fold_symbol_address(

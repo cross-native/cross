@@ -51,3 +51,10 @@ global u64 partition(u64 *values, u64 size, u64 key) {
     return start;
 }
 global i32 cmp_multiple(i32 *p, i64 i, i32 x) { i32 y=p[i]; return y == x ? 1 : y; }
+
+struct Bank { u32 head[53]; u32 words[16]; };
+global void count_word(struct Bank *p, u16 i) { ++p->words[i]; }
+global u32 read_word(struct Bank *p, u16 i) { return p->words[i]; }
+global void update_pair(struct Bank *p, u64 i, u64 j) { ++p->words[i]; p->words[j] += 4; }
+global u32 *also_address(struct Bank *p, u64 i) { ++p->words[i]; return p->words; }
+global void update_selected(u32 *p, u64 i, u64 j) { p[i+53] = p[j+53] + 3; }

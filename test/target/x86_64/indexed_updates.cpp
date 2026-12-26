@@ -3,7 +3,13 @@
 #include <cassert>
 #include <cstdint>
 
+struct Bank { uint32_t head[53], words[16]; };
 extern "C" {
+void count_word(Bank*, uint16_t);
+uint32_t read_word(Bank*, uint16_t);
+void update_pair(Bank*, uint64_t, uint64_t);
+uint32_t* also_address(Bank*, uint64_t);
+void update_selected(uint32_t*, uint64_t, uint64_t);
 void bump(uint32_t*, uint32_t);
 void drop(uint64_t*, uint64_t);
 void add_byte(uint8_t*, uint64_t, uint8_t);
@@ -42,6 +48,16 @@ int cmp_multiple(int32_t*, int64_t, int32_t);
 }
 
 int main() {
+    Bank bank{};
+    count_word(&bank, 3);
+    assert(read_word(&bank, 3) == 1);
+    update_pair(&bank, 3, 3);
+    assert(also_address(&bank, 2) == bank.words);
+    assert(bank.words[2] == 1 && bank.words[3] == 6 && bank.head[3] == 0);
+    uint32_t buf[64] = {};
+    buf[55] = 12;
+    update_selected(buf, 1, 2);
+    assert(buf[54] == 15 && buf[55] == 12);
     uint8_t a[] = {7, 254, 33};
     uint16_t b[] = {12, 3, 45};
     uint32_t c[] = {5, 0xffffffff, 9, 23};

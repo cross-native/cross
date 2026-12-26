@@ -153,7 +153,13 @@ for flags in ([], ["--model=" + str(model), "-mtune=slow-jump"],
     test = asm.split("\nconstant:\n")[1].split("\n.size ")[0]
     assert "cmpb\t$0, 0(%rdi)" in test and test.index("jne") < test.index("$42"), test
     body = asm.split("\nwalk:\n")[1].split("\n.size ")[0]
-    assert body.count("leaq") == 2 and (body.index("leaq") < body.index("je")) == (len(flags) == 2), body
+    if len(flags) == 2:
+        assert body.count("leaq") == 2 and body.rindex("leaq") < body.index("je"), body
+    else:
+        # When the sum stays in the load's block the final LEA folds
+        # into the scale-eight address after scheduling.
+        assert body.count("leaq") == 1 and body.index("je") < body.index("leaq"), body
+        assert re.search(r"movq\s+\(%\w+,%\w+,8\)", body), body
     subprocess.run([*cmd, "-c", "-o", obj], check=True)
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
                     obj, "-o", exe], check=True)
