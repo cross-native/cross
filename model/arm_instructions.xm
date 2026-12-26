@@ -7,7 +7,7 @@
 instruction "and/reg" {
     architecture = "arm";
     mnemonic = "and";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0000 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -27,7 +27,7 @@ instruction "and/imm" {
 instruction "ands/reg" {
     architecture = "arm";
     mnemonic = "ands";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0000 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -47,7 +47,7 @@ instruction "ands/imm" {
 instruction "eor/reg" {
     architecture = "arm";
     mnemonic = "eor";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0001 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -67,7 +67,7 @@ instruction "eor/imm" {
 instruction "eors/reg" {
     architecture = "arm";
     mnemonic = "eors";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0001 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -87,7 +87,7 @@ instruction "eors/imm" {
 instruction "sub/reg" {
     architecture = "arm";
     mnemonic = "sub";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0010 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -107,7 +107,7 @@ instruction "sub/imm" {
 instruction "subs/reg" {
     architecture = "arm";
     mnemonic = "subs";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0010 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -127,7 +127,7 @@ instruction "subs/imm" {
 instruction "rsb/reg" {
     architecture = "arm";
     mnemonic = "rsb";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0011 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -147,7 +147,7 @@ instruction "rsb/imm" {
 instruction "rsbs/reg" {
     architecture = "arm";
     mnemonic = "rsbs";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0011 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -167,7 +167,7 @@ instruction "rsbs/imm" {
 instruction "add/reg" {
     architecture = "arm";
     mnemonic = "add";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0100 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -187,7 +187,7 @@ instruction "add/imm" {
 instruction "adds/reg" {
     architecture = "arm";
     mnemonic = "adds";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0100 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -207,7 +207,7 @@ instruction "adds/imm" {
 instruction "adc/reg" {
     architecture = "arm";
     mnemonic = "adc";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0101 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -227,7 +227,7 @@ instruction "adc/imm" {
 instruction "adcs/reg" {
     architecture = "arm";
     mnemonic = "adcs";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0101 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -247,7 +247,7 @@ instruction "adcs/imm" {
 instruction "sbc/reg" {
     architecture = "arm";
     mnemonic = "sbc";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0110 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -267,7 +267,7 @@ instruction "sbc/imm" {
 instruction "sbcs/reg" {
     architecture = "arm";
     mnemonic = "sbcs";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0110 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -287,7 +287,7 @@ instruction "sbcs/imm" {
 instruction "rsc/reg" {
     architecture = "arm";
     mnemonic = "rsc";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0111 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -307,7 +307,7 @@ instruction "rsc/imm" {
 instruction "rscs/reg" {
     architecture = "arm";
     mnemonic = "rscs";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 0111 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -327,7 +327,7 @@ instruction "rscs/imm" {
 instruction "tst/reg" {
     architecture = "arm";
     mnemonic = "tst";
-    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1000 1 rn:4 0000 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["apsr"];
@@ -347,7 +347,7 @@ instruction "tst/imm" {
 instruction "teq/reg" {
     architecture = "arm";
     mnemonic = "teq";
-    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1001 1 rn:4 0000 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["apsr"];
@@ -367,7 +367,7 @@ instruction "teq/imm" {
 instruction "cmp/reg" {
     architecture = "arm";
     mnemonic = "cmp";
-    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1010 1 rn:4 0000 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["apsr"];
@@ -387,7 +387,7 @@ instruction "cmp/imm" {
 instruction "cmn/reg" {
     architecture = "arm";
     mnemonic = "cmn";
-    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1011 1 rn:4 0000 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["apsr"];
@@ -407,7 +407,7 @@ instruction "cmn/imm" {
 instruction "orr/reg" {
     architecture = "arm";
     mnemonic = "orr";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1100 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -427,7 +427,7 @@ instruction "orr/imm" {
 instruction "orrs/reg" {
     architecture = "arm";
     mnemonic = "orrs";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1100 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -447,7 +447,7 @@ instruction "orrs/imm" {
 instruction "mov/reg" {
     architecture = "arm";
     mnemonic = "mov";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1101 0 0000 rd:4 sh:8 rm:4";
     reads = ["apsr", "rm", "shift_register"];
     writes = ["rd"];
@@ -467,7 +467,7 @@ instruction "mov/imm" {
 instruction "movs/reg" {
     architecture = "arm";
     mnemonic = "movs";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1101 1 0000 rd:4 sh:8 rm:4";
     reads = ["apsr", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -487,7 +487,7 @@ instruction "movs/imm" {
 instruction "bic/reg" {
     architecture = "arm";
     mnemonic = "bic";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1110 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
@@ -507,7 +507,7 @@ instruction "bic/imm" {
 instruction "bics/reg" {
     architecture = "arm";
     mnemonic = "bics";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1110 1 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -527,7 +527,7 @@ instruction "bics/imm" {
 instruction "mvn/reg" {
     architecture = "arm";
     mnemonic = "mvn";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1111 0 0000 rd:4 sh:8 rm:4";
     reads = ["apsr", "rm", "shift_register"];
     writes = ["rd"];
@@ -547,7 +547,7 @@ instruction "mvn/imm" {
 instruction "mvns/reg" {
     architecture = "arm";
     mnemonic = "mvns";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "sh:shift=0"];
     encoding = "cc:4 000 1111 1 0000 rd:4 sh:8 rm:4";
     reads = ["apsr", "rm", "shift_register"];
     writes = ["rd", "apsr"];
@@ -1515,7 +1515,7 @@ instruction "sel" {
 
 instruction "pkhbt" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:lsl"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "sh:lsl=0"];
     encoding = "cc:4 01101000 rn:4 rd:4 sh:5 001 rm:4";
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
@@ -1525,7 +1525,7 @@ instruction "pkhbt" {
 
 instruction "ssat" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "imm:uimm5", "rn:gpr", "sh:satshift"];
+    operands = ["cc:cond", "rd:gpr", "imm:uimm5", "rn:gpr", "sh:satshift=0"];
     encoding = "cc:4 0110101 imm:5 rd:4 sh:6 01 rn:4";
     features = ["v6"];
     reads = ["apsr", "rn"];
@@ -1545,7 +1545,7 @@ instruction "ssat16" {
 
 instruction "sxtb16" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101000 1111 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rm"];
@@ -1555,7 +1555,7 @@ instruction "sxtb16" {
 
 instruction "sxtab16" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101000 rn:4 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
@@ -1565,7 +1565,7 @@ instruction "sxtab16" {
 
 instruction "sxtb" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101010 1111 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rm"];
@@ -1575,7 +1575,7 @@ instruction "sxtb" {
 
 instruction "sxtab" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101010 rn:4 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
@@ -1585,7 +1585,7 @@ instruction "sxtab" {
 
 instruction "sxth" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101011 1111 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rm"];
@@ -1595,7 +1595,7 @@ instruction "sxth" {
 
 instruction "sxtah" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101011 rn:4 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
@@ -1615,7 +1615,7 @@ instruction "pkhtb" {
 
 instruction "usat" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "imm:uimm5", "rn:gpr", "sh:satshift"];
+    operands = ["cc:cond", "rd:gpr", "imm:uimm5", "rn:gpr", "sh:satshift=0"];
     encoding = "cc:4 0110111 imm:5 rd:4 sh:6 01 rn:4";
     features = ["v6"];
     reads = ["apsr", "rn"];
@@ -1635,7 +1635,7 @@ instruction "usat16" {
 
 instruction "uxtb16" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101100 1111 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rm"];
@@ -1645,7 +1645,7 @@ instruction "uxtb16" {
 
 instruction "uxtab16" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101100 rn:4 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
@@ -1655,7 +1655,7 @@ instruction "uxtab16" {
 
 instruction "uxtb" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101110 1111 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rm"];
@@ -1665,7 +1665,7 @@ instruction "uxtb" {
 
 instruction "uxtab" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101110 rn:4 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
@@ -1675,7 +1675,7 @@ instruction "uxtab" {
 
 instruction "uxth" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101111 1111 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rm"];
@@ -1685,7 +1685,7 @@ instruction "uxth" {
 
 instruction "uxtah" {
     architecture = "arm";
-    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation"];
+    operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr", "rot:rotation=0"];
     encoding = "cc:4 01101111 rn:4 rd:4 rot:2 000111 rm:4";
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
@@ -2325,7 +2325,7 @@ instruction "clrex" {
 
 instruction "dsb" {
     architecture = "arm";
-    operands = ["cc:uncond", "option:barrier"];
+    operands = ["cc:uncond", "option:barrier=15"];
     encoding = "cc:4 010101111111111100000100 option:4";
     features = ["v7-a"];
     reads = ["memory"];
@@ -2335,7 +2335,7 @@ instruction "dsb" {
 
 instruction "dmb" {
     architecture = "arm";
-    operands = ["cc:uncond", "option:barrier"];
+    operands = ["cc:uncond", "option:barrier=15"];
     encoding = "cc:4 010101111111111100000101 option:4";
     features = ["v7-a"];
     reads = ["memory"];
@@ -2345,7 +2345,7 @@ instruction "dmb" {
 
 instruction "isb" {
     architecture = "arm";
-    operands = ["cc:uncond", "option:barrier"];
+    operands = ["cc:uncond", "option:barrier=15"];
     encoding = "cc:4 010101111111111100000110 option:4";
     features = ["v7-a"];
     reads = ["memory"];
@@ -2495,7 +2495,7 @@ instruction "srsib" {
 
 instruction "cdp" {
     architecture = "arm";
-    operands = ["cc:cond", "cp:coproc", "op:uimm4", "cd:creg", "cn:creg", "cm:creg", "op2:uimm3"];
+    operands = ["cc:cond", "cp:coproc", "op:uimm4", "cd:creg", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:4 cn:4 cd:4 cp:4 op2:3 0 cm:4";
     reads = ["apsr", "coprocessor"];
     writes = ["coprocessor"];
@@ -2504,7 +2504,7 @@ instruction "cdp" {
 
 instruction "mcr" {
     architecture = "arm";
-    operands = ["cc:cond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3"];
+    operands = ["cc:cond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:3 0 cn:4 rt:4 cp:4 op2:3 1 cm:4";
     reads = ["apsr", "rt"];
     writes = ["coprocessor"];
@@ -2541,7 +2541,7 @@ instruction "stcl" {
 
 instruction "mrc" {
     architecture = "arm";
-    operands = ["cc:cond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3"];
+    operands = ["cc:cond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:3 1 cn:4 rt:4 cp:4 op2:3 1 cm:4";
     reads = ["apsr", "coprocessor"];
     writes = ["rt"];
@@ -2578,7 +2578,7 @@ instruction "ldcl" {
 
 instruction "cdp2" {
     architecture = "arm";
-    operands = ["cc:uncond", "cp:coproc", "op:uimm4", "cd:creg", "cn:creg", "cm:creg", "op2:uimm3"];
+    operands = ["cc:uncond", "cp:coproc", "op:uimm4", "cd:creg", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:4 cn:4 cd:4 cp:4 op2:3 0 cm:4";
     features = ["v5te"];
     reads = ["coprocessor"];
@@ -2588,7 +2588,7 @@ instruction "cdp2" {
 
 instruction "mcr2" {
     architecture = "arm";
-    operands = ["cc:uncond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3"];
+    operands = ["cc:uncond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:3 0 cn:4 rt:4 cp:4 op2:3 1 cm:4";
     features = ["v5te"];
     reads = ["rt"];
@@ -2628,7 +2628,7 @@ instruction "stc2l" {
 
 instruction "mrc2" {
     architecture = "arm";
-    operands = ["cc:uncond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3"];
+    operands = ["cc:uncond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:3 1 cn:4 rt:4 cp:4 op2:3 1 cm:4";
     features = ["v5te"];
     reads = ["coprocessor"];

@@ -193,9 +193,19 @@ bool Operands::address(Operand id, Value& v) {
     bool closed = at.consume("]");
     if (id == Base) {
         if (mnemonic.starts_with("strex") && values.size() > 1 && values[1].value == *rn) return false;
+        if (!closed && at.consume(",")) {
+            if (number(as, at, 0) != 0) return false;
+            closed = at.consume("]");
+        }
         return closed && *rn != 15;
     }
     bool post = closed && at.consume(",");
+    if (post && id == CoprocessorAddress && at.consume("{")) {
+        auto option = number(as, at, 255);
+        if (!option || !at.consume("}")) return false;
+        v.value = 0x200 | *option; // Unindexed coprocessor option, P=W=0, U=1.
+        return true;
+    }
     unsigned positive = 1, indexed = 0;
     unsigned offset = 0;
     if (post || !closed) {
@@ -216,12 +226,13 @@ bool Operands::address(Operand id, Value& v) {
             }
         } else {
             at.consume("#");
+            const bool negative = at.peek() == '-';
             const auto expr = as.parse_expression(at);
             if (!expr) return false;
             auto n = as.absolute_now(*expr);
             const int limit = scaled ? 1020 : extra ? 255 : 4095;
             if (!n || *n < -limit || *n > limit || (scaled && (*n & 3))) return false;
-            positive = *n >= 0;
+            positive = *n > 0 || (*n == 0 && !negative);
             offset = static_cast<unsigned>(positive ? *n : -*n) / (scaled ? 4 : 1);
         }
         if (!post && !at.consume("]")) return false;
@@ -257,7 +268,7 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
     case Single:
     case Double: {
         const char bank = id == Double ? 'd' : id == Single || id == SinglePair ? 's' : 'r';
-        if (mnemonic == "vmrs") {
+        if (mnemonic == "vmrs" || mnemonic == "mrc" || mnemonic == "mrc2") {
             Cursor probe = at;
             if (token(probe) == "apsr_nzcv") {
                 at = probe;
@@ -303,7 +314,6 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
     case Rotation:
     case Asr:
     case Lsl: {
-        if (at.at_end()) return id != Asr;
         auto sh = shift(as, at, id != Shift);
         if (!sh) return false;
         if (id == Shift) return take(sh);
@@ -323,6 +333,8 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         auto expr = as.parse_expression(at);
         if (!expr) return false;
         if (id == Half && ((mnemonic == "movt") != high)) return false;
+        // EABI uses the usual branch relocation for a (PLT) reference.
+        if (id != Half && at.consume("(") && (token(at) != "plt" || !at.consume(")"))) return false;
         const auto branch = mnemonic == "bl" && condition == 14 ? Field::Link : Field::Branch;
         pending = Pending{low ? Field::Low : high ? Field::High : id == Exchange ? Field::Blx : branch, *expr};
         return true;
@@ -342,7 +354,6 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         return take(number(as, at, maximum));
     }
     case Barrier: {
-        if (at.at_end()) return take(15);
         if (at.peek() == '#') return take(number(as, at, 15));
         const auto name = token(at);
         static constexpr std::string_view names[] = {"", "", "oshst", "osh", "", "", "nshst", "nsh",
@@ -353,11 +364,13 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
     }
     case Coprocessor:
     case CoprocessorRegister: {
+        if (id == Coprocessor && std::isdigit(static_cast<unsigned char>(at.peek())))
+            return take(number(as, at, maximum));
         const auto s = token(at);
         unsigned n{};
         auto end = s.data() + s.size();
         if (!s.starts_with(id == Coprocessor ? 'p' : 'c')) return false;
-        auto result = std::from_chars(s.data() + 1, end, n);
+        auto result = std::from_chars(s.data() + (s.starts_with("cr") ? 2 : 1), end, n);
         return result.ec == std::errc{} && result.ptr == end && take(n);
     }
     case Endian: {
@@ -455,12 +468,20 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
 bool Operands::parse(const ModelInstruction& form) {
     for (auto& item : form.operands) {
         const auto id = static_cast<Operand>(item.type.id);
-        if (values.size() > 1 && !at.at_end() && !at.consume(",")) return false;
-        if (at.at_end() && !values.empty() && id != Operand::Barrier && id != Operand::Shift &&
-            id != Operand::Rotation && id != Operand::Saturate && id != Operand::Lsl)
-            return false;
+        if (at.at_end() && !values.empty()) {
+            if (item.default_value)
+                values.push_back({static_cast<unsigned>(*item.default_value), 0});
+            else if (item.default_operand)
+                values.push_back(values[*item.default_operand]);
+            else
+                return false;
+            continue;
+        }
+        if (values.size() > 1 && !at.consume(",")) return false;
+        const bool braces = item.name == "op2" && at.consume("{");
         auto& value = values.emplace_back();
         if (!operand(id, static_cast<unsigned>(item.type.maximum), value)) return false;
+        if (braces && !at.consume("}")) return false;
     }
     if (!at.at_end()) return false;
     for (auto& constraint : form.constraints) {
@@ -606,13 +627,20 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
             name = std::string(fp ? "v" : "") + (push ? "stmdb" : "ldmia");
             alias = "sp!," + std::string(at.rest());
         }
-    } else if (name == "ldm" || name == "stm" || name == "vldm" || name == "vstm")
+    } else if (name == "ldm" || name == "stm" || name == "vldm" || name == "vstm" || name == "srs" || name == "rfe")
         name += "ia";
-    else if (name == "ldmfd")
-        name = "ldmia";
-    else if (name == "stmfd")
-        name = "stmdb";
-    else if (name == "swi")
+    else if (name.size() == 5 && (name.starts_with("ldm") || name.starts_with("stm") || name.starts_with("rfe") ||
+                                  name.starts_with("srs"))) {
+        const bool load = name.starts_with("ldm") || name.starts_with("rfe");
+        if (name.ends_with("fd"))
+            name.replace(3, 2, load ? "ia" : "db");
+        else if (name.ends_with("ed"))
+            name.replace(3, 2, load ? "ib" : "da");
+        else if (name.ends_with("fa"))
+            name.replace(3, 2, load ? "da" : "ib");
+        else if (name.ends_with("ea"))
+            name.replace(3, 2, load ? "db" : "ia");
+    } else if (name == "swi")
         name = "svc";
     else if (name == "nop" && !features_.contains("v6k")) {
         name = "mov";

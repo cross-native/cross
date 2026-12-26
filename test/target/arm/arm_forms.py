@@ -35,7 +35,7 @@ def forms(table):
         re.MULTILINE | re.DOTALL,
     ):
         operands = json.loads(re.search(r"operands = (\[.*?\]);", body, re.DOTALL)[1])
-        yield name, [o.split(":")[1] for o in operands]
+        yield name, [o.partition(":")[2].partition("=")[0] for o in operands]
 
 
 def example(rng, name, types):

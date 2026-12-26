@@ -144,6 +144,56 @@ def diagnostics():
         run("arm-none-eabi-as", "-mcpu=cortex-a9", aliases.with_suffix(".s"), "-o", ref)
         assert section(aliases, ".text") == section(ref, ".text")
 
+    system = assemble(
+        "system",
+        """
+        mcr 15,0,r0,cr7,cr10
+        mrc p15,0,apsr_nzcv,c7,c10,5
+        ldrex r1,[r0,#0]
+        strex r1,r2,[r0,#0]
+        srs sp!,#0x13
+        rfefd sp!
+        srsfd sp!,#0x13
+        ldr r0,[sp,#-0]
+        ldc p1,c0,[r1],{7}
+        bl dest(PLT)
+        bne dest(PLT)
+    """,
+        "cortex-a9",
+    )
+    assert section(system, ".text") == struct.pack(
+        "<11I",
+        0xEE070F1A,
+        0xEE17FFBA,
+        0xE1901F9F,
+        0xE1801F92,
+        0xF8ED0513,
+        0xF8BD0A00,
+        0xF96D0513,
+        0xE51D0000,
+        0xEC910107,
+        0xEBFFFFFE,
+        0x1AFFFFFE,
+    )
+    if shutil.which("arm-none-eabi-as"):
+        ref = system.with_suffix(".gnu.o")
+        run("arm-none-eabi-as", "-mcpu=cortex-a9", system.with_suffix(".s"), "-o", ref)
+        assert section(system, ".text") == section(ref, ".text")
+    # Check that operand defaults and fields come from the loaded model.
+    overlay = out / "custom.xm"
+    overlay.write_text("""
+        instruction "testhint" {
+            architecture = "arm";
+            operands = ["cc:cond", "imm:uimm8=42"];
+            encoding = "cc:4 00110010000011110000 imm:8";
+            builtin = false;
+        }
+    """)
+    custom = assemble(
+        "custom", "testhintne\ntesthint #7\n", "arm7tdmi", "--model=" + str(overlay)
+    )
+    assert section(custom, ".text") == struct.pack("<II", 0x1320F02A, 0xE320F007)
+
 
 def links():
     code = """
@@ -267,6 +317,7 @@ def external():
         .text 0x10000 : { *(.text) }
         .ARM.exidx : { *(.ARM.exidx*) }
         .data 0x20000 : { *(.data) }
+        .got : { *(.got.plt) *(.got) }
     }""")
     for cpu, emulator in [
         ("arm7tdmi", "ti925t"),
@@ -290,6 +341,7 @@ def external():
             bx lr
             .data
         val: .word 7
+            .section .note.GNU-stack,"",%progbits
         """,
             cpu,
         )
@@ -305,6 +357,13 @@ def external():
             run(assembler, "-target", target, listing, "-o", ours)
             assert section(ours, ".text") == section(obj, ".text")
             objects.extend([obj, ours])
+            if cpu == "cortex-a9":
+                # GCC uses a PLT suffix and a GOT offset in this static link.
+                pic = out / "pic.s"
+                run(gcc, *opts, "-fPIC", "-S", "-o", pic)
+                ours = out / "pic.o"
+                run(assembler, "-target", target, pic, "-o", ours)
+                objects.append(ours)
         if clang:
             obj = out / (cpu + "-clang.o")
             run(clang, "--target=arm-none-eabi", *opts, "-c", "-o", obj)
@@ -314,6 +373,8 @@ def external():
             exe = link(obj.stem + ".elf", *args)
             if gnu:
                 ref = link(obj.stem + ".gnu", *args, ld=gnu)
+                if obj.name == "pic.o":
+                    assert section(exe, ".got") == section(ref, ".got")
                 for name in (".text", ".data"):
                     assert section(exe, name) == section(ref, name), (obj, name)
             if "clang" in obj.name:

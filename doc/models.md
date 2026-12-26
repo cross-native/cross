@@ -2320,7 +2320,9 @@ encode 14 and 15 respectively. ARM forms are assembler forms only.
 
 For memory operands `.base` gives the core register number. P selects
 pre-indexing, U adds the displacement magnitude, and W is the instruction's
-writeback or unprivileged-access bit.
+writeback or unprivileged-access bit. Omitted shifts, rotations and the
+last opcode of a coprocessor transfer default to zero in the shipped
+forms. A barrier with no option uses SY (15).
 
 ### PowerPC instructions
 
