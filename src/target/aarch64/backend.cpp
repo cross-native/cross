@@ -416,10 +416,26 @@ protected:
         policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
             return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
         };
-        // Check the actual spills and saves before excluding IP0 or
+        // A direct store of a fixed input to its spill home can itself
+        // need an address temporary. Choose it before assigning colors.
+        native::DenseSet fixed(file.units.size());
+        machine::for_each_instruction(body, [&](const auto& i) {
+            for (const auto* regs : {&i.uses, &i.defs}) for (const auto reg : *regs)
+                if (reg.kind == machine::RegisterKind::Physical) fixed.insert(reg.id);
+        });
+        unsigned scratch = frame_scratch;
+        if (fixed.contains(scratch)) {
+            for (unsigned reg = 17; reg >= 9; --reg) {
+                if (fixed.contains(reg) || file.reserved.contains(reg)) continue;
+                scratch = reg;
+                body.expansion_registers.emplace().front().value = reg;
+                break;
+            }
+        }
+        // Check the actual spills and saves before excluding the scratch or
         // withdrawing frame recipes. Each decision can change once.
         std::optional<SelectedFunction> original;
-        if (frame_recipes || !file.reserved.contains(frame_scratch)) original = function;
+        if (frame_recipes || !file.reserved.contains(scratch)) original = function;
         if (hir::fully_custom(hir_module, entity) &&
             std::ranges::none_of(entity.clobbers, [](std::string_view name) {
                 return physical_register(name) == flags;
@@ -442,15 +458,19 @@ protected:
             lowering.printer.print(native::MachinePoint::Allocation, function.function);
             bool needs_scratch = false;
             if (!finalize_frame(function, entity, lowering.abi, own, options, local, needs_scratch)) return std::nullopt;
+            if (needs_scratch && fixed.contains(scratch)) {
+                local.error(body.location, "no free AArch64 frame address register for this interface");
+                return std::nullopt;
+            }
             // Price a local address as one instruction only while the
             // finished frame guarantees that for every local.
             const bool expensive = frame_recipes && (body.frame.local_size > 4095 ||
                 (body.frame.dynamic_stack && body.frame.program->body_alignment > 16));
-            const bool reserve = needs_scratch && !file.reserved.contains(frame_scratch);
+            const bool reserve = needs_scratch && !file.reserved.contains(scratch);
             if (!expensive && !reserve) break;
             if (expensive) frame_recipes = false;
-            if (reserve) file.reserved.insert(frame_scratch);
-            if (frame_recipes || !file.reserved.contains(frame_scratch)) function = *original;
+            if (reserve) file.reserved.insert(scratch);
+            if (frame_recipes || !file.reserved.contains(scratch)) function = *original;
             else function = std::move(*original);
         }
         if (options.combine_addresses && options.fold_frame_offsets)

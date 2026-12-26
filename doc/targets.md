@@ -1990,8 +1990,9 @@ floating values to SIMD and floating-point registers, with spill homes and
 reloads when needed. With allocation disabled, values use
 frame homes and short-lived register temporaries. An indirect call uses an
 allocated general register. A frame slot that a load or store cannot reach
-from `sp` is reached through `x16`; reserving `x16` diagnoses an access that
-needs it. `-mstrict-align` splits integer and floating accesses below their
+from `sp` normally uses `x16`. With `x16` as a fixed operand the compiler
+chooses a free temporary from `x9`–`x17`. Reserving `x16` diagnoses an
+access that needs it. `-mstrict-align` splits integer and floating accesses below their
 proven alignment into aligned byte, halfword, or word accesses, copies
 records in the units that their alignment allows, and loads and stores a
 vector below its alignment as bytes (`ld1` and `st1`); the vectors of a

@@ -258,11 +258,12 @@ public:
         function_.frame.program = std::move(program);
         function_.frame.finalized = true;
         needs_scratch = mark_frame_accesses(function_, abi_, options_, diagnostics_);
-        if (needs_scratch && !function_.frame.elide_incoming_saves && own_.preserved_bits[frame_scratch] &&
-            std::none_of(saves.begin(), saves.end(), [](auto reg) { return reg.id == frame_scratch; })) {
-            const auto reg = gpr(frame_scratch, own_.preserved_bits[frame_scratch]);
+        const auto scratch = access_scratch(function_);
+        if (needs_scratch && !function_.frame.elide_incoming_saves && own_.preserved_bits[scratch] &&
+            std::none_of(saves.begin(), saves.end(), [&](auto reg) { return reg.id == scratch; })) {
+            const auto reg = gpr(scratch, own_.preserved_bits[scratch]);
             (void)save_slot(reg, 0);
-            function_.callee_saved_registers.push_back({frame_scratch});
+            function_.callee_saved_registers.push_back({scratch});
             return run(needs_scratch);
         }
         return diagnostics_.errors() == 0;
@@ -593,7 +594,7 @@ unsigned memory_access_bytes(Opcode opcode) {
 
 bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
     const CompilerOptions& options, Diagnostics& diagnostics) {
-    const auto scratch = gpr(frame_scratch, 64);
+    const auto scratch = gpr(access_scratch(function), 64);
     std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
     for (const auto& slot : function.stack_slots) if (slot.spill_for) homes[slot.spill_for->value] = slot.id;
     bool far = false;
@@ -604,7 +605,8 @@ bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
             if (!at.mask_base && encodable_memory_offset(at.offset + stack.offset, bytes)) return;
             far = true;
             if (std::find(instruction.clobbers.begin(), instruction.clobbers.end(), scratch) != instruction.clobbers.end()) return;
-            if (!predicted && register_reserved(*target_for_triple(options.target), options, abi, "x16")) {
+            if (!predicted && scratch.id == frame_scratch &&
+                register_reserved(*target_for_triple(options.target), options, abi, "x16")) {
                 diagnostics.error(instruction.location, "large AArch64 frame access requires reserved register x16");
             }
             instruction.clobbers.push_back(scratch);

@@ -55,7 +55,18 @@ static u32 arrays(in u32 a, in u32 b, in u32 c, in u32 d, in u32 e,
     return bytes[0] + halves[2];
 }
 
+[[noinline, abi("aapcs64")]]
+global u64 fixed_input(u64 a "x0", u64 n "x16") -> "x0" {
+    [[aligned(64)]] volatile u64 words[17000];
+    volatile u32 temp[(a & 3) + 2];
+    temp[1] = (u32)a;
+    words[16999] = n;
+    return words[16999] + (u64)temp[1];
+}
+
 global u32 test_main() {
+    volatile u64 value = 39;
+    if (fixed_input(3, value) != 42) return 3u32;
     if (narrow_bounds(0x80000003u32) != 26u32) return 2u32;
     return arrays(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 267u32) != 180u32;
 }

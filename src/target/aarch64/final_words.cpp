@@ -104,9 +104,9 @@ private:
         for (auto& operand : instruction.operands) {
             const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
             if (!stack) continue;
-            auto at = address(*stack, gpr(frame_scratch, 64));
+            auto at = address(*stack, gpr(access_scratch(function_), 64));
             if (bytes && !encodable_memory_offset(at.offset, bytes)) {
-                const auto scratch = gpr(frame_scratch, 64);
+                const auto scratch = gpr(access_scratch(function_), 64);
                 const auto clobber = std::ranges::find(instruction.clobbers, scratch);
                 if (clobber == instruction.clobbers.end()) {
                     diagnostics_.error(instruction.location,

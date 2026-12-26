@@ -14,6 +14,9 @@ namespace cross::aarch64 {
 // The scratch register of frame accesses whose offset no load, store, or
 // add immediate reaches; an instruction that needs it lists it as a clobber.
 inline constexpr std::uint32_t frame_scratch = 16;
+inline unsigned access_scratch(const machine::Function& function) {
+    return function.expansion_registers ? function.expansion_registers->front().value : frame_scratch;
+}
 inline constexpr std::uint32_t stack_probe_interval = 4096;
 inline constexpr std::uint32_t stack_probe_caller_allowance = 1024;
 // StackSlot and FrameAddressOperand use signed 32-bit byte displacements.
