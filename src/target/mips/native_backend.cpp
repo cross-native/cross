@@ -10654,8 +10654,13 @@ private:
                     }
                     const auto blocker = std::ranges::find_if(moves, [&](const Move& m) { return overlaps(moves.front().to, m.from); });
                     const auto held = blocker->from;
-                    const auto mode = std::visit([](const auto& p) { return p.mode; }, held);
+                    auto mode = std::visit([](const auto& p) { return p.mode; }, held);
                     const auto* reg = std::get_if<R>(&held);
+                    // A frame home takes a word of a register that other
+                    // copies read as a byte or halfword.
+                    if (reg) for (const auto& m : moves)
+                        if (const auto* home = std::get_if<Slot>(&m.to); home && same(m.from, held))
+                            mode = home->mode;
                     auto scratch = temporary(mode, reg && storage(*reg)->value >= fpr_physical_base);
                     // A doubleword in memory can be held in an FR=0 pair
                     // even without a doubleword transfer between banks. It
@@ -10706,6 +10711,9 @@ private:
                     }
                     for (auto* regs : {&copy.defs, &copy.uses})
                         for (auto& reg : *regs) reg = color(reg);
+                    // These move the whole word of a narrower value too.
+                    if (op.opcode == Opcode::MoveGpr || op.opcode == Opcode::Mtc1)
+                        copy.uses.front().mode = copy.defs.front().mode;
                     if ((op.opcode == Opcode::Store || op.opcode == Opcode::Fstore) &&
                         copy.operands.size() == 2 && copy.uses.size() == 1 &&
                         op.operands.back() == machine::Operand{machine::RegisterOperand{op.uses.front()}})

@@ -152,7 +152,40 @@ volatile u32 seed = 7u32;
     return total;
 }
 
+struct Row { u64 head; u64 cells[6]; };
+global i8 marks[16];
+global u8 levels[33];
+global i64 masks[16];
+global struct Row rows[5];
+
+// Peeling the exchange leaves halfwords that trade places in registers, one
+// of them with the word of a frame home.
+[[noinline]] global u32 exchange(u32 count, u32 b) {
+    u16 line[16] = { 57474, 38022, 4423, 0, 3 };
+    u32 i = 0;
+    while (i != 24) {
+        for (i64 j = 0, k = 15; j < k; j++, k--) {
+            u16 t = line[j];
+            line[j] = line[k];
+            line[k] = t;
+        }
+        for (i32 n = 2; n != 18; n++) {
+            masks[n - 2] &= levels[i] ^ (b - 1);
+            levels[n] = 1;
+        }
+        u16 m = (u16)count;
+        for (u16 x = 0; x < m; x++)
+            rows[4].cells[4] = marks[x + 1] > 3 ? marks[x + 1] : (3 + x) >> 5;
+        i += 4;
+    }
+    return line[0] + line[1] + line[2] + line[4] + seed;
+}
+
 global u32 test_entry() {
+    for (u32 n = 0; n < 16; ++n) masks[n] = -1;
+    marks[5] = 9;
+    if (exchange(5, 8) != 57474 + 38022 + 4423 + 3 + 7 || rows[4].cells[4] != 9) return 40u32;
+    for (u32 n = 0; n < 16; ++n) if (masks[n] != 6 || levels[n + 2] != 1) return 41u32;
     for (u32 n = 0u32; n < 9u32; ++n) {
         if (rotate(n) != rotate_array(n)) return 1u32 + n;
         if (branches(n) != branches_array(n)) return 20u32 + n;
