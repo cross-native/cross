@@ -339,6 +339,12 @@ std::vector<Link::ExecutableSymbol> Link::executable_symbols(
                        info(elf::stb_local, entry.type), entry.other, shndx);
         }
     }
+    for (const auto& marker : target_->mapping_symbols()) {
+        const auto* output = marker.section->output;
+        if (!output || !output->index) continue;
+        add_symbol(marker.name, section_address(*marker.section, marker.offset), 0,
+                   info(elf::stb_local, elf::stt_notype), 0, static_cast<std::uint16_t>(output->index));
+    }
     bool script_locals = false;
     for (const int pass : {0, 1}) {
         if (pass == 1) first_global = static_cast<std::uint32_t>(result.size());

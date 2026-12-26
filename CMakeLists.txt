@@ -215,6 +215,7 @@ add_library(cross_targets
     src/target/aarch64/target.cpp
     src/target/arm/assembler.cpp
     src/target/arm/instructions.cpp
+    src/target/arm/linker.cpp
     src/target/arm/target.cpp
     src/target/mips/assembler.cpp
     src/target/mips/linker.cpp
@@ -10141,6 +10142,16 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_as> - "${CMAKE_CURRENT_BINARY_DIR}/arm/diagnostics")
     set_tests_properties(cross_arm_diagnostics PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.model;diagnostics;check.compile")
+    foreach(case linker runtime external)
+        add_test(NAME cross_arm_${case}
+            COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/tools.py" ${case}
+                    $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/${case}")
+        set_tests_properties(cross_arm_${case} PROPERTIES
+            LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.linker;feature.model"
+            SKIP_RETURN_CODE 77)
+    endforeach()
+    set_property(TEST cross_arm_runtime cross_arm_external APPEND PROPERTY LABELS check.runtime)
+    set_property(TEST cross_arm_linker APPEND PROPERTY LABELS check.compile)
 
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
     find_program(DOLPHIN_EXECUTABLE dolphin-emu-nogui)

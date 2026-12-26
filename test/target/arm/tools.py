@@ -29,6 +29,12 @@ def assemble(name, text, cpu="arm7tdmi", *flags):
     return obj
 
 
+def link(name, *args, ld=linker):
+    dest = out / name
+    run(ld, *args, "-o", dest)
+    return dest
+
+
 def diagnostics():
     bad = out / "bad.s"
     for cpu, text in [
@@ -139,4 +145,303 @@ def diagnostics():
         assert section(aliases, ".text") == section(ref, ".text")
 
 
-diagnostics()
+def links():
+    code = """
+        .global _start
+    _start:
+        bl fn
+        b fn
+        blne fn
+        bx lr
+        movw r2, #:lower16:fn+4
+        movt r2, #:upper16:fn+4
+        .word fn, fn-., fn(target1), fn(target2), fn(got), _GLOBAL_OFFSET_TABLE_-(.+8)
+        .reloc ., R_ARM_PREL31, fn
+        .word 0x80000000
+        .reloc ., R_ARM_V4BX
+        bx r2
+    """
+    fn = ".global fn\n.type fn,%function\nfn: bx lr\n"
+    script = out / "layout.ld"
+    script.write_text("""SECTIONS {
+        . = 0x10000; .text : { *(.text) }
+        . = 0x20000; .got : { *(.got.plt) *(.got) }
+    }""")
+    x = assemble("from", code, "cortex-a9")
+    y = assemble("to", fn, "cortex-a9")
+    opts = ["-T", script]
+    image = link("cross", *opts, x, y)
+    expected = struct.pack(
+        "<15I",
+        0xEB00000C,
+        0xEA00000B,
+        0x1B00000A,
+        0xE12FFF1E,
+        0xE300203C,
+        0xE3402001,
+        0x10038,
+        28,
+        0x10038,
+        20,
+        12,
+        0xFFCC,
+        0x80000008,
+        0xE12FFF12,
+        0xE12FFF1E,
+    )
+    assert section(image, ".text") == expected, section(image, ".text").hex()
+    assert section(image, ".got") == struct.pack("<4I", 0, 0, 0, 0x10038)
+    combined = link("combined.o", "-r", x, y)
+    assert section(link("again", *opts, combined), ".text") == expected
+    base = assemble("base", ".eabi_attribute 28, 0\nbx lr\n", "arm11mpcore")
+    hard = assemble("hard", ".eabi_attribute 28, 1\nbx lr\n", "cortex-a9")
+    reject(
+        linker, "-r", base, hard, "-o", out / "mismatch.o", message="incompatible VFP"
+    )
+    # The sign of the REL addend is independent of the half being written.
+    sub = assemble(
+        "negative",
+        """
+        movw r0, #:lower16:fn-8
+        movt r0, #:upper16:fn-8
+        .word fn-4, fn-.-4
+    """,
+        "cortex-a9",
+    )
+    negative = link("negative.elf", "-m", "armelf", *opts, sub, y)
+    assert section(negative, ".text")[:16] == struct.pack(
+        "<4I", 0xE3000008, 0xE3400001, 0x1000C, 0
+    )
+    if not shutil.which("arm-none-eabi-ld") or not shutil.which("arm-none-eabi-as"):
+        return
+    gnu = []
+    for obj in (x, y):
+        g = obj.with_suffix(".gnu.o")
+        run("arm-none-eabi-as", "-march=armv7-a", obj.with_suffix(".s"), "-o", g)
+        gnu.append(g)
+    for i, objects in enumerate([(x, y), gnu, (combined,)]):
+        for j, ld in enumerate([linker, "arm-none-eabi-ld"]):
+            result = link(f"matrix{i}{j}", *opts, *objects, ld=ld)
+            for name in (".text", ".got"):
+                assert section(result, name) == section(image, name), (
+                    i,
+                    j,
+                    name,
+                    section(result, name).hex(),
+                )
+    assert section(
+        link("gnu-negative", *opts, sub, y, ld="arm-none-eabi-ld"), ".text"
+    ) == section(negative, ".text")
+    for cpu in ("arm7tdmi", "cortex-a9"):
+        weak = assemble(
+            "weak",
+            ".weak maybe\nbl maybe\nblne maybe\nb maybe\n.word maybe,maybe-.\n",
+            cpu,
+        )
+        ours = link("weak-cross", *opts, weak)
+        peer = link("weak-gnu", *opts, weak, ld="arm-none-eabi-ld")
+        assert section(ours, ".text") == section(peer, ".text")
+    other = assemble("local", ".word local\nlocal: .word 0\n")
+    prefix = assemble("prefix", ".word 0\n")
+    partial = link("local-r.o", "-r", prefix, other)
+    assert section(link("local-link", *opts, partial), ".text") == struct.pack(
+        "<3I", 0, 0x10008, 0
+    )
+
+
+def external():
+    gcc = shutil.which("arm-none-eabi-gcc")
+    clang = shutil.which("clang-21")
+    qemu = shutil.which("qemu-arm")
+    gnu = shutil.which("arm-none-eabi-ld")
+    if not (gcc or clang):
+        sys.exit(77)
+    c = out / "unit.c"
+    c.write_text("""
+        extern unsigned val;
+        extern unsigned plus(unsigned);
+        unsigned mix(unsigned x) { return plus(x*val)+3; }
+    """)
+    script = out / "layout.ld"
+    script.write_text("""ENTRY(_start) SECTIONS {
+        .text 0x10000 : { *(.text) }
+        .ARM.exidx : { *(.ARM.exidx*) }
+        .data 0x20000 : { *(.data) }
+    }""")
+    for cpu, emulator in [
+        ("arm7tdmi", "ti925t"),
+        ("arm946e-s", "arm946"),
+        ("arm11mpcore", "arm11mpcore"),
+        ("cortex-a9", "cortex-a9"),
+    ]:
+        caller = assemble(
+            cpu + "-main",
+            """
+            .global _start,plus,val
+            .type plus,%function
+        _start:
+            mov r0,#4
+            bl mix
+            sub r0,r0,#32
+            mov r7,#1
+            svc #0
+        plus:
+            add r0,r0,#1
+            bx lr
+            .data
+        val: .word 7
+        """,
+            cpu,
+        )
+        isa = "-march=armv6k" if cpu == "arm11mpcore" else "-mcpu=" + cpu
+        opts = ["-ffreestanding", "-O2", "-marm", isa, "-mfloat-abi=soft", c]
+        objects = []
+        if gcc:
+            obj = out / (cpu + "-gcc.o")
+            run(gcc, *opts, "-c", "-o", obj)
+            listing = obj.with_suffix(".s")
+            run(gcc, *opts, "-S", "-o", listing)
+            ours = out / (cpu + "-from-gcc.o")
+            run(assembler, "-target", target, listing, "-o", ours)
+            assert section(ours, ".text") == section(obj, ".text")
+            objects.extend([obj, ours])
+        if clang:
+            obj = out / (cpu + "-clang.o")
+            run(clang, "--target=arm-none-eabi", *opts, "-c", "-o", obj)
+            objects.append(obj)
+        for obj in objects:
+            args = ["-T", script, caller, obj]
+            exe = link(obj.stem + ".elf", *args)
+            if gnu:
+                ref = link(obj.stem + ".gnu", *args, ld=gnu)
+                for name in (".text", ".data"):
+                    assert section(exe, name) == section(ref, name), (obj, name)
+            if "clang" in obj.name:
+                exidx = section(exe, ".ARM.exidx")
+                offset = struct.unpack_from("<i", exidx)[0]
+                assert (offset + len(section(exe, ".text"))) % (1 << 31) == len(
+                    section(caller, ".text")
+                )
+            if qemu:
+                run(qemu, "-cpu", emulator, exe)
+
+
+def runtime():
+    qemu = shutil.which("qemu-arm")
+    if not qemu:
+        sys.exit(77)
+    for cpu, emulator, extra in [
+        ("arm7tdmi", "ti925t", "mov r1,#7"),
+        ("arm946e-s", "arm946", "clz r1,r0\nrsb r1,r1,#34"),
+        (
+            "arm11mpcore",
+            "arm11mpcore",
+            (
+                "vmov s0,r0\nvcvt.f64.s32 d1,s0\nvadd.f64 d1,d1,d1\n"
+                "vcvt.s32.f64 s0,d1\nvmov r1,s0\nsub r1,r1,#35"
+            ),
+        ),
+        ("cortex-a9", "cortex-a9", "movw r1,#7\nmovt r1,#0\ndmb ish"),
+    ]:
+        obj = assemble(
+            cpu,
+            f"""
+            .global _start
+        _start:
+            ldr r0,=number
+            ldr r0,[r0]
+            bl increase
+            {extra}
+            cmp r1,#7
+            movne r0,#1
+            moveq r0,#0
+            mov r7,#1
+            svc #0
+            .ltorg
+            .data
+        number: .word 20
+        """,
+            cpu,
+        )
+        callee = assemble(
+            cpu + "-add", ".global increase\nincrease: add r0,r0,#1\nbx lr\n", cpu
+        )
+        exe = link(cpu + ".elf", obj, callee)
+        run(qemu, "-cpu", emulator, exe)
+    if not shutil.which("arm-none-eabi-as"):
+        return
+    for cpu, emulator in [("arm7tdmi", "ti925t"), ("cortex-a9", "cortex-a9")]:
+        thumb = out / "thumb.s"
+        thumb.write_text("""
+            .syntax unified
+            .thumb
+            .global step
+            .thumb_func
+        step:
+            push {r4,lr}
+            bl back
+            pop {r4,r5}
+            bx r5
+        """)
+        t = out / "thumb.o"
+        run("arm-none-eabi-as", "-mcpu=" + cpu, thumb, "-o", t)
+        obj = assemble(
+            "caller",
+            """
+            .global _start
+        _start:
+            mov r0,#0
+            bl step
+            cmp r0,#3
+            bleq step
+            bl faraway
+            sub r0,r0,#10
+            ldr r1,=step
+            tst r1,#1
+            moveq r0,#1
+            mov r7,#1
+            svc #0
+            .ltorg
+            .global back
+            .type back,%function
+        back:
+            add r0,r0,#3
+            bx lr
+        """,
+            cpu,
+        )
+        ptr = assemble("pointer", ".word step,step+1,step+2,step-1,step-2\n", cpu)
+        image = link(
+            "pointers",
+            ptr,
+            t,
+            obj,
+            assemble("local-far", ".global faraway\nfaraway: bx lr\n", cpu),
+        )
+        first = struct.unpack_from("<I", section(image, ".text"))[0]
+        assert first & 1
+        assert section(image, ".text")[:20] == struct.pack(
+            "<5I", first, first, first + 2, first - 2, first - 2
+        )
+        far = assemble(
+            "far",
+            '.section .far,"ax"\n.global faraway\nfaraway: add r0,r0,#4\nbx lr\n',
+            cpu,
+        )
+        script = out / "far.ld"
+        script.write_text(
+            "ENTRY(_start) SECTIONS { .text 0x10000 : { *(.text) } .far 0x4000000 : { *(.far) } }"
+        )
+        exe = link("mixed.elf", "-T", script, obj, t, far)
+        run(qemu, "-cpu", emulator, exe)
+        if shutil.which("arm-none-eabi-readelf"):
+            symbols = run("arm-none-eabi-readelf", "-s", exe)
+            assert symbols.count("$d") >= 3 and "$t" in symbols, symbols
+        if cpu == "cortex-a9":
+            # BLX directly for the unconditional call, a veneer for BLEQ.
+            assert section(exe, ".text")[7] in (0xFA, 0xFB)
+
+
+{"external": external, "diagnostics": diagnostics, "linker": links, "runtime": runtime}[
+    case
+]()

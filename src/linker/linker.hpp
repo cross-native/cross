@@ -416,6 +416,8 @@ public:
     // cannot hold it.
     virtual bool store_addend(std::uint32_t type, std::int64_t addend,
                               std::span<std::uint8_t> field) const = 0;
+    // Local ISA and data markers in sections created during layout.
+    [[nodiscard]] virtual std::vector<CreatedSymbol> mapping_symbols() const { return {}; }
 };
 
 using TargetFactory = std::unique_ptr<Target> (*)(const assembler::ObjectInfo& output);

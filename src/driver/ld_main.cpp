@@ -35,6 +35,7 @@ constexpr std::array emulations{
     Format{"elf32btsmip", false, true, 0x10000, true}, Format{"elf32ltsmip", false, false, 0x10000, true},
     Format{"elf32ebmip", false, true, 0x1000, false},  Format{"elf32elmip", false, false, 0x1000, false},
     Format{"elf64btsmip", true, true, 0x10000, true},  Format{"elf64ltsmip", true, false, 0x10000, true},
+    Format{"armelf", false, false, 0x1000, false, 40}, Format{"armelf_linux_eabi", false, false, 0x1000, false, 40},
     Format{"aarch64linux", true, false, 0x10000, false, 183}, Format{"aarch64elf", true, false, 0x10000, false, 183},
     Format{"elf32ppclinux", false, true, 0x10000, false, 20}, Format{"elf32ppc", false, true, 0x10000, false, 20},
     Format{"elf32ppcsim", false, true, 0x10000, false, 20},   Format{"elf32ppceabi", false, true, 0x10000, false, 20},
@@ -113,6 +114,7 @@ void print_help() {
                           write Cross link names used by outside inputs
   -m EMULATION            select the output: elf32btsmip, elf32ltsmip,
                           elf32ebmip, elf32elmip, elf64btsmip, elf64ltsmip,
+                          armelf, armelf_linux_eabi,
                           aarch64linux, aarch64elf, elf_x86_64, i386pep
   --subsystem NAME[:MAJOR[.MINOR]], --image-base ADDRESS
                           set the PE subsystem and preferred load address

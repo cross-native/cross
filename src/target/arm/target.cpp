@@ -6,6 +6,7 @@
 #include "target/arm/assembler.hpp"
 #include "target/arm/elf.hpp"
 #include "target/arm/instructions.hpp"
+#include "target/arm/linker.hpp"
 #include "target/subtarget.hpp"
 
 #include <deque>
@@ -75,6 +76,7 @@ TargetInfo make_target() {
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.elf_machine = arm::em_arm;
     result.integrated_assembler = &arm::assemble;
+    result.linker = &arm::make_linker_target;
     return result;
 }
 
