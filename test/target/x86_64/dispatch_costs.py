@@ -139,10 +139,15 @@ for level in ("-Os", "-Oz"):
 # directly. Reloading the two unchanged values on each arm adds more
 # than 30 stack references across the switch.
 fixture = source.with_name("phi_homes.x")
-for extra in ([], ["-fno-cprop-registers"]):
+for extra in ([], ["-fno-cprop-registers"], ["-fno-fold-memory-operands"]):
     flags = [*args, "-O2", *extra]
     asm = subprocess.check_output([*flags, "-S", fixture, "-o", "-"], text=True)
     path = body("update")
+    # The counter feeds itself directly. Its old value dies at the
+    # increment, so the add can update the backedge home in place.
+    if "-fno-cprop-registers" not in extra:
+        direct = re.search(r"addq\s+\$7, -?\d*\(%rsp\)", path)
+        assert bool(direct) == (not extra), path
     if not extra:
         assert re.search(r"jmp\s+\*", path) and path.count("(%rsp)") < 35, path
     subprocess.run([*flags, "-c", fixture, "-o", obj], check=True)

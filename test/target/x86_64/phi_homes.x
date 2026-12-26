@@ -9,7 +9,9 @@ global u32 update(const u8 *p, const u32 *v) {
     u32 e = v[4], f = v[5], g = v[6], h = v[7];
     u32 i = v[8], j = v[9], k = v[10], l = v[11];
     u32 m = v[12], n = v[13], o = v[14], q = v[15];
+    u64 steps = v[0];
     for (;; ++p) {
+        steps += 7;
         switch (*p) {
         case 0: a += 2; break;
         case 1: b += 3; break;
@@ -29,7 +31,7 @@ global u32 update(const u8 *p, const u32 *v) {
         case 15: q += 17; break;
         default:
             return a + b*2 + c*3 + d*4 + e*5 + f*6 + g*7 + h*8
-                 + i*9 + j*10 + k*11 + l*12 + m*13 + n*14 + o*15 + q*16;
+                 + i*9 + j*10 + k*11 + l*12 + m*13 + n*14 + o*15 + q*16 + (u32)steps;
         }
     }
 }
@@ -47,7 +49,7 @@ global u32 update(const u8 *p, const u32 *v) {
         ops[i] = (u8)j;
         expected += (j+2)*(j+1);
         ops[i+1] = 255;
-        if (update(ops, v) != expected) return 1;
+        if (update(ops, v) != expected + 7*(i+2)) return 1;
     }
     return 0;
 }

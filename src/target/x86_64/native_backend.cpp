@@ -21351,6 +21351,20 @@ private:
         }
     }
 
+    // A qword AND mask may be encodable only by clearing the upper
+    // half of a register. A dword memory destination cannot do that.
+    static bool immediate_home_update(const machine::Instruction& op) {
+        if (op.patch || op.has_side_effects || op.defs.size() != 1 || op.uses.size() != 1 ||
+            (op.opcode != Opcode::AddImm && op.opcode != Opcode::SubImm &&
+             op.opcode != Opcode::AndImm && op.opcode != Opcode::OrImm && op.opcode != Opcode::XorImm))
+            return false;
+        const auto dest = op.defs.front(), src = op.uses.front();
+        if (dest.kind != machine::RegisterKind::Virtual || src.kind != machine::RegisterKind::Virtual ||
+            dest.mode != src.mode || (dest.mode != machine::i32 && dest.mode != machine::i64)) return false;
+        const auto imm = std::get<machine::ImmediateOperand>(op.operands[1]);
+        return dest.mode == machine::i32 || std::in_range<std::int32_t>(static_cast<std::int64_t>(imm.value));
+    }
+
     void color_registers() {
         const auto count = current_.virtual_registers.size();
         if (count == 0) return;
@@ -23169,6 +23183,25 @@ private:
         }
         auto spill_colors = native::color_spill_homes(current_, problem, std::move(spill_order),
                                                      machine::next_frame_color(current_), !for_size);
+        // A single-use loop PHI updated directly into its own backedge
+        // home need not travel through a register at the top of the loop.
+        if (options_.fold_memory_operands && !for_size) {
+            for (std::uint32_t id = 0; id < count; ++id) {
+                if (!spill_colors[id] || current_.virtual_register_assignments[id] ||
+                    !defining[id] || !immediate_home_update(*defining[id])) continue;
+                const auto input = defining[id]->uses.front().id;
+                const auto* header = defining[input];
+                const auto& range = problem.values[input];
+                if (!header || header->opcode != Opcode::Phi || !current_.virtual_register_assignments[input] ||
+                    range.uses != 1 || range.unspillable || !range.calls.empty() ||
+                    std::ranges::find(range.backedges, id) == range.backedges.end() ||
+                    std::ranges::any_of(range.neighbors, [&](auto other) {
+                        return spill_colors[other] == spill_colors[id];
+                    })) continue;
+                current_.virtual_register_assignments[input].reset();
+                spill_colors[input] = spill_colors[id];
+            }
+        }
         // When a latch PHI only feeds a spilled header PHI, a register
         // reloads the unchanged state on each incoming edge and stores
         // it back on the latch. Use the header home on both sides of the
@@ -24121,6 +24154,20 @@ private:
                         const auto destination = target_color.value_or(fixed_gpr("rax", target.mode));
                         const auto& immediate = std::get<machine::ImmediateOperand>(operation.operands[1]);
                         const auto bits = source.mode.bits;
+                        if (!target_color && !source_color && options_.fold_memory_operands &&
+                            immediate_home_update(operation) && !literal(source)) {
+                            const auto home = current_.stack_slots[slot(target).slot.value].frame_color;
+                            if (home && home == current_.stack_slots[slot(source).slot.value].frame_color) {
+                                auto update = make(SimdSelection::alu_form(decode_opcode(base_opcode), bits));
+                                update.operands = {immediate_operand(immediate.value, 0, machine::i64, bits == 64),
+                                                   slot(target)};
+                                update.uses = {source};
+                                update.defs = {machine::Register::physical_register(flags_storage, machine::i64), target};
+                                update.may_load = update.may_store = true;
+                                code.push_back(std::move(update));
+                                continue;
+                            }
+                        }
                         const bool factor = options_.peephole2 && base_opcode == Opcode::Mul && bits >= 32 &&
                             (immediate.value == 0 || immediate.value == 3 ||
                              immediate.value == 5 || immediate.value == 9);
