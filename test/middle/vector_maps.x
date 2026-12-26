@@ -69,6 +69,18 @@ static u8 left[128], right[128], output[128];
         for (uptr i = 0; i < n; ++i) d[i] = a[i] ^ 17u32;
 }
 
+[[noinline]] global void promoted_left(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u8)(a[i] << 1);
+}
+
+[[noinline]] global void promoted_word(u16 *d, const u16 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u16)((u32)a[i] << 13);
+}
+
+[[noinline]] global void promoted_right(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u8)(((u32)a[i] + 256u32) >> 2);
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -237,6 +249,16 @@ global i32 test_main() {
     hot_map(d, a, 55, 1);
     cold_map(d, a, 101, 0);
     for (u32 i = 0; i < 101; ++i) if (d[i] != (a[i] ^ (i < 55 ? 17u32 : 43u32))) return 30;
+    u16 words[128], shifted[128];
+    for (u32 i = 0; i < 128; ++i) words[i] = (u16)(i * 273u32);
+    promoted_left(actual, left, 127);
+    promoted_word(shifted, words, 127);
+    for (u32 i = 0; i < 127; ++i) {
+        if (actual[i] != (u8)(left[i] << 1)) return 31;
+        if (shifted[i] != (u16)((u32)words[i] << 13)) return 32;
+    }
+    promoted_right(actual, left, 127);
+    for (u32 i = 0; i < 127; ++i) if (actual[i] != (u8)((left[i]+256) >> 2)) return 33;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

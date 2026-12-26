@@ -461,8 +461,13 @@ struct Map {
         }
         const auto rhs = v.operands[1];
         const bool shift = v.binary >= B::ShiftLeft && v.binary <= B::ShiftRightLogical;
-        if (shift && (width != bits || integer_bits(m, get(rhs).type) != bits ||
-                      (constant(rhs) && get(rhs).integer >= bits))) return false;
+        // Bits discarded at the top of a promoted left shift never
+        // flow back into the stored lane. Right shifts can read them.
+        if (shift) {
+            if (constant(rhs) && get(rhs).integer >= bits) return false;
+            if ((width != bits || integer_bits(m, get(rhs).type) != bits) &&
+                !(v.binary == B::ShiftLeft && constant(rhs))) return false;
+        }
         if (!value(v.operands[0]) || !value(rhs)) return false;
         recipes.push_back({RecipeKind::Binary, id, op, shift && constant(rhs)});
         return true;
