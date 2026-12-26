@@ -13658,11 +13658,16 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (!hot && state.expanded_units + cost > expansion_limit)
                 return reject("expansion", &candidate);
             if (allocates_dynamic_stack(*callee)) return reject("dynamic-stack", &candidate);
-            if (!hot && growth > 0 &&
-                weighted(static_cast<std::size_t>(growth)) > outside_limit * hint && overall > 0 &&
-                weighted(static_cast<std::size_t>(overall)) > callee_limit * hint &&
-                !loop_depth(state, block_index))
-                return reject("outside-loop", &candidate);
+            // A loop multiplies the time saved by removing a call, but
+            // each copy of the body still counts once towards code size.
+            if (!hot && growth > 0 && overall > 0 &&
+                weighted(static_cast<std::size_t>(overall)) > callee_limit * hint) {
+                const bool size = options.optimize_for == OptimizationGoal::Size ||
+                                  options.optimize_for == OptimizationGoal::MinimumSize;
+                const bool exceeds = weighted(static_cast<std::size_t>(growth)) > outside_limit * hint;
+                if ((size || exceeds) && (loop_depth(state, block_index) ? size : exceeds))
+                    return reject(size ? "growth" : "outside-loop", &candidate);
+            }
             // A call that hardly ever runs is worth no growth.
             if (!hot && growth > 0 && overall > 0 && !module.sample_profile) {
                 if (state.rare.empty()) state.rare = rare_blocks(caller);

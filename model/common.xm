@@ -224,7 +224,6 @@ optimization "Os" {
     f.partial-inlining = false;
     f.inline-limit = 10;
     f.inline-growth-outside-loops = 0;
-    f.inline-callee-growth = 14;
     f.inline-unit-growth = false;
     f.inline-hot-limit = 0;
     f.tree-pre = false;

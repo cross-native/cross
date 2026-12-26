@@ -52,6 +52,10 @@ check(O3 FALSE FALSE -O3)
 check(O2-little-growth TRUE FALSE -O2 -finline-growth-outside-loops=8)
 check(O3-no-growth TRUE FALSE -O3 -finline-growth-outside-loops=0 -finline-callee-growth=0)
 check(Os TRUE TRUE -Os)
+# A larger per-call limit still leaves the group growth test in force.
+check(Os-limit TRUE TRUE -Os -finline-limit=48)
+check(Oz-limit TRUE TRUE -Oz -finline-limit=48)
+check(Os-growth FALSE FALSE -Os -finline-limit=48 -finline-callee-growth=1024)
 
 # The percentage buys 16 estimated instructions. The loop call ranks
 # first and costs ten. A byte allowance of the same nominal size also
