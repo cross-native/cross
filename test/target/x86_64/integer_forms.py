@@ -69,10 +69,17 @@ for level in ("-Os", "-Oz", "-O2", "-O3"):
                          ("down", "shrq"), ("signed_down", "sarl"), ("accumulate", "addq")):
             assert re.search(rf"\t{op}\s+[^\n]*\(%", body(code, name)), (name, body(code, name))
         assert re.search(r"\torl\s+\$-1, %eax", body(code, "minus_one"))
-        assert body(code, "arms").count("$72,") == 1, body(code, "arms")
+        assert re.search(r"pushq\s+\$42\n\s+popq\s+%rdi", body(code, "one_call"))
+        assert "pushq\t$128" not in body(code, "one_call")
+        assert "subq" not in body(code, "one_call")
+        assert "pushq" not in body(code, "keep_local")
+        unwind = body(assembly(level, "-funwind-tables"), "two_calls")
+        assert re.search(r"pushq\s+\$127\n\.cfi_def_cfa_offset 40\n\s+popq\s+%rsi\n"
+                         r"\.cfi_def_cfa_offset 32", unwind), unwind
+        assert body(code, "arms").count("$72") == 1, body(code, "arms")
         for text in (code, assembly(level, "-fno-shrink-wrap")):
             arms = body(text, "guarded_arms")
-            assert arms.count("$91,") == 1 and arms.count("call") == 1, arms
+            assert arms.count("$91") == 1 and arms.count("call") == 1, arms
         assert len(re.findall(r"\bset\w+", body(code, "bounded"))) == 1
         assert "xorl" not in body(code, "test_path"), body(code, "test_path")
         live = body(code, "live_condition")
@@ -83,4 +90,4 @@ for flag in ("-fPIC", "-fPIE", "-mcmodel=large", "-mcmodel=kernel"):
     assert "$storage, %eax" not in body(assembly("-Os", flag), "address")
 unfolded = assembly("-Os", "-fno-fold-memory-operands")
 assert not re.search(r"\tsubq\s+[^\n]*\(%", body(unfolded, "retreat"))
-assert body(assembly("-Os", "-fno-crossjumping"), "arms").count("$72,") == 3
+assert body(assembly("-Os", "-fno-crossjumping"), "arms").count("$72") == 3

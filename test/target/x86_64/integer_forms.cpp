@@ -12,6 +12,11 @@ struct Fields {
 };
 struct Row { uint32_t tag, words[11]; };
 extern "C" {
+int feed(int64_t x, int n) { return static_cast<int>(x >> 32) + n; }
+int two_calls(int64_t);
+int one_call();
+uint64_t negative_word();
+int keep_local(int);
 uint32_t descending(Row*, uint32_t, uint32_t);
 void add_word(int16_t*, int16_t);
 int16_t sum_word(int16_t*, int16_t);
@@ -85,6 +90,10 @@ void wide_literal(Fields*);
 }
 
 int main() {
+    assert(two_calls(INT64_C(0x1700000001)) == 174);
+    assert(one_call() == 129);
+    assert(negative_word() == UINT32_MAX - 1);
+    assert(keep_local(11) == 93 && keep_local(23) == 54);
     Row rows[4] = {};
     for (unsigned i = 0; i < 4; ++i) rows[i].tag = 11 * i;
     for (unsigned n = 0; n < 16; ++n) {

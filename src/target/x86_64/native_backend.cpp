@@ -27362,6 +27362,40 @@ private:
                        order.rank(frame_dwarf_reg(*function.stack_slots[b.value].saved_register));
             });
         }
+        const auto add_save = [&](Register reg, std::int32_t offset, std::string name) {
+            StackSlot slot;
+            slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+            slot.kind = StackSlotKind::CalleeSave;
+            slot.saved_register = reg;
+            slot.size = slot.alignment = 8;
+            slot.frame_offset = offset;
+            slot.location = function.location;
+            slot.name = std::move(name);
+            const auto id = slot.id;
+            function.stack_slots.push_back(std::move(slot));
+            return id;
+        };
+
+        // Fill a word of call alignment padding with a push and pop.
+        // Choose an unused preserved register, so even sibling calls
+        // can restore it without overwriting an argument or result.
+        if (optimizing_for_size(options_) && options_.peephole2 &&
+            format_ == ObjectFormat::Elf && !options_.unwind_records &&
+            !dynamic && !realigned && !prefix && !home && !frame.elide_incoming_saves &&
+            !frame.local_size && (pushed_saves.size() + fp_save) % 2 == 0 && has_calls(function)) {
+            for (const auto name : {"rbx", "rbp", "r12", "r13", "r14", "r15"}) {
+                const auto reg = fixed_gpr(name, i64);
+                if ((fp_save && reg == fp) ||
+                    std::ranges::any_of(function.stack_slots, [&](const auto& slot) {
+                        return slot.saved_register && slot.saved_register->id == reg.id;
+                    }) || boundary_may_clobber(hir_, dynamic_plans_, function.source,
+                                               *canonical_storage_view({reg.id})) ||
+                    register_reserved(subtarget_.target(), options_, *abi_model(function.abi), name))
+                    continue;
+                pushed_saves.push_back(add_save(reg, 0, "call alignment"));
+                break;
+            }
+        }
         const auto pushed = static_cast<std::uint32_t>(pushed_saves.size() * 8U);
         const auto fp_bytes = fp_save ? 8U : 0U;
         const bool call = has_calls(function);
@@ -27430,20 +27464,6 @@ private:
                                   std::int32_t offset, bool push_pop, bool load, bool describe = true) {
             place(frame_transfer(slot, base, offset, push_pop, load, function.location), describe);
         };
-        const auto add_save = [&](Register reg, std::int32_t offset, std::string name) {
-            StackSlot slot;
-            slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
-            slot.kind = StackSlotKind::CalleeSave;
-            slot.saved_register = reg;
-            slot.size = slot.alignment = 8;
-            slot.frame_offset = offset;
-            slot.location = function.location;
-            slot.name = std::move(name);
-            const auto id = slot.id;
-            function.stack_slots.push_back(std::move(slot));
-            return id;
-        };
-
         // Memory push/pop leaves every argument and result register intact.
         // POP addresses its memory operand after incrementing RSP.
         const auto move_return_address = [&](bool restore) {
@@ -31782,6 +31802,31 @@ private:
         }
     }
 
+    // PUSH imm8 sign extends to 64 bits. Keep the complete value a
+    // dword MOV would have written, including the cleared upper half.
+    // PUSH and POP leave flags intact and must not touch a red-zone slot.
+    unsigned stack_move_bytes(const machine::Function& function, const machine::Instruction& op) const {
+        if ((op.opcode != Opcode::SimdMovl && op.opcode != Opcode::SimdMovq) ||
+            !options_.peephole2 || !optimizing_for_size(options_) || format_ != ObjectFormat::Elf ||
+            op.operands.size() != 2 || op.patch || op.may_load || op.may_store ||
+            !function.frame.program || !function.frame.program->addresses ||
+            function.frame.program->addresses->red_zone_storage || options_.unwind_records ||
+            hir_.function(function.source).naked) return 0;
+        const auto* target = std::get_if<machine::RegisterOperand>(&op.operands[1]);
+        const auto* dst = target ? selected_view(function, target->value) : nullptr;
+        if (!dst || dst->register_class != RegisterClass::integer || dst->storage_name == "rsp") return 0;
+        if (const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands[0])) {
+            if (imm->value <= 127 || (op.opcode == Opcode::SimdMovq && imm->value >= UINT64_MAX - 127))
+                return dst->encoding_number < 8 ? 3U : 4U;
+            return 0;
+        }
+        if (op.opcode != Opcode::SimdMovq || dst->encoding_number >= 8) return 0;
+        const auto* source = std::get_if<machine::RegisterOperand>(&op.operands[0]);
+        const auto* src = source ? selected_view(function, source->value) : nullptr;
+        return src && src->register_class == RegisterClass::integer &&
+            src->encoding_number < 8 && src->storage_name != "rsp" ? 2U : 0U;
+    }
+
     // The bytes that the epilogue takes before a return.
     unsigned epilogue_bytes(const machine::Function& function) const {
         unsigned bytes = 0;
@@ -31816,6 +31861,7 @@ private:
             op.opcode == Opcode::LifetimeStart || op.opcode == Opcode::LifetimeEnd) return 0;
         if (op.opcode == Opcode::LayoutReturn) return op.operands.empty() ? 1 : 3;
         if (op.opcode == Opcode::LayoutFrameExit) return epilogue_bytes(function);
+        if (const auto bytes = stack_move_bytes(function, op)) return bytes;
         const auto name = form_mnemonic(op.opcode);
         // Opcode with its mandatory prefixes and ModRM, then REX, SIB,
         // displacement and immediate.
@@ -32483,6 +32529,28 @@ private:
     // Selected SIMD operands are in assembly order. Indexed addresses
     // remain separate frame/base, index, scale and displacement operands.
     void emit_simd_form(const machine::Function& function, const machine::Instruction& value) {
+        if (stack_move_bytes(function, value)) {
+            const auto name = [&](std::size_t i) {
+                const auto reg = std::get<machine::RegisterOperand>(value.operands[i]).value;
+                return register_name(selected_view(function, reg)->storage_name, 64);
+            };
+            const auto* imm = std::get_if<machine::ImmediateOperand>(&value.operands[0]);
+            instruction("pushq", imm ? "$" + std::to_string(static_cast<std::int64_t>(imm->value)) : name(0));
+            const auto unwind = frame_cfi();
+            if (cfi_ && cfi_state_.cfa_register == unwind.entry().cfa_register && !cfi_state_.anchor_home) {
+                // Replayed unwind records describe the CFA directly.
+                // The frame planner's running stack offset is unavailable here.
+                const auto prior = cfi_state_;
+                auto deeper = prior;
+                deeper.cfa_offset += 8;
+                unwind.transition(output_, cfi_state_, deeper);
+                instruction("popq", name(1));
+                unwind.transition(output_, cfi_state_, prior);
+            } else {
+                instruction("popq", name(1));
+            }
+            return;
+        }
         enum class Layout { Plain, HighByte, Masked, FrameIndexed, Address, CompareAddress, X87Address, LeaIndexed, X87Binary, Condition, FloatBinary, VexFloatBinary };
         std::string_view mnemonic;
         Layout layout{};

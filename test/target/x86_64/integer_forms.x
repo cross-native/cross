@@ -219,3 +219,16 @@ global i32 old_word(in i16 *p, in i16 n) {
     *p += n;
     return old;
 }
+
+global i32 feed(i64 x, i32 n);
+global i32 two_calls(i64 x) {
+    return feed(x, 1) + feed(x, 127);
+}
+global i32 one_call(void) {
+    return feed(42, 128) + 1;
+}
+global u64 negative_word(void) { return (u64)(u32)-2; }
+global i32 keep_local(i32 n) {
+    volatile i32 v = n;
+    return v + (n > 20 ? 31 : 82);
+}
