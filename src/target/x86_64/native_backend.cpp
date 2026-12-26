@@ -23886,13 +23886,13 @@ private:
             ? find_contractions(current_, Opcode::Fadd, Opcode::Fmul, scalar_result)
             : decltype(find_contractions(current_, Opcode::Fadd, Opcode::Fmul, scalar_result)){};
         std::unordered_set<const machine::Instruction*> fused_products;
+        std::vector<bool> elided;
         if (!fmas.empty()) {
-            std::vector<bool> elided(current_.virtual_registers.size());
+            elided.resize(current_.virtual_registers.size());
             for (const auto& match : fmas) {
                 fused_products.insert(match.second);
                 elided[match.second->defs.front().id] = true;
             }
-            native::discard_debug_values(current_, elided);
         }
         // Allocation may have erased an identity copy to a physical ABI
         // endpoint. Its consumer still needs the literal in that register.
@@ -24705,6 +24705,7 @@ private:
                 };
                 const auto rcx = fixed_gpr("rcx", machine::i64);
                 const auto rax = fixed_gpr("rax", machine::i64);
+                const auto address_start = code.size();
                 const auto base_color = assigned(base);
                 const auto symbol = indexed && load && !base_color && !operation.patch &&
                     operation.operands.size() <= 3 && base.kind == machine::RegisterKind::Virtual
@@ -24775,25 +24776,30 @@ private:
                     operation.opcode = indexed ? Opcode::ScalarIndexedStore : Opcode::ScalarPointerStore;
                     const auto value_at = indexed ? 2U : 1U;
                     // A dword store can read the low view of an assigned qword.
-                    // Keep the cast when it also defines a live register or
-                    // when address preparation separates it from the store.
+                    // A reload preparing the address can separate the cast
+                    // and store. It must leave the source register intact.
                     const auto store_index = static_cast<std::size_t>(&operation - block.instructions.data());
                     if (narrow_stores && color && dead_input[store_index] && !operation.patch &&
                         target.kind == machine::RegisterKind::Virtual && target.mode == machine::i32 &&
                         reads[target.id] == 1 &&
-                        !code.empty() && code.back().opcode == Opcode::Trunc) {
-                        const auto& cast = code.back();
+                        address_start && code[address_start - 1].opcode == Opcode::Trunc) {
+                        const auto& cast = code[address_start - 1];
                         if (!cast.patch && cast.defs.size() == 1 && cast.defs.front() == target &&
                             cast.uses.size() == 1 && cast.uses.front().mode == machine::i64 &&
                             std::holds_alternative<machine::RegisterOperand>(cast.operands.front())) {
                             const auto source = assigned(cast.uses.front());
                             const auto* view = source ? canonical_storage_view({source->id}) : nullptr;
                             if (view && view->register_class == RegisterClass::integer && source->id != color->id &&
+                                std::ranges::all_of(std::span(code).subspan(address_start), [&](const auto& op) {
+                                    return op.opcode == Opcode::SpillRestore && op.defs.front().id != source->id;
+                                }) &&
                                 std::ranges::none_of(operation.register_reservations, [&](const auto& reserved) {
                                     return reserved.unit.value == source->id;
                                 })) {
                                 use(value_at, machine::Register::physical_register({source->id}, machine::i32));
-                                code.pop_back();
+                                if (elided.empty()) elided.resize(current_.virtual_registers.size());
+                                elided[target.id] = true;
+                                code.erase(code.begin() + static_cast<std::ptrdiff_t>(address_start - 1));
                             }
                         }
                     }
@@ -24805,6 +24811,7 @@ private:
             if (options_.peephole2) forward_scalar_spills(code, reads);
             block.instructions = std::move(code);
         }
+        if (!elided.empty()) native::discard_debug_values(current_, elided);
     }
 
     struct CallArea {

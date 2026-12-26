@@ -158,6 +158,8 @@ for opts in (["-O2"], ["-O2", "-fno-cprop-registers"],
         # Test directly on the word result before widening on the call path.
         narrow = body("flag_paths")
         assert re.search(r"andw[^\n]*\n\s*testb\s+\$4,", narrow), narrow
+        store = body("store_low")
+        assert not re.search(r"movl\s+%\w+, (%\w+)\n\s*movq[^\n]*rsp[^\n]*\n\s*movl\s+\1,", store), store
     subprocess.run([*flags, "-c", fixture, "-o", obj], check=True)
     subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
