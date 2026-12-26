@@ -1411,6 +1411,12 @@ struct GenericExpansionState : FunctionBindings {
     const FunctionBindings* record_bindings{};
     const FunctionBindings& bindings() const { return record_bindings ? *record_bindings : *this; }
     std::unordered_map<const FunctionDecl*, std::shared_ptr<FunctionLocalDeclarations>> record_owners;
+    // An invocation clone dies before this state. The next one can have its
+    // address and must not find what was known about it.
+    void forget(const FunctionDecl* clone) {
+        rewritten_functions.erase(clone);
+        record_owners.erase(clone);
+    }
     std::unordered_map<NominalTypeKey, RecordPreparation, NominalTypeKeyHash> required_records;
     std::unordered_map<NominalTypeKey, RecordPreparation, NominalTypeKeyHash> required_record_alignments;
     // Shared by every record preparation of this expansion.
@@ -24208,7 +24214,7 @@ struct ExpansionSemantics::Impl {
                 const FunctionDecl* previous;
                 const FunctionDecl* prepared;
                 ~Restore() {
-                    state.rewritten_functions.erase(prepared);
+                    state.forget(prepared);
                     state.invocation_owner = previous;
                 }
             } restore{state, state.invocation_owner, &function};
@@ -24281,12 +24287,12 @@ ContinuationTask<std::unique_ptr<FunctionDecl>> ExpansionSemantics::prepare_asyn
     GenericResourceFrame resource_frame(impl_->state, impl_->program);
     if (impl_->state.resource_failed(impl_->program)) co_return nullptr;
     auto result = copy_evaluation_declaration(function);
-    // An invocation clone has no persistent identity. Do not leave its address
-    // in the preparation cache if an awaited source/layout callback throws.
+    // Forget the clone's address also when an error or an awaited
+    // source/layout callback ends its preparation.
     struct RemoveEntryClone {
         GenericExpansionState& state;
         const FunctionDecl* function;
-        ~RemoveEntryClone() { state.rewritten_functions.erase(function); }
+        ~RemoveEntryClone() { state.forget(function); }
     } remove_entry{impl_->state, result.get()};
     const auto errors = impl_->diagnostics.errors();
     // Expansion declarations grow monotonically. Validate newly published
