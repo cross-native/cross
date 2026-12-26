@@ -1569,8 +1569,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             continue;
         }
         if (symbol.removed && tombstone && type == store_type &&
-            (standard == r_mips_32 || standard == r_mips_64 || standard == r_mips_tls_dtprel32 ||
-             standard == r_mips_tls_dtprel64)) {
+            (standard == r_mips_16 || standard == r_mips_32 || standard == r_mips_64 ||
+             standard == r_mips_tls_dtprel32 || standard == r_mips_tls_dtprel64)) {
             write_field(bytes, offset, size, type, *tombstone);
             continue;
         }

@@ -61,6 +61,9 @@ for name in names:
 if arch == "powerpc":
     source += ('.section .tdata.dead,"awT",@progbits\nunused: .long 1\n'
                '.section .debug_fields,""\n.short dead+5\n.long unused@dtprel+32768\n')
+elif arch.startswith("mips"):
+    source += ('.section .debug_fields,""\n.align 0\n.reloc ., R_MIPS_16, dead\n'
+               '.short 5\n.4byte dead\n')
 (work / "fields.s").write_text(source)
 run(assembler, *target, "-o", "fields.o", "fields.s")
 
@@ -74,8 +77,8 @@ def check(output, expected, *options):
         value, plus = expected[name] if isinstance(expected[name], tuple) else (expected[name],) * 2
         want = (value & ones, plus & ones, entry, value & 0xffffffff)
         assert fields[name] == want, (output, name, [hex(v) for v in fields[name]])
-    if arch == "powerpc":
-        value = expected[".debug_line"]
+    if arch == "powerpc" or arch.startswith("mips"):
+        value = expected[".debug_line"] & 0xffffffff
         assert fields[".debug_fields"] == (value & 0xffff, value), fields[".debug_fields"]
 
 
