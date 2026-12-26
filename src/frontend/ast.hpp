@@ -777,6 +777,8 @@ struct EvaluationLayout {
     // at runtime.
     floating::Environment floating_environment{};
     floating::NanEncoding nan_encoding{};
+    // The loader may replace default-visible global definitions.
+    bool interpose_globals{};
 };
 
 struct EvaluationMemberLayout {

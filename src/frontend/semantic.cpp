@@ -17423,10 +17423,17 @@ private:
                        candidate.attribute("runtime_only") == nullptr &&
                        candidate.attribute("macro") == nullptr;
             });
-        // A weak definition cannot predict the result or effects of the
-        // linked call, even inside a wrapper with constant arguments.
-        if (!function || (resource_reporting_ == ResourceReporting::Speculative &&
-                          function_entity_attribute(program_, *function, "weak"))) {
+        // A replaceable definition cannot predict the result or effects of
+        // the linked call, even inside a wrapper with constant arguments.
+        const auto replaceable = [&] {
+            if (function_entity_attribute(program_, *function, "weak")) return true;
+            if (!program_.evaluation_layout.interpose_globals ||
+                function->linkage != Linkage::Global) return false;
+            const auto* visibility = function_entity_attribute(program_, *function, "visibility");
+            return !visibility || visibility->arguments.size() != 1 ||
+                   decode_string_literal(visibility->arguments.front()) == "default";
+        };
+        if (!function || (resource_reporting_ == ResourceReporting::Speculative && replaceable())) {
             fail(expression.location,
                  "call has no visible translation-time implementation");
             co_return std::nullopt;

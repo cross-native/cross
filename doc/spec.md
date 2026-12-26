@@ -2043,9 +2043,9 @@ u64 lookup(in const u8 *runtime_text) {
 }
 ```
 
-An opportunistic attempt stops at a call to a weak definition because the
-linker may select another implementation. Required evaluation uses the
-visible definition. A failed opportunistic attempt leaves the runtime
+An opportunistic attempt stops at a call to a weak definition or one the
+dynamic loader may replace. Required evaluation uses the visible
+definition. A failed opportunistic attempt leaves the runtime
 expression in place without a diagnostic.
 
 Evaluation is mandatory in an enumerator, case label, fixed array bound,

@@ -1947,7 +1947,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             target->data_layout.code_addresses,
             options.wrapv,
             options.floating_environment,
-            subtarget->nan_encoding()};
+            subtarget->nan_encoding(),
+            options.position_independent && !options.pie && options.semantic_interposition};
         // Macro execution precedes source declarations. Scalar layout queries
         // nevertheless use the same target-owned context as later required folds.
         std::optional macro_layout(hir::build_constant_context(program, group_options, *target, diagnostics));
