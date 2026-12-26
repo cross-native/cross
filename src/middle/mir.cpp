@@ -43124,6 +43124,24 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
 
+    // Use one name within a function for each string the ELF data
+    // emitter already shares. Equal addresses can then meet at a join
+    // and otherwise identical error exits can share their stores.
+    if (size_goal && options.merge_constants && data_module && subtarget.object_format() == ObjectFormat::Elf) {
+        using Key = std::tuple<std::uint32_t, std::uint32_t, std::string_view>;
+        for (auto& function : module.functions) {
+            std::map<Key, hir::ObjectId> strings;
+            for (auto& value : function.values) {
+                if (value.kind != ValueKind::GlobalAddress || !value.object) continue;
+                const auto* object = data_module->find(*value.object);
+                if (!object || !object->string_literal) continue;
+                const auto& entity = hir_context.object(*value.object);
+                const Key key{entity.unit_index, entity.type.value, *object->string_literal};
+                value.object = strings.try_emplace(key, *value.object).first->second;
+            }
+        }
+    }
+
     // Scalar cells are a source-language ownership device, not a mandate for
     // machine stack traffic. Promote eligible cells before the remaining SSA
     // passes so loops, the allocator, and target selection see their values.

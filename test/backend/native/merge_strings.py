@@ -58,23 +58,28 @@ sources = [here / f"merge_strings_{part}.x" for part in ("first", "second")]
 for enabled in (False, True):
     option = "-fmerge-constants" if enabled else "-fno-merge-constants"
     definitions = ["-Dtest_main=benchmark_main"] if arch == "mips" else []
-    for source in sources:
-        run(cc, *flags, "-O2", option, f"-DMERGE={int(enabled)}",
-            *definitions,
-            "-ffunction-sections", "-fdata-sections", "-c", source, "-o", source.stem + ".o")
-    for ld in linkers:
-        run(ld, *ldflags, "start.o", *(s.stem + ".o" for s in sources), "-o", "program")
-        if arch == "x86_64":
-            run(work / "program")
-        elif arch == "aarch64":
-            run("qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a57", "-nographic",
-                "-semihosting", "-kernel", "program")
-        else:
-            run("llvm-objcopy", "-O", "binary", "program", "program.bin")
-            (work / "wrapper.s").write_text((mips / "wrapper.s.in").read_text().replace("@IMAGE@", "program.bin"))
-            run(assembler, "-target", "mips64-unknown-elf", "-march=vr4300", "-mabi=n64",
-                "wrapper.s", "-o", "wrapper.o")
-            run(linker, "-T", mips / "wrapper.ld", "wrapper.o", "-o", "wrapper")
-            run("qemu-system-mips64", "-M", "malta", "-cpu", "R4000", "-m", "64M", "-bios", "none",
-                "-kernel", "wrapper", "-display", "none", "-serial", "none", "-serial", "none",
-                "-serial", "stdio", "-monitor", "none", "-no-reboot", "-semihosting")
+    if arch == "x86_64":
+        code = run(cc, *flags, "-Oz", option, "-S", sources[0], "-o", "-")
+        choice = code.split("\nchoose:\n")[1].split("\n.size choose,")[0]
+        assert choice.count("__string_") == (1 if enabled else 3), choice
+    for level in ("-O2", "-Os"):
+        for source in sources:
+            run(cc, *flags, level, option, f"-DMERGE={int(enabled)}",
+                *definitions,
+                "-ffunction-sections", "-fdata-sections", "-c", source, "-o", source.stem + ".o")
+        for ld in linkers:
+            run(ld, *ldflags, "start.o", *(s.stem + ".o" for s in sources), "-o", "program")
+            if arch == "x86_64":
+                run(work / "program")
+            elif arch == "aarch64":
+                run("qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a57", "-nographic",
+                    "-semihosting", "-kernel", "program")
+            else:
+                run("llvm-objcopy", "-O", "binary", "program", "program.bin")
+                (work / "wrapper.s").write_text((mips / "wrapper.s.in").read_text().replace("@IMAGE@", "program.bin"))
+                run(assembler, "-target", "mips64-unknown-elf", "-march=vr4300", "-mabi=n64",
+                    "wrapper.s", "-o", "wrapper.o")
+                run(linker, "-T", mips / "wrapper.ld", "wrapper.o", "-o", "wrapper")
+                run("qemu-system-mips64", "-M", "malta", "-cpu", "R4000", "-m", "64M", "-bios", "none",
+                    "-kernel", "wrapper", "-display", "none", "-serial", "none", "-serial", "none",
+                    "-serial", "stdio", "-monitor", "none", "-no-reboot", "-semihosting")

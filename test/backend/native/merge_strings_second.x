@@ -7,6 +7,7 @@ global const u8 *same();
 global const u8 *different();
 global const u8 *interior();
 global const u8 *empty_string();
+global const u8 *choose(in i32 x);
 
 global i32 test_main() {
     const u8 *local = "alphabet";
@@ -19,5 +20,7 @@ global i32 test_main() {
         interior()[2] != 'b' || interior()[3] != 0) return 6;
     if (*empty_string() != 0) return 7;
     if ((&"again"[0] == &"again"[0]) != MERGE) return 8;
+    if ((choose(3) == choose(9)) != MERGE) return 9;
+    if ((choose(0) == choose(3)) != MERGE) return 10;
     return 0;
 }
