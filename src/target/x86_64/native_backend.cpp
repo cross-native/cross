@@ -4533,10 +4533,12 @@ private:
                                 : (avx() ? Op::SimdVmovd : Op::SimdMovd),
                      {r(view(integer, bits == 64 ? 64 : 32))}, r(scalar));
             }
-            if (wide) {
+            // VBROADCASTSD has no 128-bit form.
+            if (wide || (subtarget_.has_feature(Feature::Avx2) && !(shape.floating && bits == 64))) {
                 form(broadcast_opcode(shape), {r(scalar)}, r(destination));
             } else if (shape.floating) {
                 if (bits == 32) form(Op::SimdShufps, {imm(0), r(scalar)}, r(scalar), true);
+                else if (avx()) form(Op::SimdVmovddup, {r(scalar)}, r(destination));
                 else form(Op::SimdUnpcklpd, {r(scalar)}, r(scalar), true);
             } else if (bits == 8) {
                 form(Op::SimdPunpcklbw, {r(scalar)}, r(scalar), true);
