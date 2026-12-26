@@ -20691,6 +20691,11 @@ private:
             auto indegree = ready_indegree;
             auto remaining_uses = ready_uses;
             std::vector<bool> emitted(count);
+            // Ties are broken by the original index, independently of
+            // the order in which instructions become ready.
+            std::vector<std::size_t> ready;
+            for (std::size_t index = 0; index < count; ++index)
+                if (!indegree[index]) ready.push_back(index);
             std::vector<std::size_t> order;
             order.reserve(count);
             std::vector<bool> scheduled_live(ids.size());
@@ -20760,52 +20765,16 @@ private:
             while (order.size() != count) {
                 std::optional<std::size_t> best;
                 int best_score = std::numeric_limits<int>::min();
-                const bool ready_without_wait = avoid_waits && [&] {
-                    for (std::size_t index = 0; index < count; ++index) {
-                        if (!emitted[index] && indegree[index] == 0 &&
-                            wait(index) == 0) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }();
-                const bool ready_independent_of_transfer = [&] {
-                    for (std::size_t index = 0; index < count; ++index) {
-                        if (!emitted[index] && indegree[index] == 0 &&
-                            !reads_delayed_result(index)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }();
-                const bool ready_non_hilo_writer = [&] {
-                    for (std::size_t index = 0; index < count; ++index) {
-                        if (!emitted[index] && indegree[index] == 0 &&
-                            !starts_hilo_operation(index)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }();
-                const bool ready_non_hilo_read = [&] {
-                    for (std::size_t index = 0; index < count; ++index) {
-                        if (!emitted[index] && indegree[index] == 0 &&
-                            !reads_split_hilo(index)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }();
-                const bool ready_non_multiply = separate_multiplies &&
-                    after_multiply && [&] {
-                        for (std::size_t index = 0; index < count; ++index) {
-                            if (!emitted[index] && indegree[index] == 0 &&
-                                opcode_at(index) != Opcode::Fmul) {
-                                return true;
-                            }
-                        }
-                        return false;
-                    }();
+                const bool ready_without_wait = avoid_waits &&
+                    std::ranges::any_of(ready, [&](auto index) { return wait(index) == 0; });
+                const bool ready_independent_of_transfer = delayed_result &&
+                    !std::ranges::all_of(ready, reads_delayed_result);
+                const bool ready_non_hilo_writer = hilo_write_gap &&
+                    !std::ranges::all_of(ready, starts_hilo_operation);
+                const bool ready_non_hilo_read = hilo_result_gap &&
+                    !std::ranges::all_of(ready, reads_split_hilo);
+                const bool ready_non_multiply = separate_multiplies && after_multiply &&
+                    std::ranges::any_of(ready, [&](auto index) { return opcode_at(index) != Opcode::Fmul; });
                 const auto floating_bank = static_cast<std::size_t>(
                     machine::VirtualRegisterClass::Floating);
                 const auto integer_bank = static_cast<std::size_t>(
@@ -20816,19 +20785,12 @@ private:
                 const auto floating_limit = std::max(
                     peaks ? (*peaks)[floating_bank] : schedulable_fpr_peak,
                     scheduled_live_counts[floating_bank]);
-                const bool ready_within_pressure_budget = [&] {
-                    for (std::size_t index = 0; index < count; ++index) {
-                        if (emitted[index] || indegree[index] != 0) continue;
-                        const auto projected = projected_pressure(index);
-                        if (projected[integer_bank] <= integer_limit &&
-                            projected[floating_bank] <= floating_limit) {
-                            return true;
-                        }
-                    }
-                    return false;
-                }();
-                for (std::size_t index = 0; index < count; ++index) {
-                    if (emitted[index] || indegree[index] != 0) continue;
+                const bool ready_within_pressure_budget = std::ranges::any_of(ready, [&](auto index) {
+                    const auto projected = projected_pressure(index);
+                    return projected[integer_bank] <= integer_limit &&
+                           projected[floating_bank] <= floating_limit;
+                });
+                for (const auto index : ready) {
                     const auto& candidate = instructions[begin + index];
                     int pressure_delta{};
                     for (const auto value : writes[index]) {
@@ -20957,9 +20919,9 @@ private:
                     scheduled_live[value] = true;
                     ++scheduled_live_counts[banks[value]];
                 }
-                for (const auto successor : successors[*best]) {
-                    if (indegree[successor] != 0) --indegree[successor];
-                }
+                std::erase(ready, *best);
+                for (const auto successor : successors[*best])
+                    if (--indegree[successor] == 0) ready.push_back(successor);
             }
             return order;
         };
@@ -20975,14 +20937,12 @@ private:
             Pressure pressure;
             auto uses = initial_remaining_uses;
             std::vector<bool> live(ids.size());
+            std::array<unsigned, 4> counts{};
             for (std::size_t value = 0; value < live.size(); ++value) {
                 live[value] = region_use[value] && !defined[value];
+                if (live[value]) ++counts[banks[value]];
             }
             const auto record = [&] {
-                std::array<unsigned, 4> counts{};
-                for (std::size_t value = 0; value < live.size(); ++value) {
-                    if (live[value]) ++counts[banks[value]];
-                }
                 for (std::size_t bank = 0; bank < counts.size(); ++bank) {
                     pressure.peak[bank] = std::max(pressure.peak[bank],
                                                    counts[bank]);
@@ -20994,10 +20954,16 @@ private:
                 for (const auto value : reads[relative]) {
                     if (uses[value] == 0) continue;
                     --uses[value];
-                    if (uses[value] == 0) live[value] = false;
+                    if (uses[value] == 0 && live[value]) {
+                        live[value] = false;
+                        --counts[banks[value]];
+                    }
                 }
                 for (const auto value : writes[relative]) {
-                    if (uses[value] != 0) live[value] = true;
+                    if (uses[value] != 0 && !live[value]) {
+                        live[value] = true;
+                        ++counts[banks[value]];
+                    }
                 }
                 record();
             }
@@ -21143,18 +21109,13 @@ private:
             // pass, whose regions end at stores, cannot reach.
             const auto loads_before_store =
                 [&](const std::vector<std::size_t>& plan) {
-                    std::vector<std::size_t> position(count);
-                    for (std::size_t at = 0; at < plan.size(); ++at) {
-                        position[plan[at]] = at;
-                    }
-                    for (std::size_t store = 0; store < count; ++store) {
-                        if (!instructions[begin + store].may_store) continue;
-                        for (auto load = store + 1; load < count; ++load) {
-                            const auto& value = instructions[begin + load];
-                            if (value.may_load && !value.may_store &&
-                                position[load] < position[store]) {
-                                return true;
-                            }
+                    std::size_t last_load = 0;
+                    for (const auto index : plan) {
+                        const auto& value = instructions[begin + index];
+                        if (value.may_store) {
+                            if (last_load > index) return true;
+                        } else if (value.may_load) {
+                            last_load = std::max(last_load, index);
                         }
                     }
                     return false;
