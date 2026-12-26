@@ -7166,6 +7166,7 @@ EvaluationTask<ParameterDecl> Parser::parse_parameter_async(unsigned ordinal) {
             if (!is_known_attribute(attribute.name))
                 diagnostics_.error(attribute.location, "unknown attribute '" + attribute.name + "'");
             else if (attribute.name == "aligned" || attribute.name == "packed" || attribute.name == "underlying" ||
+                     attribute.name == "likely" || attribute.name == "unlikely" ||
                      attribute.name == "fallthrough" || attribute.name == "check" ||
                      attribute.name == "checker" || attribute.name == "storage" ||
                      attribute.name == "effects" || attribute.name == "expand")
@@ -8006,7 +8007,27 @@ Parser::StatementTask Parser::parse_statement_async(bool block_item) {
         co_return statement;
     }
     auto attributes = co_await parse_attributes_async();
-    co_return co_await parse_unattributed_statement_async(std::move(attributes), block_item);
+    std::optional<Attribute> hint;
+    if (!parsing_public_fragment_ && !attributes.empty()) {
+        const auto first = std::stable_partition(attributes.begin(), attributes.end(),
+            [](const Attribute& attr) { return attr.name != "likely" && attr.name != "unlikely"; });
+        for (auto it = first; it != attributes.end(); ++it) {
+            if (!it->arguments.empty())
+                diagnostics_.error(it->location, it->name + " does not take arguments");
+            else if (!hint) hint = std::move(*it);
+            else if (hint->name != it->name)
+                diagnostics_.warning(it->location, "contradictory likelihood hints on the same statement");
+        }
+        attributes.erase(first, attributes.end());
+    }
+    auto statement = co_await parse_unattributed_statement_async(std::move(attributes), block_item);
+    if (hint && statement) {
+        if (statement->kind == Statement::Kind::Declaration ||
+            statement->kind == Statement::Kind::DeclarationList)
+            diagnostics_.error(hint->location, "attribute '" + hint->name + "' is not valid on a declaration");
+        else statement->attributes.push_back(std::move(*hint));
+    }
+    co_return statement;
 }
 
 std::unique_ptr<Statement> Parser::parse_statement(bool block_item) {
@@ -8027,7 +8048,6 @@ Parser::StatementTask Parser::parse_unattributed_statement_async(
             // inspection/discard/repair. Surviving source gets the ordinary
             // placement, argument and duplicate-contract checks below.
         } else if ((co_await current_async()).is(";")) {
-            // `[[fallthrough]];` is the only attributed empty statement.
             std::vector<Attribute> valid;
             for (auto& attribute : attributes) {
                 if (attribute.name != "fallthrough")

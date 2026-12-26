@@ -1025,6 +1025,56 @@ std::uint64_t comparison_probability(const ManagedFunction& function, ValueId co
 
 } // namespace
 
+void apply_path_hints(ManagedFunction& function, std::span<const PathHint> hints,
+                      Diagnostics& diagnostics) {
+    if (hints.empty()) return;
+    // Walk back through paths that must reach the statement. At a fork
+    // which reaches it either way there is no preference.
+    std::vector<unsigned> reached(function.blocks.size());
+    std::vector<BlockId> work, forks;
+    for (const auto& hint : hints) {
+        work.push_back(hint.block);
+        for (std::size_t i = 0; i < work.size(); ++i) {
+            for (const auto from : function.blocks[work[i].value].predecessors) {
+                if (from == hint.block) continue;
+                const auto& term = function.blocks[from.value].terminator;
+                auto& count = reached[from.value];
+                if (!count++ && term.successors.size() > 1) forks.push_back(from);
+                if (count == term.successors.size()) work.push_back(from);
+            }
+        }
+        for (const auto from : forks) {
+            auto& block = function.blocks[from.value];
+            auto& term = block.terminator;
+            if (term.kind != TerminatorKind::ConditionalBranch || reached[from.value] != 1) continue;
+            const auto yes = term.successors[0];
+            const bool includes = yes == hint.block ||
+                (reached[yes.value] && reached[yes.value] == function.blocks[yes.value].terminator.successors.size());
+            const bool expected = includes == hint.likely;
+            if (const auto prior = expected_condition(function, *term.value)) {
+                if (*prior != expected)
+                    diagnostics.warning(term.location, "contradictory likelihood hints on the same branch");
+                continue;
+            }
+            ManagedValue value;
+            value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            value.kind = ValueKind::Intrinsic;
+            value.type = function.values[term.value->value].type;
+            value.location = hint.location;
+            value.intrinsic = IntrinsicOperation::Expect;
+            value.integer = expected;
+            value.operands.push_back(*term.value);
+            block.values.push_back(value.id);
+            term.value = value.id;
+            function.values.push_back(std::move(value));
+        }
+        for (const auto id : work) reached[id.value] = 0;
+        for (const auto id : forks) reached[id.value] = 0;
+        work.clear();
+        forks.clear();
+    }
+}
+
 std::uint64_t condition_probability(const ManagedFunction& function, ValueId condition) {
     if (const auto expected = expected_condition(function, condition)) {
         constexpr auto likely = 9 * branch_certain / 10;

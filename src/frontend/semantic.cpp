@@ -49,12 +49,12 @@ std::span<const std::string_view> core_attribute_names() {
         "abi", "address", "address_space", "alias", "aligned", "always_inline", "byte_order",
         "atomic", "check", "checker", "clobber", "cold", "constructor", "destructor", "effects", "eval_only", "expand",
         "exhaustive", "export", "ext_vector_type", "fallthrough", "fp_exceptions",
-        "hot", "interrupt", "link_name", "macro", "may_alias", "maybe_unused",
+        "hot", "interrupt", "likely", "link_name", "macro", "may_alias", "maybe_unused",
         "musttail", "naked", "no_sanitize", "no_stack_protector", "noinit",
         "noinline", "noreturn", "operator", "packed", "raw_inline",
         "retain", "returns_twice", "runtime_only", "scalable_vector",
         "section", "stack_cleanup", "storage", "syntax_expander", "thread_local", "tls_model",
-        "underlying", "used", "variadic", "vector_size", "visibility",
+        "underlying", "unlikely", "used", "variadic", "vector_size", "visibility",
         "weak", "weakref",
     };
     return names;
@@ -340,11 +340,11 @@ std::optional<std::string> attribute_argument_error(const Attribute& attribute) 
     // well as at ordinary source entry; HIR cannot check an erased helper.
     static constexpr std::string_view argument_free[] = {
         "always_inline", "atomic", "cold", "eval_only", "exhaustive", "export",
-        "fallthrough", "hot", "macro",
+        "fallthrough", "hot", "likely", "macro",
         "may_alias", "maybe_unused", "musttail",
         "naked", "no_stack_protector", "noinit", "noinline", "noreturn", "packed",
         "raw_inline", "retain", "returns_twice", "runtime_only", "storage", "syntax_expander",
-        "thread_local", "used", "weak",
+        "thread_local", "unlikely", "used", "weak",
     };
     if (std::find(std::begin(argument_free), std::end(argument_free), attribute.name) !=
         std::end(argument_free))
@@ -396,6 +396,7 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
 const char* misplaced_attribute_subject(std::string_view name) {
     if (name == "check" || name == "checker" || name == "fp_exceptions" ||
         name == "expand" || name == "effects") return "a function";
+    if (name == "likely" || name == "unlikely") return "a statement or label";
     if (name == "fallthrough") return "an empty statement";
     if (name == "export") return "a function or static-duration object";
     if (name == "maybe_unused") return "a function, object, or parameter";
@@ -533,13 +534,15 @@ bool validate_attribute_names(const Program& program,
                              Subject subject = Subject::General) {
         for (const auto& attribute : attributes) {
             const auto* only = misplaced_attribute_subject(attribute.name);
+            const bool statement_only = attribute.name == "fallthrough" ||
+                attribute.name == "likely" || attribute.name == "unlikely";
             if (!is_known_attribute(attribute.name)) {
                 messages.error(attribute.location,
                                "unknown attribute '" + attribute.name + "'");
-            } else if (only && !(subject == Subject::Function && attribute.name != "fallthrough") &&
+            } else if (only && !(subject == Subject::Function && !statement_only) &&
                        !(subject == Subject::Object && (attribute.name == "maybe_unused" ||
                                                         attribute.name == "export")) &&
-                       !(subject == Subject::Statement && attribute.name == "fallthrough")) {
+                       !(subject == Subject::Statement && statement_only)) {
                 messages.error(attribute.location, "attribute '" + attribute.name +
                     "' is valid only on " + std::string(only));
             } else if (attribute.name == "storage" &&

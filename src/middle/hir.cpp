@@ -2354,9 +2354,11 @@ private:
                             statement.location,
                             "a function containing a global label cannot be always_inline");
                     }
-                } else if (!statement.attributes.empty()) {
+                } else if (std::ranges::any_of(statement.attributes, [](const Attribute& attribute) {
+                    return attribute.name != "likely" && attribute.name != "unlikely";
+                })) {
                     diagnostics_.error(statement.location,
-                                       "attributes are not valid on a local label");
+                                       "only likely and unlikely are valid on a local label");
                 }
                 module_.labels.push_back(
                     {id, function.id, statement.location,
@@ -2381,6 +2383,7 @@ private:
         std::string* source_spelling = nullptr) {
         const Attribute* link_name{};
         for (const auto& attribute : attributes) {
+            if (attribute.name == "likely" || attribute.name == "unlikely") continue;
             if (attribute.name != "link_name") {
                 diagnostics_.error(
                     attribute.location,

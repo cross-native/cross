@@ -590,7 +590,26 @@ $::static_assert((i32)((enum sample)30000 + (enum sample)10000) == 32767,
 
 ## Expressions and statements
 
-Statements are C99's. The differences in expressions:
+Use `[[likely]]` or `[[unlikely]]` on the statement that a branch enters.
+The same hints work on loop bodies. On a label they describe jumps to
+that label, including switch dispatch. Falling through from a previous
+case does not count.
+
+```x
+global i32 classify(i32 x) {
+    if (x < 0) [[unlikely]] return -1;
+    switch (x) {
+    [[likely]] case 3: return 1;
+    default: return 0;
+    }
+}
+```
+
+The first test gives the same hint as `if ($::expect(x < 0, 0))`.
+Neither form changes the result. The compiler warns when hints on
+the same branch favor opposite outcomes.
+
+Expressions differ from C99 in the following ways.
 
 - Operands, arguments, and both sides of an assignment are evaluated left to
   right. Nothing is unsequenced.
@@ -1270,6 +1289,7 @@ creates a value that a loader can rewrite after linking.
 | `address(N)` | Place a declared object or function at the fixed address `N`; no storage or symbol is emitted. |
 | `constructor`, `destructor`, with an optional priority | Add a function, or an object holding function pointers, to the table that the C runtime calls before `main` or at exit, as GCC's attributes do. |
 | `maybe_unused` | On a function, object, variable, or parameter: no warning says that it is unused ([invoke.md](invoke.md#warnings)). |
+| `likely`, `unlikely` | Hint at the frequency of a statement or jump to a label. See [Expressions and statements](#expressions-and-statements). |
 | `fallthrough` | `[[fallthrough]];` as the last statement before a `case` or `default` label: falling into the label is intended. |
 | `check(name)` | Check each call of the function with a call checker, such as `$::format::printf` ([metaprogramming.md](metaprogramming.md#call-checkers)). |
 | `effects(...)` | Specify the memory that a call can read or write. |

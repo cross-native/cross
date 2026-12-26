@@ -852,6 +852,13 @@ it proves the index valid or the excluded path undefined. Use
 `default: $::unreachable();` when every unmatched value violates the contract.
 Neither form inserts a runtime check; a false promise is undefined behavior.
 
+`[[likely]]` and `[[unlikely]]` may precede a statement other than a
+declaration, or a label. They take no arguments. They hint that a path
+which executes the statement is more or less frequent, respectively, than
+one that skips it. For a label, only a jump to that label counts, including
+selection by a `switch`. Falling through the label does not count. These
+hints do not affect evaluation or require any outcome.
+
 A *fallthrough statement*, `[[fallthrough]];`, is an empty statement that
 states that control is meant to continue into the next `case` or `default`
 label. It shall be the last statement before such a label of the innermost
@@ -4978,6 +4985,7 @@ The following function and statement attributes are normative:
 | `no_stack_protector` | Suppresses stack-protector instrumentation for this function. |
 | `no_sanitize("name")` | Suppresses the named optional instrumentation for this function. |
 | `musttail` | On a `return` statement, requires a tail transfer or a diagnostic. |
+| `likely` / `unlikely` | On a statement or label, hints at relative path frequency. See [Statements and control flow](#statements-and-control-flow). |
 | `fallthrough` | On an empty statement, `[[fallthrough]];`: control continues into the next label on purpose; see [Statements and control flow](#statements-and-control-flow). |
 | `effects(...)` | Declares the memory accesses and return behavior of a call. See [Declared effects](#declared-effects). |
 | `expand(name)` | Runs a [call expander](#call-expanders) at each direct call. |

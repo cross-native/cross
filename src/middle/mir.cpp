@@ -1361,6 +1361,7 @@ private:
         gotos_.clear();
         bypass_scope_.reset();
         case_blocks_.clear();
+        path_hints_.clear();
         scopes_.clear();
         loops_.clear();
         copy_outs_.clear();
@@ -1546,6 +1547,7 @@ private:
             current_patch_sinks_.clear();
             return std::nullopt;
         }
+        apply_path_hints(current_, path_hints_, diagnostics_);
         prune_unreachable_blocks(current_);
         if (function.effects) check_effects(function);
         for (const auto& sink : current_patch_sinks_) {
@@ -9142,9 +9144,18 @@ private:
         return lower_conditional_async(expression).run();
     }
 
+    void mark_path(BlockId block, const Statement& statement) {
+        for (const auto& attr : statement.attributes)
+            if (attr.name == "likely" || attr.name == "unlikely")
+                path_hints_.push_back({block, attr.location, attr.name == "likely"});
+    }
+
     void lower_statement(const Statement& statement) {
         if (failed_) return;
         forget_types();
+        if (current_block_ && statement.kind != Statement::Kind::Label &&
+            statement.kind != Statement::Kind::Case && statement.kind != Statement::Kind::Default)
+            mark_path(*current_block_, statement);
         // A bypassed statement's objects in the scopes open where it starts,
         // and in a for statement's own, keep their own storage.
         struct BypassScope {
@@ -9641,6 +9652,7 @@ private:
                         failed_ = true;
                         return;
                     }
+                    if (label->definition) mark_path(*current_block_, *label->definition);
                     const auto retained = retained_scopes(from, to);
                     end_lifetimes_from(retained, statement.location);
                     if (from.dynamic_arrays.size() > to.dynamic_arrays.size()) {
@@ -9763,6 +9775,8 @@ private:
         selector = cast(*selector, type, statement.location);
         const auto end = new_block(statement.location);
         auto fallback = end;
+        const Statement* default_label = nullptr;
+        std::unordered_map<std::uint32_t, const Statement*> hints;
         std::vector<std::pair<UInt128, BlockId>> cases;
         const auto collect = [&](const auto& self, const Statement& node) -> void {
             if (node.kind == Statement::Kind::Switch) return;
@@ -9779,6 +9793,7 @@ private:
                 case_blocks_.emplace(&node, block);
                 if (node.kind == Statement::Kind::Default) {
                     fallback = block;
+                    default_label = &node;
                     if (node.first) self(self, *node.first);
                     return;
                 }
@@ -9800,6 +9815,7 @@ private:
                     diagnostics_.error(node.location, "duplicate case value");
                     failed_ = true;
                 }
+                if (!node.attributes.empty()) hints.emplace(block.value, &node);
                 cases.emplace_back(value, block);
                 if (node.first) self(self, *node.first);
                 return;
@@ -9810,6 +9826,12 @@ private:
         };
         collect(collect, *statement.first);
         if (failed_) return;
+        if (!hints.empty()) {
+            std::stable_partition(cases.begin(), cases.end(), [&](const auto& entry) {
+                const auto hint = hints.find(entry.second.value);
+                return hint != hints.end() && hint->second->attributes.front().name == "likely";
+            });
+        }
         const auto bound = unsigned_upper_bound_at_exit(current_, *selector, *current_block_);
         if (bound && bound->high == 0 && bound->low <= cases.size()) {
             bool covered = true;
@@ -9817,6 +9839,7 @@ private:
                 covered &= std::any_of(cases.begin(), cases.end(),
                     [&](const auto& entry) { return entry.first == UInt128{value}; });
             if (covered) {
+                default_label = nullptr;
                 fallback = new_block(statement.location);
                 current_.blocks[fallback.value].terminator.kind = TerminatorKind::Unreachable;
                 current_.blocks[fallback.value].terminator.effect = current_.blocks[fallback.value].effect;
@@ -9835,9 +9858,17 @@ private:
                                 const auto& labels) {
             for (const auto& [value, block] : labels) {
                 const auto next = new_block(statement.location);
-                test(input, input_type, value, block, next);
+                // Mark only the dispatch edge, never a fallthrough.
+                if (const auto hint = hints.find(block.value); hint != hints.end()) {
+                    const auto match = new_block(statement.location);
+                    test(input, input_type, value, match, next);
+                    mark_path(match, *hint->second);
+                    enter(match);
+                    terminate(TerminatorKind::Branch, statement.location, std::nullopt, {block});
+                } else test(input, input_type, value, block, next);
                 enter(next);
             }
+            if (default_label) mark_path(*current_block_, *default_label);
             terminate(TerminatorKind::Branch, statement.location, std::nullopt, {fallback});
         };
         // On a word-only target, compare each distinct high word once.
@@ -9871,6 +9902,7 @@ private:
                     ladder(low, word, labels);
                     enter(miss);
                 }
+                if (default_label) mark_path(*current_block_, *default_label);
                 terminate(TerminatorKind::Branch, statement.location, std::nullopt, {fallback});
             } else {
                 ladder(*selector, type, cases);
@@ -10059,6 +10091,7 @@ private:
     // objects keep their own storage.
     std::optional<std::size_t> bypass_scope_;
     std::unordered_map<const Statement*, BlockId> case_blocks_;
+    std::vector<PathHint> path_hints_;
     std::vector<Scope> scopes_;
     std::unordered_map<const Expr*, std::optional<hir::TypeId>> inferred_types_;
     std::vector<LoopContext> loops_;

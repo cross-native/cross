@@ -18559,6 +18559,11 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
     add_native_matrix_runtime(inline_discard inline-discard middle "middle;feature.optimization;feature.inline;feature.calls")
+    add_native_matrix_runtime(branch_hints branch-hints middle "middle;feature.attributes;feature.profile")
+    cross_target_tests(cross_branch_hints "${CMAKE_SOURCE_DIR}/test/middle/branch_hints.py"
+        ARCHS mips aarch64 powerpc x86_64
+        LABELS check.codegen middle feature.attributes feature.profile feature.inline
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/branch_hints.x")
     add_native_matrix_runtime(inline_paths inline-paths middle "middle;feature.optimization;feature.inline;feature.calls")
     cross_target_tests(cross_inline_paths_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_paths_codegen.py"
         ARCHS mips aarch64 x86_64

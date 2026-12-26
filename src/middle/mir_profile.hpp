@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -55,6 +56,15 @@ void assign_discriminators(ManagedModule& module, unsigned jobs = 1);
 [[nodiscard]] std::vector<sample::BlockCount> sample_block_counts(
     const ManagedModule& module, const ManagedFunction& function,
     const hir::Module& hir_module, bool renumber = false);
+
+// Source paths marked by a statement or a jump to a label.
+struct PathHint {
+    BlockId block;
+    SourceLocation location;
+    bool likely;
+};
+void apply_path_hints(ManagedFunction& function, std::span<const PathHint> hints,
+                      Diagnostics& diagnostics);
 
 // Probability of a true scalar condition before a select becomes a branch.
 [[nodiscard]] std::uint64_t condition_probability(const ManagedFunction& function,
