@@ -21711,6 +21711,11 @@ private:
         std::vector<std::uint32_t> dead;
         visit([&](auto& op, auto reg, Constant& value, bool far) {
             if (!integer_copy(op) || !placed(value, far)) return;
+            // A zero constant selects a dword XOR. Keep the byte copy
+            // when a separate ABI value can occupy the high byte.
+            const auto dest = op.defs.front();
+            if (dest.mode.bits == 8 && !std::get<machine::ImmediateOperand>(value.recipe->operands.front()).value &&
+                (high_byte_storages(current_) >> dest.id & 1U)) return;
             op.kind = machine::InstructionKind::Target;
             op.opcode = Opcode::Constant;
             op.operands = value.recipe->operands;

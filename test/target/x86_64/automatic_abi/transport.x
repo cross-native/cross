@@ -17,6 +17,11 @@ global u32 call_shared_bytes(in u8 a, in u8 b) {
     return shared_bytes(a, 0, b);
 }
 
+[[link_name("call_zero_byte"), noinline]]
+global u32 call_zero_byte(in u8 a, in u8 b) {
+    return shared_bytes(a, b, 0);
+}
+
 struct ByteTriple { u8 x; u8 y; u8 z; };
 
 [[abi("high_bytes"), noinline]]
