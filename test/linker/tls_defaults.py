@@ -78,14 +78,15 @@ if test_arch != "mips":
     assert "__tls_get_addr" not in pic
     assert ".Lcross.tls." in pic
 
-    build(target, "-fPIE", "static-models.x", target + "-pie.o")
-    pie = compile_unit(target, "-fPIE", "-S", "static-models.x", "-")
-    ie = "@GOTTPOFF" if target == x86 else ":gottprel:"
     le = "@TPOFF" if target == x86 else ":tprel_hi12:"
-    assert any(ie in line and "remote_tls" in line for line in pie.splitlines()), pie
-    for name in ("exported_tls", "private_tls"):
-        assert any(le in line and name in line for line in pie.splitlines()), pie
-    assert any(ie in line and "explicit_ie" in line for line in pie.splitlines()), pie
+    for mode in ("-fPIE", "-fno-pic"):
+        build(target, mode, "static-models.x", target + mode + ".o")
+        assembly = compile_unit(target, mode, "-S", "static-models.x", "-")
+        for name in ("remote_tls", "explicit_ie"):
+            assert any(ie in line and name in line for line in assembly.splitlines()), assembly
+        for name in ("exported_tls", "private_tls"):
+            marker = "%fs:" + name + le if target == x86 else le + name
+            assert marker in assembly, assembly
 
 if test_arch == "mips":
     for mode in ("-fPIC", "-fPIE"):
@@ -187,13 +188,50 @@ run("./dlopen")
 write("pie.x", """
 [[thread_local, link_name("defined_tls")]] global i32 defined_tls = 13;
 [[thread_local, link_name("remote_tls")]] i32 remote_tls;
+[[thread_local, link_name("cells")]] global i32 cells[4] = {4, 6, 8, 10};
+[[noinline, link_name("change")]] global i32 change(in uptr index, in i32 n) {
+    cells[index] = n;
+    return cells[2];
+}
 [[link_name("main"), abi("sysv_abi")]] global i32 main() {
+    if (change(1, 67) != 8 || cells[1] != 67 || change(2, 26) != 26) return 2;
     defined_tls = defined_tls + 1;
     remote_tls = remote_tls + 2;
     return defined_tls == 14 && remote_tls == 52 ? 0 : 1;
 }
 """)
+for mode in ("-fno-pic", "-fPIE"):
+    assembly = compile_unit(x86, mode, "-S", "pie.x", "-")
+    assert "%fs:cells@TPOFF(,%" in assembly and "%fs:cells@TPOFF+8" in assembly, assembly
+build(x86, "-fno-pic", "pie.x", "exec.o")
+run(gcc, "-no-pie", "exec.o", "./libremote.so", "-Wl,-rpath,$ORIGIN", "-o", "exec")
+run("./exec")
 build(x86, "-fPIE", "pie.x", "pie.o")
 run(ld, "-pie", crt[0], crt[1], "pie.o", libc, "./libremote.so", crt[2],
     "-rpath", "$ORIGIN", "-o", "pie")
 run("./pie")
+
+# The cursor of a large copy needs the thread pointer in a register.
+write("tls-record.x", """
+typedef struct Block { u64 data[1200]; } Block;
+[[thread_local, link_name("items")]] global Block items = {};
+[[link_name("put_block")]] global void put_block(Block *src) { items = *src; }
+[[link_name("get_block")]] global void get_block(Block *dst) { *dst = items; }
+""")
+write("tls-record.c", """
+extern void put_block(unsigned long *);
+extern void get_block(unsigned long *);
+int main(void) {
+    unsigned long src[1200], dst[1200] = {0};
+    for (int i = 0; i < 1200; ++i) src[i] = 77 + i * 3;
+    put_block(src);
+    get_block(dst);
+    for (int i = 0; i < 1200; ++i) if (src[i] != dst[i]) return 1;
+    return 0;
+}
+""")
+for level in ("-O0", "-Os"):
+    run(cc, "-target", x86, "-mabi=sysv_abi", level, "-fcheck-machine-writes",
+        "-c", "tls-record.x", "-o", "tls-record.o")
+    run(gcc, "-no-pie", "tls-record.o", "tls-record.c", "-o", "tls-record")
+    run("./tls-record")

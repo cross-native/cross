@@ -416,6 +416,10 @@ finalizer, TLS and import tables. The format adds 64-bit base relocations
 unless `--disable-dynamicbase` is given. See [Linking](invoke.md#linking)
 for the Windows options, layout and format parameters.
 
+On ELF, `[[thread_local]]` uses offsets from the thread pointer in FS.
+Without `-fPIC`, including with `-fPIE`, definitions use local-exec.
+Other objects use initial-exec. An explicit `tls_model` takes precedence.
+
 On Windows, `[[thread_local]]` uses static TLS. Code reads `_tls_index`
 and addresses each object by its offset in the thread's copy of `.tls`.
 Each object file defining thread-local data supplies weak defaults for
@@ -1723,9 +1727,10 @@ and `cc -c` assembles it with `as`. Code generation covers:
   128-bit atomic load needs writable memory, including for a const-qualified
   object. `f32` and `f64` atomics use the integer instructions of their
   width on the value's bits, and a compare-exchange compares the bits;
-- thread-local objects in ELF executables, through `tpidr_el0`: local exec
-  for internal definitions and initial exec for others, which `ld` relaxes
-  to local exec;
+- thread-local objects in ELF executables through `tpidr_el0`. Without
+  `-fPIC`, including with `-fPIE`, definitions use local-exec. Other
+  objects use initial-exec, which `ld` relaxes to local-exec. An explicit
+  `tls_model` takes precedence.
 - `[[naked]]` functions with automatic or direct register endpoints.
   Under AAPCS64, for example, an initial `u32` and `f64` name `w0` and
   `d0`. A naked `[[musttail]]` emits a `b` to a callee whose argument

@@ -1524,10 +1524,11 @@ sections or COFF symbol table. Section names are limited to eight bytes.
 There is no AArch64 PE support or COFF relocatable writer for `ld -r`.
 
 **ELF thread-local storage.** With `-fPIC`, thread-local objects use
-initial-exec, which needs no call: a shared library then needs static TLS
+initial-exec, which needs no call. A shared library then needs static TLS
 space from the loader, which glibc reserves for libraries loaded at startup
-and, in a small amount, for `dlopen`. With `-fPIE`, definitions use
-local-exec and declarations of objects defined elsewhere use initial-exec.
+and, in a small amount, for `dlopen`. On x86-64 and AArch64 without `-fPIC`,
+including with `-fPIE`, definitions use local-exec and declarations of
+objects defined elsewhere use initial-exec.
 An explicit `[[tls_model("global-dynamic")]]` or `local-dynamic` uses the
 TLS descriptors of x86-64 and AArch64, whose resolver the dynamic loader
 supplies; the compiler never selects them by itself, and MIPS and PowerPC support

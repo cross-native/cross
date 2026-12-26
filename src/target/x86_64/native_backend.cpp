@@ -1539,6 +1539,22 @@ enum class SymbolAddress {
 
 enum class ThreadSegment { Fs, Gs };
 
+// Whether an operand is the memory at a symbol's offset from the thread
+// pointer, which the FS segment adds.
+bool thread_relative(const machine::SymbolOperand& symbol) {
+    return symbol.relocation.value == static_cast<std::uint16_t>(AddressRelocation::ThreadOffset);
+}
+
+// A copy loop needs the full address for its cursor. LEA cannot
+// include the thread pointer from the segment base.
+bool direct_thread_access(const machine::Instruction& op) {
+    if (op.opcode == Opcode::AggregateGlobalLoad)
+        return representation_bytes(op.defs.front().mode) <= large_record_copy_threshold;
+    if (op.opcode == Opcode::AggregateGlobalStore)
+        return representation_bytes(op.uses.front().mode) <= large_record_copy_threshold;
+    return op.opcode != Opcode::VglobalLoad && op.opcode != Opcode::VglobalStore;
+}
+
 // Whether one or two LEAs form `base + index * scale`. Other scales take a
 // shift or a multiplication, which change the flags.
 bool scaled_by_lea(std::uint64_t scale, const CompilerOptions& options, const Subtarget& subtarget) {
@@ -1945,7 +1961,10 @@ public:
                    op == Op::AggregateGlobalLoad || op == Op::AggregateGlobalStore ||
                    (symbol && (op == Op::SextLoad || op == Op::ZextLoad))) {
             Operand address = *symbol;
-            if (kind != SymbolAddress::Rip) {
+            if (kind == SymbolAddress::ElfLocalExec && direct_thread_access(value_)) {
+                std::get<machine::SymbolOperand>(address).relocation =
+                    {static_cast<std::uint16_t>(AddressRelocation::ThreadOffset)};
+            } else if (kind != SymbolAddress::Rip) {
                 const auto temp = gpr("r11", 64);
                 symbol_address(*symbol, kind, temp, large_pic, next_anchor);
                 address = machine::FrameAddressOperand{temp, 0};
@@ -9526,14 +9545,18 @@ private:
         declare_home_staging(instruction);
     }
 
-    // A global access is RIP-relative, except that thread-local, PIC, and
-    // medium/large-model data address their symbol through R11, which
-    // itself may take R10 as its scratch.
+    // A global access is RIP-relative, or relative to the thread pointer in
+    // FS under local-exec. Other thread-local, PIC, and medium/large-model
+    // data address their symbol through R11, which itself may take R10 as
+    // its scratch.
     void declare_symbol_access_scratch(machine::Instruction& instruction,
                                        const machine::SymbolOperand& symbol) {
         declare_tls_descriptor(instruction, symbol);
-        if ((symbol.object && hir_.object(*symbol.object).is_thread_local) ||
-            options_.position_independent ||
+        const auto* object = symbol.object ? &hir_.object(*symbol.object) : nullptr;
+        const bool thread = object && object->is_thread_local;
+        if (thread && direct_thread_access(instruction) && subtarget_.object_format() == ObjectFormat::Elf &&
+            native::elf_tls_model(*object, options_) == native::TlsModel::LocalExec) return;
+        if (thread || options_.position_independent ||
             options_.code_model == CodeModel::Medium ||
             options_.code_model == CodeModel::Large) {
             append_fixed_clobber(instruction, "r11", machine::i64);
@@ -28748,7 +28771,8 @@ private:
     }
 
     // Lets an access name the symbol whose address its base register holds,
-    // relative to RIP, or with a signed disp32 when it has an index.
+    // relative to RIP or to the thread pointer, or with a signed disp32 when
+    // it has an index.
     bool name_base_symbol(const machine::Function& function, machine::Instruction& op, std::size_t base,
                           const machine::SymbolOperand& symbol, bool absolute) const {
         using O = Opcode;
@@ -28764,7 +28788,15 @@ private:
                 ? static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(op.operands[i]).value) : 0;
         };
         auto named = symbol;
-        named.relocation = {};
+        const bool thread = thread_relative(symbol);
+        if (thread) {
+            // Only memory operands add the segment.
+            if (lea_form(op.opcode) || op.opcode == O::ScalarIndexedPointer ||
+                (!op.may_load && !op.may_store)) return false;
+            absolute = false;
+        } else {
+            named.relocation = {};
+        }
         if (absolute && (op.opcode == O::ScalarLeaqIndexed || op.opcode == O::ScalarIndexedPointer) &&
             op.operands.size() == 5) {
             // Without a scale either register can be the base.
@@ -28836,7 +28868,7 @@ private:
             named.addend += offset(*displacement);
             if (*displacement < op.operands.size()) op.operands[*displacement] = immediate_operand(0, 0, machine::i64);
         }
-        if ((indexed && !absolute) || named.addend < -(1 << 16) || named.addend > (1 << 24)) return false;
+        if ((indexed && !absolute && !thread) || named.addend < -(1 << 16) || named.addend > (1 << 24)) return false;
         if (absolute && op.opcode == O::FrameLea && op.operands.size() == 2 && options_.peephole2) {
             // Forms the address like that of the symbol, so it can fold too.
             named.relocation.value = static_cast<std::uint16_t>(AddressRelocation::Absolute);
@@ -28854,24 +28886,31 @@ private:
     }
 
     // The address of a symbol in a register, when the block's accesses that
-    // read it can all name the symbol.
-    bool fold_symbol_address(const machine::Function& function, std::vector<machine::Instruction>& code,
-                             std::size_t i, const std::vector<bool>& removed,
-                             const std::vector<native::LiveSet>& after) const {
+    // read it can all name the symbol. Returns the number of instructions up
+    // to I that formed it and are no longer needed.
+    unsigned fold_symbol_address(const machine::Function& function, std::vector<machine::Instruction>& code,
+                                 std::size_t i, const std::vector<bool>& removed,
+                                 const std::vector<native::LiveSet>& after) const {
         const auto& address = code[i];
         if ((address.opcode != Opcode::RelocMovl && address.opcode != Opcode::RelocLeaq) || address.may_load ||
-            address.patch || !address.uses.empty() || address.defs.empty()) return false;
+            address.patch || address.defs.empty()) return 0;
         const auto* symbol = std::get_if<machine::SymbolOperand>(&address.operands.front());
         const auto base = register_unit(function, address.defs.front());
-        if (!symbol || !base) return false;
+        if (!symbol || !base) return 0;
         const auto kind = static_cast<AddressRelocation>(symbol->relocation.value);
-        if (kind != AddressRelocation::Absolute && kind != AddressRelocation::Rip) return false;
         const auto same = [&](machine::Register reg) { return register_unit(function, reg) == *base; };
-        // A long displacement makes each access three or four bytes longer.
-        const std::size_t limit = optimizing_for_size(options_) ? 1 : 3;
+        // The thread pointer was loaded into the same register just before.
+        const bool thread = thread_relative(*symbol) && i && !removed[i - 1] && !code[i - 1].patch &&
+            code[i - 1].opcode == Opcode::SegmentMovq && same(code[i - 1].defs.front()) &&
+            std::ranges::all_of(address.uses, same);
+        if (!thread && (!address.uses.empty() ||
+                        (kind != AddressRelocation::Absolute && kind != AddressRelocation::Rip))) return 0;
+        // A long displacement makes each access three or four bytes longer,
+        // or five relative to FS, which saves 16 bytes.
+        const std::size_t limit = optimizing_for_size(options_) && !thread ? 1 : 3;
         std::vector<std::pair<std::size_t, machine::Instruction>> readers;
         for (auto j = i + 1; after[j - 1].contains(*base); ++j) {
-            if (j == code.size()) return false;
+            if (j == code.size()) return 0;
             if (removed[j]) continue;
             const auto& op = code[j];
             if (std::ranges::any_of(op.uses, same)) {
@@ -28879,17 +28918,17 @@ private:
                 auto named = op;
                 if (readers.size() == limit ||
                     !name_base_symbol(function, named, *base, *symbol, absolute_indexed_address(subtarget_, options_)))
-                    return false;
+                    return 0;
                 readers.emplace_back(j, std::move(named));
                 // The access may leave its result in the register.
                 if (std::ranges::any_of(op.defs, same)) break;
             } else if (std::ranges::any_of(op.defs, same) || std::ranges::any_of(op.clobbers, same)) {
-                return false;
+                return 0;
             }
         }
-        if (readers.empty()) return false;
+        if (readers.empty()) return 0;
         for (auto& [at, op] : readers) code[at] = std::move(op);
-        return true;
+        return thread ? 2 : 1;
     }
 
     // A floating constant in a register that only stores of the block read
@@ -29272,10 +29311,12 @@ private:
             }
             if (options_.fold_memory_operands) {
                 walk();
-                for (std::size_t i = 0; i < code.size(); ++i)
-                    if (!removed[i] && ((options_.combine_addresses &&
-                                         fold_symbol_address(function, code, i, removed, after)) ||
-                                        fold_stored_constant(function, code, i, removed, after))) discard(i);
+                for (std::size_t i = 0; i < code.size(); ++i) {
+                    if (removed[i]) continue;
+                    auto unneeded = options_.combine_addresses ? fold_symbol_address(function, code, i, removed, after) : 0U;
+                    if (!unneeded && fold_stored_constant(function, code, i, removed, after)) unneeded = 1;
+                    while (unneeded) discard(i - --unneeded);
+                }
             }
             std::size_t index = 0;
             std::erase_if(code, [&](const auto&) { return removed[index++]; });
@@ -29629,6 +29670,18 @@ private:
             result += std::to_string(source.addend);
         }
         return result;
+    }
+
+    // The displacement of a symbol's memory, which may be relative to the
+    // thread pointer in FS.
+    std::string symbol_displacement(const machine::SymbolOperand& symbol) const {
+        auto text = symbol_with_addend(symbol);
+        if (!thread_relative(symbol)) return text;
+        return "%fs:" + text.insert(operand_symbol(symbol).size(), "@TPOFF");
+    }
+
+    std::string symbol_memory(const machine::SymbolOperand& symbol) const {
+        return symbol_displacement(symbol) + (thread_relative(symbol) ? "" : "(%rip)");
     }
 
     const hir::Object* symbol_object(
@@ -30580,14 +30633,14 @@ private:
 
     std::string indexed_symbol(const machine::SymbolOperand& symbol, const std::string& index,
                                std::uint64_t scale) const {
-        return symbol_with_addend(symbol) +
+        return symbol_displacement(symbol) +
             (scale == 1 ? "(" + index + ")" : "(," + index + "," + std::to_string(scale) + ")");
     }
 
     std::string scalar_address(const machine::Function& function,
                                const machine::Instruction& value, bool indexed, bool load) const {
         if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front())) {
-            if (!indexed) return symbol_with_addend(*symbol) + "(%rip)";
+            if (!indexed) return symbol_memory(*symbol);
             const auto scale = std::get<machine::ImmediateOperand>(value.operands[load ? 2 : 3]).value;
             return indexed_symbol(*symbol, scalar_operand(function, value.operands[1]), scale);
         }
@@ -32077,8 +32130,8 @@ private:
             if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
                 if (symbol->relocation.value == static_cast<std::uint16_t>(AddressRelocation::Absolute))
                     return "$" + symbol_with_addend(*symbol);
-                return (symbol->jump_table ? jump_table_label(function, *symbol->jump_table)
-                                           : symbol_with_addend(*symbol)) + "(%rip)";
+                return symbol->jump_table ? jump_table_label(function, *symbol->jump_table) + "(%rip)"
+                                          : symbol_memory(*symbol);
             }
             if (const auto* label = std::get_if<machine::BlockOperand>(&operand))
                 return block_label(function, label->target) + "(%rip)";
@@ -32273,7 +32326,7 @@ private:
             std::string address;
             if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands[1])) {
                 address = indexed ? indexed_symbol(*symbol, address_reg(2), number(3))
-                                  : symbol_with_addend(*symbol) + "(%rip)";
+                                  : symbol_memory(*symbol);
             } else {
                 address = (disp == 0 ? std::string{} : std::to_string(disp)) + "(" + address_reg(1);
                 if (indexed) {

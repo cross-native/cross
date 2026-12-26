@@ -14,11 +14,11 @@ inline TlsModel elf_tls_model(const hir::Object& object, const CompilerOptions& 
     if (object.tls_model == "initial-exec") return TlsModel::InitialExec;
     if (object.tls_model == "local-dynamic") return TlsModel::LocalDynamic;
     if (object.tls_model == "global-dynamic") return TlsModel::GlobalDynamic;
-    if (options.pie) return object.definition ? TlsModel::LocalExec : TlsModel::InitialExec;
-    // The dynamic models call a resolver that the loader supplies, so only
-    // an explicit selection uses them.
-    if (options.position_independent) return TlsModel::InitialExec;
-    return object.definition && object.linkage != Linkage::Global ? TlsModel::LocalExec : TlsModel::InitialExec;
+    // Only -fPIC code can be part of a shared library. The dynamic models
+    // call a resolver that the loader supplies, so only an explicit
+    // selection uses them.
+    if (options.position_independent && !options.pie) return TlsModel::InitialExec;
+    return object.definition ? TlsModel::LocalExec : TlsModel::InitialExec;
 }
 
 inline bool uses_tls_descriptor(TlsModel model) {
