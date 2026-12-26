@@ -156,13 +156,12 @@ for opts in (["-O2"], ["-O2", "-fno-cprop-registers"],
     path = body("update")
     # The counter feeds itself directly. Its old value dies at the
     # increment, so the add can update the backedge home in place.
-    if opts == ["-Os"]:
-        # A spill separates the byte load and jump-table range check.
-        # It leaves the high bits of the selector intact.
-        assert "movzbl" in path and not re.search(r"movzbl\s+%", path), path
-    elif "-fno-cprop-registers" not in opts:
+    if "-fno-cprop-registers" not in opts:
         direct = re.search(r"addq\s+\$7, -?\d*\(%rsp\)", path)
         assert bool(direct) == (len(opts) == 1), path
+    if opts == ["-Os"]:
+        # The byte load leaves the high bits of the selector clear.
+        assert "movzbl" in path and not re.search(r"movzbl\s+%", path), path
     if opts == ["-O2"]:
         assert re.search(r"jmp\s+\*", path) and path.count("(%rsp)") < 35, path
         # Test directly on the word result before widening on the call path.

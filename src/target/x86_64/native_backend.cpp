@@ -23798,7 +23798,7 @@ private:
                                                      machine::next_frame_color(current_), !for_size);
         // A single-use loop PHI updated directly into its own backedge
         // home need not travel through a register at the top of the loop.
-        if (options_.fold_memory_operands && !for_size) {
+        if (options_.fold_memory_operands) {
             for (std::uint32_t id = 0; id < count; ++id) {
                 if (!spill_colors[id] || current_.virtual_register_assignments[id] ||
                     !defining[id] || !immediate_home_update(*defining[id])) continue;
@@ -29067,13 +29067,18 @@ private:
             [&](auto& op, const auto& cmp) { return preserve_flags(op, cmp); }});
     }
 
+    static bool same_spill_home(const machine::Function& function, const machine::StackSlotOperand& a,
+                                const machine::StackSlotOperand& b) {
+        if (a.mode != b.mode || a.offset != b.offset) return false;
+        const auto& left = function.stack_slots[a.slot.value];
+        const auto& right = function.stack_slots[b.slot.value];
+        return left.spill_for && right.spill_for && left.frame_offset && left.frame_offset == right.frame_offset;
+    }
+
     static void fold_spill_updates(const machine::Function& function, std::vector<machine::Instruction>& code) {
         const auto same_home = [&](const machine::StackSlotOperand& a, const machine::Operand& operand) {
             const auto* b = std::get_if<machine::StackSlotOperand>(&operand);
-            if (!b || a.mode != b->mode || a.offset != b->offset) return false;
-            const auto& left = function.stack_slots[a.slot.value];
-            const auto& right = function.stack_slots[b->slot.value];
-            return left.spill_for && right.spill_for && left.frame_offset && left.frame_offset == right.frame_offset;
+            return b && same_spill_home(function, a, *b);
         };
         const auto overwritten = [&](std::span<const machine::Instruction> tail, machine::Register scratch) {
             const auto aliases = [&](machine::Register r) { return same_storage(function, r, scratch); };
@@ -29149,16 +29154,35 @@ private:
         std::erase_if(code, [&](const auto&) { return removed[index++]; });
     }
 
+    // A register that saved or reloaded a value still holds it until either
+    // side is written. A later reload then needs at most a register move.
     static void reuse_spill_reloads(const machine::Function& function, std::vector<machine::Instruction>& code) {
-        struct Reload {
-            machine::Register value;
+        struct Copy {
             machine::Register scratch;
             machine::StackSlotOperand home;
+            // The upper half of a register that holds a dword is zero.
+            bool extended;
         };
-        std::optional<Reload> known;
-        std::erase_if(code, [&](const auto& op) {
-            // A full-width save establishes the same fact as a reload.
-            // A 32-bit save, unlike a reload, need not clear the high half.
+        std::vector<Copy> known;
+        const auto overlap = [&](machine::StackSlotId a, machine::StackSlotId b) {
+            const auto& x = function.stack_slots[a.value];
+            const auto& y = function.stack_slots[b.value];
+            return a == b || !x.frame_offset || !y.frame_offset ||
+                (std::int64_t{*x.frame_offset} < std::int64_t{*y.frame_offset} + y.size &&
+                 std::int64_t{*y.frame_offset} < std::int64_t{*x.frame_offset} + x.size);
+        };
+        const auto stored = [&](machine::StackSlotId slot) {
+            std::erase_if(known, [&](const Copy& copy) { return overlap(copy.home.slot, slot); });
+        };
+        const auto written = [&](machine::Register reg) {
+            std::erase_if(known, [&](const Copy& copy) { return same_storage(function, reg, copy.scratch); });
+        };
+        const auto general = [](machine::Register reg) {
+            const auto* view = canonical_storage_view({reg.id});
+            return view && view->register_class == RegisterClass::integer;
+        };
+        // Whether the instruction, a reload, repeats what its register holds.
+        const auto repeated = [&](machine::Instruction& op) {
             const bool save = op.opcode == Opcode::SpillSave;
             const bool reload = op.opcode == Opcode::SpillRestore || op.opcode == Opcode::SimdMovq;
             if ((save || reload) && !op.patch && !op.has_side_effects && !op.may_trap && !op.frame_effect &&
@@ -29166,18 +29190,35 @@ private:
                 op.may_load == reload && op.defs.size() == 1 && op.uses.size() == 1 && !op.operands.empty()) {
                 const auto value = save ? op.defs.front() : op.uses.front();
                 const auto scratch = save ? op.uses.front() : op.defs.front();
-                const auto* home = std::get_if<machine::StackSlotOperand>(&op.operands.front());
-                if (home && scratch.kind == machine::RegisterKind::Physical &&
-                    value.kind == machine::RegisterKind::Virtual && scratch.mode == home->mode &&
-                    value.mode == home->mode && function.stack_slots[home->slot.value].spill_for &&
-                    (home->mode == machine::i64 || (op.opcode == Opcode::SpillRestore && home->mode == machine::i32))) {
-                    if (reload && known && known->value == value && known->scratch == scratch && known->home == *home)
-                        return true;
-                    known = Reload{value, scratch, *home};
+                const auto* slot = std::get_if<machine::StackSlotOperand>(&op.operands.front());
+                if (slot && scratch.kind == machine::RegisterKind::Physical &&
+                    value.kind == machine::RegisterKind::Virtual && scratch.mode == slot->mode &&
+                    value.mode == slot->mode && function.stack_slots[slot->slot.value].spill_for &&
+                    (slot->mode == machine::i64 || (op.opcode != Opcode::SimdMovq &&
+                     (slot->mode == machine::i32 || slot->mode == machine::i16 || slot->mode == machine::i8)))) {
+                    const auto home = *slot;
+                    const bool wide = home.mode.bits >= 32;
+                    const Copy* source = nullptr;
+                    if (reload) for (const auto& copy : known) {
+                        if (!same_spill_home(function, copy.home, home)) continue;
+                        // A narrow reload leaves the rest of its register alone.
+                        if (copy.scratch == scratch && (copy.extended || (!wide && general(scratch)))) return true;
+                        if (wide && !source && general(scratch) && general(copy.scratch)) source = &copy;
+                    }
+                    if (source) {
+                        op.opcode = home.mode.bits == 64 ? Opcode::SimdMovq : Opcode::SimdMovl;
+                        op.uses = {source->scratch};
+                        op.operands = {register_operand(source->scratch), register_operand(scratch)};
+                        op.spill_value.reset();
+                        op.may_load = false;
+                    }
+                    if (save) stored(home.slot);
+                    else written(scratch);
+                    known.push_back({scratch, home, home.mode.bits == 64 || (wide && reload)});
                     return false;
                 }
             }
-            if (!known) return false;
+            if (known.empty()) return false;
             // Ordinary pointer stores address program objects. A compiler spill
             // has no program-visible address. A frame store or unknown expansion
             // ends the proof, as does any write to a view of the scratch.
@@ -29185,17 +29226,25 @@ private:
             const bool explicit_writes = explicit_simd_form(op.opcode) || op.opcode == Opcode::IntrinsicNoop ||
                 op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarIndexedLoad ||
                 op.opcode == Opcode::FrameMovzbl;
-            const auto writes = [&](machine::Register reg) {
-                return reg == known->value || same_storage(function, reg, known->scratch);
-            };
+            const auto* target = op.may_store && !pointer_store && explicit_writes && !op.operands.empty()
+                ? std::get_if<machine::StackSlotOperand>(&op.operands.back()) : nullptr;
             if (op.patch || op.kind != machine::InstructionKind::Target ||
-                (!pointer_store && (!explicit_writes || op.may_store || op.has_side_effects)) ||
-                std::ranges::any_of(op.defs, writes) || std::ranges::any_of(op.clobbers, writes) ||
-                std::ranges::any_of(op.register_reservations, [&](const auto& reservation) {
-                    return reservation.unit.value == known->scratch.id;
-                })) known.reset();
+                (!pointer_store && (!explicit_writes || (op.may_store && !target) || op.has_side_effects))) {
+                known.clear();
+                return false;
+            }
+            if (target) stored(target->slot);
+            for (const auto reg : op.defs) written(reg);
+            for (const auto reg : op.clobbers) written(reg);
+            for (const auto& reservation : op.register_reservations)
+                written(machine::Register::physical_register(reservation.unit, machine::i64));
             return false;
-        });
+        };
+        std::vector<machine::Instruction> kept;
+        kept.reserve(code.size());
+        for (auto& op : code)
+            if (!repeated(op)) kept.push_back(std::move(op));
+        code = std::move(kept);
     }
 
     void select_residual_scalars(machine::Function& function) {
@@ -29289,7 +29338,8 @@ private:
                             zero_upper.insert(def.id);
                 }
             }
-            if (options_.fold_memory_operands && options_.optimize_for == OptimizationGoal::Speed)
+            if (options_.fold_memory_operands &&
+                (options_.optimize_for == OptimizationGoal::Speed || optimizing_for_size(options_)))
                 fold_spill_updates(function, code);
             if (options_.peephole2 &&
                 (options_.optimize_for == OptimizationGoal::Speed || optimizing_for_size(options_)))
