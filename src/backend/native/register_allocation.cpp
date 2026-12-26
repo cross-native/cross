@@ -838,10 +838,44 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                                   save_traffic, !shares_affinity,
                                   encoding};
             };
-            std::vector<std::pair<decltype(cost(RegisterCandidate{})), RegisterCandidate>> ranked;
-            for (auto color : preferred) ranked.emplace_back(cost(color), color);
-            std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
-            for (std::size_t i = 0; i < ranked.size(); ++i) preferred[i] = ranked[i].second;
+            using Cost = decltype(cost(RegisterCandidate{}));
+            if (policy.evict_splits && value.split_weight && !split_colors.empty() &&
+                evictions < eviction_limit) {
+                // The second eviction search needs the full original
+                // ranking, even after the first removes neighbors.
+                std::vector<std::pair<Cost, RegisterCandidate>> ranked;
+                ranked.reserve(preferred.size());
+                for (auto color : preferred) ranked.emplace_back(cost(color), color);
+                std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) {
+                    return x.first < y.first;
+                });
+                for (std::size_t i = 0; i < ranked.size(); ++i) preferred[i] = ranked[i].second;
+            } else {
+                // The first search chooses a free color, or the lightest
+                // evictable occupants. Only ties use the stable cost order.
+                std::optional<RegisterCandidate> best;
+                std::optional<Cost> best_cost;
+                std::pair<bool, std::uint64_t> weight{};
+                for (auto color : preferred) {
+                    const auto held_by = occupants(color);
+                    if (held_by.any && (!policy.evict || evictions >= eviction_limit ||
+                                        held_by.unspillable || held_by.weight >= value.weight)) continue;
+                    const auto key = std::pair{held_by.any, held_by.weight};
+                    if ((best && weight < key) || hard(id, color)) continue;
+                    if (best && weight == key) {
+                        if (!best_cost) best_cost = cost(*best);
+                        const auto price = cost(color);
+                        if (!(price < *best_cost)) continue;
+                        best_cost = price;
+                    } else {
+                        best_cost.reset();
+                    }
+                    weight = key;
+                    best = color;
+                }
+                if (!best) return;
+                preferred.assign(1, *best);
+            }
         }
         auto selected = std::find_if(preferred.begin(), preferred.end(), [&](auto color) { return !hard(id, color) && !occupants(color).any; });
         if (selected == preferred.end() && policy.evict && evictions < eviction_limit) {
