@@ -38,7 +38,7 @@ static volatile u32 items[3] = { 1u32, 4u32, 9u32 };
     case 3: return value >> 1;
     case 4: return value * value;
     case 5: return value & 0xFF00u32;
-    case 6: return value | 1u32;
+    case 6: return $::return_address();
     case 7: return value + 18u32;
     case 8: return value / 5u32;
 """ + "".join(f"    case {i}: return value * {i*29}u32;\n" for i in range(9, 25)) + """
@@ -105,6 +105,12 @@ relocate:
  addi 8,8,12
  addic. 9,9,-12
  bgt relocate
+ li 3,6
+ li 4,0
+ bl dispatch
+ mflr 4
+ cmpw 3,4
+ bne bad
  bl test
  b done
 bad:

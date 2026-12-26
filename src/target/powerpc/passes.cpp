@@ -26,7 +26,11 @@ void insert_got_base(machine::Function& function, machine::Register base) {
     using C = machine::OperandConstraint;
     setup.constraints.push_back({C::Role::Def, 0, C::Kind::Subset, 1, {}});
     auto& code = function.blocks[function.entry.value].instructions;
-    const auto start = std::ranges::find_if(code, [](const auto& i) { return i.opcode != Opcode::Phi; });
+    auto start = std::ranges::find_if(code, [](const auto& i) { return i.opcode != Opcode::Phi; });
+    // A jump table can introduce the first GOT use after entry selection.
+    // Capture the incoming LR before bcl replaces it with the local PC.
+    for (auto it = start; it != code.end(); ++it)
+        if (it->opcode == Opcode::Mflr) start = it + 1;
     code.insert(start, std::move(setup));
 }
 

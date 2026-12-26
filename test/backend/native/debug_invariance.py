@@ -168,6 +168,7 @@ def main():
         variants.append(("backend/native/tls_models.x", linux))
         variants.append(("middle/wide_division.x", linux))
         variants.append(("target/powerpc/codegen/memory.x", [*linux, "-fPIC"]))
+        variants.append(("middle/frame_addresses.x", [*linux, "-fPIC"]))
     variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra", "-fno-eval-calls"]))
     if args.arch == "aarch64":
         variants.append(("target/aarch64/codegen/small_frames.x", [*flags, "-fno-ipa-ra"]))

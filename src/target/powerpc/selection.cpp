@@ -1899,6 +1899,11 @@ private:
     void complete() override {
         expand_control_flow();
         using Kind = machine::InstructionKind;
+        // A spill must store the result of mflr, never LR itself.
+        for (auto& capture : captures_) if (capture.uses.front() == hard(link_register)) {
+            capture.kind = Kind::Target;
+            capture.opcode = Opcode::Mflr;
+        }
         for (auto& block : result_.function.blocks) {
             auto& code = block.instructions;
             for (std::size_t i = 0; i < code.size(); ++i) {
