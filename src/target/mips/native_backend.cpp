@@ -11636,20 +11636,39 @@ private:
                             continue;
                         }
                         if (!local_splits || !indirect_call || instruction.must_tail ||
-                            !function.expansion_registers || &selected != &reads ||
+                            &selected != &reads ||
                             old != std::get<machine::RegisterOperand>(instruction.operands.front()).value) {
                             return false;
                         }
                         // With arguments already placed, the transfer
                         // consumes its address before any staging is needed.
-                        const auto staging = std::span(*function.expansion_registers).first(4);
+                        const auto staging = function.expansion_registers
+                            ? std::span(*function.expansion_registers).first(4)
+                            : std::span<const machine::PhysicalRegisterId>{};
                         const auto temp = std::ranges::find_if(staging, [&](auto reg) {
                             const native::RegisterCandidate candidate{static_cast<std::uint16_t>(reg.value)};
                             return file.available(candidate) && permitted(candidate) &&
                                 !file.intersects(occupied[i], candidate);
                         });
-                        if (temp == staging.end()) return false;
-                        selected.emplace_back(old, static_cast<std::uint16_t>(temp->value));
+                        if (temp != staging.end()) {
+                            selected.emplace_back(old, static_cast<std::uint16_t>(temp->value));
+                            continue;
+                        }
+                        // A call with enough record arguments may use all
+                        // staging registers. It reads the address before
+                        // writing its result, so a result GPR that carries
+                        // no input can hold the address.
+                        native::DenseSet inputs(file.units.size());
+                        for (auto use : instruction.uses) occupy(inputs, use);
+                        const auto result = std::ranges::find_if(instruction.defs, [&](auto reg) {
+                            if (reg.kind != machine::RegisterKind::Physical || reg.id >= fpr_physical_base)
+                                return false;
+                            const native::RegisterCandidate candidate{static_cast<std::uint16_t>(reg.id)};
+                            return file.available(candidate) && permitted(candidate) &&
+                                !file.intersects(inputs, candidate);
+                        });
+                        if (result == instruction.defs.end()) return false;
+                        selected.emplace_back(old, static_cast<std::uint16_t>(result->id));
                     }
                     return true;
                 };

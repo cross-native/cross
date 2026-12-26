@@ -61,7 +61,23 @@ struct wide [[aligned(64)]] { u64 a[12]; };
     return aligned(&p);
 }
 
+// An indirect callee must survive placement of all 22 argument words.
+struct row { u32 a[4]; };
+typedef u64 (*Sink)(struct row, struct row, struct row, struct row, struct row, u32, u32);
+
+[[noinline]] global u64 consume(struct row a, struct row b, struct row c,
+                                struct row d, struct row e, u32 k, u32 m) {
+    return a.a[0] + b.a[1] + c.a[2] + d.a[3] + e.a[2] + k + m;
+}
+
+[[noinline]] global u64 through(Sink f, struct row r, u32 k) {
+    return f(r, r, r, r, r, k, k);
+}
+
 global i32 test_entry() {
+    struct row r = {{ 1, 2, 3, 4 }};
+    if (through(consume, r, 7) != 27) return 11;
+
     struct small a = {};
     struct small b = narrow(a, 11);
     if (a.a[3] || b.a[3] != 11 || b.a[4]) return 10;
