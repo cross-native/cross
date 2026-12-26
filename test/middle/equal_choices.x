@@ -47,6 +47,18 @@ static volatile f64 saved;
     return -1.0;
 }
 
+// Nothing calls the writer, so the gates stay zero. What is left of the
+// choice joins a converted counter under the type of the constant table.
+static f64 gates[8];
+static f32 zeros[3];
+static const f64 factors[4] = { 61, 67, 10, 31 };
+static void open_gate() { gates[0] = 1; }
+
+[[noinline]] global i32 counted(i32 last) {
+    for (i64 i = 0; i <= 23; ++i) last = (i32)(i - (gates[6] ? factors[3] : zeros[1]));
+    return last;
+}
+
 global u32 test_entry() {
     f64 inf = 1.0 / 0.0;
     f64 nan = 0.0 / 0.0;
@@ -73,6 +85,7 @@ global u32 test_entry() {
     if (!exact(9223372036854774784.0, &wide) || wide != 9223372036854774784i64) return 15;
     if (both(0, 2, nan) != 8.0 || both(1, 2, nan) != -2.0 ||
         1.0 / both(2, 2, -0.0) != inf) return 16;
+    if (counted(5) != 23) return 17;
     return 0;
 }
 

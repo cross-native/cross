@@ -86,6 +86,11 @@ private:
     ValueId cast(C op, hir::TypeId type, ValueId operand) {
         return add({.operands = {operand}, .type = type, .kind = ValueKind::Cast, .cast = op});
     }
+    // An expansion computes in plain types. The value it replaces can have a
+    // qualified one, which the phis that read it repeat.
+    ValueId as(hir::TypeId type, ValueId value) {
+        return type_of(value) == type ? value : cast(C::Reinterpret, type, value);
+    }
     ValueId constant(hir::TypeId type, std::uint64_t bits) {
         return add({.integer = bits, .type = type, .kind = ValueKind::ConstantInteger});
     }
@@ -157,7 +162,7 @@ private:
         if (!has_long_conversion(subtarget_)) {
             if (subtarget_.has_feature(Feature::SingleFloat))
                 return to_single_with_words(input, result, signed_input);
-            if (format.width == 64) return compose_double(input, signed_input);
+            if (format.width == 64) return as(result, compose_double(input, signed_input));
             // Make the intermediate double exact. At this magnitude an
             // 11-bit sticky reduction is well below the single's rounding bit.
             const auto bits = cast(C::Reinterpret, u64_, input);
@@ -168,7 +173,7 @@ private:
             const auto jammed = bin(B::BitOr, imm(B::BitAnd, bits, ~2047ULL), sticky);
             return cast(C::FloatTruncate, result, compose_double(select(large, jammed, bits), signed_input));
         }
-        if (format.width == 64 && limit != 63) return compose_double(input, signed_input);
+        if (format.width == 64 && limit != 63) return as(result, compose_double(input, signed_input));
 
         // Convert once at the destination precision. Large inputs shift
         // down with a sticky low bit below the rounding position. Scaling
@@ -293,7 +298,7 @@ private:
         const auto converted = cast(C::FloatToSignedInteger, i32_, cast(C::Reinterpret, f64_, prepared));
         if (upper_word) {
             const auto flag = imm(B::ShiftLeft, cast(C::ZeroExtend, u32_, *upper_word), 31);
-            return bin(B::BitOr, cast(C::Reinterpret, u32_, converted), flag);
+            return as(result, bin(B::BitOr, cast(C::Reinterpret, u32_, converted), flag));
         }
         const auto output_bits = scalar_bits(hir_, result);
         return cast(output_bits == 32 ? C::Reinterpret : C::Truncate, result, converted);
