@@ -13,6 +13,7 @@
 #include <array>
 #include <bit>
 #include <charconv>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -112,6 +113,7 @@ struct Register {
     RegClass cls{RegClass::None};
     std::uint8_t number{};
     [[nodiscard]] bool valid() const { return cls != RegClass::None; }
+    friend bool operator==(Register, Register) = default;
 };
 
 std::optional<Register> parse_register_name(std::string_view text) {
@@ -238,6 +240,61 @@ struct Instruction {
     bool force_disp32{};
     Direction direction{};
     SourceLocation location;
+};
+
+// Short assembler identifiers fit in a word with their length. Compare
+// the whole word on a hit. Longer spellings take the ordinary path.
+std::uint64_t spelling(std::string_view name) {
+    if (name.size() > 7) return 0;
+    std::array<char, 8> bytes{};
+    std::copy(name.begin(), name.end(), bytes.begin());
+    bytes.back() = static_cast<char>(name.size());
+    return std::bit_cast<std::uint64_t>(bytes);
+}
+
+struct AssemblyLookups {
+    struct RegisterEntry { std::uint64_t name{}; Register reg; };
+    std::array<RegisterEntry, 256> registers{};
+    std::array<std::uint64_t, 256> ordinary{};
+
+    // The plain AT&T operands that select an encoding. A displacement
+    // changes the bytes but only its presence matters to form selection.
+    struct Input {
+        Operand::Type type{};
+        Register reg, base, index;
+        bool expression{};
+        std::optional<std::int64_t> immediate;
+        friend bool operator==(const Input&, const Input&) = default;
+    };
+    struct Selection {
+        std::uint64_t name{};
+        std::size_t count{};
+        std::array<Input, 2> inputs{};
+        friend bool operator==(const Selection&, const Selection&) = default;
+    };
+    struct Entry { Selection key; const enc::Form* form{}; };
+    std::array<Entry, 1024> forms{};
+
+    static std::size_t index(std::uint64_t word, unsigned bits) {
+        return static_cast<std::size_t>((word * 0x9e3779b97f4a7c15ULL) >> (64 - bits));
+    }
+
+    Entry* lookup(const Instruction& instruction, Selection& key) {
+        key.count = instruction.operands.size();
+        if (key.count > key.inputs.size() || instruction.rounding >= 0 || instruction.has_default_flags)
+            return nullptr;
+        auto hash = key.name;
+        for (std::size_t i = 0; i < key.count; ++i) {
+            const auto& op = instruction.operands[i];
+            if (op.mask || op.zeroing || op.broadcast || op.indirect || op.memory_bits || op.segment.valid())
+                return nullptr;
+            key.inputs[i] = {op.type, op.reg, op.base, op.index, op.expression.has_value(),
+                             op.type == Operand::Type::Immediate ? op.constant : std::nullopt};
+            hash = hash * 131 + static_cast<unsigned>(op.type) * 32 + op.reg.number +
+                   static_cast<unsigned>(op.reg.cls) * 7 + op.base.number;
+        }
+        return &forms[index(hash, 10)];
+    }
 };
 
 // One pending SEH frame (`.seh_proc` to `.seh_endproc`).
@@ -399,6 +456,7 @@ private:
     Model model_;
     const Subtarget& subtarget_;
     const InstructionTable* instructions_;
+    std::unique_ptr<AssemblyLookups> lookups_;
     std::uint8_t mode_{64};
     bool intel_syntax_{};
     bool register_prefix_{true};
@@ -484,7 +542,10 @@ std::optional<Register> X86Target::parse_register(Assembler& as, Cursor& cursor)
         as.error(location, "expected a register name after '%'");
         return std::nullopt;
     }
-    auto reg = parse_register_name(*name);
+    const auto key = lookups_ ? spelling(*name) : 0;
+    auto* entry = key ? &lookups_->registers[AssemblyLookups::index(key, 8)] : nullptr;
+    auto reg = entry && entry->name == key ? std::optional{entry->reg} : parse_register_name(*name);
+    if (reg && entry) *entry = {key, *reg};
     if (!reg) {
         as.error(location, "unknown register '%" + std::string(*name) + "'");
         return std::nullopt;
@@ -2012,8 +2073,12 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
     instruction.location = statement.location;
     auto mnemonic = lower(statement.name);
     auto& cursor = statement.operands;
+    if (!lookups_ && as.options().compiler_output) lookups_ = std::make_unique<AssemblyLookups>();
+    auto key = lookups_ && !intel_syntax_ && mode_ == 64 ? spelling(mnemonic) : 0;
+    auto* ordinary = key ? &lookups_->ordinary[AssemblyLookups::index(key, 8)] : nullptr;
+    const bool known = ordinary && *ordinary == key;
     // Prefix mnemonics that can stand alone or precede an instruction.
-    for (;;) {
+    while (!known) {
         bool prefix = true;
         if (mnemonic == "lock") instruction.lock = true;
         else if (mnemonic == "rep" || mnemonic == "repe" || mnemonic == "repz") instruction.rep = true;
@@ -2038,6 +2103,7 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         else if (mnemonic == "{disp32}") instruction.force_disp32 = true;
         else prefix = false;
         if (!prefix) break;
+        key = 0;
         if ((instruction.operand_bits == 16 && mode_ == 16) || (instruction.operand_bits == 32 && mode_ != 16) ||
             instruction.address_bits == mode_) {
             as.error(instruction.location, "redundant size prefix for the current instruction mode");
@@ -2086,15 +2152,18 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
         mnemonic = lower(*next);
     }
     // Waiting x87 forms are fwait (0x9b) followed by the no-wait form.
-    for (const auto& [waiting, bare] : wait_forms) {
-        if (mnemonic == waiting) {
+    if (!known) {
+        for (const auto& [waiting, bare] : wait_forms) {
+            if (mnemonic != waiting) continue;
             Encoded prefix;
             prefix.bytes.push_back(0x9b);
             emit(as, prefix, instruction.location);
             mnemonic = std::string(bare);
+            key = 0;
             break;
         }
     }
+    if (key) *ordinary = key;
     instruction.mnemonic = mnemonic;
     if (intel_syntax_ && mnemonic.starts_with('j')) {
         auto probe = cursor;
@@ -2129,10 +2198,22 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
             return;
         }
     }
-    rewrite_aliases(as, instruction);
+    AssemblyLookups::Selection selection{key};
+    auto* entry = key ? lookups_->lookup(instruction, selection) : nullptr;
     std::vector<const Operand*> intel;
-    const auto* form = match(as, instruction, intel);
-    if (!form) return;
+    const enc::Form* form;
+    if (entry && entry->key == selection) {
+        form = entry->form;
+        for (auto operand = instruction.operands.rbegin(); operand != instruction.operands.rend(); ++operand)
+            intel.push_back(&*operand);
+    } else {
+        rewrite_aliases(as, instruction);
+        form = match(as, instruction, intel);
+        if (!form) return;
+        // Aliases that insert or duplicate operands must run on every use.
+        if (entry && instruction.mnemonic == mnemonic && instruction.operands.size() == selection.count)
+            *entry = {selection, form};
+    }
     if (instruction.lock && (!(form->flags & enc::flag::lock_ok) ||
         std::none_of(intel.begin(), intel.end(), [](const Operand* operand) {
             return operand->memory() || operand->type == Operand::Type::Target;

@@ -331,6 +331,9 @@ struct Assembler::Impl {
     Position previous{};
     bool has_subsections{};
     std::unordered_map<std::string, SymbolId> symbol_map;
+    // Map entries survive rehashing. Compiler labels usually differ
+    // near the end, and nearby references often use the same few names.
+    std::array<const decltype(symbol_map)::value_type*, 256> recent_symbols{};
     std::unordered_map<std::uint64_t, std::uint64_t> local_label_instances;
     std::vector<bool> resolving;
 
@@ -621,9 +624,17 @@ std::uint64_t Assembler::read_integer(std::span<const std::uint8_t> bytes) const
 }
 
 SymbolId Assembler::symbol(std::string_view name, SourceLocation location) {
-    const auto found = impl_->symbol_map.find(std::string(name));
-    if (found != impl_->symbol_map.end()) return found->second;
+    std::size_t index = 0;
+    if (options_.compiler_output && !name.empty()) {
+        index = static_cast<unsigned char>(name.back());
+        if (name.size() > 1) index ^= static_cast<unsigned char>(name[name.size() - 2]) * 31U;
+        index %= impl_->recent_symbols.size();
+        if (const auto* hit = impl_->recent_symbols[index]; hit && hit->first == name) return hit->second;
+    }
     const SymbolId id{static_cast<std::uint32_t>(symbols_.size())};
+    const auto [it, added] = impl_->symbol_map.try_emplace(std::string(name), id);
+    if (options_.compiler_output) impl_->recent_symbols[index] = &*it;
+    if (!added) return it->second;
     Symbol entry;
     entry.name = std::string(name);
     entry.temporary = (object_.format == Format::MachO ? name.starts_with("L")
@@ -633,7 +644,6 @@ SymbolId Assembler::symbol(std::string_view name, SourceLocation location) {
     entry.location = location;
     symbols_.push_back(std::move(entry));
     impl_->resolving.push_back(false);
-    impl_->symbol_map.emplace(std::string(name), id);
     return id;
 }
 
