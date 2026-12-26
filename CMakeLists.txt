@@ -13999,6 +13999,27 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${scratch_spill_cpu};profile.${scratch_spill_abi};endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # With few registers most values have frame homes. Renaming their short
+    # reloads leaves the registers alone that unsigned conversions stage
+    # through.
+    foreach(conversion_case "mips32r2,24Kf" "vr4300,R4000" "r3000,R4000")
+        string(REPLACE "," ";" conversion_fields "${conversion_case}")
+        list(GET conversion_fields 0 conversion_cpu)
+        list(GET conversion_fields 1 conversion_qemu)
+        set(name cross_mips_conversion_scratches_${conversion_cpu})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/conversion_scratches.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/conversion-scratches-${conversion_cpu}
+                -DMIPS_CPUS=${conversion_cpu} "-DMIPS_ENDIANS=b;l"
+                -DQEMU_CPU=${conversion_qemu} -DEXPECTED=P
+                "-DCC_FLAGS=-Os;-fno-eval-calls;-fno-tree-bit-ccp;-mabi=o32;-ffixed-s0;-ffixed-s1;-ffixed-s2;-ffixed-s3;-ffixed-s4;-ffixed-s5;-ffixed-s6;-ffixed-s7"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.floating;isa.${conversion_cpu};profile.o32;endian.big;endian.little;opt.Os"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     foreach(remat_profile vr4300-o32 n64)
         foreach(remat_endian big little)
             if(remat_endian STREQUAL big)

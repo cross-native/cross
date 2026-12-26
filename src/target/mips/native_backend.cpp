@@ -23194,8 +23194,8 @@ private:
         for (std::size_t index = 0; index < state.file.classes.size();
              ++index) {
             auto order = state.file.classes[index].order;
-            // A scratch register that the allocation colored is written
-            // only where clobbers say so.
+            // A scratch register that holds a value is free where no
+            // expansion may write it (occupy).
             if (integer && index == *integer) {
                 assigned.each([&](std::size_t unit) {
                     if (unit < fpr_physical_base &&
@@ -23309,6 +23309,12 @@ private:
                                      &instruction.clobbers}) {
                 for (const auto value : *list) add(state.touched[index], value);
             }
+            // An expansion names the staging registers that it may write only
+            // where allocation colored them. A short range can hold one
+            // nevertheless, which lets renaming choose it.
+            for (unsigned slot = 0; slot < scratch_register_names.size(); ++slot)
+                if (slot < 2 ? !keeps_low_scratches(function, instruction) : uses_scratch_colors(instruction))
+                    state.touched[index].insert(staging_gpr(function, slot).value);
             state.used.unite(live);
             state.used.unite(state.touched[index]);
             for (const auto* list : {&instruction.defs, &instruction.clobbers}) {
