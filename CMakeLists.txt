@@ -6088,6 +6088,17 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;middle;backend.native;feature.loop;feature.optimization;profile.o32;isa.vr4300;endian.${order};opt.Os"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(level O2 O3)
+        add_test(NAME cross_aarch64_vector_exchange_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/vector_exchange.x
+                    -DOPT_LEVEL=-${level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-vector-exchange-${level}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_aarch64_vector_exchange_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.register_allocation;feature.vector;endian.little;opt.${level}")
+    endforeach()
     foreach(level O1 O2)
         add_test(NAME cross_mips_slot_scratches_${level}
             COMMAND "${CMAKE_COMMAND}"

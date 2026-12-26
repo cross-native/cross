@@ -2988,7 +2988,7 @@ AllocationResult allocate_registers(machine::Function& function, const RegisterF
 
 bool materialize_phi_copies(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const InstructionPredicate& is_phi, const RegisterSwap& swap,
-    Diagnostics& diagnostics, machine::TargetOpcodeId xor_opcode) {
+    Diagnostics& diagnostics) {
     const auto same_location = [&](const CopyLocation& a, const CopyLocation& b) {
         if (a.index() != b.index()) return false;
         if (const auto* reg = std::get_if<Register>(&a)) return reg->id == std::get<Register>(b).id;
@@ -3133,7 +3133,7 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                     const auto a = std::get<Register>(first->to), b = std::get<Register>(first->from);
                     auto left_reg = a, right_reg = b;
                     left_reg.mode = right_reg.mode = instructions.front().defs.front().mode;
-                    swaps.push_back({code.size(), instructions.size(), left_reg, right_reg, xor_opcode});
+                    swaps.push_back({code.size(), instructions.size(), left_reg, right_reg, instructions.front().opcode});
                     code.insert(code.end(), std::make_move_iterator(instructions.begin()), std::make_move_iterator(instructions.end()));
                     const auto left = first->to, right = first->from;
                     moves.erase(first);

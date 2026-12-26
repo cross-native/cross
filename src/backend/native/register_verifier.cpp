@@ -719,12 +719,14 @@ bool verify_parallel_copies(const machine::Function& function,
                 break;
             }
             const std::vector<Register> uses{a, b};
-            const std::vector<machine::Operand> operands{machine::RegisterOperand{a}, machine::RegisterOperand{b}};
+            // A target may add an operand of its own, such as a lane size.
+            const std::array<machine::Operand, 2> operands{machine::RegisterOperand{a}, machine::RegisterOperand{b}};
             for (unsigned j = 0; j < 3; ++j) {
                 const auto& op = code[i + j];
                 if (op.kind != machine::InstructionKind::Target || op.opcode != swap.xor_opcode ||
                     op.defs != std::vector<Register>{j == 1 ? b : a} || op.uses != uses ||
-                    op.operands != operands || !op.clobbers.empty() || op.may_load || op.may_store || op.has_side_effects)
+                    op.operands.size() < 2 || !std::equal(operands.begin(), operands.end(), op.operands.begin()) ||
+                    !op.clobbers.empty() || op.may_load || op.may_store || op.has_side_effects)
                     fail("invalid word in register exchange");
             }
             const auto left = addresses(a);

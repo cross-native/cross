@@ -1008,7 +1008,7 @@ bool phi_cycle_test(bool homes) {
         }
         return code;
     };
-    bool ok = expect(native::materialize_phi_copies(f, file, {{0, 0, 0}}, is_phi, swapped, diagnostics, {4}),
+    bool ok = expect(native::materialize_phi_copies(f, file, {{0, 0, 0}}, is_phi, swapped, diagnostics),
                      "materialize PHI cycle");
     std::uint64_t registers[3] = {30, 20, 0}, memory[4] = {30, 20, 0, 0};
     for (const auto& instruction : f.blocks[0].instructions) {
@@ -1053,7 +1053,7 @@ bool wide_phi_spill_test() {
     phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{phi.uses.front()}};
     f.blocks[1].instructions = {phi};
     std::ostringstream errors; Diagnostics diagnostics(errors);
-    if (!expect(native::materialize_phi_copies(f, file, {{0}}, is_phi, {}, diagnostics, {}),
+    if (!expect(native::materialize_phi_copies(f, file, {{0}}, is_phi, {}, diagnostics),
                 "move a wide PHI between two homes")) return false;
     const auto& code = f.blocks[0].instructions;
     return expect(code.size() == 5 && code[0].defs.front().mode == machine::i64 &&

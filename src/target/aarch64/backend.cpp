@@ -637,24 +637,28 @@ private:
                         file.reserved.insert(id);
                 }
             }
-            // When there is no free temporary, three EORs exchange a GPR pair.
+            // When there is no free temporary, three EORs exchange two registers.
+            const bool simd = subtarget.has_feature("simd");
             if (!native::materialize_phi_copies(function, file, own, is_phi,
-                    [](machine::Register a, machine::Register b, const machine::Instruction& near) {
+                    [&](machine::Register a, machine::Register b, const machine::Instruction& near) {
                         std::vector<machine::Instruction> code;
-                        if (vector_register(a.id) || vector_register(b.id)) return code;
-                        a.mode = b.mode = machine::i64;
+                        const bool packed = vector_register(a.id);
+                        if (packed != vector_register(b.id) || (packed && !simd)) return code;
+                        a.mode = b.mode = packed ? machine::i128 : machine::i64;
                         for (int step = 0; step < 3; ++step) {
                             machine::Instruction instruction;
-                            instruction.opcode = Opcode::Eor;
+                            instruction.opcode = packed ? Opcode::VectorEor : Opcode::Eor;
                             instruction.location = near.location;
                             instruction.defs = {step == 1 ? b : a};
                             instruction.uses = {a, b};
                             instruction.operands = {machine::RegisterOperand{a}, machine::RegisterOperand{b}};
+                            // The arrangement of sixteen bytes.
+                            if (packed) instruction.operands.push_back(machine::ImmediateOperand{1, 0, machine::i32});
                             code.push_back(std::move(instruction));
                         }
                         return code;
-                    }, diagnostics, machine_opcode(Opcode::Eor))) return false;
-            if (!subtarget.has_feature("simd")) lower_quad_copies(function);
+                    }, diagnostics)) return false;
+            if (!simd) lower_quad_copies(function);
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
             optimize_allocated(function, options, subtarget);
             native::settle_resolved_locations(function);

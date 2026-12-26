@@ -259,7 +259,7 @@ private:
                             code.push_back(std::move(instruction));
                         }
                         return code;
-                    }, diagnostics, machine_opcode(Opcode::Xor))) return false;
+                    }, diagnostics)) return false;
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
