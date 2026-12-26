@@ -232,3 +232,10 @@ global i32 keep_local(i32 n) {
     volatile i32 v = n;
     return v + (n > 20 ? 31 : 82);
 }
+
+global u32 numbers[128];
+global u32 lookup(u32 p, u32 count) {
+    u32 result = 0;
+    for (u32 i = p; i != count; ++i) result += numbers[i] ^ 42u32;
+    return result;
+}

@@ -30,6 +30,8 @@ void add_three(int16_t*);
 int stack_test(int);
 int stack_cmp(int);
 extern uint32_t storage;
+extern uint32_t numbers[128];
+uint32_t lookup(uint32_t, uint32_t);
 uint32_t* address();
 int minus_one();
 int observe(int* p) { return *p; }
@@ -123,6 +125,9 @@ int main() {
         assert(stack_cmp(n) == (n == 31));
     }
     assert(address() == &storage && minus_one() == -1);
+    numbers[9] = 8;
+    assert(lookup(9, 11) == (42 ^ 8) + 42);
+    assert(lookup(9, 9) == 0);
     assert(fetch() == 0 && fetch() == 3);
     for (unsigned i = 0; i < 65536; ++i) {
         const auto start = (uint64_t(i) << 48) + i;

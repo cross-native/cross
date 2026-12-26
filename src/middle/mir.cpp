@@ -25225,7 +25225,15 @@ bool move_loop_invariants(ManagedFunction& function,
                 formed = add(formed, (*frequencies)[definition_block[id.value]->value]);
             }
         }
+        // An immediate or a displacement can stay in the instruction
+        // using it. Moving it to the preheader adds a definition and
+        // lengthens its live range for no reduction in static work.
+        // A moved expression can still take these operands through close().
+        const bool keep_literals = options.risc_cisc_balance > 50 &&
+            (options.optimize_for == OptimizationGoal::Size ||
+             options.optimize_for == OptimizationGoal::MinimumSize);
         for (const auto id : moved) {
+            if (keep_literals && rematerializable_invariant(function, id)) continue;
             const auto& value = function.values[id.value];
             const auto* const root = literal(value) ? &value : symbol(id);
             const auto formed = root ? formations.find(key(*root)) : formations.end();

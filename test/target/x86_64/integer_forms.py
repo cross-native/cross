@@ -73,6 +73,7 @@ for level in ("-Os", "-Oz", "-O2", "-O3"):
         assert "pushq\t$128" not in body(code, "one_call")
         assert "subq" not in body(code, "one_call")
         assert "pushq" not in body(code, "keep_local")
+        assert "numbers(,%" in body(code, "lookup"), body(code, "lookup")
         unwind = body(assembly(level, "-funwind-tables"), "two_calls")
         assert re.search(r"pushq\s+\$127\n\.cfi_def_cfa_offset 40\n\s+popq\s+%rsi\n"
                          r"\.cfi_def_cfa_offset 32", unwind), unwind
