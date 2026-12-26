@@ -38,7 +38,7 @@ function(comparisons function expected)
 endfunction()
 
 foreach(function outside inside mirrored pair neither ends three shifted
-                 around_sign extremes)
+                 around_sign extremes nan64 number32 nan_branch whole_field)
     comparisons(${function} 1)
 endforeach()
 comparisons(gap 1)

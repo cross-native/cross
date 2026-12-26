@@ -39,6 +39,28 @@
 [[noinline]] global u32 ordered(in u32 x) { return 9u32 + (31u32 & x); }
 [[noinline]] global bool above(in u32 x) { return 30u32 < x; }
 
+// All ones in the upper field of a run of bits and anything but zero below:
+// the test for a NaN, its opposite, and shapes that are not one run.
+[[noinline]] global bool nan64(in u64 x) {
+    return (x & 0x7ff0000000000000u64) == 0x7ff0000000000000u64 && (x & 0xfffffffffffffu64) != 0u64;
+}
+[[noinline]] global bool number32(in i32 x) {
+    return (x & 0x7f800000) != 0x7f800000 || (x & 0x7fffff) == 0;
+}
+[[noinline]] global i32 nan_branch(in u32 x) {
+    if ((x & 0x7fffffu32) != 0u32 && (x & 0x7f800000u32) == 0x7f800000u32) return 5;
+    return 6;
+}
+[[noinline]] global bool whole_field(in u32 x) {
+    return (x & 0xfff00000u32) == 0xfff00000u32 && (x & 0xfffffu32) != 0u32;
+}
+[[noinline]] global bool split_field(in u32 x) {
+    return (x & 0x7f000000u32) == 0x7f000000u32 && (x & 0x7fffffu32) != 0u32;
+}
+[[noinline]] global bool part_field(in u32 x) {
+    return (x & 0x7f800000u32) == 0x7f000000u32 && (x & 0x7fffffu32) != 0u32;
+}
+
 // The first ladder can become a range. The second can use a jump table.
 [[noinline]] global i32 short_ladder(in i32 x, in i32 y) {
     switch (x) {
@@ -115,6 +137,22 @@ global u32 test_entry() {
         if (extremes(wide) != either(wide > 9223372036854775800i64,
                                      wide < -9223372036854775800i64)) {
             ++failures;
+        }
+    }
+    // Every combination of exponent and mantissa patterns, with both signs.
+    const u32 tops[] = {0u32, 0x7f800000u32, 0x7f000000u32, 0x7f7fffffu32, 0x3f800000u32, 0xfff00000u32, 0xffe00000u32};
+    const u32 lows[] = {0u32, 1u32, 0x400000u32, 0x7fffffu32, 0xfffffu32};
+    for (u32 k = 0; k < 7 * 5 * 2; ++k) {
+        const u32 word = (tops[k % 7] | lows[k / 7 % 5]) ^ (k / 35 << 31);
+        const bool full = both((word & 0x7f800000u32) == 0x7f800000u32, (word & 0x7fffffu32) != 0u32);
+        if (number32((i32)word) == full || nan_branch(word) != 6 - (full ? 1 : 0)) ++failures;
+        if (whole_field(word) != both(word >> 20 == 0xfffu32, (word & 0xfffffu32) != 0u32)) ++failures;
+        if (split_field(word) != both((word >> 24 & 0x7fu32) == 0x7fu32, (word & 0x7fffffu32) != 0u32)) ++failures;
+        if (part_field(word) != both((word >> 23 & 0xffu32) == 0xfeu32, (word & 0x7fffffu32) != 0u32)) ++failures;
+        for (u32 low = 0; low < 3; ++low) {
+            // 0x7f800000 and 0xfff00000 give a full and a partly full exponent of a double.
+            const u64 wide = ((u64)word << 32 | (u64)low * 0x80000000u64);
+            if (nan64(wide) != both((wide >> 52 & 0x7ffu64) == 0x7ffu64, (wide << 12) != 0u64)) ++failures;
         }
     }
     const i32 expected[] = {-4, 360, 360, 46, 35, 25, 36, 15, -77, -4};
