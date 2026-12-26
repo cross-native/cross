@@ -238,9 +238,26 @@ bool absolute_indexed_address(const Subtarget& subtarget, const CompilerOptions&
         subtarget.object_format() == ObjectFormat::Elf;
 }
 
-bool absolute_jump_tables(const Subtarget& subtarget, const CompilerOptions& options) {
-    return options.optimize_for == OptimizationGoal::Speed && options.fold_memory_operands &&
-        absolute_indexed_address(subtarget, options);
+// Offsets from the table work in every code model. A static image in the low
+// 2 GiB can hold addresses: qwords that the jump itself reads, or dwords.
+enum class JumpTableForm { Relative, Dword, Qword };
+
+JumpTableForm jump_table_form(const Subtarget& subtarget, const CompilerOptions& options) {
+    if (!options.fold_memory_operands || !absolute_indexed_address(subtarget, options))
+        return JumpTableForm::Relative;
+    return options.optimize_for == OptimizationGoal::Speed ? JumpTableForm::Qword : JumpTableForm::Dword;
+}
+
+// The registers that a dispatch takes beside its selector, in this order:
+// the table's address or a wide bias, and a copy of a selector that other
+// code still reads where the dispatch would overwrite it.
+struct DispatchScratch {
+    bool base, copy;
+};
+
+DispatchScratch dispatch_scratch(JumpTableForm form, const machine::JumpTable& table, unsigned bits, bool shared) {
+    const bool wide_bias = bits == 64 && !std::in_range<std::int32_t>(static_cast<std::int64_t>(table.base));
+    return {form == JumpTableForm::Relative || wide_bias, shared && (table.base || form != JumpTableForm::Qword)};
 }
 
 } // namespace
@@ -263,9 +280,10 @@ native::JumpTableCosts jump_table_costs(const Subtarget& subtarget, const Compil
     costs.rebase = {subtarget.latency(Instruction::Subq), 4};
     costs.landing = {jump, 2};
     costs.entry_bytes = 4;
-    if (absolute_jump_tables(subtarget, options)) {
-        costs.dispatch = {check + cache_hit_latency + jump, 6 + 7};
-        costs.entry_bytes = 8;
+    if (const auto form = jump_table_form(subtarget, options); form != JumpTableForm::Relative) {
+        const bool qword = form == JumpTableForm::Qword;
+        costs.dispatch = {check + cache_hit_latency + jump, qword ? 6U + 7 : 6 + 7 + 2};
+        costs.entry_bytes = qword ? 8 : 4;
     }
     costs.duplicated_copy_bytes = 3;
     costs.lookup = absolute_indexed_address(subtarget, options)
@@ -2142,18 +2160,18 @@ public:
     void layout_dispatch(const machine::JumpTable& table, std::uint32_t table_index) {
         const auto input = value_.uses.front();
         const auto bits = input.mode.bits;
-        const auto base = value_.clobbers.front();
-        const bool destructive = value_.clobbers.size() == 1;
+        const auto kind = jump_table_form(subtarget_, options_);
+        const bool based = dispatch_scratch(kind, table, bits, false).base;
+        const auto& scratch = value_.clobbers;
+        const auto copy = scratch.size() > based ? std::optional{scratch.back()} : std::nullopt;
         // Rebase in the comparison width, preserving the original selector
         // on every edge when it has other users.
-        const auto selector = table.base && !destructive ? view(value_.clobbers.back(), bits)
-            : color(input).value_or(gpr("rax", bits));
+        const auto selector = table.base && copy ? view(*copy, bits) : color(input).value_or(gpr("rax", bits));
         load_integer(input, selector);
         if (table.base) {
-            const auto bias = static_cast<std::int64_t>(table.base);
-            if (bits == 64 && bias != static_cast<std::int32_t>(bias)) {
-                form(Op::SimdMovabsq, {imm(table.base)}, r(base));
-                wide_form(Op::SimdSubq, {r(base)}, r(selector), true);
+            if (bits == 64 && based && !std::in_range<std::int32_t>(static_cast<std::int64_t>(table.base))) {
+                form(Op::SimdMovabsq, {imm(table.base)}, r(scratch.front()));
+                wide_form(Op::SimdSubq, {r(scratch.front())}, r(selector), true);
             } else {
                 wide_form(alu_form(Op::Sub, bits), {imm(table.base, true)}, r(selector), true);
             }
@@ -2162,25 +2180,36 @@ public:
             form(extension(bits, 32, false), {r(selector)}, r(view(selector, 32)));
         const auto wide = view(selector, 64);
         if (table.bounded) {
-            form(Op::SimdCmpq, {imm(table.entries.size() - 1), r(wide)}).defs = {flags()};
+            const auto last = imm(table.entries.size() - 1);
+            (bits == 64 ? form(Op::SimdCmpq, {last, r(wide)})
+                        : form(Op::SimdCmpl, {last, r(view(selector, 32))})).defs = {flags()};
             code_.push_back(layout_branch(value_, machine::BlockOperand{table.fallback}, Op::FlagsUgt));
         }
         const machine::SymbolOperand symbol{"jump.table." + std::to_string(table_index),
                                             0, false, {}, {}, {}, table_index};
-        if (absolute_jump_tables(subtarget_, options_)) {
+        if (kind == JumpTableForm::Qword) {
             form(Op::LayoutJumpIndirect, {symbol, r(wide), imm(8)}).has_side_effects = true;
             return;
         }
-        const auto offset = destructive ? wide : value_.clobbers.back();
-        auto& address = form(Op::LayoutTableAddress, {symbol}, r(base));
-        address.may_load = false;
-        auto& load = form(Op::LayoutTableOffset, {r(offset)});
-        load.defs = {offset};
-        load.uses.clear();
-        load.may_load = true;
-        append_address(load, base, wide, 4, machine::ImmediateOperand{0, 0, machine::i64, true});
-        wide_form(Op::SimdAddq, {r(base)}, r(offset), true);
-        form(Op::LayoutJumpIndirect, {r(offset)}).has_side_effects = true;
+        const auto target = copy ? view(*copy, 64) : wide;
+        if (kind == JumpTableForm::Dword) {
+            auto& entry = form(Op::LayoutTableEntry,
+                               {r(view(target, 32)), symbol, r(wide), imm(4), imm(0)});
+            entry.defs = {view(target, 32)};
+            entry.uses = {wide};
+            entry.may_load = true;
+        } else {
+            const auto base = scratch.front();
+            auto& address = form(Op::LayoutTableAddress, {symbol}, r(base));
+            address.may_load = false;
+            auto& load = form(Op::LayoutTableOffset, {r(target)});
+            load.defs = {target};
+            load.uses.clear();
+            load.may_load = true;
+            append_address(load, base, wide, 4, machine::ImmediateOperand{0, 0, machine::i64, true});
+            wide_form(Op::SimdAddq, {r(base)}, r(target), true);
+        }
+        form(Op::LayoutJumpIndirect, {r(target)}).has_side_effects = true;
     }
 
     bool residual_scalar(bool zero_extended, bool literal_pool, Diagnostics& diagnostics) {
@@ -15601,7 +15630,8 @@ private:
         for (auto& block : current_.blocks) {
             if (block.instructions.empty()) continue;
             auto& jump = block.instructions.back();
-            if (!native::jump_table_index(jump) || !jump.clobbers.empty()) continue;
+            const auto table = native::jump_table_index(jump);
+            if (!table || !jump.clobbers.empty()) continue;
             const auto selector = jump.uses.front();
             const auto clobber = [&](const RegisterView& view) {
                 jump.clobbers.push_back(machine::Register::physical_register(
@@ -15609,10 +15639,12 @@ private:
                 if (paths.contains(block.id) && !current_function_may_clobber(view))
                     add_preserved_storage(view.storage_id);
             };
-            clobber(*scratch[0]);
-            if (selector.kind != machine::RegisterKind::Virtual ||
-                live.blocks[live.index(block.id)].out.contains(selector.id))
-                clobber(*scratch[1]);
+            const bool shared = selector.kind != machine::RegisterKind::Virtual ||
+                live.blocks[live.index(block.id)].out.contains(selector.id);
+            const auto needs = dispatch_scratch(jump_table_form(subtarget_, options_),
+                                                current_.jump_tables[*table], selector.mode.bits, shared);
+            if (needs.base) clobber(*scratch[0]);
+            if (needs.copy) clobber(*scratch[needs.base]);
         }
     }
 
@@ -21181,10 +21213,11 @@ private:
                     if (reg.kind == machine::RegisterKind::Virtual) ++reads[reg.id];
             if (block.instructions.empty()) continue;
             const auto& jump = block.instructions.back();
-            if (jump.clobbers.size() != 1) continue;
             const auto table = native::jump_table_index(jump);
-            if (table && (current_.jump_tables[*table].base || !absolute_jump_tables(subtarget_, options_)))
-                overwritten.insert(jump.uses.front().id);
+            if (!table || jump.uses.front().kind != machine::RegisterKind::Virtual) continue;
+            const auto needs = dispatch_scratch(jump_table_form(subtarget_, options_), current_.jump_tables[*table],
+                                                jump.uses.front().mode.bits, true);
+            if (needs.copy && jump.clobbers.size() == needs.base) overwritten.insert(jump.uses.front().id);
         }
         for (auto& block : current_.blocks) {
             native::LiveSet dword_writes;
@@ -24599,7 +24632,8 @@ private:
                     continue;
                 }
                 if (operation.kind == machine::InstructionKind::IndirectBranch &&
-                    !native::jump_table_index(operation)) {
+                    (!native::jump_table_index(operation) ||
+                     (!assigned(operation.uses.front()) && !literal(operation.uses.front())))) {
                     const auto target = operation.uses.front();
                     if (const auto address = assigned(target)) {
                         operation.uses.front() = *address;
@@ -27658,8 +27692,10 @@ public:
             emitted_tables_.clear();
             for (const auto id : function.layout)
                 for (const auto& op : function.blocks[id.value].instructions)
-                    if (op.opcode == Opcode::LayoutTableAddress || op.opcode == Opcode::LayoutJumpIndirect)
-                        if (const auto* symbol = std::get_if<machine::SymbolOperand>(&op.operands.front());
+                    if (op.opcode == Opcode::LayoutTableAddress || op.opcode == Opcode::LayoutTableEntry ||
+                        op.opcode == Opcode::LayoutJumpIndirect)
+                        if (const auto* symbol = std::get_if<machine::SymbolOperand>(
+                                &op.operands[op.opcode == Opcode::LayoutTableEntry]);
                             symbol && symbol->jump_table)
                             emitted_tables_.push_back(*symbol->jump_table);
             stack_usage_ = {};
@@ -30550,15 +30586,15 @@ private:
     }
 
     void emit_jump_tables(const machine::Function& function, bool in_code) {
-        const bool absolute = absolute_jump_tables(subtarget_, options_);
-        if (!emitted_tables_.empty()) output_ << (absolute ? ".p2align 3\n" : ".p2align 2\n");
+        const auto form = jump_table_form(subtarget_, options_);
+        if (!emitted_tables_.empty()) output_ << (form == JumpTableForm::Qword ? ".p2align 3\n" : ".p2align 2\n");
         for (const auto index : emitted_tables_) {
             const auto label = jump_table_label(function, index);
             if (in_code) output_ << ".data_region jt32\n";
             output_ << label << ":\n";
             for (const auto target : function.jump_tables[index].entries)
-                if (absolute) output_ << "\t.quad " << block_label(function, target) << '\n';
-                else output_ << "\t.long " << block_label(function, target) << '-' << label << '\n';
+                output_ << (form == JumpTableForm::Qword ? "\t.quad " : "\t.long ") << block_label(function, target)
+                        << (form == JumpTableForm::Relative ? "-" + label : std::string{}) << '\n';
             if (in_code) output_ << ".end_data_region\n";
         }
     }
@@ -33303,8 +33339,10 @@ private:
             const bool indexed = value.operands.size() == at + 4;
             std::string address;
             if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands[at])) {
-                address = indexed ? indexed_symbol(*symbol, render_register(reg(at + 1)), integer(at + 2))
-                                  : render(value.operands[at]);
+                address = value.opcode == O::LayoutTableEntry
+                    ? jump_table_label(function, *symbol->jump_table) + "(," + render_register(reg(at + 1)) + ",4)"
+                    : indexed ? indexed_symbol(*symbol, render_register(reg(at + 1)), integer(at + 2))
+                              : render(value.operands[at]);
             } else {
                 const auto displacement = static_cast<std::int64_t>(integer(value.operands.size() - 1));
                 address = ((indexed || layout == Layout::CompareAddress) && displacement == 0

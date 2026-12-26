@@ -387,9 +387,10 @@ startup or another runtime that supplies its own directory and callbacks.
 | `-mxsave`, `-mxsavec`, `-mxsaveopt`, `-mxsaves` | off | Enable the selected extended processor state save instructions. |
 
 For a fixed-address small-model ELF executable, the compiler can use
-32-bit absolute addresses and eight-byte jump table entries. Link such
-objects without PIE. Compile with `-fpie` for a PIE. PIC, PIE and size
-builds can use four-byte offsets relative to the table.
+32-bit absolute addresses, also in jump tables, whose entries have eight
+bytes, or four at size goals. Link such objects without PIE. Compile with
+`-fpie` for a PIE. PIC and PIE builds can use four-byte offsets relative
+to the table.
 
 With SSE4.2 enabled, `$::_crc32` accepts a 32-bit accumulator and an 8-bit
 data operand. The instruction uses the Castagnoli polynomial.

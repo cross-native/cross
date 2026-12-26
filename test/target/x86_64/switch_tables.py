@@ -31,13 +31,17 @@ slow_address = slow("leaq")
 for flags, expected in (([], "absolute"), (["-fpie"], "relative"), (["-fpic"], "relative"),
                         (["-fno-fold-memory-operands"], "relative"), (["-fno-jump-tables"], "ladder"),
                         (slow_address, "absolute"), (["-fpie", *slow_address], "ladder"),
-                        (slow("jmp"), "ladder")):
+                        (slow("jmp"), "ladder"), (["-Os"], "short"), (["-Oz"], "short"),
+                        (["-Os", "-fpie"], "relative")):
     cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O2",
            "-fcheck-machine-writes", *flags, tests / "language/switch/tables.x"]
     asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
     absolute = re.search(r"jmp\s+\*\.\S+\.jump\.table\.\d+\(,%\w+,8\)", asm)
     if expected == "absolute":
         assert absolute and re.search(r"\.p2align 3\n.*jump\.table\.\d+:\n\s*\.quad ", asm), asm
+    elif expected == "short":
+        assert re.search(r"movl\s+\.\S+\.jump\.table\.\d+\(,%\w+,4\), %e?(\w+)\n\s*jmp\s+\*%r?\1", asm), asm
+        assert re.search(r"\.p2align 2\n.*jump\.table\.\d+:\n\s*\.long [^-\n]+\n", asm), asm
     elif expected == "ladder":
         assert "jump.table" not in asm
     else:
@@ -49,11 +53,14 @@ for flags, expected in (([], "absolute"), (["-fpie"], "relative"), (["-fpic"], "
                     obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
 
-# A relative table writes the offset back over a dead selector.
-for level in ("-O1", "-O2", "-Os"):
-    source = Path(__file__).with_name("switch_index.x")
-    subprocess.run([cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi",
-                    level, "-fpie", "-c", source, "-o", obj], check=True)
-    subprocess.run([cxx, "-pie", "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
-                    obj, "-o", exe], check=True)
-    subprocess.run([exe], check=True)
+# A table writes the offset or address back over a dead selector. A live
+# one, also as part of a wider value or in a frame home, keeps its bits.
+source = Path(__file__).with_name("switch_index.x")
+few = ["-ffixed-" + reg for reg in ("rbx", "r12", "r13", "r14", "r15", "rdi", "rsi")]
+for level in ("-O1", "-O2", "-Os", "-Oz"):
+    for flags in ([], ["-fpie"], ["-fno-register-allocation"], ["-fno-fold-memory-operands"], few):
+        subprocess.run([cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-fcheck-machine-writes",
+                        level, *flags, "-c", source, "-o", obj], check=True)
+        subprocess.run([cxx, "-pie" if "-fpie" in flags else "-no-pie", "-DCROSS_ENTRY=test_entry",
+                        tests / "support/native_entry.cpp", obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
