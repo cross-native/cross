@@ -127,8 +127,8 @@ else()
             if (0u32) $::_popcnt($::reg::r10, $::reg::r11); return input;
         }
     ]=] -mpopcnt)
-    check(required "no typed form" "$::static_assert(1u32 || (u32)$::_movabs(1u64, 1u64), \"unselected\");")
-    check(unevaluated "no typed form" "$::static_assert(sizeof((u32)$::_movabs(1u64, 1u64)) == sizeof(u32), \"unevaluated\");")
+    check(required "void expression cannot supply a value" "$::static_assert(1u32 || (u32)$::_movabs(1u64, 1u64), \"unselected\");")
+    check(unevaluated "void expression cannot supply a value" "$::static_assert(sizeof((u32)$::_movabs(1u64, 1u64)) == sizeof(u32), \"unevaluated\");")
     check(generic "no typed form" [=[
         static u32 helper<T>() { T value; if (0u32) $::_movabs(value, $::patch(1u64)); return 1u32; }
         [[macro]] static $::meta::tokens apply(in $::meta::tokens input) {

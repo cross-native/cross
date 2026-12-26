@@ -34,15 +34,10 @@ set(target [=[
     [[naked]] static void target() { done: $::_ret(); }
 ]=])
 foreach(role helper macro expander)
-    foreach(kind own own_direct own_parenthesized own_value own_cast foreign conditional unevaluated)
+    foreach(kind own_direct own_parenthesized own_value own_cast foreign conditional unevaluated)
         set(expected "requires a same-function label operand")
         set(body "if (0u32) { $::_jmp(target::done); done: ; }")
-        if(kind STREQUAL own)
-            # Source-only layout queries may inspect the local label type;
-            # neither the raw jump nor the label is executed during expansion.
-            set(body "if (0u32) { sizeof((u32)$::_jmp(done)); done: ; }")
-            set(expected pass)
-        elseif(kind STREQUAL own_direct OR kind STREQUAL own_parenthesized)
+        if(kind STREQUAL own_direct OR kind STREQUAL own_parenthesized)
             set(operand done)
             if(kind STREQUAL own_parenthesized)
                 set(operand "((done))")
@@ -86,7 +81,7 @@ check(reached_direct_label "call has no visible translation-time implementation"
 ]=])
 check(generic_owner pass [=[
     static $::meta::tokens generic<T>(in $::meta::tokens input) {
-        if (0u32) { sizeof((u32)$::_jmp(done)); done: ; }
+        if (0u32) { $::_jmp(done); done: ; }
         return input;
     }
     [[macro]] static $::meta::tokens apply(in $::meta::tokens input) {

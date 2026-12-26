@@ -1867,6 +1867,7 @@ template <typename TypeOf>
 TypePtr translation_intrinsic_type(const Expr& expression, bool procedural, TypeOf&& type_of) {
     if (expression.kind != Expr::Kind::Call || !expression.left ||
         expression.left->kind != Expr::Kind::Name) return {};
+    if (is_machine_builtin_name(expression.left->text)) return builtin_type(BuiltinType::Void);
     switch (control_intrinsic(expression)) {
     case ControlIntrinsic::Expect:
         return expression.arguments.empty() ? TypePtr{} : type_of(*expression.arguments.front());

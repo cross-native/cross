@@ -16,6 +16,10 @@ None of the shipped targets registers an `interrupt` ABI or passes scalable
 vectors by value. The compiler diagnoses these interfaces on declarations
 as well as definitions.
 
+Machine instruction calls have type `void`. Instructions that produce
+values write them to output operands. Using the call itself as a number
+or an operand of a comparison is an error.
+
 ## Object formats
 
 The triple selects the object format: `windows` or `mingw` triples produce

@@ -525,6 +525,10 @@ if(BUILD_TESTING)
         LABELS feature.records feature.evaluation feature.initializer feature.integer128 check.runtime
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
              -DHOST_CXX=${CMAKE_CXX_COMPILER} -DROOT=${CMAKE_SOURCE_DIR}/test)
+    cross_target_tests(cross_instruction_result "${CMAKE_SOURCE_DIR}/test/frontend/instruction_result.cmake"
+        ARCHS x86_64 aarch64 mips powerpc
+        LABELS feature.source_constraints feature.instructions check.diagnostic
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_machine_error_sites "${CMAKE_SOURCE_DIR}/test/backend/native/machine_error_sites.cmake"
         ARCHS mips
         LABELS feature.preprocessor feature.codegen check.diagnostic
