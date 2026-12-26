@@ -2441,7 +2441,7 @@ private:
                 branch.kind = machine::InstructionKind::Branch;
                 branch.location = terminator.location;
                 branch.inline_site = terminator.inline_site;
-                branch.operands.push_back(machine::BlockOperand{target_id});
+                branch.operands.emplace_back(machine::BlockOperand{target_id});
                 edge.instructions.push_back(std::move(branch));
                 // Retarget the edge in the predecessor, the target's
                 // predecessors, and its PHIs.
@@ -2516,7 +2516,7 @@ private:
         result.location = near.location;
         result.inline_site = near.inline_site;
         result.spill_value = machine::VirtualRegisterId{owner.id};
-        result.operands.push_back(machine::StackSlotOperand{home(owner), 0, reg.mode});
+        result.operands.emplace_back(machine::StackSlotOperand{home(owner), 0, reg.mode});
         (load ? result.defs : result.uses).push_back(reg);
         result.may_load = load;
         result.may_store = !load;
@@ -2841,7 +2841,7 @@ void Allocator::color_homes() {
                     const auto source = std::get<machine::RegisterOperand>(old.operands[i + 1]).value;
                     if (auto reg = home_register(source)) {
                         instruction.operands.push_back(old.operands[i]);
-                        instruction.operands.push_back(machine::RegisterOperand{*reg});
+                        instruction.operands.emplace_back(machine::RegisterOperand{*reg});
                         instruction.uses.push_back(*reg); used[reg->id] = true;
                     }
                 }
@@ -3109,9 +3109,9 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                 copy.location = near.location;
                 copy.inline_site = near.inline_site;
                 if (const auto* reg = std::get_if<Register>(&to)) copy.defs.push_back(*reg);
-                else { copy.operands.push_back(std::get<machine::StackSlotOperand>(to)); copy.may_store = true; copy.has_side_effects = true; }
+                else { copy.operands.emplace_back(std::get<machine::StackSlotOperand>(to)); copy.may_store = true; copy.has_side_effects = true; }
                 if (const auto* reg = std::get_if<Register>(&source)) copy.uses.push_back(*reg);
-                else { copy.operands.push_back(std::get<machine::StackSlotOperand>(source)); copy.may_load = true; }
+                else { copy.operands.emplace_back(std::get<machine::StackSlotOperand>(source)); copy.may_load = true; }
                 code.push_back(std::move(copy));
             };
             const auto transfer = [&](const CopyLocation& to, const CopyLocation& source) {

@@ -2405,7 +2405,7 @@ bool index_updates(machine::Function& function) {
                     access.operands.back() = update;
                     access.defs.back() = add.defs.front();
                 } else {
-                    access.operands.push_back(update);
+                    access.operands.emplace_back(update);
                     access.defs.push_back(add.defs.front());
                 }
                 return true;

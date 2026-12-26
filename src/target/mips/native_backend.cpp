@@ -740,7 +740,7 @@ machine::Instruction select_float_condition(const Subtarget& subtarget,
         ? release6_condition_register(subtarget) : fcc0;
     compare.defs.push_back(machine::Register::physical_register(
         condition, release6(subtarget) ? compare.uses.front().mode : machine::i1));
-    for (const auto use : compare.uses) compare.operands.push_back(machine::RegisterOperand{use});
+    for (const auto use : compare.uses) compare.operands.emplace_back(machine::RegisterOperand{use});
     return compare;
 }
 

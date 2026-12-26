@@ -241,7 +241,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     if (reg.kind != RegisterKind::Physical) continue;
                     file.each_unit(physical_candidate(reg), [&](unsigned unit) {
                         copy.operands.push_back(instruction.operands[i]);
-                        copy.operands.push_back(machine::RegisterOperand{
+                        copy.operands.emplace_back(machine::RegisterOperand{
                             Register::physical_register({unit}, reg.mode)});
                     });
                 }

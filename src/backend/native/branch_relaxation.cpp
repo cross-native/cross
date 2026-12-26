@@ -191,7 +191,7 @@ private:
         }
         if (std::holds_alternative<machine::BlockOperand>(destination) &&
             source.kind != InstructionKind::Target)
-            source.operands.insert(source.operands.begin(), island);
+            source.operands.emplace(source.operands.begin(), island);
         else
             source.operands[0] = island;
         offset = site.pc.part ? 0 : prologue_bytes();
