@@ -600,6 +600,37 @@ void PowerPcTarget::emit(Assembler& as, const ModelInstruction& entry, const std
             return;
         }
     }
+    // A displacement operand carries its base separately from its value.
+    if (values.size() == 2 && type_id(entry.operands[0]) == OperandTypeId::Gpr &&
+        type_id(entry.operands[1]) == OperandTypeId::Memory16Update && values[0].value == values[1].base &&
+        std::ranges::any_of(entry.writes, [](const ModelEffect& effect) {
+            return effect.kind == ModelEffect::Kind::Operand && effect.operand == 0;
+        })) {
+        as.error(values[1].location, "'" + entry.mnemonic + "' cannot load into its update register");
+        return;
+    }
+    // LMW ends at r31. LSWI loads one register per four bytes, wrapping
+    // around to r0 and including the last partial register.
+    if ((entry.mnemonic == "lmw" && values.size() == 2 && values[1].base >= values[0].value) ||
+        (entry.mnemonic == "lswi" && values.size() == 3 &&
+         (values[1].value - values[0].value + 32) % 32 < (values[2].value + 3) / 4)) {
+        as.error(values[1].location, "'" + entry.mnemonic + "' loads its base register");
+        return;
+    }
+    if (entry.mnemonic.starts_with("bc") && values.size() >= 2 &&
+        type_id(entry.operands[1]) == OperandTypeId::ConditionBit) {
+        const auto option = values[0].value;
+        // An ignored test leaves its sense bit reserved. An unconditional
+        // branch also leaves the prediction bit reserved.
+        if (option > 20 || (option & 6) == 6) {
+            as.error(values[0].location, "invalid branch option for '" + entry.mnemonic + "'");
+            return;
+        }
+        if (entry.mnemonic.starts_with("bcctr") && !(option & 4)) {
+            as.error(values[0].location, "'" + entry.mnemonic + "' cannot decrement the count register");
+            return;
+        }
+    }
     auto word = static_cast<std::uint32_t>(entry.fixed_bits);
     std::optional<PendingFixup> fixup;
     for (const auto& field : entry.fields) {

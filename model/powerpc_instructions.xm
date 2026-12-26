@@ -1578,6 +1578,7 @@ instruction "lwzx" {
 instruction "lwzux" {
     architecture = "powerpc";
     operands = ["rd:gpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0", "rd-ra != 0"];
     encoding = "011111 rd:5 ra:5 rb:5 0000110111 0";
     reads = ["ra", "rb", "memory"];
     writes = ["rd", "ra"];
@@ -1598,6 +1599,7 @@ instruction "lbzx" {
 instruction "lbzux" {
     architecture = "powerpc";
     operands = ["rd:gpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0", "rd-ra != 0"];
     encoding = "011111 rd:5 ra:5 rb:5 0001110111 0";
     reads = ["ra", "rb", "memory"];
     writes = ["rd", "ra"];
@@ -1618,6 +1620,7 @@ instruction "stwx" {
 instruction "stwux" {
     architecture = "powerpc";
     operands = ["rs:gpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0"];
     encoding = "011111 rs:5 ra:5 rb:5 0010110111 0";
     reads = ["rs", "ra", "rb"];
     writes = ["memory", "ra"];
@@ -1638,6 +1641,7 @@ instruction "stbx" {
 instruction "stbux" {
     architecture = "powerpc";
     operands = ["rs:gpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0"];
     encoding = "011111 rs:5 ra:5 rb:5 0011110111 0";
     reads = ["rs", "ra", "rb"];
     writes = ["memory", "ra"];
@@ -1658,6 +1662,7 @@ instruction "lhzx" {
 instruction "lhzux" {
     architecture = "powerpc";
     operands = ["rd:gpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0", "rd-ra != 0"];
     encoding = "011111 rd:5 ra:5 rb:5 0100110111 0";
     reads = ["ra", "rb", "memory"];
     writes = ["rd", "ra"];
@@ -1678,6 +1683,7 @@ instruction "lhax" {
 instruction "lhaux" {
     architecture = "powerpc";
     operands = ["rd:gpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0", "rd-ra != 0"];
     encoding = "011111 rd:5 ra:5 rb:5 0101110111 0";
     reads = ["ra", "rb", "memory"];
     writes = ["rd", "ra"];
@@ -1698,6 +1704,7 @@ instruction "sthx" {
 instruction "sthux" {
     architecture = "powerpc";
     operands = ["rs:gpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0"];
     encoding = "011111 rs:5 ra:5 rb:5 0110110111 0";
     reads = ["rs", "ra", "rb"];
     writes = ["memory", "ra"];
@@ -1786,6 +1793,7 @@ instruction "stswi" {
 instruction "lswx" {
     architecture = "powerpc";
     operands = ["rd:gpr", "ra:base", "rb:gpr"];
+    constraints = ["rd-ra != 0", "rd-rb != 0"];
     encoding = "011111 rd:5 ra:5 rb:5 1000010101 0";
     reads = ["ra", "rb", "xer", "memory"];
     writes = ["rd"];
@@ -1931,6 +1939,7 @@ instruction "lfsx" {
 instruction "lfsux" {
     architecture = "powerpc";
     operands = ["fd:fpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0"];
     encoding = "011111 fd:5 ra:5 rb:5 1000110111 0";
     features = ["hard-float"];
     reads = ["ra", "rb", "memory"];
@@ -1953,6 +1962,7 @@ instruction "lfdx" {
 instruction "lfdux" {
     architecture = "powerpc";
     operands = ["fd:fpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0"];
     encoding = "011111 fd:5 ra:5 rb:5 1001110111 0";
     features = ["hard-float"];
     reads = ["ra", "rb", "memory"];
@@ -1975,6 +1985,7 @@ instruction "stfsx" {
 instruction "stfsux" {
     architecture = "powerpc";
     operands = ["fs:fpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0"];
     encoding = "011111 fs:5 ra:5 rb:5 1010110111 0";
     features = ["hard-float"];
     reads = ["fs", "ra", "rb"];
@@ -1997,6 +2008,7 @@ instruction "stfdx" {
 instruction "stfdux" {
     architecture = "powerpc";
     operands = ["fs:fpr", "ra:gpr", "rb:gpr"];
+    constraints = ["ra != 0"];
     encoding = "011111 fs:5 ra:5 rb:5 1011110111 0";
     features = ["hard-float"];
     reads = ["fs", "ra", "rb"];

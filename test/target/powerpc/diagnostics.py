@@ -14,6 +14,34 @@ work.mkdir(parents=True, exist_ok=True)
 wrong = []
 
 ASSEMBLER = {
+    "registers -march=750": r"""
+lwzu 3, 4(3)       # 9: 'lwzu' cannot load into its update register
+lhau 4, 2(4)       # 9: 'lhau' cannot load into its update register
+lwzux 5, 0, 6      # 10: the operands of 'lwzux' must satisfy ra != 0
+lbzux 5, 5, 6      # 10: the operands of 'lbzux' must satisfy rd-ra != 0
+stwux 3, 0, 5      # 10: the operands of 'stwux' must satisfy ra != 0
+lfdux 3, 0, 5      # 10: the operands of 'lfdux' must satisfy ra != 0
+lmw 4, 0(6)        # 8: 'lmw' loads its base register
+lswi 7, 8, 5       # 9: 'lswi' loads its base register
+lswi 31, 1, 9      # 10: 'lswi' loads its base register
+lswx 4, 4, 5       # 9: the operands of 'lswx' must satisfy rd-ra != 0
+lswx 4, 5, 4       # 12: the operands of 'lswx' must satisfy rd-rb != 0
+stwu 1, -16(1)
+lfdu 3, 8(3)
+lwzux 4, 5, 4
+lmw 6, 0(5)
+lswi 7, 8, 4
+lswi 31, 1, 8
+""",
+    "branches -march=750": r"""
+bcctr 16, 0        # 7: 'bcctr' cannot decrement the count register
+bcctrl 0, 0        # 8: 'bcctrl' cannot decrement the count register
+bclr 6, 0          # 6: invalid branch option for 'bclr'
+bc 21, 0, 0        # 4: invalid branch option for 'bc'
+bcctr 4, 1
+bcctrl 20, 0
+bclr 16, 0
+""",
     "operands -march=750": r"""
 	addi	3, 4, 32768		# 13: immediate 32768 is out of range [-32768, 32767]
 	ori	3, 4, -1		# 12: immediate -1 is out of range [0, 65535]
