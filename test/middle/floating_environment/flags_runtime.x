@@ -1,5 +1,5 @@
 // The exception flags that x86-64 operations raise, read from MXCSR with every
-// exception masked. This unit is compiled once under the trapping-fp profile
+// exception masked. This unit is compiled once under the flags-fp profile
 // and the strict exception behavior with TRAPPING, defining the trapping::
 // operations, and once under the
 // default profile, defining the masked:: operations and the test. For the
@@ -39,12 +39,15 @@ global const f32 quiet = constant_f32(0x7fc00000u32);
 [[noinline]] global u32 strict_test(in u32 n) {
     u32 h = 0;
     for (u32 i = 0; ; ++i) {
-        0.0f32 / (f32)(i - 3);
+        0.0f32 / (f32)(i32)(i - 3);
         if (i < n) h = h * 7 + 3;
         else break;
     }
     return h;
 }
+
+[[noinline]] global u32 to_pair(in f32 x) { return (u32)(u128)x; }
+[[noinline]] global i32 to_signed_pair(in f64 x) { return (i32)(i128)x; }
 
 // Either predecessor determines the second branch. A threaded path
 // through the join still executes the division.
@@ -71,6 +74,8 @@ global f32 magnitude(in f32 a);
 global f32 root(in f32 a);
 global void discard(in f32 a, in f32 b);
 global u32 strict_test(in u32 n);
+global u32 to_pair(in f32 x);
+global i32 to_signed_pair(in f64 x);
 global u32 strict_split(in u32 n, in f32 x);
 global bool constant_less();
 global f32 constant_product();
@@ -98,6 +103,7 @@ static u64 bits_of64(in f64 value) { union bits64 cell; cell.value = value; retu
 // MXCSR flags: invalid, denormal operand, underflow, and inexact.
 global volatile u32 invalid = 0x01u32;
 global volatile u32 denormal_operand = 0x02u32;
+global volatile u32 inexact = 0x20u32;
 global volatile u32 underflow_inexact = 0x30u32;
 
 global volatile u32 control;
@@ -220,15 +226,27 @@ global u32 test_entry() {
     if ($::runtime(masked::constant_less()) ||
         bits_of($::runtime(masked::constant_product())) != 0x00022d84u32) return 28u32;
     clear(flushing);
-    if ($::runtime(trapping::strict_test(2)) != 24 || (raised() & invalid)) return 29u32;
+    if ($::runtime(trapping::strict_test(2)) != 24 || raised()) return 29u32;
     clear(flushing);
-    if ($::runtime(trapping::strict_test(3)) != 171 || !(raised() & invalid)) return 30u32;
+    if ($::runtime(trapping::strict_test(3)) != 171 || raised() != invalid) return 30u32;
     clear(flushing);
-    if ($::runtime(trapping::strict_test(4)) != 1200 || !(raised() & invalid)) return 31u32;
+    if ($::runtime(trapping::strict_test(4)) != 1200 || raised() != invalid) return 31u32;
     clear(flushing);
     if ($::runtime(trapping::strict_split(3, 0.0f32)) != 21 || raised() != invalid) return 32u32;
     clear(flushing);
     if ($::runtime(trapping::strict_split(9, 0.0f32)) != 109 || raised() != invalid) return 33u32;
+    // Discarding a fraction raises inexact, including below one.
+    clear(flushing);
+    if ($::runtime(trapping::to_pair(1.5f32)) != 1 || raised() != inexact) return 34u32;
+    clear(flushing);
+    if ($::runtime(trapping::to_signed_pair(-3.75)) != -3 || raised() != inexact) return 35u32;
+    clear(flushing);
+    if ($::runtime(trapping::to_pair(d)) != 0 ||
+        raised() != (denormal_operand | inexact)) return 36u32;
+    clear(flushing);
+    if ($::runtime(trapping::to_signed_pair(-42.0)) != -42 || raised()) return 37u32;
+    clear(flushing);
+    if ($::runtime(trapping::to_pair(1125899906842624.0f32)) != 0 || raised()) return 38u32;
     clear(gradual);
     return 0u32;
 }

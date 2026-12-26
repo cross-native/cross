@@ -8,6 +8,13 @@ profile "trapping-fp" {
     fp_denormal_result = "flush";
 }
 
+# Observe discarded fractions as well as invalid operations in the MXCSR test.
+profile "flags-fp" {
+    fp_traps = ["invalid", "inexact"];
+    fp_denormal_operand = "trap";
+    fp_denormal_result = "flush";
+}
+
 # Only divide-by-zero traps, which reassociation cannot raise.
 profile "divide-trap-fp" {
     fp_traps = ["divide-by-zero"];

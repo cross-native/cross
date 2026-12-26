@@ -279,6 +279,36 @@ public:
         return true;
     }
 
+    // Native i128 selection also converts from fields. When exceptions
+    // matter, expand just these casts and keep all other wide operations.
+    bool expand_native_casts() {
+        if (!observe_conversion_exceptions()) return false;
+        bool changed = false;
+        for (auto& block : function_.blocks) {
+            current_.clear();
+            for (const auto id : block.values) {
+                const auto& value = function_.values[id.value];
+                if (value.kind != ValueKind::Cast || !wide(value.type) ||
+                    (value.cast != CastOperation::FloatToSignedInteger &&
+                     value.cast != CastOperation::FloatToUnsignedInteger) ||
+                    floating_bits(function_.values[value.operands.front().value].type) > 64) {
+                    current_.push_back(id);
+                    continue;
+                }
+                location_ = value.location;
+                inline_site_ = value.inline_site;
+                expand_cast(id, value);
+                replacements_.add(id, join(id));
+                changed = true;
+            }
+            block.values.swap(current_);
+        }
+        if (!changed) return false;
+        replacements_.apply(function_);
+        compact_managed_values(function_);
+        return true;
+    }
+
 private:
     // ---- Types ----
 
@@ -1586,6 +1616,33 @@ private:
         return floating_binary(BinaryOperation::Multiply, rounded, add(std::move(scale)));
     }
 
+    bool observe_conversion_exceptions() const {
+        const auto& environment = options_.floating_environment;
+        constexpr auto exceptions = floating::exception_set(floating::Exception::Inexact) |
+                                    floating::exception_set(floating::Exception::DenormalOperand);
+        return (environment.traps & exceptions) &&
+               exception_behavior(function_, module_, environment) != floating::ExceptionBehavior::Ignore;
+    }
+
+    ValueId conversion_sign(ValueId value, unsigned bits, ValueId sign, ValueId large) {
+        if (!observe_conversion_exceptions()) return sign;
+
+        // Integer shifts alone lose the exceptions of a conversion. Add a
+        // same-sign 2^p, where p is the number of fraction bits. The sum
+        // has unit spacing, so it raises inexact exactly for a fraction.
+        // Larger inputs are already integers. Zero them before adding to
+        // avoid rounding or overflowing, and take the sign from the sum.
+        const auto type = floating_type(bits);
+        const auto scale = floating_constant(
+            bits, bits == 32 ? 0x4b000000U : 0x4330000000000000ULL);
+        const auto offset = select(sign, unary(UnaryOperation::Negate, type, scale), scale);
+        const auto zero_float = floating_constant(bits, 0);
+        const auto input = cast(CastOperation::Reinterpret, type, value);
+        const auto bounded = select(large, zero_float, input);
+        const auto rounded = binary(BinaryOperation::Add, type, offset, bounded);
+        return compare(BinaryOperation::SignedLess, rounded, zero_float);
+    }
+
     // An f32 or f64 to an integer, truncated toward zero from its fields:
     // the significand with its leading one shifts left or right by its
     // exponent. Values of magnitude below one give zero; a value out of
@@ -1616,7 +1673,8 @@ private:
             const auto magnitude = choose(small, empty, scaled);
             const auto sign_bit = shifted(BinaryOperation::ShiftRightLogical, raw.high, 31);
             const auto sign = compare(BinaryOperation::NotEqual, sign_bit, zero());
-            return choose(sign, negated(magnitude), magnitude);
+            const auto negative = conversion_sign(value, bits, sign, left);
+            return choose(negative, negated(magnitude), magnitude);
         }
         const auto word = bits == 32 ? *module_.builtin(BuiltinType::U32) : half_;
         ManagedValue reinterpret;
@@ -1648,7 +1706,8 @@ private:
             left, raised, Pair{select(small, zero(), lowered), zero()});
         const auto sign_bit = shifted(BinaryOperation::ShiftRightLogical, raw, bits - 1);
         const auto sign = compare(BinaryOperation::NotEqual, sign_bit, zero());
-        return choose(sign, negated(magnitude), magnitude);
+        const auto negative = conversion_sign(value, bits, sign, left);
+        return choose(negative, negated(magnitude), magnitude);
     }
 
     // ---- Memory ----
@@ -2205,6 +2264,9 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics,
                           const CompilerOptions& options, bool software_float) {
     bool changed = false;
+    if (subtarget.selected_integer_bits() > 64)
+        changed = WideIntegerExpansion(function, hir_module, subtarget, diagnostics, 64, options)
+                      .expand_native_casts();
     const auto selected = software_float ? 64U : subtarget.selected_integer_bits();
     for (unsigned half = 64; half >= selected; half /= 2)
         changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options).run();

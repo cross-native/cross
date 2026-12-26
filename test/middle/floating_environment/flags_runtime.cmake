@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Compiles SOURCE as two groups, under the trapping-fp profile with TRAPPING
+# Compiles SOURCE as two groups, under the flags-fp profile with TRAPPING
 # and -ffp-exception-behavior=strict, and under the default profile, links
 # them with the host runner, and runs
 # test_entry, which returns zero when every operation raised the expected
@@ -27,7 +27,7 @@ set(objects "")
 foreach(group trapping masked)
     set(flags "")
     if(group STREQUAL "trapping")
-        set(flags "--model=${MODEL}" -mprofile=trapping-fp
+        set(flags "--model=${MODEL}" -mprofile=flags-fp
                   -ffp-exception-behavior=strict -DTRAPPING)
     endif()
     execute_process(
