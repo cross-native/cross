@@ -805,23 +805,57 @@ void AccessAnalysis::analyze_captures() {
     // A slot whose address only reaches the loads and stores that decompose
     // to it, through address arithmetic, is out of reach of other pointers.
     std::vector<std::optional<std::uint32_t>> pointee(function.values.size());
-    std::vector<std::vector<ValueId>> address_users(function.values.size());
-    std::vector<ValueId> addresses;
+    // Both walks follow address arithmetic. A select or phi also
+    // forwards origins, but does not denote a single slot. Keep the
+    // sparse edges of both relations in one list per source.
+    struct Edge {
+        ValueId user;
+        std::size_t previous;
+        bool address, origin;
+    };
+    std::vector<std::size_t> heads(function.values.size());
+    std::vector<Edge> edges;
+    std::vector<ValueId> addresses, work;
+    const auto pointer = [&](ValueId id) {
+        return module_.type(function_.values[id.value].type).kind == hir::Type::Kind::Pointer;
+    };
+    const auto forwards = [&](const ManagedValue& value, std::size_t operand) {
+        return (value.kind == ValueKind::IndexedAddress && operand == 0) ||
+               (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+                pointer(value.id) && pointer(value.operands[operand])) ||
+               (value.kind == ValueKind::Select && operand != 0 && pointer(value.id));
+    };
     for (const auto& value : function.values) {
         if (value.kind == ValueKind::SlotAddress && value.slot) {
             pointee[value.id.value] = value.slot->value;
             addresses.push_back(value.id);
-        } else if (pointer_arithmetic(value, module)) {
-            address_users[value.operands[0].value].push_back(value.id);
+            work.push_back(value.id);
+        } else if (value.kind == ValueKind::Parameter &&
+                   (value.parameter_address || value.parameter_memory || value.parameter_byte_offset)) {
+            work.push_back(value.id);
+        }
+        const auto link = [&](ValueId source, bool address, bool origin) {
+            auto& head = heads[source.value];
+            edges.push_back({value.id, head, address, origin});
+            head = edges.size();
+        };
+        if (pointer_arithmetic(value, module)) {
+            link(value.operands[0], true, forwards(value, 0));
+        } else if (value.kind == ValueKind::Select && pointer(value.id)) {
+            for (std::size_t index = 1; index < value.operands.size(); ++index)
+                link(value.operands[index], false, true);
+        } else if (value.kind == ValueKind::Phi && pointer(value.id)) {
+            for (const auto& incoming : value.incoming) link(incoming.value, false, true);
         }
     }
     while (!addresses.empty()) {
         const auto id = addresses.back();
         addresses.pop_back();
-        for (const auto user : address_users[id.value]) {
-            if (pointee[user.value]) continue;
-            pointee[user.value] = pointee[id.value];
-            addresses.push_back(user);
+        for (auto at = heads[id.value]; at; at = edges[at - 1].previous) {
+            const auto& edge = edges[at - 1];
+            if (!edge.address || pointee[edge.user.value]) continue;
+            pointee[edge.user.value] = pointee[id.value];
+            addresses.push_back(edge.user);
         }
     }
     // With the group's effects, comparing an address or passing it to a
@@ -841,6 +875,7 @@ void AccessAnalysis::analyze_captures() {
         const bool compared = value.kind == ValueKind::Binary &&
                               value.binary >= BinaryOperation::Equal;
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
+            if (!pointee[value.operands[index].value]) continue;
             // Converting to an integer captures the address even if a
             // later call has no pointer parameter for it.
             const bool address = index == 0 && (access || pointer_arithmetic(value, module));
@@ -912,41 +947,23 @@ void AccessAnalysis::analyze_captures() {
 
     // Origins flow through pointer-preserving SSA operations. A merged
     // pointer is captured at its capturing user, not at the merge itself.
-    std::vector<std::vector<ValueId>> users(function_.values.size());
-    const auto pointer = [&](ValueId id) {
-        return module_.type(function_.values[id.value].type).kind == hir::Type::Kind::Pointer;
-    };
-    const auto forwards = [&](const ManagedValue& value, std::size_t operand) {
-        return (value.kind == ValueKind::IndexedAddress && operand == 0) ||
-               (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
-                pointer(value.id) && pointer(value.operands[operand])) ||
-               (value.kind == ValueKind::Select && operand != 0 && pointer(value.id));
-    };
-    for (const auto& value : function_.values) {
-        for (std::size_t index = 0; index < value.operands.size(); ++index)
-            if (forwards(value, index)) users[value.operands[index].value].push_back(value.id);
-        if (value.kind == ValueKind::Phi && pointer(value.id))
-            for (const auto& incoming : value.incoming)
-                users[incoming.value.value].push_back(value.id);
-    }
     std::vector<std::uint64_t> origins(function_.values.size());
     local_derived_.resize(function_.values.size());
-    std::vector<ValueId> work;
     std::vector<bool> queued(function_.values.size());
-    for (const auto& value : function_.values) {
-        const bool incoming_storage = value.kind == ValueKind::Parameter &&
-            (value.parameter_address || value.parameter_memory || value.parameter_byte_offset);
-        if (!incoming_storage && (value.kind != ValueKind::SlotAddress || !value.slot)) continue;
-        if (value.slot) origins[value.id.value] = capture_bit_[value.slot->value];
-        local_derived_[value.id.value] = true;
-        work.push_back(value.id);
-        queued[value.id.value] = true;
+    for (const auto id : work) {
+        const auto& value = function_.values[id.value];
+        if (value.slot) origins[id.value] = capture_bit_[value.slot->value];
+        local_derived_[id.value] = true;
+        queued[id.value] = true;
     }
     while (!work.empty()) {
         const auto id = work.back();
         work.pop_back();
         queued[id.value] = false;
-        for (const auto user : users[id.value]) {
+        for (auto at = heads[id.value]; at; at = edges[at - 1].previous) {
+            const auto& edge = edges[at - 1];
+            if (!edge.origin) continue;
+            const auto user = edge.user;
             const auto next = origins[user.value] | origins[id.value];
             if (next == origins[user.value] && local_derived_[user.value]) continue;
             origins[user.value] = next;
@@ -969,8 +986,8 @@ void AccessAnalysis::analyze_captures() {
         const bool compared = value.kind == ValueKind::Binary &&
                               value.binary >= BinaryOperation::Equal;
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
-            if (forwards(value, index) || (access && index == 0) || compared) continue;
             const auto operand = value.operands[index];
+            if (!origins[operand.value] || forwards(value, index) || (access && index == 0) || compared) continue;
             if (value.kind == ValueKind::Call &&
                 std::any_of(value.call_arguments.begin(), value.call_arguments.end(),
                             [&](const CallArgument& argument) { return argument.value == operand; }))
@@ -995,12 +1012,16 @@ void AccessAnalysis::analyze_captures() {
             return function_.blocks[block].terminator.successors;
         });
     const auto count = component.empty() ? 0U : *std::max_element(component.begin(), component.end()) + 1U;
-    std::vector<std::vector<BlockId>> members(count);
+    // Link each component's blocks without allocating for each
+    // singleton in the acyclic part of the CFG.
+    std::vector<std::size_t> first(count), next_block(function.blocks.size());
     std::vector<std::uint64_t> generated(count), entering(count);
     std::vector<bool> cyclic(count);
     for (const auto& block : function_.blocks) {
         const auto part = component[block.id.value];
-        members[part].push_back(block.id);
+        next_block[block.id.value] = first[part];
+        if (first[part]) cyclic[part] = true;
+        first[part] = block.id.value + 1;
         for (const auto id : block.values) generated[part] |= captures[id.value];
         if (block.terminator.value) generated[part] |= origins[block.terminator.value->value];
         for (const auto successor : block.terminator.successors)
@@ -1008,10 +1029,9 @@ void AccessAnalysis::analyze_captures() {
     }
     // Tarjan numbers components in reverse topological order.
     for (auto part = count; part-- > 0;) {
-        cyclic[part] = cyclic[part] || members[part].size() > 1;
         const auto out = entering[part] | generated[part];
-        for (const auto block : members[part])
-            for (const auto successor : function_.blocks[block.value].terminator.successors)
+        for (auto at = first[part]; at; at = next_block[at - 1])
+            for (const auto successor : function_.blocks[at - 1].terminator.successors)
                 if (component[successor.value] != part) entering[component[successor.value]] |= out;
     }
     // Nonlocal re-entry can bypass the first return of a capture.
