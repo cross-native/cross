@@ -98,6 +98,9 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         switch (query.operation) {
         case O::UnsignedRoundedAverage: return {bytes ? I::Pavgb : I::Pavgw};
         case O::UnsignedSaturatingAdd: return {bytes ? I::Paddusb : I::Paddusw};
+        case O::SignedFractionalMultiply:
+            if (!bytes) return {I::Pmullw, I::Pmulhw, I::Psllw, I::Psrlw, I::Por};
+            return {};
         case O::SignedAbsoluteDifference:
             if (!bytes) return {I::Pmaxsw, I::Pminsw, I::Psubw};
             return {};

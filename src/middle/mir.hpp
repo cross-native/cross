@@ -208,6 +208,9 @@ enum class IntrinsicOperation : std::uint8_t {
     // return the unsigned magnitude, regardless of input signedness.
     UnsignedRoundedAverage,
     UnsignedSaturatingAdd,
+    // Low half of the exact signed product shifted right by lane bits
+    // minus one. No rounding or saturation at the negative endpoint.
+    SignedFractionalMultiply,
     SignedAbsoluteDifference,
     UnsignedAbsoluteDifference,
 };

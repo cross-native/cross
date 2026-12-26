@@ -10868,6 +10868,17 @@ instruction "smull/v4s-v4h" {
     writes = ["rd"];
 }
 
+instruction "smull2/v4s-v8h" {
+    architecture = "aarch64";
+    mnemonic = "smull2";
+    operands = ["rd:v4s", "rn:v8h", "rm:v8h"];
+    builtin = false;
+    encoding = "01001110011 rm:5 110000 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
 instruction "smull/v2d-v2s" {
     architecture = "aarch64";
     mnemonic = "smull";

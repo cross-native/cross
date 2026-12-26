@@ -971,6 +971,8 @@ X(VectorCmtst, "cmtst",
   "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd",
   "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd",
   "rd:v2d, rn:v2d, rm:v2d | reads=rn,rm writes=rd")
+X(VectorSmull2, "smull2",
+  "rd:v4s, rn:v8h, rm:v8h | reads=rn,rm writes=rd")
 X(VectorSmull, "smull",
   "rd:v8h, rn:v8b, rm:v8b | reads=rn,rm writes=rd",
   "rd:v4s, rn:v4h, rm:v4h | reads=rn,rm writes=rd",

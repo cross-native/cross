@@ -1356,6 +1356,7 @@ private:
             switch (value.intrinsic) {
             case mir::IntrinsicOperation::UnsignedRoundedAverage:
             case mir::IntrinsicOperation::UnsignedSaturatingAdd:
+            case mir::IntrinsicOperation::SignedFractionalMultiply:
             case mir::IntrinsicOperation::SignedAbsoluteDifference:
             case mir::IntrinsicOperation::UnsignedAbsoluteDifference:
             case mir::IntrinsicOperation::SelectNonnegative:

@@ -290,6 +290,10 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     case O::UnsignedAbsoluteDifference:
         if (query.element_bits <= 32) return {I::VectorUabd};
         return {};
+    case O::SignedFractionalMultiply:
+        if (query.element_bits == 16 && query.vector_bits == 128)
+            return {I::VectorSmull, I::VectorSmull2, I::VectorUshr, I::VectorUshr, I::VectorUzp1};
+        return {};
     case O::SignedAbsoluteDifference:
         if (query.element_bits <= 32) return {I::VectorSabd};
         return {};

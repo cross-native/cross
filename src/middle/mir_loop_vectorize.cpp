@@ -551,6 +551,9 @@ struct Map {
         };
         const auto width = width_of(root.type);
         if (width <= bits) return {};
+        if (root.kind == K::Binary && width >= 2 * bits && literal(root.operands[1], bits - 1) &&
+            (root.binary == B::ShiftRightArithmetic || root.binary == B::ShiftRightLogical))
+            return operands(get(root.operands[0]), B::Multiply, O::SignedFractionalMultiply, C::SignExtend);
         if (root.kind == K::Binary && literal(root.operands[1], 1) &&
             (root.binary == B::ShiftRightLogical ||
              (root.binary == B::ShiftRightArithmetic && width > bits + 1))) {
@@ -1556,7 +1559,8 @@ struct Emit {
                     op.type = packed;
                     op.location = source.location;
                     using I = IntrinsicOperation;
-                    op.intrinsic = r.operation == O::UnsignedRoundedAverage ? I::UnsignedRoundedAverage :
+                    op.intrinsic = r.operation == O::SignedFractionalMultiply ? I::SignedFractionalMultiply :
+                                   r.operation == O::UnsignedRoundedAverage ? I::UnsignedRoundedAverage :
                                    r.operation == O::UnsignedSaturatingAdd ? I::UnsignedSaturatingAdd :
                                    r.operation == O::SignedAbsoluteDifference ? I::SignedAbsoluteDifference :
                                                                                I::UnsignedAbsoluteDifference;

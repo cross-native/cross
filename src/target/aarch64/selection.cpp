@@ -3142,6 +3142,18 @@ private:
         case ValueKind::Intrinsic:
             if (mir::packed_integer_intrinsic(item.intrinsic)) {
                 using I = mir::IntrinsicOperation;
+                if (item.intrinsic == I::SignedFractionalMultiply) {
+                    // Multiply both halves before narrowing. Saturating
+                    // doubling multiply-high would change MIN * MIN.
+                    const auto x = reg(item.operands[0]), y = reg(item.operands[1]);
+                    const auto words = VectorShape{128, 32, 4}.arrangement();
+                    const auto low = compute_floating(Opcode::VectorSmull, 128, {x, y}, {words});
+                    const auto high = compute_floating(Opcode::VectorSmull2, 128, {x, y}, {});
+                    const auto first = compute_floating(Opcode::VectorUshr, 128, {low}, {15, words});
+                    const auto last = compute_floating(Opcode::VectorUshr, 128, {high}, {15, words});
+                    define(Opcode::VectorUzp1, reg(item.id), {first, last}, {shape_of(item.id)->arrangement()});
+                    return;
+                }
                 const auto op = item.intrinsic == I::UnsignedRoundedAverage ? Opcode::VectorUrhadd :
                                 item.intrinsic == I::UnsignedSaturatingAdd ? Opcode::VectorUqadd :
                                 item.intrinsic == I::SignedAbsoluteDifference ? Opcode::VectorSabd :

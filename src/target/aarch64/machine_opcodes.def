@@ -336,6 +336,7 @@ X(VectorSt1, "aarch64.vector.st1")
 // accumulator plus or minus the product of integer lanes (mla, mls), which
 // copy the accumulator as fmla does.
 X(VectorCmtst, "aarch64.vector.cmtst")
+X(VectorSmull2, "aarch64.vector.smull2")
 X(VectorSmull, "aarch64.vector.smull")
 X(VectorUmull, "aarch64.vector.umull")
 X(VectorSmlal, "aarch64.vector.smlal")

@@ -359,6 +359,32 @@ static i32 check_wide() {
     return 0;
 }
 
+[[noinline]] global void fractional(i16 *d, const i16 *a, const i16 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (i16)(((i32)a[i]*(i32)b[i]) >> 15);
+}
+
+[[noinline]] global void other_scale(i16 *d, const i16 *a, const i16 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (i16)(((i32)a[i]*(i32)b[i]) >> 14);
+}
+
+static i32 check_fractional() {
+    i16 a[201], b[201], d[201];
+    for (i32 i = 0; i <= 200; ++i) {
+        a[i] = (i16)(i*9571 - 32768);
+        b[i] = (i16)(i*11113 - 32768);
+    }
+    for (i32 n = 0; n <= 200; ++n) {
+        d[n] = 122;
+        fractional(d, a, b, (uptr)n);
+        if (d[n] != 122) return 71;
+        for (i32 i = 0; i < n; ++i) {
+            volatile i32 p = a[i]*b[i];
+            if (d[i] != (i16)(p >> 15)) return 72;
+        }
+    }
+    return 0;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -563,6 +589,8 @@ global i32 test_main() {
     if (twelve_words(a) != twelve) return 64;
     i32 wide_status = check_wide();
     if (wide_status) return wide_status;
+    i32 fraction_status = check_fractional();
+    if (fraction_status) return fraction_status;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

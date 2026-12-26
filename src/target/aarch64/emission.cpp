@@ -114,6 +114,7 @@ private:
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
             "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls",
             "smull", "umull", "smlal", "umlal", "smlsl", "umlsl", "uminv", "umaxv", "sminv", "smaxv",
+            "smull2",
             "urhadd", "uqadd", "sabd", "uabd",
             "uminp", "sminp", "smaxp", "umin", "umax", "smin", "smax"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
@@ -912,6 +913,10 @@ private:
                   ", #" + std::to_string(immediate_at(instruction, 1)));
             return;
         case Opcode::VectorUxtl: resize("uxtl", -3); return;
+        case Opcode::VectorSmull2:
+            line("smull2 " + vector(instruction.defs.front(), 5) + ", " +
+                 vector(register_at(instruction, 0), 3) + ", " + vector(register_at(instruction, 1), 3));
+            return;
         case Opcode::VectorSmull: case Opcode::VectorUmull:
         case Opcode::VectorSmlal: case Opcode::VectorUmlal:
         case Opcode::VectorSmlsl: case Opcode::VectorUmlsl: {

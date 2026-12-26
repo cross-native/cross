@@ -1835,7 +1835,7 @@ public:
             packed_operation(Op::SimdPandn, Op::SimdVpandn, left, right, dest, avx());
             store_vector(target, dest);
         } else if (value_.opcode == Op::Vaverage || value_.opcode == Op::VsaturatingAdd ||
-                   value_.opcode == Op::VabsDiff) {
+                   value_.opcode == Op::Vfraction || value_.opcode == Op::VabsDiff) {
             packed_pair(shape);
         } else if (value_.opcode == Op::Vextremum) {
             vector_extremum(shape);
@@ -5142,9 +5142,22 @@ private:
         auto left = load_vector(value_.uses[0], 0, 0, width);
         auto right = load_vector(value_.uses[1], 1, 0, width);
         const auto result = resident(target, width).value_or(xmm(0, width));
-        // All three operations commute. SSE overwrites its first input.
+        // All pair operations commute. SSE overwrites its first input.
         if (!avx() && result == right) std::swap(left, right);
-        if (value_.opcode == Op::VabsDiff) {
+        if (value_.opcode == Op::Vfraction) {
+            // Bit 15 of the low product becomes bit zero of the result.
+            const auto low = xmm(2, width);
+            packed_operation(Op::SimdPmullw, Op::SimdVpmullw, left, right, low, avx());
+            packed_operation(Op::SimdPmulhw, Op::SimdVpmulhw, left, right, result, avx());
+            if (avx()) {
+                form(Op::SimdVpsllw, {imm(1), r(result)}, r(result));
+                form(Op::SimdVpsrlw, {imm(15), r(low)}, r(low));
+            } else {
+                form(Op::SimdPsllw, {imm(1)}, r(result), true);
+                form(Op::SimdPsrlw, {imm(15)}, r(low), true);
+            }
+            packed_operation(Op::SimdPor, Op::SimdVpor, result, low, result, avx());
+        } else if (value_.opcode == Op::VabsDiff) {
             // max - min is exact modulo the lane even for opposite
             // signed extremes. The difference is an unsigned magnitude.
             const auto low = xmm(2, width);
@@ -11242,10 +11255,12 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic && mir::packed_integer_intrinsic(value.intrinsic)) {
             using I = mir::IntrinsicOperation;
-            const auto op = value.intrinsic == I::UnsignedRoundedAverage ? Opcode::Vaverage :
+            const auto op = value.intrinsic == I::SignedFractionalMultiply ? Opcode::Vfraction :
+                            value.intrinsic == I::UnsignedRoundedAverage ? Opcode::Vaverage :
                             value.intrinsic == I::UnsignedSaturatingAdd ? Opcode::VsaturatingAdd : Opcode::VabsDiff;
             auto instruction = target_instruction(op, value.location);
-            if (op == Opcode::VabsDiff) append_fixed_clobber(instruction, "xmm2", machine::i128);
+            if (op == Opcode::VabsDiff || op == Opcode::Vfraction)
+                append_fixed_clobber(instruction, "xmm2", machine::i128);
             for (auto id : value.operands) {
                 const auto input = reg(id);
                 instruction.uses.push_back(input);
@@ -20983,7 +20998,7 @@ private:
                     Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
-                    Opcode::Vaverage, Opcode::VsaturatingAdd, Opcode::VabsDiff,
+                    Opcode::Vaverage, Opcode::VsaturatingAdd, Opcode::VabsDiff, Opcode::Vfraction,
                 };
                 bool vector_register_safe = std::ranges::find(
                     direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end() ||
@@ -22559,7 +22574,8 @@ private:
                 code == O::Vload || code == O::Vstore || code == O::Vconstant ||
                 code == O::Vadd || code == O::Vsub || code == O::Vsdiv || code == O::VshuffleSingles ||
                 code == O::Vand || code == O::Vor || code == O::Vxor ||
-                code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff) return true;
+                code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff ||
+                code == O::Vfraction) return true;
             if (code == O::Vmul) {
                 // Integer multiply may synthesize the product in fixed
                 // registers even when the inputs themselves are resident.
