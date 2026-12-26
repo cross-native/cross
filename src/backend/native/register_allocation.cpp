@@ -2941,11 +2941,26 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
             const auto transfer = [&](const CopyLocation& to, const CopyLocation& source) {
                 if (std::holds_alternative<machine::StackSlotOperand>(to) &&
                     std::holds_alternative<machine::StackSlotOperand>(source)) {
+                    // An edge shares one scratch across all its PHIs. A
+                    // vector can be wider than the scalar register chosen
+                    // for the first spill. Copy it in register-sized parts.
                     auto work = *scratch;
-                    work.mode = std::get<machine::StackSlotOperand>(source).mode;
-                    append(work, source);
-                    work.mode = std::get<machine::StackSlotOperand>(to).mode;
-                    append(to, work);
+                    auto src = std::get<machine::StackSlotOperand>(source);
+                    auto dst = std::get<machine::StackSlotOperand>(to);
+                    const auto width = file.units[work.id].bits;
+                    while (src.mode.bits > width && dst.mode.bits > width) {
+                        work.mode = {width};
+                        append(work, machine::StackSlotOperand{src.slot, src.offset, work.mode});
+                        append(machine::StackSlotOperand{dst.slot, dst.offset, work.mode}, work);
+                        src.mode.bits -= width;
+                        dst.mode.bits -= width;
+                        src.offset += width / 8U;
+                        dst.offset += width / 8U;
+                    }
+                    work.mode = src.mode;
+                    append(work, src);
+                    work.mode = dst.mode;
+                    append(dst, work);
                 } else append(to, source);
             };
             while (!moves.empty()) {

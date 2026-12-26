@@ -995,6 +995,40 @@ bool phi_cycle_test(bool homes) {
                  homes ? "PHI home cycles respect frame-color aliases" : "PHI register cycles swap without a fixed scratch");
     return ok;
 }
+bool wide_phi_spill_test() {
+    const auto file = tiny_file(1);
+    machine::Function f;
+    f.entry = {0}; f.blocks.resize(2);
+    f.blocks[0].id = {0}; f.blocks[0].successors = {{1}};
+    f.blocks[1].id = {1}; f.blocks[1].predecessors = {{0}};
+    const machine::IntegerMode wide{128};
+    f.virtual_registers = {wide, wide};
+    f.virtual_register_assignments.resize(2);
+    for (unsigned i = 0; i < 2; ++i) {
+        machine::StackSlot slot;
+        slot.id = {i}; slot.kind = machine::StackSlotKind::Spill;
+        slot.size = slot.alignment = 16;
+        slot.frame_offset = 16 * i;
+        slot.spill_for = machine::VirtualRegisterId{i};
+        f.stack_slots.push_back(slot);
+    }
+    machine::Instruction scratch, branch, phi;
+    scratch.kind = machine::InstructionKind::Scratch; scratch.defs = {phys(0)};
+    branch.kind = machine::InstructionKind::Branch; branch.operands = {machine::BlockOperand{{1}}};
+    f.blocks[0].instructions = {scratch, branch};
+    phi.opcode = 1;
+    phi.defs = {machine::Register::virtual_register({1}, wide)};
+    phi.uses = {machine::Register::virtual_register({0}, wide)};
+    phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{phi.uses.front()}};
+    f.blocks[1].instructions = {phi};
+    std::ostringstream errors; Diagnostics diagnostics(errors);
+    if (!expect(native::materialize_phi_copies(f, file, {{0}}, is_phi, {}, diagnostics, {}),
+                "move a wide PHI between two homes")) return false;
+    const auto& code = f.blocks[0].instructions;
+    return expect(code.size() == 5 && code[0].defs.front().mode == machine::i64 &&
+                  std::get<machine::StackSlotOperand>(code[3].operands.front()).offset == 8,
+                  "a 64-bit scratch transfers both halves of a 128-bit spill");
+}
 bool mixed_phi_cycle_test(bool wide_reader) {
     auto file = tiny_file(3);
     machine::Function f;
@@ -1508,4 +1542,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
