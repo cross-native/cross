@@ -1180,6 +1180,27 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
                          function.virtual_registers[right].bits;
               });
     std::vector<std::optional<std::uint32_t>> spill_colors(function.virtual_registers.size());
+    // A parallel PHI copy between two homes needs both a load and a store.
+    // The benefit of a home: the traffic, or for size the number, of the
+    // copies that already have their other side in it.
+    using Benefit = std::pair<std::uint64_t, unsigned>;
+    const auto partners = [&](std::uint32_t id) {
+        std::map<std::uint32_t, Benefit> matches;
+        if (id >= problem.copies_of.size()) return matches;
+        for (const auto edge : problem.copies_of[id]) {
+            for (const auto& move : problem.copies[edge]) {
+                const auto partner = move.source.value == id ? move.target.value :
+                    move.target.value == id ? move.source.value : std::nullopt;
+                if (!partner || !spill_colors[*partner] || !move.bits ||
+                    function.virtual_register_classes[*partner] != function.virtual_register_classes[id])
+                    continue;
+                auto& [weight, copies] = matches[*spill_colors[*partner]];
+                weight += weight_edge_copies ? problem.copy_edges[edge].weight : 1;
+                ++copies;
+            }
+        }
+        return matches;
+    };
     for (const auto id : spill_order) {
         std::unordered_set<std::uint32_t> occupied;
         for (const auto neighbor : problem.values[id].neighbors) {
@@ -1189,30 +1210,20 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
         }
         std::uint32_t color = base;
         while (occupied.contains(color)) ++color;
+        std::uint64_t best = 0;
+        for (const auto& [home, benefit] : partners(id)) {
+            if (benefit.first <= best || occupied.contains(home)) continue;
+            color = home;
+            best = benefit.first;
+        }
         spill_colors[id] = color;
     }
-    // A different stack offset may need a longer displacement on every
-    // access. The weighted edge traffic estimates no such encoding cost.
-    if (!weight_edge_copies) return spill_colors;
-    // A parallel PHI copy between two homes needs both a load and a
-    // store. Reuse an existing same-width home when the interference graph
-    // permits it and this removes more edge traffic than it introduces.
+    // Move to another same-width home when the interference graph permits it
+    // and this removes more than it introduces.
     for (const auto id : spill_order) {
-        if (id >= problem.copies_of.size() || problem.copies_of[id].empty()) continue;
         const auto original = *spill_colors[id];
-        std::map<std::uint32_t, std::pair<std::uint64_t, unsigned>> matches;
-        for (const auto edge : problem.copies_of[id]) {
-            for (const auto& move : problem.copies[edge]) {
-                const auto partner = move.source.value == id ? move.target.value :
-                    move.target.value == id ? move.source.value : std::nullopt;
-                if (!partner || !spill_colors[*partner] || !move.bits ||
-                    function.virtual_register_classes[*partner] != function.virtual_register_classes[id])
-                    continue;
-                auto& [weight, copies] = matches[*spill_colors[*partner]];
-                weight += problem.copy_edges[edge].weight;
-                ++copies;
-            }
-        }
+        auto matches = partners(id);
+        if (matches.empty()) continue;
         auto best = matches[original];
         for (const auto& [color, benefit] : matches) {
             if (benefit.first <= best.first || benefit.second < matches[original].second ||
