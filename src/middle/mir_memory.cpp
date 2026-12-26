@@ -2195,28 +2195,29 @@ bool forward_memory_values(ManagedFunction& function,
     };
     if (!solve()) return false;
     // Only locations that some load reads are worth a phi.
-    std::vector<Access> read;
-    for (const auto& value : function.values) {
-        const auto& access = accesses[value.id.value];
-        if (load_kind(value.kind) && access &&
-            std::none_of(read.begin(), read.end(), [&](const Access& other) {
-                return same_bytes(other, *access);
-            })) {
-            read.push_back(*access);
-        }
-    }
+    using Bytes = std::pair<Address, std::uint64_t>;
+    const auto hash = [](const Bytes& bytes) -> std::size_t {
+        const auto& [address, size] = bytes;
+        const auto index = address.index ? address.index->value : 0;
+        return ((address.id * 31U + index) * 31U + static_cast<std::size_t>(address.offset)) * 31U + size;
+    };
+    std::unordered_set<Bytes, decltype(hash)> read(0, hash);
     // The loads through an address that a block chooses among its predecessors'.
     struct ChosenRead {
         Access access;
         hir::TypeId type;
     };
     std::vector<std::vector<ChosenRead>> chosen(function.blocks.size());
-    {
+    if (std::ranges::any_of(order, [&](BlockId id) {
+            return function.blocks[id.value].predecessors.size() >= 2 && !labeled[id.value];
+        })) {
         std::unordered_map<std::uint32_t, std::vector<ChosenRead>> reads;
         for (const auto& value : function.values) {
             const auto& access = accesses[value.id.value];
-            if (!load_kind(value.kind) || !access || access->address.base != Address::Base::Value ||
-                access->address.index || function.values[access->address.id].kind != ValueKind::Phi) continue;
+            if (!load_kind(value.kind) || !access) continue;
+            read.emplace(access->address, access->size);
+            if (access->address.base != Address::Base::Value || access->address.index ||
+                function.values[access->address.id].kind != ValueKind::Phi) continue;
             auto& list = reads[access->address.id];
             if (std::ranges::none_of(list, [&](const ChosenRead& other) {
                     return same_bytes(other.access, *access) && other.type == value.type;
@@ -2245,9 +2246,7 @@ bool forward_memory_values(ManagedFunction& function,
             const auto candidates = *exits[block.predecessors.front().value];
             for (const auto& candidate : candidates) {
                 const auto type = function.values[candidate.value.value].type;
-                if (std::none_of(read.begin(), read.end(), [&](const Access& other) {
-                        return same_bytes(other, candidate.access);
-                    }) ||
+                if (!read.contains({candidate.access.address, candidate.access.size}) ||
                     std::any_of(joined[id.value].begin(), joined[id.value].end(),
                                 [&](const Available& phi) {
                                     return same_bytes(phi.access, candidate.access);
