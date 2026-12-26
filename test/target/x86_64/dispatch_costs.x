@@ -181,8 +181,27 @@ static i32 check_address() {
     return z * z;
 }
 
+typedef void (*Callback)(u32 *p, u32 y);
+[[noinline, runtime_only]] global void increment(u32 *p, u32 y) {
+    *p += y;
+}
+[[noinline, runtime_only]] global void forward(Callback fn, u32 *p, u32 y) {
+    if (*p) fn(p, y);
+}
+[[noinline, runtime_only]] global void local(Callback fn, u32 y) {
+    fn(&y, y+1);
+}
+static i32 check_forward() {
+    u32 v = 3;
+    forward(increment,&v,7);
+    if (v != 10) return 1;
+    local(increment,3);
+    return 0;
+}
+
 [[abi("sysv_abi")]]
 global i32 test_entry() {
+    if (check_forward()) return 36;
     u16 hi = 65535, lo = 0;
     if (parallel(&hi, &lo) != 0xfffe0001u32 || lo != hi) return 37;
     u8 sel = 7;

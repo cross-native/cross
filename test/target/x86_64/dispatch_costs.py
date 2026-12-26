@@ -66,6 +66,10 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
             expected = 1 if "-fthread-jumps-limit=0" in flags else 3
             assert len(re.findall(r"jmp\s+\*", body("walk"))) == expected, body("walk")
             assert len(re.findall(r"jmp\s+\*\w+_steps\(", body("walk"))) == expected, body("walk")
+        if len(flags) == 1 or "-fno-optimize-sibling-calls" in flags:
+            callback = body("forward")
+            assert bool(re.search(r"jmp\s+\*%", callback)) == (len(flags) == 1), callback
+            assert re.search(r"call\s+\*", body("local")), body("local")
         path = body("route")
         assert "call\tread_next" in path and "%rsp" in path, path
         if "-fno-optimize-sibling-calls" in flags:

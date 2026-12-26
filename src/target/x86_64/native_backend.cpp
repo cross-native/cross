@@ -26465,13 +26465,24 @@ std::string_view tail_call_failure(
     }
     if (const auto failure = tail_preservation_failure(module, dynamic_plans, function, call);
         !failure.empty()) return failure;
-    if (!call.direct_callee) {
-        return "the call is indirect or is not immediately returned";
-    }
     const auto& caller = module.function(function.source);
-    const auto& callee = module.function(*call.direct_callee);
+    const auto signature = hir::call_signature(module, call.direct_callee, call.call_signature);
+    if (!signature) return "the callee signature is unavailable";
+    const auto& callee = *signature;
+    if (!call.direct_callee) {
+        // The jump reads its target after the frame has been released.
+        // A slot or a restored register cannot carry it across that step.
+        const auto* target = std::get_if<machine::RegisterOperand>(&call.operands.front());
+        const auto unit = target ? register_unit(function, target->value) : std::nullopt;
+        const auto& kept = dynamic_plans.preserved_ranges(module, function.source);
+        if (!unit || *unit >= kept.size() || kept[*unit].begin != kept[*unit].end ||
+            !call.fixed_arguments || call.must_tail || !is_void(module, callee.result_type) ||
+            !is_void(module, caller.result_type) || std::ranges::any_of(function.callee_saved_registers,
+                [&](auto reg) { return reg.value == *unit; }))
+            return "the call is indirect or is not immediately returned";
+    }
     const auto* caller_plan = dynamic_plans.find(caller.id);
-    const auto* callee_plan = dynamic_plans.find(callee.id);
+    const auto* callee_plan = call.direct_callee ? dynamic_plans.find(*call.direct_callee) : nullptr;
     if (callee.variadic) {
         return "the callee is variadic";
     }
@@ -26484,9 +26495,7 @@ std::string_view tail_call_failure(
         return "hard-register values require restoration after the call";
     }
 
-    const auto stable_signature = [&](const hir::Function& entity,
-                                      bool use_actual_types) -> std::optional<SignatureLayout> {
-        if (!use_actual_types) return stable_function_layout(module, entity, subtarget);
+    const auto stable_signature = [&](const hir::FunctionSignature& entity) -> std::optional<SignatureLayout> {
         const auto* abi = abi_model(entity.abi);
         if (!abi) return std::nullopt;
         std::vector<AbiValue> arguments;
@@ -26511,8 +26520,8 @@ std::string_view tail_call_failure(
                 : std::nullopt,
             subtarget.enabled_features());
     };
-    const auto caller_stable = stable_signature(caller, false);
-    const auto callee_stable = stable_signature(callee, true);
+    const auto caller_stable = stable_function_layout(module, caller, subtarget);
+    const auto callee_stable = stable_signature(callee);
     if ((!caller_plan && !caller_stable) ||
         (!callee_plan && !callee_stable)) {
         return "the caller or callee ABI could not be classified";
@@ -26634,6 +26643,7 @@ std::string_view tail_call_failure(
         }
         const auto& piece = location.pieces.front();
         if (piece.location.kind == LocationKind::Stack) {
+            if (!call.direct_callee) return "an indirect tail call needs a stack argument";
             const auto* offset = std::get_if<machine::ImmediateOperand>(&operand);
             if (!call.fixed_arguments || !offset || offset->value != piece.location.stack_offset)
                 return "a tail stack argument has no selected outgoing store";
