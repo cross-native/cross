@@ -1788,7 +1788,8 @@ and continue on the stack. Results occupy `r3` through `r6`. The compiler
 expands operations on these integers inline, including division, remainder
 and conversions. Both C ABIs pass each 128-bit argument by address
 in a caller-owned copy. For a result, the caller passes its address first in `r3`.
-Memory holds the most significant word first.
+Memory holds the most significant word first. Converting an `i128` result
+to a `u128` argument preserves all four words.
 
 Integer and `f64` vectors, software floating point and atomics wider than
 32 bits are unsupported.

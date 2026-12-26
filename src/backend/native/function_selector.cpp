@@ -791,6 +791,13 @@ void FunctionSelector::lower_four_words(const mir::ManagedValue& item) {
         return;
     case ValueKind::Cast: {
         const auto source = item.operands.front();
+        if (item.cast == CastOperation::Reinterpret && four_words_.contains(source.value) &&
+            four_words_.contains(item.id.value)) {
+            const auto from = words(source);
+            const auto to = words(item.id);
+            for (unsigned i = 0; i < to.size(); ++i) copy(to[i], from[i]);
+            return;
+        }
         if (item.cast == CastOperation::Truncate && wide_.contains(item.id.value)) {
             const auto [low, high] = wide_.at(item.id.value);
             const auto from = words(source);
