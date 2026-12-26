@@ -28,6 +28,9 @@ native::RegisterFile allocation_register_file(const Subtarget& subtarget,
             if (auto id = physical_register(name)) return machine::PhysicalRegisterId{*id};
             return std::nullopt;
         });
+    // Only a paired-single CPU has a second lane to preserve.
+    if (!subtarget.has_feature("paired"))
+        for (unsigned i = 32; i < 64; ++i) file.units[i].bits = 64;
     native::RegisterClass gprs, fprs;
     native::DenseSet bases(file.units.size()), tails(file.units.size());
     bases.insert(2);

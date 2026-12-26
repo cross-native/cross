@@ -2155,6 +2155,10 @@ in `f1`–`f13`, a record of up to four members of one floating type in a
 register for each, and other records of up to 16 bytes in general registers,
 and returns up to 16 bytes in `r3`–`r6` or `f1`–`f4`.
 
+On CPUs without `paired`, a fully custom function saves a floating
+register as a 64-bit double. With `paired`, the compiler diagnoses a
+function that would need to save both the double and the second lane.
+
 The generator supports integers through 64 bits, `f32` and `f64` with
 `hard-float`, records and arrays, static data, switch tables, direct and
 indirect calls, sibling calls and `[[musttail]]`, variable-length arrays,

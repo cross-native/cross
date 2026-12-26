@@ -44,6 +44,10 @@
     return bytes[0] + halves[2];
 }
 
+[[noinline]] global f64 square_plus_one(f64 a "f2") -> "f3" {
+    return a * a + 1.0;
+}
+
 [[noinline]] global i32 aligned(i32 n) {
     [[aligned(64)]] volatile u8 a[21];
     a[3] = (u8)n;
@@ -112,6 +116,8 @@ global i32 test() {
     if (large(32u32) != 96u32) return 5;
     if (dynamic(33u32) != 166u32) return 6;
     if (aligned(14) != 14) return 7;
+    volatile f64 real = 2.0;
+    if (square_plus_one(real) != 5.0) return 9;
     if (narrow_bounds(0x80000003u32) != 26u32) return 8;
     return 0;
 }

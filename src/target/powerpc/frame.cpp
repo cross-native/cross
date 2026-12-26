@@ -79,6 +79,10 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         if (slot.elided || slot.kind == StackSlotKind::IncomingArgument) continue;
         if (slot.kind == StackSlotKind::CalleeSave) {
             const auto reg = *slot.saved_register;
+            if (reg.mode.bits == pair_bits) {
+                diagnostics.error(f.location, "PowerPC cannot save a full paired-single register across a call");
+                return false;
+            }
             if (reg.id < 64 && !(frame.has_frame_pointer && reg.id == frame_pointer)) saves.push_back(reg);
         } else if (slot.kind == StackSlotKind::OutgoingArgument) {
             slot.frame_offset = 0;
