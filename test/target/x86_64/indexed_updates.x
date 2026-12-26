@@ -32,3 +32,22 @@ global void double_value(u32 *p, u64 i) { p[i] += p[i]; }
 global void wide_shift(u16 *p, u64 i, u32 n) { p[i] = (u16)((u64)p[i] << n); }
 global void device(volatile u32 *p, u64 i) { p[i]++; }
 global void shared(u32 [[atomic]] *p, u64 i) { p[i]++; }
+
+global i32 cmp_value(i32 *p, i64 i, i32 x) { return p[i] == x ? 1 : 2; }
+global i32 cmp_zero(i32 *p, i64 i) { return p[i] == 0 ? 1 : 2; }
+global i32 cmp_less(i32 *p, i64 i, i32 x) { return x < p[i] ? 1 : 2; }
+global i32 cmp_field(i32 *p, i32 x) { return p[5] == x ? 1 : 2; }
+global i32 cmp_mask(u16 *p, i64 i) { return (p[i] & 768) ? 1 : 2; }
+global i32 cmp_byte(u8 *p, i64 i) { return (p[i] & 8) ? 1 : 2; }
+global i32 cmp_volatile(volatile i32 *p, i64 i) { return p[i] == 0 ? 1 : 2; }
+global i32 cmp_alias(i32 *p, i64 i, i32 *q) { i32 x=p[i]; *q=23; return x == 0 ? 1 : 2; }
+global u64 partition(u64 *values, u64 size, u64 key) {
+    u64 start = 0;
+    while (start < size) {
+        u64 pos = start + ((size - start) >> 1);
+        if (values[pos] < key) start = pos + 1;
+        else size = pos;
+    }
+    return start;
+}
+global i32 cmp_multiple(i32 *p, i64 i, i32 x) { i32 y=p[i]; return y == x ? 1 : y; }

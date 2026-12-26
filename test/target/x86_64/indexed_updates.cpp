@@ -29,6 +29,16 @@ void double_value(uint32_t*, uint64_t);
 void wide_shift(uint16_t*, uint64_t, uint32_t);
 void device(uint32_t*, uint64_t);
 void shared(uint32_t*, uint64_t);
+int cmp_value(int32_t*, int64_t, int32_t);
+int cmp_zero(int32_t*, int64_t);
+int cmp_less(int32_t*, int64_t, int32_t);
+int cmp_field(int32_t*, int32_t);
+int cmp_mask(uint16_t*, int64_t);
+int cmp_byte(uint8_t*, int64_t);
+int cmp_volatile(int32_t*, int64_t);
+int cmp_alias(int32_t*, int64_t, int32_t*);
+uint64_t partition(uint64_t*, uint64_t, uint64_t);
+int cmp_multiple(int32_t*, int64_t, int32_t);
 }
 
 int main() {
@@ -79,4 +89,18 @@ int main() {
     device(c, 2);
     shared(c, 2);
     assert(c[2] == 108);
+    int32_t f[] = {8, 0, -9, 4, 3, 65};
+    assert(cmp_value(f, 2, -9) == 1 && cmp_value(f, 1, -9) == 2);
+    assert(cmp_zero(f, 1) == 1 && cmp_zero(f, 2) == 2);
+    assert(cmp_less(f, 2, -10) == 1 && cmp_less(f, 2, 1) == 2);
+    assert(cmp_field(f, 65) == 1 && cmp_field(f, 0) == 2);
+    b[1] = 256;
+    assert(cmp_mask(b, 1) == 1 && cmp_mask(b, 0) == 2);
+    assert(cmp_byte(a, 0) == 2 && cmp_byte(keys, 1) == 2);
+    assert(cmp_volatile(f, 1) == 1 && cmp_alias(f, 1, f + 1) == 1 && f[1] == 23);
+    uint64_t table[] = {1, 10, 10, 11, 20, UINT64_MAX};
+    assert(partition(table, 0, 1) == 0 && partition(table, 6, 10) == 1);
+    assert(partition(table, 6, 0) == 0 && partition(table, 6, 12) == 4);
+    assert(partition(table, 6, UINT64_MAX) == 5 && partition(table, 4, 11) == 3);
+    assert(cmp_multiple(f, 2, 7) == -9 && cmp_multiple(f, 2, -9) == 1);
 }

@@ -29968,7 +29968,7 @@ private:
     static std::optional<std::size_t> preceding_load(const machine::Function& function,
                                                      std::span<const machine::Instruction> code,
                                                      const std::vector<bool>& removed, std::size_t end,
-                                                     std::size_t result) {
+                                                     std::size_t result, bool* at_load = nullptr) {
         const auto same = [&](auto reg) { return register_unit(function, reg) == result; };
         for (auto i = end; i-- && end - i <= 12;) {
             if (removed[i]) continue;
@@ -29983,14 +29983,87 @@ private:
                     if (removed[k]) continue;
                     for (const auto* writes : {&code[k].defs, &code[k].clobbers})
                         for (const auto reg : *writes)
-                            if (const auto id = register_unit(function, reg); id && input->address.uses(*id))
-                                return {};
+                            if (const auto id = register_unit(function, reg); id && input->address.uses(*id)) {
+                                if (!at_load) return {};
+                                *at_load = true;
+                            }
                 }
                 return i;
             }
             if (op.may_trap || std::ranges::any_of(op.uses, same)) break;
         }
         return {};
+    }
+
+    std::optional<std::size_t> fold_integer_compare(const machine::Function& function,
+                                                    std::span<machine::Instruction> code, std::size_t i,
+                                                    const std::vector<bool>& removed,
+                                                    const std::vector<native::LiveSet>& after) const {
+        auto& cmp = code[i];
+        if (cmp.operands.size() != 2 || cmp.may_load || cmp.may_store || cmp.patch || cmp.has_side_effects) return {};
+        const auto* right = std::get_if<machine::RegisterOperand>(&cmp.operands[1]);
+        if (!right || right->value.kind != machine::RegisterKind::Physical) return {};
+        const auto bits = right->value.mode.bits;
+        if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return {};
+        const bool test = cmp.opcode == SimdSelection::compare_form(bits, true);
+        if (!test && cmp.opcode != SimdSelection::compare_form(bits, false)) return {};
+        // A constant for a conditional move can reuse the base. In
+        // that case leave the read in place and start the flags earlier.
+        bool early = false;
+        const auto find = [&](std::size_t reg) -> std::optional<std::size_t> {
+            early = false;
+            const auto at = preceding_load(function, code, removed, i, reg, &early);
+            if (!at) return {};
+            if (!early) {
+                // A scheduled indexed read can overlap the arithmetic
+                // between it and the compare. Avoid delaying both users
+                // when the flags feed multiple conditional moves.
+                if (*at + 1 < i && i + 1 < code.size() && after[i + 1].contains(flags_storage.value) &&
+                    reads_unit(function, code[i + 1], flags_storage.value) && !optimizing_for_size(options_) &&
+                    integer_load(function, code[*at])->address.index) return {};
+                return at;
+            }
+            if (after[*at].contains(flags_storage.value)) return {};
+            for (auto k = *at + 1; k < i; ++k) {
+                if (removed[k]) continue;
+                const auto& op = code[k];
+                if (!integer_move_form(op.opcode) || op.may_load || !op.clobbers.empty()) return {};
+                for (const auto def : op.defs)
+                    if (const auto id = register_unit(function, def);
+                        id && (*id == flags_storage.value || reads_unit(function, cmp, *id))) return {};
+            }
+            return at;
+        };
+        const auto folded = [&](std::size_t at) {
+            if (!early) return at;
+            std::swap(code[at], cmp);
+            return i;
+        };
+        if (!after[i].contains(right->value.id)) {
+            const auto at = find(right->value.id);
+            const auto reader = i + 1 < code.size() && !after[i + 1].contains(flags_storage.value)
+                ? code[i + 1].condition_predicate : machine::TargetOpcodeId{};
+            if (at && memory_compare(*integer_load(function, code[*at]), code[*at], cmp, reader)) return folded(*at);
+        }
+        // CMP can take the memory on either side. Keep the order for
+        // relational predicates. TEST takes the memory last.
+        const auto* left = std::get_if<machine::RegisterOperand>(&cmp.operands[0]);
+        if (!left || left->value.kind != machine::RegisterKind::Physical || left->value.id == right->value.id ||
+            after[i].contains(left->value.id)) return {};
+        const auto at = find(left->value.id);
+        if (!at) return {};
+        const auto input = integer_load(function, code[*at]);
+        if (input->bits != bits) return {};
+        const auto other = right->value;
+        cmp.uses = {other};
+        cmp.operands.clear();
+        if (test) cmp.operands.push_back(register_operand(other));
+        input->address.append(cmp);
+        if (!test) cmp.operands.push_back(register_operand(other));
+        cmp.may_load = true;
+        cmp.may_trap = code[*at].may_trap;
+        cmp.memory = code[*at].memory;
+        return folded(*at);
     }
 
     static bool symbol_store(const machine::Instruction& op) {
@@ -30379,12 +30452,8 @@ private:
                         }
                         for (; j < i; ++j) discard(j);
                     }
-                } else if (const auto input = integer_load(function, code[i - 1]);
-                           input && !after[i].contains(input->result) &&
-                           memory_compare(*input, code[i - 1], op,
-                               i + 1 < code.size() && !after[i + 1].contains(flags_storage.value)
-                                   ? code[i + 1].condition_predicate : machine::TargetOpcodeId{})) {
-                    discard(i - 1);
+                } else if (const auto compared = fold_integer_compare(function, code, i, removed, after)) {
+                    discard(*compared);
                 } else if (const auto load = fold_loaded_operand(function, code, i, removed, after[i])) {
                     discard(*load);
                 } else if (tests_equality(code, i)) {

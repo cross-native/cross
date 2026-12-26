@@ -34,6 +34,16 @@ for opts in (["-O2"], ["-Os"], ["-O3", *few], ["-Os", *few], ["-O2", "-fno-fold-
                          ("histogram", "incl|addl")):
             assert update(name, op), (opts, body(name))
         assert body("left_pair").count("shll") == 2 and "movl\t(" not in body("left_pair")
+    if opts == ["-O2"]:
+        for name, op in (("cmp_value", "cmpl"), ("cmp_zero", "cmpl"), ("cmp_less", "cmpl"),
+                         ("cmp_mask", "testw"), ("cmp_byte", "testb")):
+            assert re.search(rf"\t{op}\s+.*\(%\w+,%", body(name)), body(name)
+        assert re.search(r"cmpl\s+.*20\(%", body("cmp_field")), body("cmp_field")
+        split = body("partition")
+        assert split.count("cmov") == 2 and not re.search(r"cmpq\s+.*\(", split), split
+        assert re.search(r"movq\s+\(%\w+,%\w+,8\),.*?leaq\s+.*?cmpq\s+", split, re.S), split
+        for name in ("cmp_alias", "cmp_multiple", "cmp_volatile"):
+            assert not re.search(r"(?:cmpl|testl)\s+.*\(%", body(name)), body(name)
     if "-fno-fold-memory-operands" in opts:
         assert not update("bump", "incl|addl")
     for name in ("old_value", "new_value", "different", "overlap", "device", "shared"):
