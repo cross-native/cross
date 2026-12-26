@@ -23430,7 +23430,8 @@ private:
     void materialize_call_saves() {
         const auto homes = spill_homes();
         native::DenseSet split(current_.virtual_registers.size());
-        if (options_.rematerialize && options_.optimize_for == OptimizationGoal::Speed)
+        if (options_.rematerialize &&
+            (options_.optimize_for == OptimizationGoal::Speed || optimizing_for_size(options_)))
             for (const auto& block : current_.blocks)
                 for (const auto& call : block.instructions)
                     for (const auto reg : call.live_across_call) split.insert(reg.id);
