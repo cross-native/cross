@@ -82,6 +82,12 @@ foreach(target IN LISTS targets_${TEST_ARCH})
     compile(${target} ${flags})
     compile(${target}-no-modref ${flags} -fno-ipa-modref)
 
+    function_body(${target} read_twice body)
+    count_in("${body}" "(callq?|bl|jal)[ \t]+read_with_nop" calls)
+    if(NOT calls EQUAL 2)
+        message(FATAL_ERROR "${target}: read_twice must issue both calls, found ${calls}")
+    endif()
+
     expect_loop(${target} distinct_loop "${limit_load}" 0
         "the call writes only other named objects")
     expect_loop(${target}-no-modref distinct_loop "${limit_load}" 1

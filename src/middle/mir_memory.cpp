@@ -555,6 +555,8 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                     keep(value.operands[index]);
                 break;
             case ValueKind::Intrinsic:
+                // A machine nop changes no bytes, but each call must issue it.
+                if (value.intrinsic == IntrinsicOperation::MachineNop) effects.memory_barrier = true;
                 if (value.intrinsic == IntrinsicOperation::Memcpy ||
                     value.intrinsic == IntrinsicOperation::Memmove ||
                     value.intrinsic == IntrinsicOperation::Memset) {

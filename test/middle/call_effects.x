@@ -23,6 +23,16 @@ global i32 depth_hits;
 global i32 values[4];
 global i32 (*hook)(i32);
 
+// Calls containing an explicit machine instruction must remain distinct.
+[[noinline]] global u32 read_with_nop(u32 *p) {
+    $::_nop();
+    return *p;
+}
+
+global u32 read_twice(u32 *p) {
+    return read_with_nop(p) + read_with_nop(p);
+}
+
 // Writes only through its argument.
 [[noinline]] static void bump(i32 *p) { *p = *p + 1; }
 // Writes through its argument and an object.
