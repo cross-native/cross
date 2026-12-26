@@ -1056,6 +1056,12 @@ bool preprocess_inputs(const CompilerOptions& options, SourceManager& sources,
             if (emit_preprocessed)
                 result.serialized = with_line_markers(source, lines, columns, input);
             if (!lines.empty()) line_units.push_back({lines.size(), unit});
+            // The source manager retains every input's line and column
+            // maps throughout the group, including repeated headers.
+            if (options.inputs.size() > 1) {
+                lines.shrink_to_fit();
+                columns.shrink_to_fit();
+            }
             result.source = files.add(input, std::move(source), {}, {},
                                       std::move(lines), std::move(line_units),
                                       std::move(columns));
