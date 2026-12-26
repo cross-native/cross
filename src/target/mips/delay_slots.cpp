@@ -4124,7 +4124,21 @@ void FunctionPlanner::schedule_bound_transfers(machine::Function& function,
         const auto& bound = layout.block(block.id);
         const auto& path_exits = exits[block.id.value];
         const auto& code = block.instructions;
-        for (std::size_t i = 0; i < code.size(); ++i) {
+        // A call ends a scheduling region and clears all pending loads.
+        // Both orders therefore pay the same cost before the preceding
+        // call and after the following call. Keep the full sum for
+        // weighted exits, including its floating-point rounding.
+        std::size_t first = 0;
+        if (path_exits.size() <= 1) {
+            for (auto at = begin; at-- > 0;) {
+                if (code[at].kind == machine::InstructionKind::Call &&
+                    !omitted(block.id, at) && !no_output_prefix(function, code[at])) {
+                    first = at + 1;
+                    break;
+                }
+            }
+        }
+        for (std::size_t i = first; i < code.size(); ++i) {
             const auto origin = i >= begin && i - begin < order.size() ?
                 begin + order[i - begin] : i;
             const auto& value = code[origin];
@@ -4141,6 +4155,7 @@ void FunctionPlanner::schedule_bound_transfers(machine::Function& function,
             if (value.kind == machine::InstructionKind::Call) {
                 timing.issue(value.delay_slot.get());
                 timing.enter_callee(value);
+                if (path_exits.size() <= 1 && i >= begin) return static_cast<double>(timing.cycles());
             }
         }
         if (path_exits.empty()) return static_cast<double>(timing.cycles());
