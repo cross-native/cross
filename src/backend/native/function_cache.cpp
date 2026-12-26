@@ -32,7 +32,8 @@ public:
     template<class T> requires requires (T id) { id.value; }
     void put(T id) { put(id.value); }
     template<class A, class B> void put(const std::pair<A,B>& p) { fields(p.first, p.second); }
-    template<class T> void put(const std::optional<T>& value) {
+    template<class T> requires requires (const T& t) { t.has_value(); }
+    void put(const T& value) {
         put(value.has_value());
         if (value) put(*value);
     }
@@ -40,7 +41,9 @@ public:
         put(value.get() != nullptr);
         if (value.get()) put(*value.get());
     }
-    template<class T> void put(const std::vector<T>& values) {
+    template<class T, template<class...> class List>
+        requires (std::is_same_v<List<T>, std::vector<T>> || std::is_same_v<List<T>, CompactVector<T>>)
+    void put(const List<T>& values) {
         number(values.size());
         for (const auto& value : values) put(value);
     }
@@ -100,14 +103,15 @@ public:
             distinct, result, rounded_alignment, variadic_binding);
     }
     void put(const mir::ManagedValue& node) {
-        const auto& [id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
+        const auto& [integer, integer_high, location, operands, call_arguments, incoming, access_offset,
+            bit_field_region, lane_access, rare, id, type, parameter_index, parameter_byte_offset,
+            inline_site, effect_input, effect_output, slot, callee, call_signature, label, object,
+            memory_alignment, access_record, access_begin, access_end, instruction_form, call_probe,
+            type_classes, variadic_state, kind, unary, binary, cast, intrinsic, atomic, memory_order,
             failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
             array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
-            parameter_address, parameter_stack_address, parameter_memory, parameter_unused, parameter_fields,
-            parameter_index, parameter_byte_offset, integer, integer_high, location, inline_site, operands,
-            call_arguments, incoming, effect_input, effect_output, slot, callee, call_signature,
-            label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
-            bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare] = node;
+            parameter_address, parameter_stack_address, parameter_memory, parameter_unused,
+            parameter_fields] = node;
         // These markers are only read by the MIR optimizer.
         (void)bound;
         (void)keep_in_loop;

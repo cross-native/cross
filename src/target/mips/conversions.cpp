@@ -84,16 +84,16 @@ private:
     }
     hir::TypeId type_of(ValueId id) const { return function_.values[id.value].type; }
     ValueId cast(C op, hir::TypeId type, ValueId operand) {
-        return add({.type = type, .kind = ValueKind::Cast, .cast = op, .operands = {operand}});
+        return add({.operands = {operand}, .type = type, .kind = ValueKind::Cast, .cast = op});
     }
     ValueId constant(hir::TypeId type, std::uint64_t bits) {
-        return add({.type = type, .kind = ValueKind::ConstantInteger, .integer = bits});
+        return add({.integer = bits, .type = type, .kind = ValueKind::ConstantInteger});
     }
     ValueId floating(hir::TypeId type, std::uint64_t bits) {
-        return add({.type = type, .kind = ValueKind::ConstantFloating, .integer = bits});
+        return add({.integer = bits, .type = type, .kind = ValueKind::ConstantFloating});
     }
     ValueId binary(B op, hir::TypeId type, ValueId left, ValueId right) {
-        return add({.type = type, .kind = ValueKind::Binary, .binary = op, .operands = {left, right}});
+        return add({.operands = {left, right}, .type = type, .kind = ValueKind::Binary, .binary = op});
     }
     ValueId bin(B op, ValueId left, ValueId right) {
         return binary(op, type_of(left), left, right);
@@ -105,8 +105,8 @@ private:
         return binary(op, boolean_, left, constant(type_of(left), right));
     }
     ValueId select(ValueId condition, ValueId yes, ValueId no) {
-        return add({.type = type_of(yes), .kind = ValueKind::Select,
-                    .operands = {condition, yes, no}});
+        return add({.operands = {condition, yes, no},
+                    .type = type_of(yes), .kind = ValueKind::Select});
     }
 
     // With a long conversion, each unsigned word is itself a small signed
@@ -136,8 +136,8 @@ private:
                                            : constant(boolean_, 0);
         const auto zero = constant(u64_, 0);
         const auto magnitude = signed_input ? select(negative, bin(B::Subtract, zero, bits), bits) : bits;
-        const auto leading = add({.type = u64_, .kind = ValueKind::Intrinsic,
-                                  .intrinsic = IntrinsicOperation::Clz, .operands = {magnitude}});
+        const auto leading = add({.operands = {magnitude}, .type = u64_, .kind = ValueKind::Intrinsic,
+                                  .intrinsic = IntrinsicOperation::Clz});
         // Preserve 31 bits and the sticky bit needed for single precision.
         const auto fits = test(B::UnsignedLess, leading, 33);
         const auto shift = select(fits, bin(B::Subtract, constant(u64_, 33), leading), zero);

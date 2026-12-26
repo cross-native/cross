@@ -494,7 +494,7 @@ private:
                           [&](auto edge) { return edge.predecessor == root; });
             for (auto id : successor.values)
                 if (get(id).kind == Kind::Phi)
-                    std::erase_if(f_.values[id.value].incoming,
+                    erase_if(f_.values[id.value].incoming,
                                   [&](auto edge) { return edge.predecessor == root; });
         }
         const auto type = unsigned_type(l.bits);

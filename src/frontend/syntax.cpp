@@ -936,8 +936,10 @@ ContinuationTask<std::shared_ptr<const SyntaxNode>> SyntaxExecution::parse_token
     for (std::size_t at = 0; at < input.size(); ++at) {
         if (tokens[at].kind != input[at].kind || tokens[at].text != input[at].text) co_return {};
         if (tokens[at].splice != input[at].splice) co_return {};
-        tokens[at].split_source = input[at].split_source;
-        tokens[at].split_offset = input[at].split_offset;
+        if (input[at].split_source) {
+            tokens[at].details.edit().split_source = input[at].split_source;
+            tokens[at].details.edit().split_offset = input[at].split_offset;
+        }
     }
     co_return co_await Parser::parse_syntax_tokens_async(category, std::move(tokens), std::move(context), diagnostics_);
 }
@@ -966,8 +968,10 @@ ContinuationTask<TypePtr> SyntaxExecution::parse_type_async(const TokenSequence&
     for (std::size_t at = 0; at < input.size(); ++at) {
         if (tokens[at].kind != input[at].kind || tokens[at].text != input[at].text ||
             tokens[at].splice != input[at].splice) co_return {};
-        tokens[at].split_source = input[at].split_source;
-        tokens[at].split_offset = input[at].split_offset;
+        if (input[at].split_source) {
+            tokens[at].details.edit().split_source = input[at].split_source;
+            tokens[at].details.edit().split_offset = input[at].split_offset;
+        }
     }
     // Parse errors become one evaluation error at the operation.
     std::ostringstream output;
@@ -1036,8 +1040,10 @@ std::optional<SyntaxExecution::Output> SyntaxExecution::materialize_node(
             diagnostics_.error(location, "syntax node cannot be materialized without explicit token projection");
             return {};
         }
-        tokens[at].split_source = fragments[at].split_source;
-        tokens[at].split_offset = fragments[at].split_offset;
+        if (fragments[at].split_source) {
+            tokens[at].details.edit().split_source = fragments[at].split_source;
+            tokens[at].details.edit().split_offset = fragments[at].split_offset;
+        }
     }
     return Output{std::move(tokens), {source, 0, 1, 1}};
 }
@@ -1703,8 +1709,8 @@ ContinuationTask<std::optional<SyntaxState::Match>> SyntaxState::match_async(con
         for (auto at = first; at < last; ++at) {
             if (!charge(meta_token_storage_bytes + tokens[at].text.size()) ||
                 !charge(token_binding_storage(tokens[at])) ||
-                (tokens[at].split_source &&
-                 !charge(32 + tokens[at].split_source->spelling.size()))) return false;
+                (tokens[at].details->split_source &&
+                 !charge(32 + tokens[at].details->split_source->spelling.size()))) return false;
             destination.emplace_back(tokens[at]);
         }
         return true;

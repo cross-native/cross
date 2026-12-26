@@ -599,11 +599,11 @@ bool Parser::retained_type_binding_visible(std::size_t depth, const RetainedType
         const auto& token = tokens_[at - 1];
         bool declares = false;
         if (binding.kind == RetainedTypeName::Kind::Alias)
-            declares = token.alias_binding && token.alias_binding->role == AliasBinding::Role::Declaration &&
-                token.alias_binding->definition == binding.alias;
+            declares = token.details->alias_binding && token.details->alias_binding->role == AliasBinding::Role::Declaration &&
+                token.details->alias_binding->definition == binding.alias;
         else if (binding.kind == RetainedTypeName::Kind::Tag)
-            declares = token.tag_binding && token.tag_binding->role == TagBinding::Role::Declaration &&
-                binding.tag && token.tag_binding->type == binding.tag->nominal_key();
+            declares = token.details->tag_binding && token.details->tag_binding->role == TagBinding::Role::Declaration &&
+                binding.tag && token.details->tag_binding->type == binding.tag->nominal_key();
         if (!declares) continue;
         const auto declaration = token_origin(token.location);
         return declaration_precedes(declaration.identity, declaration.context, origin.identity, block);
@@ -709,7 +709,7 @@ ValueBinding Parser::retained_value_binding(std::string_view name, SourceLocatio
         for (auto at = std::min(index_, tokens_.size()); at != 0; --at) {
             if (!work()) return {};
             const auto& token = tokens_[at - 1];
-            if (token.value_binding != found->second) continue;
+            if (token.details->value_binding != found->second) continue;
             const auto declaration = token_origin(token.location);
             if (declaration.identity != found->second.declaration) continue;
             if (declaration_precedes(declaration.identity, declaration.context,
@@ -839,7 +839,7 @@ ValueBinding Parser::retained_value_binding(std::string_view name, SourceLocatio
 void Parser::remember_label_binding(Statement& statement, std::size_t token_index) {
     auto& token = tokens_.at(token_index);
     const auto origin = token_origin(token.location);
-    auto binding = token.label_binding;
+    auto binding = token.details->label_binding;
     if (binding.kind == LabelBinding::Kind::Unknown && !binding.scope)
         binding = origin.label_binding;
     if (!binding.scope && origin.context && origin.context->parse_environment)
@@ -849,7 +849,7 @@ void Parser::remember_label_binding(Statement& statement, std::size_t token_inde
         binding.kind = LabelBinding::Kind::Definition;
         binding.declaration = origin.identity;
     }
-    token.label_binding = binding;
+    token.details.edit().label_binding = binding;
     statement.label_binding = std::move(binding);
 }
 
@@ -925,8 +925,8 @@ void Parser::bind_label_references(Statement& root, bool complete_function) {
     if (recording_public_tree_) {
         for (auto& token : tokens_) {
             if (!charge()) return;
-            if (token.kind == TokenKind::Identifier && token.label_binding.scope)
-                bind(token.label_binding, NameKey(identifier_binding_name(token), token.location));
+            if (token.kind == TokenKind::Identifier && token.details->label_binding.scope)
+                bind(token.details.edit().label_binding, NameKey(identifier_binding_name(token), token.location));
         }
     }
     while (!expressions.empty()) {
@@ -1662,14 +1662,16 @@ EvaluationTask<std::unique_ptr<Expr>> Parser::parse_call_expression_async(
     for (std::size_t i = 0; i < input.size(); ++i) {
         auto& token = tokens[i];
         if (token.text != input[i].text || token.kind != input[i].kind) co_return nullptr;
-        token.split_source = input[i].split_source;
-        token.split_offset = input[i].split_offset;
+        if (input[i].split_source) {
+            token.details.edit().split_source = input[i].split_source;
+            token.details.edit().split_offset = input[i].split_offset;
+        }
         if (input[i].origin.fresh) {
             const auto name = identifier_binding_name(token);
             for (auto& parameter : owner.parameters) {
                 if (parameter.name != name) continue;
                 parameter.location = token.location;
-                token.value_binding = name_key(parameter).binding;
+                token.details.edit().value_binding = name_key(parameter).binding;
             }
         }
     }

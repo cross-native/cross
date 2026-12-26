@@ -165,7 +165,7 @@ private:
     }
 
     void registers(std::string_view label,
-                   const std::vector<machine::Register>& values) {
+                   std::span<const machine::Register> values) {
         out_ << label << '(';
         for (std::size_t index = 0; index < values.size(); ++index) {
             if (index != 0) out_ << ", ";
@@ -175,7 +175,7 @@ private:
     }
 
     template <typename Value>
-    void numbers(std::string_view label, const std::vector<Value>& values) {
+    void numbers(std::string_view label, const Value& values) {
         if (values.empty()) return;
         out_ << label << '(';
         for (std::size_t index = 0; index < values.size(); ++index) {
@@ -296,7 +296,7 @@ private:
         out_ << ')';
     }
 
-    void frame_unwind(const std::vector<machine::FrameUnwindRecord>& records) {
+    void frame_unwind(std::span<const machine::FrameUnwindRecord> records) {
         for (const auto& record : records) {
             static constexpr std::string_view names[] = {
                 "cfa", "cfa-register", "cfa-offset", "offset", "restore", "undefined",

@@ -491,7 +491,7 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     std::erase_if(function.effects[old_header.effect.value].incoming,
                   [&](const EffectIncoming& edge) { return edge.predecessor == pre; });
     auto& incoming = function.values[pattern.index.value].incoming;
-    std::erase_if(incoming, [&](const PhiIncoming& edge) { return edge.predecessor == pre; });
+    erase_if(incoming, [&](const PhiIncoming& edge) { return edge.predecessor == pre; });
     auto scalar = header;
     if (scalar_preheader && safe) {
         // On a target that must compute each indexed address, let address
@@ -592,7 +592,7 @@ bool form_loop_fills(ManagedFunction& function, hir::Module& module,
         std::erase(header.predecessors, latch.id);
         std::erase_if(function.effects[header.effect.value].incoming,
                       [&](const auto& edge) { return edge.predecessor == latch.id; });
-        std::erase_if(function.values[pattern->index.value].incoming,
+        erase_if(function.values[pattern->index.value].incoming,
                       [&](const auto& edge) { return edge.predecessor == latch.id; });
         std::replace(exit.predecessors.begin(), exit.predecessors.end(), header.id, latch.id);
         for (auto& edge : function.effects[exit.effect.value].incoming)

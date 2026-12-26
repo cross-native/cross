@@ -58,7 +58,8 @@ struct KeyWriter {
     void put(T id) { put(id.value); }
     template<class T> requires requires (KeyWriter& out, const T& node) { mir_fields(out, node); }
     void put(const T& node) { mir_fields(*this, node); }
-    template<class T> void put(const std::optional<T>& field) {
+    template<class T> requires requires (const T& t) { t.has_value(); }
+    void put(const T& field) {
         put(field.has_value());
         if (field) put(*field);
     }
@@ -66,7 +67,9 @@ struct KeyWriter {
         put(field.get() != nullptr);
         if (field.get()) put(*field.get());
     }
-    template<class T> void put(const std::vector<T>& field) {
+    template<class T, template<class...> class List>
+        requires (std::is_same_v<List<T>, std::vector<T>> || std::is_same_v<List<T>, CompactVector<T>>)
+    void put(const List<T>& field) {
         put(field.size());
         for (const auto& value : field) put(value);
     }
@@ -298,11 +301,12 @@ private:
     template<class T> requires requires (T id) { id.value; } &&
         (!requires (BodyReader& in, T& node) { mir_fields(in, node); })
     void get(T& id) { get(id.value); }
-    template<class T> void get(std::optional<T>& field) {
+    template<class T> requires requires (T& t) { t.has_value(); }
+    void get(T& field) {
         bool present{};
         get(present);
         if (present && valid_) {
-            T value{};
+            typename T::value_type value{};
             get(value);
             field = std::move(value);
         }
@@ -312,7 +316,9 @@ private:
         get(present);
         if (present && valid_) get(field.edit());
     }
-    template<class T> void get(std::vector<T>& field) {
+    template<class T, template<class...> class List>
+        requires (std::is_same_v<List<T>, std::vector<T>> || std::is_same_v<List<T>, CompactVector<T>>)
+    void get(List<T>& field) {
         const auto count = number();
         // Each entry occupies at least one byte in this format.
         if (count > bytes_.size() || count > remaining_storage_ / sizeof(T)) valid_ = false;

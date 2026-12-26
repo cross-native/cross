@@ -11,6 +11,7 @@
 #include "common/code_address.hpp"
 #include "common/floating_semantics.hpp"
 #include "common/rare.hpp"
+#include "common/compact.hpp"
 #include "common/uint128.hpp"
 #include "frontend/token.hpp"
 #include "frontend/name.hpp"
@@ -373,8 +374,8 @@ struct Expr {
     std::unique_ptr<Expr> left;
     std::unique_ptr<Expr> right;
     std::unique_ptr<Expr> third;
-    std::vector<std::unique_ptr<Expr>> arguments;
-    std::vector<InitializerEntry> initializer_entries;
+    CompactVector<std::unique_ptr<Expr>> arguments;
+    CompactVector<InitializerEntry> initializer_entries;
     struct RareMembers {
         // Token constructors retain their lexical site, including block imports
         // and syntax activations. The evaluator supplies the expansion identity.

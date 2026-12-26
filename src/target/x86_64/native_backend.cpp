@@ -23378,7 +23378,7 @@ private:
                 return ranks;
             };
             policy.destructive = [&](const machine::Instruction& operation) -> std::vector<machine::OperandTie> {
-                if (!operation.ties.empty()) return operation.ties;
+                if (!operation.ties.empty()) return {operation.ties.begin(), operation.ties.end()};
                 // Low and high products can overwrite either dead input. A word
                 // interleave can overwrite only the low-product operand.
                 if (operation.opcode == Opcode::VwordLowProduct || operation.opcode == Opcode::VwordSignedHigh ||
@@ -30558,7 +30558,7 @@ private:
 
                 // The selected add already writes the loop PHI's location.
                 // Restore the prior index before the exit edge's other copies.
-                std::erase_if(owner.edge_programs, [&](const auto& program) { return program.target == truth; });
+                erase_if(owner.edge_programs, [&](const auto& program) { return program.target == truth; });
                 const auto exit = std::ranges::find_if(owner.edge_programs, [&](const auto& edge) { return edge.target == falsity; });
                 if (exit == owner.edge_programs.end()) owner.edge_programs.push_back({falsity, {std::move(restore)}});
                 else exit->instructions.insert(exit->instructions.begin(), std::move(restore));

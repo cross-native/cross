@@ -52,6 +52,29 @@ bool expect(bool condition, std::string_view message) {
 int main() {
     bool ok = true;
     {
+        using namespace cross::machine;
+        Instruction instruction;
+        instruction.call_preserved_views.push_back(Register::physical_register({3}, i64));
+        instruction.call_preserved_views.push_back(instruction.call_preserved_views.front());
+        instruction.spill_value = VirtualRegisterId{0};
+        instruction.frame_effect.emplace().stack_delta = -16;
+        auto copy = instruction;
+        copy.call_preserved_views.front().id = 4;
+        copy.spill_value.reset();
+        ok = expect(copy.spill_value == std::optional<VirtualRegisterId>{},
+                    "empty optional ids compare unequal") && ok;
+        copy.frame_effect->stack_delta = 16;
+        ok = expect(instruction.call_preserved_views.size() == 2 &&
+                        instruction.call_preserved_views.front() == instruction.call_preserved_views.back() &&
+                        instruction.spill_value == VirtualRegisterId{0} &&
+                        instruction.frame_effect->stack_delta == -16,
+                    "an instruction copy changed the original") && ok;
+        instruction = std::move(copy);
+        ok = expect(instruction.call_preserved_views.front().id == 4 && !instruction.spill_value &&
+                        instruction.frame_effect->stack_delta == 16,
+                    "an instruction move lost its effects") && ok;
+    }
+    {
         std::ostringstream text;
         cross::Diagnostics diagnostics(text);
         ok = expect(cross::machine::verify(valid_function(), diagnostics) &&

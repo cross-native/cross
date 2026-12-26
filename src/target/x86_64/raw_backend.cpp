@@ -331,7 +331,7 @@ private:
 
     const InstructionEntry* select_instruction(
         std::string_view name,
-        const std::vector<std::unique_ptr<Expr>>& arguments,
+        std::span<const std::unique_ptr<Expr>> arguments,
         SourceLocation location) {
         const auto forms = find_instruction_forms(target_, name);
         if (forms.empty()) return nullptr;

@@ -1249,12 +1249,13 @@ EvaluationTask<std::optional<SyntaxParsedFragment>> Parser::parse_syntax_fragmen
             if (execution && !execution->work(child->tokens_[at].location)) return;
             const auto& input = tokens_[child->public_input_indices_[at]];
             auto& token = child->tokens_[at];
-            token.value_binding = input.value_binding;
-            token.value_spelling = input.value_spelling;
-            token.fragment_lookup = input.fragment_lookup;
-            token.tag_binding = input.tag_binding;
-            token.alias_binding = input.alias_binding;
-            token.label_binding = input.label_binding;
+            auto& details = token.details.edit();
+            details.value_binding = input.details->value_binding;
+            details.value_spelling = input.details->value_spelling;
+            details.fragment_lookup = input.details->fragment_lookup;
+            details.tag_binding = input.details->tag_binding;
+            details.alias_binding = input.details->alias_binding;
+            details.label_binding = input.details->label_binding;
         }
         deferred_root = child->deferred_node(first, fragment_end, deferred_slot,
                                              deferred_category, initial_context);
@@ -2897,7 +2898,7 @@ std::string Parser::peek_qualified_name() const {
 }
 
 AliasDefinitionPtr Parser::bound_type_alias(std::string_view name) const {
-    const auto binding = current().alias_binding ? current().alias_binding
+    const auto binding = current().details->alias_binding ? current().details->alias_binding
         : token_origin(current().location).alias_binding;
     if (!binding || binding->spelling != name) return {};
     if (retaining_shared_specifiers_ && binding->role == AliasBinding::Role::SharedSpecifierUse &&
@@ -2923,7 +2924,7 @@ void Parser::remember_alias_binding(std::size_t token_index, std::string_view sp
     if (declaration && binds_at_file_scope())
         remember_fragment_name(spelling, join_namespace(active_namespace_, spelling),
             token.location, FragmentNameDomain::Ordinary);
-    const auto incoming = token.alias_binding ? token.alias_binding
+    const auto incoming = token.details->alias_binding ? token.details->alias_binding
         : token_origin(token.location).alias_binding;
     if (declaration && incoming && incoming->role == AliasBinding::Role::Declaration &&
         incoming->spelling == spelling && incoming->definition != definition)
@@ -2934,7 +2935,7 @@ void Parser::remember_alias_binding(std::size_t token_index, std::string_view sp
     const auto carried = !declaration && incoming && incoming->spelling == spelling
         ? incoming->carried : nullptr;
     import_carried(carried);
-    token.alias_binding = std::make_shared<const AliasBinding>(AliasBinding{
+    token.details.edit().alias_binding = std::make_shared<const AliasBinding>(AliasBinding{
         declaration ? AliasBinding::Role::Declaration : shared_use
             ? AliasBinding::Role::SharedSpecifierUse : AliasBinding::Role::Use,
         std::string(spelling), std::move(definition), shared_use
@@ -3058,7 +3059,7 @@ void Parser::remember_tag_binding(std::size_t token_index, std::string_view spel
         declaration ? TagBinding::Role::Declaration : TagBinding::Role::Use,
         std::string(spelling), type->nominal_key(), type->builtin, type->rare->captured_tag_errors});
     const auto origin = token_origin(token.location);
-    auto incoming = token.tag_binding ? token.tag_binding : origin.tag_binding;
+    auto incoming = token.details->tag_binding ? token.details->tag_binding : origin.tag_binding;
     if (!incoming && declaration) incoming = origin.tag_declaration_source;
     if (declaration && incoming && incoming->role == TagBinding::Role::Declaration &&
         incoming->spelling == spelling &&
@@ -3078,7 +3079,7 @@ void Parser::remember_tag_binding(std::size_t token_index, std::string_view spel
         import_carried(binding->carried);
     }
     remember_specifier_input(token_index);
-    token.tag_binding = std::move(binding);
+    token.details.edit().tag_binding = std::move(binding);
 }
 
 AliasDefinitionPtr Parser::block_type_alias(std::string_view name, SourceLocation location) const {
@@ -3241,7 +3242,7 @@ TypePtr Parser::resolve_tag_type(std::string_view name, const Token& token) cons
     }
     const auto location = token.location;
     const auto origin = token_origin(location);
-    const auto binding = token.tag_binding ? token.tag_binding : origin.tag_binding;
+    const auto binding = token.details->tag_binding ? token.details->tag_binding : origin.tag_binding;
     if (binding && binding->spelling == name) {
         auto type = binding->kind == TagBinding::Kind::Enumeration
             ? enum_type(binding->type.name, binding->underlying)
@@ -3561,8 +3562,8 @@ EvaluationTask<bool> Parser::type_start_async(TypeProbe probe) {
         co_return true;
     }
     if (token.kind == TokenKind::Identifier) {
-        const auto binding = token.value_binding.kind != ValueBinding::Kind::Unknown
-            ? token.value_binding : token_origin(token.location).value_binding;
+        const auto binding = token.details->value_binding.kind != ValueBinding::Kind::Unknown
+            ? token.details->value_binding : token_origin(token.location).value_binding;
         if (binding.kind != ValueBinding::Kind::Unknown) co_return false;
         const auto name = std::as_const(*this).peek_qualified_name();
         const auto origin = token_origin(token.location);
@@ -4647,8 +4648,8 @@ ValueBinding Parser::bind_value(std::string_view name, SourceLocation location,
             return binding;
         }
         if (token.location.file != location.file || token.location.offset != location.offset) continue;
-        auto incoming = token.value_binding.kind != ValueBinding::Kind::Unknown
-            ? token.value_binding : origin.value_binding;
+        auto incoming = token.details->value_binding.kind != ValueBinding::Kind::Unknown
+            ? token.details->value_binding : origin.value_binding;
         if (incoming.kind == ValueBinding::Kind::Unknown && origin.declaration_source)
             incoming = *origin.declaration_source;
         if (incoming.kind == ValueBinding::Kind::Unknown)
@@ -4674,8 +4675,8 @@ ValueBinding Parser::bind_value(std::string_view name, SourceLocation location,
         }
         if (!preparing_header_) {
             remember_specifier_input(at);
-            token.value_binding = binding;
-            token.value_spelling = std::make_shared<const std::string>(name);
+            token.details.edit().value_binding = binding;
+            token.details.edit().value_spelling = std::make_shared<const std::string>(name);
         }
         break;
     }
@@ -4749,17 +4750,17 @@ EvaluationTask<bool> Parser::consume_generic_close_async() {
     if ((co_await consume_async(">"))) co_return true;
     const auto token = co_await current_async();
     if (!token.is(">>")) co_return false;
-    const auto source = token.split_source ? token.split_source
+    const auto source = token.details->split_source ? token.details->split_source
         : std::make_shared<const SplitTokenSource>(SplitTokenSource{
             token.kind, std::string(token.text)});
     auto remainder = token;
     remainder.text = ">";
-    remainder.split_source = source;
-    remainder.split_offset = token.split_offset + 1;
+    remainder.details.edit().split_source = source;
+    remainder.details.edit().split_offset = token.details->split_offset + 1;
     ++remainder.location.offset;
     ++remainder.location.column;
     tokens_[index_].text = ">";
-    tokens_[index_].split_source = source;
+    tokens_[index_].details.edit().split_source = source;
     tokens_.insert(tokens_.begin() + static_cast<std::ptrdiff_t>(index_) + 1,
                    remainder);
     if (recording_public_tree_ || probing_header_type_)
@@ -5693,8 +5694,8 @@ EvaluationTask<void> Parser::parse_function_header_splice_async(
                 auto& token = tokens_[at];
                 if (token.location.file == parameter.location.file &&
                     token.location.offset == parameter.location.offset) {
-                    token.value_binding = parameter.binding;
-                    token.value_spelling = std::make_shared<const std::string>(parameter.name);
+                    token.details.edit().value_binding = parameter.binding;
+                    token.details.edit().value_spelling = std::make_shared<const std::string>(parameter.name);
                     return;
                 }
             }
@@ -6752,8 +6753,8 @@ EvaluationTask<void> Parser::parse_enumerators_async(EnumDecl& declaration, std:
             const NameKey key(enumerator.name, token->location);
             enumerator.binding = {ValueBinding::Kind::Enumerator,
                 token_origin(token->location).identity, key.context, owner};
-            auto incoming = token->value_binding.kind != ValueBinding::Kind::Unknown
-                ? token->value_binding : token_origin(token->location).value_binding;
+            auto incoming = token->details->value_binding.kind != ValueBinding::Kind::Unknown
+                ? token->details->value_binding : token_origin(token->location).value_binding;
             if (incoming.kind == ValueBinding::Kind::Unknown)
                 if (const auto& source = token_origin(token->location).declaration_source) incoming = *source;
             if (incoming.kind == ValueBinding::Kind::Enumerator && incoming != enumerator.binding &&
@@ -6772,8 +6773,8 @@ EvaluationTask<void> Parser::parse_enumerators_async(EnumDecl& declaration, std:
             }
             if (!preparing_header_) {
                 remember_specifier_input(enumerator_index);
-                tokens_[enumerator_index].value_binding = enumerator.binding;
-                tokens_[enumerator_index].value_spelling =
+                tokens_[enumerator_index].details.edit().value_binding = enumerator.binding;
+                tokens_[enumerator_index].details.edit().value_spelling =
                     std::make_shared<const std::string>(enumerator.name);
             }
             if (declaration.local) {
@@ -7321,7 +7322,7 @@ Parser::parse_function_async(std::size_t header_first, SourceLocation location, 
                         if (token.location.file == expression.location.file &&
                             token.location.offset == expression.location.offset &&
                             token.text == expression.text)
-                            token.value_binding = expression.name_context->value_binding;
+                            token.details.edit().value_binding = expression.name_context->value_binding;
                 break;
             }
         }
@@ -9256,7 +9257,7 @@ Parser::ExpressionTask Parser::parse_primary_async() {
             context->imports = retained ? retained->imports : active_imports_;
             const auto& last = tokens_[index_ - 1];
             const auto last_origin = token_origin(last.location);
-            context->label_binding = last.label_binding;
+            context->label_binding = last.details->label_binding;
             if (context->label_binding.kind == LabelBinding::Kind::Unknown &&
                 !context->label_binding.scope) context->label_binding = last_origin.label_binding;
             if (context->label_binding.kind == LabelBinding::Kind::Definition)
@@ -9270,14 +9271,14 @@ Parser::ExpressionTask Parser::parse_primary_async() {
                 if (!context->label_binding.scope) context->label_binding.scope = function_scope_;
             }
             context->value_binding_inherited =
-                item.value_binding.kind != ValueBinding::Kind::Unknown ||
+                item.details->value_binding.kind != ValueBinding::Kind::Unknown ||
                 origin.value_binding.kind != ValueBinding::Kind::Unknown;
-            context->value_binding = item.value_binding.kind != ValueBinding::Kind::Unknown
-                ? item.value_binding : origin.value_binding;
-            context->fragment_lookup = item.fragment_lookup ? item.fragment_lookup : origin.fragment_lookup;
+            context->value_binding = item.details->value_binding.kind != ValueBinding::Kind::Unknown
+                ? item.details->value_binding : origin.value_binding;
+            context->fragment_lookup = item.details->fragment_lookup ? item.details->fragment_lookup : origin.fragment_lookup;
             if (context->fragment_lookup && context->fragment_lookup->key.spelling != result->text)
                 context->fragment_lookup.reset();
-            const auto& spelling = item.value_spelling ? item.value_spelling : origin.value_spelling;
+            const auto& spelling = item.details->value_spelling ? item.details->value_spelling : origin.value_spelling;
             if (spelling && *spelling != result->text) {
                 context->value_binding = {};
                 context->value_binding_inherited = false;
@@ -9368,11 +9369,11 @@ Parser::ExpressionTask Parser::parse_primary_async() {
             // expose syntax only, while projection preserves an exact use.
             if (!preparing_header_) {
                 remember_specifier_input(item_index);
-                tokens_[item_index].value_binding = context->value_binding;
-                tokens_[item_index].fragment_lookup = context->fragment_lookup;
-                tokens_[item_index].value_spelling = spelling && *spelling == result->text
+                tokens_[item_index].details.edit().value_binding = context->value_binding;
+                tokens_[item_index].details.edit().fragment_lookup = context->fragment_lookup;
+                tokens_[item_index].details.edit().value_spelling = spelling && *spelling == result->text
                     ? spelling : std::make_shared<const std::string>(result->text);
-                tokens_[index_ - 1].label_binding = context->label_binding;
+                tokens_[index_ - 1].details.edit().label_binding = context->label_binding;
             }
             result->name_context = std::move(context);
             co_return result;

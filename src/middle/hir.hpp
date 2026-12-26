@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/diagnostic.hpp"
+#include "common/compact.hpp"
 #include "common/options.hpp"
 #include "frontend/ast.hpp"
 #include "frontend/effects.hpp"
@@ -108,7 +109,7 @@ struct Type {
     bool scalable{};
     bool is_atomic{};
     std::optional<RecordId> record;
-    std::optional<FunctionSignature> function{};
+    BoxedOptional<FunctionSignature> function{};
     bool is_restrict{};
     // Accesses through this type may alias any effective type. Values convert
     // like the type without it.

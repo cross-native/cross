@@ -83,12 +83,19 @@ char Lexer::take() {
 
 Token Lexer::token(TokenKind kind, std::size_t start, SourceLocation location) const {
     Token result(kind, std::string_view(source_.text).substr(start, offset_ - start), location);
-    result.value_binding = token_origin(location).value_binding;
-    result.tag_binding = token_origin(location).tag_binding;
-    result.alias_binding = token_origin(location).alias_binding;
-    result.label_binding = token_origin(location).label_binding;
-    if (const auto* origin = source_.source_token_origin_at(start);
-        origin && origin->begin == start && origin->end == offset_ && origin->splice) {
+    const auto* origin = source_.source_token_origin_at(start);
+    if (!origin) return result;
+    const auto& binding = origin->origin;
+    if (binding.value_binding.kind != ValueBinding::Kind::Unknown || binding.tag_binding ||
+        binding.alias_binding || binding.label_binding.kind != LabelBinding::Kind::Unknown ||
+        binding.label_binding.scope) {
+        auto& details = result.details.edit();
+        details.value_binding = binding.value_binding;
+        details.tag_binding = binding.tag_binding;
+        details.alias_binding = binding.alias_binding;
+        details.label_binding = binding.label_binding;
+    }
+    if (origin->begin == start && origin->end == offset_ && origin->splice) {
         result.kind = TokenKind::StructuredSplice;
         result.splice = origin->splice;
     }

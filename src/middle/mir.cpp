@@ -11536,7 +11536,7 @@ static void end_blocks_at_calls(ManagedFunction& function, Ends ends) {
             std::erase(next.predecessors, block.id);
             const auto leaves = [&](const auto& incoming) { return incoming.predecessor == block.id; };
             std::erase_if(function.effects[next.effect.value].incoming, leaves);
-            for (const auto id : next.values) std::erase_if(function.values[id.value].incoming, leaves);
+            for (const auto id : next.values) erase_if(function.values[id.value].incoming, leaves);
         }
         terminator.kind = TerminatorKind::Unreachable;
         terminator.value.reset();
@@ -20035,7 +20035,7 @@ void eliminate_unreachable_blocks(ManagedFunction& function) {
         for (const auto value_id : block.values) {
             auto& value = function.values[value_id.value];
             if (value.kind != ValueKind::Phi) continue;
-            std::erase_if(value.incoming, [&](const PhiIncoming& incoming) {
+            erase_if(value.incoming, [&](const PhiIncoming& incoming) {
                 return !reachable[incoming.predecessor.value];
             });
         }
@@ -20123,7 +20123,7 @@ void keep_successor(ManagedFunction& function, ManagedBlock& block, bool second)
     std::erase_if(function.effects[discarded.effect.value].incoming, leaves);
     for (const auto id : discarded.values)
         if (auto& value = function.values[id.value]; value.kind == ValueKind::Phi)
-            std::erase_if(value.incoming, leaves);
+            erase_if(value.incoming, leaves);
 }
 
 bool fold_constant_branches(ManagedFunction& function) {
@@ -20552,7 +20552,7 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModu
         for (const auto& [id, target] : moved) {
             auto& block = function.blocks[target.value];
             auto& phi = function.values[id.value];
-            std::erase_if(phi.incoming, [&](const PhiIncoming& edge) {
+            erase_if(phi.incoming, [&](const PhiIncoming& edge) {
                 return std::ranges::find(block.predecessors, edge.predecessor) == block.predecessors.end();
             });
             std::erase(mutable_merge.values, id);
@@ -21503,7 +21503,7 @@ bool select_field_loads(ManagedFunction& function, const hir::Module& module,
     auto& effects = function.effects[join.effect.value].incoming;
     std::erase_if(effects, [&](const auto& edge) { return edge.predecessor == right.id; });
     for (const auto id : join.values)
-        std::erase_if(function.values[id.value].incoming,
+        erase_if(function.values[id.value].incoming,
                       [&](const auto& edge) { return edge.predecessor == right.id; });
     owner.terminator.kind = TerminatorKind::Branch;
     owner.terminator.value.reset();
@@ -22212,7 +22212,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
             selected = value.id;
             function.values.push_back(std::move(value));
             auto& incoming = function.values[selection.result.value].incoming;
-            std::erase_if(incoming, [&](const PhiIncoming& edge) {
+            erase_if(incoming, [&](const PhiIncoming& edge) {
                 return edge.predecessor == truth_source || edge.predecessor == falsity_source;
             });
             incoming.push_back({owner.id, selected});
@@ -22644,7 +22644,7 @@ bool combine_branch_conditions(
             }
         }
         for (const auto id : join.values) {
-            std::erase_if(function.values[id.value].incoming,
+            erase_if(function.values[id.value].incoming,
                           [&](const PhiIncoming& incoming) {
                               return incoming.predecessor == inner_id;
                           });
@@ -27669,7 +27669,7 @@ bool distribute_floating_operations(ManagedFunction& function, const ManagedModu
         if (!floating_type(module, element) ||
             !permits_floating_identity(function, module, element, environment, encoding)) continue;
         const auto choice = source.id;
-        std::vector<PhiIncoming> edges = source.incoming;
+        auto edges = source.incoming;
         if (select) edges = {{{}, source.operands[1]}, {{}, source.operands[2]}};
         const auto lane = [&](ValueId id) -> const ManagedValue& {
             return scalar_or_splat_lane(function, function.values[id.value]);
@@ -34818,7 +34818,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
                       return incoming.predecessor == peel.preheader;
                   });
     for (const auto phi : header_phis) {
-        std::erase_if(function.values[phi.value].incoming,
+        erase_if(function.values[phi.value].incoming,
                       [&](const PhiIncoming& incoming) {
                           return incoming.predecessor == peel.preheader;
                       });
@@ -34908,7 +34908,7 @@ std::pair<unsigned, unsigned> peel_completely(ManagedFunction& function,
             if (phi.kind != ValueKind::Phi) continue;
             const auto value = phi_value_from(phi, from);
             if (!value) continue;
-            std::erase_if(phi.incoming, [&](const PhiIncoming& e) { return e.predecessor == from; });
+            erase_if(phi.incoming, [&](const PhiIncoming& e) { return e.predecessor == from; });
             for (unsigned copy = begin; copy < copies; ++copy)
                 phi.incoming.push_back({map_block(from, copy), map_value(*value, copy)});
         }
@@ -40220,7 +40220,7 @@ static BlockId collect_refresh_edges(ManagedFunction& f, BlockId latch,
     for (const auto id : join.values) {
         if (f.values[id.value].kind != ValueKind::Phi) continue;
         auto copy = f.values[id.value];
-        std::erase_if(copy.incoming, [&](const PhiIncoming& in) { return !joins(in.predecessor); });
+        erase_if(copy.incoming, [&](const PhiIncoming& in) { return !joins(in.predecessor); });
         for (auto& in : copy.incoming)
             if (in.predecessor == refresh) in.predecessor = dirty.front();
         auto incoming = copy.incoming.front().value;
@@ -40233,7 +40233,7 @@ static BlockId collect_refresh_edges(ManagedFunction& f, BlockId latch,
             f.values.push_back(std::move(copy));
         }
         auto& phi = f.values[id.value];
-        std::erase_if(phi.incoming, [&](const PhiIncoming& in) { return joins(in.predecessor); });
+        erase_if(phi.incoming, [&](const PhiIncoming& in) { return joins(in.predecessor); });
         phi.incoming.push_back({refresh, incoming});
     }
     auto& pad_effect = f.effects[pad.effect.value];

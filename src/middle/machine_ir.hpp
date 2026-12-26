@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/branch_probability.hpp"
+#include "common/compact.hpp"
 
 // Machine IR is deliberately target-neutral.  Targets select opcodes, physical
 // register numbers, and calling-convention details; the middle end owns the
@@ -183,9 +184,9 @@ struct SymbolOperand {
     std::string name;
     std::int64_t addend{};
     bool is_function{};
-    std::optional<hir::ObjectId> object;
-    std::optional<hir::FunctionId> function{};
-    std::optional<hir::LabelId> label{};
+    OptionalId<hir::ObjectId> object;
+    OptionalId<hir::FunctionId> function{};
+    OptionalId<hir::LabelId> label{};
     // The function's own jump table of this index, whose assembler label
     // the target spells as `name`.
     std::optional<std::uint32_t> jump_table{};
@@ -234,7 +235,7 @@ struct LiteralPoolOperand {
     std::int64_t addend{};
     LiteralPoolKind kind{LiteralPoolKind::Integer};
     // For vector entries wider than the two words in value.
-    std::vector<std::uint64_t> trailing_words{};
+    CompactVector<std::uint64_t> trailing_words{};
     friend bool operator==(const LiteralPoolOperand&, const LiteralPoolOperand&) = default;
 };
 
@@ -331,7 +332,7 @@ struct PatchSite {
     std::optional<mir::PatchSink> sink;
 };
 
-enum class InstructionKind {
+enum class InstructionKind : std::uint8_t {
     Target,
     Copy,
     Call,
@@ -425,129 +426,129 @@ struct HomeRegisterEffect {
 };
 
 struct Instruction {
-    InstructionKind kind{InstructionKind::Target};
-    TargetOpcodeId opcode;
     SourceLocation location;
-    // The innermost inlined call of the MIR function it comes from.
-    std::optional<mir::InlineSiteId> inline_site;
     std::vector<Operand> operands;
     std::vector<Register> defs;
     std::vector<Register> uses;
     std::vector<Register> clobbers;
-    std::vector<OperandConstraint> constraints;
-    std::vector<OperandTie> ties;
-    std::vector<AllocationOperand> allocation_operands;
-    std::vector<RegisterReservation> register_reservations;
-    std::vector<HomeRegisterEffect> home_register_effects;
+    CompactVector<OperandConstraint> constraints;
+    CompactVector<OperandTie> ties;
+    CompactVector<AllocationOperand> allocation_operands;
+    CompactVector<RegisterReservation> register_reservations;
+    CompactVector<HomeRegisterEffect> home_register_effects;
     // Selected operands or results whose expansion addresses their frame homes.
-    std::vector<VirtualRegisterId> required_homes;
-    // Original value of a scalar spill transfer, independently of its
-    // selected stack operand and the register staging the transfer.
-    std::optional<VirtualRegisterId> spill_value;
+    CompactVector<VirtualRegisterId> required_homes;
     // Physical ABI transport of a selected copy, even when that register
     // would otherwise be reserved from use as an allocator temporary.
-    std::vector<PhysicalRegisterId> abi_copy_endpoints;
-    std::vector<Register> call_preserved_views;
+    CompactVector<PhysicalRegisterId> abi_copy_endpoints;
+    CompactVector<Register> call_preserved_views;
     // Virtual registers whose assigned physical storage must survive this
     // call. A volatile allocation is split through its spill home immediately
     // around the call; preserved allocations need no emitted move.
     std::vector<Register> live_across_call;
-    // Targets may fold a comparison into a conditional operation and retain
-    // its selected comparison/test opcode here.  The identity and
-    // interpretation are target-owned; generic Machine IR only verifies that
-    // non-target instructions use it where the contract permits.
-    TargetOpcodeId condition_predicate;
-    std::optional<PatchSite> patch;
-    // Direct calls retain canonical identity independently from symbol
-    // spelling so IPA and target ABI planning never reverse-map assembler
-    // names. Indirect calls leave this empty.
-    std::optional<hir::FunctionId> direct_callee;
-    std::uint32_t call_probe{};
-    std::optional<hir::FunctionId> probe_callee;
-    std::optional<hir::TypeId> call_signature;
+    BoxedOptional<PatchSite> patch;
     // Logical source types remain attached to call operands after instruction
     // selection.  Width/register class alone cannot distinguish every
     // variadic floating, vector, pointer, and by-reference boundary value.
-    std::vector<hir::TypeId> call_argument_types;
+    CompactVector<hir::TypeId> call_argument_types;
     // An argument that its ABI carries in several pieces may take one
     // operand per piece, in layout order, each holding the value bits of its
     // piece in a register as wide as those bits: argument i then has
     // call_argument_pieces[i] operands. Empty means one operand each.
-    std::vector<std::uint16_t> call_argument_pieces;
+    CompactVector<std::uint16_t> call_argument_pieces;
     // A record argument that the call reads from memory as it starts has
     // the record's address as its operand and here the alignment of that
     // memory; zero marks any other argument, and empty means none.
-    std::vector<std::uint16_t> call_memory_alignments;
-    // The local slot that a call delivers its record result into instead of
-    // a register, or the function's result object that a return returns;
-    // an incoming-argument slot instead holds the address of that memory.
-    std::optional<StackSlotId> result_slot;
-    // A return whose one use addresses the record it returns: the alignment
-    // of that memory.
-    unsigned returned_memory_alignment{};
-    // Dense identity of model-provided incoming variadic state. It is local
-    // to the function's ABI model and never appears in the operand stream.
-    AbiStateId variadic_state;
-    std::optional<ValueProjection> input_projection;
-    // An entry definition of a whole source parameter, for debug locations
-    // and facts about its ABI representation.
-    std::optional<std::uint32_t> source_parameter;
-    // A record capture writes its one cell, or reads an unsigned byte unit
-    // in record address order, or takes a caller-owned object's address.
-    std::optional<StackSlotId> parameter_slot;
-    std::optional<std::uint32_t> parameter_byte_offset;
-    bool parameter_address{};
-    // Read an immutable incoming stack piece at its use, not in the prologue.
-    bool parameter_memory{};
+    CompactVector<std::uint16_t> call_memory_alignments;
     // The bytes a load or store accesses, as the source function's access
     // analysis names them; absent when unknown. Scheduling within a block
     // lets accesses that mir::may_alias() keeps apart pass each other.
-    std::optional<mir::MemoryAccess> memory;
-    ExtensionKind result_extension{ExtensionKind::None};
-    ResultComposition result_composition{ResultComposition::None};
-    // With -g, one more than the index in Function::debug_states of what
-    // the variables hold before the instruction; zero for an instruction
-    // that a pass adds. Nothing else reads it.
-    std::uint32_t debug_state{};
-    // The source call whose arguments describe this transfer's return PC.
-    std::optional<mir::ValueId> debug_call;
-    // End of a selected sequence delivering a virtual result in its color.
-    std::optional<VirtualRegisterId> debug_definition;
-    // This word continues the previous source instruction's debug row.
-    bool debug_continuation{};
-    // The upper member when two frame stores become one instruction.
-    std::optional<StackSlotId> debug_paired_store;
-    bool may_load{};
-    bool may_store{};
-    // Stores have side effects even when nonvolatile. A target combining
-    // a load and a store must still be able to distinguish the two.
-    bool is_volatile_access{};
-    bool has_side_effects{};
-    // A floating operation that may raise a trapped exception and that its
-    // function's exception behavior never runs where the source does not.
-    bool may_trap{};
-    bool must_tail{};
-    // A live caller object may be visible to the callee at this call.
-    bool may_access_frame{};
-    bool noreturn_call{};
-    // Selection has resolved the call as a tail transfer.
-    bool tail_transfer{};
-    // All destinations of this indirect branch are CFG successors.
-    bool exhaustive_targets{};
-    // The call reads its argument registers directly. Each stack piece's
-    // operand gives the offset written by an explicit outgoing store.
-    bool fixed_arguments{};
-    // The selected result loads read a dynamic outgoing area after the call.
-    bool deferred_frame_restore{};
-    std::optional<FrameEffect> frame_effect;
+    BoxedOptional<mir::MemoryAccess> memory;
+    BoxedOptional<FrameEffect> frame_effect;
     // Unwind changes at the boundary after this instruction.
-    std::vector<FrameUnwindRecord> frame_unwind;
+    CompactVector<FrameUnwindRecord> frame_unwind;
     // The word executed in this transfer's delay slot. A target NOP owns
     // an empty slot. A null pointer leaves the transfer unbundled.
     std::shared_ptr<const Instruction> delay_slot;
     // A target-local, pinned expansion. Local targets belong to this
     // sequence, while the enclosing instruction carries its CFG effects.
     std::shared_ptr<const std::vector<Instruction>> local_program;
+    TargetOpcodeId opcode;
+    // The innermost inlined call of the MIR function it comes from.
+    OptionalId<mir::InlineSiteId> inline_site;
+    // Original value of a scalar spill transfer, independently of its
+    // selected stack operand and the register staging the transfer.
+    OptionalId<VirtualRegisterId> spill_value;
+    // Targets may fold a comparison into a conditional operation and retain
+    // its selected comparison/test opcode here.  The identity and
+    // interpretation are target-owned; generic Machine IR only verifies that
+    // non-target instructions use it where the contract permits.
+    TargetOpcodeId condition_predicate;
+    // Direct calls retain canonical identity independently from symbol
+    // spelling so IPA and target ABI planning never reverse-map assembler
+    // names. Indirect calls leave this empty.
+    OptionalId<hir::FunctionId> direct_callee;
+    std::uint32_t call_probe{};
+    OptionalId<hir::FunctionId> probe_callee;
+    OptionalId<hir::TypeId> call_signature;
+    // The local slot that a call delivers its record result into instead of
+    // a register, or the function's result object that a return returns;
+    // an incoming-argument slot instead holds the address of that memory.
+    OptionalId<StackSlotId> result_slot;
+    // A return whose one use addresses the record it returns: the alignment
+    // of that memory.
+    unsigned returned_memory_alignment{};
+    std::optional<ValueProjection> input_projection;
+    // An entry definition of a whole source parameter, for debug locations
+    // and facts about its ABI representation.
+    std::optional<std::uint32_t> source_parameter;
+    // A record capture writes its one cell, or reads an unsigned byte unit
+    // in record address order, or takes a caller-owned object's address.
+    OptionalId<StackSlotId> parameter_slot;
+    std::optional<std::uint32_t> parameter_byte_offset;
+    // With -g, one more than the index in Function::debug_states of what
+    // the variables hold before the instruction; zero for an instruction
+    // that a pass adds. Nothing else reads it.
+    std::uint32_t debug_state{};
+    // The source call whose arguments describe this transfer's return PC.
+    OptionalId<mir::ValueId> debug_call;
+    // End of a selected sequence delivering a virtual result in its color.
+    OptionalId<VirtualRegisterId> debug_definition;
+    // The upper member when two frame stores become one instruction.
+    OptionalId<StackSlotId> debug_paired_store;
+    // Dense identity of model-provided incoming variadic state. It is local
+    // to the function's ABI model and never appears in the operand stream.
+    AbiStateId variadic_state;
+    InstructionKind kind{InstructionKind::Target};
+    bool parameter_address : 1 {};
+    // Read an immutable incoming stack piece at its use, not in the prologue.
+    bool parameter_memory : 1 {};
+    ExtensionKind result_extension{ExtensionKind::None};
+    ResultComposition result_composition{ResultComposition::None};
+    // This word continues the previous source instruction's debug row.
+    bool debug_continuation : 1 {};
+    bool may_load : 1 {};
+    bool may_store : 1 {};
+    // Stores have side effects even when nonvolatile. A target combining
+    // a load and a store must still be able to distinguish the two.
+    bool is_volatile_access : 1 {};
+    bool has_side_effects : 1 {};
+    // A floating operation that may raise a trapped exception and that its
+    // function's exception behavior never runs where the source does not.
+    bool may_trap : 1 {};
+    bool must_tail : 1 {};
+    // A live caller object may be visible to the callee at this call.
+    bool may_access_frame : 1 {};
+    bool noreturn_call{};
+    // Selection has resolved the call as a tail transfer.
+    bool tail_transfer{};
+    // All destinations of this indirect branch are CFG successors.
+    bool exhaustive_targets : 1 {};
+    // The call reads its argument registers directly. Each stack piece's
+    // operand gives the offset written by an explicit outgoing store.
+    bool fixed_arguments : 1 {};
+    // The selected result loads read a dynamic outgoing area after the call.
+    bool deferred_frame_restore : 1 {};
 };
 
 // The operands of argument `index` of a call: the first and their count.
@@ -578,7 +579,7 @@ struct FrameProgram {
     // physical effects. The instructions themselves use the ordinary schema.
     std::vector<Instruction> prologue;
     std::vector<Instruction> epilogue;
-    std::vector<FrameUnwindRecord> entry_unwind;
+    CompactVector<FrameUnwindRecord> entry_unwind;
     // ABI initialization placed immediately before or after the stack setup.
     std::vector<Instruction> before_prologue;
     std::vector<Instruction> after_prologue;
@@ -661,10 +662,10 @@ struct Block {
     std::vector<BlockId> predecessors;
     std::vector<BlockId> successors;
     // With -g, the MIR blocks whose selected code the block holds.
-    std::vector<mir::BlockId> origins;
-    std::vector<mir::ProbeOrigin> probes;
+    CompactVector<mir::BlockId> origins;
+    CompactVector<mir::ProbeOrigin> probes;
     // How often the block ran, from a sample profile (-fprofile-sample-use).
-    std::optional<sample::BlockCount> count;
+    BoxedOptional<sample::BlockCount> count;
     [[nodiscard]] std::optional<std::uint64_t> sampled_executions() const {
         if (!count || count->unprofiled) return std::nullopt;
         return count->executions;
@@ -674,14 +675,14 @@ struct Block {
     // layout lists every cold block after every hot one.
     bool cold{};
     bool reachable{};
-    std::vector<EdgeProgram> edge_programs;
+    CompactVector<EdgeProgram> edge_programs;
     // A spilled phi holds its result on entry even when an incoming copy
     // coalesces with the destination and emits no store.
-    std::vector<StackSlotId> debug_phi_homes;
+    CompactVector<StackSlotId> debug_phi_homes;
     // A duplicated test bypasses coalesced PHIs. The names still change
     // at this block's exit even though there is no register move.
-    std::vector<std::pair<VirtualRegisterId, Register>> debug_phi_copies;
-    std::optional<BranchPrediction> prediction;
+    CompactVector<std::pair<VirtualRegisterId, Register>> debug_phi_copies;
+    BoxedOptional<BranchPrediction> prediction;
 
     void redirect_successor(BlockId from, BlockId to) {
         for (auto& successor : successors)

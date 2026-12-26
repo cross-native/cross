@@ -529,7 +529,7 @@ int main() {
         auto header = Lexer(*header_source, diagnostics).lex();
         for (auto& item : header)
             if (item.text == "N" && inherited) {
-                item.value_binding.kind = ValueBinding::Kind::Nonlocal;
+                item.details.edit().value_binding.kind = ValueBinding::Kind::Nonlocal;
                 break;
             }
         Parser header_parser(std::move(header), diagnostics);

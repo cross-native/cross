@@ -2106,11 +2106,11 @@ struct Emit {
         // be peeled by the normal fixed-trip cleanup.
         old.copies_priced = !map.trips || !map.checks.empty() || !map.wraps.empty() || map.countdown;
         for (auto iv : map.inductions)
-            std::erase_if(f.values[iv.phi.value].incoming,
+            erase_if(f.values[iv.phi.value].incoming,
                           [&](auto e) { return e.predecessor == pre; });
         if (map.fold) {
             accumulator = map.fold->seed;
-            std::erase_if(f.values[map.fold->phi.value].incoming,
+            erase_if(f.values[map.fold->phi.value].incoming,
                           [&](auto e) { return e.predecessor == pre; });
         }
         guard();

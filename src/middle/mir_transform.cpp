@@ -992,12 +992,12 @@ std::vector<PhiTailPlan> collect_phi_tail_plans(
     return plans;
 }
 
-template <typename Item, typename Predecessor>
-std::vector<Item> collapse_tail_predecessors(
-    const std::vector<Item>& source,
+template <typename Items, typename Item, typename Predecessor>
+Items collapse_tail_predecessors(
+    const Items& source,
     const std::unordered_set<std::uint32_t>& collapsed,
     Item replacement, Predecessor predecessor) {
-    std::vector<Item> result;
+    Items result;
     result.reserve(source.size());
     bool inserted = false;
     for (const auto& item : source) {
@@ -1739,7 +1739,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     std::erase(mutable_header.predecessors, latch_id);
     for (const auto& state : states) {
         auto& phi = function.values[state.header.value];
-        std::erase_if(phi.incoming, [&](const PhiIncoming& incoming) {
+        erase_if(phi.incoming, [&](const PhiIncoming& incoming) {
             return incoming.predecessor == latch_id;
         });
     }
@@ -2811,7 +2811,7 @@ void join_latches(ManagedFunction& function, const NaturalLoop& loop) {
     for (const auto value : function.blocks[header.value].values) {
         if (function.values[value.value].kind != ValueKind::Phi) continue;
         auto merged = function.values[value.value];
-        std::erase_if(merged.incoming, [&](const PhiIncoming& incoming) { return !joins(incoming.predecessor); });
+        erase_if(merged.incoming, [&](const PhiIncoming& incoming) { return !joins(incoming.predecessor); });
         auto carried = merged.incoming.front().value;
         if (!std::ranges::all_of(merged.incoming, [&](const PhiIncoming& incoming) {
                 return incoming.value == carried;
@@ -2821,7 +2821,7 @@ void join_latches(ManagedFunction& function, const NaturalLoop& loop) {
             function.values.push_back(std::move(merged));
         }
         auto& incoming = function.values[value.value].incoming;
-        std::erase_if(incoming, [&](const PhiIncoming& from) { return joins(from.predecessor); });
+        erase_if(incoming, [&](const PhiIncoming& from) { return joins(from.predecessor); });
         incoming.push_back({id, carried});
     }
     auto& entries = function.blocks[header.value].predecessors;

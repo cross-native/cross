@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common/source.hpp"
+#include "common/rare.hpp"
 #include "frontend/nominal.hpp"
 
 #include <string>
@@ -31,16 +32,19 @@ struct Token {
     TokenKind kind{TokenKind::Invalid};
     std::string_view text;
     SourceLocation location;
-    ValueBinding value_binding;
-    std::shared_ptr<const std::string> value_spelling;
-    std::shared_ptr<const FragmentNamespaceLookup> fragment_lookup;
-    std::shared_ptr<const TagBinding> tag_binding;
-    std::shared_ptr<const AliasBinding> alias_binding;
-    LabelBinding label_binding;
     std::shared_ptr<const SyntaxNode> splice;
     std::shared_ptr<const PreparedSyntaxFragment> prepared;
-    std::shared_ptr<const SplitTokenSource> split_source;
-    std::size_t split_offset{};
+    struct Details {
+        ValueBinding value_binding;
+        std::shared_ptr<const std::string> value_spelling;
+        std::shared_ptr<const FragmentNamespaceLookup> fragment_lookup;
+        std::shared_ptr<const TagBinding> tag_binding;
+        std::shared_ptr<const AliasBinding> alias_binding;
+        LabelBinding label_binding;
+        std::shared_ptr<const SplitTokenSource> split_source;
+        std::size_t split_offset{};
+    };
+    Rare<Details> details;
 
     Token() = default;
     Token(TokenKind token_kind, std::string_view token_text, SourceLocation token_location)
@@ -68,15 +72,15 @@ struct MetaToken {
     MetaToken() = default;
     explicit MetaToken(const Token& token)
         : kind(token.kind), text(token.text), origin(token_origin(token.location)),
-          splice(token.splice), split_source(token.split_source), split_offset(token.split_offset) {
-        if (token.value_binding.kind != ValueBinding::Kind::Unknown)
-            origin.value_binding = token.value_binding;
-        if (token.value_spelling) origin.value_spelling = token.value_spelling;
-        if (token.fragment_lookup) origin.fragment_lookup = token.fragment_lookup;
-        if (token.tag_binding) origin.tag_binding = token.tag_binding;
-        if (token.alias_binding) origin.alias_binding = token.alias_binding;
-        if (token.label_binding.kind != LabelBinding::Kind::Unknown || token.label_binding.scope)
-            origin.label_binding = token.label_binding;
+          splice(token.splice), split_source(token.details->split_source), split_offset(token.details->split_offset) {
+        if (token.details->value_binding.kind != ValueBinding::Kind::Unknown)
+            origin.value_binding = token.details->value_binding;
+        if (token.details->value_spelling) origin.value_spelling = token.details->value_spelling;
+        if (token.details->fragment_lookup) origin.fragment_lookup = token.details->fragment_lookup;
+        if (token.details->tag_binding) origin.tag_binding = token.details->tag_binding;
+        if (token.details->alias_binding) origin.alias_binding = token.details->alias_binding;
+        if (token.details->label_binding.kind != LabelBinding::Kind::Unknown || token.details->label_binding.scope)
+            origin.label_binding = token.details->label_binding;
     }
 };
 
@@ -90,16 +94,16 @@ inline constexpr std::uint64_t meta_token_storage_bytes = 452;
 
 inline std::uint64_t token_binding_storage(const Token& token) {
     const auto origin = token_origin(token.location);
-    return tag_binding_storage(token.tag_binding ? token.tag_binding : origin.tag_binding) +
+    return tag_binding_storage(token.details->tag_binding ? token.details->tag_binding : origin.tag_binding) +
            tag_binding_storage(origin.tag_declaration_source) +
-           alias_binding_storage(token.alias_binding ? token.alias_binding : origin.alias_binding) +
-           function_label_storage(token.label_binding.scope ? token.label_binding.scope
+           alias_binding_storage(token.details->alias_binding ? token.details->alias_binding : origin.alias_binding) +
+           function_label_storage(token.details->label_binding.scope ? token.details->label_binding.scope
                                                            : origin.label_binding.scope) +
-           value_binding_storage(token.value_binding.kind != ValueBinding::Kind::Unknown
-               ? token.value_binding : origin.value_binding,
-               token.value_spelling ? token.value_spelling : origin.value_spelling) +
+           value_binding_storage(token.details->value_binding.kind != ValueBinding::Kind::Unknown
+               ? token.details->value_binding : origin.value_binding,
+               token.details->value_spelling ? token.details->value_spelling : origin.value_spelling) +
            (origin.declaration_source ? 96 + value_binding_storage(*origin.declaration_source, {}) : 0) +
-           fragment_lookup_storage(token.fragment_lookup ? token.fragment_lookup : origin.fragment_lookup) +
+           fragment_lookup_storage(token.details->fragment_lookup ? token.details->fragment_lookup : origin.fragment_lookup) +
            (origin.deferred_parameter_region ? 80 : 0);
 }
 

@@ -4286,7 +4286,8 @@ call_signature(const Module& module, std::optional<FunctionId> direct,
     }
     if (indirect->value >= module.types.size()) return std::nullopt;
     const auto& type = module.type(*indirect);
-    return type.kind == Type::Kind::Function ? type.function : std::nullopt;
+    if (type.kind != Type::Kind::Function || !type.function) return std::nullopt;
+    return *type.function;
 }
 
 static bool same_callable_type(const Module& module, TypeId left, TypeId right,

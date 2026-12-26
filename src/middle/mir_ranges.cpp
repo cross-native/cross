@@ -3177,7 +3177,7 @@ private:
                 if (value.kind == ValueKind::Phi && mode != Copy::Path) {
                     // Loop phis read their operands on the incoming edge,
                     // including values from the previous pass.
-                    std::erase_if(value.incoming, [&](const PhiIncoming& edge) {
+                    erase_if(value.incoming, [&](const PhiIncoming& edge) {
                         return edge.predecessor != from;
                     });
                     value.incoming.front().predecessor = previous;
@@ -3253,7 +3253,7 @@ private:
         for (const auto id : entered.values) {
             auto& value = function_.values[id.value];
             if (value.kind != ValueKind::Phi) continue;
-            std::erase_if(value.incoming, [&](const PhiIncoming& incoming) {
+            erase_if(value.incoming, [&](const PhiIncoming& incoming) {
                 return incoming.predecessor == path.source;
             });
         }
