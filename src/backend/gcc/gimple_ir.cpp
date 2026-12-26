@@ -1354,8 +1354,12 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic) {
             switch (value.intrinsic) {
+            case mir::IntrinsicOperation::UnsignedRoundedAverage:
+            case mir::IntrinsicOperation::UnsignedSaturatingAdd:
+            case mir::IntrinsicOperation::SignedAbsoluteDifference:
+            case mir::IntrinsicOperation::UnsignedAbsoluteDifference:
             case mir::IntrinsicOperation::SelectNonnegative:
-                diagnostics_.error(value.location, "packed sign selection requires the native backend");
+                diagnostics_.error(value.location, "packed intrinsic requires the native backend");
                 break;
             case mir::IntrinsicOperation::Memcpy:
             case mir::IntrinsicOperation::Memmove:

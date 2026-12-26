@@ -9778,6 +9778,204 @@ instruction "add/v2d" {
     writes = ["rd"];
 }
 
+instruction "urhadd/v8b" {
+    architecture = "aarch64";
+    mnemonic = "urhadd";
+    operands = ["rd:v8b", "rn:v8b", "rm:v8b"];
+    builtin = false;
+    encoding = "0 0 1 01110 00 1 rm:5 00010 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "urhadd/v16b" {
+    architecture = "aarch64";
+    mnemonic = "urhadd";
+    operands = ["rd:v16b", "rn:v16b", "rm:v16b"];
+    builtin = false;
+    encoding = "0 1 1 01110 00 1 rm:5 00010 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "urhadd/v4h" {
+    architecture = "aarch64";
+    mnemonic = "urhadd";
+    operands = ["rd:v4h", "rn:v4h", "rm:v4h"];
+    builtin = false;
+    encoding = "0 0 1 01110 01 1 rm:5 00010 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "urhadd/v8h" {
+    architecture = "aarch64";
+    mnemonic = "urhadd";
+    operands = ["rd:v8h", "rn:v8h", "rm:v8h"];
+    builtin = false;
+    encoding = "0 1 1 01110 01 1 rm:5 00010 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "urhadd/v2s" {
+    architecture = "aarch64";
+    mnemonic = "urhadd";
+    operands = ["rd:v2s", "rn:v2s", "rm:v2s"];
+    builtin = false;
+    encoding = "0 0 1 01110 10 1 rm:5 00010 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "urhadd/v4s" {
+    architecture = "aarch64";
+    mnemonic = "urhadd";
+    operands = ["rd:v4s", "rn:v4s", "rm:v4s"];
+    builtin = false;
+    encoding = "0 1 1 01110 10 1 rm:5 00010 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "sabd/v8b" {
+    architecture = "aarch64";
+    mnemonic = "sabd";
+    operands = ["rd:v8b", "rn:v8b", "rm:v8b"];
+    builtin = false;
+    encoding = "0 0 0 01110 00 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "sabd/v16b" {
+    architecture = "aarch64";
+    mnemonic = "sabd";
+    operands = ["rd:v16b", "rn:v16b", "rm:v16b"];
+    builtin = false;
+    encoding = "0 1 0 01110 00 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "sabd/v4h" {
+    architecture = "aarch64";
+    mnemonic = "sabd";
+    operands = ["rd:v4h", "rn:v4h", "rm:v4h"];
+    builtin = false;
+    encoding = "0 0 0 01110 01 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "sabd/v8h" {
+    architecture = "aarch64";
+    mnemonic = "sabd";
+    operands = ["rd:v8h", "rn:v8h", "rm:v8h"];
+    builtin = false;
+    encoding = "0 1 0 01110 01 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "sabd/v2s" {
+    architecture = "aarch64";
+    mnemonic = "sabd";
+    operands = ["rd:v2s", "rn:v2s", "rm:v2s"];
+    builtin = false;
+    encoding = "0 0 0 01110 10 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "sabd/v4s" {
+    architecture = "aarch64";
+    mnemonic = "sabd";
+    operands = ["rd:v4s", "rn:v4s", "rm:v4s"];
+    builtin = false;
+    encoding = "0 1 0 01110 10 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "uabd/v8b" {
+    architecture = "aarch64";
+    mnemonic = "uabd";
+    operands = ["rd:v8b", "rn:v8b", "rm:v8b"];
+    builtin = false;
+    encoding = "0 0 1 01110 00 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "uabd/v16b" {
+    architecture = "aarch64";
+    mnemonic = "uabd";
+    operands = ["rd:v16b", "rn:v16b", "rm:v16b"];
+    builtin = false;
+    encoding = "0 1 1 01110 00 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "uabd/v4h" {
+    architecture = "aarch64";
+    mnemonic = "uabd";
+    operands = ["rd:v4h", "rn:v4h", "rm:v4h"];
+    builtin = false;
+    encoding = "0 0 1 01110 01 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "uabd/v8h" {
+    architecture = "aarch64";
+    mnemonic = "uabd";
+    operands = ["rd:v8h", "rn:v8h", "rm:v8h"];
+    builtin = false;
+    encoding = "0 1 1 01110 01 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "uabd/v2s" {
+    architecture = "aarch64";
+    mnemonic = "uabd";
+    operands = ["rd:v2s", "rn:v2s", "rm:v2s"];
+    builtin = false;
+    encoding = "0 0 1 01110 10 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
+instruction "uabd/v4s" {
+    architecture = "aarch64";
+    mnemonic = "uabd";
+    operands = ["rd:v4s", "rn:v4s", "rm:v4s"];
+    builtin = false;
+    encoding = "0 1 1 01110 10 1 rm:5 01110 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn", "rm"];
+    writes = ["rd"];
+}
+
 instruction "sub/v8b" {
     architecture = "aarch64";
     mnemonic = "sub";

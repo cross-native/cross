@@ -94,6 +94,13 @@ foreach(mode O2 O3 exact growth checks)
             check_map(has_zero ON "pcmpeqd")
             check_map(depends OFF "paddd")
         endif()
+        check_map(rounded ON "(pavgb|urhadd v)")
+        check_map(floor_mean OFF "(pavgb|urhadd v)")
+        check_map(saturate ON "(paddusb|uqadd v)")
+        check_map(short_cap OFF "(paddusb|uqadd v)")
+        check_map(distance_bytes ON "(pmaxub|uabd v)")
+        check_map(distance_words ON "(pmaxsw|sabd v)")
+        check_map(magnitude_words ON "(pmaxsw|sabd v)")
         check_map(bounded ON "${packed}")
         check_map(stencil ON "${mul}")
         check_map(condition ON "${choice}")
@@ -130,6 +137,9 @@ execute_process(COMMAND "${CC}" ${target} -O2 -fno-thread-jumps -fno-tree-slp-ve
 file(READ "${root}/exit.s" asm)
 check_map(checked_group ON "${packed}")
 check_map(checked_group OFF "(mov[lq][ \t]+[$]16,|mov[z]?[ \t]+[wx][0-9]+, #0x10)")
+
+execute_process(COMMAND "${CC}" ${target} -O2 -emit-llvm "${SOURCE}"
+                -o "${root}/maps.ll" COMMAND_ERROR_IS_FATAL ANY)
 
 foreach(mode strict maytrap)
     execute_process(COMMAND "${CC}" ${target} -O3 -fno-tree-slp-vectorize

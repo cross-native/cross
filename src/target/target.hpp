@@ -888,6 +888,12 @@ enum class CostedVectorOperation {
     StoreFloatToSigned,
     StoreFloatToUnsigned,
     SelectNonnegative,
+    // Integer lane operations on equal-width vectors. Differences
+    // return the unsigned magnitude, regardless of input signedness.
+    UnsignedRoundedAverage,
+    UnsignedSaturatingAdd,
+    SignedAbsoluteDifference,
+    UnsignedAbsoluteDifference,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
     WideningMultiply,

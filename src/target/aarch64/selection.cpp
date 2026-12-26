@@ -3139,6 +3139,19 @@ private:
         case ValueKind::Binary: lower_vector_binary(item); return;
         case ValueKind::Cast: lower_vector_cast(item); return;
         case ValueKind::Select: lower_vector_select(item); return;
+        case ValueKind::Intrinsic:
+            if (mir::packed_integer_intrinsic(item.intrinsic)) {
+                using I = mir::IntrinsicOperation;
+                const auto op = item.intrinsic == I::UnsignedRoundedAverage ? Opcode::VectorUrhadd :
+                                item.intrinsic == I::UnsignedSaturatingAdd ? Opcode::VectorUqadd :
+                                item.intrinsic == I::SignedAbsoluteDifference ? Opcode::VectorSabd :
+                                                                               Opcode::VectorUabd;
+                define(op, reg(item.id), {reg(item.operands[0]), reg(item.operands[1])},
+                       {shape_of(item.id)->arrangement()});
+                return;
+            }
+            unsupported(item.location, "this vector intrinsic");
+            return;
         default: unsupported(item.location, "this vector operation"); return;
         }
     }

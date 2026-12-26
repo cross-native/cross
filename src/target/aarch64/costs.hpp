@@ -287,6 +287,18 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     switch (query.operation) {
     case O::Add:
     case O::Subtract: return {I::VectorAdd};
+    case O::UnsignedAbsoluteDifference:
+        if (query.element_bits <= 32) return {I::VectorUabd};
+        return {};
+    case O::SignedAbsoluteDifference:
+        if (query.element_bits <= 32) return {I::VectorSabd};
+        return {};
+    case O::UnsignedSaturatingAdd:
+        if (query.element_bits <= 32) return {I::VectorUqadd};
+        return {};
+    case O::UnsignedRoundedAverage:
+        if (query.element_bits <= 32) return {I::VectorUrhadd};
+        return {};
     case O::Multiply:
         if (query.element_bits <= 32) return {I::VectorMul};
         if (query.element_bits == 64 && query.vector_bits == 128 && query.constant_multiplier &&

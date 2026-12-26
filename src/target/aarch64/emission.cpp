@@ -114,6 +114,7 @@ private:
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
             "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls",
             "smull", "umull", "smlal", "umlal", "smlsl", "umlsl", "uminv", "umaxv", "sminv", "smaxv",
+            "urhadd", "uqadd", "sabd", "uabd",
             "uminp", "sminp", "smaxp", "umin", "umax", "smin", "smax"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
             std::end(vector_first_def)) {
@@ -858,6 +859,10 @@ private:
             return;
         }
         case Opcode::VectorAdd: lanes("add", 2); return;
+        case Opcode::VectorUrhadd: lanes("urhadd", 2); return;
+        case Opcode::VectorUqadd: lanes("uqadd", 2); return;
+        case Opcode::VectorSabd: lanes("sabd", 2); return;
+        case Opcode::VectorUabd: lanes("uabd", 2); return;
         case Opcode::VectorSub: lanes("sub", 2); return;
         case Opcode::VectorMul: lanes("mul", 2); return;
         case Opcode::VectorAnd: lanes("and", 2); return;

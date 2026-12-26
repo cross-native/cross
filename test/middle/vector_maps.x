@@ -152,6 +152,87 @@ static i32 check_reductions() {
     return 0;
 }
 
+[[noinline]] global void rounded(u8 *d, const u8 *a, const u8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u8)(((u32)a[i] + (u32)b[i] + 1) >> 1);
+}
+
+[[noinline]] global void floor_mean(u8 *d, const u8 *a, const u8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u8)(((u32)a[i] + (u32)b[i]) >> 1);
+}
+
+[[noinline]] global void saturate(u8 *d, const u8 *a, const u8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        u32 sum = (u32)b[i] + (u32)a[i];
+        d[i] = (u8)(sum > 255 ? 255 : sum);
+    }
+}
+
+[[noinline]] global void short_cap(u8 *d, const u8 *a, const u8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        u32 sum = (u32)b[i] + (u32)a[i];
+        d[i] = (u8)(sum > 254 ? 254 : sum);
+    }
+}
+
+[[noinline]] global void distance_bytes(u8 *d, const u8 *a, const u8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        i32 delta = (i32)b[i] - (i32)a[i];
+        d[i] = (u8)(delta >= 0 ? delta : -delta);
+    }
+}
+
+[[noinline]] global void distance_words(u16 *d, const i16 *a, const i16 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        i32 delta = (i32)a[i] - (i32)b[i];
+        d[i] = (u16)(delta < 0 ? -delta : delta);
+    }
+}
+
+[[noinline]] global void magnitude_words(u16 *d, const i16 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        i32 v = (i32)a[i];
+        d[i] = (u16)(v < 0 ? -v : v);
+    }
+}
+
+static i32 check_idioms() {
+    u8 a[257], b[257], avg[257], down[257], sum[257], cap254[257];
+    for (u32 j = 0; j < 256; ++j) {
+        for (u32 i = 0; i <= 256; ++i) {
+            a[i] = (u8)i;
+            b[i] = (u8)j;
+        }
+        rounded(avg, a, b, 257);
+        floor_mean(down, a, b, 257);
+        saturate(sum, a, b, 257);
+        short_cap(cap254, a, b, 257);
+        distance_bytes(b, a, b, 257);
+        for (u32 i = 0; i <= 256; ++i) {
+            i32 d = (i32)j - (i32)a[i];
+            if (b[i] != (u8)(d < 0 ? -d : d)) return 39;
+            u32 v = (i & 255u32) + j;
+            if (avg[i] != (v+1)/2 || down[i] != v/2) return 35;
+            if (sum[i] != (v > 255 ? 255 : v) || cap254[i] != (v > 254 ? 254 : v)) return 36;
+        }
+    }
+    i16 x[131], y[131];
+    u16 delta[131], mag[131];
+    for (u32 i = 0; i < 131; ++i) {
+        x[i] = (i16)(i * 31337u32);
+        y[i] = (i16)(i * 7919u32);
+    }
+    x[0] = y[1] = -32768;
+    x[1] = y[0] = 32767;
+    distance_words(delta, x, y, 131);
+    magnitude_words(mag, x, 131);
+    for (u32 i = 0; i < 131; ++i) {
+        i32 z = (i32)x[i] - (i32)y[i];
+        if (delta[i] != (u16)(z < 0 ? -z : z)) return 37;
+        if (mag[i] != (u16)(x[i] < 0 ? -(i32)x[i] : x[i])) return 38;
+    }
+    return 0;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -335,6 +416,8 @@ global i32 test_main() {
     for (u32 i = 0; i < 125; ++i) if (d[i] != (a[i] << b[i])) return 34;
     i32 reduction_status = check_reductions();
     if (reduction_status) return reduction_status;
+    i32 idiom_status = check_idioms();
+    if (idiom_status) return idiom_status;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

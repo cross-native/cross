@@ -10262,6 +10262,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                     value.intrinsic !=
                                         IntrinsicOperation::Expect &&
                                     value.intrinsic != IntrinsicOperation::SelectNonnegative &&
+                                    !packed_integer_intrinsic(value.intrinsic) &&
                                     !floating_intrinsic_operation(value.intrinsic) &&
                                     !bit_intrinsic_operation(value.intrinsic)) ||
                                    // Only an impure form joins the chain.
@@ -10589,6 +10590,15 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 }
             }
             if (value.kind == ValueKind::Intrinsic &&
+                packed_integer_intrinsic(value.intrinsic)) {
+                const auto& type = hir_module.type(value.type);
+                if (value.operands.size() != 2 || type.kind != hir::Type::Kind::Vector ||
+                    !type.element || !integer_type(hir_module, *type.element) ||
+                    std::ranges::any_of(value.operands, [&](ValueId id) {
+                        return id.value >= function.values.size() || function.values[id.value].type != value.type;
+                    }))
+                    fail(value.location, "invalid packed integer operation");
+            } else if (value.kind == ValueKind::Intrinsic &&
                 (floating_intrinsic_operation(value.intrinsic) ||
                  value.intrinsic == IntrinsicOperation::SelectNonnegative)) {
                 const bool packed = value.intrinsic == IntrinsicOperation::SelectNonnegative;

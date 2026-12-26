@@ -92,6 +92,21 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (!query.floating && (query.element_bits == 8 || query.element_bits == 16) &&
+        (query.vector_bits == 128 || (query.vector_bits == 256 && subtarget.has_feature(Feature::Avx2)))) {
+        const bool bytes = query.element_bits == 8;
+        switch (query.operation) {
+        case O::UnsignedRoundedAverage: return {bytes ? I::Pavgb : I::Pavgw};
+        case O::UnsignedSaturatingAdd: return {bytes ? I::Paddusb : I::Paddusw};
+        case O::SignedAbsoluteDifference:
+            if (!bytes) return {I::Pmaxsw, I::Pminsw, I::Psubw};
+            return {};
+        case O::UnsignedAbsoluteDifference:
+            if (bytes) return {I::Pmaxub, I::Pminub, I::Psubb};
+            return {};
+        default: break;
+        }
+    }
     if (!query.floating && query.vector_bits == 128 && query.element_bits == 16) {
         switch (query.operation) {
         case O::ZeroExtendHalfWidth: return {I::Punpcklbw, I::Psrlw};

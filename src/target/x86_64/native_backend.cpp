@@ -1834,6 +1834,9 @@ public:
             if (!avx() && dest == right && dest != left) dest = xmm(2, width);
             packed_operation(Op::SimdPandn, Op::SimdVpandn, left, right, dest, avx());
             store_vector(target, dest);
+        } else if (value_.opcode == Op::Vaverage || value_.opcode == Op::VsaturatingAdd ||
+                   value_.opcode == Op::VabsDiff) {
+            packed_pair(shape);
         } else if (value_.opcode == Op::Vextremum) {
             vector_extremum(shape);
         } else if (value_.opcode == Op::Vneg || value_.opcode == Op::Vnot || value_.opcode == Op::Viszero) {
@@ -5130,6 +5133,35 @@ private:
             form(Op::SimdPunpckldq, {r(x0)}, r(x2), true);
             store_vector(target, x2, chunk);
         }
+    }
+
+    void packed_pair(const VectorShape& shape) {
+        const auto target = value_.defs.front();
+        const auto width = target.mode.bits;
+        const bool bytes = shape.element_bits == 8;
+        auto left = load_vector(value_.uses[0], 0, 0, width);
+        auto right = load_vector(value_.uses[1], 1, 0, width);
+        const auto result = resident(target, width).value_or(xmm(0, width));
+        // All three operations commute. SSE overwrites its first input.
+        if (!avx() && result == right) std::swap(left, right);
+        if (value_.opcode == Op::VabsDiff) {
+            // max - min is exact modulo the lane even for opposite
+            // signed extremes. The difference is an unsigned magnitude.
+            const auto low = xmm(2, width);
+            packed_operation(bytes ? Op::SimdPminub : Op::SimdPminsw,
+                             bytes ? Op::SimdVpminub : Op::SimdVpminsw, left, right, low, avx());
+            packed_operation(bytes ? Op::SimdPmaxub : Op::SimdPmaxsw,
+                             bytes ? Op::SimdVpmaxub : Op::SimdVpmaxsw, left, right, result, avx());
+            packed_operation(bytes ? Op::SimdPsubb : Op::SimdPsubw,
+                             bytes ? Op::SimdVpsubb : Op::SimdVpsubw, result, low, result, avx());
+        } else if (value_.opcode == Op::Vaverage) {
+            packed_operation(bytes ? Op::SimdPavgb : Op::SimdPavgw,
+                             bytes ? Op::SimdVpavgb : Op::SimdVpavgw, left, right, result, avx());
+        } else {
+            packed_operation(bytes ? Op::SimdPaddusb : Op::SimdPaddusw,
+                             bytes ? Op::SimdVpaddusb : Op::SimdVpaddusw, left, right, result, avx());
+        }
+        store_vector(target, result);
     }
 
     void vector_extremum(const VectorShape& shape) {
@@ -11193,6 +11225,21 @@ private:
             auto instruction =
                 target_instruction(Opcode::IntrinsicNoop, value.location);
             instruction.has_side_effects = true;
+            return instruction;
+        }
+        if (value.kind == ValueKind::Intrinsic && mir::packed_integer_intrinsic(value.intrinsic)) {
+            using I = mir::IntrinsicOperation;
+            const auto op = value.intrinsic == I::UnsignedRoundedAverage ? Opcode::Vaverage :
+                            value.intrinsic == I::UnsignedSaturatingAdd ? Opcode::VsaturatingAdd : Opcode::VabsDiff;
+            auto instruction = target_instruction(op, value.location);
+            if (op == Opcode::VabsDiff) append_fixed_clobber(instruction, "xmm2", machine::i128);
+            for (auto id : value.operands) {
+                const auto input = reg(id);
+                instruction.uses.push_back(input);
+                instruction.operands.push_back(register_operand(input));
+            }
+            instruction.operands.push_back(vector_metadata(value.type));
+            instruction.defs.push_back(reg(value.id));
             return instruction;
         }
         if (value.kind == ValueKind::Intrinsic &&
@@ -20920,6 +20967,7 @@ private:
                     Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
+                    Opcode::Vaverage, Opcode::VsaturatingAdd, Opcode::VabsDiff,
                 };
                 bool vector_register_safe = std::ranges::find(
                     direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end() ||
@@ -22494,7 +22542,8 @@ private:
                 code == O::Ftruncate || code == O::Freinterpret ||
                 code == O::Vload || code == O::Vstore || code == O::Vconstant ||
                 code == O::Vadd || code == O::Vsub || code == O::Vsdiv || code == O::VshuffleSingles ||
-                code == O::Vand || code == O::Vor || code == O::Vxor) return true;
+                code == O::Vand || code == O::Vor || code == O::Vxor ||
+                code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff) return true;
             if (code == O::Vmul) {
                 // Integer multiply may synthesize the product in fixed
                 // registers even when the inputs themselves are resident.

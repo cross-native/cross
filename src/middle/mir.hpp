@@ -204,7 +204,17 @@ enum class IntrinsicOperation : std::uint8_t {
     Memset,
     // Per floating lane: x >= 0 ? y : z, including z for unordered x.
     SelectNonnegative,
+    // Integer lane operations on equal-width vectors. Differences
+    // return the unsigned magnitude, regardless of input signedness.
+    UnsignedRoundedAverage,
+    UnsignedSaturatingAdd,
+    SignedAbsoluteDifference,
+    UnsignedAbsoluteDifference,
 };
+[[nodiscard]] inline bool packed_integer_intrinsic(IntrinsicOperation operation) {
+    return operation >= IntrinsicOperation::UnsignedRoundedAverage &&
+           operation <= IntrinsicOperation::UnsignedAbsoluteDifference;
+}
 [[nodiscard]] inline bool floating_intrinsic_operation(IntrinsicOperation operation) {
     return operation == IntrinsicOperation::Sqrt ||
            operation == IntrinsicOperation::Fabs ||

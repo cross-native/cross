@@ -389,6 +389,7 @@ constexpr std::string_view selected_mnemonics[] = {
     "movslq",
     "shufps", "vshufps", "punpcklqdq", "cvtdq2ps",
     "punpcklbw", "psraw", "pslldq", "psrldq", "paddw", "psubw", "pshuflw",
+    "pavgb", "pavgw", "paddusb", "paddusw", "pminsw", "pmaxsw", "pminub", "pmaxub", "psubb",
 };
 static_assert(std::size(selected_mnemonics) ==
               static_cast<unsigned>(x86_64::Instruction::Count));

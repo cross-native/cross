@@ -79,13 +79,20 @@ struct Fold {
     bool invert{};
 };
 
-enum class RecipeKind { Uniform, Induction, Read, View, Unary, Binary, Compare, Flag, Select, SignSelect };
+struct Pair {
+    O operation;
+    ValueId left;
+    std::optional<ValueId> right;
+};
+
+enum class RecipeKind { Pair, Uniform, Induction, Read, View, Unary, Binary, Compare, Flag, Select, SignSelect };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
     O operation{};
     bool immediate{};
     B predicate{};
+    std::optional<Pair> pair{};
 };
 
 std::uint64_t mask(unsigned bits) {
@@ -461,6 +468,76 @@ struct Map {
         return true;
     }
 
+    // Both the extension and the precision of the intermediate matter:
+    // an average that wrapped before shifting is not a rounded mean.
+    std::optional<Pair> pair(ValueId id) const {
+        // The text dumpers do not lower target-selected intrinsics.
+        if (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
+            options.emit != EmitKind::Link) return {};
+        if (fp || bits > 32) return {};
+        const auto& root = get(id);
+        const auto extended = [&](ValueId input, C extension) -> std::optional<ValueId> {
+            const auto& cast = get(input);
+            if (cast.kind != K::Cast || cast.cast != extension ||
+                width_of(get(cast.operands[0]).type) != bits) return {};
+            return cast.operands[0];
+        };
+        const auto operands = [&](const ManagedValue& expr, B binary, O op,
+                                  C extension) -> std::optional<Pair> {
+            if (expr.kind != K::Binary || expr.binary != binary) return {};
+            const auto a = extended(expr.operands[0], extension);
+            const auto b = extended(expr.operands[1], extension);
+            if (!a || !b) return {};
+            return Pair{op, *a, *b};
+        };
+        const auto literal = [&](ValueId input, std::uint64_t k) {
+            return constant(input) && get(input).integer == k;
+        };
+        const auto width = width_of(root.type);
+        if (width <= bits) return {};
+        if (root.kind == K::Binary && literal(root.operands[1], 1) &&
+            (root.binary == B::ShiftRightLogical ||
+             (root.binary == B::ShiftRightArithmetic && width > bits + 1))) {
+            const auto& sum = get(root.operands[0]);
+            if (sum.kind != K::Binary || sum.binary != B::Add) return {};
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto other = sum.operands[1 - i];
+                if (literal(sum.operands[i], 1))
+                    return operands(get(other), B::Add, O::UnsignedRoundedAverage, C::ZeroExtend);
+                const auto left = extended(sum.operands[i], C::ZeroExtend);
+                if (!left || get(other).kind != K::Binary || get(other).binary != B::Add) continue;
+                const auto& terms = get(other).operands;
+                for (unsigned j = 0; j < 2; ++j) {
+                    if (!literal(terms[j], 1)) continue;
+                    if (const auto right = extended(terms[1 - j], C::ZeroExtend))
+                        return Pair{O::UnsignedRoundedAverage, *left, *right};
+                }
+            }
+            return {};
+        }
+        if (root.kind != K::Select) return {};
+        const auto& cmp = get(root.operands[0]);
+        if (cmp.kind != K::Binary) return {};
+        const auto yes = root.operands[1], no = root.operands[2];
+        if (width > bits + 1 &&
+            (cmp.binary == B::UnsignedGreater || cmp.binary == B::SignedGreater ||
+             cmp.binary == B::UnsignedGreaterEqual || cmp.binary == B::SignedGreaterEqual) &&
+            cmp.operands[0] == no && literal(cmp.operands[1], mask(bits)) && literal(yes, mask(bits)))
+            return operands(get(no), B::Add, O::UnsignedSaturatingAdd, C::ZeroExtend);
+
+        if (!literal(cmp.operands[1], 0) ||
+            (cmp.binary != B::SignedLess && cmp.binary != B::SignedGreaterEqual)) return {};
+        const auto delta = cmp.operands[0];
+        const auto negative = cmp.binary == B::SignedLess ? yes : no;
+        if (delta != (negative == yes ? no : yes) || get(negative).kind != K::Unary ||
+            get(negative).unary != UnaryOperation::Negate || get(negative).operands[0] != delta) return {};
+        if (const auto a = extended(delta, C::SignExtend))
+            return Pair{O::SignedAbsoluteDifference, *a, {}};
+        if (const auto diff = operands(get(delta), B::Subtract, O::SignedAbsoluteDifference, C::SignExtend))
+            return diff;
+        return operands(get(delta), B::Subtract, O::UnsignedAbsoluteDifference, C::ZeroExtend);
+    }
+
     // Only the stored low bits are demanded. Extension, truncation and
     // modular arithmetic preserve those bits. A right shift, a comparison
     // or an address would observe the discarded high bits.
@@ -505,6 +582,11 @@ struct Map {
         if (v.kind == K::PointerLoad || v.kind == K::IndexedLoad) {
             if (width != bits) return false;
             recipes.push_back({RecipeKind::Read, id});
+            return true;
+        }
+        if (const auto match = pair(id)) {
+            if (!value(match->left) || (match->right && !value(*match->right))) return false;
+            recipes.push_back({RecipeKind::Pair, id, match->operation, false, {}, match});
             return true;
         }
         if (v.kind == K::Select) {
@@ -836,6 +918,7 @@ struct Prices {
             arithmetic += r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
                           r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare ||
                           r.kind == RecipeKind::SignSelect || r.kind == RecipeKind::Flag;
+            if (r.pair) arithmetic += 3; // two extensions and the combining operation
             uniforms += r.kind == RecipeKind::Uniform;
         }
         if (map.fold) arithmetic += 1 + (is_comparison(map.fold->operation) || map.fold->condition);
@@ -1244,6 +1327,23 @@ struct Emit {
                     continue;
                 }
                 const auto& source = map.get(r.source);
+                if (r.pair) {
+                    ManagedValue op;
+                    op.kind = K::Intrinsic;
+                    op.type = packed;
+                    op.location = source.location;
+                    using I = IntrinsicOperation;
+                    op.intrinsic = r.operation == O::UnsignedRoundedAverage ? I::UnsignedRoundedAverage :
+                                   r.operation == O::UnsignedSaturatingAdd ? I::UnsignedSaturatingAdd :
+                                   r.operation == O::SignedAbsoluteDifference ? I::SignedAbsoluteDifference :
+                                                                               I::UnsignedAbsoluteDifference;
+                    const auto left = values.at(r.pair->left.value);
+                    const auto right = r.pair->right ? values.at(r.pair->right->value)
+                                                     : splat(packed, b.constant(entry, lane, 0));
+                    op.operands = {left, right};
+                    values.emplace(r.source.value, b.append(body, std::move(op)));
+                    continue;
+                }
                 if (r.kind == RecipeKind::SignSelect) {
                     const auto test = *floating_sign_test(f, map.get(source.operands[0]), map.options.fast_math);
                     const auto yes = values.at(source.operands[test.invert ? 2 : 1].value);
