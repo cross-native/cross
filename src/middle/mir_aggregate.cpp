@@ -133,6 +133,34 @@ std::size_t stored_operand(const ManagedValue& store) {
     return store.kind == ValueKind::PointerStore ? 1U : 0U;
 }
 
+// Chains the effects of every block again in the order of its operations.
+// A load or store that a pass added takes its effect here.
+void chain_effects(ManagedFunction& function) {
+    for (auto& block : function.blocks) {
+        auto effect = block.effect;
+        for (const auto id : block.values) {
+            auto& value = function.values[id.value];
+            if ((load_kind(value.kind) || store_kind(value.kind)) && !value.effect_output) {
+                ManagedEffect added;
+                added.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
+                added.kind = EffectKind::Operation;
+                added.location = value.location;
+                added.operation = id;
+                value.effect_output = added.id;
+                function.effects.push_back(std::move(added));
+            }
+            if (!value.effect_output) continue;
+            value.effect_input = effect;
+            function.effects[value.effect_output->value].input = effect;
+            effect = *value.effect_output;
+        }
+        block.terminator.effect = effect;
+    }
+    for (auto& effect : function.effects)
+        for (auto& incoming : effect.incoming)
+            incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
+}
+
 // A complete, non-atomic record of nonzero size: one that units copy.
 bool copied_record(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
@@ -2142,34 +2170,14 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
     if (!changed) return false;
     for (auto& block : function.blocks) {
         std::vector<ValueId> values;
-        auto effect = block.effect;
         for (const auto id : block.values) {
             if (const auto found = before.find(id.value); found != before.end())
                 values.insert(values.end(), found->second.begin(), found->second.end());
             if (!removed.contains(id.value)) values.push_back(id);
         }
-        for (const auto id : values) {
-            auto& value = function.values[id.value];
-            if (value.kind == ValueKind::PointerLoad && !value.effect_output) {
-                ManagedEffect added;
-                added.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
-                added.kind = EffectKind::Operation;
-                added.location = value.location;
-                added.operation = id;
-                value.effect_output = added.id;
-                function.effects.push_back(std::move(added));
-            }
-            if (!value.effect_output) continue;
-            value.effect_input = effect;
-            function.effects[value.effect_output->value].input = effect;
-            effect = *value.effect_output;
-        }
         block.values = std::move(values);
-        block.terminator.effect = effect;
     }
-    for (auto& effect : function.effects)
-        for (auto& incoming : effect.incoming)
-            incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
+    chain_effects(function);
     remove_effectful_values(function, removed);
     return true;
 }
@@ -3070,29 +3078,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
     }
     replacements.apply(function);
     remove_effectful_values(function, removed);
-    for (auto& block : function.blocks) {
-        auto effect = block.effect;
-        for (const auto id : block.values) {
-            auto& value = function.values[id.value];
-            if ((value.kind == ValueKind::Load || value.kind == ValueKind::Store) && !value.effect_output) {
-                ManagedEffect added;
-                added.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
-                added.kind = EffectKind::Operation;
-                added.location = value.location;
-                added.operation = id;
-                value.effect_output = added.id;
-                function.effects.push_back(std::move(added));
-            }
-            if (!value.effect_output) continue;
-            value.effect_input = effect;
-            function.effects[value.effect_output->value].input = effect;
-            effect = *value.effect_output;
-        }
-        block.terminator.effect = effect;
-    }
-    for (auto& effect : function.effects)
-        for (auto& incoming : effect.incoming)
-            incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
+    chain_effects(function);
     if (!vector_cells.empty()) promote_scalar_slots(function, module, vector_cells);
     return true;
 }
@@ -3615,29 +3601,7 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
     }
     replacements.apply(function);
     remove_effectful_values(function, removed);
-    for (auto& block : function.blocks) {
-        auto effect = block.effect;
-        for (const auto id : block.values) {
-            auto& value = function.values[id.value];
-            if (value.kind == ValueKind::PointerLoad && !value.effect_output) {
-                ManagedEffect load;
-                load.id = {static_cast<std::uint32_t>(function.effects.size())};
-                load.kind = EffectKind::Operation;
-                load.location = value.location;
-                load.operation = id;
-                value.effect_output = load.id;
-                function.effects.push_back(std::move(load));
-            }
-            if (!value.effect_output) continue;
-            value.effect_input = effect;
-            function.effects[value.effect_output->value].input = effect;
-            effect = *value.effect_output;
-        }
-        block.terminator.effect = effect;
-    }
-    for (auto& effect : function.effects)
-        for (auto& incoming : effect.incoming)
-            incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
+    chain_effects(function);
     remove_dead_values(function, module, options.floating_environment);
     return true;
 }
