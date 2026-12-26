@@ -45,6 +45,17 @@ global u32 init(u32 n) {
         endif()
     endforeach()
 endif()
+if(TEST_ARCH STREQUAL "powerpc")
+    set(atomic "${CMAKE_CURRENT_LIST_DIR}/../../target/powerpc/codegen/atomics.x")
+    foreach(level O0 O2)
+        execute_process(COMMAND "${CC}" -target powerpc-unknown-linux-gnu -${level}
+                        -ffixed-r11 -ffixed-r7 -fcheck-machine-writes -S "${atomic}" -o -
+                        RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0 OR assembly MATCHES "%r(7|11)[, )\n]")
+            message(FATAL_ERROR "PowerPC atomic loop used reserved storage: ${errors}")
+        endif()
+    endforeach()
+endif()
 set(targets_aarch64 aarch64-none-elf)
 set(targets_x86_64 x86_64-unknown-linux-gnu)
 set(targets_mips mips-unknown-elf)

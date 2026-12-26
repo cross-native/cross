@@ -1705,7 +1705,8 @@ private:
             code.back().uses.push_back(part.falsity);
         }
     }
-    void update(Register to, Register old, Register rhs, mir::AtomicOperation op, B binary, unsigned bits) {
+    void update(Register to, Register old, Register rhs, Register extended,
+                mir::AtomicOperation op, B binary, unsigned bits) {
         using A = mir::AtomicOperation;
         switch (op) {
         case A::Exchange: case A::CompareExchange: copy(to, rhs); return;
@@ -1722,8 +1723,8 @@ private:
                               binary == B::UnsignedDivide || binary == B::UnsignedRemainder;
         if (sign && bits < 32) {
             const auto extension = bits == 8 ? Opcode::Extsb : Opcode::Extsh;
-            define(extension, hard(3), {old});
-            old = hard(3);
+            define(extension, extended, {old});
+            old = extended;
             if (division) define(extension, rhs, {rhs});
         }
         if (division) {
@@ -1750,8 +1751,31 @@ private:
         // Keep the reservation free of spill stores, even when the object
         // and a spill slot share a reservation granule. Loads of the operands
         // may form their addresses in r12.
-        const auto address = hard(11), rhs = hard(10), expected = hard(9), word = hard(8);
-        const auto old = hard(7), next = hard(6), amount = hard(5), status = hard(4);
+        const auto file = register_file(*abi_);
+        const auto binary = static_cast<B>(field(2));
+        const bool extend = !cas && bits < 32 && (binary == B::SignedDivide || binary == B::SignedRemainder ||
+                                                 binary == B::ShiftRightArithmetic);
+        // Preserve each preferred unit unless the model or caller fixed it.
+        std::array<Register, 9> temps{};
+        const bool needed[] = {true, true, cas, true, true, true, bits < 32, cas, extend};
+        auto busy = file.reserved;
+        for (unsigned i = 0; i < temps.size(); ++i) {
+            if (!needed[i] || busy.contains(11 - i)) continue;
+            temps[i] = hard(11 - i);
+            busy.insert(11 - i);
+        }
+        for (unsigned i = 0; i < temps.size(); ++i) {
+            if (!needed[i] || temps[i].id) continue;
+            unsigned reg = 3;
+            while (reg < 32 && (reg == 12 || reg == 13 || busy.contains(reg))) ++reg;
+            if (reg == 32) {
+                diagnostics_.error(item.location, "PowerPC atomic loop has too few unreserved general registers");
+                return;
+            }
+            temps[i] = hard(reg);
+            busy.insert(reg);
+        }
+        const auto [address, rhs, expected, word, old, next, amount, status, extended] = temps;
         block_ = &before;
         copy(address, item.uses[0]);
         const auto input = item.uses[cas ? 2 : 1];
@@ -1789,7 +1813,7 @@ private:
             block_ = &write;
             constant(status, 1);
         }
-        update(next, old, rhs, op, static_cast<B>(field(2)), bits);
+        update(next, old, rhs, extended, op, binary, bits);
         if (bits < 32) {
             // Insert only the changed bits of the selected lane.
             define(Opcode::Xor, next, {next, old});
