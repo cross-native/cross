@@ -26,8 +26,23 @@ for level in ("-Os", "-Oz"):
     assert re.search(r"pushq\s+\$-2\n\s+popq\s+%rsi", body(text, "negative_call")), text
     assert "pushq" not in body(text, "zero_extended"), text
     assert body(text, "choose_error").count("error_code@TPOFF") == 1, text
+    fields = body(text, "clustered")
+    assert len(re.findall(r"\b4\d{3}\(%", fields)) <= 3, fields
+    assert re.search(r"-\d+\(%", fields), fields
+    view = body(text, "consume_view")
+    assert "read_view" in view and re.search(r"jmp\w*\s+finish_view", view), view
+    assert len(re.findall(r"\b[34]\d{3}\(", view)) <= 2, view
     obj = directory / (level[1:] + ".o")
     exe = obj.with_suffix("")
-    subprocess.run([*args, "-g", "-c", "-o", obj], check=True)
-    subprocess.run([cxx, "-no-pie", source.with_suffix(".cpp"), obj, "-o", exe], check=True)
-    subprocess.run([exe], check=True)
+    # Leave just two free registers for the values crossing feed.
+    pressure = ["-ffixed-" + r for r in ("rbx", "rbp", "r12", "r13", "r14", "r15",
+                                          "rcx", "rdx", "r8", "r9")]
+    # The second word of the return must be captured before the new base.
+    packed = subprocess.check_output([*args, *pressure, "-S", "-o", "-"], text=True)
+    result = body(packed, "consume_view").split("read_view", 1)[1]
+    offset = re.search(r"\b[34]\d{3}\b", result)
+    assert offset and "%rdx" in result[:offset.start()], result
+    for flags in (["-g"], pressure, [*pressure, "-g"]):
+        subprocess.run([*args, *flags, "-c", "-o", obj], check=True)
+        subprocess.run([cxx, "-no-pie", source.with_suffix(".cpp"), obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)

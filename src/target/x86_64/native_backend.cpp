@@ -12276,6 +12276,75 @@ private:
                  instruction.opcode == Opcode::AggregateParameter));
     }
 
+    using Additions = std::unordered_map<const machine::Instruction*, std::vector<machine::Instruction>>;
+
+    // A new operation can require scratch even when all its operands are
+    // virtual. Keep incoming captures together (some inputs are implicit)
+    // and wait for every explicit fixed input or result to be consumed.
+    struct InsertionPoints {
+        std::vector<const machine::Instruction*> after_definition;
+        std::optional<std::size_t> entry;
+        bool before_entry_terminator{};
+    };
+
+    InsertionPoints insertion_points() const {
+        InsertionPoints points;
+        points.after_definition.resize(current_.virtual_registers.size());
+        // The stack pointer is never a scratch register.
+        const auto stack = find_register_view("rsp")->storage_id;
+        const auto unit = [stack](machine::Register reg) -> std::optional<std::size_t> {
+            if (reg.kind == machine::RegisterKind::Physical && reg.id != stack) return reg.id;
+            return {};
+        };
+        const auto live = native::compute_liveness(current_, flags_storage.value + 1, unit, phi_instruction);
+        for (const auto& block : current_.blocks) {
+            const machine::Instruction* anchor = nullptr;
+            const auto& code = block.instructions;
+            native::walk_liveness(block, live.blocks[live.index(block.id)], unit, phi_instruction,
+                [&](std::size_t i, const auto& before, const auto& after) {
+                    const auto& op = code[i];
+                    if (block.id == current_.entry) {
+                        if (i + 1 == code.size())
+                            points.before_entry_terminator = before == native::LiveSet{} &&
+                                (!i || (!code[i - 1].must_tail && !code[i - 1].tail_transfer));
+                        if (!phi_instruction(op) && !parameter_instruction(op)) {
+                            points.entry.reset();
+                            if (before == native::LiveSet{}) points.entry = i;
+                        }
+                    }
+                    if (i + 1 == code.size() || op.tail_transfer || op.must_tail) {
+                        anchor = nullptr;
+                    } else {
+                        const auto& next = code[i + 1];
+                        // Delay only across captures. A general instruction
+                        // may already use the value we want to replace.
+                        if (!parameter_instruction(next)) {
+                            if (after == native::LiveSet{}) anchor = &op;
+                            else if (next.kind != machine::InstructionKind::Copy ||
+                                     next.uses.size() != 1 || !unit(next.uses.front())) anchor = nullptr;
+                        }
+                    }
+                    if (op.defs.size() == 1 && op.defs.front().kind == machine::RegisterKind::Virtual)
+                        points.after_definition[op.defs.front().id] = anchor;
+                });
+        }
+        return points;
+    }
+
+    void insert_after(Additions& additions) {
+        if (additions.empty()) return;
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
+            for (auto& op : block.instructions) {
+                code.push_back(std::move(op));
+                if (const auto found = additions.find(&op); found != additions.end())
+                    std::move(found->second.begin(), found->second.end(), std::back_inserter(code));
+            }
+            block.instructions = std::move(code);
+        }
+    }
+
     static unsigned parameter_index(const machine::Instruction& instruction) {
         if (instruction.source_parameter) return *instruction.source_parameter;
         return static_cast<unsigned>(
@@ -12791,6 +12860,9 @@ private:
             }
         }
 
+        if (counts.empty()) return;
+        const auto position = insertion_points().entry;
+        if (!position) return;
         std::unordered_map<std::uint32_t, machine::Register> cached_high;
         std::vector<machine::Instruction> materializers;
         for (const auto& [constant_id, count] : counts) {
@@ -12852,15 +12924,8 @@ private:
             }
         }
         auto& entry = current_.blocks[current_.entry.value];
-        const auto position = std::find_if(
-            entry.instructions.begin(), entry.instructions.end(),
-            [](const machine::Instruction& instruction) {
-                return instruction.opcode != Opcode::Phi &&
-                       instruction.opcode != Opcode::Fphi &&
-                       instruction.opcode != Opcode::Vphi;
-            });
         entry.instructions.insert(
-            position,
+            entry.instructions.begin() + static_cast<std::ptrdiff_t>(*position),
             std::make_move_iterator(materializers.begin()),
             std::make_move_iterator(materializers.end()));
     }
@@ -13116,6 +13181,9 @@ private:
                 }
             }
         }
+        if (counts.empty()) return;
+        const auto position = insertion_points().entry;
+        if (!position) return;
         for (const auto& [bits, count] : counts) {
             if (count < 2) continue;
             const auto found = std::find_if(
@@ -13174,14 +13242,8 @@ private:
                 Opcode::Vbswap16Mask, instruction_found->location);
             materialize.defs.push_back(mask);
             auto& entry = current_.blocks[current_.entry.value];
-            const auto position = std::find_if(
-                entry.instructions.begin(), entry.instructions.end(),
-                [](const machine::Instruction& instruction) {
-                    return instruction.opcode != Opcode::Phi &&
-                           instruction.opcode != Opcode::Fphi &&
-                           instruction.opcode != Opcode::Vphi;
-                });
-            entry.instructions.insert(position, std::move(materialize));
+            entry.instructions.insert(entry.instructions.begin() + static_cast<std::ptrdiff_t>(*position),
+                                      std::move(materialize));
         }
     }
 
@@ -14910,6 +14972,8 @@ private:
             }
         }
         if (requests.empty()) return;
+        const auto points = insertion_points();
+        if (!points.before_entry_terminator) return;
 
         const auto create_vector_temporary =
             [&](machine::IntegerMode mode, SourceLocation location) {
@@ -14980,9 +15044,7 @@ private:
         }
 
         std::unordered_map<std::uint64_t, machine::Register> biased_values;
-        std::unordered_map<std::uint32_t,
-                           std::vector<machine::Instruction>>
-            biases_after_definition;
+        Additions biases_after_definition;
         std::vector<machine::Instruction> entry_biases;
         const auto signed_comparison = [](Opcode opcode) {
             switch (opcode) {
@@ -15043,7 +15105,8 @@ private:
                      is_indexed_load(right_definition->second.opcode)) ||
                     (right_splat &&
                      is_indexed_load(left_definition->second.opcode));
-                if (!canonical) continue;
+                if (!canonical || !points.after_definition[instruction.uses[0].id] ||
+                    !points.after_definition[instruction.uses[1].id]) continue;
 
                 const auto shape = instruction.operands.back();
                 const auto bias_value =
@@ -15072,7 +15135,7 @@ private:
                             definition.block == current_.entry.value) {
                             entry_biases.push_back(std::move(bias));
                         } else {
-                            biases_after_definition[source.id].push_back(
+                            biases_after_definition[points.after_definition[source.id]].push_back(
                                 std::move(bias));
                         }
                         return result;
@@ -15108,30 +15171,7 @@ private:
             }
         }
 
-        if (!biases_after_definition.empty()) {
-            for (auto& block : current_.blocks) {
-                std::vector<machine::Instruction> rewritten;
-                rewritten.reserve(block.instructions.size());
-                for (auto& instruction : block.instructions) {
-                    std::optional<std::uint32_t> definition;
-                    if (instruction.defs.size() == 1 &&
-                        instruction.defs.front().kind ==
-                            machine::RegisterKind::Virtual) {
-                        definition = instruction.defs.front().id;
-                    }
-                    rewritten.push_back(std::move(instruction));
-                    if (!definition) continue;
-                    const auto found =
-                        biases_after_definition.find(*definition);
-                    if (found == biases_after_definition.end()) continue;
-                    rewritten.insert(
-                        rewritten.end(),
-                        std::make_move_iterator(found->second.begin()),
-                        std::make_move_iterator(found->second.end()));
-                }
-                block.instructions = std::move(rewritten);
-            }
-        }
+        insert_after(biases_after_definition);
 
         auto& entry = current_.blocks[current_.entry.value];
         const auto position = entry.instructions.empty()
@@ -16541,6 +16581,101 @@ private:
         native::discard_debug_values(current_, rescaled);
     }
 
+    // A disp32 costs three bytes more than a disp8 at each use. For a
+    // cluster of far fields form one nearby base. Leave room for the LEA
+    // and a save/restore pair even if some addresses fold away later.
+    void group_far_offsets() {
+        using Kind = machine::InstructionKind;
+        constexpr unsigned minimum = 8;
+        struct Access {
+            std::int64_t displacement;
+            machine::Instruction* instruction;
+        };
+        struct Base {
+            const machine::Instruction* definition{};
+            unsigned definitions{};
+            std::vector<Access> accesses;
+        };
+        std::vector<Base> bases(current_.virtual_registers.size());
+        for (auto& block : current_.blocks) {
+            for (auto& op : block.instructions) {
+                for (auto def : op.defs) {
+                    if (def.kind != machine::RegisterKind::Virtual) continue;
+                    auto& base = bases[def.id];
+                    base.definition = &op;
+                    ++base.definitions;
+                }
+                if (op.kind != Kind::Target || op.patch || op.uses.empty() || op.operands.size() < 2) continue;
+                const auto source = op.uses.front();
+                if (source.kind != machine::RegisterKind::Virtual || source.mode != machine::i64 ||
+                    op.operands.front() != register_operand(source)) continue;
+                std::size_t operands = 0;
+                switch (decode_opcode(op.opcode)) {
+                case Opcode::PointerLoad: case Opcode::FpointerLoad: operands = 2; break;
+                case Opcode::PointerStore: case Opcode::FpointerStore: operands = 3; break;
+                case Opcode::IndexedLoad: case Opcode::FindexedLoad: operands = 4; break;
+                case Opcode::IndexedStore: case Opcode::FindexedStore: operands = 5; break;
+                case Opcode::AddImm:
+                    if (op.defs.size() == 1 && op.defs.front().mode == machine::i64 &&
+                        !op.has_side_effects) operands = 2;
+                    break;
+                default: break;
+                }
+                if (op.operands.size() != operands) continue;
+                const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands.back());
+                if (!imm || imm->mode != machine::i64) continue;
+                const auto d = static_cast<std::int64_t>(imm->value);
+                if (std::in_range<std::int8_t>(d) || !std::in_range<std::int32_t>(d)) continue;
+                bases[source.id].accesses.push_back({d, &op});
+            }
+        }
+        std::optional<InsertionPoints> points;
+        Additions additions;
+        for (auto& base : bases) {
+            auto& group = base.accesses;
+            if (group.size() < minimum || base.definitions != 1) continue;
+            const auto& def = *base.definition;
+            if ((def.kind != Kind::Target && def.kind != Kind::Copy) || def.patch ||
+                def.defs.size() != 1 || def.opcode == Opcode::Phi) continue;
+            const auto source = def.defs.front();
+            if (!points) points = insertion_points();
+            const auto* anchor = points->after_definition[source.id];
+            if (!anchor) continue;
+            std::ranges::sort(group, {}, &Access::displacement);
+            for (std::size_t first = 0, end = 0; first + minimum <= group.size();) {
+                while (end < group.size() && group[end].displacement - group[first].displacement < 256) ++end;
+                if (end - first < minimum) {
+                    ++first;
+                    continue;
+                }
+                // Keep the median at zero when both ends still fit.
+                const auto center = std::clamp(group[first + (end - first) / 2].displacement,
+                    group[end - 1].displacement - 127, group[first].displacement + 128);
+                const auto nearby = integer_temporary(machine::i64, def.location);
+                auto address = target_instruction(Opcode::AddImm, def.location);
+                address.inline_site = def.inline_site;
+                address.uses = {source};
+                address.defs = {nearby};
+                address.operands = {register_operand(source),
+                    immediate_operand(static_cast<std::uint64_t>(center), 0, machine::i64, true)};
+                additions[anchor].push_back(std::move(address));
+                for (; first < end; ++first) {
+                    auto& op = *group[first].instruction;
+                    op.uses.front() = nearby;
+                    op.operands.front() = register_operand(nearby);
+                    const auto delta = group[first].displacement - center;
+                    if (!delta && op.opcode == Opcode::AddImm) {
+                        op.opcode = Opcode::Reinterpret;
+                        op.operands.pop_back();
+                    } else {
+                        op.operands.back() = immediate_operand(static_cast<std::uint64_t>(delta), 0, machine::i64, true);
+                    }
+                }
+            }
+        }
+        insert_after(additions);
+    }
+
     void fold_indexed_memory_addresses() {
         if (!options_.combine_addresses) return;
         const auto keep = call_live_addresses();
@@ -16875,6 +17010,8 @@ private:
         }
         fold_indexed_base_offsets(keep);
         if (options_.optimize_for != OptimizationGoal::Speed) fold_address_index_offsets();
+        if (optimizing_for_size(options_) && allocates_registers() && current_.labels.empty() &&
+            !hir_.function(current_.source).naked) group_far_offsets();
     }
 
     // The constant part of a formed address's index becomes LEA's displacement.
