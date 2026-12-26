@@ -541,6 +541,19 @@ RegisterCandidate candidate_for(const AllocationValue& value, std::uint32_t firs
 
 enum class DegreeOrder { Endpoints, Density, Traffic };
 
+// What the values that hold a register weigh together.
+struct Occupants {
+    std::uint64_t weight{}, split_weight{};
+    bool any{}, unspillable{}, unsplit{};
+    void add(const Occupants& other) {
+        weight += other.weight;
+        split_weight += other.split_weight;
+        any |= other.any;
+        unspillable |= other.unspillable;
+        unsplit |= other.unsplit;
+    }
+};
+
 std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy,
     const AllocationProblem& problem, DegreeOrder priority = DegreeOrder::Endpoints,
@@ -553,6 +566,10 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const auto candidate = [&](std::uint32_t id, std::uint32_t first) {
         return candidate_for(problem.values[id], first);
     };
+    // The whole view that each assigned value holds.
+    std::vector<RegisterCandidate> views(count);
+    for (std::uint32_t id = 0; id < count; ++id)
+        if (assignments[id]) views[id] = candidate(id, assignments[id]->value);
     const auto save_units = policy.price_register_saves ? file.units.size() : 0;
     DenseSet fixed_saves(save_units), saves(save_units);
     std::vector<unsigned> holders(save_units);
@@ -572,15 +589,16 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         });
     };
     if (policy.price_register_saves) for (std::uint32_t id = 0; id < count; ++id)
-        if (assignments[id]) update_saves(candidate(id, assignments[id]->value), true);
+        if (assignments[id]) update_saves(views[id], true);
     DenseSet rejected_saves(save_units);
     const auto assign = [&](std::uint32_t id, std::optional<RegisterCandidate> color) {
-        if (policy.price_register_saves && assignments[id]) update_saves(candidate(id, assignments[id]->value), false);
+        if (policy.price_register_saves && assignments[id]) update_saves(views[id], false);
         if (policy.price_register_saves && color) update_saves(*color, true);
+        if (color) views[id] = candidate(id, color->first);
         assignments[id] = color ? std::optional(machine::PhysicalRegisterId{color->first}) : std::nullopt;
     };
     const auto held = [&](std::uint32_t id, RegisterCandidate color) {
-        return assignments[id] && file.overlaps(candidate(id, assignments[id]->value), color);
+        return assignments[id] && file.overlaps(views[id], color);
     };
     const auto fresh_save_cost = [&](RegisterCandidate color) -> std::uint64_t {
         std::uint64_t cost = 0;
@@ -725,7 +743,31 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const auto color_value = [&](std::uint32_t id, std::vector<std::uint32_t>& evicted) {
         const auto& value = problem.values[id];
         if (!value.active || assignments[id]) return;
+        // One walk over the neighbors answers for every color: which of
+        // them cover each unit, and which start there.
+        std::vector<Occupants> covering, starting;
+        const auto settle = [&] {
+            covering.assign(file.units.size(), {});
+            starting.assign(file.units.size(), {});
+            for (auto other : value.neighbors) if (assignments[other]) {
+                const auto& neighbor = problem.values[other];
+                const Occupants occupant{neighbor.weight, neighbor.split_weight, true,
+                                         neighbor.unspillable, !neighbor.split_weight};
+                file.each_unit(views[other], [&](unsigned unit) { covering[unit].add(occupant); });
+                starting[views[other].first].add(occupant);
+            }
+        };
+        settle();
+        const auto occupants = [&](RegisterCandidate color) {
+            auto result = covering[color.first];
+            for (unsigned unit = color.first + 1U; unit < color.first + unsigned(color.count); ++unit)
+                result.add(starting[unit]);
+            return result;
+        };
         const auto& colors = value.candidates;
+        // The accesses with which calls split it in each color, if they do.
+        std::vector<std::optional<std::uint64_t>> splits(file.units.size());
+        for (auto color : colors) if (split(id, color)) splits[color.first] = split_cost(id, color);
         std::vector<RegisterCandidate> preferred;
         const auto append = [&](std::uint32_t first) {
             const auto at = std::find_if(colors.begin(), colors.end(), [&](auto color) { return color.first == first; });
@@ -733,32 +775,29 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         };
         const auto append_affinity = [&](bool volatile_color) {
             for (auto other : value.affinities) {
-                if (assignments[other] && split(id, candidate(id, assignments[other]->value)) == volatile_color) append(assignments[other]->value);
+                if (assignments[other] && splits[assignments[other]->value].has_value() == volatile_color) append(assignments[other]->value);
             }
         };
         // A partner's color comes before the endpoints of partners without
         // one, which may still take the color this value takes.
-        for (auto first : value.endpoints) if (!split(id, candidate(id, first))) append(first);
+        for (auto first : value.endpoints) if (!splits[first]) append(first);
         append_affinity(false);
         for (auto other : value.affinities) {
             if (assignments[other]) continue;
-            for (auto first : problem.values[other].endpoints) if (!split(id, candidate(id, first))) append(first);
+            for (auto first : problem.values[other].endpoints) if (!splits[first]) append(first);
         }
-        for (auto color : colors) if (!split(id, color)) append(color.first);
+        for (auto color : colors) if (!splits[color.first]) append(color.first);
         append_affinity(true);
         std::vector<RegisterCandidate> split_colors;
-        for (auto color : colors) if (split(id, color)) split_colors.push_back(color);
-        if (policy.split_cost) {
-            std::stable_sort(split_colors.begin(), split_colors.end(), [&](auto x, auto y) {
-                return split_cost(id, x) < split_cost(id, y);
-            });
-        }
+        for (auto color : colors) if (splits[color.first]) split_colors.push_back(color);
+        if (policy.split_cost)
+            std::ranges::stable_sort(split_colors, {}, [&](auto color) { return *splits[color.first]; });
         for (auto color : split_colors) append(color.first);
         const auto splits_partner = [&](RegisterCandidate color) {
             return std::any_of(value.backedges.begin(), value.backedges.end(), [&](auto other) {
                 return problem.values[other].active && !assignments[other] &&
                     std::find(value.neighbors.begin(), value.neighbors.end(), other) == value.neighbors.end() &&
-                    (hard(other, color) || (split(other, color) && !split(id, color)) || conflict(other, color));
+                    (hard(other, color) || (split(other, color) && !splits[color.first]) || conflict(other, color));
             });
         };
         if (policy.price_register_saves || policy.encoding_cost || !problem.copies_of[id].empty() || !value.backedges.empty() ||
@@ -766,13 +805,13 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
             const auto move_bytes = policy.copy_move_bytes ? policy.copy_move_bytes(id) : 0;
             const bool compare_splits = policy.cheaper_split && !value.calls.empty() &&
                 std::ranges::any_of(split_colors, [&](auto color) {
-                    return !hard(id, color) && !conflict(id, color) && policy.cheaper_split(id, color);
+                    return !hard(id, color) && !occupants(color).any && policy.cheaper_split(id, color);
                 });
             const auto cost = [&](RegisterCandidate color) {
                 const bool tied = std::any_of(value.destructive.begin(), value.destructive.end(),
                     [&](auto other) { return assignments[other] == machine::PhysicalRegisterId{color.first}; });
                 const auto traffic = policy.price_register_saves
-                    ? split_cost(id, color) + fresh_save_cost(color) : 0;
+                    ? splits[color.first].value_or(0) + fresh_save_cost(color) : 0;
                 const bool shares_affinity = policy.encoding_cost && std::any_of(
                     value.affinities.begin(), value.affinities.end(), [&](auto other) {
                         return assignments[other] == machine::PhysicalRegisterId{color.first};
@@ -784,7 +823,7 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                     : static_cast<std::uint64_t>(closes_cycle(id, color));
                 // Prefer an intact volatile or already paid color. Only
                 // a cheap call split can outrank opening another save.
-                const auto rank = split(id, color)
+                const auto rank = splits[color.first]
                     ? (compare_splits && policy.cheaper_split(id, color) ? 1 : 3)
                     : (compare_splits && fresh_save_cost(color) ? 2 : 0);
                 return std::tuple{rank, -static_cast<std::int64_t>(endpoint_rank(value, color.first)),
@@ -798,61 +837,58 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
             std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
             for (std::size_t i = 0; i < ranked.size(); ++i) preferred[i] = ranked[i].second;
         }
-        auto selected = std::find_if(preferred.begin(), preferred.end(), [&](auto color) { return !hard(id, color) && !conflict(id, color); });
+        auto selected = std::find_if(preferred.begin(), preferred.end(), [&](auto color) { return !hard(id, color) && !occupants(color).any; });
         if (selected == preferred.end() && policy.evict && evictions < 4 * count + 64) {
             auto lightest = value.weight;
             for (auto at = preferred.begin(); at != preferred.end(); ++at) {
-                std::uint64_t weight = 0;
-                bool occupied = false;
-                for (auto other : value.neighbors) if (held(other, *at)) {
-                    if (problem.values[other].unspillable) { weight = value.weight; break; }
-                    weight += problem.values[other].weight; occupied = true;
+                const auto there = occupants(*at);
+                if (there.any && !there.unspillable && there.weight < lightest && !hard(id, *at)) {
+                    lightest = there.weight;
+                    selected = at;
                 }
-                if (occupied && weight < lightest && !hard(id, *at)) { lightest = weight; selected = at; }
             }
             if (selected != preferred.end()) {
                 ++evictions;
                 for (auto other : value.neighbors) if (held(other, *selected)) {
                     assign(other, std::nullopt); evicted.push_back(other);
                 }
+                settle();
             }
         }
         // A value that its color would split takes a color that its calls
         // split less, or not at all, from neighbors that also cross calls
         // and whose splits weigh less in total; they take other colors.
         if (selected != preferred.end() && policy.evict_splits && value.split_weight &&
-            split(id, *selected) && evictions < 4 * count + 64) {
-            auto lightest = split_cost(id, *selected);
-            auto taken = preferred.end();
+            splits[selected->first] && evictions < 4 * count + 64) {
+            auto lightest = *splits[selected->first];
+            auto better = preferred.end();
             for (auto at = preferred.begin(); at != preferred.end(); ++at) {
-                const auto split_accesses = split_cost(id, *at);
+                const auto split_accesses = splits[at->first].value_or(0);
                 if (split_accesses >= lightest || hard(id, *at)) continue;
-                std::uint64_t weight = split_accesses;
-                bool movable = true;
-                for (auto other : value.neighbors) if (held(other, *at)) {
-                    const auto& holder = problem.values[other];
-                    if (holder.unspillable || !holder.split_weight) { movable = false; break; }
-                    weight += holder.split_weight;
+                const auto there = occupants(*at);
+                const auto weight = split_accesses + there.split_weight;
+                if (!there.unspillable && !there.unsplit && weight < lightest) {
+                    lightest = weight;
+                    better = at;
                 }
-                if (movable && weight < lightest) { lightest = weight; taken = at; }
             }
-            if (taken != preferred.end()) {
+            if (better != preferred.end()) {
                 ++evictions;
-                for (auto other : value.neighbors) if (held(other, *taken)) {
+                for (auto other : value.neighbors) if (held(other, *better)) {
                     assign(other, std::nullopt); evicted.push_back(other);
                 }
-                selected = taken;
+                selected = better;
             }
         }
         if (selected == preferred.end()) return;
         // A cold value can span a hot call without being used in its loop.
         // In the traffic trial, leave it in its home if saving and restoring
         // the register at every call costs more than its actual accesses.
-        if (!traffic.empty() && !value.unspillable && split_cost(id, *selected) > traffic[id]) return;
+        if (!traffic.empty() && !value.unspillable && splits[selected->first].value_or(0) > traffic[id]) return;
         assign(id, *selected);
         // Reserve a selected endpoint for the connected part of its copy
         // web before an unrelated range can take it.
-        if (!split(id, *selected) && std::ranges::any_of(value.ranked_endpoints, [&](const auto& endpoint) {
+        if (!splits[selected->first] && std::ranges::any_of(value.ranked_endpoints, [&](const auto& endpoint) {
                 return endpoint.unit == selected->first && endpoint.reserve_affinities;
             })) {
             std::vector<std::uint32_t> connected{id};
@@ -880,7 +916,7 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         for (auto other : value.backedges) {
             if (!problem.values[other].active || assignments[other] || hard(other, *selected) ||
                 std::find(problem.values[other].candidates.begin(), problem.values[other].candidates.end(), *selected) == problem.values[other].candidates.end() ||
-                (split(other, *selected) && !split(id, *selected)) ||
+                (split(other, *selected) && !splits[selected->first]) ||
                 std::find(value.neighbors.begin(), value.neighbors.end(), other) != value.neighbors.end() || conflict(other, *selected)) continue;
             assign(other, *selected);
         }
