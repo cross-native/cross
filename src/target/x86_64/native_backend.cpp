@@ -29077,7 +29077,7 @@ private:
     // additionally need the correct extension of the input.
     bool memory_update(const machine::Function& function, machine::Instruction& store,
                        const machine::Instruction& alu, const std::optional<IntegerLoad>& input,
-                       bool flags_live) const {
+                       bool flags_live, const native::LiveSet& after) const {
         using O = Opcode;
         const bool symbolic = store.opcode != O::ScalarPointerStore;
         if (store.uses.size() != (symbolic ? 1U : 2U) ||
@@ -29114,12 +29114,24 @@ private:
             form = SimdSelection::alu_form(operation, bits);
             source = register_operand(dest);
         } else {
-            if (!input || input->bits != bits || input->address != address || input->result != dest.id ||
+            if (!input || input->bits != bits || input->address != address ||
                 alu.operands.back() != register_operand(dest) || alu.operands.size() > 2 ||
                 (width != bits && flags_live)) return false;
+            // The load may be the nondestructive input. In that case both
+            // its register and the sum must die, and the old destination
+            // must still hold the other input.
+            const bool reverse = input->result != dest.id;
+            if (reverse) {
+                const auto* src = std::get_if<machine::RegisterOperand>(&alu.operands.front());
+                if (!optimizing_for_size(options_) || alu.operands.size() != 2 ||
+                    !src || register_unit(function, src->value) != input->result ||
+                    after.contains(input->result) || base == input->result) return false;
+            }
             for (const auto operation : {O::Add, O::Sub, O::And, O::Or, O::Xor, O::Neg, O::Not,
                                          O::Shl, O::ShrS, O::ShrU}) {
                 if (alu.opcode != SimdSelection::alu_form(operation, width)) continue;
+                if (reverse && operation != O::Add && operation != O::Or &&
+                    operation != O::And && operation != O::Xor) return false;
                 if (width != bits && (operation == O::ShrS || (operation == O::ShrU && input->sign_extended)))
                     return false;
                 if (operation == O::Shl || operation == O::ShrU || operation == O::ShrS) {
@@ -29138,7 +29150,11 @@ private:
             if (alu.opcode == SimdSelection::step_form(width, false))
                 form = SimdSelection::step_form(bits, false);
             if (form == O::Invalid) return false;
-            if (alu.operands.size() == 2) {
+            if (reverse) {
+                auto reg = dest;
+                reg.mode = machine::IntegerMode(bits);
+                source = register_operand(reg);
+            } else if (alu.operands.size() == 2) {
                 source = alu.operands.front();
                 if (auto* reg = std::get_if<machine::RegisterOperand>(&*source)) {
                     if (reg->value.kind != machine::RegisterKind::Physical || reg->value.id == dest.id) return false;
@@ -29328,7 +29344,7 @@ private:
                     if (removed[j]) continue;
                     const auto input = j && !removed[j - 1] && !code[j].may_load
                         ? integer_load(function, code[j - 1]) : std::nullopt;
-                    if (memory_update(function, op, code[j], input, flags_live)) {
+                    if (memory_update(function, op, code[j], input, flags_live, after[i])) {
                         if (input) {
                             op.may_trap |= code[j - 1].may_trap;
                             discard(j - 1);

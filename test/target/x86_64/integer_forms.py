@@ -23,6 +23,9 @@ def body(text, name):
 
 for level in ("-Os", "-Oz", "-O2", "-O3"):
     code = assembly(level)
+    if level in ("-Os", "-Oz"):
+        assert re.search(r"\taddw\s+%\w+, .*\(%", body(code, "add_word")), body(code, "add_word")
+        assert not re.search(r"\taddw\s+%\w+, .*\(%", body(code, "sum_word")), body(code, "sum_word")
     assert "andl" in body(code, "low_mask"), body(code, "low_mask")
     for name, op in (("signed_below", "cmpb"), ("above_word", "cmpw"), ("add_three", "addw")):
         assert re.search(rf"\t{op}\s+[^\n]*\(%", body(code, name)), body(code, name)

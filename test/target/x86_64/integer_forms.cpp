@@ -11,6 +11,9 @@ struct Fields {
     int32_t step;
 };
 extern "C" {
+void add_word(int16_t*, int16_t);
+int16_t sum_word(int16_t*, int16_t);
+int old_word(int16_t*, int16_t);
 uint64_t low_mask(uint64_t);
 bool high_bit(uint64_t);
 int signed_below(int8_t*);
@@ -80,6 +83,11 @@ void wide_literal(Fields*);
 }
 
 int main() {
+    int16_t total = -241;
+    add_word(&total, 314);
+    assert(total == 73);
+    assert(sum_word(&total, -415) == -342 && total == -342);
+    assert(old_word(&total, 311) == -342 && total == -31);
     assert(low_mask(~0ULL) == 0xfffffffcULL);
     assert(low_mask(0x7fffffff1234567bULL) == 0x12345678ULL);
     assert(!high_bit(0xffffffff7fffffffULL) && high_bit(0x80000000ULL));

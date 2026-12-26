@@ -198,3 +198,14 @@ global void add_three(in i16 *p) { *p += 3; }
 
 global u64 low_mask(in u64 x) { return x & 4294967292u64; }
 global bool high_bit(in u64 x) { return (x & 2147483648u64) != 0u64; }
+
+global void add_word(in i16 *p, in i16 n) { *p += n; }
+global i16 sum_word(in i16 *p, in i16 n) {
+    *p += n;
+    return *p;
+}
+global i32 old_word(in i16 *p, in i16 n) {
+    i32 old = *p;
+    *p += n;
+    return old;
+}
