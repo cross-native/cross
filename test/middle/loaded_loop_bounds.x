@@ -139,7 +139,32 @@ global u32 sum_guarded(in const u32 *src, in const u32 *n, in u32 limit) {
     return sum;
 }
 
+// The store can change the next bound. The index itself cannot wrap.
+[[noinline]] global i32 ascending(in i32 *data, in const i32 *limit) {
+    i32 i = -2;
+    for (; i < *limit; i += 2) data[i] -= 3;
+    return i;
+}
+
+[[noinline]] global void descending(in i32 *data, in const i32 *limit) {
+    i32 i = 4;
+    do {
+        data[i] += 3;
+        i -= 2;
+    } while (i > *limit);
+}
+
 global i32 test_entry() {
+    i32 values[8] = {3, 0, 5, 0, 1, 0, 2, 0};
+    if (ascending(values + 2, values + 2) != 2 ||
+        values[0] != 0 || values[2] != 2 || values[4] != 1) return 15;
+    if (ascending(values + 2, values) != 0 || values[0] != -3) return 16;
+    if (ascending(values + 2, values) != -2 || values[0] != -3) return 17;
+    descending(values + 2, values + 4);
+    if (values[6] != 5 || values[4] != 4 || values[2] != 2) return 18;
+    descending(values + 2, values);
+    if (values[6] != 8 || values[4] != 7 || values[2] != 5 || values[0] != 0) return 19;
+
     struct Buffer p;
     u64 dst[64];
     for (u32 i = 0; i < 64; ++i) p.source[i] = i + 1;

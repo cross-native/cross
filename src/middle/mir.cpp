@@ -30026,6 +30026,79 @@ bool reduce_affine_address_inductions(
         definition_blocks = value_definition_blocks(function);
         return true;
     };
+    // A reloaded bound or a latch test need not prove a trip count.
+    // The signed step itself cannot wrap. Carry its sign-extended value
+    // and leave the comparison and any live-outs in the original width.
+    const auto widen_signed_index = [&](const CanonicalLoop& loop, ValueId id,
+                                        const IndexInduction& induction) {
+        const auto& phi = function.values[id.value];
+        const auto& update = function.values[induction.update.value];
+        const auto wide = *hir_module.builtin(BuiltinType::Iptr);
+        if (type_bits(hir_module, phi.type) != 32 || update.kind != ValueKind::Binary ||
+            update.type != phi.type || update.operands[0] != id ||
+            function.values[update.operands[1].value].type != phi.type ||
+            !invariant(loop, update.operands[1]) || !definition_blocks[induction.update.value] ||
+            subtarget.integer_operation_instructions(CostedIntegerOperation::Add,
+                {64, true, static_cast<std::uint64_t>(induction.step), true}) != 1)
+            return false;
+        const UseLists users(function);
+        std::vector<ValueId> views;
+        bool paid = false;
+        for (const auto& use : users.uses(id)) {
+            if (!use.user || use.kind != UseKind::Operand) continue;
+            const auto& view = function.values[use.user->value];
+            if (view.kind != ValueKind::Cast || view.cast != CastOperation::SignExtend ||
+                view.type != wide) continue;
+            views.push_back(view.id);
+            for (const auto& read : users.uses(view.id)) {
+                if (!read.user || read.index != 1 || read.kind != UseKind::Operand ||
+                    !loop.blocks.contains(read.block.value) ||
+                    !dominators.dominates(read.block, induction.latch)) continue;
+                const auto& address = function.values[read.user->value];
+                if (address.kind != ValueKind::IndexedAddress && address.kind != ValueKind::IndexedLoad)
+                    continue;
+                const auto element = hir_module.type(function.values[address.operands[0].value].type).pointee;
+                if (element && subtarget.integer_operation_instructions(CostedIntegerOperation::SignExtend,
+                        {32, true, {}, true, storage_size(hir_module, *element, target)})) paid = true;
+            }
+        }
+        if (!paid) return false;
+
+        auto counter = phi;
+        auto step = update;
+        const auto extend = [&](ValueId input) {
+            auto cast = make_cast(function, hir_module, wide, CastOperation::SignExtend, input);
+            cast.location = counter.location;
+            const auto result = append(std::move(cast));
+            function.blocks[loop.preheader.value].values.push_back(result);
+            return result;
+        };
+        const auto initial = extend(induction.initial);
+        const auto delta = extend(step.operands[1]);
+        counter.type = wide;
+        const auto index = append(std::move(counter));
+        step.type = wide;
+        step.operands = {index, delta};
+        const auto next = append(std::move(step));
+        function.values[index.value].incoming = {{loop.preheader, initial}, {induction.latch, next}};
+        auto& header = function.blocks[loop.header.value].values;
+        std::ranges::replace(header, id, index);
+        header.insert(std::ranges::find_if(header, [&](ValueId v) {
+            return function.values[v.value].kind != ValueKind::Phi;
+        }), id);
+        auto& body = function.blocks[definition_blocks[induction.update.value]->value].values;
+        body.insert(std::ranges::find(body, induction.update), next);
+        for (const auto& [word, full] : {std::pair{id, index}, std::pair{induction.update, next}}) {
+            auto& low = function.values[word.value];
+            low.kind = ValueKind::Cast;
+            low.cast = CastOperation::Truncate;
+            low.incoming.clear();
+            low.operands = {full};
+        }
+        for (const auto view : views) replace_value_uses(function, view, index);
+        definition_blocks = value_definition_blocks(function);
+        return true;
+    };
     struct ExitIndex {
         ValueId index;
         ValueId bound;
@@ -30114,6 +30187,12 @@ bool reduce_affine_address_inductions(
                 (options.wrapv || !signed_type(hir_module, index_type) ||
                  function.values[update_id.value].kind == ValueKind::Cast);
             if (narrow && !bounds) continue;
+            if (!bounds && !narrow && hir_module.address_bits == 64 &&
+                options.optimize_for == OptimizationGoal::Speed && options.combine_addresses &&
+                options.machine_combine && widen_signed_index(loop, index_phi_id, *induction)) {
+                changed = widened_indices = true;
+                continue;
+            }
             const bool original = integer_constant(initial_id) == 0 && step_elements > 0;
             const auto address_index_type = index_bits == hir_module.address_bits
                 ? index_type : *hir_module.builtin(BuiltinType::Iptr);

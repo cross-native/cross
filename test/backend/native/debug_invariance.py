@@ -163,7 +163,7 @@ def main():
                    "target/x86_64/integer_forms.x", "target/x86_64/phi_homes.x",
                    "target/x86_64/register_extensions.x", "target/x86_64/dispatch_costs.x",
                    "backend/native/x86_frame_order.x", "target/x86_64/size_forms.x",
-                   "target/x86_64/float_extrema.x", "backend/machine/simd_staging.x"],
+                   "middle/loaded_loop_bounds.x", "target/x86_64/float_extrema.x", "backend/machine/simd_staging.x"],
         "powerpc": ["middle/loop_shapes.x", "middle/address_rows.x", "middle/wide_division_policy.x",
                     "backend/machine/red_zone.x", "backend/machine/loop_constants.x",
                     "target/powerpc/codegen/frames.x", "target/powerpc/codegen/memory.x"],
