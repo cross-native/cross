@@ -673,6 +673,14 @@ static i32 check_steps() {
     }
 }
 
+// The counter of the outer loop shares a constant with a lane number.
+[[noinline]] global u32 keyed_rows(const u32 *a, uptr rows, u32 key) {
+    u32 sum = key;
+    for (uptr r = 0; r < rows; ++r)
+        for (uptr i = 0; i < 32; ++i) sum += a[i] ^ (u32)r;
+    return sum;
+}
+
 // Constants extend from the lanes of a promoted comparison too.
 [[noinline]] global void bright(u8 *restrict d, const u8 *a, u8 x, uptr n) {
     for (uptr i = 0; i < n; ++i) d[i] = a[i] < 200u8 ? (u8)(a[i] + x) : (u8)(a[i] ^ x);
@@ -710,6 +718,9 @@ static i32 check_orders() {
         x += 2931156861u32;
     }
     if (known_count(dwords) != known) return 95;
+    volatile u32 keyed = 77;
+    for (u32 i = 0; i < 160; ++i) keyed += dwords[i % 32u32] ^ (i / 32u32);
+    if (keyed_rows(dwords, 5, 77) != keyed) return 101;
     for (uptr n = 0; n <= 130; ++n) {
         volatile u64 sum = 0;
         for (u64 r = 0; r < 3; ++r)

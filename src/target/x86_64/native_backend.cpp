@@ -13877,54 +13877,71 @@ private:
                         cursor = lane_one_position;
                         first_add_lane = 1;
                 }
-                // Reassociation can collect all extracts first and then
-                // combine them in a tree. Each partial must feed its parent
-                // exactly once, and the expansion borrows the input vector.
+                // Reassociation can combine the extracts in a tree. Each
+                // partial must feed its parent exactly once, and the
+                // expansion borrows the input vector. Other work, such as a
+                // counter that shares a lane number, may stand between.
                 bool tree = false;
-                if (!floating && first_add_lane == 1 && !reduction_operation.valid() &&
+                std::vector<std::size_t> between;
+                if (!floating && !extremum &&
                     vector.kind == machine::RegisterKind::Virtual && use_counts[vector.id] == lanes &&
                     vector.mode.bits == lanes * element_bits && std::has_single_bit(lanes)) {
                     std::unordered_set<std::uint32_t> partials;
-                    cursor = first_position;
-                    for (unsigned lane = 0; lane < lanes; ++lane) {
-                        while (dead_lane_constant(cursor)) ++cursor;
-                        if (cursor == block.instructions.size()) break;
-                        const auto& extract = block.instructions[cursor];
-                        if (extract.opcode != Opcode::Vextract || extract.uses.size() != 1 ||
-                            extract.uses.front() != vector || extract.defs.size() != 1 ||
-                            extract.operands.size() != 3) break;
-                        const auto* number = std::get_if<machine::ImmediateOperand>(&extract.operands[1]);
-                        const auto* form = std::get_if<machine::ImmediateOperand>(&extract.operands[2]);
-                        const auto result = extract.defs.front();
-                        if (!number || number->high || number->value != lane || !form ||
-                            !same_shape(*shape, *form) || result.kind != machine::RegisterKind::Virtual ||
-                            result.mode.bits != element_bits || use_counts[result.id] != 1) break;
-                        partials.insert(result.id);
-                        ++cursor;
-                    }
-                    if (partials.size() == lanes && cursor < block.instructions.size()) {
-                        reduction_operation = block.instructions[cursor].opcode;
-                        const bool associative = reduction_operation == Opcode::Add || reduction_operation == Opcode::And ||
-                            reduction_operation == Opcode::Or || reduction_operation == Opcode::Xor;
-                        while (associative && partials.size() > 1 && cursor < block.instructions.size()) {
-                            const auto& node = block.instructions[cursor];
-                            if (node.opcode != reduction_operation || node.uses.size() != 2 || node.defs.size() != 1 ||
-                                node.defs.front().kind != machine::RegisterKind::Virtual ||
-                                node.defs.front().mode.bits != element_bits) break;
-                            if (!std::ranges::all_of(node.uses, [&](const auto& use) {
-                                    return use.kind == machine::RegisterKind::Virtual && partials.contains(use.id);
-                                }) || node.uses[0] == node.uses[1]) break;
-                            const auto result = node.defs.front();
-                            if (partials.size() > 2 && use_counts[result.id] != 1) break;
-                            partials.erase(node.uses[0].id);
-                            partials.erase(node.uses[1].id);
+                    machine::TargetOpcodeId operation;
+                    const auto partial = [&](const auto& use) {
+                        return use.kind == machine::RegisterKind::Virtual && partials.contains(use.id);
+                    };
+                    unsigned lane = 0;
+                    auto at = first_position;
+                    auto result = first_extract.defs.front();
+                    for (; at < block.instructions.size() && between.size() < 16 &&
+                           (lane < lanes || partials.size() > 1); ++at) {
+                        const auto& node = block.instructions[at];
+                        if (node.opcode == Opcode::Vextract && node.uses.size() == 1 && node.uses.front() == vector) {
+                            if (node.defs.size() != 1 || node.operands.size() != 3) break;
+                            const auto* number = std::get_if<machine::ImmediateOperand>(&node.operands[1]);
+                            const auto* form = std::get_if<machine::ImmediateOperand>(&node.operands[2]);
+                            result = node.defs.front();
+                            if (!number || number->high || number->value != lane || !form ||
+                                !same_shape(*shape, *form) || result.kind != machine::RegisterKind::Virtual ||
+                                result.mode.bits != element_bits || use_counts[result.id] != 1) break;
                             partials.insert(result.id);
-                            final = result;
-                            ++cursor;
+                            ++lane;
+                            continue;
                         }
-                        tree = partials.size() == 1;
+                        if (std::ranges::none_of(node.uses, partial)) {
+                            // The reduction clobbers fixed registers.
+                            if (std::ranges::any_of(node.defs, [](const auto& def) {
+                                    return def.kind == machine::RegisterKind::Physical;
+                                })) break;
+                            if (!dead_lane_constant(at)) between.push_back(at);
+                            continue;
+                        }
+                        if (!operation.valid() && (node.opcode == Opcode::Add || node.opcode == Opcode::And ||
+                                                   node.opcode == Opcode::Or || node.opcode == Opcode::Xor))
+                            operation = node.opcode;
+                        if (!operation.valid() || node.opcode != operation || node.uses.size() != 2 ||
+                            node.defs.size() != 1 || node.uses[0] == node.uses[1] ||
+                            !std::ranges::all_of(node.uses, partial) ||
+                            node.defs.front().kind != machine::RegisterKind::Virtual ||
+                            node.defs.front().mode.bits != element_bits) break;
+                        result = node.defs.front();
+                        if ((lane < lanes || partials.size() > 2) && use_counts[result.id] != 1) break;
+                        partials.erase(node.uses[0].id);
+                        partials.erase(node.uses[1].id);
+                        partials.insert(result.id);
                     }
-                    matches = tree;
+                    tree = lane == lanes && partials.size() == 1;
+                    if (tree) {
+                        reduction_operation = operation;
+                        initial = first_extract.defs.front();
+                        first_add_lane = 1;
+                        final = result;
+                        matches = true;
+                        cursor = at;
+                    } else {
+                        between.clear();
+                    }
                 }
                 const auto single_use = [&](machine::Register reg) {
                     return reg.kind == machine::RegisterKind::Virtual && reg.id < count && use_counts[reg.id] == 1;
@@ -14057,6 +14074,7 @@ private:
                             {scratch->storage_id}, machine::i128));
                     }
                 }
+                for (const auto at : between) rewritten.push_back(std::move(block.instructions[at]));
                 rewritten.push_back(std::move(reduction));
                 index = cursor;
             }
