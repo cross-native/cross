@@ -70,6 +70,13 @@ struct Stream {
 struct Induction {
     ValueId phi, start;
     bool pointer;
+    std::optional<ValueId> stride{};
+};
+
+struct Progression {
+    ValueId source, start;
+    std::optional<ValueId> stride;
+    bool scaled;
 };
 
 struct Fold {
@@ -121,6 +128,7 @@ struct Map {
     std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
     std::optional<Fold> fold{};
     std::vector<Induction> inductions{};
+    std::vector<Progression> sequences{};
     std::vector<Stream> streams{}; // Output first, then inputs in execution order.
     std::vector<unsigned> checks{};
     std::vector<Recipe> recipes{};
@@ -170,8 +178,6 @@ struct Map {
         }
         return {0, limit(id)};
     }
-
-    bool data_index() const { return seen.contains(index.value); }
 
     // A representation change at the accumulator width does not
     // change a modular update. A promoted choice also needs the two
@@ -313,6 +319,13 @@ struct Map {
                 if (!width || width > m.address_bits || update.kind != K::Binary ||
                     (a != id && b != id)) return false;
                 const auto step = a == id ? b : a;
+                if (id != index && update.binary == B::Add && invariant(step) &&
+                    (!constant(step) || get(step).integer != 1 || !constant(*start))) {
+                    // Only the value, never an address subscript, may
+                    // advance by a variable or wrapping stride.
+                    inductions.push_back({id, *start, false, step});
+                    continue;
+                }
                 if (!constant(step)) return false;
                 const auto delta = get(step).integer;
                 if (id == index && test == B::NotEqual && constant(bound) &&
@@ -436,7 +449,7 @@ struct Map {
                 sub = offset.operands[0];
             }
             const auto iv = std::ranges::find(inductions, *sub, &Induction::phi);
-            if (iv == inductions.end() || iv->pointer || (countdown && *sub == index))
+            if (iv == inductions.end() || iv->pointer || iv->stride || (countdown && *sub == index))
                 return false;
             const auto width = integer_bits(m, get(*sub).type);
             if (width != integer_bits(m, offset.type) || width <= 1) return false;
@@ -609,9 +622,21 @@ struct Map {
             recipes.push_back({RecipeKind::View, id});
             return true;
         }
-        if (id == index && !pointer_end && !countdown && !fp) {
+        if (!fp && v.kind == K::Phi && !(id == index && countdown)) {
+            const auto iv = std::ranges::find(inductions, id, &Induction::phi);
+            if (iv == inductions.end() || iv->pointer) return false;
+            sequences.push_back({id, iv->start, iv->stride, false});
             recipes.push_back({RecipeKind::Induction, id, O::Add});
             return true;
+        }
+        if (!fp && !pointer_end && !countdown && v.kind == K::Binary &&
+            v.binary == B::Multiply && (v.operands[0] == index || v.operands[1] == index)) {
+            const auto scale = v.operands[v.operands[0] == index];
+            if (invariant(scale)) {
+                sequences.push_back({id, initial, scale, true});
+                recipes.push_back({RecipeKind::Induction, id, O::Add});
+                return true;
+            }
         }
         if (invariant(id)) {
             recipes.push_back({RecipeKind::Uniform, id});
@@ -754,7 +779,7 @@ struct Map {
         if (trips && *trips > safe_trips) return false;
         if (upper <= safe_trips) safe_trips = UINT64_MAX;
         upper = std::min(upper, safe_trips);
-        if (!store) return !streams.empty();
+        if (!store) return !streams.empty() || !sequences.empty();
         const auto out = streams.front();
         const auto dst = memory(out);
         const auto to = access.decompose(out.base);
@@ -844,9 +869,9 @@ struct Prices {
     std::optional<Shape> price(unsigned width, unsigned ic) const {
         const auto mem = memory(width / 8, ic, true);
         // Keep both the packed data index and its increment live.
-        const auto constants = uniforms + (map.data_index() ? 2 : 0);
+        const auto constants = uniforms + 2 * static_cast<unsigned>(map.sequences.size());
         const auto live = map.streams.size() - map.store.has_value() + map.fold.has_value();
-        if (!mem || constants + ic * live + 1 > registers) return {};
+        if ((!mem && !map.streams.empty()) || constants + ic * live + 1 > registers) return {};
         // Index update, comparison and branch. Address modes that need
         // explicit additions can instead advance one pointer per stream.
         unsigned control = 3;
@@ -854,6 +879,8 @@ struct Prices {
         if (indexed && (ic > 1 || indexed(target, map.bits / 8, width / 8)))
             control += static_cast<unsigned>(map.streams.size());
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control};
+        for (auto seq : map.sequences)
+            if (seq.stride) s.setup += 2 * s.vf;
         for (auto r : map.recipes) {
             if (r.kind == RecipeKind::Read || r.kind == RecipeKind::View ||
                 r.kind == RecipeKind::Uniform) continue;
@@ -921,7 +948,7 @@ struct Prices {
             (map.safe_trips != UINT64_MAX ? 2U : 0U) +
             static_cast<unsigned>(map.inductions.size() - 1);
         // An unknown cleanup start adds a broadcast and a packed add.
-        const auto resume = map.data_index() && !map.trips ? 3U : 0U;
+        const auto resume = map.trips ? 0U : 3U * static_cast<unsigned>(map.sequences.size());
         // A same-width epilogue reuses the combined accumulator. Charge
         // the horizontal reduction only once across the two loops.
         const auto shared = map.fold && cleanup.vf == main.vf;
@@ -995,6 +1022,7 @@ struct Prices {
             if (r.pair) arithmetic += 3; // two extensions and the combining operation
             uniforms += r.kind == RecipeKind::Uniform || r.kind == RecipeKind::IndexTest;
         }
+        arithmetic += static_cast<unsigned>(map.sequences.size());
         if (map.fold) arithmetic += 1 + (is_comparison(map.fold->operation) || map.fold->condition);
         // find_unrollable_loop requires an unsigned ascending integer
         // test. Other shapes have only the rolled scalar alternative.
@@ -1002,7 +1030,7 @@ struct Prices {
                             !map.pointer_end
             ? std::bit_floor(std::max(1U, options.unroll_factor)) : 1U;
         const auto scalar_mem = memory(map.bits / 8, copies, false);
-        if (!scalar_mem) return {};
+        if (!scalar_mem && !map.streams.empty()) return {};
         const auto scalar = arithmetic + (scalar_mem + 3.0) / copies;
         scalar_tail = arithmetic + memory(map.bits / 8, 1, false) + 3;
         std::vector<Shape> shapes;
@@ -1188,29 +1216,33 @@ struct Emit {
         return b.append(entry, std::move(v));
     }
 
-    // Addresses still use the scalar position. A data use needs the
-    // original index for every lane, including a nonzero first index and
-    // any complete groups skipped on entry to the cleanup.
-    ValueId initial_indices(Shape s, hir::TypeId packed, bool cleanup) {
-        auto first = map.get(map.initial).integer;
-        if (cleanup && map.trips) first += *map.trips - *map.trips % plan.main.step();
-        const auto base = b.constant(entry, lane, first & mask(map.bits));
-        auto indices = splat(packed, base);
+    // Start each data induction at its own first scalar value. Apply
+    // the step modulo lane width, including groups skipped on cleanup.
+    std::pair<ValueId, ValueId> progression(Progression seq, Shape s, hir::TypeId packed,
+                                             bool cleanup) {
+        auto first = convert(entry, invariant(seq.start), lane);
+        const auto stride = seq.stride ? convert(entry, invariant(*seq.stride), lane)
+                                       : b.constant(entry, lane, 1);
+        if (seq.scaled) first = b.binary(entry, lane, B::Multiply, first, stride);
+        if (cleanup) {
+            const auto offset = convert(entry, consumed, lane);
+            const auto delta = b.binary(entry, lane, B::Multiply, offset, stride);
+            first = b.binary(entry, lane, B::Add, first, delta);
+        }
+        auto indices = splat(packed, first);
+        auto value = first;
         for (unsigned i = 1; i < s.vf; ++i) {
             const auto number = b.constant(entry, word, i);
-            const auto value = b.constant(entry, lane, (first + i) & mask(map.bits));
+            value = b.binary(entry, lane, B::Add, value, stride);
             ManagedValue insert;
             insert.kind = K::InsertElement;
             insert.type = packed;
             insert.operands = {indices, number, value};
             indices = b.append(entry, std::move(insert));
         }
-        if (cleanup && !map.trips) {
-            const auto offset = convert(entry, consumed, lane);
-            const auto delta = splat(packed, offset);
-            indices = b.binary(entry, packed, B::Add, indices, delta);
-        }
-        return indices;
+        const auto lanes = b.constant(entry, lane, s.vf);
+        const auto increment = b.binary(entry, lane, B::Multiply, stride, lanes);
+        return {indices, splat(packed, increment)};
     }
 
     hir::TypeId mask_type(unsigned vf) {
@@ -1360,14 +1392,12 @@ struct Emit {
             b.branch(entry, {body}, before);
         }
         const auto pos = once ? consumed : b.phi(body, word, {{entry, consumed}, {body, {}}});
-        ValueId indices{}, increment{};
-        if (map.data_index()) {
-            const auto first = initial_indices(s, packed, cleanup);
-            indices = once ? first : b.phi(body, packed, {{entry, first}, {body, {}}});
-            if (!once || s.ic > 1) {
-                const auto lanes = b.constant(entry, lane, s.vf);
-                increment = splat(packed, lanes);
-            }
+        struct Cursor { ValueId phi, current, step; };
+        std::vector<Cursor> cursors;
+        for (auto seq : map.sequences) {
+            const auto [first, increment] = progression(seq, s, packed, cleanup);
+            const auto phi = once ? first : b.phi(body, packed, {{entry, first}, {body, {}}});
+            cursors.push_back({phi, phi, increment});
         }
         // PHIs must precede all loop-body operations for liveness.
         const auto carriers = start_fold(s, packed, body, once);
@@ -1448,15 +1478,16 @@ struct Emit {
                 groups[i].emplace(stream.access.value, read);
             }
         }
-        auto current = indices;
         for (unsigned i = 0; i < s.ic; ++i) {
             auto& values = groups[i];
+            unsigned cursor = 0;
             for (auto r : map.recipes) {
                 if (r.kind == RecipeKind::Uniform || r.kind == RecipeKind::Read) continue;
                 if (r.kind == RecipeKind::Induction) {
-                    values.emplace(r.source.value, current);
+                    auto& c = cursors[cursor++];
+                    values.emplace(r.source.value, c.current);
                     if (!once || i + 1 < s.ic)
-                        current = b.binary(body, packed, B::Add, current, increment);
+                        c.current = b.binary(body, packed, B::Add, c.current, c.step);
                     continue;
                 }
                 const auto& source = map.get(r.source);
@@ -1568,7 +1599,7 @@ struct Emit {
         if (once) {
             b.branch(body, {done}, effect);
         } else {
-            if (map.data_index()) f.values[indices.value].incoming.back().value = current;
+            for (auto c : cursors) f.values[c.phi.value].incoming.back().value = c.current;
             const auto next = b.binary(body, word, B::Add, pos, step);
             f.values[pos.value].incoming.back().value = next;
             const auto again = b.binary(body, truth, B::UnsignedLess, next, end);
@@ -1629,7 +1660,12 @@ struct Emit {
                 const auto type = map.get(iv.phi).type;
                 const auto start = convert(pre, iv.start, word);
                 const auto op = iv.phi == map.index && map.countdown ? B::Subtract : B::Add;
-                const auto resume = b.binary(entry, word, op, start, consumed);
+                auto delta = consumed;
+                if (iv.stride) {
+                    const auto stride = convert(entry, invariant(*iv.stride), word);
+                    delta = b.binary(entry, word, B::Multiply, consumed, stride);
+                }
+                const auto resume = b.binary(entry, word, op, start, delta);
                 next = convert(entry, resume, type);
             }
             f.values[iv.phi.value].incoming.push_back({entry, next});

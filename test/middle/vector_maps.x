@@ -269,6 +269,30 @@ static i32 check_folds() {
     return 0;
 }
 
+[[noinline]] global u32 affine_sum(const u32 *a, u32 n, u32 x, u32 stride) {
+    u32 s = 7;
+    for (u32 i = 3; i < n; ++i) {
+        s += a[i] ^ x;
+        x += stride;
+    }
+    return s ^ x;
+}
+
+[[noinline]] global u32 scaled_sum(const u32 *a, u32 n, u32 scale) {
+    u32 s = 9;
+    for (u32 i = 3; i < n; ++i) s ^= a[i] + scale*i;
+    return s;
+}
+
+[[noinline]] global u32 indirect_sum(const u32 *a, u32 n, u32 skip) {
+    u32 s = 1, j = 2;
+    for (u32 i = 0; i < n; ++i) {
+        s += a[j];
+        j += skip;
+    }
+    return s;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -456,6 +480,18 @@ global i32 test_main() {
     if (idiom_status) return idiom_status;
     i32 float_status = check_folds();
     if (float_status) return float_status;
+    for (u32 n = 0; n <= 200; ++n) {
+        u32 x = 0xfffffffau32, stride = 0xb1234567u32 + n;
+        volatile u32 p = 7, q = 9;
+        for (u32 i = 3; i < n; ++i) {
+            p += a[i] ^ x;
+            q ^= a[i] + stride*i;
+            x += stride;
+        }
+        if (affine_sum(a, n, 0xfffffffau32, stride) != (p ^ x)) return 61;
+        if (scaled_sum(a, n, stride) != q) return 62;
+        if (indirect_sum(a, n, 0) != 1u32 + n*a[2]) return 63;
+    }
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)
