@@ -18403,12 +18403,14 @@ private:
             }
             return next;
         };
+        std::vector<std::size_t> ready;
+        for (std::size_t index = 0; index < count; ++index)
+            if (!indegree[index]) ready.push_back(index);
         while (order.size() != count) {
             std::optional<std::size_t> best;
             BankPressure best_pressure{};
             int best_score = std::numeric_limits<int>::min();
-            for (std::size_t index = 0; index < count; ++index) {
-                if (emitted[index] || indegree[index] != 0) continue;
+            for (const auto index : ready) {
                 const auto& candidate = instructions[begin + index];
                 const auto next_pressure = projected_pressure(candidate);
                 if (next_pressure[0] > limit[0] || next_pressure[1] > limit[1])
@@ -18532,9 +18534,9 @@ private:
                     --remaining_uses[use.id];
                 }
             }
-            for (const auto successor : successors[*best]) {
-                if (indegree[successor] != 0) --indegree[successor];
-            }
+            std::erase(ready, *best);
+            for (const auto successor : successors[*best])
+                if (--indegree[successor] == 0) ready.push_back(successor);
         }
         bool changed = false;
         for (std::size_t index = 0; index < count; ++index) {
