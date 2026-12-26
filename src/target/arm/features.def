@@ -1,0 +1,11 @@
+// Model spelling, description and prerequisites.
+X("v5te", "ARMv5TE instructions", ())
+X("v6", "ARMv6 instructions", ("v5te"))
+X("v6k", "ARMv6K instructions", ("v6"))
+X("v7-a", "ARMv7-A instructions", ("v6k"))
+X("idiv", "A32 signed and unsigned division", ("v7-a"))
+X("vfpv2", "VFPv2 scalar floating point", ())
+X("vfpv3-d16", "VFPv3 with sixteen double registers", ("vfpv2"))
+X("mp", "multiprocessing extension", ("v7-a"))
+X("sec", "security extensions", ("v6k"))
+X("virt", "virtualization extensions", ("v7-a", "sec"))

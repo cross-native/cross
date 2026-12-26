@@ -1,0 +1,239 @@
+# ARM ELF32. The base PCS transports floating values as core words.
+abi "aapcs" {
+    architecture = "arm";
+    llvm_calling_convention = "arm_aapcscc";
+    gcc_calling_attribute = "";
+    address_bits = 32;
+    type.char = "u8";
+    type.short = "i16";
+    type.int = "i32";
+    type.long = "i32";
+    type.long_long = "i64";
+    type.size_t = "u32";
+    type.ptrdiff_t = "i32";
+    type.intmax_t = "i64";
+    type.wchar_t = "u32";
+    type.wint_t = "u32";
+    type.float = "f32";
+    type.double = "f64";
+    compilation_selectable = true;
+    function_selectable = true;
+    argument_register_failure = "partial";
+    result_register_failure = "error";
+    stack_layout = "packed";
+    writable_stack_arguments = true;
+    argument_stack_base = 0;
+    stack_alignment = 8;
+    stack_slot_bytes = 4;
+    return_address_bytes = 0;
+    stack_order = ["arguments"];
+    variadic_supported = true;
+    variadic_home_bank = "integer";
+    variadic_home_base = -16;
+    variadic_home_stride = 4;
+    variadic_va_list_bytes = 4;
+    variadic_va_list_alignment = 4;
+    call_clobbers = [
+        "r0", "r1", "r2", "r3", "r12", "r14", "apsr", "fpscr",
+        "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory"
+    ];
+
+    bank "integer" {
+        class = "integer";
+        cursor = "integer";
+        register_bits = 32;
+        arguments = ["r0", "r1", "r2", "r3"];
+        results = ["r0", "r1"];
+    }
+    variadic_state "arg_area" {
+        type = "void*";
+        kind = "cursor_address";
+        cursor = "integer";
+        base = -16;
+        stride = 4;
+        llvm_va_list_offset = 0;
+    }
+    rule "zero" { match = ["zero"]; action = "ignore"; }
+    rule "word" {
+        match = ["integer", "pointer"];
+        action = "direct";
+        bank = "integer";
+        max_bits = 32;
+        carrier_bits = 32;
+    }
+    rule "scalar" {
+        match = ["integer", "floating"];
+        action = "split";
+        unit_bits = 32;
+        bank = "integer";
+        max_bits = 64;
+        cursor_alignment = "value";
+    }
+    rule "record-result" {
+        applies_to = ["results"];
+        match = ["aggregate", "array"];
+        action = "coerce";
+        bank = "integer";
+        max_bits = 32;
+        unit_bits = 32;
+    }
+    rule "result-memory" {
+        match = ["any"];
+        applies_to = ["results"];
+        action = "indirect";
+        bank = "integer";
+    }
+    rule "record" {
+        register_failure = "partial";
+        match = ["aggregate", "array", "vector"];
+        applies_to = ["arguments"];
+        action = "coerce";
+        bank = "integer";
+        unit_bits = 32;
+        cursor_alignment = "value";
+    }
+}
+
+abi "aapcs_vfp" {
+    architecture = "arm";
+    inherits = "aapcs";
+    llvm_calling_convention = "arm_aapcs_vfpcc";
+    argument_register_failure = "exhaust";
+    bank "single" {
+        class = "floating";
+        cursor = "vfp";
+        register_bits = 32;
+        arguments = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
+                     "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15"];
+        results = ["s0", "s1", "s2", "s3"];
+    }
+    bank "double" {
+        class = "floating";
+        cursor = "vfp";
+        register_bits = 64;
+        arguments = ["d0", "d0", "d1", "d1", "d2", "d2", "d3", "d3",
+                     "d4", "d4", "d5", "d5", "d6", "d6", "d7", "d7"];
+        results = ["d0", "d0", "d1", "d1", "d2", "d2", "d3", "d3"];
+    }
+    rule "single" {
+        match = ["floating"];
+        min_bits = 32;
+        max_bits = 32;
+        bank = "single";
+        action = "direct";
+        variadic_functions = false;
+        requires_features = ["v6k", "vfpv2"];
+    }
+    rule "double" {
+        match = ["floating"];
+        min_bits = 64;
+        max_bits = 64;
+        bank = "double";
+        action = "direct";
+        variadic_functions = false;
+        requires_features = ["v6k", "vfpv2"];
+        cursor_alignment = 2;
+        cursor_advance = 2;
+    }
+    rule "homogeneous" {
+        match = ["aggregate", "array"];
+        action = "flatten";
+        uniform_members = true;
+        variadic_functions = false;
+        requires_features = ["v6k", "vfpv2"];
+        max_members = 4;
+        member_banks = ["single", "double"];
+    }
+}
+
+abi "x" {
+    architecture = "arm";
+    inherits = "aapcs";
+    llvm_calling_convention = "";
+    bank "integer" {
+        class = "integer";
+        cursor = "integer";
+        register_bits = 32;
+        arguments = ["r0", "r1", "r2", "r3"];
+        results = ["r0", "r1", "r2", "r3"];
+    }
+    rule "record-result" {
+        applies_to = ["results"];
+        match = ["aggregate", "array", "vector"];
+        action = "coerce";
+        bank = "integer";
+        max_bits = 128;
+        unit_bits = 32;
+    }
+}
+
+# Initial estimates of dependent latencies and branch penalties.
+cpu "generic" {
+    architecture = "arm";
+    issue_width = 1;
+    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3"];
+}
+cpu "armv4t" { architecture = "arm"; inherits = "generic"; }
+cpu "arm7tdmi" { architecture = "arm"; inherits = "armv4t"; }
+cpu "armv5te" {
+    architecture = "arm";
+    inherits = "generic";
+    features = ["v5te"];
+    schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3"];
+}
+cpu "arm946e-s" { architecture = "arm"; inherits = "armv5te"; }
+cpu "arm9e" { architecture = "arm"; inherits = "armv5te"; }
+cpu "armv6" { architecture = "arm"; inherits = "armv5te"; features = ["v6"]; }
+cpu "armv6k" {
+    architecture = "arm";
+    inherits = "armv6";
+    features = ["v6k"];
+    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=6"];
+}
+cpu "arm11mpcore" { architecture = "arm"; inherits = "armv6k"; features = ["v6k", "vfpv2"]; }
+cpu "mpcore" { architecture = "arm"; inherits = "arm11mpcore"; }
+cpu "armv7-a" {
+    architecture = "arm";
+    inherits = "armv6k";
+    features = ["v7-a"];
+}
+cpu "cortex-a9" {
+    architecture = "arm";
+    inherits = "armv7-a";
+    features = ["v7-a", "vfpv3-d16", "mp", "sec"];
+    issue_width = 2;
+    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8"];
+}
+
+profile "arm-eabi" {
+    default_for = ["arm-*", "armv4t-*"];
+    target = "arm-none-eabi";
+    abi = "aapcs";
+    mangling = "cross";
+    m.arch = "arm7tdmi";
+}
+profile "armv5te-eabi" {
+    inherits = "arm-eabi";
+    default_for = ["armv5te-*"];
+    target = "armv5te-none-eabi";
+    m.arch = "arm946e-s";
+}
+profile "armv6k-eabi" {
+    inherits = "arm-eabi";
+    default_for = ["armv6k-*"];
+    target = "armv6k-none-eabi";
+    m.arch = "arm11mpcore";
+}
+profile "armv7-eabi" {
+    inherits = "arm-eabi";
+    default_for = ["armv7-*", "armv7a-*"];
+    target = "armv7-none-eabi";
+    m.arch = "cortex-a9";
+}
+profile "armv7-linux" {
+    inherits = "armv7-eabi";
+    default_for = ["arm-*-linux-gnueabihf", "arm-linux-gnueabihf", "armv7-*-linux-gnueabihf",
+                   "armv7-linux-gnueabihf", "armv7a-*-linux-gnueabihf", "armv7a-linux-gnueabihf"];
+    target = "armv7-unknown-linux-gnueabihf";
+    abi = "aapcs_vfp";
+}

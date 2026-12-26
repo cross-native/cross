@@ -1,0 +1,83 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/arm/target.hpp"
+
+#include "common/options.hpp"
+#include "target/arm/instructions.hpp"
+#include "target/subtarget.hpp"
+
+#include <deque>
+
+namespace cross {
+namespace {
+
+std::vector<RegisterEntry> registers() {
+    static std::deque<std::string> names;
+    const auto name = [](char prefix, unsigned i) -> std::string_view {
+        return names.emplace_back(prefix + std::to_string(i));
+    };
+    using Modes = std::vector<RegisterEntry::ScalarMode>;
+    std::vector<RegisterEntry> result;
+    for (unsigned i = 0; i < 16; ++i) {
+        const auto r = name('r', i);
+        result.push_back({r, r, 32, "integer", "arm", true,
+                          i >= 13 ? Modes{} : Modes{{8, false}, {16, false}, {32, false}}, i >= 13, {{32, false}}});
+        const auto d = name('d', i);
+        result.push_back({d, d, 64, "floating", "vfpv2", false, {{64, true}}, false, {{64, true}}});
+        for (unsigned lane : {0U, 1U})
+            result.push_back({name('s', 2 * i + lane), d, 32, "floating", "vfpv2", false,
+                              {{32, true}}, false, {{32, true}}});
+    }
+    result.push_back({"apsr", "apsr", 32, "special", "arm", false, {}});
+    result.push_back({"fpscr", "fpscr", 32, "special", "vfpv2", false, {}});
+    return result;
+}
+
+#define LIST(...) {__VA_ARGS__}
+const SubtargetTable subtargets{
+    "arm",
+    {
+#define X(spelling, description, prerequisites) {spelling, false, true, LIST prerequisites, {}},
+#include "target/arm/features.def"
+#undef X
+    },
+    {{"alu", 1, 32}, {"load", 1, 64}, {"multiply", 1, 64}, {"branch-penalty", 0, 64}},
+};
+#undef LIST
+
+const InstructionModel instructions{32, arm::operand_type, arm::register_number, {}, {}, {}, {}};
+
+TargetInfo make_target() {
+    TargetInfo result;
+    result.architecture = "arm";
+    result.triple_prefixes = {{"arm-", 32}, {"armv4t-", 32}, {"armv5te-", 32}, {"armv6k-", 32},
+                              {"armv7-", 32}, {"armv7a-", 32}};
+    result.data_layout = {ByteOrder::Little, 8, 16, 8, BitFieldOrder::LeastSignificantFirst,
+                          CodeAddressRepresentation::Flat, {}};
+    result.registers = registers();
+    result.options = {
+        {"m.arch", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0, OptionCategory::Target, false,
+         OptionImplementation::Partial, "ARM CPU"},
+        {"m.tune", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0, OptionCategory::Target, true,
+         OptionImplementation::Partial, "ARM scheduling and cost CPU"},
+    };
+#define X(spelling, description, prerequisites) \
+    result.options.push_back({"m." spelling, {}, OptionValueKind::Boolean, false, {}, 0, 0, \
+                              OptionCategory::Target, false, OptionImplementation::Partial, description});
+#include "target/arm/features.def"
+#undef X
+    result.subtargets = &subtargets;
+    result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
+    result.instruction_model = &instructions;
+    result.selected_integer_bits = [](const Subtarget&) { return 32U; };
+    result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
+    return result;
+}
+
+TargetInfo target = make_target();
+
+} // namespace
+
+const TargetInfo& arm_target() { return target; }
+
+} // namespace cross

@@ -121,9 +121,9 @@ profile "p" {
 }
 ]=])
 expect_rejected(profile-target 1
-    "profile 'p' names unimplemented target 'arm-none-eabi'" [=[
+    "profile 'p' names unimplemented target 'unknown-none-eabi'" [=[
 profile "p" {
-    target = "arm-none-eabi";
+    target = "unknown-none-eabi";
 }
 ]=])
 expect_rejected(profile-fp-trap 2

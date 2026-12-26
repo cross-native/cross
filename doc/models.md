@@ -397,7 +397,7 @@ have `variadic_state` and `variadic_shadow` blocks and the properties
 described in [Variadic functions](#variadic-functions).
 
 - `architecture` is an architecture name that `cc --print-targets` prints:
-  `x86-64`, `mips`, `aarch64`, or `powerpc`. Any other name is an error.
+  `x86-64`, `mips`, `aarch64`, `arm`, or `powerpc`. Any other name is an error.
 - `address_bits` is the nonzero width of addresses: of pointers, of the
   addresses passed for `out` and `inout` parameters, and of the addresses
   that `indirect` rules pass. Without it, the entry takes the address width
@@ -1597,9 +1597,9 @@ the machine instruction built-in (`$::_NAME`,
 [spec.md](spec.md#machine-instruction-built-ins)) that exposes it. The entries of
 an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
-share. The shipped MIPS, AArch64, PowerPC, and x86-64 tables are
+share. The shipped MIPS, AArch64, ARM, PowerPC, and x86-64 tables are
 `model/mips_instructions.xm`, `model/aarch64_instructions.xm`,
-`model/powerpc_instructions.xm`, and
+`model/arm_instructions.xm`, `model/powerpc_instructions.xm`, and
 `model/x86_64_instructions.xm` with `model/x86_64_encodings.xm`.
 
 ```text
@@ -2290,6 +2290,38 @@ instruction "cfinv" {
 }
 ```
 
+### ARM instructions
+
+An A32 encoding is a 32-bit word. The first operand supplies bits 31 to 28.
+A `cond` operand is the unified-syntax condition suffix before any type
+suffix, with values 0 through 14 in ARM condition order. An omitted suffix
+means AL (14). The types `al` and `uncond` accept no other condition and
+encode 14 and 15 respectively. ARM forms are assembler forms only.
+
+| Type | Encoded value |
+| --- | --- |
+| `gpr`, `sreg`, `dreg` | Register number in r0–r15, s0–s31 or d0–d15. |
+| `pair`, `spair` | First of two consecutive core or single registers. A core pair starts at an even register below r14. |
+| `uimmN`, `half` | Unsigned field of 1 to 24 bits, or a 16-bit MOVW/MOVT operand. A field width is encoded minus one for extracts and as the last bit for inserts. A signed saturation limit is encoded minus one. |
+| `modified` | Eight-bit number below a four-bit right rotation in units of two bits. |
+| `shift`, `rotation` | A32 shifter bits 11–4, or the number of bytes rotated right. |
+| `satshift`, `lsl`, `asr` | Shift count modulo 32, followed for `satshift` by one low bit selecting arithmetic right shift. |
+| `branch`, `exchange` | Signed offset from PC in words or halfwords. |
+| `base`, `multiple` | Bracketed base alone, or a base with a writeback bit in `.offset`. |
+| `addr`, `extra` | Base and 12 or 8 low offset bits. The four high offset bits are I,P,U,W for ordinary transfers and P,U,I,W for extra transfers. I selects a register in the former and an immediate in the latter. |
+| `vaddr`, `caddr` | Base and eight-bit displacement magnitude in words, preceded by U for VFP or P,U,W for coprocessor transfers. |
+| `list` | Core register mask with the user-mode or status-restore bit above bit 15. |
+| `slist`, `dlist` | First register number above an eight-bit count of words. |
+| `vimm`, `zero` | Eight-bit VFP expanded immediate code, or zero for comparison. |
+| `lane`, `fixed16`, `fixed32` | Word lane above a four-bit D number, or fixed width less the number of fractional bits. |
+| `coproc`, `creg`, `vfpsys` | Coprocessor, coprocessor register or VFP system register number. |
+| `status`, `mask`, `banked` | Saved-status bit alone, above a four-bit field mask, or above the five-bit banked register selector. |
+| `barrier`, `endian`, `interrupts` | Barrier option, big-endian bit or A,I,F mask. |
+
+For memory operands `.base` gives the core register number. P selects
+pre-indexing, U adds the displacement magnitude, and W is the instruction's
+writeback or unprivileged-access bit.
+
 ### PowerPC instructions
 
 PowerPC instructions are words of 32 bits. The operand types:
@@ -2394,6 +2426,9 @@ removes these costs. A nonempty list contains each target setting once as
   shifts and bit fields. `pair.compare` allows a comparison and its
   conditional branch to issue together. Each takes 0 or 1.
 
+ARM defines `alu` (1 to 32), `load` and `multiply` (1 to 64) for dependent
+result latency in cycles, and `branch-penalty` (0 to 64) for a misprediction.
+
 PowerPC defines the following settings, from 1 to 255 unless stated
 otherwise.
 
@@ -2450,7 +2485,7 @@ and `+noFEATURE` modifiers ([invoke.md](invoke.md#targets-abis-and-profiles)),
 which change the entry's features in order.
 
 The shipped CPUs are `cpu` entries in `model/mips.xm`, `model/x86_64.xm`,
-`model/aarch64.xm`, and `model/powerpc.xm`.
+`model/aarch64.xm`, `model/arm.xm`, and `model/powerpc.xm`.
 
 ### Caches and local memory
 

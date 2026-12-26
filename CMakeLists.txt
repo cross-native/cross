@@ -150,6 +150,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/lib/format.x")
@@ -178,6 +180,8 @@ cross_model_text(CROSS_X86_64_INSTRUCTIONS_MODEL
 cross_model_text(CROSS_MIPS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm")
 cross_model_text(CROSS_MIPS_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm")
+cross_model_text(CROSS_ARM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm")
+cross_model_text(CROSS_ARM_INSTRUCTIONS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm")
 cross_model_text(CROSS_POWERPC_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm")
 cross_model_text(CROSS_POWERPC_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm")
@@ -209,6 +213,8 @@ add_library(cross_targets
     src/target/aarch64/instructions.cpp
     src/target/aarch64/linker.cpp
     src/target/aarch64/target.cpp
+    src/target/arm/instructions.cpp
+    src/target/arm/target.cpp
     src/target/mips/assembler.cpp
     src/target/mips/linker.cpp
     src/target/mips/target.cpp
@@ -8531,7 +8537,7 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/model-print-roundtrip")
     set_tests_properties(cross_model_replacement cross_model_print_roundtrip PROPERTIES
         LABELS "check.codegen;diagnostics;arch.mips;arch.aarch64;arch.x86_64;feature.abi;feature.model;feature.driver")
-    set_property(TEST cross_model_print_roundtrip APPEND PROPERTY LABELS arch.powerpc endian.big)
+    set_property(TEST cross_model_print_roundtrip APPEND PROPERTY LABELS arch.powerpc arch.arm endian.big)
     add_test(NAME cross_abi_profile_inheritance
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/model/abi_profile_inheritance.py"
                 $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/model/mips.xm"
@@ -10117,6 +10123,13 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/instruction_entries.cmake")
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
+    set(arm_tests "${CMAKE_SOURCE_DIR}/test/target/arm")
+    add_test(NAME cross_arm_models
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/models.py" $<TARGET_FILE:cross_cc>
+                "${CMAKE_CURRENT_BINARY_DIR}/arm/models")
+    set_tests_properties(cross_arm_models PROPERTIES
+        LABELS "arch.arm;isa.a32;endian.little;feature.model;feature.driver;diagnostics;check.compile")
+
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
     find_program(DOLPHIN_EXECUTABLE dolphin-emu-nogui)
     add_test(NAME cross_powerpc_console

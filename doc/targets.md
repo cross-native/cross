@@ -36,6 +36,32 @@ For [variadic arguments](language.md#functions-and-parameters), use
 the cursor. `$::variadic_copy(ap)` saves the position. Forward a list
 only between matching ABIs.
 
+## ARM
+
+The `arm` target has little-endian 32-bit addresses. Its models are available
+to `cc` through the target queries, preprocessing and scripts. ARM code
+generation with `cc -S` or `cc -c` is unavailable.
+
+| Profile | Example triple | CPU | ABI |
+| --- | --- | --- | --- |
+| `arm-eabi` | `arm-none-eabi` | `arm7tdmi` (ARMv4T) | `aapcs` |
+| `armv5te-eabi` | `armv5te-none-eabi` | `arm946e-s` | `aapcs` |
+| `armv6k-eabi` | `armv6k-none-eabi` | `arm11mpcore` with VFPv2 | `aapcs` |
+| `armv7-eabi` | `armv7-none-eabi` | `cortex-a9` with VFPv3-D16 | `aapcs` |
+| `armv7-linux` | `arm-linux-gnueabihf` | `cortex-a9` | `aapcs_vfp` |
+
+`aapcs` describes core argument registers r0–r3 and results in r0 or
+r0–r1. `aapcs_vfp` adds overlapping single and double register banks for
+nonvariadic functions. The model cannot express filling holes left by
+double-register alignment. The `x` model keeps core arguments and allows
+record results of up to four words. All three preserve r9 and allow calls
+to clobber r12. These entries do not enable compiled calls.
+
+Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
+to inspect an [A32 encoding](models.md#arm-instructions). The architecture
+levels `armv4t`, `armv5te`, `armv6`, `armv6k` and `armv7-a` are also CPU
+entries. `idiv` is optional on ARMv7-A and absent on Cortex-A9.
+
 ## Object formats
 
 The triple selects the object format: `windows` or `mingw` triples produce

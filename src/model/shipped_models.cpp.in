@@ -35,6 +35,12 @@ constexpr std::string_view mips_model[] = {
 constexpr std::string_view mips_instructions_model[] = {
 @CROSS_MIPS_INSTRUCTIONS_MODEL@};
 
+constexpr std::string_view arm_model[] = {
+@CROSS_ARM_MODEL@};
+
+constexpr std::string_view arm_instructions_model[] = {
+@CROSS_ARM_INSTRUCTIONS_MODEL@};
+
 constexpr std::string_view powerpc_model[] = {
 @CROSS_POWERPC_MODEL@};
 
@@ -50,6 +56,8 @@ constexpr std::array sources{
     ShippedModelSource{"shipped:x86_64_instructions.xm", x86_64_instructions_model, "x86-64"},
     ShippedModelSource{"shipped:mips.xm", mips_model},
     ShippedModelSource{"shipped:mips_instructions.xm", mips_instructions_model, "mips"},
+    ShippedModelSource{"shipped:arm.xm", arm_model},
+    ShippedModelSource{"shipped:arm_instructions.xm", arm_instructions_model, "arm"},
     ShippedModelSource{"shipped:powerpc.xm", powerpc_model},
     ShippedModelSource{"shipped:powerpc_instructions.xm", powerpc_instructions_model, "powerpc"},
 };
