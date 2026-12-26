@@ -146,3 +146,37 @@ for flags in ([], ["--model=" + str(model), "-mtune=slow-jump"],
     subprocess.run([cxx, "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
                     obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+# An internal arithmetic leaf needs more than the six volatile XMM
+# registers. Its caller has no floating values live through the call.
+mix = directory / "mix.x"
+mix.write_text('''
+[[noinline]] static void mix(f32 *p) {
+    f32 a = p[0] + p[1], b = p[1] + p[2], c = p[2] + p[3], d = p[3] + p[4];
+    f32 e = p[4] + p[5], f = p[5] + p[6], g = p[6] + p[7], h = p[7] + p[0];
+    p[0] = a + h;
+    p[1] = b + g;
+    p[2] = c + f;
+    p[3] = d + e;
+    p[4] = a - h;
+    p[5] = b - g;
+    p[6] = c - f;
+    p[7] = d - e;
+}
+[[abi("sysv_abi")]] global i32 check_vector() {
+    f32 data[8] = {1,2,3,4,5,6,7,8};
+    mix(data);
+    return (i32)(data[0] + data[3] + data[7]) - 30;
+}
+''')
+for level in ("-Os", "-Oz"):
+    cmd = [cc, "-target", "x86_64-unknown-linux-gnu", level, "-fno-eval-calls",
+           "-fcheck-machine-writes", mix]
+    asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
+    body = asm.split("_mix:", 1)[1].split(".size", 1)[0]
+    assert "%rsp" not in body, body
+    obj, exe = directory / "mix.o", directory / "mix"
+    subprocess.run([*cmd, "-c", "-o", obj], check=True)
+    subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=check_vector", tests / "support/native_entry.cpp",
+                    obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)

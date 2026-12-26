@@ -632,7 +632,10 @@ void weigh_private_calls(const mir::ManagedModule& managed, const hir::Module& m
                                               sites[last], size_goal);
             charges.push_back({mask, runs, mask.count() - demand});
         }
-        const auto kept = choice.choose(size_goal, charges);
+        // A private leaf can use XMM temporaries even with no values
+        // live across calls of its own. On a tie leave it the registers
+        // its callers do not need, avoiding full-width saves.
+        const auto kept = choice.choose(false, charges);
         for (std::size_t i = kept; i < names.size() - unavailable.count(); ++i) {
             auto& range = plan.preserved_ranges[units[choice.rank[i]]];
             if (!subtarget.has_feature(Feature::Avx))
