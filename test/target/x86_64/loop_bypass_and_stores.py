@@ -39,6 +39,15 @@ for extra, rotate in (([], True), (["-fno-cprop-registers"], False)):
     dump = machine_pass(layout_src, flags, "schedule-block-layout")
     assert short_path_falls_through(function(dump, "packet_sum")) == rotate, (abi, flags)
 
+def continues_testing(body):
+    blocks = re.split(r"(?m)^bb\d+ ", body)
+    return bool(re.search(r"\bsuccs bb\d+ bb\d+", blocks[2].splitlines()[0]))
+
+for level in ("-O2", "-O3"):
+    dump = machine_pass(layout_src, [level], "schedule-block-layout")
+    assert continues_testing(function(dump, "guarded")), (abi, level)
+    assert not continues_testing(function(dump, "frequent_exit")), (abi, level)
+
 def copied_store(body):
     return re.search(r"(?m)^  (%\d+:i32)\([^\n]* = x86.trunc %\d+:i64[^\n]*\n"
                      r"  x86.scalar.(?:pointer|indexed).store [^\n]*\1\(", body)

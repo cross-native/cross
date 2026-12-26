@@ -19361,6 +19361,30 @@ private:
             std::ranges::none_of(current_.blocks, [](const auto& block) {
                 return std::ranges::any_of(block.instructions, phi_instruction);
             });
+        // An unweighted chain of guards otherwise falls through into
+        // each early return. Keep testing on the straight path when
+        // only this branch can enter the next test.
+        const auto continue_guards = [&](const machine::Block& block, const EdgeCounts& odds)
+            -> std::optional<machine::BlockId> {
+            using Kind = machine::InstructionKind;
+            if (options_.optimize_for != OptimizationGoal::Speed || block.successors.size() != 2 ||
+                block.sampled_executions() || block.instructions.empty() ||
+                block.instructions.back().kind != Kind::ConditionalBranch ||
+                native::edge_probability(odds, block.id.value, block.successors[0].value) != branch_certain / 2)
+                return std::nullopt;
+            for (unsigned i = 0; i < 2; ++i) {
+                const auto& exit = current_.blocks[block.successors[i].value];
+                const auto& next = current_.blocks[block.successors[1 - i].value];
+                const auto& code = exit.instructions;
+                if ((code.size() == 2 || (code.size() == 3 && fixed_register_copy(code[1]))) &&
+                    code.front().opcode == Opcode::Constant && code.back().kind == Kind::Return &&
+                    next.predecessors.size() == 1 &&
+                    !next.cold && !next.instructions.empty() &&
+                    next.instructions.back().kind == Kind::ConditionalBranch)
+                    return next.id;
+            }
+            return std::nullopt;
+        };
         (void)native::schedule_block_layout(
             current_, options_.optimize_for, [&](machine::BlockId block) {
                 return std::any_of(
@@ -19368,7 +19392,7 @@ private:
                     [&](const machine::Function::LocalLabel& label) {
                         return label.block == block;
                     });
-            }, false, {}, price_guarded_arms);
+            }, false, continue_guards, price_guarded_arms);
         rotate_guarded_loop_paths();
     }
 

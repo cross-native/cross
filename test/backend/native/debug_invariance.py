@@ -189,6 +189,7 @@ def main():
     if args.arch == "x86_64":
         transport = Path("target/x86_64/automatic_abi/transport.x")
         variants.append((transport, [*flags, "--model=" + str(tests / transport.with_suffix(".xm"))]))
+        variants.append(("target/x86_64/guarded_loop_layout.x", flags))
         variants.append(("target/x86_64/indexed_arithmetic.x", [*flags, "-march=x86-64-v3"]))
         variants.append(("target/x86_64/switch_index.x", [*flags, "-fpie"]))
         variants.append(("backend/machine/loop_unrolling.x", [*flags, "-fno-eval-calls"]))

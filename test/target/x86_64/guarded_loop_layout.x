@@ -29,7 +29,25 @@
     return sum;
 }
 
+[[noinline]] global i32 guarded(i32 a, i32 b, i32 c) {
+    if (a < 2) return 4;
+    if (b < a) return 7;
+    if (c > 9) return b*c;
+    return 2*b+a;
+}
+
+[[noinline]] global i32 frequent_exit(i32 a, i32 b, i32 c) {
+    if ($::expect(a < 2, 1)) return 4;
+    if (b < a) return 7;
+    if (c > 9) return b*c;
+    return 2*b+a;
+}
+
 [[abi("sysv_abi")]] global i32 test_entry() {
+    if (guarded(1, 3, 4) != 4 || guarded(3, 2, 5) != 7 ||
+        guarded(3, 4, 11) != 44 || guarded(3, 4, 6) != 11) return 2;
+    if (frequent_exit(1, 3, 4) != 4 || frequent_exit(3, 2, 5) != 7 ||
+        frequent_exit(3, 4, 11) != 44 || frequent_exit(3, 4, 6) != 11) return 3;
     u8 bytes[12] = {11u8, 97u8, 3u8, 8u8, 112u8, 33u8, 121u8, 21u8, 94u8, 251u8, 2u8, 0u8};
     u32 expected[13] = {
         0x7u32, 0x7cu32, 0x858u32, 0x827u32, 0x8a9fu32, 0x934fdu32,
