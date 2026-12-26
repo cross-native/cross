@@ -122,6 +122,7 @@ struct Map {
     std::optional<ValueId> store{};
     B test{};
     unsigned bits{}, index_bits{};
+    std::uint64_t lead{}; // Added to the index in the loop's test.
     unsigned inputs_per_lane{1};
     std::optional<std::uint64_t> trips{};
     std::uint64_t lower{}, upper{UINT64_MAX};
@@ -292,13 +293,24 @@ struct Map {
         index = cond.operands[0];
         bound = cond.operands[1];
         test = cond.binary;
-        if (get(index).kind != K::Phi) {
+        // The test can look ahead, as in i + 1 < n. From a constant start
+        // the sum reaches the bound before it could wrap.
+        const auto counts = [&](ValueId id) {
+            const auto& v = get(id);
+            return v.kind == K::Phi || (inside(id) && v.kind == K::Binary && v.binary == B::Add &&
+                                        constant(v.operands[1]) && get(v.operands[0]).kind == K::Phi);
+        };
+        if (!counts(index)) {
             if (test == B::UnsignedGreater) test = B::UnsignedLess;
             else if (test != B::NotEqual) return false;
             std::swap(index, bound);
         }
         if ((test != B::SignedLess && test != B::UnsignedLess && test != B::NotEqual) ||
-            get(index).kind != K::Phi || !invariant(bound)) return false;
+            !counts(index) || !invariant(bound)) return false;
+        if (get(index).kind != K::Phi) {
+            lead = get(get(index).operands[1]).integer;
+            index = get(index).operands[0];
+        }
         for (const auto id : h.values) {
             const auto& phi = get(id);
             if (phi.kind != K::Phi) continue;
@@ -331,7 +343,7 @@ struct Map {
                 }
                 if (!constant(step)) return false;
                 const auto delta = get(step).integer;
-                if (id == index && test == B::NotEqual && constant(bound) &&
+                if (id == index && !lead && test == B::NotEqual && constant(bound) &&
                     get(bound).integer == 0 && a == id &&
                     ((update.binary == B::Subtract && delta == 1) ||
                      (update.binary == B::Add && delta == mask(width)))) {
@@ -348,16 +360,17 @@ struct Map {
             }
         }
         if (pointer_end) {
-            if (test == B::SignedLess || m.type(get(bound).type).kind != hir::Type::Kind::Pointer)
+            if (lead || test == B::SignedLess || m.type(get(bound).type).kind != hir::Type::Kind::Pointer)
                 return false;
         } else if (countdown) {
             std::tie(lower, upper) = count_range(initial);
             if (constant(initial)) trips = get(initial).integer;
         } else {
             if (!index_bits || integer_bits(m, get(bound).type) != index_bits) return false;
-            const auto first = get(initial).integer;
             const auto maximum = mask(index_bits - (test == B::SignedLess));
-            if (first >= maximum) return false;
+            const auto start = get(initial).integer;
+            if (start >= maximum || lead >= maximum - start) return false;
+            const auto first = start + lead;
             const auto [minimum, limit] = count_range(bound);
             const auto end = std::min(maximum, limit);
             if (end <= first) return false;
@@ -1411,7 +1424,7 @@ struct Emit {
         } else if (!map.trips) {
             const auto limit = invariant(map.bound);
             trips = convert(pre, limit, word);
-            const auto first = map.get(map.initial).integer;
+            const auto first = map.get(map.initial).integer + map.lead;
             if (first) {
                 const auto start = b.constant(pre, word, first);
                 trips = b.binary(pre, word, B::Subtract, trips, start);
