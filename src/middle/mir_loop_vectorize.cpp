@@ -726,8 +726,13 @@ struct Prices {
             if (!w.integer_lanes && std::ranges::find(map.recipes, RecipeKind::Compare, &Recipe::kind) !=
                                     map.recipes.end()) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
-            for (unsigned ic = 1; ic <= options.vector_interleave; ic *= 2)
+            const auto vf = w.bits / map.bits;
+            for (unsigned ic = 1; ic <= options.vector_interleave; ++ic) {
+                // Runtime rounding needs a power of two. A single
+                // constant group needs neither rounding nor a latch.
+                if (!std::has_single_bit(ic) && map.trips != vf * ic) continue;
                 if (const auto s = price(w.bits, ic)) shapes.push_back(*s);
+            }
         }
         for (auto s : shapes) {
             consider(s, {}, scalar);
@@ -927,12 +932,11 @@ struct Emit {
         const auto body = b.block();
         const auto done = b.block();
         const auto step = b.constant(pre, word, s.step());
-        const auto rounding = ~(std::uint64_t{s.step()} - 1);
         ValueId end;
         if (map.trips) {
-            end = b.constant(pre, word, *map.trips & rounding);
+            end = b.constant(pre, word, *map.trips - *map.trips % s.step());
         } else {
-            const auto limit = b.constant(pre, word, rounding);
+            const auto limit = b.constant(pre, word, ~(std::uint64_t{s.step()} - 1));
             end = b.binary(pre, word, B::BitAnd, trips, limit);
         }
         const auto before = entry == pre ? f.blocks[pre.value].terminator.effect

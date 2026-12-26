@@ -46,6 +46,10 @@ static u8 left[128], right[128], output[128];
     for (u32 i = 0; i < 16; ++i) d[i] = (u8)(a[i] ^ 45);
 }
 
+[[noinline]] global void three_groups(u32 *restrict d, const u32 *a) {
+    for (u32 i = 0; i < 12; ++i) d[i] = a[i] + 1u32;
+}
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -200,6 +204,10 @@ global i32 test_main() {
     replace_negative(dst, src, 128);
     for (i32 i = 0; i < 128; ++i)
         if (dst[i] != (i >= 70 ? i - 70 : 7)) return 19;
+    d[12] = 123;
+    three_groups(d, a);
+    for (u32 i = 0; i < 12; ++i) if (d[i] != a[i] + 1u32) return 25;
+    if (d[12] != 123) return 26;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

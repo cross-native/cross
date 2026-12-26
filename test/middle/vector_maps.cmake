@@ -71,6 +71,8 @@ foreach(mode O2 O3 exact growth checks)
         check_map(mix_bytes ON "${packed}")
         check_map(one_group ON "${packed}")
         check_map(one_group OFF "\t(b[.]|cbn?z|j[a-z]+[ \t])")
+        check_map(three_groups ON "(paddd|add v)")
+        check_map(three_groups OFF "\t(b[.]|cbn?z|j[a-z]+[ \t])")
         check_map(bounded ON "${packed}")
         check_map(stencil ON "${mul}")
         check_map(condition ON "${choice}")
@@ -96,6 +98,11 @@ foreach(mode O2 O3 exact growth checks)
         check_map(distinct ON "${packed}")
     endif()
 endforeach()
+
+execute_process(COMMAND "${CC}" ${target} -O2 -fvector-interleave=1 -fno-peel-loops -fno-tree-slp-vectorize
+                -S "${SOURCE}" -o "${root}/single.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/single.s" asm)
+check_map(three_groups ON "\t(b[.]|cbn?z|j[a-z]+[ \t])")
 
 foreach(mode strict maytrap)
     execute_process(COMMAND "${CC}" ${target} -O3 -fno-tree-slp-vectorize
