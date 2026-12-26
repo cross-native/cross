@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -495,13 +496,14 @@ class UseLists {
 public:
     explicit UseLists(const ManagedFunction& function);
 
-    [[nodiscard]] const std::vector<ValueUse>& uses(ValueId value) const;
+    [[nodiscard]] std::span<const ValueUse> uses(ValueId value) const;
     [[nodiscard]] std::optional<BlockId> definition_block(
         ValueId value) const;
-    [[nodiscard]] std::size_t value_count() const { return uses_.size(); }
+    [[nodiscard]] std::size_t value_count() const { return definition_blocks_.size(); }
 
 private:
-    std::vector<std::vector<ValueUse>> uses_;
+    std::vector<std::size_t> offsets_;
+    std::vector<ValueUse> uses_;
     std::vector<std::optional<BlockId>> definition_blocks_;
 };
 

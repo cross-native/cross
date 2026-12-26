@@ -623,7 +623,6 @@ std::optional<UInt128> unsigned_upper_bound_at_exit(const ManagedFunction& funct
 }
 namespace {
 
-const std::vector<ValueUse> empty_uses;
 const std::vector<BlockId> empty_children;
 
 bool strict_subset(const std::unordered_set<std::uint32_t>& left,
@@ -637,47 +636,61 @@ bool strict_subset(const std::unordered_set<std::uint32_t>& left,
 } // namespace
 
 UseLists::UseLists(const ManagedFunction& function)
-    : uses_(function.values.size()),
+    : offsets_(function.values.size() + 1),
       definition_blocks_(function.values.size()) {
-    const auto record = [&](ValueId used, BlockId block,
-                            std::optional<ValueId> user, UseKind kind,
-                            std::size_t index) {
-        if (used.value >= uses_.size()) return;
-        uses_[used.value].push_back(
-            {block, user, kind, static_cast<std::uint32_t>(index)});
-    };
-
-    for (const auto& block : function.blocks) {
-        for (const auto id : block.values) {
-            if (id.value >= function.values.size()) continue;
-            definition_blocks_[id.value] = block.id;
-            const auto& value = function.values[id.value];
-            for (std::size_t index = 0; index < value.operands.size(); ++index) {
-                record(value.operands[index], block.id, id,
-                       UseKind::Operand, index);
-            }
-            for (std::size_t index = 0;
-                 index < value.call_arguments.size(); ++index) {
-                if (value.call_arguments[index].value) {
-                    record(*value.call_arguments[index].value, block.id, id,
-                           UseKind::CallArgument, index);
+    // Count, then record the edges in traversal order in one array.
+    // Each write cursor finishes at the start of the next value's uses.
+    const auto walk = [&](bool fill) {
+        const auto record = [&](ValueId used, BlockId block, std::optional<ValueId> user,
+                                UseKind kind, std::size_t index) {
+            if (used.value >= value_count()) return;
+            auto& next = offsets_[used.value + 1];
+            if (fill) uses_[next] = {block, user, kind, static_cast<std::uint32_t>(index)};
+            ++next;
+        };
+        for (const auto& block : function.blocks) {
+            for (const auto id : block.values) {
+                if (id.value >= function.values.size()) continue;
+                if (fill) definition_blocks_[id.value] = block.id;
+                const auto& value = function.values[id.value];
+                for (std::size_t index = 0; index < value.operands.size(); ++index) {
+                    record(value.operands[index], block.id, id,
+                           UseKind::Operand, index);
+                }
+                for (std::size_t index = 0;
+                     index < value.call_arguments.size(); ++index) {
+                    if (value.call_arguments[index].value) {
+                        record(*value.call_arguments[index].value, block.id, id,
+                               UseKind::CallArgument, index);
+                    }
+                }
+                for (std::size_t index = 0; index < value.incoming.size(); ++index) {
+                    record(value.incoming[index].value,
+                           value.incoming[index].predecessor, id,
+                           UseKind::PhiIncoming, index);
                 }
             }
-            for (std::size_t index = 0; index < value.incoming.size(); ++index) {
-                record(value.incoming[index].value,
-                       value.incoming[index].predecessor, id,
-                       UseKind::PhiIncoming, index);
+            if (block.terminator.value) {
+                record(*block.terminator.value, block.id, std::nullopt,
+                       UseKind::Terminator, 0);
             }
         }
-        if (block.terminator.value) {
-            record(*block.terminator.value, block.id, std::nullopt,
-                   UseKind::Terminator, 0);
-        }
+    };
+    walk(false);
+    std::size_t total = 0;
+    for (auto& offset : offsets_) {
+        const auto count = offset;
+        offset = total;
+        total += count;
     }
+    uses_.resize(total);
+    walk(true);
 }
 
-const std::vector<ValueUse>& UseLists::uses(ValueId value) const {
-    return value.value < uses_.size() ? uses_[value.value] : empty_uses;
+std::span<const ValueUse> UseLists::uses(ValueId value) const {
+    if (value.value >= value_count()) return {};
+    const auto begin = offsets_[value.value];
+    return std::span(uses_).subspan(begin, offsets_[value.value + 1] - begin);
 }
 
 std::optional<BlockId> UseLists::definition_block(ValueId value) const {
