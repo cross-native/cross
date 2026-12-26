@@ -3113,12 +3113,11 @@ private:
         const auto bits = type_bits(hir_, value.type);
         if (!offset || value.kind != ValueKind::ConstantInteger || !stride || bits == 0 || bits > 64)
             return std::nullopt;
-        // Sign-extended from its width, as addresses use it.
-        auto integer = value.integer;
-        if (bits < 64) {
-            integer &= (std::uint64_t{1} << bits) - 1U;
-            if ((integer >> (bits - 1U)) & 1U) integer |= ~((std::uint64_t{1} << bits) - 1U);
-        }
+        // Match address_index before computing the member's displacement.
+        const IntegerType iptr{hir_.address_bits, true};
+        const auto scaled_index = convert_integer(UInt128{value.integer},
+                                                  {bits, signed_type(hir_, value.type)}, iptr);
+        const auto integer = convert_integer(scaled_index, iptr, {64, true}).low;
         const auto start = static_cast<__int128>(*offset) +
                            static_cast<__int128>(static_cast<std::int64_t>(integer)) * *stride;
         if (start < 0 || start > std::numeric_limits<std::int64_t>::max()) return std::nullopt;

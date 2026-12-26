@@ -145,7 +145,24 @@ static struct record fixed;
     return x + fixed.items[2];
 }
 
+// Both spellings of the subscript name the last element.
+struct row { u32 tag; u32 data[256]; };
+static struct row table;
+
+[[noinline]] global u32 narrow_object(u32 v) {
+    table.data[255] = 3;
+    table.data[255u8] = v;
+    return table.data[255];
+}
+[[noinline]] global u32 narrow_pointer(struct row *p, struct row *q, u32 v) {
+    p->data[255] = 3;
+    q->data[255u8] = v;
+    return p->data[255];
+}
+
 global i32 test_entry() {
+    if (narrow_object(4) != 4) return 24;
+    if (narrow_pointer(&table, &table, 8) != 8) return 25;
     struct record r = { .count = 5u32, .last = 9u32 };
     once_fill(&r, 100u32);
     if (r.items[0] != 100u32 || r.items[4] != 100u32 || r.items[5] != 0u32) return 1i32;
