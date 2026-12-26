@@ -53,6 +53,7 @@ compiles for the host it was built on.
 
 - [doc/install.md](doc/install.md): building, configuration, and tests.
 - [doc/invoke.md](doc/invoke.md): `cc`, `cpp`, `as`, and `ld` options.
+- [Assembly language](doc/assembly.md) and [linker scripts](doc/linker-scripts.md).
 - [doc/language.md](doc/language.md): the language, for C programmers.
 - [doc/spec.md](doc/spec.md): the language specification.
 - [doc/metaprogramming.md](doc/metaprogramming.md): macros, syntax

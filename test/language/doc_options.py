@@ -16,7 +16,6 @@ targets = {
     "powerpc": ("PowerPC", "powerpc-none-eabi"),
 }
 cpu, triple = targets[arch]
-levels = "O0 Og O1 O2 O3 Os Oz".split()
 errors = []
 
 
@@ -24,9 +23,9 @@ def output(*args):
     return subprocess.check_output(args, text=True, encoding="utf-8")
 
 
-def options(*args):
+def options(*args, target=triple):
     rows = {}
-    for line in output(cc, "-target", triple, *args, "--print-options").splitlines():
+    for line in output(cc, "-target", target, *args, "--print-options").splitlines():
         name, kind, value, _, rest = line.split("  ", 4)
         flag = "-" + (name[0].replace("w", "W") + name[2:] if "." in name else name)
         rows[flag] = kind.removeprefix("type: "), value.removeprefix("value:").strip() or "empty", rest
@@ -68,7 +67,7 @@ def compare(label, expected, actual):
 # Option definitions are the first cells of reference tables. Examples,
 # cross-references and alternative argument forms do not add definitions.
 docs = {name: (Path(directory) / name).read_text(encoding="utf-8")
-        for name in ("invoke.md", "targets.md")}
+        for name in ("invoke.md", "targets.md", "assembly.md", "linker-scripts.md")}
 entries = {name: {} for name in ("cc", "as", "ld", "target")}
 mentioned = set()
 for name, text in docs.items():
@@ -89,7 +88,10 @@ for name, text in docs.items():
         if name == "targets.md":
             tool = "target"
         flags = set()
-        for form in re.findall(r"`([^`]+)`", first):
+        forms = re.findall(r"`([^`]+)`", first)
+        if len(set(forms)) != len(forms):
+            errors.append(f"{name}:{number}: duplicate form in {first}")
+        for form in forms:
             if form == "+profile":
                 flags.add("-mprofile")
             elif match := spelling.match(form):
@@ -106,15 +108,46 @@ for name, text in docs.items():
             entries[tool][flag] = here, first, default, other
 
 
-# The driver help omits a few accepted aliases and the generic switches.
+# The four target sections give profiles in the same column order.
+profiles = {}
+for name, target, abi in re.findall(r"^(\S+)  target: (\S+)  abi: (\S+)",
+                                    output(cc, "--print-profiles"), re.MULTILINE):
+    if target.startswith(arch):
+        rows = options("-mprofile=" + name, target=target)
+        profiles[name] = target, rows["-march"][1], abi
+
+section = docs["targets.md"].split(f"\n## {cpu}\n", 1)[1].split("\n## ", 1)[0]
+table = section.split("| Profile | Triple | CPU | ABI |\n", 1)[1].split("\n\n", 1)[0]
+listed = {}
+for line in table.splitlines()[1:]:
+    _, names, triples, processor, abi, _ = line.split("|")
+    for name, target in zip(re.findall(r"`([^`]+)`", names), re.findall(r"`([^`]+)`", triples), strict=True):
+        if name in listed:
+            errors.append(f"{cpu}: duplicate profile {name}")
+        listed[name] = target, processor.split("`")[1], abi.strip(" `")
+compare(cpu + " profiles", set(profiles), set(listed))
+for name in profiles.keys() & listed.keys():
+    if profiles[name] != listed[name]:
+        errors.append(f"{cpu}: {name} expects {profiles[name]}, found {listed[name]}")
+
+
+# Use effective values so that target profile overrides count.
+levels = re.findall(r"^(O\w+)", output(cc, "-target", triple, "--print-optimizations"), re.MULTILINE)
+compare("presets", {"-" + level for level in levels},
+        {f for f in entries["cc"] if f.startswith("-O") and f != "-O"})
 by_level = {level: options("-" + level) for level in levels}
 baseline = by_level["O0"]
-for alias, level in (((), "O0"), (("-O",), "O1")):
+if "-O0" in entries["cc"] and "(default)" not in entries["cc"]["-O0"][2]:
+    errors.append("the default optimization preset must be marked -O0")
+if "-O" in entries["cc"] and "`-O1`" not in entries["cc"]["-O"][2]:
+    errors.append("bare -O must identify its preset")
+for alias, level in (((), "O0"), (("-O",), "O1"), (("-O=O2",), "O2")):
     if options(*alias) != by_level[level]:
         errors.append(f"{alias or 'default'} differs from {level}")
 common_target = {"-march", "-mtune", "-mrisc-cisc-balance", "-mms-bitfields", "-mdata-bases"}
 machine = {flag for flag in baseline if flag.startswith("-m")} - common_target
 compare(cpu, machine, set(entries["target"]))
+# Supplement each help listing with aliases accepted by its driver.
 expected = {positive(f) for f in advertised(cc)} | (baseline.keys() - machine)
 expected.update({"-O", "-D", "-U", "-v", "-save-temps", "-fPIC", "-fPIE"})
 compare("cc", expected, set(entries["cc"]))
@@ -122,7 +155,7 @@ cpp_flags = {positive(f) for f in advertised(cpp)}
 if missing := cpp_flags - entries["cc"].keys():
     errors.append(f"cpp missing: {sorted(missing)}")
 compare("as", advertised(assembler) | {
-    "-O", "-mtune", "-mFEATURE", "-mno-FEATURE", "-mips16", "-no-mips16", "-msym32",
+    "-O", "-v", "-mtune", "-mFEATURE", "-mno-FEATURE", "-mips16", "-no-mips16", "-msym32",
     "-mno-sym32", "-mabicalls", "--gen-debug", "-trap", "-break", "--no-break", "--no-trap",
 }, set(entries["as"]))
 compare("ld", advertised(ld) | {
@@ -132,6 +165,23 @@ compare("ld", advertised(ld) | {
     "--output", "--library", "--library-path", "--undefined", "--Ttext", "--Tdata", "--Tbss",
     "--disable-dynamicbase", "--disable-high-entropy-va", "--disable-nxcompat",
 }, set(entries["ld"]))
+
+
+# The Windows layout supplies defaults that ld's help does not print.
+layout = (Path(__file__).resolve().parents[2] / "model/windows.ld").read_text(encoding="utf-8")
+defaults = dict(re.findall(r"^#define (PE_\w+) (\w+)", layout, re.MULTILINE))
+documented = {}
+for here, _, macros, values_cell in entries["ld"].values():
+    names = re.findall(r"`(PE_\w+)`", macros)
+    if names:
+        numbers = re.findall(r"`(\w+)`", values_cell[0])
+        if len(names) != len(numbers):
+            errors.append(f"{here}: expected one default per Windows macro")
+        documented.update(zip(names, numbers))
+compare("Windows defaults", set(defaults), set(documented))
+for name in defaults.keys() & documented.keys():
+    if defaults[name] != documented[name]:
+        errors.append(f"{name}: expected {defaults[name]}, found {documented[name]}")
 
 
 # Check numeric defaults and output names exposed in the driver synopses.
@@ -151,6 +201,16 @@ for exe, tool, flags in ((cc, "cc", ["-j"]), (assembler, "as", ["-o", "-G"]),
                 agrees = re.search(rf"(?:default(?: is)?|Default) `?{re.escape(default)}(?!\w)", description)
             if not agrees:
                 errors.append(f"{here}: expected {tool} {flag} default {default}")
+
+
+if "-O2" in entries["as"]:
+    here, _, description, _ = entries["as"]["-O2"]
+    if "(default -O2)" not in help_text[assembler] or "(default `-O2`)" not in description:
+        errors.append(f"{here}: check the assembler optimization default")
+if "-g0" in entries["cc"]:
+    here, _, description, _ = entries["cc"]["-g0"]
+    if description != "default" or options("-g", "-g0")["-g"][1] != baseline["-g"][1]:
+        errors.append(f"{here}: -g0 must restore the debug default")
 
 
 def values(default, kind):
@@ -178,6 +238,10 @@ for flag, (kind, _, detail) in baseline.items():
     if flag not in entries[tool]:
         continue
     here, first, default, other = entries[tool][flag]
+    if kind == "boolean" and flag != "-Werror" and f"`{flag}=" in first:
+        errors.append(f"{here}: {flag} is a switch")
+    if kind != "boolean" and f"`{flag}=" not in first:
+        errors.append(f"{here}: {flag} needs an argument")
     if kind.startswith(("unsigned[", "enum{")):
         domain = re.split(r"[\[{]", kind)[1][:-1].replace("|", ", ")
         if first.rsplit("`", 1)[1].strip() != domain:
@@ -199,20 +263,17 @@ for flag, (kind, _, detail) in baseline.items():
 # directives in the format notes belong to other command languages.
 for name, text in docs.items():
     for number, line in enumerate(text.splitlines(), 1):
-        spans = re.findall(r"`([^`\n]+)`", line)
-        if re.match(r"^(?:cc|as|cpp|ld) ", line):
-            spans.append(line)
-        for inline in spans:
-            for flag in spelling.findall(inline):
-                if flag in mentioned or positive(flag) in mentioned or flag in families:
-                    continue
-                if flag in {"--secure-plt", "-aligncomm", "-mregnames", "-OPTION", "-x.x", "-fno-", "-z"}:
-                    continue
-                if re.fullmatch(r"-ffixed-[\w.]+|-mips\d+(?:r\d)?|-[GDIUjl]\w+|-[fmW]-?|-\d+(?:\.\d+)?|-x", flag):
-                    continue
-                errors.append(f"{name}:{number}: unknown reference {flag}")
+        if line.startswith("awk "):
+            continue
+        for flag in spelling.findall(line):
+            if flag in mentioned or positive(flag) in mentioned or flag in families:
+                continue
+            if flag in {"--secure-plt", "-aligncomm", "-mregnames", "-OPTION", "-x.x", "-fno-", "-z"}:
+                continue
+            if re.fullmatch(r"-ffixed-[\w.]+|-mips\d+(?:r\d)?|-[GDIUjl]\w+|-[fmW]-?|-\d+(?:\.\d+)?|-x", flag):
+                continue
+            errors.append(f"{name}:{number}: unknown reference {flag}")
 
 if errors:
     sys.exit("\n".join(errors))
-print(f"{cpu}: checked {len(baseline)} typed options across {len(levels)} levels and four help listings")
-
+print(f"{cpu}: checked {len(baseline)} typed options across {len(levels)} levels, {len(profiles)} profiles and four help listings")

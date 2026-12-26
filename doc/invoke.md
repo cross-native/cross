@@ -75,43 +75,37 @@ stack of its callees; a naked function counts what its own instructions
 push. `dynamic` marks a function that also allocates variable-length arrays,
 whose sizes the bytes do not include.
 
-All inputs of one command form a single compilation group with one output, named
-after the first input when `-o` is absent, unless the command names groups
-([Compilation groups](#compilation-groups)). Definitions without `static` or
-`global` are shared within the group but not exported to the linker. Each
-input sees the types it declares or includes, and a type that several inputs
-define with the same tokens, as through a shared header, is one type. Compile
-separately and link only `global` entities to combine objects. A function that
-is not `global` is emitted only when an emitted function or object refers to
-it, when it has `[[used]]` or `[[retain]]`, or when an alias names it, so a
-function inlined into every caller leaves no copy.
-
-The output depends only on the inputs, options, and models, not on the working
-directory or the environment. Internal symbols of `static` entities derive from
-each input's path as written on the command line, so the same command in a
-copy of the tree produces identical files; `-ffile-prefix-map=OLD=NEW` gives
-absolute input paths a location-independent spelling. Two separately compiled
-files with the same spelling get the same internal names, so a `global`
-entity named with `$::meta::gensym` gets the same link name in both objects;
-give such files different spellings, for example with `-ffile-prefix-map`.
-
 ### Compilation groups
+
+By default `cc` compiles all inputs together. Each input sees the types it
+declares or includes. Identical token definitions of a type in several
+inputs, as in a shared header, define one type. Use `static` for names
+private to one input and `global` for names visible outside the group.
+Other definitions are shared within the group. A nonglobal function needs
+a separate body only for a remaining reference from emitted code or data,
+an alias, `[[used]]` or `[[retain]]`.
+
+`GROUP=PATH` assigns an input to a named group. GROUP is an identifier.
+Use `./a=b.x` to name a file containing `=`. Ungrouped inputs form the
+default group. Here `util.x` is its only member.
 
 ```sh
 cc -c app=main.x app=menu.x lib=@lib.lst util.x -o program.o
 ```
 
-An input `GROUP=PATH`, where `GROUP` is an identifier, belongs to the
-compilation group `GROUP`; inputs without a group form the default group. To
-name a file whose name contains `=`, write a path that does not begin with an
-identifier, such as `./a=b.x`. By default, each group is compiled as a separate
-command would compile it: definitions that are not `global` are private to the group,
-so a file compiled into two groups gives each its own copies, and calls
-between groups use the `global` entities' link names, without inlining. A
-`global` entity defined in two groups is an error.
+Groups compile as on separate commands. Each has its own copies of
+private definitions. Calls across groups use `global` link names and
+cannot inline. Defining a `global` twice is an error.
 
-`GROUP=-OPTION` gives an option to one group, after the options of the whole
-command and before those of the group's later arguments:
+The inputs, options and models determine the output. The path as written
+determines internal names for `static` entities. The same command in a
+copy of the tree gives identical files. Use `-ffile-prefix-map=OLD=NEW`
+to normalize absolute paths, or to distinguish separately compiled files
+whose identical paths would give `global` names from `$::meta::gensym`
+the same link name.
+
+`GROUP=-OPTION` sets options for one group. Group options apply in
+argument order after the options common to all groups.
 
 ```sh
 cc -c -O2 app=main.x debug=monitor.x debug=-O0 debug=-DTRACE=1 -o program.o
@@ -159,18 +153,15 @@ inputs.
 | `-fwhole-program` | off | Make unexported globals private to their compilation group. |
 | `-fwhole-program-exports=FILE` | empty | Keep the named symbols external in whole-program mode. Repeat to accumulate lists. |
 
-Use `-fwhole-program` when the inputs contain the Cross code for an entire
-program. Eligible `global` definitions become private to their compilation
-group. They may be inlined or removed, and direct calls to private functions
-may use a dynamic ABI. A separately linked object can use only the
-definitions that retain external linkage.
+Use `-fwhole-program` when each group contains all uses of its private
+symbols. The compiler can remove unused definitions, inline across files
+and choose a dynamic ABI for private calls.
 
-Mark interfaces used by startup code, C or assembly objects, and linker
-scripts with `[[export]]`, or list their exact link names with
-`-fwhole-program-exports=FILE`. Use one link name per line, before
-any object-format prefix. Empty lines are ignored. The option may be repeated,
-and the names of every file accumulate. The compiler accepts LF and CRLF and
-includes the files in dependency output.
+For startup code, C or assembly objects and linker scripts, keep the
+interface public with `[[export]]` or `-fwhole-program-exports=FILE`.
+Give one exact link name per line, before any object-format prefix.
+LF and CRLF work. Empty lines are ignored. Dependency output includes
+every list.
 
 ```sh
 cc -O2 -c -fwhole-program -fwhole-program-exports=exports.txt app.x library.x -o app.o
@@ -178,7 +169,7 @@ cc -O2 -c -fwhole-program -fwhole-program-exports=exports.txt app.x library.x -o
 
 To generate the list, add `-fmark-cross-object` when separately compiling
 the ELF objects that will be compiled as a group, and add
-`--print-export-list=exports.txt` to the trial link.
+[`--print-export-list=exports.txt`](#whole-program-exports) to the trial link.
 Pass the original objects or archives of those objects to the trial link so
 the linker can distinguish Cross output from C and assembly inputs.
 
@@ -191,17 +182,13 @@ Repeated local names within a compilation group use the same `.1`, `.2`,
 and later suffixes as unmangled link names. See [Object formats](targets.md#object-formats)
 for the table layout.
 
-The default linker entry `_start` is kept automatically. Export a custom
-entry selected by the linker script or `ld -e`. References between the
-command's groups also keep external linkage and a fixed ABI. A function
-whose address is taken can bind locally and still use its fixed ABI.
-An object whose address escapes can bind locally while the compiler
-preserves its storage. A private call that folds to a constant, or a
-store to an unused private object, need not keep an otherwise unused
-object alive just because it once took its address. Reads can use an
-internal object's initializer when all uses of its address through
-private calls and pointer cells preserve the object. See
-[the whole-program rules](spec.md#whole-program-linkage) for all exceptions.
+The default entry `_start` and references between groups keep external
+linkage and a fixed ABI. Export any other entry selected by a linker
+script or `ld -e`. Taking a function's address fixes its ABI but permits
+local binding. An object whose address escapes can also bind locally.
+Its storage survives while observable. A removed reference need not
+keep it alive. Reads of an unchanged private object can use its initializer.
+See [whole-program linkage](spec.md#whole-program-linkage).
 
 #### Incremental compilation
 
@@ -289,13 +276,9 @@ build time; `cc --version` prints it. Explicit options override a profile's
 settings, independently of their order. [targets.md](targets.md) describes
 each target, profile, and target option.
 
-Profiles, ABIs, link-name encodings, and optimization presets are declarative
-models built into `cc`; the readable shipped definitions are in `model/`.
-`--model=FILE` loads an additional model file, and `--model-path=DIR` adds a
-directory in which to find `--model` names. [models.md](models.md) describes
-the model format, which is unversioned and may change before 1.0.
-
-An ABI or profile in that file may inherit a shipped entry. For example,
+The built-in profiles, ABIs, manglings and presets come from `model/`.
+The [model format](models.md) is unversioned and may change before 1.0.
+An additional ABI or profile may inherit a shipped entry. For example,
 save the following as `board.xm` and compile with
 `cc --model=board.xm -mprofile=board -S unit.x`. The profile keeps the
 `n64` target and options and selects the derived ABI for calls.
@@ -305,16 +288,11 @@ abi "board-calls" { inherits = "x32"; stack_alignment = 32; }
 profile "board" { inherits = "n64"; abi = "board-calls"; }
 ```
 
-`-ffixed-REG` reserves the storage named by the target register view `REG`
-from automatic register assignment, including its aliases. It is repeatable;
-its reservations add to `reserved_registers` in the selected profile and the
-function's ABI model. An unknown register is an error. It does not change ABI
-transport or explicit register operands. If an operation requires a reserved
-compiler temporary and cannot use another register, compilation fails.
-For example, `-ffixed-x18` reserves both `x18` and `w18` on AArch64.
-MIPS can select other general registers for expansion staging when the
-preferred registers are reserved. A register may still carry a value at its
-fixed ABI endpoint.
+`-ffixed-x18` reserves both `x18` and `w18` on AArch64. Reservations
+add to `reserved_registers` in the profile and function ABI. Fixed ABI
+locations and explicit register operands still apply. An unknown register
+or an instruction needing a reserved temporary with no alternative is
+an error. MIPS can use other general registers for expansion.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -329,27 +307,34 @@ instruction set.
 
 | Option | Goal |
 | --- | --- |
-| `-O0` | Debug with local values in frame slots. |
+| `-O0` | Debug with local values in frame slots (default). |
 | `-Og` | Debug with register allocation and simple optimizations. Keep ordinary calls, loop invariants and dead stores in place. |
 | `-O1` | Optimize for speed with limited inlining and loop changes. |
 | `-O2` | Optimize for speed, including scheduling, unrolling and vectorization. Enables strict aliasing. |
 | `-O3` | Spend more compile time and code space on speed. |
 | `-Os` | Optimize for size. Allow some growth to reduce work in loops. |
 | `-Oz` | Minimize size, with tighter inlining and loop budgets. |
-| `-O`, `-O=NAME` | Select `-O1` or any loaded [optimization preset](models.md). |
+| `-O`, `-O=NAME` | Bare `-O` means `-O1`. Use a name for any loaded [optimization preset](models.md). |
 
 Explicit settings override the preset in either order. For example,
-`-fno-inline-functions -O3` leaves called-once inlining on. To disable
-both, use `-fno-inline`. A negative switch disables the named optimization.
-Other optimizations can produce the same code. A limit by itself does
-not enable the optimization it controls.
+`-fno-inline-functions -O3` leaves called-once inlining on. To stop
+both, use `-fno-inline`. This gates both passes without changing their
+individual settings in `--print-options`. A negative switch disables
+the named optimization. Other optimizations can produce the same code.
+A limit alone cannot enable its optimization.
 
 For options with values, the default column gives the `-O0` value
 followed by any exceptions. For example,
 **2 / 4 O2 O3** means 4 at `-O2` and `-O3` and 2 elsewhere. The tables
 use the default ELF profiles. A value after a target name overrides all
 seven presets on that target. Ranges include both ends. **off** for a
-numeric budget means unset. Use `-fno-` with its name to unset it again.
+numeric budget means unset.
+
+For an unsigned option, `-fno-` unsets an optional budget and sets
+other limits to zero. A positive minimum rules out zero. For example,
+`-fno-peel-limit` sets zero. The negative form of `-funroll-factor`
+is an error. Use `=N` to specify a number. A bare positive name selects the option
+table's value before presets, or 1 for an optional budget.
 
 - [Program semantics](#program-semantics) and [compile-time evaluation](#compile-time-evaluation)
 - [Sections and addresses](#sections-and-addresses)
@@ -388,7 +373,12 @@ With strict aliasing, even accesses to members of the same type can be
 independent if their enclosing records cannot overlap. Byte accesses
 through `i8` or `u8` and types marked `[[may_alias]]` can access any type.
 A byte member still belongs to its enclosing record. Signed and unsigned
-variants count as one type, as do all pointer types.
+variants count as one type, as do all pointer types. A record, array or
+union can access types it contains. The compiler makes no assumption
+that a named object stands alone if it has a fixed address, is weak, is
+an alias, supplies `[[storage]]` or contains a `[[may_alias]]` type.
+A store can establish a new effective type. Type alone cannot move it
+ahead of a load.
 
 #### Floating point
 
@@ -408,7 +398,8 @@ underflow.
 
 The exception modes follow Clang. `ignore` assumes no enabled exception
 occurs. `maytrap` forbids running an operation on a new path, but allows
-reordering and deletion of unused results. `strict` also keeps order and
+reordering and deletion of unused results, like GCC with trapping math.
+`strict` also keeps order and
 unused operations. `[[fp_exceptions(...)]]` overrides this per function.
 All three agree when the profile masks all exceptions.
 
@@ -424,7 +415,7 @@ arithmetic by a copy requires a denormal-operand trap and `ignore`.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-feval-byte-limit=N` 0..1073741824 | 16777216 | Maximum bytes in one sequence or buffer. |
-| `-feval-calls` | on | Try ordinary calls at compile time. Weak or [interposable](#sections-and-addresses) calls stay at run time. Required evaluation still uses the visible definition, even with this off. |
+| `-feval-calls` | on | Try ordinary calls at compile time. Skip weak calls and calls the [loader can replace](#sections-and-addresses). Required evaluation uses the visible definition even with this off. |
 | `-feval-depth-limit=N` 1..512 | 256 | Maximum call depth and expansion nesting. |
 | `-feval-memory-limit=N` 0..1073741824 | 67108864 | Maximum total bytes per evaluation. |
 | `-feval-opportunistic-step-limit=N` 1..18446744073709551615 | 100000 | Instruction limit for optional evaluation. At the smaller of the two step limits the computation stays in the program. |
@@ -468,16 +459,16 @@ Weak definitions, aliases and definitions the loader may replace cannot
 supply a body for inlining. For other definitions `[[always_inline]]`
 still applies with `-fno-inline`. `[[noinline]]` excludes discretionary
 inlining. A function with a variable-length array inlines only when
-required. A naked caller can
-inline only `[[raw_inline]]` and `[[always_inline]]` functions. At minimum
-size, both ordinary and called-once inlining together can also eliminate
-a private wrapper called several times by one caller.
+required. A naked caller can inline only `[[raw_inline]]` and
+`[[always_inline]]` functions. At minimum size, ordinary and called-once
+inlining together can eliminate a private wrapper called several times
+by one caller.
 
 #### Per-call limits
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-finline-callee-growth=N` 0..1048576 | 0 | Allow growth beyond the per-call limit if inlining all remaining calls adds at most N instructions to the group, counting removal of the original. |
+| `-finline-callee-growth=N` 0..1048576 | 0 | Allow extra growth if inlining all remaining calls adds at most N instructions to the group. Deduct the original body if it disappears. |
 | `-finline-cold-ws-permille=N` 0..1000 | 0 | Restrict growth at profiled calls outside the hottest N thousandths of counts. Zero restricts only calls with zero count. |
 | `-finline-growth-outside-loops=N` 0..1048576 | 1048576 / 40 O2 O3 / 0 Os Oz | Maximum growth at an ordinary call outside a loop. Zero requires no growth unless the callee-wide test passes. |
 | `-finline-hot-limit=N` 0..1048576 | 0 / 72 O2 / 160 O3 | Raise the ordinary limit for [hot calls](#sample-profiles). Zero leaves the ordinary rules in force. |
@@ -488,14 +479,15 @@ a private wrapper called several times by one caller.
 
 Counts are estimates after folding the arguments. Growth deducts the
 call, argument and result transfers and eliminated local accesses. For
-an `inline` callee double the per-call size and growth limits. The ordinary
-expansion budget per caller is at least 12 instructions, otherwise 8 times
+an `inline` callee, double the per-call size and growth limits and
+`-finline-callee-growth`. The ordinary expansion budget per caller is
+at least 12 instructions, otherwise 8 times
 `-finline-limit` for speed, 4 times for size and twice for other goals.
 Nested calls use their new caller's remaining budget and frequency.
 Without samples, calls against `$::expect` or on paths ending in a trap
 must leave the caller or group no larger.
 
-Calls in loops must fit `-finline-limit` and, at size goals, also
+Ordinary calls in loops must fit `-finline-limit` and, at size goals,
 `-finline-callee-growth`. A zero growth limit still allows copies paid
 for by removing the original. Called-once inlining has its own rules.
 
@@ -623,8 +615,13 @@ indirect branches by site.
 | `-funroll-loops` | O2 O3 | Run several iterations per test. This saves branches and exposes independent work at the cost of larger code and sometimes a remainder loop. |
 | `-funroll-register-pressure` | O2 O3 Os Oz | Limit unrolling by the registers the copies need in each register bank. Turning it off can increase spills. |
 
-At size goals with `-mrisc-cisc-balance` above 50, a literal or simple
-address moves out only with another computation. This keeps immediate
+Array extents and signed overflow are separate assumptions here.
+GCC's aggressive loop optimizations combine them. Use `-fwrapv` to
+change only the signed overflow rule.
+
+With `-fmove-loop-invariants` at size goals and `-mrisc-cisc-balance`
+above 50, a literal or simple address moves out only with another
+computation. This keeps immediate
 operands and displacements available in the loop.
 
 Peeling and unrolling are independent. Speed optimizations can exceed
@@ -650,17 +647,18 @@ The instruction set and tuning costs determine the width. Even without
 SIMD, byte and halfword operations can share an integer register.
 PowerPC can pack two `f32` values with [paired singles](targets.md#paired-singles).
 
-A loop on an explicitly unlikely path or entered less than once per
-eight calls in the [profile](#sample-profiles) stays scalar. With
-`dynamic`, checks can select a vector path that skips cleanup when
-vectors cover the range. Widening stores that might overwrite later
+The loop vectorizer skips explicitly unlikely paths and loops that the
+[profile](#sample-profiles) saw entered less than once per eight calls.
+With `dynamic`, checks can select a vector path that skips cleanup when
+vectors cover the range. Widening stores that could overwrite later
 inputs require disjoint ranges on that path.
 
-Integer reductions preserve the low bits even if partial sums overflow.
-A signed 16-bit product shifted right by 15 and narrowed to 16 bits
-keeps the low result without rounding or saturation. Floating sums keep
-addition order unless reassociation is enabled. Independent floating
-accumulators and packed floating extrema require reassociation.
+A packed 32-bit sum keeps the low 32 bits even if partial sums overflow.
+Multiplying two signed 16-bit values, shifting right by 15 and narrowing
+to 16 bits preserves the low result without rounding or saturation.
+Floating sums keep addition order unless reassociation is enabled.
+Independent floating accumulators and packed floating extrema require
+reassociation.
 
 ### Instructions and registers
 
@@ -692,9 +690,10 @@ with `-ffixed-REG` leaves fewer available.
 | `-fschedule-insns2` | O2 O3 Os Oz | Reorder instructions after allocation to reduce stalls using the tuning CPU's instruction costs. |
 | `-fspill-to-registers` | O1 O2 O3 Os Oz | On MIPS, spill to a free register of another bank when cheaper than a stack slot. Other targets use stack slots. |
 
-On x86-64 ELF at size goals, `-fpeephole2` can use a register save
-and restore for call alignment. Without red-zone storage a push and
-pop can also shorten a small immediate or a copy between low registers.
+At size goals on x86-64 ELF, `-fpeephole2` can use a register save and
+restore to fill an unused word of call alignment. Without red-zone
+storage a push and pop can also shorten a small immediate or a copy
+between low registers.
 
 Disabling scheduling leaves required hazard separation in place. See
 [MIPS](targets.md#mips), [AArch64](targets.md#aarch64-code-generation)
@@ -961,57 +960,39 @@ and dump format](targets.md#elf-sample-probe-map) define how to group copies.
 | `-g`, `-g=NAME` | empty | Emit the profile's debug information (normally `dwarf`) or select a loaded debug entry by name. |
 | `-g0` | default | Omit debugging information. |
 
-The last of these options counts. The shipped `dwarf` entry emits DWARF 5:
-line tables, call-frame information in the unloaded `.debug_frame` section,
-and the compile unit
-with its namespaces, functions, the calls inlined into them, variables, and
-types. `dwarf-lines` emits only the line tables, the inlined calls, and the
-call-frame information, and [models.md](models.md#debug-entries) describes
-entries of your own. Unwind tables are independent of these frames. For
-example, `-g -funwind-tables -funwind-format=cfi` emits both `.debug_frame`
-and `.eh_frame` on ELF.
+The last setting wins. The shipped `dwarf` entry emits DWARF 5.
+`dwarf-lines` keeps only line tables, inlined calls and call-frame
+information. See [debug entries](models.md#debug-entries) to define
+a format. Both use the unloaded `.debug_frame` section independently
+of [unwind tables](#unwinding). For example, on ELF
+`-g -funwind-tables -funwind-format=cfi` also emits `.eh_frame`.
 
-A variable is described where its current value is. An object in memory,
-which every local is at `-O0` and an object whose address is taken is at any
-level, has one frame location. A variable whose value the optimizer keeps in
-registers is, at each instruction, in the register that still holds its
-value, in the frame home of a value without a register or
-of one that a call saves around itself, or a known constant; such a variable
-has a location list in `.debug_loclists`. A register or frame home can
-remain valid past the last use and across a block boundary when all incoming
-paths preserve the same value there. A spill or call-save cell is valid once
-a store establishes its contents and until another write invalidates it.
-On MIPS the cell can remain valid after a reload into either register bank.
-An integer literal can remain available after the compiler removes its
-unused computation.
-For a record returned in registers, each intact result register can
-describe all the bytes it carries. After that register is overwritten,
-available fields can still have individual locations.
+Full debug information includes namespaces, functions, types and variables.
+Each inline copy has its own lexical scopes, parameters and locals in
+the caller's frame. Copies and out-of-line code refer to the same source
+declarations. Local names and typedefs become visible at their declaration.
 
-On ELF and COFF, an unmodified by-value parameter passed entirely in
-registers can use its incoming register contents when its current location
-is unavailable. This also applies to unread parameters and parameters split
-across registers. The compiler describes the values of register arguments
-at direct calls where it can reconstruct them from constants, incoming
-arguments or preserved storage. It can also describe address-sized or
-narrower integer arithmetic and bitwise operations on constants and values
-that remain readable in the caller's registers or frame cells. A debugger can
-use that call-site
-information to recover incoming values. Where recovery is unavailable,
-the debugger may report a variable as optimized out.
-
-An out-of-line definition and its inlined calls refer to the same abstract
-function and source declarations. Each inlined call has its own parameter
-and local entries within its concrete scope. They use the caller's frame
-and track values across instructions that preserve them. An unchanged
-inline parameter supplied by a known constant or an incoming argument can
-have a location throughout the inline scope. Split integers and scalarized
-records can use composite locations with pieces in object-offset order.
-In a copied loop iteration or a threaded branch, assignments describe the
-values computed on that path. A packed iteration can leave a scalar local
-unavailable when its lanes hold different values. A local name or typedef is
-visible from its declaration within its lexical scope. Each inline copy has
-its own scopes.
+- At `-O0`, locals have frame slots. At higher levels addressable locals
+  keep their slots. Shared slots describe each object during its lifetime.
+  Global and register-bound objects have locations too. ELF thread-local
+  locations refer to the selected thread.
+- `.debug_loclists` follows a value through registers, stack slots and
+  constants. A location can remain valid across calls, last uses and
+  control-flow joins. Copied iterations and branches describe their own
+  assignments. If paths disagree or vector lanes hold different values,
+  the debugger can report a value as optimized out.
+- A split integer or record can have several pieces in object order.
+  Fields can remain available after part of a register result is lost.
+  Bit-fields follow storage byte order. An indirect result uses its hidden
+  pointer. An automatic `out` or `inout` appears as a pointer while its
+  copy-back address is known. Inlined parameters and cells returned in
+  registers retain their source types.
+- On ELF and COFF a debugger can recover unchanged by-value parameters
+  passed entirely in registers, including unused and split parameters.
+  Direct calls can describe incoming values with constants, arguments,
+  preserved registers or frame slots and integer expressions up to
+  address width. An inline argument can stay visible throughout its
+  scope even when its computation disappears.
 
 ### Unwinding
 
@@ -1030,33 +1011,28 @@ marks omitted values undefined. See [Stack frames](#stack-frames).
 
 ### Using a debugger
 
-Debuggers read the compile unit as C++, so qualified names work as in
-`break app::run`, which also stops in the inlined copies, and backtraces show
-them. A function definition carries its link name only under a mangling that
-sets `debug_linkage_names` ([models.md](models.md#mangling-entries)), such as
-`itanium`, and the declaration of a called external function always carries
-it. Generic instances and the specialized copies of a function carry the
-function's own name. Rows of one line
-written for different blocks carry different discriminators, which
-[sample profiles](#sample-profiles) read. An instruction with a source
-position in an inlined call belongs to that call and all its enclosing
-calls. When the inline scope changes without a source position, line zero
-ends the previous attribution, and the code of a function or of its cold part
-starts at line zero when its first instruction has none. `-g` never changes
-the generated code.
-Paths in the debugging information are the inputs as written,
-after `-ffile-prefix-map`, and the compilation directory is `.`, so the
-output does not depend on the working directory. `-g` is an error with
-`-emit-llvm` and `-emit-gimple`. [targets.md](targets.md) states what each
-object format and target describes.
+The debugger reads the compile unit as C++. `break app::run` also stops
+in inlined copies, which appear in backtraces. Generic instances and
+specializations keep the original name. A definition includes its link
+name only with `debug_linkage_names`, as in the
+[Itanium mangling](models.md#mangling-entries). A called external
+function's declaration always includes it.
+
+Discriminators distinguish blocks on one line for [sample profiles](#sample-profiles).
+A position inside an inlined call belongs to every enclosing call. Without
+a position, line zero marks an inline scope change or the start of a
+function or cold part.
+
+`-g` leaves code unchanged. Paths use input spellings after `-ffile-prefix-map`
+with `.` as the compilation directory. `-emit-llvm` and `-emit-gimple`
+reject `-g`. See [target limits](targets.md#limits-on-all-targets).
 
 ## Warnings
 
-`-WNAME` enables a warning and `-Wno-NAME` disables it. Warnings never change
-the output. The groups `-Wall`, `-Wextra`, and `-Wunused` enable several
-warnings at once, as in GCC; a warning that the command line names itself
-keeps that setting whatever groups it also enables, wherever they appear, so
-`-Wno-unused-parameter -Wall -Wextra` leaves parameters unchecked.
+`-WNAME` enables a warning and `-Wno-NAME` disables it. Warnings leave
+generated code unchanged. A direct setting overrides a group in either
+order. For example, `-Wno-unused-parameter -Wall -Wextra` leaves
+parameters unchecked.
 
 | Warning | Default | Enabled by | Reports |
 | --- | --- | --- | --- |
@@ -1072,7 +1048,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Wextra` | off | — | Enable the warnings marked `-Wextra` below. Combine with `-Wunused` for unused parameters. |
 | `-Wfatal-errors` | off | — | Stop at the first error, including a promoted warning. |
 | `-Wfloat-conversion` | off | `-Wconversion` | An implicit conversion from a floating type to an integer or to a narrower floating type. |
-| `-Wformat` | off | `-Wall` | Arguments that fail a [format check](language.md#abis-and-interoperability) or a [call checker](metaprogramming.md#call-checkers) for this warning. |
+| `-Wformat` | off | `-Wall` | Mismatches reported by [`$::format::printf` or `$::format::scanf`](language.md#abis-and-interoperability) or a [call checker](metaprogramming.md#call-checkers) for this warning. |
 | `-Wimplicit-fallthrough` | off | `-Wextra` | A statement that can complete normally before a `case` or `default` label of the same `switch`. |
 | `-Wint-to-pointer-cast` | off | — | An explicit cast to an object or function pointer from an integer type other than `uptr` or `iptr`. A source-constant integer zero is exempt. A nonzero literal address is checked. |
 | `-Winvalid-noreturn` | on | — | Control may reach the closing brace of a `[[noreturn]]` function. |
@@ -1213,14 +1189,17 @@ column 12 and maps column 20 onward starting at column 15.
 
 ## Assembling
 
-`as` reads the assembly `cc -S` emits, and writes one relocatable object from
-all its inputs (`-` reads standard input). The target selects the syntax and
-object format: GNU-syntax MIPS into ELF, AT&T or Intel x86-64 syntax into ELF,
-COFF/PE, or Mach-O as the triple names (`x86_64-unknown-linux-gnu`,
-`x86_64-w64-windows-gnu`, `x86_64-apple-darwin`), GNU-syntax A64 into
-little-endian ELF64 (`aarch64-unknown-linux-gnu`, `aarch64-none-elf`), or
-GNU-syntax PowerPC into big-endian ELF32 (`powerpc-unknown-linux-gnu`,
-`powerpc-none-eabi`).
+`as` assembles all inputs into one relocatable object. Use `-` for
+standard input. It accepts `cc -S` output and defaults to the same
+target as `cc`. See [assembly directives](assembly.md#assembly-directives)
+and the syntax for each target.
+
+| Target | Syntax | Object |
+| --- | --- | --- |
+| [x86-64](assembly.md#x86-64-assembly) | AT&T or Intel | ELF, COFF or Mach-O by triple |
+| [MIPS](assembly.md#mips-assembly) | GNU | ELF |
+| [AArch64](assembly.md#aarch64-assembly) | GNU | Little-endian ELF64 |
+| [PowerPC](assembly.md#powerpc-assembly) | GNU | Big-endian ELF32 |
 
 | Option | Effect |
 | --- | --- |
@@ -1233,6 +1212,7 @@ GNU-syntax PowerPC into big-endian ELF32 (`powerpc-unknown-linux-gnu`,
 | `-mFEATURE`, `-mno-FEATURE` | Adjust the [target features](targets.md) of the selected CPU. |
 | `-g`, `--gdwarf-2`, `--gen-debug` | Generate DWARF lines for assembly source. Off by default. |
 | `--fatal-warnings` | Treat warnings as errors. |
+| `-v` | Accepted without additional output. |
 | `-W`, `--no-warn` | Suppress warnings. |
 | `--help`, `--version` | Print usage or version information. |
 
@@ -1250,451 +1230,35 @@ GNU-syntax PowerPC into big-endian ELF32 (`powerpc-unknown-linux-gnu`,
 | `-mnan=2008`, `-mnan=legacy` | Select the NaN encoding. Other floating options follow the [MIPS ABI](targets.md#mips). |
 | `-KPIC`, `-call_shared`, `-mabicalls` | Assemble SVR4 PIC code as after `.abicalls`. |
 | `-call_nonpic`, `-non_shared` | Use abicalls without PIC, or neither (default). Last PIC mode wins. With `-mno-shared`, `.cpload` uses `__gnu_local_gp`. |
-| `-O0`, `-O1`, `-O2`, `-O` | In reorder mode keep all potential hazard nops, drop unnecessary ones, or also fill delay slots (default). `-O` means 1 and higher levels mean 2. |
+| `-O0`, `-O1`, `-O2`, `-O` | In reorder mode keep all potential hazard nops, drop unnecessary ones, or also fill delay slots (default `-O2`). `-O` means 1. Levels above 2 mean 2. |
 | `--break`, `-break`, `--no-trap` | Use breakpoints for divide checks (default). |
 | `--trap`, `-trap`, `--no-break` | Use traps for divide checks. |
 | `--traditional-format` | Use the native embedded MIPS ELF32 layout. |
 
-### Assembly directives
-
-Without `-target` or `-mprofile`, `as` uses the default target of `cc`. Accepted
-directives include sections and their flags and COMDAT groups (`.section`,
-`.text`, `.data`, `.bss`, `.rdata`, `.sdata`, `.sbss`, `.pushsection`,
-`.popsection`, `.previous`), subsections (`.subsection N`, `.text N` and the
-other section directives with a number, `.pushsection NAME, N`), symbols
-(`.globl`, `.local`, `.weak`, `.hidden`, `.internal`, `.protected`, `.type`,
-`.size`, `.set` and `=`, `.equ`, `.equiv`, `.comm`, `.lcomm`), data (`.byte`,
-`.2byte`, `.half`, `.hword`, `.short`, `.4byte`, `.word`, `.long`, `.8byte`,
-`.dword`, `.quad`, `.uleb128`, `.sleb128`, `.ascii`, `.asciz`, `.string`,
-`.float`, `.double`, `.zero`, `.space`, `.fill`, `.incbin`), layout (`.p2align`,
-`.balign`, `.align`, `.org`), source structure (`.include`, `.macro`,
-`.altmacro` and `.noaltmacro`, `.rept`, `.irp`, `.irpc`, `.if` and its variants, `.error`),
-and DWARF (`.file`, `.loc`, and the `.cfi_*` directives, which produce
-`.debug_line`, `.debug_frame`, and `.eh_frame`). `.irp name, values` repeats a body for each argument and
-`.irpc name, text` for each character. Both end at `.endr` and substitute
-`\name` in the body. Within a call frame, `.cfi_personality encoding, routine`
-and `.cfi_lsda encoding, table` describe an exception handler and its
-language-specific data. Encoding 255 omits the pointer. `as -g` (also `--gdwarf-2`) writes a DWARF line program for assembly
-instructions and a compilation unit describing their code ranges. Macro
-expansions use the invocation line. Preprocessor line markers set the logical
-source position, and numbered `.file` directives select explicit `.loc` rows.
-Data emitted in a non-code section does not consume a pending instruction
-location.
-A `.loc` with `view NAME` emits a row at the current address and gives NAME
-the number of earlier rows at that address since the last reset. `view 0`
-asserts that the count is zero. `view -0` starts the count again at zero.
-A subsection's contents
-follow those of the lower-numbered subsections of its section, and `.org`
-counts from the section's start. Data, fill counts, `.org`, symbol
-assignments, and instruction immediates may use label differences that only
-layout settles. A quoted macro argument passes its text without the quotes;
-in `.altmacro` mode, an argument `%expr` passes the expression's decimal
-value, `<text>` passes text, parameters may be named without a backslash, and
-`LOCAL` names labels unique to an expansion.
-
-For ELF output on every target, `.reloc offset, type[, expression]`
-emits an explicit relocation. A constant offset counts from the start of
-the current section. A label or `.` with an optional displacement selects a
-location after layout. Use a target relocation name such as `R_X86_64_PC32`,
-`R_AARCH64_ABS64`, or `R_MIPS_32`. The expression supplies the symbol and
-addend. Omitting it requests a relocation against symbol zero.
-
-### MIPS assembly
-
-For MIPS, `as` reads the GNU as dialect of GCC output and hand-written
-assembly and writes the object GNU as writes for embedded MIPS ELF. The MIPS
-directives are `.set` (`push`, `pop`, `reorder`, `noreorder`, `at`, `noat`,
-`macro`, `nomacro`, `move` and `volatile`, `mips0` ... `mips64r6`,
-`arch=CPU`, `gp=32`, `gp=64`, `fp=32`, `fp=xx`, `fp=64`, `oddspreg`,
-`nooddspreg`, and the `default` forms), `.module` before any code (`arch=`,
-`mipsN`, `gp=`, `fp=`, `oddspreg`, `nooddspreg`, `softfloat`, `hardfloat`,
-`singlefloat`, `doublefloat`), `.abicalls`, `.option pic0` and `pic2`, the
-PIC directives `.cpload`, `.cprestore`, `.cpsetup`, `.cplocal`, `.cpreturn`,
-and `.cpadd`, `.gpword` and `.gpdword`, `.dtprelword`, `.dtpreldword`,
-`.tprelword`, and `.tpreldword`, `.ent`, `.end`,
-`.frame`, `.mask`, `.fmask`, and `.nan`. As in GNU as, `.set mipsN` selects
-the model's CPU of that name, dropping a CPU extension such as Allegrex's,
-and also sets 64-bit general and floating-point registers for a 64-bit ISA
-and 64-bit floating-point registers for Release 6;
-the PIC directives do nothing outside SVR4 PIC code, `.cpload` and
-`.cprestore` nothing in ELF64 objects, and `.cpsetup`, `.cplocal`, and
-`.cpreturn` nothing in ELF32 ones; and `.gpword` and `.gpdword` give plain
-words outside SVR4 PIC code. In o32, `.cprestore` accepts a word-sized
-stack offset and the PIC call reload uses the same offset. In n64,
-`.cpsetup` saves the selected gp register on the stack or in another register
-and `.cpreturn` restores it. With `-mno-shared` and `-msym32`
-(`.set sym32`), `.cpsetup` initializes gp from `__gnu_local_gp`.
-
-The instructions are those of the loaded MIPS instruction table
-([models.md](models.md#instruction-entries)), each accepted where the
-current ISA and CPU have it, and `cc --print-instructions` lists them. The
-shipped table has the integer, multiply and divide, load and store, branch,
-jump, FPU, FPU control, CP0, TLB, cache, and `sync` instructions of MIPS
-I-V, MIPS32, and MIPS64 Releases 1, 2, and 6, the instructions Release 6
-removes rejected there, with multiply-accumulate, `mul`,
-`ext`, `ins`, `seb`, `seh`, traps, `pref`, every rounding conversion and FPU
-comparison, and the Allegrex instructions (`clz`, `clo`, `max`, `min`,
-`bitrev`, `wsbw`, `mfic`, `mtic`, `movn`, `movz`, and its own
-multiply-accumulate encodings). Coprocessor 2 supports register and control
-transfers, word and doubleword memory transfers, conditional branches
-(including the likely and condition-code forms), and `cop2 function`, subject
-to the selected ISA. For example, `mfc2 $2,$5,3` selects register 5, select
-3. Release 6 uses an 11-bit signed displacement for COP2 memory transfers.
-For hand-written assembly, `-mips16` and `-mmicromips` select compressed code.
-Use `.set mips16`, `.set nomips16`, `.set micromips`, and `.set nomicromips`
-to switch modes in a source file. A single object can pair standard MIPS with
-either compressed encoding. Code labels acquire the current ISA mode when
-an instruction follows them. Use `.insn` before a manually encoded instruction
-or `.mips16 symbol` and `.micromips symbol` to mark a function explicitly.
-
-MIPS16e has short and EXTEND forms, including PC-relative addresses and loads
-and stack frame instructions. The suffixes `.t` and `.e` select short or
-extended operands. microMIPS has integer, floating-point, memory, coprocessor,
-privileged, and cache instructions for Releases 3, 5, and 6. The assembler
-selects the microMIPS32 or microMIPS64 forms for the current ISA. The width
-suffixes `16` and `32` precede any format suffix. `.set insn32` selects word encodings. In `.set noreorder`, place a
-halfword in the delay slot of `jals`, `jalrs`, and `bals`, and a word in
-the delay slot of the long-slot calls. Bare `nop` adapts to these slots.
-The compiler emits standard MIPS code.
-
-A model may add instructions. As in GNU as, a condition code operand, including
-`$fcc0`, needs MIPS IV or MIPS32, and a `sync` type or a coprocessor 0 register
-select needs MIPS32 or MIPS64. A floating-point register may be written `$N` in a
-load, store, or move (`lwc1 $4, 0($5)`, `mtc1 $2, $6`), where it counts in
-no register mask, but not in arithmetic. The relocation operators are
-`%hi`, `%lo`, `%gp_rel`, `%higher`, and `%highest`; the GOT and call
-operators `%got`, `%call16`, `%got_disp`, `%got_page`, `%got_ofst`,
-`%got_hi`, `%got_lo`, `%call_hi`, and `%call_lo`; the TLS operators
-`%gottprel`, `%tprel_hi`, `%tprel_lo`, `%tlsgd`, `%tlsldm`, `%dtprel_hi`, and
-`%dtprel_lo`; and n64's `%hi(%neg(%gp_rel(SYMBOL)))` and `%lo` form. Labels
-in TLS sections are TLS symbols. The shipped macros are
-`li` and `dli`, expanded as GNU as expands 32-bit values (a `li` value that
-only layout settles becomes one `addiu`, whose immediate must then fit),
-`move`, `b`, `bal`, `beqz`, `bnez`, `beqzl`, `bnezl`, `negu`, `neg`, `not`,
-`mul` without the MIPS32 instruction (`multu` and `mflo`), shifts and
-rotates by a register written with the immediate mnemonic, and
-three-register operations and traps whose last operand is a constant: the
-immediate instruction when it fits, otherwise the constant loaded into
-`$at`. In SVR4 PIC code, as in GNU as, `jal SYMBOL` loads `$t9` from the GOT
-(through `%call16`, or in ELF32 objects for a symbol of local binding through
-its page entry and `%lo`), calls through `$t9`, and in ELF32 objects reloads
-`$gp` from the `.cprestore` slot. `j SYMBOL` becomes a branch. PIC `la`
-(`dla` for a 64-bit address) loads a symbol address through the GOT and
-accepts a constant offset and an optional base register. Both the call and
-the address macro use the symbol's final binding, including for forward
-references.
-
-In non-PIC code, `la` and symbolic memory operands use the address halves
-or the small-data base. With 32-bit GPRs, `ld` and `sd` access consecutive
-words in consecutive registers. Before Release 6, `div`, `divu`, `rem`,
-and `remu` accept a destination and a register or immediate divisor.
-Register divisors have a zero check and signed division checks for overflow.
-`--trap` selects trap instructions where available, and `--break` selects
-breakpoints. `.insn` marks an instruction label. `.gnu_attribute` records
-MIPS object attributes. The embedded o32 ABI (`-mabi=32`) uses the native
-GNU section order, string tables, and IRIX symbol-table split. The Cross
-ABI and hosted ELF use the System V symbol split. `--traditional-format`
-also selects the native layout for other MIPS ELF32 assembler targets.
-
-In `.set reorder` code, `as` separates each pair of instructions with the
-`nop`s the CPU needs unless the CPU model has the interlock: after a load or
-a coprocessor 0 move (`load-interlocks`), an FPU move
-(`fpu-transfer-interlocks`), an FPU compare (`fpu-compare-interlocks`), or a
-HI/LO read (`hilo-interlocks`). A branch takes the place of the instruction
-before it, which moves into the delay slot, unless that instruction is in a
-`.set noreorder` block or has a label, the branch depends on it, or the move
-would create a hazard at either end; otherwise the delay slot gets a `nop`.
-On Release 6, `ll`, `sc`, `lld`, `scd`, `cache`, and `pref` expand an
-address outside the signed nine-bit field through a temporary register.
-`lapc`, `lwpc`, `lwupc`, and `ldpc` take addresses. A numeric `addiupc`
-operand is a byte displacement. Use `%pcrel_hi` and `%pcrel_lo` for
-paired PC-relative halfwords. `nal` is available from MIPS I.
-
-Branch-likely instructions always get a `nop`. A Release 6 conditional
-compact branch gets a `nop` in its forbidden slot before a control transfer,
-data, an alignment, or the end of the input, and the instruction in that
-slot stays out of a later delay slot. A label before an instruction
-that needs hazard `nop`s moves past them, and `.set noreorder` adds the `nop`s
-earlier instructions may need, keeping only those the instructions after it
-need. With `-mfix-r5900`, a conditional branch back to a label at most five
-instructions before it in the same section and fragment, with no branch or
-jump between, keeps its `nop`. With `-mfix-loongson3-llsc`, in either reorder
-mode, `as` puts a `sync` before every `ll` and `lld` that does not follow
-one, and before an instruction at a local label that a branch between an
-`ll` and the `sc` after it targets, within the last five instructions.
-
-In ELF32 REL output, an unmatched `%hi` paired with a different `%lo`
-addend encodes the rounded high half of the selected low relocation’s addend.
-
-The objects carry the MIPS ELF header flags, `.MIPS.abiflags`, `.reginfo`
-(ELF32) or `.MIPS.options` (ELF64), neither loaded into the image, `.pdr`
-with a record for each `.end`, and `.gnu.attributes` with the floating-point
-ABI. As in GNU as, `.half`, `.word`, `.dword`, `.float`, and `.double` align
-their values and move the labels before them to the aligned address, and so
-does `.align`, while `.align 0` turns that alignment off until the next
-section change. `.lcomm` aligns by size. `-G N` or `-GN` places local commons
-of at most N bytes in `.sbss` (default 8, zero with abicalls). Global `.comm`
-symbols carry their alignment in `SHN_COMMON`. For MIPS ELF32 and traditional
-MIPS ELF64, `ld -G N` assigns eligible common symbols of at most N bytes to
-small common storage (default 8), recorded as `SHN_MIPS_SCOMMON` by `ld -r`.
-Sections are as aligned as their contents and code sections end padded to their alignment; `.sdata`, `.sbss`,
-`.lit4`, and `.lit8` sections are gp-relative (`SHF_MIPS_GPREL`); in ELF32
-objects every name starting with `$`, such as GCC's `$L` labels, stays out of
-the symbol table unless a relocation must name it, as `.L` names do in every
-object. When a relocation needs a local `.set` alias by name, the alias
-carries its assigned address and inherits the label's type and size unless
-the alias supplies its own. The first `.file` gives the file symbol, and `.file` without `.loc`
-gives no line table; `.2byte` or `.half` of a symbol is an error in an o32
-object, which has no 2-byte data relocation, and `R_MIPS_REL16` in an n64
-object; and in a Release 6 object every PC-relative field, a branch's too,
-keeps a relocation against its target, also within its section. Unlike GNU
-as:
-
-- the hazard `nop`s follow the CPU model rather than GNU as's tables: the
-  `allegrex` model's FPU transfer interlocks, and the load interlocks that
-  cover `mfc0` and `mtc0` on MIPS II and MIPS III CPUs, leave out `nop`s that
-  GNU as inserts;
-- a `%gp_rel` of a local symbol more than 32 KiB into its section names the
-  symbol in an o32 object, where GNU as reports a relocation overflow;
-- a `li` value that only layout settles must fit 16 bits, where GNU as keeps
-  its low half;
-- `-march` and `.set arch=` accept the CPUs that `cc --print-cpus` lists
-  ([targets.md](targets.md#mips)), with the instructions of their ISA level
-  and Allegrex's, but not the instructions that other CPUs add, such as the
-  Octeon and Loongson ones;
-- `-mfix-loongson3-llsc` does not add the `sync` that GNU as emits before an
-  `sc` when a branch between the `ll` and the `sc` targets a label before the
-  `ll`, which would put the `sync` inside the sequence.
-
-`cc -c` assembles its own MIPS output with the same assembler and the object
-conventions of LLVM MC: `.text`, `.data`, and `.bss` aligned to 16 bytes, an
-allocated `.reginfo`, register masks of every operand, no `.gnu.attributes` or
-empty `.pdr`, and data that does not align itself; there `.set mipsN` changes
-only the ISA level of the selected CPU.
-
-### x86-64 assembly
-
-On x86-64, the default is 64-bit AT&T syntax. Source operands precede the
-destination, registers take `%`, immediates take `$`, and memory uses
-`disp(base,index,scale)`. The suffixes `b`, `w`, `l`, and `q` select the
-operand size. Switch to Intel order (destination first) with
-`.intel_syntax noprefix`. Registers then use their bare names. In
-`.intel_syntax prefix` they require `%`. Use `.att_syntax` to switch back.
-
-In Intel syntax, `mov rax, QWORD PTR fs:[rbx+rcx*8-16]` loads from memory.
-A size qualifier such as `BYTE PTR`, `WORD PTR`, `DWORD PTR`, `QWORD PTR`,
-`TBYTE PTR`, `XMMWORD PTR`, `YMMWORD PTR`, or `ZMMWORD PTR` distinguishes
-operand widths when the other operands leave them ambiguous. Use
-`[rip+symbol]` for RIP-relative memory and `OFFSET symbol` for an immediate
-symbol address. Relocation specifiers include `@PLT`, `@GOTPCREL`,
-`@GOTTPOFF`, `@TPOFF`, `@tlsgd`, and `@SECREL32` where the object format
-supports them.
-
-Both dialects use the same instruction table. It includes integer and string
-operations, port I/O, interrupts, descriptor tables, segment, control and
-debug register transfers, x87, MMX, SSE through AVX2, FMA, and selected
-AVX-512 forms with mask, zeroing, broadcast, and rounding operands. It also
-includes BMI1 and BMI2, MOVBE, CRC32, AES-NI, PCLMULQDQ, SHA, RDRAND,
-RDSEED, and the XSAVE family. Prefixes include `lock`, `rep`, `repe`,
-`repne`, and segment overrides.
-
-Newer vector forms use the ISA features selected by `-march` and the
-individual `-m` switches. Use `-mavx512f` for EVEX gather and scatter
-and `-mavx512vl` for their 128- and 256-bit forms. Gather, scatter,
-and the sparse prefetch forms require a writemask from `k1` to `k7`.
-Sparse prefetch requires `-mavx512pf`. Four-register source groups
-require `-mavx5124fmaps` or `-mavx5124vnniw`. The source register
-selects the containing block of four consecutive registers.
-
-Use `-mavx512fp16` for FP16 forms and `-mavx512vl` for their
-packed 128- and 256-bit forms. `-mavx10.1` enables the corresponding
-modeled EVEX forms at 128, 256, and 512 bits. `-mavx10.2` also
-enables additional BF16, FP8, VNNI, MINMAX, conversion, and partial
-vector-copy forms.
-
-`-mapx-f` enables REX2, extended EVEX, and APX integer instructions
-in 64-bit code. The extended integer registers use `r16` through
-`r31` and the `b`, `w`, and `d` views. The assembler chooses REX2
-or EVEX based on the instruction's operands. Use `{rex2}` or
-`{evex}` to select the prefix explicitly and `{nf}` to suppress
-flags on forms that support it. A new data destination goes first
-in Intel syntax and last in AT&T syntax. `pushp`, `popp`, `push2p`,
-and `pop2p` encode push/pop acceleration hints.
-
-Conditional compare and test append the condition to `ccmp` or
-`ctest`. Use `t` for true or `f` for false. After the mnemonic,
-`{dfv=of,sf,zf,cf}` sets the named flags when the condition is
-false. The default flags value is zero.
-
-Use `.code16`, `.code32`, and `.code64` to mix instruction modes within an
-x86-64 object. These directives set the default operand and address sizes
-at the instruction. For example, in `.code16`, `movl (%eax),%ecx` needs both
-size overrides. The 16-bit addresses include `(%bx,%si)` and `(%bp,%di)`.
-REX registers require 64-bit mode. Local jumps relax to a near form if the
-short displacement overflows.
-
-Objects carry call frame tables, line tables, and the relocations of their
-format. Win64 `.seh_*` directives produce `.pdata` and `.xdata`. Mach-O
-honors `.subsections_via_symbols`, and `.data_region` and `.end_data_region`
-mark inline data. An optional `jt8`, `jt16`, or `jt32` identifies the width
-of jump-table entries.
-
-### AArch64 assembly
-
-For an AArch64 target `as` reads the A64 syntax of GNU as and LLVM MC: `//`
-comments, and `#` comments only at the start of a line; `#` before an
-immediate, which may be left out; registers in either case, with `fp` and
-`lr` for `x29` and `x30`; memory operands `[base, offset]`, `[base, offset]!`,
-`[base], offset`, and `[base, index, extend #amount]`; vector registers by
-arrangement (`v0.4s`), their lanes (`v0.s[1]`), and lists of consecutive registers
-(`{v0.4s, v1.4s}` or `{v0.4s-v1.4s}`) or lanes (`{v0.s, v1.s}[1]`); and the relocation
-operators, written before a symbol as in `adrp x0, :got:name` and `ldr x0,
-[x0, :got_lo12:name]`: `:lo12:`, `:pg_hi21:`, `:pg_hi21_nc:`, `:got:`,
-`:got_lo12:`, the TLS operators (`:tprel_hi12:`, `:tprel_lo12:`,
-`:tprel_lo12_nc:`, `:tprel_g0:` to `:tprel_g2:`, `:gottprel:`,
-`:gottprel_lo12:`, `:gottprel_g1:`, `:gottprel_g0_nc:`, `:dtprel_*:`,
-`:tlsdesc:`, `:tlsdesc_lo12:`, `:tlsgd:`, and `:tlsgd_lo12:`), and the move
-operators `:abs_g0:` to `:abs_g3:` with their `_nc` and `_s` forms
-([models.md](models.md#aarch64-instructions)). Symbol operands of `adr`,
-`adrp`, and relocation operators may use register names without quotes.
-The assembler uses the loaded AArch64 instruction model and its native
-extension tables. Each form requires the features of the current architecture.
-`cc --print-instructions` lists the forms in the instruction model. The shipped model
-has the integer instructions (arithmetic, logical, move wide, bit-field,
-extract, shifts, multiply and divide, conditional select and compare, and the
-`crc` checksums), the loads and stores of every addressing mode with pairs,
-literals, unprivileged, exclusive, and acquire-release forms and the `lse`
-atomics, the branches, `adr` and `adrp`, exception generation, hints,
-barriers, `mrs`, `msr`, `sys`, `sysl`, and the `dc`, `ic`, `tlbi`, and
-`at` aliases. The named hints include `bti`, `csdb`, and the pointer
-authentication hints. The `pauth` extension adds authenticated branches,
-returns, loads, and register operations. The `lse` extension includes
-`casp`, whose two register pairs must each begin at an even register and
-name its successor.
-
-The `rcpc` extension enables `ldapr`, `ldaprb`, and `ldaprh`. Armv8.4-A
-or `+rcpc2` adds the unscaled `ldapur*` and `stlur*` instructions.
-`+rcpc3` adds `ldiapp`, `stilp`, the indexed `ldapr` and `stlr` forms,
-SIMD and floating-point unscaled transfers, and the `ldap1` and `stl1`
-lane transfers. The `memtag` extension enables tag generation and arithmetic,
-single and pair tag stores with offset or writeback, and bulk tag transfers.
-`pauth-lr` enables the PC-diversified signing, authentication and return
-forms with a PC displacement or register modifier, and the implicit-register
-forms `pacia171615`, `pacib171615`, `autia171615` and `autib171615`.
-An immediate displacement names a word from the current instruction back
-to 262140 bytes before it. A label must resolve in the same section.
-
-The `sve` extension includes predicated and unpredicated arithmetic, logical
-operations, compares, reductions, predicate operations and vector-length
-arithmetic. It includes contiguous, gather, scatter, non-temporal and
-first-fault loads or stores as applicable. Vector registers are `z0` through
-`z31` and predicates are `p0` through `p15`. Each form selects its element
-size, governing predicate range and merging (`/m`) or zeroing (`/z`) mode.
-For example, `ld1w {z3.s}, p1/z, [x0, #-1, mul vl]` addresses the preceding
-vector. Vector lists accept comma-separated registers and contiguous ranges.
-The instruction following `movprfx` must be a compatible destructive
-instruction with the same destination, which cannot also be a separate
-source. Predicated prefixes also require the follower's predicate and
-element size to match.
-The `sve2` extension includes widening, narrowing, rounding, saturating and
-pairwise arithmetic. `sve2p1` adds predicate counters and predicate pairs,
-multi-vector transfers, quadword memory and vector operations, and
-interleaved narrowing.
-
-The `sme` extension enables streaming controls, ZA tile and slice
-transfers, and outer products. A slice such as `za0h.s[w12, 1]` specifies
-the direction, element size and slice index. `sme2` adds ZA moves and
-arithmetic for groups of two or four vectors, strided transfers, and lookup
-table transfers and operations on `zt0`. Instructions shared by SVE and
-streaming SVE accept either applicable extension. Optional operations take
-their own extensions, such as `sve2-aes`, `sve2-bitperm`, `sme-f64f64`
-and `sme-b16b16`.
-
-The table includes scalar floating point, with half
-precision under `fp16`; Advanced SIMD (`simd`) integer and floating arithmetic,
-logic, comparisons, and shifts of vectors, conversions, `xtn`, `uxtl`, and
-`sxtl`, `dup`, `ins`, and `umov`, the reductions `addv`, `addp`, `umaxp`, and
-`faddp`, `movi` and `fmov` immediates, indexed-element arithmetic, saturating
-arithmetic, and the `zip`, `uzp`, `trn`, `ext`, `tbl` and `tbx` permutes.
-Structure loads and stores include `ld1`–`ld4`, `st1`–`st4`, and the
-replicating `ld1r`–`ld4r` forms. A post-index is either an x register
-or the number of bytes transferred. The table also has the aliases of GNU as, among them `mov`, `cmp`, `cmn`,
-`tst`, `neg`, `mvn`, `lsl`, `lsr`, `asr`, and `ror` by an immediate, `mul`,
-`sxtb` to `uxth`, `cset`, `cinc`, and the bit-field extracts and inserts.
-`.arch NAME`, `.cpu NAME` (each with `+FEATURE` and `+noFEATURE`), and
-`.arch_extension [no]FEATURE` change the features; `.inst` emits instruction
-words and `.xword` 8-byte data. On ELF, `.variant_pcs NAME` sets the
-`STO_AARCH64_VARIANT_PCS` bit on the symbol. Put `.tlsdesccall SYMBOL`
-immediately before the indirect TLS descriptor call. It records an
-`R_AARCH64_TLSDESC_CALL` relocation at the current offset and emits zero
-bytes. `ldr REG, =VALUE` loads through a PC-relative
-literal pool and accepts W, X, S, D, and Q registers. `.ltorg` and
-`.pool` emit the pending pool of the current section and subsection.
-Any remaining pools are emitted at the end of assembly. Entries are
-aligned to their width. `NAME .req REG` defines a register alias and
-`.unreq NAME` removes it. A vector alias names the bare register and
-takes its arrangement or lane suffix at each use. A64 instructions
-start on a word. One that follows data in its section is preceded by zeros
-up to the next word. Unpredictable register overlaps in the shipped
-instruction forms produce warnings, including a load pair with equal
-registers and a writeback base that overlaps a transfer register.
-
-The objects are little-endian ELF64 with RELA relocations. Code sections are
-aligned to 4 bytes and padded with `nop`s; `$x` and `$d` mapping symbols
-mark the instructions and the data of sections that hold code, but not the
-data of sections without code, as in GNU as. As in LLVM MC, relocations of
-GOT and TLS operators name their symbol, also a local one, and a `movz` whose
-signed TLS move relocation (`:tprel_g2:`, `:tprel_g1:`, `:tprel_g0:`,
-`:dtprel_g2:` to `:dtprel_g0:`, `:gottprel_g1:`) chooses `movz` or `movn` is
-written as a `movn`. Unlike GNU as and LLVM MC, `as` takes `:lo12:` and the
-unsigned `:abs_g` operators of constants, and `movz` immediates that only
-layout settles; `prfm` with an unscaled offset becomes `prfum` as in GNU as.
-AArch64 assembler output uses little-endian ELF64 with LP64.
-
-### PowerPC assembly
-
-For a PowerPC target `as` reads GNU as's syntax with `-mregnames`: `#`
-comments; registers as numbers or by name, with or without a percent sign;
-and the operators `@l`, `@h`, `@ha`, `@sda21`, and `@sdarel` after a symbol
-or expression ([models.md](models.md#powerpc-instructions)). TLS offsets
-use `@tprel`, optionally followed by `@l`, `@h` or `@ha`. An initial-exec
-load uses `@got@tprel` and the following `add` names its third operand
-as `symbol@tls` for `r2`. PIC uses `@got`, `@plt`, `@local` and differences from
-a local label as in `(_GLOBAL_OFFSET_TABLE_-1b)@ha`. A symbol named
-like a register needs quotes. Conditional branches are spelled by condition,
-`blt`, `bgt`, `beq`, `bso`, `bun`, `bge`, `bnl`, `ble`, `bng`, `bne`, `bns`,
-or `bnu` with an optional condition field before the target, by condition bit,
-`bt` and `bf`, or by the count register, `bdnz`, `bdz`, `bdnzt`, `bdnzf`,
-`bdzt`, and `bdzf`. A suffix makes the target the link register (`beqlr`) or
-the count register (`beqctr`), sets the link register (`beql`, `beqlrl`), or
-gives an absolute address (`beqa`, `beqla`). `+` or `-` right after the
-mnemonic states that the branch is likely or unlikely. Traps are spelled by
-condition, as in `twlt` and `twlgei`. `.machine` has no effect: `-march`
-selects the processor. Without a section type, `.sbss` and `.sbss2` hold
-zeros.
-
 ## Linking
 
-`ld` links ELF and AMD64 COFF objects, indexed archives, raw binary files,
-and the symbol addresses of other images into an ELF or PE32+ executable,
-laid out by a GNU ld script or an image script. A single top-level image can also
-define the output file format. On x86-64 and AArch64, `ld` also produces
-ELF shared libraries and links ELF executables against explicitly supplied
-shared libraries. It links MIPS objects of either class and byte order
-(o32, n64, and EABI32, from `cc -c`, `as`, GNU as, GCC, and Clang) and
-little-endian ELF64 x86-64 and AArch64 objects, and big-endian ELF32 PowerPC
-objects. AArch64, PowerPC and x86-64 also support
-static position-independent executables. x86-64 supports static address, PC-relative,
-PLT, and GOT relocations. Eligible GOTPCRELX references to definitions in
-the executable relax to direct instructions. Static TLS uses the aligned end of
-the TLS block as the thread pointer. Initial-exec loads and the psABI general-
-and local-dynamic resolver sequences relax to local-exec addressing. It accepts GNU ld's spelling of the options below,
-and runs no other program.
+`ld` accepts the GNU ld spellings below and runs no other program.
+It combines objects, indexed archives, binary data and symbol addresses
+from other images. Use `-T` for a [linker script](linker-scripts.md).
+A single top-level image can define the file format.
 
-For scripts see [image scripts](#image-scripts), [GNU linker scripts](#gnu-linker-scripts),
-[layout](#layout) and [link scopes](#link-scopes). For executable formats
-see [Windows](#windows-executables), [static PIE](#static-position-independent-executables),
-[dynamic linking](#dynamic-linking-on-x86-64-and-aarch64) and [RPX](#rpx-output).
+| Target | Input objects | Output |
+| --- | --- | --- |
+| x86-64 | AMD64 COFF | PE32+ |
+| x86-64, AArch64 | Little-endian ELF64 | ELF executable, static PIE or shared library |
+| PowerPC | Big-endian ELF32 | ELF executable, static PIE, DOL or RPX |
+| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable |
+
+MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
+Supply shared libraries explicitly. x86-64 ELF handles static address,
+PC-relative, PLT and GOT relocations. GOTPCRELX references to executable
+definitions can become direct instructions. Static TLS uses the aligned
+end of the TLS block as its thread pointer. Initial-exec loads and psABI
+general- and local-dynamic resolver sequences relax to local-exec.
+
+See [Windows](#windows-executables), [static PIE](#static-position-independent-executables),
+[dynamic linking](#dynamic-linking-on-x86-64-and-aarch64) and [RPX](#rpx-output)
+for format-specific limits.
 
 ### Link inputs and symbols
 
@@ -1712,7 +1276,7 @@ see [Windows](#windows-executables), [static PIE](#static-position-independent-e
 | `-l NAME`, `--library=NAME` | Search `-L` and `SEARCH_DIR` for `libNAME.so` on x86-64 and AArch64, then `libNAME.a`. `-l:NAME` requires the exact name. |
 | `-R FILE`, `--just-symbols=FILE` | Import global symbol addresses from an ELF file without its contents. |
 | `--start-group`, `--end-group`, `-(`, `-)` | Accepted for compatibility. Archives are searched in any order. |
-| `-T FILE`, `--script=FILE` | The linker script. Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
+| `-T FILE`, `--script=FILE` | The [linker script](linker-scripts.md). Files its `INPUT` and `GROUP` commands name are linked where `-T` stands among the inputs. |
 | `-u SYMBOL`, `--undefined=SYMBOL` | Require SYMBOL, pulling an archive member that defines it. |
 
 Each binary input gives writable `.data` and the symbols
@@ -2334,739 +1898,20 @@ edits. The initial generation has no old offsets or sizes to compare.
 
 ### Symbols
 
-Repeated strong definitions of an absolute symbol are accepted
-when their values agree. A definition in a section discarded by a symbols-only input
-does not cause a multiple-definition error. Other strong definitions must be
-unique. A strong definition replaces a weak one in either input order,
-including when either or both definitions come from `--just-symbols`.
-A common symbol takes precedence over weak definitions and yields to strong
-ones. Common symbols of one name merge to the largest size and alignment
-and are allocated in an input section named `COMMON` (MIPS small commons
-in `.scommon`) of the file that defines them. An undefined ELF weak symbol is zero.
-Of several ELF COMDAT groups with one signature, the first is linked. An archive
-member is linked when it defines a symbol that a strong reference needs,
-wherever the archive and the reference appear on the command line; the first
-archive on the command line that defines the symbol provides it. ELF weak
-references link no member. A linker-script assignment defines its symbol
-even when an object also defines it.
-
-### Image scripts
-
-Scripts pass through the in-process Cross preprocessor,
-which supports `#include`, `#define`, and `#if`, with command-line definitions
-from `-D` and removals from `-U`. The linker predefines `$::source::layout` as
-1 in every script it preprocesses, and `cpp` and `cc` never define it, so a
-header shared with source can keep source-only declarations out of layouts
-with `#ifndef $::source::layout`. Each script, including one that a `link`
-declaration names, is preprocessed on its own: it sees the command-line macros
-but not the macros that the naming script defines. Use `-I DIR`, `-IDIR`,
-or `--include-path=DIR` to add include
-search directories in command-line order. A quoted `#include` also
-searches the including file's directory first. Script identifiers and
-preprocessor macro names can contain `$`. After preprocessing, a script
-containing an `image`, `format`, `output`, `symbols`, `sections`, `fixups`, `relocations` or
-`link` declaration uses the image language, as does the default Windows
-layout. Other scripts and the default ELF layouts use the GNU language
-below. Diagnostics retain the source locations of included and expanded text.
-
-An image layout accepts `INCLUDE FILE` at top level, inside an image,
-and in a section body. The linker reads the fragment as commands of the
-enclosing context. A section fragment inherits the image group and
-section attributes. Quote filenames that contain spaces. The linker
-searches the working directory, its library search path (`-L`), then the
-including script's directory. Fragments can nest up to 16 levels.
-Use `#include` for preprocessor expansion and `INCLUDE` for generated
-section orders.
-
-```text
-#include "memmap.h"
-#define BODY text { *(.text*) }; data { *(.data*) *(.rodata*) };
-
-image app (.v = APP_START, .p = 0) {
-    global app_start = .v;
-    [[align(16), keep]] text { *(.text.boot) *(.text*) };
-    .v = align(.v, 16);
-    rodata { *(.rodata*) };
-    data { *(.data*) };
-    [[noload]] bss { *(.bss*) *(COMMON) };
-    global app_end = .v;
-    assert(app_end <= APP_LIMIT, "app too large");
-}
-image overlay1 (.p = 0, .v = OVERLAY_SLOT) { BODY }
-image overlay2 (.v = OVERLAY_SLOT) { BODY }
-```
-
-`image NAME (.v = EXPRESSION, .p = EXPRESSION) { ... }` starts an image.
-The designators may appear in either order; `.v` is required and `.p`
-defaults to `.v`. `.v` is the run (virtual) address and `.p` the load
-(physical) address. Images may overlap. Statements are evaluated eagerly in
-script order. Use preprocessing to define macros and `-e` to select the
-layout's entry point.
-
-Inside an image, `NAME { DESCRIPTIONS };` places an output section named
-`IMAGE.NAME` at the counters and advances both by its size. `[[noload]]`
-creates a NOBITS section and advances `.v` only. `[[align(N)]]` aligns both
-counters first and raises the section alignment to N bytes; N must be a
-nonzero power of two. `[[keep]]` keeps the section's inputs with
-`--gc-sections`. `[[readonly]]` clears the output section's writable flag
-even when an input is writable. Attributes may be combined in one
-`[[...]]` list or written in successive lists.
-
-Use `[[end_at(TOP)]]` to place a section below an exclusive run-address
-limit. With `align(A)`, its start is `(TOP - body_size) & ~(A - 1)`;
-A defaults to one. For example, `[[noload, end_at(limit), align(16)]]`
-places the body within fifteen bytes of the limit. The load counter follows
-the usual alignment and load rules. Both attributes read the incoming
-counters. The linker measures the actual body at run address zero, then
-at each calculated start until the start repeats on consecutive trials.
-Each trial sees the same earlier script values. Only the settled placement
-defines symbols, emits data, or checks assertions. A section that cannot fit
-or whose start does not settle within 64 trials is an error.
-
-A section body may also contain assignments, assertions, and data
-statements, in order with the input descriptions. `.` is the current run
-address inside the section, also available as `.v`. Its starting run
-address is available as `IMAGE.SECTION.v` throughout the body. For example,
-`. = . + 16;` adds sixteen bytes of zero-filled padding. The counter can
-only move forward. `.p` tracks the corresponding load address, or stays
-fixed in a `[[noload]]` section. Use `u8(EXPR);`, `u16(EXPR);`,
-`u32(EXPR);`, and `u64(EXPR);` to write the low 8, 16, 32, or 64 bits of
-an expression in the target byte order. Data statements require a loadable
-section. Data reserves its width where written. Its value uses the counters
-and values already assigned at that point, and can also take addresses
-and sizes defined later in the layout.
-
-Each description is GNU's `FILE(SECTION ...)`, with `*`, `?`, and `[...]`
-wildcards, `EXCLUDE_FILE` and the GNU sorting wrappers. Prefix a
-description with `INPUT_SECTION_FLAGS (SHF_ALLOC & !SHF_STRINGS)` to
-require allocated sections and exclude string sections. Flag masks use
-the same syntax as in GNU scripts. Use `KEEP(DESCRIPTION)` to keep an
-individual description's inputs. An optional `GROUP:` prefix selects a
-compilation group. `*:` selects every group available in the link. Inside
-a `link` scope a bare description selects that scope's inputs across all
-their compilation groups, including in `size(...)`. A layout shared by
-several scopes can use the same image name in each. Older scoped layouts
-that relied on an image name to narrow a bare selection must write the
-intended group prefix explicitly. Outside a scope the bare description
-selects the group named like its image, or the default group if no such
-group exists. Inputs without
-a group belong to the default group. An object's non-allocated, excluded
-`.cross.groups` table gives the groups of its sections and takes precedence
-over a `NAME=FILE` input prefix. For unlisted assembler-generated
-`.eh_frame` and MIPS `.pdr` records, the initial-PC relocation identifies
-the function's group. When one section describes several groups, each
-receives its records and the common unwind entries they reference. Other
-unlisted sections belong to the default group. A relocatable link records
-the resulting section ownership in its table. Each input section
-is placed by its first match in script order. A surviving allocated input
-section that no description places is an error naming the section; empty
-sections, notes, and processor-specific metadata sections such as MIPS
-`.reginfo` and `.MIPS.abiflags` stay outside images, in the ELF output only.
-
-Use `FILE(source("PATTERN"))` to place sections by the qualified source
-names of their definitions. For example, `*(source("io::read"))` selects
-each section defining that source name regardless of the compiler's
-mangling model. Source patterns use the same wildcards as section names.
-A pattern that names several definitions selects their sections. A
-selection takes the whole input section and respects the file and
-compilation-group filters. Use `-ffunction-sections` or `-fdata-sections`
-when selecting individual definitions.
-
-An exact input section or source selector with no eligible input emits a
-source-located warning. Use `optional(.old)` or
-`optional(source("io::old"))` when a definition may be absent.
-`--fatal-warnings` makes an unmatched-name warning fail the link.
-An image script can use `extern(source("NAME"));` or
-`extern("LINK-NAME");` at top level to keep a definition. See `EXTERN`
-below for the common selection rules.
-
-The other statements, also allowed outside images except counter assignments,
-are `NAME = EXPRESSION;`, `global NAME = EXPRESSION;`,
-`hidden NAME = EXPRESSION;`, and
-`assert(EXPRESSION, "message");`, where adjacent strings form one message.
-A name can be qualified, as in `global net::buffer_end = .v;`, which is the link
-name `net::buffer_end`, and any link name can be written in double quotes.
-Plain assignments define script values;
-`global` also defines a symbol visible to objects and in the ELF symbol
-table. `hidden` defines a symbol usable by objects in the same link, listed
-in the map and bound locally in the ELF. An importing scope receives only
-global and weak symbols. An unconditional symbol assignment in the
-importing layout takes precedence over an imported definition. A GNU
-`PROVIDE` or `PROVIDE_HIDDEN` keeps an existing imported value. A name
-declared `hidden` remains local across reassignments in the same link.
-
-A run address in a section carries its section through assignments,
-addition or subtraction of a numeric offset, and `align`. This includes
-`.` inside a section, a placed section's `.v` field, and `.v` just after a
-nonempty section. The exported symbol uses that section, including at its
-end. A new image or an explicit `.v = EXPRESSION;` in the image body sets
-an absolute run counter. Load addresses and numeric values are absolute.
-`.p = EXPRESSION;` sets the load counter in the image body.
-
-Expressions can read earlier script names and the link's global and weak
-object symbols. They can read a section-defined symbol's run address after
-its section is placed.
-`DEFINED(NAME)` tests whether an object defines the symbol or the script
-has assigned it at that point. It is unaffected by garbage collection.
-Expressions use integers, the counters, C's arithmetic,
-bitwise, comparison and logical operators, and `?:`. Logical operators and
-`?:` evaluate only the selected operands. `align(EXPRESSION, N)` rounds up
-to a multiple of the nonzero power of two N. `size(DESCRIPTIONS)` measures
-without placing: it is the number of bytes that a section of those
-descriptions would take at that point, from an address aligned to the largest
-alignment of its inputs; inputs that an earlier description placed do not
-count. So `.v = (TOP - size(*(.bss*))) & ~0xf;` followed by
-`[[noload]] bss { *(.bss*) };` places the section below `TOP` when its
-inputs align to at most 16 bytes. A placed section's fields are
-`IMAGE.SECTION.v`, `.p`, and `.size`. An image's `.v` and `.p` fields give
-its counters after its body. Its `.start_v` and `.start_p` fields are the
-initial counters, and `.size` is the advance of its load counter. Images
-in the same layout share symbol resolution.
-
-With `--gc-sections`, the entry, `-u`, `extern(...)` (including
-`source(...)`), `[[keep]]`, `KEEP(...)`, and `SHF_GNU_RETAIN` select
-roots. Assignments, including `global` assignments, use the surviving
-layout. Reading a counter or a layout field leaves collection unaffected,
-including fields of an empty output section. A required exact selector
-in `size(...)` that matches only collected inputs is an error. Keep those
-inputs explicitly, or use an optional selector when their absence is valid.
-
-Use `-o NAME=FILE` to write a named image or output. Give distinct named
-outputs and maps separate destination files. Input and scope layout files
-are protected even when a destination names one through a symbolic or hard
-link. The default image
-format is `[[format(binary)]]`. It writes the loaded sections the image
-places, from the lowest load address to the end of the last such section.
-Gaps are zero-filled. An image with no loaded bytes writes an empty file.
-When the layout's only top-level image applies a format definition,
-plain `-o FILE` writes that image in its format.
-Link scopes and output blocks do not count as images. For a built-in
-format or multiple images, plain `-o FILE` writes the combined ELF with
-debugger symbols and the images' load segments. A load segment covers
-its members from their lowest run address through their highest end,
-including sections placed downward with `end_at`. NOBITS extends the memory extent. A segment that
-contains only NOBITS has a file size of zero. File-backed sections above
-a lower NOBITS run can start another segment. The physical base equals
-the virtual base unless the layout supplies a load counter with `.p`.
-
-Put `[[format(elf)]]` after an image name to write a static ELF with the
-selected image's sections and load segment. The image places sections in
-the usual way. `entry(EXPRESSION)` overrides the link entry and
-`flags(EXPRESSION)` overrides the ELF header flags.
-
-### Containers and record outputs
-
-An `output NAME { ... }` block assembles
-bytes in statement order. Its format defaults to binary.
-`[[format(text)]]` declares a text output, with byte encoding still given
-by its statements. Within the block, `.p` is the file offset of the
-current statement. Layout values, object symbols, and fields such as
-`payload.text.v` can supply addresses and sizes. Use `DEFINED(NAME)` to
-test a script or object definition. For example
-
-```text
-image payload (.v = 0x80000400, .p = 0x1000) {
-    text { *(.text*) };
-}
-output cartridge {
-    u32be(0x80371240);
-    u32be(payload.text.v);
-    u32be(checksum(crc32, body, end));
-    text("DEMO\0");
-    pad(0x40);
-    mark(body);
-    sections(payload);
-    mark(end);
-}
-```
-
-- `u8(EXPR)` and `u16le`, `u16be`, `u32le`, `u32be`, `u64le`, `u64be`
-  write unsigned integers of the indicated bit width and byte order. An
-  integer outside the field's range is an error. Integer fields reserve
-  space immediately and may refer to marks later in the block.
-- `text(STRING[, LIMIT])` writes bytes from a literal or a record's
-  `name`. The optional limit truncates in bytes. Strings support `\n`,
-  `\r`, `\t`, `\0`, `\"`, and `\\`. No terminator is added.
-  `decimal(EXPR)` and `hex(EXPR[, DIGITS])` write unsigned numbers in
-  ASCII. Hexadecimal numbers use lowercase digits, an optional minimum
-  width padded with zeros, and no `0x` prefix.
-- `fill(COUNT[, BYTE])` repeats a byte. `pad(OFFSET[, BYTE])` fills up to
-  an absolute file offset. The fill byte defaults to zero. Use
-  `pad(align(.p, N))` to align the file position.
-- `mark(NAME)` saves the current file offset. `mark(NAME, EXPR)` saves
-  the value of EXPR evaluated at that point instead. Inside `records`,
-  `mark(end, address + size);` lets the next row read `end[index - 1]`.
-- `assert(EXPR, "message")` checks an expression at its position.
-- `sections(IMAGE[, "SECTION-GLOB", ...])` places the selected loaded
-  sections of an already linked image or link scope at the current file
-  offset. It starts with the lowest selected load address and preserves
-  relative load addresses, filling gaps with zero bytes. With no
-  patterns it places all loaded sections of the source. A second
-  `sections` statement appends its own range at the next byte.
-- `checksum(ALGORITHM, BEGIN, END)` in an integer field computes over
-  the half-open range of file offsets `[BEGIN, END)`. Algorithms are
-  `sum32` (byte sum modulo 2^32), `crc32` (CRC-32/ISO-HDLC as used by
-  ZIP), and `n64_6102` (CIC-6102 over a word-aligned 1 MiB range of
-  big-endian words, with CRC1 in the upper 32 bits and CRC2 in the lower
-  32). Use `u64be` for the adjacent N64 fields. Integer fields without
-  checksums are written first. Checksum fields are then evaluated in
-  script order, with the current field and any later checksum fields
-  still zero.
-
-Declare symbol records before an output uses them. For example
-
-```text
-symbols api [[from("payload"), section("payload.text"), defined,
-              name("api_*"), sort(address)]];
-output addresses [[format(text)]] {
-    records(api) {
-        hex(address, 8); text(" "); decimal(size); text(" "); text(name); text("\n");
-    }
-}
-output index {
-    u32le(api.count);
-    records(api) { u32le(address); u32le(size); u8(binding); u8(type); text(name); u8(0); }
-}
-```
-
-- `defined` is the default. `undefined` selects undefined symbols.
-  By default the source is the linked symbol table, including local
-  symbols and excluding file and section records. `[[inputs]]` reads
-  the regular symbol tables of ELF objects, ELF executables and ordinary
-  AMD64 COFF objects on the command line. It uses the address or section
-  offset recorded in each file. A stripped
-  executable without a regular symbol table contributes no records.
-  Inputs are read without resolving one input against another, so an
-  undefined symbol in an object remains visible when another defines it.
-- `from("GLOB", ...)` matches image names, link-scope names, or
-  command-line group names with `inputs`. `section("GLOB", ...)` matches
-  the symbol's section. `name("GLOB", ...)` admits names matching a
-  pattern. `exclude("GLOB", ...)` rejects matching names. `code`
-  selects symbols in executable sections. `where(EXPR)` retains rows
-  where the expression is true. Use `matches("GLOB")` in a row
-  expression to test the symbol name.
-- `sort(name)` sorts bytewise by name. `sort(address)` sorts by
-  address with a name tie-break. Otherwise records retain symbol-table
-  order. `unique(name)` or `unique(address)` retains one row per key.
-  `prefer(EXPR)` selects the largest unsigned score for each key.
-  Equal scores keep the first row in the chosen order.
-- `gaps(FALLBACK)` requires address sorting and uniqueness. It inserts
-  an empty-name row where a nonzero-size symbol ends before the next
-  symbol, and a final row at the last symbol's end. The fallback gives
-  the final symbol's extent if its size is zero. Synthetic rows have
-  zero size, binding, and type.
-- `records(TABLE[, STRIDE]) { ... }` runs its statements for each row
-  or every STRIDE-th row, starting at index zero. The integer fields
-  are `address`, `size`, `binding`, `type`, and `index`. Binding and
-  type are the ELF symbol codes. A table supplies `.count`, `.first`,
-  and `.last` (row count and first and last address, or zero
-  addresses when empty). A mark in a record is indexed by row and is
-  referenced as `NAME[index]`. `prefix(BLOCK, LIMIT)` gives the common
-  prefix length of the current and preceding names, truncated to LIMIT
-  bytes. At the start of each BLOCK-row block it gives zero. The
-  `suffix(BLOCK, LIMIT)` statement writes the rest of the truncated name.
-
-### Format definitions
-
-Use a format when several images share a file
-layout, or when an image needs a header, a directory or extra mapped
-data. This format writes a short header, then a directory of addresses,
-sizes and file offsets, then the loaded bytes with no gaps between them.
-
-```text
-format packet(tag, version = 1) {
-    sections parts [[from(image), where(loaded && size != 0)]];
-    u32le(tag); u16le(version); u16le(image.machine);
-    u64le(image.entry); u32le(parts.count);
-    u32le(sum(parts, size));
-    records(parts) {
-        u64le(address); u32le(size); u32le(raw[index]);
-    }
-    records(parts) { mark(raw); contents(); }
-}
-image app [[format(packet, tag = signature), entry(app.code.v)]] (.v = 0x4000) {
-    [[name(".text")]] code { *(.text*) };
-    data { *(.rodata*) *(.data*) };
-    [[noload]] bss { *(.bss*) *(optional(COMMON)) };
-    signature = 0x12345678;
-}
-```
-
-Write this image with `ld -T layout.ld -o packet.bin input.o` or
-`-o app=packet.bin`. The first directory entry refers forward to
-`raw[0]`, the file position at the start of the first section's bytes.
-
-Declare a format at top level with
-`format NAME(PARAM, PARAM = DEFAULT, ...) { ... }`. Apply it with
-`[[format(NAME, PARAM = EXPR, ...)]]` after the image name. Definitions
-can follow their uses. Give arguments by name in any order. Each parameter
-without a default requires an argument. Unknown and duplicate arguments
-are errors. Each image evaluates its arguments and the defaults it needs
-in the layout environment at the end of its body, before the format adds
-sections. A parameter is visible inside the format body. It does not
-change the layout value of the same name.
-
-In a format, `image` denotes the image being written. Use `image.start_v`,
-`image.start_p`, `image.v`, `image.p`, `image.size` and
-`image.SECTION.FIELD` as for a named image. `image.entry` is the link
-entry address unless the image specifies `entry(EXPR)`. `image.machine`
-is the machine number recorded by the inputs (ELF `e_machine` or COFF
-`Machine`). The inputs must agree. The format's file statements work like
-an `output` block,
-including `.p` for the file offset and `sections(image)` for the loaded
-image. Parameters, table names and marks are local to the application and
-shadow layout names.
-
-The linker looks up the shipped `pe`, `dol` and [`rpx`](#rpx-output) definitions by name.
-`dol` writes a 256-byte big-endian header, then up to seven code and
-eleven data segments. Align each segment to 32 bytes. Adjacent sections
-of the same kind can share a segment; its file size rounds up to 32 bytes.
-Place `noload` sections together in increasing address order: they describe
-one zero range that must exclude all loaded bytes, including padding.
-
-To override a shipped
-definition, write `format NAME(...) [[replaces]] { ... }`. A replacement
-must name a shipped definition. The built-in names `binary`, `elf` and
-`text` cannot be redeclared.
-
-### Section, fixup and relocation records
-
-Declare these tables at top level before
-use or inside a format. The statement `sections(app)` still writes
-bytes. A declaration such as `sections parts [[from("app")]];` names a
-table. All three kinds of table accept the following filters.
-
-- `from("GLOB", ...)` matches image or link-scope names. In a format,
-  `from(image)` selects just the applied image.
-- `section("GLOB", ...)` matches the qualified output section name
-  `IMAGE.SECTION`, even when `[[name("...")]]` changes the recorded name.
-  For a GNU link scope it matches the GNU output section name.
-- `where(EXPR)` keeps rows for which the expression is nonzero.
-
-`sections NAME;` lists output sections in placement order, including
-empty image sections. Use `where(size != 0)` to omit empty ones. In a row,
-`name` is the declared section identifier or the string supplied by
-`[[name("STRING")]]`. Use `text(name)` to write it and `matches("GLOB")`
-to test it. `address` and `load` are the run and load addresses. `size`
-and `align` give the size and alignment in bytes. `loaded`, `writable`
-and `executable` are zero or one. In a section row, `contents();` copies
-the relocated bytes at the current position. A `[[noload]]` section
-contributes no bytes. An explicit name also applies to a named ELF image.
-The combined ELF keeps the qualified names.
-
-Add `inputs` to a `sections` declaration to visit the input sections of
-each matching output section in placement order. The `section` filter
-still matches output sections. Each row now gives the name, extent,
-flags and relocated bytes of one input section. `crc32` in a section row
-is the CRC-32 of its loaded bytes before encoding, available after layout.
-`contents(zlib_store);` writes those bytes in a zlib stream with stored
-DEFLATE blocks of up to 65535 bytes and an Adler-32 trailer. As with
-`contents();`, a `noload` section writes nothing.
-
-`fixups NAME;` lists absolute address fields in increasing run-address
-order. A relocation contributes a row when it writes a 32- or 64-bit
-address that moves with its section. Absolute constants, unresolved weak
-symbols and PC-relative references contribute no rows. `address` is the
-run address of the field, `width` is its size in bytes, and `kind` is
-`abs32` or `abs64`. `target` is the unsigned value stored in the field.
-It becomes available when the target is placed.
-
-`relocations NAME;` lists fields retained for a loader, in address order.
-This table is available in file output after relocation. PowerPC reports
-absolute word and split-address fields and PC-relative word and halfword
-fields, including the address parts of generated long branches. `address`
-and `width` describe the field, `relocation` is its ELF type number,
-`destination` is the address of the referenced output section and `target`
-is the full address including the addend. References resolved relative
-to a small-data register need no loader fixup.
-
-`locate(TABLE, ADDRESS)` gives the first zero-based row index with that
-address or, for a section table, containing it. A missing address is an
-error. `text(substr(name, N));` omits the first N bytes of a row name.
-`when(EXPR) { ... }` emits the enclosed statements only for a nonzero
-expression. Like a fill count, the expression must be known at that point.
-
-All tables support `records(TABLE)`, zero-based `index`, `.count`,
-`.first`, `.last` and `sum(TABLE, EXPR)`. The sum evaluates EXPR in each
-row and adds the results modulo 2^64. Empty tables have sum zero. For
-example, `sum(parts, align(size, 512))` measures individually padded parts.
-
-### Generated sections and groups
-
-A loadable section can mix output
-statements with input descriptions. Here `.` and marks are run addresses,
-`.p` is the load address and `pad(ADDRESS)` fills to a run address.
-Checksum ranges also use run addresses. Integer fields may refer forward
-to marks in the same section. The target-order `u8`, `u16`, `u32` and
-`u64` statements keep their low-bit behavior. Fields with an explicit byte
-order check that the value fits.
-
-A section in a format body is appended to the applied image after its
-layout body. Appended sections use the same counters, input selection and
-attributes as ordinary sections. The file statements see the finished
-image, including the appended sections. A table read in a section sees
-only earlier sections. It excludes the section being built. If another
-section placed later would contribute a row, the linker diagnoses it.
-Narrow the table's filters or move the consuming section after its inputs.
-
-This example appends a table of 64-bit address fields, grouped by 4 KiB
-page. Each block starts with the page address and block length. It ends
-with enough zero bytes to reach a multiple of four bytes.
-
-```text
-format paged() {
-    fixups fields [[from(image), where(kind == abs64)]];
-    [[align(4)]] pages {
-        records(fields, group(address >> 12)) {
-            mark(begin);
-            u64le(address & ~0xfff);
-            u32le(end[index] - begin[index]);
-            records(group) { u16le(address & 0xfff); }
-            pad(align(., 4));
-            mark(end);
-        }
-    };
-    u64le(image.pages.v); u32le(image.pages.size);
-    sections(image);
-}
-```
-
-`records(TABLE, group(KEY))` runs once per consecutive run of rows with
-equal keys. It preserves table order. The body sees the first row's fields,
-`group.count` for the run length and `index` for the zero-based group
-number. Marks in this body are indexed by group. Inside it,
-`records(group)` visits the members with their original table indices.
-
-### Sorted entries
-
-Use `[[sort_entries(SIZE, KEY)]]` on a loadable output
-section to sort its relocated bytes as fixed-size entries. For example,
-`[[sort_entries(12, read32(0))]] ranges { *(.ranges) };` sorts 12-byte
-records by their first 32-bit field. SIZE must be positive and divide the
-section size. Keys compare as unsigned integers. Equal keys keep their
-original order. In KEY, `.` is the entry's original run address and
-`read16(OFFSET)`, `read32(OFFSET)` and `read64(OFFSET)` read a field at
-a byte offset within the entry, in target byte order. A read or fixup
-cannot cross an entry boundary. A PC-relative relocation in a sorted
-section is an error. Fixup addresses follow their entries.
-
-### Link scopes
-
-`link NAME ("layout.ld");` links the `NAME=FILE` inputs
-using that GNU or image layout in a separate symbol namespace. A script
-can contain both images and scopes. The top-level images place inputs
-whose command-line groups do not name a scope. Use `-L` for the linker
-`INCLUDE` search path.
-
-`[[imports(OTHER, ...)]]` takes addresses from earlier scopes or
-images as `-R` would. Top-level images share their own link and symbol
-namespace. `gc_sections` enables collection in the scope and
-`roots(TABLE, ...)` uses the selected records as `EXTERN` roots.
-`define(NAME, EXPR)` evaluates EXPR in the enclosing script and defines
-NAME in this scope. An image layout starts with these definitions in
-attribute order, after any command-line definitions preceding `-T`.
-Its first statement can use the name, including in `DEFINED(NAME)` or
-an image header. A later assignment follows the usual source order.
-A GNU scope applies its definitions after the layout, like `--defsym`
-following `-T`.
-`entry(SYMBOL)` gives a scope its own entry and GC root, overriding `-e`
-and the layout's `ENTRY` for that scope. Quote the name when necessary.
-Without the attribute, the scope uses the normal `-e` and `ENTRY` rules.
-
-Scopes are linked in declaration order in the same invocation, exposing
-their sections, fixups and symbols to subsequent tables and output
-blocks. `-o NAME=FILE` writes a scope's ELF and `-Map NAME=FILE`
-writes its map from the same link. Scope, image, and output names share a
-namespace. Plain `-o FILE` and `-Map FILE` select the top-level image link
-when the script has one.
-
-### GNU linker scripts
-
-The accepted commands are `SECTIONS`, `MEMORY` (with
-region attributes `R`, `W`, `X`, `A`, `I`, `L`, and `!`), `PHDRS`, `ENTRY`,
-`INCLUDE` (searched in the current directory, the `-L` and `SEARCH_DIR`
-directories, and the including script's directory; also inside output
-section descriptions), `INPUT` and `GROUP` (files, `-lNAME` libraries, and
-`AS_NEEDED` lists, searched in the current directory and the library
-directories). `AS_NEEDED` applies to the shared inputs in its list. The
-script also accepts `SEARCH_DIR`, `EXTERN`, `INSERT AFTER` and `INSERT BEFORE`,
-`REGION_ALIAS`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `ASSERT`, `OUTPUT_ARCH`,
-`OUTPUT_FORMAT` (selects the ELF output format with `TARGET`), and assignments, also inside `PROVIDE`,
-`HIDDEN`, and `PROVIDE_HIDDEN`. `PROVIDE` and `PROVIDE_HIDDEN` supply a
-symbol only when it is referenced and defined nowhere else. In a conditional
-expression, evaluation requests symbols from the condition and the selected
-arm. An object or
-`--defsym` definition takes precedence regardless of which side of `-T` the
-option appears on. `PROVIDE_HIDDEN` also gives the symbol hidden visibility.
-An unresolved name requested by `EXTERN` or `-u` stays undefined in the
-executable symbol table.
-
-The GNU front end also accepts Cross's `source("PATTERN")` and
-`optional(...)` in input section descriptions. An unquoted section
-pattern can contain `::`, for example `*(.text.io::read)`. Quote that
-spelling in an `EXTERN` link-name entry, as GNU ld requires.
-
-`EXTERN(source("PATTERN"))` keeps definitions by source name, including
-local definitions in linked inputs. For archive members it requests a
-matching global definition through the archive's link-name index.
-Plain `EXTERN("LINK-NAME")` retains the GNU link-name lookup.
-An exact request for an absent definition warns at its script position.
-Wrap an intentional optional request in `optional(...)` to omit the warning.
-Ordinary assignments and `--defsym` expressions are evaluated in command-line
-and script order: an assignment after `-T` replaces the final symbol value,
-while earlier script expressions use the value at their position.
-An unrecognized binary file containing a null byte is rejected unless
-read as raw data with `-b binary`. A text file that is neither an object nor
-an archive is an implicit linker script, which adds to the main one; files
-its `INPUT` names are searched in its own directory first. A script with
-`INSERT` adds to the default layout instead of replacing it: the statements
-before each `INSERT` move after (or before) the named output section.
-
-An output section description may give an address, a type (`NOLOAD`;
-`DSECT`, `COPY`, `INFO`, or `OVERLAY` for a section without memory;
-`READONLY`; `TYPE = SHT_PROGBITS` and the other GNU ld type names or a
-number), `AT(...)`, `ALIGN(...)`, `ALIGN_WITH_INPUT`, `SUBALIGN(...)`,
-`ONLY_IF_RO` or `ONLY_IF_RW`, `>REGION`, `AT>REGION`, `:PHDR`, and `=FILL`;
-its contents are input section descriptions, `BYTE`, `SHORT`, `LONG`, `QUAD`,
-`SQUAD`, `FILL(...)`, `CONSTRUCTORS` and `LINKER_VERSION` (which place
-nothing), assignments to
-symbols and to `.`, and `ASSERT`. A data command's operand uses the
-expression rules for outside an output section, with `.` set to the
-address of the field. For an explicit section address, the ELF
-header alignment is the largest power of two that divides the address,
-capped at the section's required alignment. Input placement and `ALIGNOF` use the
-required alignment. `OVERLAY` gives its sections one address
-and consecutive load addresses, defines `__load_start_NAME` and
-`__load_stop_NAME` for each (NAME being the section name without characters
-other than letters, digits, and `_`), and moves `.` past the largest. An input
-section description is `FILE(SECTION ...)` with the wildcards `*`, `?`, and
-`[...]`, optionally in `KEEP(...)`, with `EXCLUDE_FILE(...)`, `SORT`,
-`SORT_BY_NAME`, `SORT_BY_ALIGNMENT`, `SORT_BY_INIT_PRIORITY`, `SORT_NONE`, and
-`ARCHIVE:MEMBER` file patterns; a file pattern matches the path as written,
-and an archive member matches its archive's path.
-`INPUT_SECTION_FLAGS (SHF_ALLOC & !SHF_WRITE)` before a description restricts
-it to inputs with every required flag bit and none of the negated bits.
-Operands are ELF `SHF_*` names or numeric masks (decimal, octal, or hexadecimal),
-joined with `&`; this also works inside `KEEP` with sorted descriptions, for
-example `KEEP(INPUT_SECTION_FLAGS (!SHF_STRINGS) *(SORT_BY_NAME(.rodata.*)))`.
-`COMMON` names the common
-symbols and `/DISCARD/` drops what it matches. Expressions have C's operators
-and the functions `ABSOLUTE`, `ADDR`, `ALIGN`, `ALIGNOF`, `BLOCK`, `CONSTANT`,
-`DATA_SEGMENT_ALIGN`, `DATA_SEGMENT_END`, `DATA_SEGMENT_RELRO_END`, `DEFINED`,
-`LENGTH`, `LOADADDR`, `LOG2CEIL`, `MAX`, `MIN`, `NEXT`, `ORIGIN`,
-`SEGMENT_START`, `SIZEOF`, and `SIZEOF_HEADERS`; `NEXT_SECTION` names the next
-output section. `STARTUP(file)` places one input first. The first `OUTPUT(file)`
-sets the output path unless the command specifies `-o`. `TARGET(format)`
-selects the input format for subsequent files, including files on the command
-line after the script. It accepts `binary`, `default`, and the supported ELF
-format names. When reading binary input, select an ELF output with
-`--oformat` or `OUTPUT_FORMAT`. `CREATE_OBJECT_SYMBOLS` adds no symbols on
-ELF. `SPECIAL` requires no input filter on MIPS or AArch64.
-
-### Layout
-
-Addresses, load addresses, empty sections, and the location
-counter follow GNU ld. An omitted section still has an address for `ADDR`
-and `LOADADDR`, and its `SIZEOF` is zero. An output section that is empty before `.eh_frame`
-and `.pdr` editing is left out unless a `KEEP` input section or an
-assignment to `.` keeps it (`. = 0`, `. = . + 0`, and
-`. = ALIGN(. != 0 ? EXPRESSION : 1)` do not); a left-out section's address
-still counts when it defines symbols, which move to a nearby section. A
-section of assignments alone becomes zero-filled space once `.` advances in
-it and is otherwise not allocated. An address given to a section sets `.`
-even when the section is left out; a section without an address follows the
-location counter, or its region with `>REGION`, at its alignment. When
-`MEMORY` defines regions, an allocated section without `>REGION` goes to the
-first region whose attributes match its contents (read-only data counts as
-both `R` and `W`, as in GNU ld), and one that no region takes is an error;
-an `AT>REGION` without `>REGION` or an address also gives the run-time
-region; a section that names an undeclared region gets a warning and a
-region at address 0. A section without `AT` or `AT>` keeps the difference
-between load and virtual address of the last section of its region that had
-one, a later section of an `OVERLAY` loads after the previous one, and a
-section without them that follows a section with `AT>` in the same region
-also loads in that region.
-
-Expression values are plain numbers, absolute addresses, or addresses
-relative to an output section, as in GNU ld. Inside an output section, a
-plain number assigned to a symbol or to `.` is an offset from the section's
-start, and an absolute symbol counts as a plain number. An operator on a
-relative value and a plain number works on the offset in the section and
-keeps the section, so inside a section `. != 0` tells whether it has
-contents so far and `. = MAX(., 16)` makes it at least 16 bytes long; values
-of two different sections are made absolute first; arithmetic on two values
-of one section, or on two absolute values, gives a plain number inside
-output sections and an absolute value outside them; comparisons give plain
-numbers. `ALIGN(EXPRESSION, ALIGNMENT)`, `MAX`, and `MIN` keep the section
-of a relative result. A symbol assigned from `.` outside output sections
-belongs to the previous allocated section, or after an assignment to `.` to
-the next one (but past `_end` to the previous). A non-allocated script
-section without an address gets the location counter as its address and
-moves `.` past its end, as in GNU ld, so debugging sections need the
-address 0. `ONLY_IF_RO` and `ONLY_IF_RW`
-sections whose input sections are not all read-only (or all writable) are
-dropped, leaving their input sections to later statements. `SUBALIGN`
-replaces the alignment of the section and of its input sections. A fill
-pattern fills each gap from its start: a hexadecimal literal gives all its
-digits as the pattern, any other value its low four bytes, big-endian.
-`DATA_SEGMENT_ALIGN(MAXPAGESIZE, COMMONPAGESIZE)` gives the next page at the
-same offset, or the form that saves a common page when the data's partial
-first and last pages fit in one. With `-z relro`, input sections between
-that assignment and `DATA_SEGMENT_RELRO_END(OFFSET, END)` form a protected
-range ending at a page boundary. OFFSET includes a prefix of the following
-section. Without a protected range the expression gives END. An input section that no rule matches keeps its name and follows the
-last output section of its kind (code, read-only data, data, or zero-filled
-data), or of an earlier kind, in that section's regions; non-allocated ones
-follow `.comment` (or come last) at address 0, and `COMMON` goes to `.bss`.
-Without `-T` the layout is a subset of GNU ld's default for MIPS: the ABI
-sections and code at 0x400000 (0x120000000 for ELF64), `.eh_frame_hdr`,
-`.eh_frame`, and `.gcc_except_table` after the read-only data (or, when
-writable, before the data), the data placed by `DATA_SEGMENT_ALIGN`, `_gp`
-32 KiB past the start of the small data, `_etext`, `_edata`, `__bss_start`,
-and `_end`, then `.comment`, the debugging sections, and `.gnu.attributes`
-at address 0. For AArch64 it is GNU ld's `aarch64linux` default (with RELRO selected by `-z relro`): the file and program headers
-at 0x400000 (at 0 with `-pie`), then the dynamic symbol, string, and
-relocation tables, `.init`, `.text`, `.fini`, `.rodata`, `.eh_frame_hdr`,
-`.eh_frame`, and `.gcc_except_table`, then from `DATA_SEGMENT_ALIGN` the TLS
-sections, the initializer tables, `.data.rel.ro`, `.dynamic`, `.got`,
-`.data`, and `.bss`, with `__executable_start`, `_etext`, `__tdata_start`,
-`_edata`, `__bss_start`, `__end__`, and `_end`, and the debugging sections at
-address 0. For PowerPC it follows GNU ld's `elf32ppclinux`: the headers at
-0x10000000 (0 for `-pie`), code, read-only data with `.sdata2` and `.sbss2`, then the
-initializer tables, `.data`, `.sdata`, `.sbss`, and `.bss`. On x86-64 the
-`elf_x86_64` layout starts at 0x400000 (0 for
-`-pie`). The headers, executable code, and read-only data start on separate
-pages. Writable sections include the TLS template, priority-sorted
-initializer and finalizer arrays, the GOT, data, and zero-filled storage.
-A `-r` link preserves RELA records and individual function sections for
-the final link.
-
-### Segments
-
-Without `PHDRS`, allocated sections share a loadable segment
-unless a section's load and virtual addresses differ by another amount, it
-overlaps the previous section or starts more than a page after its end, it
-holds data after a zero-filled section, or it is writable after read-only
-sections and on another page. With `PHDRS`, a section without `:PHDR` takes
-the program headers of the previous section unless it is `NOLOAD`. The file
-and program headers join the first loadable segment when there is room for
-them below its first section in that page, without `PHDRS` or when the
-segment's entry has `FILEHDR` or `PHDRS`. A loadable segment is aligned to
-the page size or to its most aligned section; one without file contents gets
-an offset within the first page. A `.MIPS.abiflags` or `.reginfo` output
-section also gets a `PT_MIPS_ABIFLAGS` or `PT_MIPS_REGINFO` header, and the
-output section holding `.eh_frame_hdr` a `PT_GNU_EH_FRAME` header, and the
-one holding `.dynamic` a `PT_DYNAMIC` header. Once an input has a
-`.note.GNU-stack` section, a `PT_GNU_STACK` header tells whether the stack
-is executable: it is when an input's note asks for it or, for MIPS (as in
-GNU ld), an input has no note.
-
-AArch64 and x86-64 links merge GNU property notes across the input objects.
-Feature bits such as BTI, PAC, IBT and SHSTK require every input to declare
-them. Needed bits accumulate across inputs. The default segment layout
-exposes the merged note through `PT_GNU_PROPERTY`. In a BTI image, a
-range-extension veneer that would jump indirectly to an unmarked target
-jumps to a nearby `bti c` landing pad that branches directly to the target.
+A strong definition takes precedence over common and weak definitions,
+including those from `--just-symbols`. Strong definitions must be unique
+except for equal absolute definitions and definitions in sections
+discarded by symbols-only inputs. Script assignments define their symbols
+even when an object does too.
+
+Commons override weak definitions and merge at the largest size and
+alignment. They belong to the defining file's `COMMON` input section
+(`.scommon` for MIPS small commons). Undefined ELF weak symbols are zero.
+For one ELF COMDAT signature the first group wins.
+
+A strong reference pulls the defining member from the first archive
+that supplies it, even if the archive precedes the reference. ELF weak
+references pull no members.
 
 ### Static position-independent executables
 
@@ -3449,17 +2294,32 @@ with `-target`, `-march`, or `-mprofile` to inspect another configuration.
 | `--print-profiles`, `--print-abis`, `--print-manglings`, `--print-optimizations`, `--print-models` | Model entries. `-mabi=help` also lists ABIs. |
 | `--print-model-entry=KIND:NAME` | Write the resolved entry as reloadable model source. Select its architecture with `-target`. Repeat to print several entries in order. |
 | `--print-cpus` | The target's CPU entries with their parents, features, issue widths, and function alignments where one is set. |
-| `--print-costs` | The latency, issue cost, and availability of each of the target's instructions for `-march` and `-mtune`: a `cpu: NAME  tune: NAME  issue_width: N` line, then one `INSTRUCTION  latency: N  issue: N  available: yes` (or `no`) line per instruction. |
-| `--print-data-bases` | The `data_base` entries: one `NAME  base: REGISTER  sections: LIST  max_size: N  kinds: LIST  source: FILE:LINE` line each. |
-| `--print-init-tables` | The `init_table` entries: one `NAME  section: SECTION  priority_section: PREFIX  abi: ABI  source: FILE:LINE` line each, without the parts an entry does not set and with ` (inverted)` after an inverted prefix. |
-| `--print-options[=all\|optimization\|common\|target\|warning]` | Options, values, and origins. |
+| `--print-costs` | CPU, tune, issue width and each instruction's latency, issue cost and availability. |
+| `--print-data-bases` | Data bases with register, sections, size limit, kinds and source position. |
+| `--print-init-tables` | Initializer tables with section, priority prefix, ABI and source position where set. |
+| `--print-options[=all\|optimization\|common\|target\|warning]` | Each option's type, value, origin, implementation status and eligibility for presets. Default `all`. |
 | `--print-keywords`, `--print-builtins`, `--print-attributes` | The language surface. |
-| `--print-features` | Language features and the enabled or disabled state of each target extension and CPU fact. Query a listed name with `$::has_feature($::feature::NAME)`. CPU facts come from the resolved `-march` CPU, including its inherited features. |
+| `--print-features` | Language features and states of target extensions and CPU facts, including those inherited by `-march`. |
 | `--print-registers` | Target register names. |
 | `--print-instructions` | Built-ins, features, privilege and volatility. Models with instruction tables also list the forms below. |
 | `--print-machine-after=NAME[,NAME...]` | [Machine IR](#machine-ir) at the chosen passes. |
 | `--print-inlining` | [Inlining decisions and sizes](#inlining-decisions-and-sizes). |
 | `--print-call-interfaces` | [Direct call interfaces](#direct-call-interfaces). |
+
+`--print-options` distinguishes defaults, presets, profiles and command-line
+settings. `partial` marks options with limited implementation. Look for
+`presettable: yes` when choosing [group options](#compilation-groups).
+
+Query a feature with `$::has_feature($::feature::NAME)`.
+Cost, data base and initializer listings use these fields. An inverted
+priority prefix has ` (inverted)` after it.
+
+```text
+cpu: NAME  tune: NAME  issue_width: N
+INSTRUCTION  latency: N  issue: N  available: yes|no
+NAME  base: REGISTER  sections: LIST  max_size: N  kinds: LIST  source: FILE:LINE
+NAME  section: SECTION  priority_section: PREFIX  abi: ABI  source: FILE:LINE
+```
 
 An instruction form gives `MNEMONIC OPERANDS [FEATURES]`, an optional
 `alias of NAME` or `macro`, the built-in or `no built-in (REASON)`
