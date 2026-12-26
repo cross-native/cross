@@ -765,17 +765,43 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
     : function_(function), module_(module), target_(target), effects_(effects),
       addressed_(function.slots.size()), escaped_(function.slots.size()),
       storage_(std::move(storage)) {
+    bool names_slot = false, incoming_storage = false;
     for (const auto& slot : function.slots) {
         addressed_[slot.id.value] = slot.address_taken;
+        names_slot |= slot.address_taken;
     }
     bool names_private = false;
     for (const auto& value : function.values) {
         if (value.kind == ValueKind::SlotAddress && value.slot &&
             value.slot->value < addressed_.size()) {
             addressed_[value.slot->value] = true;
+            names_slot = true;
         }
+        incoming_storage |= value.kind == ValueKind::Parameter &&
+            (value.parameter_address || value.parameter_memory || value.parameter_byte_offset);
         names_private |= value.kind == ValueKind::GlobalAddress && private_object(*value.object);
     }
+    // Without a slot address the only possible local pointer origins
+    // are parameters that denote incoming storage.
+    if (names_slot || (incoming_storage && !function.slots.empty())) analyze_captures();
+    if (!names_private) return;
+    // The group's facts are older than this body, where an address may have
+    // become the start of a pointer that steps through the object. An access
+    // that no longer names its object goes through a pointer as well.
+    each_held_object(function, module, [&](hir::ObjectId id) { held_objects_.insert(id.value); });
+    for (const auto& value : function.values) {
+        if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::IndexedLoad &&
+            value.kind != ValueKind::PointerStore) continue;
+        const auto object = object_at(function, module, value.operands[0]);
+        if (!object || held_objects_.contains(object->value)) continue;
+        const auto through = access(value);
+        if (through && through->address.base != MemoryAddress::Base::Object) held_objects_.insert(object->value);
+    }
+}
+
+void AccessAnalysis::analyze_captures() {
+    const auto& function = function_;
+    const auto& module = module_;
     // A slot whose address only reaches the loads and stores that decompose
     // to it, through address arithmetic, is out of reach of other pointers.
     std::vector<std::optional<std::uint32_t>> pointee(function.values.size());
@@ -871,23 +897,7 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
         escaped_[slot] = escaped_[storage_[slot]];
     }
     slot_of_ = std::move(pointee);
-    analyze_captures();
-    if (!names_private) return;
-    // The group's facts are older than this body, where an address may have
-    // become the start of a pointer that steps through the object. An access
-    // that no longer names its object goes through a pointer as well.
-    each_held_object(function, module, [&](hir::ObjectId id) { held_objects_.insert(id.value); });
-    for (const auto& value : function.values) {
-        if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::IndexedLoad &&
-            value.kind != ValueKind::PointerStore) continue;
-        const auto object = object_at(function, module, value.operands[0]);
-        if (!object || held_objects_.contains(object->value)) continue;
-        const auto through = access(value);
-        if (through && through->address.base != MemoryAddress::Base::Object) held_objects_.insert(object->value);
-    }
-}
 
-void AccessAnalysis::analyze_captures() {
     capture_bit_.resize(function_.slots.size());
     unsigned bits = 0;
     for (const auto& slot : function_.slots) {
@@ -947,6 +957,9 @@ void AccessAnalysis::analyze_captures() {
             }
         }
     }
+    // Even a nonescaping address can reach a merge. Only escaping
+    // roots need the dataflow of captures through the CFG.
+    if (!bits) return;
     std::vector<std::uint64_t> captures(function_.values.size());
     for (const auto& value : function_.values) {
         auto& mask = captures[value.id.value];
@@ -1233,7 +1246,8 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
         const auto& argument = call.call_arguments[index];
         if (!argument.value || !through(index)) continue;
         // The call may write anywhere in the object the argument points into.
-        if (const auto slot = slot_of_[argument.value->value]) {
+        if (!slot_of_.empty() && slot_of_[argument.value->value]) {
+            const auto slot = slot_of_[argument.value->value];
             const auto whole = sized({MemoryAddress::Base::Slot, *slot, std::nullopt, 0, 0},
                                      function_.slots[*slot].type);
             if (!whole || may_alias(*whole, access)) return true;
