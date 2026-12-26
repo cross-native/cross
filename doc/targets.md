@@ -8,6 +8,17 @@
 the selected target. The model files that define ABIs, manglings, option
 presets, and profiles are described in [models.md](models.md).
 
+Choose [x86-64](#x86-64), [MIPS](#mips), [AArch64](#aarch64)
+or [PowerPC](#powerpc) for the triples, ABIs and options of that target.
+See also [object formats](#object-formats), [bit-fields](#bit-fields),
+[bit intrinsics](#bit-intrinsics) and [limits](#limits-on-all-targets).
+
+Option tables use the defaults of `x86_64-elf`, `mips-elf`,
+`aarch64-linux` and `powerpc-eabi`. No optimization level changes these settings. A switch enables its named feature. Use `-mno-` with the
+feature name to disable it and its dependents. A feature can be available
+to assembly or `$::has_feature` even when the compiler generates no such
+instruction. Check `--print-instructions` for the forms accepted.
+
 A function whose body emits no instruction, such as one that only reaches
 `$::unreachable()`, contains one trapping instruction: `ud2` on x86-64,
 `break 7` on MIPS, and `brk #1000` on AArch64.
@@ -16,9 +27,13 @@ None of the shipped targets registers an `interrupt` ABI or passes scalable
 vectors by value. The compiler diagnoses these interfaces on declarations
 as well as definitions.
 
-Machine instruction calls have type `void`. Instructions that produce
-values write them to output operands. Using the call itself as a number
-or an operand of a comparison is an error.
+Machine instruction calls return `void` and write results through output
+operands. Using a call as a number or comparing it is an error.
+
+For [variadic arguments](language.md#functions-and-parameters), use
+`$::variadic_next(ap, T)` to read the next promoted value and advance
+the cursor. `$::variadic_copy(ap)` saves the position. Forward a list
+only between matching ABIs.
 
 ## Object formats
 
@@ -74,6 +89,8 @@ generates no stack-protector instrumentation. `[[no_sanitize("bounds")]]`
 removes the `-fbounds-trap` checks from a function; other names are accepted
 and have no effect.
 
+### Sections and names
+
 Output follows definition order. Each source unit, in command-line order,
 contributes its functions, `[[naked]]` ones included, in definition order
 with its generic instances after them and each copy that `-fipa-cp-clone`
@@ -113,16 +130,44 @@ letters, digits, `_`, `.`, and `$`, such as the `::` in `"app::run"`. GNU `as`
 accepts quoted symbol names from version 2.26. Linker scripts and debuggers
 need the same quoting, for example `ENTRY("app::run")` in a GNU `ld` script.
 
+With `-fmerge-constants`, the native ELF compiler puts terminated string
+literals in `.rodata.strE.A`, where `E` is the element size and `A` the
+literal's alignment, both in bytes. With both `-fdata-sections` and
+`-ffunction-sections`, a function's pool uses
+`.rodata.FUNCTION.strE.A` with the function's link name. The first copy
+of a shared literal supplies its storage. The section has the ELF flags
+`SHF_ALLOC | SHF_MERGE | SHF_STRINGS` and entry size `E`, so linkers
+can share equal strings and suitably aligned tails across objects.
+Literals with an embedded NUL keep contiguous ordinary storage. Literals
+reached through a data base keep that base's section. A string used to
+initialize a named array initializes the array's own storage.
+
+Native ELF also puts eligible fixed-size constant pool entries in
+`.rodata.cstN` with `SHF_ALLOC | SHF_MERGE` and entry size `N`, so linkers
+can share equal entries within and across objects. Eligible entries have
+size 4, 8, 16, or 32 bytes, with alignment at most their size. The section
+names are the same with either section-splitting option enabled. Data-base
+relative constants, other pool entries, and declared objects keep their
+ordinary storage.
+
+The `.cross.names` section is excluded from final images. In the object's
+byte order, each table starts with two 32-bit integers for version (1)
+and record count. Each record contains an address-sized absolute
+relocation to the definition, its NUL-terminated link and source names
+in that order, and zero padding to the next address-width boundary.
+The link spelling distinguishes symbols at the same section offset.
+Partial links can concatenate tables. The linker consumes the records
+without keeping their referenced sections alive during garbage collection.
+
+### Frame records
+
 `-funwind-tables` and `-fasynchronous-unwind-tables` use the profile's
 `unwind` entry unless you select one with `-funwind-format=NAME`. The shipped
 `cfi` entry emits DWARF CFI on ELF and Mach-O. The shipped `seh` entry emits
 Win64 unwind codes on COFF. Neither option links an unwinder.
-`-funwind-model=platform` keeps incoming frame state intact for a platform
-unwinder even without tables. With `-funwind-model=none` and no tables,
-`-felide-noreturn-saves` allows x86-64, MIPS and AArch64 to omit the save of
-each preserved register changed only on paths that cannot return. The same
-rule covers the incoming link register on MIPS and AArch64. Required frame
-records and call alignment still apply.
+
+See [Unwinding](invoke.md#unwinding) for table selection and
+nonreturning paths. Required frame records and alignment still apply.
 
 For a stack walker of your own, define an [unwind entry](models.md#unwind-entries)
 with `format = records`. Use `granularity = range` for asynchronous tables.
@@ -150,11 +195,7 @@ stack adjustment back to the caller's CFA at the return. A shrink-wrapped
 function has its entry unwind rules on paths that skip the prologue and
 its frame rules where the stack and saved registers have changed.
 
-On MIPS, AArch64 and x86-64, variable location lists follow recoverable
-register values and frame homes across machine blocks. On ELF and COFF,
-direct call sites can describe register arguments for entry-value recovery,
-including arguments split across registers. MIPS call-site return addresses
-account for the delay slot on targets that have one.
+### Addresses and naked functions
 
 The current targets register numeric address space 0. They also support
 named address spaces from the loaded models, including `flat32`. A
@@ -186,6 +227,8 @@ narrower than an address converts to an object pointer by its signedness, so
 `(u8 *)(i8)-1` is the last address. A constant wider than an address must be
 an address in range, `0` through the largest address; otherwise the conversion
 is an error. At run time a wider integer keeps its low address bits.
+
+### ELF group and profile records
 
 An object of several compilation groups ([invoke.md](invoke.md#compilation-groups))
 has a section `.cross.groups` that lists the sections of each named group. It
@@ -285,124 +328,6 @@ capture establishes that those PCs were observable.
 
 ## x86-64
 
-For speed, the x86-64 register allocator can write a scalar arithmetic
-result directly into the register that receives it at a forward join
-when the result and its coalesced operands can share the new register
-across their live ranges, including uses of spill scratch registers.
-With `-fcombine-addresses`, speed builds keep an address that feeds
-a copy or a phi and lives across a call if the index would otherwise
-die by the call. This can shorten the live ranges of the base and
-index. For a power-of-two stride above eight,
-the compiler can adjust a single-use unsigned right shift and mask
-before zero extension so the remaining scale fits the memory operand.
-With `-frematerialize` and `-fmove-loop-invariants`, the allocator can
-recompute a spilled object address on entry to a call-free loop after a
-call. It weighs the loop's reads against the cost of forming the address
-and checks that the new allocation keeps the address in a register.
-
-With `-frematerialize`, a speed build can restore a frame address or
-integer constant after a call with one instruction when its cost is
-below that of saving and reloading the register. An integer constant that
-is an argument or a result is written to its register directly. With
-`-fipa-ra`, a direct caller of a private function can keep values in
-integer registers that the function and its callees leave untouched. An
-argument that they only read is still in its register after the call, so
-with `-fcprop-registers` a later call can use it again without a copy.
-Recursive cycles retain their conservative clobbers. The result registers
-and declared clobbers remain part of the call interface.
-
-A flag-free 64-bit sum can use `lea` to read an incoming register when
-this removes its only copy. With `-fmachine-combine` and
-`-fcompare-branch-fusion`, a branch can test a constant mask on a
-value already live at the branch. A speed build can also branch on one
-variable-indexed bit of a 32- or 64-bit register when the target's
-`bt` latency is no greater than the shift and test it replaces.
-With `-ffold-memory-operands`, an instruction that alone reads a loaded
-value takes it straight from memory, if nothing in between can write
-it: integer and floating arithmetic, comparisons, conversions and bit
-tests, also on globals, floating constants and reloaded spills. A
-floating constant that only stores read becomes their immediate.
-An adjacent load, integer operation and store to the same bytes can
-become one memory update when the result register is dead. Volatile
-and atomic accesses retain their original operations. The size presets
-also allow shifts in memory and omit optional function alignment.
-
-With `-fcombine-addresses` as well, up to three accesses at a speed
-goal, or one at a size goal, name a global themselves instead of
-sharing its address in a register: relative to `rip`, or by its 32-bit
-address when they have an index, which takes small-model ELF code at a
-fixed address. Such code also compares with and stores the address of a
-global as an immediate.
-
-A branch on the equality of two floats takes two jumps, one of them for
-unordered operands (`-fcompare-branch-fusion`). At speed goals negation,
-`$::fabs` and `$::copysign` read their mask of the sign bit from memory.
-
-With `-ffold-memory-operands`, a branch can compare a spilled condition
-with zero in its stack slot. Speed builds can also compare a scalar
-directly with a spill slot, test a mask in the slot, and update a spill
-slot with integer arithmetic when a later reload or move in the same
-block overwrites the whole scratch register before its next read. A branch
-comparing a truncated integer with memory can read its low byte or word
-in DL or DX when its source occupies RDX. With `-fpeephole2`, a speed
-build can reuse the register holding a 32- or 64-bit reload or a 64-bit
-spill across operations that preserve the register and private stack
-slot, including stores through program pointers.
-
-For small-model ELF code at a fixed address, `-fpeephole2` can load
-a symbol address with a 32-bit immediate. Speed builds with
-`-ffold-memory-operands` can dispatch a switch with one indexed jump
-through a table of eight-byte addresses. Link such objects into a
-non-PIE executable (for example with `gcc -no-pie`). For a PIE,
-compile with `-fpie`. Its jump tables hold
-four-byte offsets relative to the table, as do tables in PIC and
-size-optimized code.
-
-With `-fthread-jumps` at speed and `per_site_indirect_prediction` enabled
-by the tuning CPU, a hot loop edge can end in a copy of a shared computed
-goto. Each copy gives the indirect branch predictor a
-distinct jump site. The move and address operations leading to the jump
-must fit `-fthread-jumps-limit`, counting a register move as half an
-operation. Calls and stores stay shared. A computed goto can jump through
-its allocated register directly. With `-ffold-memory-operands`, it can
-read the destination straight from memory if the load is nonvolatile
-and its register result is dead after the jump. An independent address
-increment can separate the load and jump. When the allocator compares spill costs,
-it gives extra weight to addresses that feed loads across a dispatch.
-At speed, if a dispatch value still needs a stack home, the allocator
-can try an unused volatile register for a local value crossing multiple
-calls. It prices only the calls that change the register, using estimated
-block frequencies. The load penalty in units of `movq` issue cost must
-be nonzero, and at least one call must preserve the register.
-In speed builds the allocator also retries a complete assignment
-if the cost of splitting a value around calls exceeds a store and
-a reload per call. This can move stack accesses out of a loop even
-when every live range initially got a register.
-
-With `-fpeephole2` at speed, the allocator can move a zero extension
-to the register of a 32-bit producer. This lets the dword write supply
-the full 64-bit result when the upper bits are known to be clear.
-Scalar integer loads and stores through pointers can retain incoming
-registers. A spilled address and result use the same accumulator.
-Scalars move directly between their registers and local or global
-storage, and `-fmachine-combine` stores constants of up to 32
-sign-extended bits without a register.
-
-With `-fcompare-branch-fusion`, testing an integer comparison's sole result
-against zero can branch on the original flags. With
-`-ffold-memory-operands`, an immediate comparison can read memory directly
-when the preceding load is nonvolatile, has the same width and its result
-is dead on both paths. With `-fmachine-combine`, a join whose only use
-is a zero test can take a nonzero bit mask directly in place of a
-widened boolean. For speed, `-fmachine-combine` can form a stride such
-as 24 with two scaled addresses when `lea` has lower latency than `imul`.
-With `-fschedule-insns2`, the scheduler weighs the issue cost of the whole
-prefix it would move above a conditional branch against the probability
-that execution takes that path. It leaves independent constants on the
-selected path and moves a producer only if its issue cost fits within
-the branch issue cost. An indexed address with a scale other than
-1, 2, 4 or 8 needs an extra arithmetic instruction.
-
 | Triple | Format | Default ABI |
 | --- | --- | --- |
 | `x86_64-w64-windows-gnu` | COFF | `x` |
@@ -412,21 +337,13 @@ the branch issue cost. An indexed address with a scale other than
 `amd64-*` is accepted for `x86_64-*`. The `x86_64-windows`, `x86_64-elf`,
 and `x86_64-darwin` profiles select the three triples.
 
-For [static final links](invoke.md#linking), `ld` reads AMD64 COFF objects
-from the Windows target, indexed GNU and Microsoft archives, dlltool
-members and short imports. AMD64 COFF selects `-m i386pep` and the shipped
-PE32+ executable layout. Supply the startup objects and libraries
-explicitly. Use `ms_abi` for the C runtime and Windows API, and
-`__imp_NAME` for imported data. The default entry is `mainCRTStartup`.
-The layout defines `__ImageBase`, groups `$` sections, sorts live SEH
-`.pdata` records by function address and retains the MinGW-w64 initializer,
-finalizer, TLS and import tables. The format adds 64-bit base relocations
-unless `--disable-dynamicbase` is given. See [Linking](invoke.md#linking)
-for the Windows options, layout and format parameters.
+Use `ms_abi` for the Windows API and C runtime. Supply startup
+objects and libraries explicitly and use `__imp_NAME` for imported data.
+See [Windows executables](invoke.md#windows-executables) for PE layout,
+imports, relocations and linker limits.
 
 On ELF, `[[thread_local]]` uses offsets from the thread pointer in FS.
-Without `-fPIC`, including with `-fPIE`, definitions use local-exec.
-Other objects use initial-exec. An explicit `tls_model` takes precedence.
+See [ELF thread-local storage](invoke.md#elf-thread-local-storage).
 
 On Windows, `[[thread_local]]` uses static TLS. Code reads `_tls_index`
 and addresses each object by its offset in the thread's copy of `.tls`.
@@ -437,11 +354,56 @@ each default. An ordinary definition of any of these names takes precedence
 in either link order. You can link the same objects with the MinGW-w64
 startup or another runtime that supplies its own directory and callbacks.
 
-The linker has no auto-import or runtime pseudo-relocations, exports, DLL
-output, delay imports, PE checksum, debug directories, long PE section
-names, COFF symbol table output, AArch64 PE or COFF output for `-r`.
+### x86-64 options
 
-ABIs:
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-mcmodel=MODEL` small, kernel, medium, large | small | Choose address and call reach. `kernel` requires position-dependent code. `medium` and `large` allow full-width data addresses. |
+| `-mprefer-vector-width=BITS` none, 128, 256, 512 | none | Limit the width chosen by automatic vectorization. `none` uses target policy. |
+| `-mred-zone` | on | Allow leaf functions to use space below the stack pointer. Unavailable on COFF. |
+| `-msse3`, `-mssse3`, `-msse4.1`, `-msse4.2` | off | Add SSE instructions to the SSE2 baseline. SSE4.2 includes CRC32. |
+| `-mavx`, `-mavx2`, `-mf16c`, `-mfma` | off | Enable AVX, AVX2, half conversions or fused multiply-add. See [contraction](invoke.md#floating-point). |
+| `-mavx10.1`, `-mavx10.2` | off | Select the AVX10 level. |
+| `-mavx512f`, `-mavx512vl`, `-mavx512bw`, `-mavx512dq` | off | Enable AVX-512 foundation, shorter vectors, byte and word or doubleword and quadword operations. |
+| `-mavx512bf16`, `-mavx512fp16`, `-mavx5124fmaps` | off | Enable bfloat16, half precision or four-way fused operations. |
+| `-mavx5124vnniw`, `-mavx512vnni`, `-mavx512ifma` | off | Enable packed dot products or integer multiply-add. |
+| `-mavx512vbmi`, `-mavx512vbmi2`, `-mavx512bitalg`, `-mavx512vpopcntdq` | off | Enable byte manipulation, bit algorithms or vector population counts. |
+| `-mavx512cd`, `-mavx512pf` | off | Enable conflict detection or vector prefetch. |
+| `-maes`, `-mvaes`, `-msha`, `-mpclmul`, `-mvpclmulqdq`, `-mgfni` | off | Enable the corresponding cryptographic and finite-field instructions. |
+| `-madx`, `-mbmi`, `-mbmi2`, `-mlzcnt`, `-mpopcnt`, `-mmovbe` | off | Enable carry chains, bit manipulation, bit counts or byte-reversing moves. |
+| `-mcx16` | off | Enable `cmpxchg16b` and 16-byte-aligned 128-bit integer atomics. Even a const atomic load needs writable memory. |
+| `-mamx-tile`, `-mamx-movrs`, `-mapx-f` | off | Enable tile, tile load or APX instructions in assembly. |
+| `-mcldemote`, `-mclflushopt`, `-mclwb`, `-mprefetchw`, `-mwbnoinvd` | off | Enable cache management or write prefetch instructions. |
+| `-mcmpccxadd`, `-mraoint` | off | Enable conditional or remote atomic operations. |
+| `-menqcmd`, `-mmovdir64b`, `-mmovdiri`, `-mmovrs` | off | Enable enqueue, direct stores or read-shared loads. |
+| `-mfsgsbase`, `-minvpcid`, `-mpku`, `-mshstk`, `-mvmx` | off | Enable segment base, address invalidation, protection key, shadow stack or virtualization instructions. |
+| `-mmonitor`, `-mwaitpkg`, `-mserialize` | off | Enable monitoring, waiting or instruction serialization. |
+| `-mmsr-imm`, `-musermsr` | off | Enable immediate or user-mode model-specific register access. |
+| `-mrdpid`, `-mrdrnd`, `-mrdseed`, `-mrdtscp` | off | Enable processor ID, random number, seed or ordered timestamp reads. |
+| `-mxsave`, `-mxsavec`, `-mxsaveopt`, `-mxsaves` | off | Enable the selected extended processor state save instructions. |
+
+For a fixed-address small-model ELF executable, the compiler can use
+32-bit absolute addresses and eight-byte jump table entries. Link such
+objects without PIE. Compile with `-fpie` for a PIE. PIC, PIE and size
+builds can use four-byte offsets relative to the table.
+
+With SSE4.2 enabled, `$::_crc32` accepts a 32-bit accumulator and an 8-bit
+data operand. The instruction uses the Castagnoli polynomial.
+
+Select an x86-64 level or named CPU from `cc --print-cpus`. Aliases
+include `corei7` for `nehalem` and `skx` for `skylake-avx512`. The
+`intel` tune selects the x86-64 baseline. Neither 32-bit CPUs nor
+`native` are available. For speed, `skylake`, `skylake-avx512`, `znver3`
+and derived tunes such as `cascadelake`, `sapphirerapids` and `znver4`
+align functions to 32 bytes. Others use 16. Size goals can use less.
+Override with `-falign-functions=N`.
+
+AVX2 permits per-lane 32-bit shifts without integer scratch registers.
+`-mno-avx` also disables AVX2 and AVX-512. Fixed vectors can contain
+`i128` or `u128`. Their arithmetic uses scalar sequences and their ABI
+is that of other fixed vectors of the same size.
+
+### x86-64 interfaces
 
 | ABI | Aliases | Use |
 | --- | --- | --- |
@@ -492,56 +454,11 @@ in both:
 | `wchar_t`, `wint_t` | `i32`, `u32` | `u16`, `u16` |
 | `long double` | `f80` | `f64` |
 
-Target options:
-
-| Option | Values |
-| --- | --- |
-| `-march=`, `-mtune=` | A `cpu` model entry ([models.md](models.md#cpu-entries)), listed by `cc --print-cpus`. |
-| `-mFEATURE`, `-mno-FEATURE` | Instruction set extensions such as `sse4.2`, `popcnt`, `avx`, `avx2`, `fma`, `bmi2`, `avx512f`, `avx512vl` (see `--print-options=target`) |
-| `-mcmodel=` | `small` (default), `kernel`, `medium`, `large` |
-| `-mred-zone`, `-mno-red-zone` | Let leaf functions use the area below the stack pointer (not with COFF). |
-| `-mprefer-vector-width=` | `none`, `128`, `256`, `512`: widest vector the compiler chooses on its own. |
-| `-mrisc-cisc-balance=` | `0` to `100`, default `50`: weighs optimization cost estimates from load/store RISC (`0`) to CISC (`100`) behavior; it changes code choices, not the instruction set. The x86-64 profiles set `100`; MIPS also accepts the option, and its profiles set `0`. |
-
-With SSE4.2 enabled, `$::_crc32` accepts a 32-bit accumulator and an 8-bit
-data operand. The instruction uses the Castagnoli polynomial.
-
-`model/x86_64.xm` ships the `x86-64` levels and an entry for each CPU name
-that GCC and Clang accept for 64-bit code, such as `k8`, `core2`,
-`nehalem`, `haswell`, `alderlake`, `sapphirerapids`, `knl`, `znver5`,
-`c86-4g-m7`, and `nano-x4`, with their other names, such as `corei7` for
-`nehalem` and `skx` for `skylake-avx512`; the 32-bit CPUs, such as `i686`
-and `pentium4`, are not available, and neither is `native`. The entries set
-features only, so their instructions have the target's default costs
-(`cc --print-costs`). A CPU that adds features to the CPU it inherits takes
-them from an entry named `ext-` and the CPU's name; `intel`, a tuning name,
-selects the `x86-64` baseline. When `-mtune` names `skylake`,
-`skylake-avx512`, `znver3`, or a CPU that inherits one of them, such as
-`cascadelake`, `sapphirerapids`, or `znver4`, functions compiled for speed
-align to 32 bytes, and otherwise to 16 bytes; size goals align them less,
-and `-falign-functions` gives the alignment itself. Extensions that
-`--print-options=target` does not list, such as TSX, SGX, CET, AMX, APX,
-AVX-VNNI, SSE4a, XOP, FMA4, and the AVX-512 IFMA, BF16, FP16, and
-VP2INTERSECT subsets, are not modeled, so no CPU enables them.
-
-Disabling a feature also disables the features that depend on it, so
-`-mno-avx` disables AVX2 and AVX-512 too. 128-bit integers, `f80`, vectors,
-atomics, thread-local storage, and variadic functions are supported. The
-`cx16` feature enables 16-byte-aligned 128-bit integer atomics through
-`lock cmpxchg16b`. A 128-bit atomic load needs writable memory, including for
-a const-qualified object. Fixed vectors also accept `i128` and `u128` lanes.
-Operations on these lanes use the scalar 128-bit integer sequences, and the
-ABI carries their vector representation like any fixed vector of the same
-size.
-With AVX2, per-lane shifts of 32-bit integers can keep their operands and
-results in vector registers without reserving integer scratch registers.
-Sixteen-byte unsigned vectors use packed shifts and packed division when
-the operands and quotient fit in byte lanes. At speed goals,
-`-fvector-combine` can build integer lanes that differ from one broadcast
-value by constant offsets with a single native packed add. When a packed
-64-bit multiply requires partial products, `-fschedule-insns2` on a
-multi-issue target can issue the low product alongside the instructions
-that combine the high terms.
+With [call analysis](invoke.md#calls-between-functions), callers can
+retain integer registers across direct private calls. Recursive calls
+use conservative clobbers. Results and declared clobbers remain part
+of the interface. Record transfers of 8 KiB or more use inline loops for
+stack and indirect ABI channels.
 
 Manual locations on variadic
 functions and function pointers overlay the automatic placement of named values. The
@@ -555,14 +472,12 @@ The `va_list` state of `sysv_abi` is the address of a `__va_list_tag` that
 the definition fills in from `gp_offset`, `fp_offset`, `overflow_arg_area`,
 and `reg_save_area`, and that of `ms_abi` the address of the next argument
 slot, so a `variadic(void *arguments "va_list")` binding can be passed to a
-C function that takes a `va_list`. Use `$::variadic_next(arguments, T)`
-to read the next promoted argument or `$::variadic_copy(arguments)` to
-save the position. System V updates the record, and Win64 updates the
-pointer. An unnamed `i128` or `u128` on Win64 travels indirectly in one
-pointer slot. The Cross ABI `x` has a `va_list` record with offsets into
-its saved banks. Use matching ABIs when forwarding.
+C function that takes a `va_list`. Reading an argument updates the record
+on System V and the pointer on Win64. Win64 passes an unnamed `i128` or
+`u128` indirectly in one pointer slot. Cross `x` uses a `va_list` record
+with offsets into the saved register banks.
 
-`$::trap()`, like a failed `-fbounds-trap` check, executes `ud2`.
+### x86-64 floating point
 
 The x86-64 profiles declare the floating environment in which these systems
 start a program: MXCSR and the x87 control word mask every exception, and
@@ -605,6 +520,8 @@ significand. On Windows, the compiler selects that precision for those
 instructions and restores the incoming control word before subsequent code.
 It diagnoses a temporary precision change when the operation may raise an
 enabled trap under `strict` or `maytrap`.
+
+### x86-64 naked functions and tail calls
 
 Within an x86-64 naked body, the scalar bit intrinsics on integers through
 64 bits and the floating intrinsics on `f32` and `f64` use registers.
@@ -690,94 +607,118 @@ cc -c -O2 -mprofile=vr4300-o32 input.x -o input.o
 cc -c -O2 -target mips-unknown-elf -march=vr4300 -mabi=o32 input.x -o input.o
 ```
 
-The MIPS profiles other than `n64` declare the IEEE default floating
-environment: no exception traps, and denormal results are kept. The VR4300
-FPU raises an unimplemented-operation exception for a denormal operand, and
-for a denormal result unless FCSR.FS flushes it, so on a VR4300 that
-environment needs a system that emulates those operations. The `n64`
-profile declares the environment in which threads of the N64 operating
-system start, with FS and the invalid-operation enable set:
+### MIPS options
 
-```text
-fp_traps = ["invalid"];
-fp_denormal_operand = "trap";
-fp_denormal_result = "flush";
-```
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-mabicalls` | off | Use [SVR4 abicalls](#mips-position-independent-code). PIC and PIE imply it unless explicitly disabled. |
+| `-mbranch-likely`, `-mcond-move`, `-mrotate` | off | Allow branch-likely, conditional move or rotate instructions on CPUs that have them. |
+| `-mcmodel=MODEL` small, large, tiny | small | Choose symbol reach. `large` requires a 64-bit address ABI and calls through registers. `tiny` requires Release 6. |
+| `-mfp32` | on | Pair 32-bit FPU registers for double precision. |
+| `-mfp64` | off | Use 64-bit FPU registers. Requires MIPS III or MIPS32 Release 2 or later. |
+| `-mfpxx` | off | Use the floating register convention common to both widths. Keep doubles in even registers. |
+| `-mhard-float` | on | Use the FPU and the ABI's floating registers. |
+| `-mllsc` | off | Use LL/SC for 32-bit atomics. With MIPS III doubleword instructions, also allow 8-byte aligned 64-bit integer atomics. |
+| `-mlong-calls` | off | Call through registers to cross the 256 MiB region boundary of `jal`. |
+| `-mmicromips`, `-mmips16` | off | Select microMIPS or MIPS16 encoding in [assembly](invoke.md#mips-assembly). Native compilation rejects both. |
+| `-mmips2`, `-mmips3`, `-mmips4`, `-mmips5` | off | Enable the corresponding MIPS ISA level's instructions. |
+| `-mmips32`, `-mmips32r2`, `-mmips64`, `-mmips64r2` | off | Enable the named 32-bit or 64-bit ISA features. Use `-march` to select a complete CPU. |
+| `-mnan2008` | off | Use IEEE 754-2008 NaN encoding on Release 2 FPUs. Required on Release 6. Assembly declares `.nan 2008`. |
+| `-modd-spreg` | off | Permit single-precision values in odd FPU registers. See the ABI restrictions below. |
+| `-mshared` | on | In 32-bit abicalls code, allow shared use. Disable for an executable to reach group definitions without the GOT. |
+| `-msingle-float` | off | Restrict the FPU to single precision. |
+| `-msoft-float` | off | Select the software floating-point convention. Code needing floating operations is rejected. |
+| `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
+| `-mvfpu` | off | Select the Allegrex vector unit. Native compilation diagnoses this option. |
 
-Code that runs in another environment declares it in its own profile
-([models.md](models.md#profiles)). Under the default
-`-ffp-exception-behavior=ignore` the compiler assumes that no operation
-raises one of those traps: it may compute an operation before the test that
-guards it, or not at all when its result is unused. A function that relies
-on such a guard takes `[[fp_exceptions(maytrap)]]`, or the compilation
-`-ffp-exception-behavior=maytrap` ([invoke.md](invoke.md)).
+#### MIPS CPUs
 
-`$::_ctc1` changes the FCSR without changing the environment that the profile
-declares.
+`-march=` and `-mtune=` name `cpu` model entries
+([models.md](models.md#cpu-entries)); `cc --print-cpus` lists the loaded
+entries. `model/mips.xm` ships `generic`, the ISA names `mips1` to `mips5`,
+`mips32`, `mips32r2`, `mips32r3`, `mips32r5`, `mips32r6`, `mips64`,
+`mips64r2`, `mips64r3`, `mips64r5`, and `mips64r6`, and the CPUs that GCC,
+Clang, and GNU as accept for these levels, from `r2000`, `r3900`, and
+`r4650` to `vr5500`, `24kf`, `m5100`, `sb1`, `loongson3a`, `octeon3`, and
+`p6600`, with the other spellings they accept, such as `r4300` for `vr4300`
+and `r10k` for `r10000`. Entries named `isa-`
+hold an ISA level's instructions and pipeline interlocks without an FPU,
+`fpu-` entries an FPU, and `errata-` entries the workarounds of a CPU's
+errata; the ISA names and CPUs combine them. CPUs without an FPU, such as
+the VR4100 series, the R3900, the 4K, M4K, M14K, 24Kc, 34Kc, 74Kc, and 5Kc
+cores, the XLR, and the Octeon before Octeon III, use `-msoft-float`; the
+R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
+`r5900` entry (the PlayStation 2's Emotion Engine) has no LL/SC and no
+doubleword multiply or divide. The compiler expands doubleword arithmetic
+that needs those instructions into inline word operations. The entry has no
+FPU: the R5900's single-precision FPU, which has no infinities, NaNs, or
+denormals and rounds toward zero, is not modeled. `-mhard-float` asserts
+that an FPU is available. It does not change the arithmetic. MIPS-3D, MSA, MDMX,
+paired single, and SmartMIPS are not modeled. Release 3 and 5 CPUs
+produce Release 2 code and objects.
 
-Without `-mnan2008`, MIPS FPUs use the legacy NaN encoding: a set most
-significant fraction bit marks a signaling NaN, and an invalid operation
-produces the NaN 0x7fbfffff (`f32`) or 0x7ff7ffffffffffff (`f64`), as does
-an arithmetic operation whose NaN operands are all signaling. An arithmetic
-operation or square root with a quiet NaN operand and a conversion of a NaN
-may trap: R4000-class FPUs, the VR4300 among them, take an
-unimplemented-operation exception that no FCSR bit masks, and other FPUs
-choose the result. Compile-time evaluation does not evaluate such an
-operation, so a constant expression that needs one is an error. With
-`-mnan2008`, an operation or conversion with a NaN operand produces the first
-signaling NaN operand, otherwise the first NaN operand, quieted, with its
-sign and the leading bits of its payload. Compile-time evaluation follows
-the selected encoding. With either encoding, multiplication or division
-by one, addition of negative zero, and subtraction of positive zero may
-return a NaN operand unchanged at run time, and a NaN from a negated operand
-may keep the sign it had before the negation. Under `maytrap` or `strict`,
-the compiler keeps the operation if it may trap, including the unmaskable
-exception for a quiet NaN in the legacy encoding.
+On VR4300 o32 a 64-bit atomic load or store uses one `ld` or `sd`.
+Updates retry `lld` and `scd` in cacheable memory. Use 64-bit mode
+or 32-bit kernel mode.
 
-Scalar integer conversions between `f32` or `f64` and integers through
-64 bits expand inline. The integer-to-floating conversion rounds once
-to the destination precision. A floating-to-integer conversion truncates
-toward zero, including inputs in the upper half of the `u64` range.
+Release 2 includes bit-field, sign extension and byte manipulation
+instructions. The assembler accepts `ror` and `rotr` on CPUs with
+`rotate`, including VR5400 and VR5500. With no conditional moves,
+conditional assignments generally keep branches unless an explicit
+[conversion limit](invoke.md#branches) or a CPU model favors selects.
 
-- MIPS III and IV can convert long fixed-point values through even FPR
-  pairs in FR=0 on FPUs that implement the long format. On the VR4300
-  and other legacy FPUs with a restricted range, the compiler reduces
-  the operand or combines word-sized pieces. The single-precision
-  R4650 uses word conversions and integer instructions.
-- MIPS64 with 64-bit FPRs uses long fixed-point instructions for the
-  signed conversion. Unsigned conversions reduce their values to
-  fit the signed instructions. In paired FPR mode on MIPS64, the
-  compiler uses word conversions and integer instructions.
-- On 32-bit GPR targets the 64-bit integer splits into two words. A
-  conversion to floating point uses signed word conversions and
-  arithmetic. A conversion to a 64-bit integer uses the floating
-  operand's bit representation and leaves FCSR unchanged.
-- MIPS II and later use `trunc.w` for signed floating-to-word conversions.
-  MIPS I adjusts the fractional bits in integer registers so that the
-  default round-to-nearest `cvt.w` returns the truncated result. The
-  hardware conversion raises inexact for a discarded fraction. The
-  sequence leaves the FCSR rounding mode and trap enables intact.
+Release 6 CPUs include `mips32r6`, `mips32r6-generic`, `mips64r6`,
+`i6400` and `p6600`. They lack branch-likely, conditional moves, HI/LO,
+legacy floating comparisons and unaligned word instructions. They enable
+ordinary misaligned accesses. Use `-mno-unaligned-access` for byte copies.
+These CPUs require 64-bit FPU registers and 2008 NaNs even with o32,
+x32 or eabi32. They accept `-mfpxx` and reject `-mfp32`, `-mno-nan2008`,
+`-mbranch-likely` and `-mcond-move`. Naked code comparing floating
+values must declare `f1` clobbered (`f4` with `-mfpxx`) and leave it
+unbound.
 
+#### MIPS errata
 
-Unary `-` and `$::fabs` use `neg.fmt` and `abs.fmt` when the CPU model
-declares `abs2008`, as on Release 6. A custom CPU entry that declares this
-feature requires the FPU to run with IEEE 754-2008 sign operations.
-On legacy FPUs, the operations change the sign bit in general registers.
-Under `-ffinite-math-only` the compiler may use the legacy arithmetic
-instructions on a CPU whose model declares `legacy-sign-denormals`, when the
-profile keeps denormals. It also uses them for an operand that cannot be a
-NaN or a denormal: under a profile that traps invalid operations and denormal
-operands and flushes denormal results, as `n64` does, and the default
-`-ffp-exception-behavior=ignore`, this is the result of arithmetic on a CPU
-whose model declares `nan-operand-traps`, as the VR4300's does, and a value
-that a relational comparison has read before.
-The general-register forms preserve the payload of
-a NaN and the magnitude of a denormal. In a naked function these forms take
-one (`$::fabs`) or two (negation and `$::copysign`) free general registers of
-its clobber contract. A double sign operation requiring a carrier cell is
-diagnosed in a naked function.
+The listed CPUs and aliases enable their workarounds with `-march`.
+Tuning alone does not. All are off for the generic CPU. Use the negative
+form to disable one.
 
-ABIs:
+| Option | CPUs | Effect |
+| --- | --- | --- |
+| `-mfix-r4000` | `r4000` | An extended or variable shift may misexecute while a multiply runs: each multiply's `mflo` follows it at once, so none runs in the multiply's shadow. |
+| `-mfix-r4400` | `r4400` | A doubleword or variable shift may misexecute right after a divide starts. Divides are always followed by the `mflo` or `mfhi` that reads them and never fill a delay slot, which also avoids the R4000's divide errata. |
+| `-mfix-r10000` | `r10000` | LL/SC sequences retry with `beql`; requires branch-likely instructions. |
+| `-mfix-loongson3-llsc` | `gs464`, `loongson3a`, `gs464e`, `gs264e` | Every attempt of an LL/SC sequence starts with `sync`, and the exit that a compare-exchange takes between `ll` and `sc` starts with `sync`. |
+| `-mfix-r5900` | `r5900` | A loop of six instructions or fewer whose only branch ends it runs only once or twice unless that branch has a `nop` in its delay slot: such a branch keeps its slot empty. |
+| `-mfix4300` | (the `n64` profile) | Separate consecutive floating-point multiplies affected by the VR4300 erratum. |
+
+`as` applies `-mfix-r5900` and `-mfix-loongson3-llsc` as GNU as does
+([invoke.md](invoke.md)). For Loongson 3, a branch between LL and SC
+that targets an instruction before LL can also cause a SYNC just before
+SC. Assemble `cc -S` output for a Loongson 3 without
+GNU as's `-mfix-loongson3-llsc`: the compiler places the SYNCs itself, and
+GNU as, which compares label names by their first 15 characters, also puts
+SYNCs between the `ll` and the `sc` of a compare-exchange.
+
+#### MIPS floating registers
+
+The ABI selects `-mfp32` for o32, x32 and eabi32, `-mfp64` for n64 and
+the CPU setting for x64 (64 bits from MIPS IV and on MIPS64). Release 6
+overrides these defaults.
+
+MIPS32 and MIPS64 CPUs with an FPU except GS464, and Allegrex, enable
+odd single registers. A single-precision FPU can then use all 32 registers.
+With `-mfp32`, functions using doubles keep floating values in even
+registers. FPXX and CPUs without odd singles also use even registers.
+On o32, `-mfp64 -mno-odd-spreg` produces FP64A objects. Doubles can
+still use odd registers with doubleword general registers.
+
+At speed goals, [register spills](invoke.md#instructions-and-registers)
+can cross banks for 32-bit values or when both banks hold doublewords.
+An FR=0 double keeps its slot. Code without floating values uses no FPU
+for integer spills. Entry parameters keep their slots.
+
+### MIPS interfaces
 
 | ABI | Aliases | Notes |
 | --- | --- | --- |
@@ -864,249 +805,93 @@ general register. A structure of one or two floating members returns them
 in `f0` and `f2`, another record of up to 16 bytes returns in `v0` and `v1`,
 and a larger one through a hidden pointer.
 
-`-march=` and `-mtune=` name `cpu` model entries
-([models.md](models.md#cpu-entries)); `cc --print-cpus` lists the loaded
-entries. `model/mips.xm` ships `generic`, the ISA names `mips1` to `mips5`,
-`mips32`, `mips32r2`, `mips32r3`, `mips32r5`, `mips32r6`, `mips64`,
-`mips64r2`, `mips64r3`, `mips64r5`, and `mips64r6`, and the CPUs that GCC,
-Clang, and GNU as accept for these levels, from `r2000`, `r3900`, and
-`r4650` to `vr5500`, `24kf`, `m5100`, `sb1`, `loongson3a`, `octeon3`, and
-`p6600`, with the other spellings they accept, such as `r4300` for `vr4300`
-and `r10k` for `r10000`. Entries named `isa-`
-hold an ISA level's instructions and pipeline interlocks without an FPU,
-`fpu-` entries an FPU, and `errata-` entries the workarounds of a CPU's
-errata; the ISA names and CPUs combine them. CPUs without an FPU, such as
-the VR4100 series, the R3900, the 4K, M4K, M14K, 24Kc, 34Kc, 74Kc, and 5Kc
-cores, the XLR, and the Octeon before Octeon III, use `-msoft-float`; the
-R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
-`r5900` entry (the PlayStation 2's Emotion Engine) has no LL/SC and no
-doubleword multiply or divide. The compiler expands doubleword arithmetic
-that needs those instructions into inline word operations. The entry has no
-FPU: the R5900's single-precision FPU, which has no infinities, NaNs, or
-denormals and rounds toward zero, is not modeled. A feature option such as
-`-mhard-float` asserts what the machine provides and does not change what
-its FPU computes. MIPS-3D, MSA, MDMX,
-paired single, and SmartMIPS are not modeled. Release 3 and 5 CPUs
-produce Release 2 code and objects.
+### MIPS floating point
 
-CPUs whose errata compiled code can avoid, and their other spellings,
-enable the workarounds, as GCC does for an explicit `-march` (and, for the
-Loongson 3, as Linux does on Loongson 3 systems); `-mfix-NAME` and
-`-mno-fix-NAME` select them for any CPU, and tuning for a CPU does not:
+The MIPS profiles other than `n64` declare the IEEE default floating
+environment: no exception traps, and denormal results are kept. The VR4300
+FPU raises an unimplemented-operation exception for a denormal operand, and
+for a denormal result unless FCSR.FS flushes it, so on a VR4300 that
+environment needs a system that emulates those operations. The `n64`
+profile declares the environment in which threads of the N64 operating
+system start, with FS and the invalid-operation enable set:
 
-| Option | CPUs | Effect |
-| --- | --- | --- |
-| `-mfix-r4000` | `r4000` | An extended or variable shift may misexecute while a multiply runs: each multiply's `mflo` follows it at once, so none runs in the multiply's shadow. |
-| `-mfix-r4400` | `r4400` | A doubleword or variable shift may misexecute right after a divide starts. Divides are always followed by the `mflo` or `mfhi` that reads them and never fill a delay slot, which also avoids the R4000's divide errata. |
-| `-mfix-r10000` | `r10000` | LL/SC sequences retry with `beql`; requires branch-likely instructions. |
-| `-mfix-loongson3-llsc` | `gs464`, `loongson3a`, `gs464e`, `gs264e` | Every attempt of an LL/SC sequence starts with `sync`, and the exit that a compare-exchange takes between `ll` and `sc` starts with `sync`. |
-| `-mfix-r5900` | `r5900` | A loop of six instructions or fewer whose only branch ends it runs only once or twice unless that branch has a `nop` in its delay slot: such a branch keeps its slot empty. |
-| `-mfix4300` | (the `n64` profile) | Separate consecutive floating-point multiplies affected by the VR4300 erratum. |
+```text
+fp_traps = ["invalid"];
+fp_denormal_operand = "trap";
+fp_denormal_result = "flush";
+```
 
-`as` applies `-mfix-r5900` and `-mfix-loongson3-llsc` as GNU as does
-([invoke.md](invoke.md)). For Loongson 3, a branch between LL and SC
-that targets an instruction before LL can also cause a SYNC just before
-SC. Assemble `cc -S` output for a Loongson 3 without
-GNU as's `-mfix-loongson3-llsc`: the compiler places the SYNCs itself, and
-GNU as, which compares label names by their first 15 characters, also puts
-SYNCs between the `ll` and the `sc` of a compare-exchange.
+Code that runs in another environment declares it in its own profile
+([models.md](models.md#profiles)). Under the default
+`-ffp-exception-behavior=ignore` the compiler assumes that no operation
+raises one of those traps: it may compute an operation before the test that
+guards it, or not at all when its result is unused. A function that relies
+on such a guard takes `[[fp_exceptions(maytrap)]]`, or the compilation
+`-ffp-exception-behavior=maytrap` ([invoke.md](invoke.md)).
 
-MIPS32 and MIPS64 Release 2 CPUs sign-extend bytes and halfwords with `seb`
-and `seh`, extract and insert bit fields with `ext` and `ins`, and swap
-bytes with `wsbh`; MIPS64 Release 2 CPUs also extract and insert doubleword
-fields with `dext`, `dins`, and their `m` and `u` forms, swap doubleword
-bytes with `dsbh` and `dshd`, and rotate doublewords with `drotr`,
-`drotr32`, and `drotrv`; MIPS32 and MIPS64 CPUs multiply words with `mul`;
-and Allegrex code uses its `seb`, `seh`, `ext`, and `ins` words. Each
-replaces the sequence it shortens only where the `-mtune` latencies are no
-higher.
-The assembler accepts `ror` and `rotr` word forms on CPUs with the
-`rotate` feature, including the VR5400 and VR5500.
+`$::_ctc1` changes the FCSR without changing the environment that the profile
+declares.
 
-CPUs with conditional moves select integers of up to 32 bits with `movn` or
-`movz`, and Release 6 CPUs select with `seleqz`, `selnez`, and `or`, but
-compute an absolute value with `sra`, `xor`, and `subu`. Other integer
-selects are computed without a branch where the `-mtune` latencies, or the
-instruction counts at size goals, are no higher than those of the branch,
-delay slot, and moves they would otherwise take: an absolute value with
-`sra`, `xor`, and `subu`, a choice against zero with `and` and the negated
-condition or the condition minus one, and any other choice as
-`f ^ ((t ^ f) & -c)`. If-conversion forms such a select only where the
-sequence costs less than a branch and its delay slot. With the shipped
-costs it does not, so conditional assignments keep their branches unless
-`-fif-conversion-limit` asks for selects or a CPU model's branches cost
-more.
+Without `-mnan2008`, MIPS FPUs use the legacy NaN encoding: a set most
+significant fraction bit marks a signaling NaN, and an invalid operation
+produces the NaN 0x7fbfffff (`f32`) or 0x7ff7ffffffffffff (`f64`), as does
+an arithmetic operation whose NaN operands are all signaling. An arithmetic
+operation or square root with a quiet NaN operand and a conversion of a NaN
+may trap: R4000-class FPUs, the VR4300 among them, take an
+unimplemented-operation exception that no FCSR bit masks, and other FPUs
+choose the result. Compile-time evaluation does not evaluate such an
+operation, so a constant expression that needs one is an error. With
+`-mnan2008`, an operation or conversion with a NaN operand produces the first
+signaling NaN operand, otherwise the first NaN operand, quieted, with its
+sign and the leading bits of its payload. Compile-time evaluation follows
+the selected encoding. With either encoding, multiplication or division
+by one, addition of negative zero, and subtraction of positive zero may
+return a NaN operand unchanged at run time, and a NaN from a negated operand
+may keep the sign it had before the negation. Under `maytrap` or `strict`,
+the compiler keeps the operation if it may trap, including the unmaskable
+exception for a quiet NaN in the legacy encoding.
 
-Release 6 CPUs (`mips32r6`, `mips32r6-generic`, `mips64r6`, `i6400`, `i6500`,
-and `p6600`) have
-the Release 2 instructions but no branch-likely, conditional-move, HI/LO,
-`c.cond.fmt`, or unaligned word instructions. They multiply and divide with
-`mul`, `muh`, `mulu`, `muhu`, `div`, `mod`, `divu`, `modu`, and their `d`
-forms, select with `seleqz`, `selnez`, and `sel.s` or `sel.d`, and compare
-floating values with `cmp.cond.fmt` into `$f1`, which holds no other value
-there (`$f4` under `-mfpxx`, whose code keeps 64-bit values in even
-registers), branching on it with `bc1eqz` and `bc1nez`; branches keep their
-delay slots, and compact branches are not selected. Their FPU has only 64-bit
-registers and the IEEE 754-2008 NaN encoding, so the `o32`, `x32`, and
-`eabi32` ABIs keep the CPU's 64-bit FPRs there, as GCC does, `-mfpxx` is
-accepted, and `-mfp32`, `-mno-nan2008`, `-mbranch-likely`, and `-mcond-move`
-are errors. Release 6 requires the system to accept misaligned ordinary
-loads and stores, in hardware or by emulation, and its CPUs enable
-`-munaligned-access`: misaligned data is accessed with ordinary loads and
-stores, as GCC does, unless `-mno-unaligned-access` copies it through bytes,
-as on other CPUs. A naked function that compares floating values on
-Release 6 names that register, `f1` or `f4`, in its clobbers and binds no
-object to it.
+Scalar integer conversions between `f32` or `f64` and integers through
+64 bits expand inline. The integer-to-floating conversion rounds once
+to the destination precision. A floating-to-integer conversion truncates
+toward zero, including inputs in the upper half of the `u64` range.
 
-The `r2000`, `r3000`, `r6000`, `r4000`, `r4400`, `r4600`, and `vr4300`
-entries give those CPUs' multiply and divide cycle counts, all but `r4000`
-and `r4400` also their floating-point ones, and `r2000`, `r3000`, `r4600`,
-and `vr4300` their load latency; the `isa-` entries schedule loads of MIPS
-I, MIPS II, and MIPS32 CPUs as four-cycle operations. The generic Release 6
-CPUs and `i6500` use the I6400's scalar scheduling costs, and `p6600` has
-its own load, divide, and floating transfer costs. `cc --print-costs` shows
-the costs in effect. A CPU enables the features it implies, and
-`-m`/`-mno-` options adjust them:
+- MIPS III and IV can convert long fixed-point values through even FPR
+  pairs in FR=0 on FPUs that implement the long format. On the VR4300
+  and other legacy FPUs with a restricted range, the compiler reduces
+  the operand or combines word-sized pieces. The single-precision
+  R4650 uses word conversions and integer instructions.
+- MIPS64 with 64-bit FPRs uses long fixed-point instructions for the
+  signed conversion. Unsigned conversions reduce their values to
+  fit the signed instructions. In paired FPR mode on MIPS64, the
+  compiler uses word conversions and integer instructions.
+- On 32-bit GPR targets the 64-bit integer splits into two words. A
+  conversion to floating point uses signed word conversions and
+  arithmetic. A conversion to a 64-bit integer uses the floating
+  operand's bit representation and leaves FCSR unchanged.
+- MIPS II and later use `trunc.w` for signed floating-to-word conversions.
+  MIPS I adjusts the fractional bits in integer registers so that the
+  default round-to-nearest `cvt.w` returns the truncated result. The
+  hardware conversion raises inexact for a discarded fraction. The
+  sequence leaves the FCSR rounding mode and trap enables intact.
 
-| Option | Effect |
-| --- | --- |
-| `-mhard-float`, `-msoft-float`, `-msingle-float` | FPU availability. |
-| `-mfp32`, `-mfpxx`, `-mfp64` | FPU register model. The ABI selects the default ([models.md](models.md#entry-properties)): `-mfp32` under `o32`, `x32`, and `eabi32`, `-mfp64` under `n64`, and under `x64` the CPU's, which is `-mfp64` from MIPS IV and MIPS64 on; Release 6 FPUs have only 64-bit registers. `-mfp64` needs MIPS III or MIPS32 Release 2. |
-| `-modd-spreg` | Allow odd-numbered single-precision registers; the MIPS32 and MIPS64 CPUs with an FPU other than the GS464, and `allegrex`, enable it. A single-precision FPU then keeps values in all 32 registers; under `-mfp32`, where an `f64` occupies an even/odd pair, a function without `f64` values keeps its `f32` values in all 32 registers and others keep floating values in even registers. `-mfpxx` code and FPUs without them use even registers only. `-mfp64 -mno-odd-spreg` with o32 produces FP64A objects and keeps single-precision values in even registers. Doubles may still use odd registers on CPUs with doubleword GPRs. |
-| `-mllsc` | 32-bit LL/SC atomics. With MIPS III doubleword instructions, also 8-byte aligned 64-bit integer atomics. |
-| `-mfix-NAME` | The errata workarounds above. |
-| `-mnan2008` | Use the IEEE 754-2008 NaN encoding of Release 2 FPUs, which Release 6 FPUs always use; the output declares it with `.nan 2008`. |
-| `-munaligned-access` | Access misaligned data, such as the members of `[[packed]]` records, with ordinary loads and stores, which the system must accept, as Release 6 systems do; otherwise use merge pairs where available and byte accesses for smaller transfers. Floating values use a GPR-to-FPR transfer when the CPU supports the required width. Release 6 CPUs enable this option. |
-| `-mbranch-likely`, `-mcond-move`, `-mrotate` | Allow branch-likely, conditional-move, and rotate instructions; Release 6 has neither of the first two. |
-| `-mcmodel=large` | Materialize full 64-bit addresses and call through registers. |
-| `-mcmodel=tiny` | On Release 6, allow PC-relative loads of literals and non-preemptible data defined in the compilation group. Place these within signed 1 MiB of the referring instructions, with natural alignment. For LDPC, the instruction address rounds down to an eight-byte boundary before adding the displacement. |
-| `-mlong-calls` | Call every function through a register (`lui`, `addiu`, `jalr`), so callers and callees need not lie in the same 256 MB region that `jal` reaches. |
-| `-mabicalls` | SVR4 abicalls code, described below; `-fpic`, `-fPIC`, `-fpie`, and `-fPIE` imply it. |
-| `-mno-shared` | With `-mabicalls` and 32-bit addresses, code for an executable, which reaches the symbols the group defines without the GOT. |
-
-On VR4300 o32, 64-bit atomic loads and stores use a single `ld` or `sd`.
-Updates retry an `lld` and `scd` pair in cacheable memory. These
-instructions require 64-bit mode or 32-bit kernel mode.
-
-The final instruction layout checks local branch displacements from the
-word after the branch. An out-of-range conditional branches around a long
-jump on the opposite condition. An ordinary delay slot runs on both paths,
-and a branch-likely slot runs only on the taken path. Linking branches keep
-their original return address. Release 6 can replace an empty delay slot
-with a compact transfer. A conditional compact branch must be followed
-by a non-transfer instruction. Small-model non-PIC code uses `j` within
-the linker's 256 MiB region. Long-call and large-model code materializes the
-address for `jr`, and PIC code loads the local address through the GOT. Code
-that reserves the assembler temporary can use a chain of local branches.
-
-At a speed optimization level, post-allocation scheduling can move an ordinary
-slot's integer operation between a load and its reader. The slot then takes
-an independent integer instruction from the point where both paths rejoin.
-Each path executes the same number of instructions.
-
-What the CPU entry does not interlock is separated by NOPs, which useful
-work replaces where it can: the result of a load (MIPS I), of a transfer
-between the general registers and the FPU, and the condition of a floating
-comparison (most MIPS I to III CPUs), MFHI and MFLO from a following HI/LO
-write, and consecutive floating multiplies under `-mfix4300`. From `-O2`
-(`-fschedule-insns2`), the instructions of each block are also reordered
-after register allocation, by the `-mtune` costs, to separate results from
-their readers (with `-frename-registers`, after a load whose register an
-earlier instruction reads moves to a free one). On CPUs that interlock loads
-and issue one instruction at a time, the final instructions between labels and
-branches, register saves and parts of addresses among them, are ordered once
-more by these costs, with loads and stores in their order. The data cache of
-the VR4300 is busy in the cycle after a store, so that a load or store right
-behind it waits; other work moves between them. At speed goals a branch that
-reads a loaded value keeps the instructions that cover the load's latency
-ahead of the branch. It also prefers another available filler when a
-successor immediately reads the load that would fill the slot and the
-replacement reduces a load wait without increasing another.
-A branch on a floating comparison runs an instruction of its
-block between the comparison and the branch, and a return with its own
-epilogue reloads `$ra` ahead of its block's last instruction when that
-instruction is not a load and uses neither `$ra` nor `$sp`. Outside
-`-mabicalls` code, the frame's register saves run among the first
-instructions of the block that allocates the frame: one between a load and
-the instruction that reads it, each before the instruction that changes its
-register, and the rest before the block's call, branch, or end.
-When a split HI/LO writer reads a load, the scheduler tests an order that
-accounts for the writer's issue cycles separately from its result latency.
-The order must hold or reduce the wait at each reader of a load. Separating
-the loaded operand may use one extra live register when the weighted
-cycles saved cover its save and restore.
-At speed goals, `-fmachine-combine` can add or subtract products into a
-modular 32-bit accumulator in HI/LO on CPUs with the corresponding
-instructions and interlocks. The loop keeps the accumulator across its
-back edge when the CPU costs repay initialization and the final read.
-A call, another HI/LO operation, or a use of an intermediate sum keeps
-the ordinary operations. On 32-bit register and address targets,
-`-fivopts` with `-fcombine-addresses` can carry an affine index for a
-scalar floating-point load through a loop whose registers have room for
-the extra induction value. With `-fschedule-insns2`, a CPU with a load
-delay can use an adjacent independent integer instruction to separate
-a floating-point load from its first use.
-Under a profile that traps floating exceptions, an operation that may trap
-keeps its order with the other such operations and with loads.
-
-MIPS scalar allocation can use `t0`–`t3` when the function's classified
-parameters and results and each call's classified arguments and results leave
-those channels unused. This includes private interfaces and variadic calls.
-Unknown interfaces reserve the channels. Expansions that use these registers
-as temporary storage clobber them, including entry capture, return placement,
-and call setup and result capture. Naked bodies, register bindings, and
-registry instructions retain their separate allocation constraints. Allocation
-retries with fewer scratch colors when an integer spill needs those scratches.
-Floating spills use floating scratches, memory, or an allocated home register
-in the other bank and do not require this retry.
-Outside `-mabicalls` code, `-fmachine-cse` then drops a constant, or the
-address of an object, that a register still holds on every path to each place
-that reads it.
-
-From `-O1` (`-fspill-to-registers`), a value that gets no register of its
-own bank lives in a free register of the other bank instead of a frame
-slot when moving it there and back costs fewer cycles of the `-mtune` CPU
-than storing the slot and reloading it, a reload counting as the load and
-one cycle of load delay: an `f32` or an integer of up to 32 bits through
-`mtc1` and `mfc1`, and an `f64` or a 64-bit integer through `dmtc1` and
-`dmfc1` where both banks hold doublewords; an FR=0 `f64` keeps its slot.
-A transfer counts the NOP after it on a CPU that does not interlock
-transfers, so the R3000, the R4000, and other such CPUs keep the slot, as
-do `-Os` and `-Oz`, which count instructions. A load of a floating value
-into such a general register and a store from it use `lw`/`ld` and
-`sw`/`sd`. A register that a call changes is stored and reloaded around
-the call, and a preserved one is saved. A function whose callers keep
-across calls to it what its body leaves unchanged (`-fipa-ra`) takes only
-registers that it saves or changes anyway. Every other value keeps the
-register that it has with `-fno-spill-to-registers`. An integer lives in a
-floating register only in a function that has floating values, so code
-without them never uses the FPU. Entry parameters keep their frame slots.
-
-Code with 64-bit addresses (`n64`, and `x64` on `mips64` triples) produces
-ELF64 objects that assume a 64-bit FPU; the other ABIs produce ELF32, even on
-a 64-bit CPU.
-The objects record the CPU's ISA level, the ABI (`o32` or `eabi32` in ELF32),
-`32bitmode` for 64-bit registers in ELF32, `noreorder`, and `nan2008` in the
-header flags, and the floating-point ABI in `.MIPS.abiflags`: soft float,
-single precision, 64-bit FPRs, FP32 with odd single-precision registers on
-CPUs that have them under `-mfp32` and on CPUs without `ldc1` and `sdc1`
-(such as MIPS I), and otherwise FPXX with no odd single-precision registers,
-because the code uses only the part of the paired-register convention that
-runs on 32- and 64-bit FPUs alike. FP32 objects are compatible with FP32
-and FPXX objects but not with 64-bit-FPR ones; `-mfpxx` keeps MIPS32 code
-FPXX.
-With 64-bit addresses, the default two instructions form symbol addresses
-from 0 through 0x7fff7fff and from 0xffffffff7fff8000 through
-0xffffffffffffffff. For other addresses use `-mcmodel=large`. In an ELF64
-link, `ld` checks this range for `%hi` unless the same input section uses
-`%higher` or `%highest` for the same symbol and addend. The default ELF64
-layout starts at 0x120000000, so a link without `-mcmodel=large` needs a
-script or `-Ttext`. A jump table holds
-the addresses of its blocks as words, which `lw` sign-extends, and as
-doublewords only under `-mcmodel=large`. Assembly output names general registers by
-number (`$8`) under these ABIs and under ABIs whose `elf_abi_tag` is
-`"eabi32"` ([models.md](models.md)), such as `eabi32`, because assemblers
-read `$t0`–`$t3` there as registers 12–15.
+Unary `-` and `$::fabs` use `neg.fmt` and `abs.fmt` when the CPU model
+declares `abs2008`, as on Release 6. A custom CPU entry that declares this
+feature requires the FPU to run with IEEE 754-2008 sign operations.
+On legacy FPUs, the operations change the sign bit in general registers.
+Under `-ffinite-math-only` the compiler may use the legacy arithmetic
+instructions on a CPU whose model declares `legacy-sign-denormals`, when the
+profile keeps denormals. It also uses them for an operand that cannot be a
+NaN or a denormal: under a profile that traps invalid operations and denormal
+operands and flushes denormal results, as `n64` does, and the default
+`-ffp-exception-behavior=ignore`, this is the result of arithmetic on a CPU
+whose model declares `nan-operand-traps`, as the VR4300's does, and a value
+that a relational comparison has read before.
+The general-register forms preserve the payload of
+a NaN and the magnitude of a denormal. In a naked function these forms take
+one (`$::fabs`) or two (negation and `$::copysign`) free general registers of
+its clobber contract. A double sign operation requiring a carrier cell is
+diagnosed in a naked function.
 
 Allegrex has a single-precision FPU: `f64` arithmetic is an error. Because
 its code uses odd single-precision registers, which MIPS II lacks, Allegrex
@@ -1124,6 +909,62 @@ bit in general registers. `$::fabs` clears it using the sign-operation
 rules above. Both preserve the NaN payload. `$::fmin` and
 `$::fmax` branch on quiet comparisons, which compare the second operand also
 when the first is a NaN, and copy the selected operand.
+
+### MIPS objects and branches
+
+Code with 64-bit addresses (`n64`, and `x64` on `mips64` triples) produces
+ELF64 objects that assume a 64-bit FPU; the other ABIs produce ELF32, even on
+a 64-bit CPU.
+The objects record the CPU's ISA level, the ABI (`o32` or `eabi32` in ELF32),
+`32bitmode` for 64-bit registers in ELF32, `noreorder`, and `nan2008` in the
+header flags, and the floating-point ABI in `.MIPS.abiflags`: soft float,
+single precision, 64-bit FPRs, FP32 with odd single-precision registers on
+CPUs that have them under `-mfp32` and on CPUs without `ldc1` and `sdc1`
+(such as MIPS I), and otherwise FPXX with no odd single-precision registers,
+because the code uses only the part of the paired-register convention that
+runs on 32- and 64-bit FPUs alike. FP32 objects are compatible with FP32
+and FPXX objects but not with 64-bit-FPR ones; `-mfpxx` keeps MIPS32 code
+FPXX.
+
+The default two-instruction sequence forms 64-bit symbol addresses in
+`0` through `0x7fff7fff` and `0xffffffff7fff8000` through
+`0xffffffffffffffff`. In ELF64, `ld` checks `%hi` against these ranges
+unless the same input section uses `%higher` or `%highest` for the same
+symbol and addend.
+
+Use `-mcmodel=large` for other addresses. The default ELF64 layout starts
+at `0x120000000`. To keep the small model, use a script or `-Ttext`.
+Jump tables hold sign-extended words loaded with `lw`, or doublewords
+with `-mcmodel=large`.
+
+Assembly output names general registers by
+number (`$8`) under these ABIs and under ABIs whose `elf_abi_tag` is
+`"eabi32"` ([models.md](models.md)), such as `eabi32`, because assemblers
+read `$t0`–`$t3` there as registers 12–15.
+
+With the tiny model put literals and non-preemptible data defined
+in the group within signed 1 MiB of the referring instruction, naturally
+aligned. For `LDPC` round the instruction address down to eight bytes
+before adding the displacement.
+
+The final instruction layout checks local branch displacements from the
+word after the branch. An out-of-range conditional branches around a long
+jump on the opposite condition. An ordinary delay slot runs on both paths,
+and a branch-likely slot runs only on the taken path. Linking branches keep
+their original return address. Release 6 can replace an empty delay slot
+with a compact transfer. A conditional compact branch must be followed
+by a non-transfer instruction. Small-model non-PIC code uses `j` within
+the linker's 256 MiB region. Long-call and large-model code materializes the
+address for `jr`, and PIC code loads the local address through the GOT. Code
+that reserves the assembler temporary can use a chain of local branches.
+
+Required hazard separation follows CPU interlocks even with scheduling
+off. This covers loads, FPU transfers and comparisons, HI/LO writes and
+the VR4300 multiply workaround. See `--print-costs` for the selected
+latencies. Generic Release 6 and `i6500` use I6400 costs. `p6600` has its
+own load, divide and floating transfer costs.
+
+### MIPS position-independent code
 
 `-mabicalls` code is SVR4 abicalls code, as GCC produces it for MIPS
 GNU/Linux, and its objects carry the `pic` and `cpic` header flags.
@@ -1168,12 +1009,16 @@ Code reads the thread pointer with `rdhwr` from hardware register 29
 trap on it, and the system must emulate it, as Linux does. For them the
 instruction is assembled as MIPS32 Release 2. The thread pointer lies 0x7000
 past the start of the thread's TLS block, a copy of the TLS segment.
-`tls_model` selects `local-exec`, whose offset from the thread pointer the
-linker gives (`%tprel_hi` and `%tprel_lo`), or `initial-exec`, which loads
-it from the GOT (`%gottprel`); without it, an object that the group defines
-without `global` is local-exec and others initial-exec. Without `-mabicalls`
-there is no GOT and every access is local-exec, as with GCC. `global-dynamic`
-and `local-dynamic`, which call a resolver, are errors.
+
+Without `-mabicalls` there is no GOT. Every access uses `local-exec`
+(`%tprel_hi` and `%tprel_lo`). With abicalls, `initial-exec` loads
+the offset from the GOT (`%gottprel`). When both static models are
+available and the source leaves the choice open, `-fPIC` uses
+`initial-exec`. With `-fPIE`, definitions use `local-exec`. Otherwise
+only nonglobal definitions in the group default to `local-exec`.
+Other references use `initial-exec`. See [ELF thread-local storage](invoke.md#elf-thread-local-storage).
+
+### MIPS language support
 
 Supported: integer and pointer operations, 64-bit integers on 32-bit CPUs,
 128-bit integers, hard-float `f32` and `f64`, structures and unions by value
@@ -1199,6 +1044,8 @@ LIFO slots such as `"push"` use the manual stack area in declaration order.
 The caller places inputs as if pushing in reverse order, collects any
 outputs and then releases the area. Variadic fixed parameters use LIFO
 input slots with caller cleanup.
+
+### MIPS instructions
 
 Machine-instruction built-ins. Every instruction of the table
 `model/mips_instructions.xm` is a built-in named after its mnemonic, with `_`
@@ -1318,6 +1165,8 @@ caller or callee can store in the transfer's slot, so the full distance
 applies there. MIPS I `mfc0` results have a load delay. The compiler
 assumes instruction fetches run unmapped or through an unchanged mapping.
 
+### MIPS register bindings
+
 In managed code a store can read a bound `sp` or `fp` directly when it
 immediately consumes the register's value.
 
@@ -1351,6 +1200,8 @@ compiler keeps a live local across call setup, clobbers and result
 capture, and saves registers the function owes its caller. Bindings of
 `zero`, `sp`, `fp`, and `gp` are read-only in managed code. A read of `fp`
 observes the register even when the function omits its frame pointer.
+
+### MIPS naked functions
 
 A `[[naked]]` function binds every local object to a register and leaves
 through a direct jump, `$::_jr`, `$::_eret`, `$::_rfe`, or a `[[musttail]]`
@@ -1420,10 +1271,12 @@ registers reserves no `o32` home area, so it cannot jump to an `o32`
 function; under `-mabicalls` the jump would need the GOT. Both are
 diagnosed.
 
+### MIPS variadic arguments
+
 A variadic definition reads its unnamed arguments through the states of its
 ABI. Under `o32` and `n64`, `va_list` is the same state as `arg_area`, the
-value C passes for a `va_list`. On `eabi32`, `va_list` is `arg_area`
-without a double-precision FPU and a pointer to a record with one.
+value C passes for a `va_list`. On `eabi32` it is `arg_area` without a
+double-precision FPU and a pointer to a record with one.
 Under `o32`, `arg_area` (`void *`) is the C `va_start` address. The
 definition stores `a0`–`a3` in the 16 bytes that the caller reserves for them,
 so the unnamed arguments form one sequence of 4-byte slots in which `f64` and
@@ -1455,9 +1308,8 @@ Under `x32` and `x64`, `gp_arg_area` and `fp_arg_area` point at the saved
 integer and floating argument registers that follow the named arguments, and
 `overflow_arg_area` at the stack arguments that follow them. Their `va_list`
 records hold two 16-bit register counts followed by the current stack,
-integer and floating argument pointers. A definition that forwards its
-unnamed arguments to C selects `o32`, `eabi32`, or `n64`, for example with
-`[[abi("n64")]]`.
+integer and floating argument pointers. For forwarding to C, select `o32`,
+`eabi32` or `n64`, for example with `[[abi("n64")]]`.
 
 ### Small data
 
@@ -1516,23 +1368,11 @@ linker gives `_gp` before such code runs, and its linker script keeps
 
 ## AArch64
 
-| Triple | Format | Profile | Default ABI |
-| --- | --- | --- | --- |
-| `aarch64-unknown-linux-gnu` | ELF | `aarch64-linux` | `x` |
-| `aarch64-none-elf` | ELF | `aarch64-elf` | `x` |
-
-The AArch64 target describes A64 code with little-endian ELF64 objects and
-64-bit pointers. `cc` compiles integer and scalar floating-point code for
-it ([AArch64 code generation](#aarch64-code-generation)), `as` assembles A64
-into relocatable objects ([invoke.md](invoke.md#assembling)) with the
-instructions of `model/aarch64_instructions.xm`
-([models.md](models.md#aarch64-instructions)), and `ld` links AArch64
-objects into static executables and, with `-pie`, static
-position-independent executables ([invoke.md](invoke.md#linking)). A triple
-with
-`linux` selects the `aarch64-linux` profile and any other `aarch64-*` triple
-`aarch64-elf`; the models describe ELF systems, not Darwin's or Windows'
-variants of AAPCS64.
+AArch64 uses little-endian ELF64, 64-bit pointers and GNU A64 assembly.
+Linux triples select `aarch64-linux` and other supported triples select
+`aarch64-elf`. Darwin and Windows have no code generator.
+See [A64 assembly](invoke.md#aarch64-assembly) and
+[Linking](invoke.md#linking) for object and executable support.
 
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |
@@ -1542,9 +1382,67 @@ variants of AAPCS64.
 
 The `switch` profile follows devkitA64's options for Nintendo Switch
 homebrew. It reserves `x18` and rejects `[[thread_local]]` declarations
-because the profile defines no thread pointer.
+because it has no thread pointer.
 
-ABIs:
+### AArch64 options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-mcmodel=MODEL` tiny, small, large | small | Use page-relative addresses (`small`), signed 1 MiB reach (`tiny`) or full addresses, indirect calls and absolute jump tables (`large`). Large rejects PIC and PIE. |
+| `-mstrict-align` | off | Split underaligned accesses. Otherwise memory must permit unaligned loads and stores. |
+| `-marmv8-a` | on | Select the Armv8-A base architecture. |
+| `-marmv8-r` | off | Select the Armv8-R architecture. |
+| `-marmv8.1-a`, `-marmv8.2-a`, `-marmv8.3-a`, `-marmv8.4-a`, `-marmv8.5-a` | off | Enable the named Armv8-A level and earlier levels. |
+| `-marmv8.6-a`, `-marmv8.7-a`, `-marmv8.8-a`, `-marmv8.9-a` | off | Enable later Armv8-A levels. |
+| `-marmv9-a`, `-marmv9.1-a`, `-marmv9.2-a`, `-marmv9.3-a`, `-marmv9.4-a` | off | Enable the named Armv9-A level. |
+| `-marmv9.5-a`, `-marmv9.6-a`, `-marmv9.7-a`, `-marmv9.8-a` | off | Enable later Armv9-A levels. |
+| `-mfp`, `-msimd` | on | Use hardware floating point and Advanced SIMD. Disabling FP also disables SIMD. |
+| `-mcrc`, `-mcrypto`, `-maes`, `-msha2`, `-msha3`, `-msm4` | off | Enable checksums or the corresponding cryptographic instruction sets. |
+| `-mbf16`, `-mfp16`, `-mfp16fml`, `-mfp8`, `-mfp8dot2`, `-mfp8dot4`, `-mfp8fma` | off | Enable reduced-precision formats, dot products or fused operations. |
+| `-mfaminmax`, `-mfcma`, `-mfprcvt`, `-mfrintts`, `-mjscvt` | off | Enable floating extrema, complex arithmetic or conversion instructions. |
+| `-mdotprod`, `-mrdma`, `-mi8mm`, `-mf16mm`, `-mf32mm`, `-mf64mm` | off | Enable dot products, rounding multiply-adds or matrix multiplication. |
+| `-mf16f32dot`, `-mf16f32mm`, `-mf8f16mm`, `-mf8f32mm` | off | Enable mixed-precision dot or matrix operations. |
+| `-mcmpbr`, `-mcssc`, `-mflagm`, `-mflagm2`, `-mlut` | off | Enable compare-and-branch, scalar operations, flag manipulation or lookup tables. |
+| `-mlse`, `-mlse128`, `-mlsfe`, `-mlsui`, `-mrcpc`, `-mrcpc2`, `-mrcpc3` | off | Enable atomic and ordered load/store extensions. |
+| `-mls64`, `-mmops`, `-mmops-go`, `-mpcdphint` | off | Enable block transfers, memory operations or cache hints. |
+| `-msve`, `-msve2`, `-msve2p1`, `-msve2p2`, `-msve2p3` | off | Enable scalable vector instructions in assembly. |
+| `-msve-aes`, `-msve-aes2`, `-msve-bitperm`, `-msve-sha3`, `-msve-sm4` | off | Enable scalable cryptography and bit permutation. |
+| `-msve2-aes`, `-msve2-bitperm`, `-msve2-sha3`, `-msve2-sm4` | off | Select SVE2 with the named extension. |
+| `-msve-b16b16`, `-msve-b16mm`, `-msve-bfscale`, `-msve-f16f32mm` | off | Enable scalable reduced-precision arithmetic. |
+| `-msme`, `-msme2`, `-msme2p1`, `-msme2p2`, `-msme2p3` | off | Enable scalable matrix instructions in assembly. |
+| `-msme-b16b16`, `-msme-f16f16`, `-msme-f64f64`, `-msme-f8f16`, `-msme-f8f32`, `-msme-i16i64` | off | Enable matrix operations on the indicated types. |
+| `-msme-lutv2`, `-msme-mop4`, `-msme-tmop` | off | Enable matrix table operations and outer products. |
+| `-mssve-aes`, `-mssve-bitperm`, `-mssve-fexpa`, `-mssve-fp8dot2`, `-mssve-fp8dot4`, `-mssve-fp8fma` | off | Enable streaming SVE extensions. |
+| `-mgcs`, `-mmemtag`, `-mpauth`, `-mpauth-lr` | off | Select guarded stacks, memory tagging or pointer authentication instructions. |
+| `-mpredres`, `-msb`, `-mssbs` | off | Enable speculation controls. |
+| `-mcpa`, `-md128`, `-mgcie`, `-mlscp`, `-mmpamv2`, `-mmtetc`, `-moccmo`, `-mpoe2`, `-mpops` | off | Select the named address, system or memory management features. |
+| `+profile` | off | Enable profiling instructions with a CPU modifier. The separate `-mprofile=NAME` selects a compiler configuration. |
+| `-mrng`, `-mtev`, `-mthe`, `-mtlbid`, `-mtme`, `-mwfxt`, `-mxs` | off | Select random number, event, translation, transactional or synchronization features. |
+
+Each architecture level is a feature that requires the level before it and
+enables the extensions that GCC's `-march` of the level enables: `armv8-a`
+enables `fp` and `simd`, `armv8.1-a` also `lse`, `crc`, and `rdma`, and
+`armv9-a` also `sve2` and what it requires. `armv9.7-a` and `armv9.8-a` are
+Clang's levels. Disabling an extension keeps the level, as in GCC:
+`-march=armv8.1-a+nolse` keeps `armv8.1-a`, `crc`, and `rdma`, and
+`-march=armv8-a+nofp` keeps only `armv8-a`. An extension requires what GCC
+gives it, so disabling one disables the extensions that require it, as
+`-mno-simd` disables `dotprod` and `sve`. As in GCC, `crypto` requires `aes`
+and `sha2`, and disabling it also disables `sm4`; `sve2-aes`, `sve2-bitperm`,
+`sve2-sha3`, and `sve2-sm4` likewise name `sve2` with `sve-aes`,
+`sve-bitperm`, `sve-sha3`, and `sve-sm4`; selecting `fp16fml` also enables
+`fp16`, and disabling `fp16` also disables `fp16fml`, while `armv8.4-a`
+enables `fp16fml` without `fp16`.
+
+`cc --print-cpus` lists levels, CPUs and aliases. For example, `ares`
+names `neoverse-n1` and `cobalt-100` names `neoverse-n2`. A big.LITTLE
+pair such as `cortex-a57.cortex-a53` uses its big core. CPU defaults
+can omit optional features. `cortex-a57` includes CRC. Use
+`-march=cortex-a57+crypto` for cryptography as well. Generic and
+Cortex-A53 scheduling use Cortex-A53 costs. Cortex-A57 and its pair
+use Cortex-A57 costs. Inspect the tune with `--print-costs`.
+
+### AArch64 interfaces
 
 | ABI | Aliases | Use |
 | --- | --- | --- |
@@ -1563,21 +1461,12 @@ floating-point register, and returns in registers up to 256 bits and
 otherwise through a hidden pointer in `x0`. Without floating-point
 registers (`-mno-fp`), `x` passes floating values in general registers.
 
-With `-fipa-ra`, a direct call of a function that the compilation defines
-and that no other definition may replace (one that is not `weak` or naked,
-returns once, and is `static` or in code that is not position-independent)
-keeps the registers that the function's compiled body leaves unchanged. With
-`-fprivate-abi` too, a function that only direct calls of the compilation
-group reach takes nothing for an `in` parameter that its body does not read,
-and reads, instead of a parameter, a small integer constant that every call
-passes it. It returns the 32- or 64-bit integer or pointer cell of an `out`
-or `inout` parameter in a register rather than its channel when its body and
-every caller only copy the cell in and out around the call: an `inout` cell
-arrives where its channel's address would, and leaves there when calls
-change that register; the others leave in `x0` beside no result, then
-`x1`–`x7` and `x9`–`x15`, and such an `out` parameter takes no register.
-Its other parameters, its result, and its preserved registers follow its
-ABI.
+With [private interfaces and register analysis](invoke.md#calls-between-functions),
+direct calls can omit unused inputs and pass 32- or 64-bit integer or
+pointer `out` and `inout` cells by value. An `inout` value can use its
+address register in both directions. Other returns use a free `x0`,
+then `x1`–`x7` and `x9`–`x15`. Remaining parameters, the ordinary
+result and preserved registers follow the ABI.
 
 `aapcs64` passes arguments in `x0`–`x7` and `v0`–`v7`, unnamed ones as named
 ones, and returns results in the registers that the same value would take as
@@ -1598,174 +1487,52 @@ above it unspecified. Without floating-point registers (`-mno-fp`),
 The `va_list` state of `aapcs64` is the address of a record of `__stack`,
 `__gr_top`, `__vr_top`, `__gr_offs`, and `__vr_offs`, the five states of
 AAPCS64's `va_list`, so a `variadic(void *arguments "va_list")` binding can
-be passed to a C function that takes a `va_list`. The Cross ABI `x` has its
-own `va_list` record with two 32-bit register counts followed by the
-stack, integer and floating argument pointers. Its `gp_arg_area` and
-`fp_arg_area` point at the saved argument registers that follow the named
-arguments, and `overflow_arg_area` at the stack arguments that follow them.
+be passed to a C function that takes a `va_list`. The Cross ABI `x` uses a
+`va_list` record with two 32-bit register counts followed by the stack,
+integer and floating argument pointers. `gp_arg_area` and `fp_arg_area`
+point to saved unnamed argument registers and `overflow_arg_area` to
+unnamed stack arguments.
 
 ### AArch64 code generation
 
-For speed, `-fschedule-insns2` uses the tuning CPU's
-[`schedule` costs](models.md) to hide scalar instruction latencies.
-The generic and Cortex-A53 tunings supply these costs. A tuning with
-issue width above two and a positive `address.extra` can also move an
-add or subtract of a constant just past the last use of a loop index.
-The index must supply a memory address and the updated value must
-feed the loop test. The loop must have a straight-line body. A separate
-test block may supply the update only if its sole entry is by falling
-through from the body. The move must keep or reduce the estimated
-cycles, address stalls and other stalls.
+`cc -S` writes GNU syntax. `cc -c` uses the integrated assembler.
 
-For speed, `-fthread-jumps` can give hot loop paths separate copies of a
-shared computed goto when the tuning CPU sets `per_site_indirect_prediction`.
-The generic, Cortex-A53 and Cortex-A57 tunings set it. The issue costs of
-the scalar instructions leading to the jump must fit
-`-fthread-jumps-limit`. Zero keeps a single site. The copies execute only
-on the original edges. Calls, stores and volatile accesses stay shared.
-At speed, `-fregister-allocation` gives priority to the invariant base
-of a table load that supplies the destination of an indirect jump with
-multiple loop backedges. This helps keep the base in a register even
-when the address has a single use in a large loop. If a value live
-across the dispatch and a call spills, the allocator also tries ordering
-by estimated memory traffic and by the cost of saving values across
-calls. It prices a dependent load in units of the issue cost of `ldr`,
-using the tuning CPU's load latency. A zero quotient disables these
-trials. For a handler-local spill that feeds a load in its defining
-block, the retry also prices the dependency on the spill store when
-the ordinary split is too expensive. It tries unused volatile registers
-preserved by some of the crossed calls, charging a save and reload only
-at the calls that clobber each register.
-With `-fcprop-registers`, joins on either side of a guard can
-share the dispatch value's register when this removes copies both
-statically and by estimated execution count. In the traffic trials, a
-loop join that gets a register from one backedge can also pass it to
-a value live through the dispatch if the join is its only backedge
-partner and the register survives all its calls.
+- Integers through 128 bits, `bool`, pointers and labels support scalar
+  operations and [bit intrinsics](#bit-intrinsics). A 128-bit integer
+  occupies a pair of general registers. `fptr` is `f64`.
+- With `simd`, fixed vectors use SIMD registers. Vectors wider than 128
+  bits use successive pieces. A partial last piece touches only its active
+  bytes. The Cross ABI splits 129–512 bits into 128-bit pieces. AAPCS64
+  passes and returns them indirectly. The same carriers hold `i128` and
+  `u128` lanes, with scalar arithmetic.
+- Automatic vectorization uses 128-bit operations. Some operations,
+  including 64-bit integer lane multiplication, run one lane at a time.
+  A floating selection preserves the selected NaN payload and zero sign.
+  Without reassociation, reductions add in source order.
+- Records and arrays can be copied at any alignment and passed or
+  returned as the ABI specifies. Transfers of at least 8 KiB use inline
+  loops. Calls can carry split arguments and results, `out` and `inout`
+  cells, variadic register shadows and hidden counts.
+- Labels, computed jumps and `global label` are supported. Out-of-range
+  conditional branches can use trampolines. Small-model jump tables
+  use relative offsets. PIC references to preemptible symbols use the GOT.
+- Aligned integer and pointer atomics use acquire/release and exclusive
+  operations. LSE supplies direct updates. Aligned 128-bit integer
+  atomics use paired exclusives or `casp` with LSE. Even an atomic load
+  of this width needs writable memory. Floating compare-exchange on
+  `f32` and `f64` compares bits.
+- ELF thread-local objects use `tpidr_el0`. See
+  [TLS models](invoke.md#elf-thread-local-storage).
 
-With `-fcompare-branch-fusion`, equality tests against zero are
-revisited after register allocation. They use `cbz` or `cbnz` when the
-flags are dead after the branch and, for speed, its modeled latency does
-not exceed that of the compare and conditional branch together.
+#### AArch64 registers and tail calls
 
-`cc -S` writes GNU syntax that GNU `as`, LLVM's assembler, and `as` accept,
-and `cc -c` assembles it with `as`. Code generation covers:
-
-- integers of 8 to 128 bits, `bool`, pointers, and labels: arithmetic,
-  bitwise operations, shifts, comparisons, selection (`csel`),
-  multiplication, division and remainder (`sdiv` and `udiv`, with `msub`
-  for a remainder), extension, and truncation, and the bit intrinsics
-  ([Bit intrinsics](#bit-intrinsics)); a 128-bit integer is a pair of
-  general registers, and its operations are sequences on the halves.
-  Variable 128-bit division uses normalized digit estimates with 64-bit
-  `udiv` and `umulh` from `-O2`; size presets and lower levels use a
-  smaller restoring loop;
-- `f32` and `f64` (and `fptr`, which is `f64`) in the `s` and `d` views of
-  the SIMD and floating-point registers: `fadd`, `fsub`, `fmul`, `fdiv`,
-  `fneg`, the floating intrinsics, comparisons as values (`cset`), selects
-  (`fcsel`, and `csel` by a floating comparison), and branches, conversions
-  to and from integers of every width (`scvtf`, `ucvtf`, `fcvtzs`, and
-  `fcvtzu`, after an extension of an integer narrower than 32 bits; out of
-  range, where the result is undefined, they saturate), between `f32` and
-  `f64` (`fcvt`), and of bits through unions (`fmov` between general and
-  floating registers); as arguments and results in SIMD and floating-point
-  registers and on the stack, also as the members of homogeneous aggregates
-  and the floating pieces of `x`'s records, and through `fmov` in general
-  registers where an ABI model of your own places them;
-- constants, with `movz`, `movn`, `movk`, or one `orr` of a logical
-  immediate; floating constants with `fmov` of an 8-bit immediate, of the
-  zero register for +0.0, or of their bits from a general register. Size
-  presets use a read-only literal pool when the load and literal together
-  take fewer bytes than the register sequence. The tiny code model uses
-  a PC-relative load and the small code model uses a page address and load;
-- with the `simd` extension, fixed vectors of 8- to 64-bit
-  integer, `f32`, or `f64` lanes in SIMD and floating-point registers: lane-wise arithmetic, logic (with `bic` and
-  `orn` for a complement), shifts by constants and by lanes (`ushl` and
-  `sshl`, by negated lanes for right shifts), comparisons into masks
-  (`cmeq`, `cmgt`, `cmge`, `cmhi`, `cmhs`, `fcmeq`, `fcmgt`, `fcmge`, and
-  their forms with zero; `cmtst` for lanes other than zero), selects
-  (`bsl`, `bit`, `bif`), splats (`dup`, `movi`, `fmov`), other constants
-  from the function's literal pool (`adrp` and `ldr`), extracts and
-  inserts of lanes (`umov`, `dup`, `ins`; a lane that a variable selects
-  through the frame), conversions (`uxtl`, `sxtl`, `xtn`, `fcvtl`, `fcvtn`,
-  `scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu`), and by packed shifts and
-  comparisons for unsigned byte divisions with byte operands and quotient.
-  A truncated expression on promoted byte or halfword lanes can use packed
-  narrow addition, subtraction, multiplication, bitwise operations, and
-  left shifts. Comparisons of equally extended lanes can produce narrow
-  masks directly.
-  Other integer divisions, remainders, and multiplication of 64-bit lanes
-  compute one lane at a time. Vectors wider than 128 bits occupy successive
-  128-bit pieces. Memory accesses to a partial final piece touch only its
-  active bytes. The Cross ABI splits vectors of 129 to 512 bits into
-  128-bit pieces, and AAPCS64 passes and returns these vectors indirectly.
-  Fixed vectors of `i128` and `u128` also use these carriers. Their lane
-  operations use the scalar 128-bit integer sequences;
-  Vectors pass as
-  arguments and results in SIMD and floating-point registers, as members of
-  homogeneous short-vector aggregates, on the stack, and in general
-  registers where an ABI model of your own places them;
-- loads and stores of every integer width, signed and unsigned, of `f32`
-  and `f64`, and of vectors, in frame slots, global objects, and through
-  pointers, with immediate offsets, scaled indexes, and the low 12 bits of a
-  symbol, and pairs of them (`ldp`, `ldpsw`, `stp`) and their pre- and
-  post-indexed forms;
-- addresses of objects, functions, and labels in the small code model:
-  `adrp` and `add`, and under `-fpic` a load from the GOT for a symbol that
-  another module may preempt. `-mcmodel=tiny` uses `adr` and PC-relative
-  literal loads with a signed 1 MiB reach. `-mcmodel=large` materializes
-  full 64-bit symbol addresses with `movz` and `movk`, calls through a
-  register, and uses absolute jump-table entries. It requires static,
-  position-dependent code;
-- records and arrays as values: whole copies, 16 bytes at a time in a `q`
-  register and the rest in 8, 4, 2, and 1 bytes, at any alignment, and
-  arguments and results in general registers, on the stack, by reference,
-  and to a result address, as the ABI places them. Transfers of 8 KiB or more
-  use inline loops. x86-64 also uses inline loops for these record transfers
-  through its stack and indirect ABI channels;
-- branches and loops, computed `goto`, and `global label`s; conditional
-  branches beyond their instruction range use nearby trampolines and
-  unconditional branches; a dense `switch` may dispatch through a jump
-  table whose entries are their blocks' offsets from the table, so its data
-  needs no absolute relocation (`cmp` and `b.hi`, `adrp` and `add`,
-  `ldrsw`, `add`, and `br`). The table load zero-extends a 32-bit
-  index as part of the scaled address. At a speed goal, equal estimated
-  cycles favor the ladder when the table would increase code and data
-  size;
-- direct and indirect calls, `[[musttail]]` calls, and functions that never
-  return, under `x`, `aapcs64`, and ABI models of your own: arguments,
-  results, and `out` and `inout` parameters of the types above, in general
-  registers and on the stack, also as the pieces that a model splits a
-  value into;
-- variadic calls and definitions using model-defined state, including the
-  AAPCS64 five-field `va_list` and forwarding it to C, and general-register
-  shadows and hidden counts specified by ABI models;
-- atomic integer and pointer loads, stores, exchange, compare-exchange,
-  fetch operations, compound updates, and fences for aligned 8-, 16-, 32-,
-  and 64-bit objects, using A64 acquire/release accesses and exclusive loops;
-  with the `lse` feature (`-mlse`, or `-march=armv8.1-a` and later),
-  exchange, compare-exchange, and fetch add, subtract, and, or, and
-  exclusive or use `swp`, `cas`, `ldadd`, `ldclr`, `ldset`, and `ldeor`
-  with the requested ordering, and only compound updates that compute their
-  replacement keep exclusive loops. Aligned 128-bit integer atomics use
-  `casp` with LSE and paired exclusive loads and stores on base A64. A
-  128-bit atomic load needs writable memory, including for a const-qualified
-  object. `f32` and `f64` atomics use the integer instructions of their
-  width on the value's bits, and a compare-exchange compares the bits;
-- thread-local objects in ELF executables through `tpidr_el0`. Without
-  `-fPIC`, including with `-fPIE`, definitions use local-exec. Other
-  objects use initial-exec, which `ld` relaxes to local-exec. An explicit
-  `tls_model` takes precedence.
-- `[[naked]]` functions with automatic or direct register endpoints.
-  Under AAPCS64, for example, an initial `u32` and `f64` name `w0` and
-  `d0`. A naked `[[musttail]]` emits a `b` to a callee whose argument
-  registers already hold the values. A linker veneer or PLT entry may
-  overwrite `x16` and `x17` (IP0 and IP1). The compiler rejects arguments
-  in these registers when the target can be preempted or the branch may
-  need a veneer, including jumps to external definitions;
-- managed manual interfaces and the machine instruction built-ins
-  (`$::_name`) of the instruction table;
-- `$::patch` values, each in one naturally aligned writable cell.
+Naked functions accept automatic or direct register endpoints.
+Under AAPCS64, for example, an initial `u32` and `f64` name `w0` and
+`d0`. A naked `[[musttail]]` emits a `b` to a callee whose argument
+registers already hold the values. A linker veneer or PLT entry may
+overwrite `x16` and `x17` (IP0 and IP1). The compiler rejects arguments
+in these registers when the target can be preempted or the branch may
+need a veneer, including jumps to external definitions.
 
 AArch64 register inputs of type `x` or `w` use `xzr` or `wzr` for a zero
 constant. Register fields that encode the stack pointer at number 31 do
@@ -1804,142 +1571,7 @@ record transfer requires an aligned frame slot, the function saves a frame
 record and aligns the stack pointer. Other locals can use rounded addresses
 within their slots.
 
-With `-fmachine-combine`, an operation and an operand of its block that only
-it reads, with no call between them, become one instruction: a multiply
-added or subtracted (`madd`, `msub`); a shift by a constant as the second
-operand of `add`, `sub`, `and`, `orr`, and `eor`; a complement as the second
-operand of `and`, `orr`, and `eor` (`bic`, `orn`, `eon`); an `and`, a sum, or
-an extension compared for equality with zero, and a negation compared for
-equality (`tst`, `cmn`); a field of a right shift, cut by a contiguous low
-mask, or taken from a left shift or an extension (`ubfx`, `sbfx`); and
-selects of constants that differ by one or of 0 and -1, of a value and an
-increment, negation, or complement, or as a comparison's zero extension and
-its negation (`cset`, `csetm`, `cinc`, `csinc`, `csneg`, `csinv`). The option
-also selects the 64-bit product of two 32-bit values that extend alike, or
-of one and a constant that such an extension keeps, alone or added or
-subtracted (`smull`, `umull`, `smaddl`, `umaddl`, `smsubl`, `umsubl`).
-A pointer addition with a non-power-of-two stride that fits the signed
-or unsigned index word can use `smaddl` or `umaddl` respectively. The
-option also selects an index that extends a 32-bit value in the access
-(`[x0, w1, uxtw #2]`), the zero register as stored data and as a `csel`
-source, a narrow load whose
-only use extends it as one extending load, and no extension or low mask of
-a value whose register already holds the result. For vectors, it selects
-products that are added or subtracted (`mla`, `mls`); `cmtst` of an `and`'s
-operands for its lanes other than zero; unsigned comparisons (`cmhi`,
-`cmhs`) where both operands flip their sign bits, as vectorized unsigned
-orderings do; the sum of every lane of a vector, which a chain of lane
-extracts and additions spells, as `addv` or `addp`, and with floating
-reassociation `faddp`; the and, or, or exclusive or of every lane, by halves
-of the vector (`dup` of the high half and the operation on the `d` view)
-and then of a general register (`fmov` and the operation with a shifted
-operand); the minimum or maximum of every integer lane of up to 32 bits,
-which a tree of selects of comparisons spells (`uminv`, `umaxv`, `sminv`,
-`smaxv`, and for two lanes `uminp`, `umaxp`, `sminp`, `smaxp`); a test
-whether any lane is nonzero, an or of every lane that a
-test for zero reads, as `umaxp` and a test of its bits, or `cbz` in a
-branch; a product of floating lanes by a splat of a scalar or of another
-vector's lane as a product by that element (`fmul v0.4s, v1.4s, v2.s[1]`,
-and `fmla` or `fmls` under contraction); a store of one lane as a store of
-the lane (`str` of the `b`, `h`, `s`, or `d` view for lane 0, `st1
-{v0.s}[1]` at a base register); and a splat of a load that only it reads as
-a load of every lane (`ld1r`). Under
-`-ffp-contract=fast`, which `-ffast-math` implies, a floating multiplication
-added or subtracted rounds once with its user (`fmadd`, `fmsub`, `fnmsub`,
-and for vectors `fmla` and `fmls`).
-
-With `-fcompare-branch-fusion`, a branch on a 32- or 64-bit value's equality
-with zero, on a sign, on one bit that an `and` keeps, or on a `bool` tests
-the register (`cbz`, `cbnz`, `tbz`, `tbnz`). A branch on a chain of up to
-four comparisons joined by `&&` or by `||`, and with
-`-fcompare-select-fusion` a select on one, compares the first and the others
-conditionally (`ccmp`, `ccmn`, `fccmp`, `fccmpe`). A comparison with a folded
-operand, such as a mask tested with `tst`, can lead the chain. With
-`-fmachine-combine`, a select preserves the high zero bits common to its
-inputs. With `-fmachine-combine`, logical operations on a variable mask
-`(1 << n) - 1` can invert a shifted all-ones register using `bic`,
-`orn` or `eon`. At speed goals the inverted operation must cost no more
-latency than the subtraction and original logical operation together.
-A branch comparing two registers can use `subs` when its successor
-needs their difference and the other edge can discard it. After allocation,
-`-fcprop-registers` can omit a copy between 64-bit registers known equal
-on a branch edge. A word arithmetic or bitwise instruction can read the
-original register directly when it overwrites the copy or is its last
-reader. A word copy can also disappear when its low bits are already in
-place and a direct call clobbers the full register before any wider read.
-Before register allocation, `-fcprop-registers` propagates copies and joins
-whose incoming values all name the same virtual register. At speed goals
-with register allocation, a loop update in a leaf function can share
-the register preferred by its backedge partner, including a return
-register. At speed goals, `-fschedule-insns` can order the reads of a
-loop's carried word so the word, one of its derived arguments, and the
-direct call's result share a register.
-It can also compute an independent integer result before a call so an input
-used by that call stays in its incoming argument register.
-`-fmachine-cse` and
-`-fmachine-load-cse` merge equal operations and loads of a block, such as
-the division of a quotient and its remainder, `-fmachine-dce` removes values
-that nothing reads, and `-fmove-loop-invariants` moves constants out of
-loops while registers remain. With `-fmachine-cse`, a hoisted integer
-constant can reuse a matching value in the loop's preheader.
-For speed in a loop with a single back
-edge and no calls, constants on the straight path to that edge have
-priority for those registers. A loop with direct private calls can also
-keep a multi-instruction integer constant in a spare volatile register
-that those calls leave intact under `-fipa-ra`.
-At speed goals, the pass can also move a multi-instruction jump table
-address out of a loop with calls. It compares the estimated cost of
-repeated address formation both with saving and reloading it around
-each call and with storing it once and reloading it at every dispatch.
-
-At speed goals, `-fdiv-by-constant` compares the cost of signed and
-unsigned 32- and 64-bit division and remainder by a constant with that
-of an exact reciprocal sequence. The tuning CPU's divide latency for
-the operand width takes precedence over its general divide latency.
-The high half of a product uses `smull` or `umull` and a shift for
-32-bit operands, and `smulh` or `umulh` for 64-bit operands.
-`-fmachine-combine` can include the next right shift in the extraction
-of the high word. At `-Os` and `-Oz`, the compiler keeps the divide
-when a reciprocal would require a multiplication.
-
-For unsigned dividends known to fit 32 bits, `-fmachine-combine` can
-also select an exact reciprocal with a single `umulh`. When replacing
-a hardware divide, it accounts for width-specific latency, occupancy
-and early termination from known leading zeros. When the reciprocal
-interval permits it, a 32-bit `msub` reads the divisor from the low
-word of the same multiplier, saving a register.
-
-The vectorizers (`-ftree-loop-vectorize`,
-`-ftree-slp-vectorize`, `-ftree-early-exit-vectorize`) form 128-bit vectors
-where the packed operations cost less than the scalar ones, but not where
-A64 computes them a lane at a time, as a multiplication of 64-bit lanes or
-an integer division. The loop vectorizer packs contiguous stores of select
-trees. It uses integer minimum and maximum instructions where available,
-and otherwise selects lanes using a comparison mask. Floating selects
-preserve the chosen operand's NaN payload and signed zero. With floating
-reassociation disabled, a reduction can compute its independent terms
-in packed lanes and add them to the scalar accumulator in source order.
-With `-freorder-blocks`, blocks that only jump are bypassed,
-blocks are laid out by static branch frequencies so that a
-loop tests at its bottom, and when optimizing for speed a jump to a block
-that only compares and branches takes a copy of that test. A detached
-loop body and its latch test can move after the new entry guard when
-the other paths keep their fallthroughs.
-A loop reached from a conditional exit can instead put its test before
-the body and copy it onto the back edge, so the exit falls through to
-the test.
-
-After register allocation, `-fpeephole2` joins two loads or two stores of
-4, 8, or 16 bytes at adjacent addresses from one base into one `ldp`,
-`ldpsw`, or `stp`, of general or of SIMD and floating-point registers and
-of the frame homes of spilled values, where nothing between them is a call,
-writes the base or what they read or write, or is a store that may overlap
-them; a volatile or atomic access keeps its own instruction. An addition of
-an immediate to the base register of an access of its block becomes the
-access's writeback, `[x0], #16` after the access or `[x0, #16]!` before
-it, and a loop's pointer update first makes the accesses that follow it
-address the updated pointer. With `-fschedule-insns`, a load moves next to
-an earlier one, and a store next to a later one, that such a pair takes.
+#### AArch64 floating point
 
 The AArch64 profiles declare the IEEE default floating environment: FPCR
 masks every exception, keeps denormals, and does not substitute the default
@@ -1968,6 +1600,19 @@ chosen operand's bits; under a profile that traps the invalid-operation
 exception, two `fcmp` and two `fcsel`; with `-ffinite-math-only` and
 `-fno-signed-zeros`, which `-ffast-math` gives, `fminnm` and `fmaxnm`.
 
+AAPCS64 passes and returns scalar `f128` in Q registers. Its arithmetic,
+including `$::sqrt`, comparisons, and numeric conversions expand inline using
+integer operations.
+Arithmetic rounds to nearest with ties to even. Results follow the profile's
+denormal-flushing rule. An operation that must reproduce an enabled floating
+trap under strict or maytrap behavior is diagnosed.
+With `-mno-fp`, the same integer operations implement `f32` and `f64`, and
+the Cross ABI transfers all three formats in integer registers or on the stack.
+The shipped AAPCS64 model requires FP registers for floating parameters and
+results. Software floating-point operations do not set FP status flags.
+
+#### AArch64 frames and memory
+
 A function keeps a 16-byte aligned stack and saves the registers that its
 ABI preserves and its code changes, such as `x19` and `x20` when it passes a
 seventeenth and eighteenth argument under `x`, and `d8`–`d15` when floating
@@ -1987,22 +1632,14 @@ information also gives line rows and the places of variables. `-ffunction-sectio
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF
 targets.
 
-`-fregister-allocation` assigns integer values to general registers and
-floating values to SIMD and floating-point registers, with spill homes and
-reloads when needed. With allocation disabled, values use
-frame homes and short-lived register temporaries. An indirect call uses an
-allocated general register. A frame slot that a load or store cannot reach
-from `sp` normally uses `x16`. With `x16` as a fixed operand the compiler
-chooses a free temporary from `x9`–`x17`. Reserving `x16` diagnoses an
-access that needs it. `-mstrict-align` splits integer and floating accesses below their
-proven alignment into aligned byte, halfword, or word accesses, copies
-records in the units that their alignment allows, and loads and stores a
-vector below its alignment as bytes (`ld1` and `st1`); the vectors of a
-vectorized loop keep the alignment of their elements. This
-covers packed members and underaligned typedefs and permits bare-metal
-execution with the MMU off. With `-mno-strict-align` (the default), scalar
-and vector accesses may use unaligned loads and stores and require memory
-that permits them.
+A distant frame slot normally needs `x16`. If a fixed operand occupies
+`x16`, the compiler uses a free temporary from `x9`–`x17`. Reserving
+`x16` is an error for an access that needs it.
+
+With `-mstrict-align`, packed members,
+underaligned typedefs and record copies use units their alignment allows.
+Underaligned vectors use byte accesses. Vectorized loops keep element
+alignment. Use this mode for bare metal with the MMU off.
 
 Variable-length arrays use a stable frame base while their storage adjusts
 `sp`; leaving their scope restores `sp`. The address intrinsics read `x30`
@@ -2014,17 +1651,6 @@ naturally aligned writable ELF cell. Copies within a function read the
 same cell. An optional sink receives its address, and an address-width
 initializer can contain a symbol plus an addend.
 
-AAPCS64 passes and returns scalar `f128` in Q registers. Its arithmetic,
-including `$::sqrt`, comparisons, and numeric conversions expand inline using
-integer operations.
-Arithmetic rounds to nearest with ties to even. Results follow the profile's
-denormal-flushing rule. An operation that must reproduce an enabled floating
-trap under strict or maytrap behavior is diagnosed.
-With `-mno-fp`, the same integer operations implement `f32` and `f64`, and
-the Cross ABI transfers all three formats in integer registers or on the stack.
-The shipped AAPCS64 model requires FP registers for floating parameters and
-results. Software floating-point operations do not set FP status flags.
-
 `cc` reports the following with an error at their source location instead:
 `f80` values, vectors without the `simd` extension, scalable
 vectors, by-value vector
@@ -2035,52 +1661,7 @@ copies have no surviving storage, whose register preservation or result
 channels are incompatible, or that leaves bound variadic state. A tail
 transfer can forward an unchanged input in a caller-preserved register.
 An indirect return forwards the incoming result address. Variadic state that saves SIMD registers
-requires the `fp` target feature. Mach-O and
-COFF triples (`aarch64-apple-darwin`, Windows) have no code generator.
-
-Target options:
-
-| Option | Values |
-| --- | --- |
-| `-march=`, `-mtune=` | A `cpu` model entry ([models.md](models.md#cpu-entries)), listed by `cc --print-cpus`; `-march` also takes `+FEATURE` and `+noFEATURE` modifiers, as in `-march=armv8-a+crc+crypto`. |
-| `-mFEATURE`, `-mno-FEATURE` | The extensions of GCC's AArch64 feature modifiers, such as `fp`, `simd`, `crc`, `crypto`, `aes`, `sha2`, `lse`, `fp16`, `dotprod`, `sve2`, and `sme2`, and the architecture levels `armv8-a` to `armv9.8-a` (see `--print-options=target`) |
-| `-mstrict-align`, `-mno-strict-align` | Split underaligned integer, floating, and vector accesses; disabled by default. |
-| `-mrisc-cisc-balance=` | `0` to `100`; the AArch64 profiles set `0`. |
-
-Each architecture level is a feature that requires the level before it and
-enables the extensions that GCC's `-march` of the level enables: `armv8-a`
-enables `fp` and `simd`, `armv8.1-a` also `lse`, `crc`, and `rdma`, and
-`armv9-a` also `sve2` and what it requires. `armv9.7-a` and `armv9.8-a` are
-Clang's levels. Disabling an extension keeps the level, as in GCC:
-`-march=armv8.1-a+nolse` keeps `armv8.1-a`, `crc`, and `rdma`, and
-`-march=armv8-a+nofp` keeps only `armv8-a`. An extension requires what GCC
-gives it, so disabling one disables the extensions that require it, as
-`-mno-simd` disables `dotprod` and `sve`. As in GCC, `crypto` requires `aes`
-and `sha2`, and disabling it also disables `sm4`; `sve2-aes`, `sve2-bitperm`,
-`sve2-sha3`, and `sve2-sm4` likewise name `sve2` with `sve-aes`,
-`sve-bitperm`, `sve-sha3`, and `sve-sm4`; selecting `fp16fml` also enables
-`fp16`, and disabling `fp16` also disables `fp16fml`, while `armv8.4-a`
-enables `fp16fml` without `fp16`.
-
-`model/aarch64.xm` ships an entry for each architecture level, for every
-CPU name that GCC or Clang accepts for AArch64, such as `cortex-a57`,
-`cortex-a76`, `neoverse-v2`, `apple-m1`, `thunderx2t99`, `a64fx`, and
-`oryon-1`, with their other names, such as `ares` for `neoverse-n1` and
-`cobalt-100` for `neoverse-n2`, and for GCC's big.LITTLE pairs, such as
-`cortex-a57.cortex-a53`, which take their big core's entry. `generic` is
-`armv8-a`. Where GCC and Clang give a CPU different extensions, its entry
-has those that both give it: Clang lists `aes` and `sha2` for Arm's
-Cortex-A cores, which have them only as an option, and GCC does not, so
-`-march=cortex-a57` enables `crc` and not `crypto`; GCC lists Apple's M
-series with their architecture levels only. A modifier adds a feature, as in
-`-march=cortex-a57+crypto`. A CPU that adds features to another of its line
-inherits that CPU and takes the features from an entry named `ext-` and its
-own name. The CPUs that LLVM schedules with one model inherit an entry
-named `pipeline-` and the model's name, which gives LLVM's issue width;
-the Cortex-A57 model's entry also sets a 16-byte function alignment, and
-the architecture levels and `generic` tune like LLVM's generic CPU, whose
-model is the Cortex-A510's. No AArch64 instruction has costs, so
-`cc --print-costs` lists none.
+requires the `fp` target feature.
 
 ## PowerPC
 
@@ -2113,6 +1694,20 @@ cc -target powerpc-unknown-linux-gnu -mabi=sysv_ppc -O2 -g -c scale.x -o scale.o
 cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
 ```
 
+### PowerPC options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-mhard-float` | on | Use floating registers and instructions. Software floating point is unsupported. |
+| `-mfp-graphics` | on | Allow `fres`, `frsqrte`, `fsel` and `stfiwx`. On the default 750, disabling this also turns off `hard-float`. |
+| `-mpaired` | off | Allow [paired singles](#paired-singles), quantized transfers and `dcbz_l` on supported CPUs. |
+
+`-march=CPU` selects the processor: `generic`, `601`, `603`, `603e`, `604`,
+`604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
+(Wii), or `espresso` (Wii U).
+
+### PowerPC small data
+
 `-mdata-bases=ppc-sda,ppc-sda2` selects small data. `ppc-sda` puts writable
 objects of up to eight bytes in `.sdata` or `.sbss`, reached from `r13`;
 `ppc-sda2` puts constants and literals of up to eight bytes in `.sdata2`
@@ -2130,14 +1725,7 @@ the address in `r12`, copies it to `ctr` and jumps with `bctr`, preserving
 the return address. Handwritten callers must allow for those clobbers.
 Conditional branches still have to reach their targets directly.
 
-`-march=CPU` selects the processor: `generic`, `601`, `603`, `603e`, `604`,
-`604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
-(Wii), or `espresso` (Wii U). Its features are `hard-float`, `fp-graphics`
-(`fres`, `frsqrte`, `fsel`, and `stfiwx`), and `paired` (paired singles,
-quantized loads and stores, and `dcbz_l`), which `-mFEATURE` and
-`-mno-FEATURE` adjust. The Linux and EABI defaults use `750`.
-
-ABIs:
+### PowerPC interfaces
 
 | ABI | Aliases | Use |
 | --- | --- | --- |
@@ -2145,7 +1733,7 @@ ABIs:
 | `sysv_ppc` | `ppc-sysv` | The System V C ABI of 32-bit GNU/Linux. |
 | `eabi_ppc` | `ppc-eabi` | The embedded C ABI of bare-metal toolchains such as devkitPPC. |
 
-Under every ABI, calls preserve `r14`–`r31`, `f14`–`f31` without the second
+Under the shipped ABIs, calls preserve `r14`–`r31`, `f14`–`f31` without the second
 half of a paired single, and `cr2`–`cr4`; `r1` is the stack pointer, and `r2`
 and `r13` are reserved. `sysv_ppc` passes integers in `r3`–`r10`, 64-bit ones
 in a pair that starts at an odd-numbered register, floating values in
@@ -2158,17 +1746,18 @@ in `f1`–`f13`, a record of up to four members of one floating type in a
 register for each, and other records of up to 16 bytes in general registers,
 and returns up to 16 bytes in `r3`–`r6` or `f1`–`f4`.
 
-On CPUs without `paired`, a fully custom function saves a floating
-register as a 64-bit double. With `paired`, the compiler diagnoses a
-function that would need to save both the double and the second lane.
-Frame setup and teardown use a free register among `r0`, `r11` and `r12`.
-Distant stack accesses need `r12` or `r11` free of fixed operands. If the
-interface and register reservations leave no suitable temporary for an
-operation, the compiler diagnoses it. A model can specify the caller link
-word and back chain independently. The back chain needs a distinct word
-at a signed 16-bit offset from the stack pointer.
+Frame setup and teardown need a free temporary among `r0`, `r11` and
+`r12`. Distant stack accesses need `r11` or `r12` free of fixed operands.
+The compiler diagnoses an operation if the interface and reservations
+leave no suitable temporary.
 
-The generator supports integers through 64 bits, `f32` and `f64` with
+A model can place the caller link word and back chain independently.
+The back chain needs a separate word at a signed 16-bit offset from
+the stack pointer. Without `paired`, a fully custom function saves
+a floating register as a 64-bit double. With `paired`, a function that
+must save both the double and the second lane is an error.
+
+The generator supports integers through 128 bits, `f32` and `f64` with
 `hard-float`, records and arrays, static data, switch tables, direct and
 indirect calls, sibling calls and `[[musttail]]`, variable-length arrays,
 machine instruction built-ins, constrained `[[naked]]` functions, debug
@@ -2196,12 +1785,14 @@ For `sysv_ppc`, a variadic call sets `cr1eq` if it uses floating argument
 registers and clears it otherwise. A definition can bind `va_list` as a
 `void *` pointing to the System V record: the one-byte counts `gpr` and
 `fpr` of argument registers already used, two bytes of padding, then the
-`overflow_arg_area` and `reg_save_area` pointers. The same layout applies
-to `eabi_ppc`. Under `x`, the `va_list` record holds two 32-bit register counts
-followed by the stack, integer and floating argument pointers.
-The `gp_arg_area` and `fp_arg_area` states point to the first
+`overflow_arg_area` and `reg_save_area` pointers. `eabi_ppc` uses the same layout.
+Under `x`, the `va_list` record holds two 32-bit register counts followed
+by the stack, integer and floating argument pointers.
+`gp_arg_area` and `fp_arg_area` point to the first
 unnamed arguments in the saved register banks and `overflow_arg_area`
 points to the unnamed stack arguments.
+
+### PowerPC addressing
 
 ELF thread-local objects use local-exec or initial-exec addressing. On
 entry, `r2` must point 0x7000 bytes past the start of the current thread's
@@ -2223,9 +1814,9 @@ The Cross ABI passes an `i128` or `u128` as four 32-bit words, most
 significant first. Arguments use the remaining registers through `r10`
 and continue on the stack. Results occupy `r3` through `r6`. The compiler
 expands operations on these integers inline, including division, remainder
-and conversions. The two C ABIs pass each such argument by address
-in a caller-owned copy. For a result the caller supplies its address as
-the first argument in `r3`. Memory holds the most significant word first.
+and conversions. Both C ABIs pass each 128-bit argument by address
+in a caller-owned copy. For a result, the caller passes its address first in `r3`.
+Memory holds the most significant word first.
 
 Integer and `f64` vectors, software floating point and atomics wider than
 32 bits are unsupported.
@@ -2420,59 +2011,23 @@ or raises its `latency` therefore selects the sequence
 | `$::bswap` | `bswap`, or `rolw $8` for 16 bits | `wsbh` and `rotr` on MIPS32 and MIPS64 Release 2, `wsbw` on Allegrex; `wsbh` and `andi` for 16 bits; `dsbh` and `dshd` for 64 bits on MIPS64 Release 2 | `rev`, or `rev16` for 16 bits | `rlwinm` and two `rlwimi`, or one for 16 bits; for a value of up to 32 bits that only this operation reads from memory or that is only stored, `lwbrx`, `lhbrx`, `stwbrx`, or `sthbrx` |
 | `$::rotl`, `$::rotr` | `rol`, `ror` | `rotr` or `rotrv` with `-mrotate`, and for 64 bits `drotr`, `drotr32`, or `drotrv` on MIPS64 Release 2; otherwise two shifts and `or` | `ror` or `rorv`, after `neg` of a left rotation's count | `rlwinm` or `rlwnm`, after `neg` of a right rotation's count |
 
-The inline sequences use neither branches nor data tables:
+Inline alternatives use neither branches nor data tables. The compiler
+can also recognize an operation written out with shifts and masks under
+`-fpeephole2`. Small integers can use zero-extended 32-bit operations
+and wide integers can combine results from their halves.
 
-- leading zeros: a binary search that, for `k` from half the width down to
-  1, shifts the value left by `k` and counts `k` when it is below
-  2^(width - k), and counts one more for zero;
-- trailing zeros: the population count of `~(x | -x)`, whose ones are the
-  trailing zeros of `x`;
-- population count: sums of bit pairs, nibbles, and bytes under masks, the
-  byte sums added by shifts or collected by one multiplication by 0x0101…01,
-  whichever the costs favor;
-- byte swap: exchanges of neighboring bytes, then of larger pieces, under
-  masks;
-- rotation: two shifts by the count and its negation modulo the width.
-
-With `-fpeephole2`, the compiler also recognizes these operations where
-source code spells them out. Shifts, masks, and `|`, `^`, or `+` that only
-move the bytes of one integer become a byte swap, a rotation or shift, and a
-mask where the target does those in fewer instructions, as in
-`x << 24 | (x & 0xff00) << 8 | (x >> 8 & 0xff00) | x >> 24`. The two shifts of
-`x << n | x >> (32 - n)` and of `x << (n & 31) | x >> (-n & 31)`, for either
-direction and for 64 bits too, become a rotation where the target has one.
-
-8- and 16-bit operands use the 32-bit form on their zero-extended value or
-the sequence at their own width, whichever is cheaper. An operand wider than
-a general register (64 and 128 bits on MIPS I, MIPS II, MIPS32, and
-Allegrex, 128 bits on x86-64 and on MIPS III and later) combines its halves:
-a count of the half on the counted side, plus that of the other half when
-the first is zero, the sum of the halves' population counts, and the swapped
-halves exchanged. A 128-bit rotation uses 128-bit shifts on x86-64; on MIPS
-it exchanges the halves when the count modulo 128 is 64 or more and then
-shifts each half, filling it with bits of the other. Allegrex's `clz`, `clo`, `wsbh`, `wsbw`, `rotr`, and `rotrv`
+Allegrex's `clz`, `clo`, `wsbh`, `wsbw`, `rotr`, and `rotrv`
 appear as `.word` directives with the instruction in a comment; its `clz`
 and `clo` are SPECIAL functions 0x16 and 0x17, not the MIPS32 encodings.
 
 ## Limits on all targets
 
-- `-fbounds-trap` checks known array bounds and null output channels.
-  Pointer subscripts have no inferred bound.
-- `-g` describes a scalar variable that the optimizer keeps in registers
-  where its value is (in a register, a frame home, or as a constant), frame
-  slots, including those that `-fstack-reuse` shares, within each object's
-  lifetime, a returned record that is built in the caller's memory (through
-  the home of the hidden result pointer), register-bound objects, global
-  objects with one location, the parameters and locals of inlined calls,
-  the available pieces of a record or wider integer split into register
-  parts, lexical scopes, typedef names, and bit-fields in the byte order of
-  their storage. ELF debugging information locates thread-local objects
-  in the selected thread. AArch64 ELF objects with these locations require
-  a linker with static `R_AARCH64_TLS_DTPREL64` support. An automatic
-  `out` or `inout` parameter appears as a pointer while its copy-back
-  address is recoverable. Inlined parameters and cells returned in
-  registers keep their source types. Naked functions have no call-frame
-  information.
+- [Bounds checks](invoke.md#program-semantics) need known array bounds.
+- See [Debugging information](invoke.md#debugging-information) for
+  variable locations. Naked functions have no call-frame information.
+  AArch64 ELF thread-local locations require a linker with static
+  `R_AARCH64_TLS_DTPREL64` support.
+
 - A function is wrapped for another ABI or other register locations only
   when it is named directly; an explicit cast of a function-pointer value
   reinterprets it without a wrapper; see
