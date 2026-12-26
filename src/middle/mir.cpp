@@ -26387,6 +26387,7 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
         std::optional<RegisterBudget> budget;
         BlockLiveness liveness;
         decltype(CallRegisterRoom::room) call_room;
+        std::vector<std::optional<BlockId>> defined;
         const auto& loops = forest.loops();
         for (std::size_t loop_index = 0; loop_index < loops.size() && !promoted; ++loop_index) {
             const auto& loop = loops[loop_index];
@@ -26438,10 +26439,11 @@ bool promote_loop_loads(ManagedFunction& function, const ManagedModule& module,
                     }
                 }
             }
-            if (unknown) continue;
-            std::vector<std::optional<BlockId>> defined(function.values.size());
-            for (const auto& block : function.blocks) {
-                for (const auto id : block.values) defined[id.value] = block.id;
+            if (unknown || loads.empty()) continue;
+            if (defined.empty()) {
+                defined.resize(function.values.size());
+                for (const auto& block : function.blocks)
+                    for (const auto id : block.values) defined[id.value] = block.id;
             }
             const auto reaches_entry = [&](ValueId id) {
                 return defined[id.value] && !inside(*defined[id.value]);
