@@ -511,6 +511,10 @@ if(BUILD_TESTING)
                 feature.pointer feature.evaluation feature.resources)
         endif()
     endfunction()
+    cross_target_tests(cross_declaration_attributes "${CMAKE_SOURCE_DIR}/test/language/declaration_attributes.cmake"
+        ARCHS x86_64 aarch64 mips powerpc
+        LABELS feature.attributes feature.declarations check.compile check.diagnostic
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
     add_test(NAME cross_doc_examples
              COMMAND "${CMAKE_COMMAND}"
                      -DCC=$<TARGET_FILE:cross_cc>

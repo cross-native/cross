@@ -257,6 +257,71 @@ void visit_initializer_children(const Expr& expression, Visitor&& visitor) {
     }
 }
 
+// Resolve attributes before instantiation, evaluation and emission each
+// choose a definition (or the last declaration of an import).
+void merge_declaration_attributes(Program& program, Diagnostics& diagnostics) {
+    const auto merge = [&](const auto& source, auto& target, bool function) {
+        for (const auto& attribute : source.attributes) {
+            const auto& name = attribute.name;
+            const bool unique_string = name == "section" || name == "link_name" ||
+                                       (!function && name == "tls_model");
+            if (!unique_string && name != "used" && name != "retain" &&
+                !(function ? name == "always_inline" || name == "noinline" ||
+                             name == "hot" || name == "cold" || name == "no_sanitize" ||
+                             name == "no_stack_protector" || name == "runtime_only" ||
+                             name == "eval_only"
+                           : name == "thread_local" || name == "noinit")) continue;
+            const auto value = [](const Attribute& item) {
+                return item.arguments.size() == 1
+                    ? decode_string_literal(item.arguments.front()) : std::nullopt;
+            };
+            if (unique_string) {
+                const auto text = value(attribute);
+                if (!text || text->empty() || text->find('\0') != std::string::npos) {
+                    diagnostics.error(attribute.location, name + " requires one nonempty string without null bytes");
+                    continue;
+                }
+            }
+            const auto prior = std::ranges::find_if(target.attributes, [&](const Attribute& item) {
+                return item.name == name && (name != "no_sanitize" || value(item) == value(attribute));
+            });
+            if (prior == target.attributes.end()) {
+                target.attributes.push_back(attribute);
+            } else if (unique_string && value(*prior) != value(attribute)) {
+                diagnostics.error(attribute.location, "conflicting " + name + " attributes for '" + source.name + "'");
+                diagnostics.note(prior->location, "other attribute is here");
+            }
+        }
+    };
+    for (const auto& source : program.functions) {
+        if (source->attributes.empty()) continue;
+        auto* target = source.get();
+        for (auto* candidate : program.functions_named(source->name)) {
+            if (!same_function_entity(*source, *candidate)) continue;
+            target = candidate;
+            if (target->definition()) break;
+        }
+        merge(*source, *target, true);
+    }
+    for (const auto& source : program.objects) {
+        if (source->attributes.empty()) continue;
+        auto* target = source.get();
+        if (source->linkage == Linkage::Group && !source->initializer) {
+            for (auto* candidate : program.objects_named(source->name)) {
+                if (!same_object_entity(*source, *candidate)) continue;
+                if (candidate->linkage == Linkage::Static) {
+                    target = candidate;
+                    break;
+                }
+                if (candidate->initializer || candidate->linkage == Linkage::Global ||
+                    (target->linkage == Linkage::Group && !target->initializer))
+                    target = candidate;
+            }
+        }
+        merge(*source, *target, false);
+    }
+}
+
 std::optional<std::string> attribute_argument_error(const Attribute& attribute) {
     if (attribute.arguments.empty()) return {};
     // These core contracts take no arguments regardless of declaration
@@ -24281,6 +24346,8 @@ bool expand_semantics(Program& program, Diagnostics& diagnostics,
         return enumeration.carried && !defined.insert(enumeration.nominal_key()).second;
     });
     program.enumerator_index = {};
+    merge_declaration_attributes(program, diagnostics);
+    if (diagnostics.errors() != 0) return false;
     if (!validate_attribute_names(program, diagnostics, jobs)) return false;
     if (!validate_check_attributes(program, diagnostics)) return false;
     SourceWarnings(program, diagnostics).run();

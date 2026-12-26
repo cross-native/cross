@@ -1,0 +1,83 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+set(x86_64 -target x86_64-unknown-linux-gnu)
+set(aarch64 -target aarch64-none-elf)
+set(mips -mprofile=vr4300-o32)
+set(powerpc -target powerpc-none-eabi)
+function(check name expected text)
+    file(WRITE "${name}.x" "${text}\n")
+    execute_process(COMMAND "${CC}" ${${TEST_ARCH}} -S -O2 -fbounds-trap
+                    "${name}.x" ${ARGN} -o "${name}.s"
+                    RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(expected)
+        if(NOT status EQUAL 1 OR NOT error MATCHES "[.]x:[0-9]+:[0-9]+: error: ${expected}")
+            message(FATAL_ERROR "${name}: ${status} ${error}")
+        endif()
+    elseif(NOT status EQUAL 0)
+        message(FATAL_ERROR "${name}: ${error}")
+    endif()
+endfunction()
+check(empty "section requires" [=[ [[section("")]] global i32 v; ]=])
+check(wrong "link_name requires" [=[ [[link_name(2)]] global void f() {} ]=])
+check(conflict "conflicting section" [=[
+[[section(".a")]] i32 v;
+[[section(".b")]] global i32 v;
+]=])
+check(repeated "conflicting link_name" [=[
+[[link_name("one")]] global void f();
+[[link_name("two")]] global void f() {}
+]=])
+check(pair "a function cannot be both" [=[
+[[noinline]] static void f();
+[[always_inline]] static void f() {}
+]=])
+check(temperature "a function cannot be both" [=[
+[[hot]] global void f();
+[[cold]] global void f() {}
+]=])
+file(WRITE prototypes.x [=[
+[[section(".values")]] i32 value;
+[[section(".code"), link_name("selected")]] global i32 f();
+]=])
+check(merged "" [=[
+global i32 value;
+global i32 f() { return value; }
+[[retain, link_name("survivor")]] static void kept();
+static void kept() {}
+[[noinline, link_name("helper")]] static i32 increment(i32 x);
+static i32 increment(i32 x) { return x + 1; }
+global i32 call(i32 x) { return increment(x); }
+]=] prototypes.x)
+file(READ merged.s assembly)
+foreach(needed ".values" ".code" "selected:" "survivor:" "helper:")
+    string(FIND "${assembly}" "${needed}" index)
+    if(index EQUAL -1)
+        message(FATAL_ERROR "missing ${needed} in ${assembly}")
+    endif()
+endforeach()
+check(storage "noinit object cannot have an initializer" [=[
+[[noinit]] u32 v;
+global u32 v = 5;
+]=])
+if(NOT TEST_ARCH STREQUAL "powerpc")
+    check(tls "" [=[
+[[thread_local]] i32 v;
+global i32 v;
+global i32 load() { return v; }
+]=])
+    file(READ tls.s tls)
+    if(NOT tls MATCHES "[.]tbss")
+        message(FATAL_ERROR "lost thread storage: ${tls}")
+    endif()
+endif()
+set(body "global u32 lookup(u32 i) { u32 a[2] = {1, 2}; return a[i]; }")
+check(inherited "" "[[no_sanitize(\"bounds\")]] global u32 lookup(u32 i);\n${body}")
+check(explicit "" "[[no_sanitize(\"bounds\")]] ${body}")
+check(instrumented "" "${body}")
+file(READ inherited.s inherited)
+file(READ explicit.s explicit)
+file(READ instrumented.s instrumented)
+if(NOT inherited STREQUAL explicit OR inherited STREQUAL instrumented)
+    message(FATAL_ERROR "unexpected bounds instrumentation\n${inherited}\n${explicit}\n${instrumented}")
+endif()

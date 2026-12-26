@@ -286,6 +286,12 @@ a space with a constant base or a global pointer object.
 
 ## Declarations and linkage
 
+A declaration can supply a link name, section or storage attribute for
+a later definition. Repeated names and sections must agree and cannot
+be empty. Function attributes such as `noinline`, `retain` and
+`no_sanitize("bounds")` also apply when written on a prototype.
+Conflicting attributes on separate declarations are errors.
+
 At file and namespace scope, a declaration without an initializer or body
 declares only; there are no tentative definitions and no `extern`. A
 definition has one of three linkages:
