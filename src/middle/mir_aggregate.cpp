@@ -3486,6 +3486,24 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             entity.parameters[index].mode != ParameterMode::In) continue;
         const auto parameter = function.parameters[index];
         const auto& assignment = arguments[index];
+        // An indirect record arrives as one pointer to all of its bytes.
+        const bool indirect = assignment.indirect && assignment.pieces.size() == 1 &&
+            assignment.pieces.front().value_bit_offset == 0;
+        const auto drop_home = [&] {
+            auto& root = function.values[parameter.value];
+            root.parameter_unused = !indirect;
+            root.parameter_fields = true;
+            if (indirect) {
+                root.parameter_address = true;
+                root.type = module.pointer_to(*module.builtin(BuiltinType::U8));
+            }
+        };
+        if (!assignment.pieces.empty() && uses.uses(parameter).empty()) {
+            drop_home();
+            function.slots[slot.id.value].source_parameter.reset();
+            changed = true;
+            continue;
+        }
         std::optional<ValueId> initialization;
         std::vector<ValueId> chain;
         auto source = parameter;
@@ -3533,9 +3551,6 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 break;
             }
         }
-        // An indirect record arrives as one pointer to all of its bytes.
-        const bool indirect = assignment.indirect && assignment.pieces.size() == 1 &&
-            assignment.pieces.front().value_bit_offset == 0;
         // Capture each register piece once, using its bank when possible.
         const auto register_piece = [](const ValuePiece& piece) {
             return piece.location.kind == LocationKind::Register && piece.indirect_value_bits == 0;
@@ -3601,14 +3616,8 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
         removed.insert(initialization->value);
         for (const auto id : chain) removed.insert(id.value);
         if (scalar) {
-            auto& root = function.values[parameter.value];
-            root.parameter_unused = !indirect;
-            root.parameter_fields = true;
-            if (indirect) {
-                root.parameter_address = true;
-                root.type = module.pointer_to(*module.builtin(BuiltinType::U8));
-            }
-            const auto entry_location = root.location;
+            drop_home();
+            const auto entry_location = function.values[parameter.value].location;
             const auto append = [&](std::vector<ValueId>& list, SourceLocation location, ManagedValue value) {
                 value.id = {static_cast<std::uint32_t>(function.values.size())};
                 value.location = location;
