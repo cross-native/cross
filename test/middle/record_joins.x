@@ -1,0 +1,126 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+struct byte { u8 x; };
+struct pair { u32 x, y; };
+struct point { f32 x, y, z; };
+struct sample { struct point p; f32 weight; };
+struct row { u32 a[50]; };
+
+// Folding the inner call reads a const record. The return has the
+// unqualified type even when both arms read the same constant.
+struct triple { u64 x[3]; };
+static struct triple repeat(u64 v) { return (struct triple){{ v, v, v }}; }
+static struct triple fixed(u32 k) { return repeat(37); }
+global struct triple choose_fixed(u32 k) { return k ? fixed(k) : fixed(k + 1); }
+
+global struct point origin = { 1, 2, 3 };
+global struct row rows[2];
+static volatile struct byte flag = { 47 };
+static u32 calls;
+
+[[noinline]] global u32 combine(const struct pair *a, const struct pair *b, u32 k) {
+    struct pair p = k ? *a : *b;
+    return p.x ^ p.y;
+}
+
+[[noinline]] global f32 moment(const struct point *p, f32 w) {
+    struct sample s;
+    s.p = p ? *p : origin;
+    s.weight = w;
+    return s.p.x + s.p.y * s.p.z + s.weight;
+}
+
+[[always_inline]] static struct point choose(const struct point *p, u32 k) {
+    if (!k) return origin;
+    if (k == 1) return *p;
+    struct point local = { 9, 4, 6 };
+    return local;
+}
+
+[[noinline]] global f32 sum_point(const struct point *p, u32 k) {
+    struct point q = choose(p, k);
+    return q.x + q.y + q.z;
+}
+
+[[noinline]] global struct point same(struct point p, u32 k) {
+    return k > 4 ? p : (3 > 7 ? origin : p);
+}
+
+[[noinline]] static struct byte count(u8 x) {
+    calls++;
+    return (struct byte){ x };
+}
+
+[[noinline]] static u8 small(u32 k) {
+    struct byte local = { 5 };
+    struct byte choice = k ? (k == 1 ? count(21) : flag) : local;
+    return choice.x;
+}
+
+[[noinline]] static u32 exchange(u32 n) {
+    struct point a = { 4, 5, 6 };
+    struct point b = origin;
+    for (u32 i = 0; i < n; ++i) {
+        struct point old = a;
+        a = (i & 1) ? a : b;
+        b = (i & 1) ? b : old;
+    }
+    return (u32)(a.y * 10 + b.z);
+}
+
+[[noinline]] static struct row fetch(u32 index) {
+    calls++;
+    return rows[index];
+}
+
+[[noinline]] global void replace(struct row *dest, const struct row *p, u32 k) {
+    *dest = k ? *p : rows[0];
+}
+
+[[always_inline]] static struct row read_row(const struct row *p, u32 k) {
+    if (k) return *p;
+    return rows[1];
+}
+
+// A return value remains a snapshot when the assignment overlaps its source.
+[[noinline]] static void slide(struct row *dest, const struct row *p, u32 k) {
+    *dest = read_row(p, k);
+}
+
+[[noinline]] static u32 large(u32 k, u32 index) {
+    struct row x = k ? fetch(k & 1) : rows[0];
+    return x.a[index];
+}
+
+global i32 test_entry() {
+    if (choose_fixed(0).x[1] != 37 || choose_fixed(8).x[2] != 37) return 12;
+    struct pair pair = { 9, 12 };
+    if (combine(&pair, 0, 1) != 5 || combine(0, &pair, 0) != 5) return 11;
+    struct point p = { 7, 8, 9 };
+    if (moment(&p, 3) != 82 || moment(0, 2) != 9) return 1;
+    if (sum_point(0, 0) != 6 || sum_point(&p, 1) != 24 || sum_point(0, 2) != 19) return 2;
+    if (same(p, 1).x != 7 || same(p, 9).z != 9) return 3;
+    calls = 0;
+    if (small(0) != 5 || small(1) != 21 || small(2) != 47 || calls != 1) return 4;
+    if (exchange(0) != 53 || exchange(1) != 26 || exchange(3) != 53 || exchange(6) != 26)
+        return 5;
+    for (u32 i = 0; i < 50; ++i) {
+        rows[0].a[i] = i + 17;
+        rows[1].a[i] = 80 - i;
+    }
+    if (large(0, 22) != 39 || large(3, 22) != 58 || calls != 2) return 6;
+    replace(&rows[1], &rows[1], 1);
+    for (u32 i = 0; i < 50; ++i) if (rows[1].a[i] != 80 - i) return 7;
+    replace(&rows[1], 0, 0);
+    for (u32 i = 0; i < 50; ++i) if (rows[1].a[i] != i + 17) return 8;
+    u32 data[51];
+    for (u32 i = 0; i < 51; ++i) data[i] = i;
+    slide((struct row *)&data[1], (struct row *)data, 1);
+    for (u32 i = 0; i < 50; ++i) if (data[i + 1] != i) return 9;
+    slide((struct row *)data, (struct row *)&data[1], 1);
+    for (u32 i = 0; i < 50; ++i) if (data[i] != i) return 10;
+    return 0;
+}
+
+global i32 test_main() { return test_entry(); }

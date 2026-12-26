@@ -1,0 +1,19 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Small record choices should need no frame."""
+import re
+import subprocess
+import sys
+
+cc, source, arch = sys.argv[1:]
+flags, stack = {
+    "x86_64": (["-target", "x86_64-unknown-linux-gnu"], r"%rsp|\bpushq\b"),
+    "aarch64": (["-target", "aarch64-none-elf"], r"\bsp\b"),
+    "mips": (["-mprofile=vr4300-o32"], r"^\t[a-z].*\$sp"),
+    "powerpc": (["-target", "powerpc-unknown-linux-gnu"], r"%r1\b"),
+}[arch]
+text = subprocess.check_output([cc, *flags, "-O2", "-S", source, "-o", "-"], text=True)
+# PowerPC transfers float bits between the two banks through memory.
+for name in (["combine"] if arch == "powerpc" else ["combine", "moment", "sum_point"]):
+    body = re.search(rf"^{name}:\n(.*?)^\.(?:end|size) {name}\b", text, re.M | re.S)[1]
+    assert not re.search(stack, body, re.M), (name, body)

@@ -42447,18 +42447,20 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         }
         return bind_calls(function) || changed;
     };
+    const auto decide_constant_branches = [&](ManagedFunction& function) {
+        if (options.tree_copy_prop) propagate_trivial_copies(function, hir_context);
+        if (!options.tree_ccp) return;
+        (void)propagate_constants(function);
+        if (fold_constant_branches(function) && options.tree_copy_prop) {
+            propagate_trivial_copies(function, hir_context);
+            (void)propagate_constants(function);
+        }
+    };
     for (auto& function : module.functions) {
         if (module.settled(function) || !has_memory_intrinsics(function)) continue;
         // Inlining and slot promotion may have exposed a count or a base
         // address. Expand before the memory and loop passes price the result.
-        if (options.tree_copy_prop) propagate_trivial_copies(function, hir_context);
-        if (options.tree_ccp) {
-            (void)propagate_constants(function);
-            if (fold_constant_branches(function) && options.tree_copy_prop) {
-                propagate_trivial_copies(function, hir_context);
-                (void)propagate_constants(function);
-            }
-        }
+        decide_constant_branches(function);
         std::vector<sample::BlockCount> counts;
         if (module.sample_profile && !size_goal) {
             if (!sample_record(module, function, hir_context)) {
@@ -42483,6 +42485,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_sra) {
         for (auto& function : module.functions) {
             if (module.settled(function)) continue;
+            // Neither a constant choice nor a record that nothing reads
+            // leaves one to join.
+            if (joins_records(function, hir_context)) {
+                decide_constant_branches(function);
+                if (options.tree_cfg_cleanup) (void)merge_block_chains(function, ChainMerge::Returns);
+                if (options.tree_dse) eliminate_dead_stores(function);
+                if (options.tree_dce)
+                    remove_dead_values(function, hir_context, options.floating_environment);
+            }
             const bool copies = copy_records_by_units(function, hir_context, subtarget, options);
             refresh_debug_bindings(function);
             if (copies && options.tree_fre) {

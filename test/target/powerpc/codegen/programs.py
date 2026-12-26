@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""programs.py CC AS LD ABI LEVEL WORK: the self-checking programs that all targets share, on PowerPC under qemu-ppc."""
+"""programs.py CC AS LD ABI LEVEL WORK [SOURCE...]: the self-checking programs that all targets share, on PowerPC under qemu-ppc."""
 import re
 import shutil
 import subprocess
@@ -47,7 +47,8 @@ def check(source):
     return None
 
 
-programs = [path for area in ("middle", "backend", "frontend", "language") for path in sorted((tests / area).rglob("*.x"))
+programs = [tests / source for source in sys.argv[7:]] or [
+            path for area in ("middle", "backend", "frontend", "language") for path in sorted((tests / area).rglob("*.x"))
             if str(path.relative_to(tests).with_suffix("")) not in others
             and re.search(r"global\s+[iu]32\s+test_main\s*\(", path.read_text(errors="replace"))]
 with ThreadPoolExecutor(4) as pool:

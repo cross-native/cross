@@ -13,6 +13,8 @@
 #include <bit>
 #include <map>
 #include <optional>
+#include <queue>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -254,10 +256,11 @@ public:
     }
 
     bool run() {
+        const bool joined = join_records();
         const bool dropped = drop_qualifier_conversions();
         // Units beat a record's home only where registers hold them.
         if (options_.register_allocation) plan();
-        if (copies_.empty()) return dropped;
+        if (copies_.empty()) return joined || dropped;
         rebuild();
         // The replaced operations, no longer in any block, and their effects.
         remove_effectful_values(function_, dropped_);
@@ -307,6 +310,14 @@ private:
         bool price_unit_accesses{};
     };
 
+    // Whether a value converts only the qualifiers of a record.
+    bool converts_qualifiers(const ManagedValue& value) const {
+        return value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+               value.operands.size() == 1 && record(value.type) &&
+               module_.type(function_.values[value.operands[0].value].type).record ==
+                   module_.type(value.type).record;
+    }
+
     // A store takes a record of its pointee's type with other qualifiers,
     // so a qualifier conversion that only stores read, which a target would
     // copy to another home, goes.
@@ -317,10 +328,7 @@ private:
         for (const auto& block : function_.blocks) {
             for (const auto id : block.values) {
                 const auto& value = function_.values[id.value];
-                if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret ||
-                    value.operands.size() != 1 || !record(value.type) ||
-                    module_.type(function_.values[value.operands[0].value].type).record !=
-                        module_.type(value.type).record) continue;
+                if (!converts_qualifiers(value)) continue;
                 const auto& users = uses.uses(id);
                 if (users.empty() ||
                     !std::all_of(users.begin(), users.end(), [&](const ValueUse& use) {
@@ -338,6 +346,236 @@ private:
             std::erase_if(block.values, [&](ValueId id) { return dropped.contains(id.value); });
         compact_managed_values(function_);
         return true;
+    }
+
+    // ---- Joins ----
+
+    struct Join {
+        BlockId block;
+        ValueId phi;
+    };
+
+    // Resolve simple joins first. A nested choice can expose another
+    // single-use load, so recompute the uses before moving it.
+    bool join_records() {
+        if (!joins_records(function_, module_)) return false;
+        const DominatorTree dominators(function_);
+        const bool compact = options_.optimize_for == OptimizationGoal::Size ||
+                             options_.optimize_for == OptimizationGoal::MinimumSize;
+        const auto held = std::uint64_t{compact ? 1U : budget()[0]} *
+                          (subtarget_.integer_register_bits() / 8U);
+        bool changed = false;
+        for (;;) {
+            std::vector<Join> joins;
+            for (const auto& block : function_.blocks) {
+                if (!dominators.reachable(block.id) || block.predecessors.empty()) continue;
+                for (const auto id : block.values) {
+                    const auto& value = function_.values[id.value];
+                    if (value.kind == ValueKind::Phi && record(value.type) &&
+                        !value.incoming.empty() && std::ranges::all_of(value.incoming, [&](const auto& path) {
+                            return dominators.reachable(path.predecessor) &&
+                                function_.blocks[path.predecessor.value].terminator.kind == TerminatorKind::Branch;
+                        })) joins.push_back({block.id, id});
+                }
+            }
+            if (joins.empty()) return changed;
+            const UseLists uses(function_);
+            ValueReplacements replacements;
+            std::unordered_set<std::uint32_t> removed;
+            for (const auto& join : joins) {
+                auto value = joined_value(join, replacements);
+                if (!value) value = join_address(join, held, uses, removed);
+                if (!value) continue;
+                replacements.add(join.phi, *value);
+                removed.insert(join.phi.value);
+            }
+            const bool simple = !removed.empty();
+            if (!simple) {
+                for (const auto& join : joins) {
+                    // A return already has a home. Another slot for a
+                    // value too large to split adds a full copy.
+                    if (std::ranges::any_of(uses.uses(join.phi), [](const ValueUse& use) {
+                            return use.kind == UseKind::Terminator;
+                        })) continue;
+                    replacements.add(join.phi, join_slot(join));
+                    removed.insert(join.phi.value);
+                }
+            }
+            if (removed.empty()) return changed;
+            replacements.apply(function_);
+            chain_effects(function_);
+            remove_effectful_values(function_, removed);
+            changed = true;
+            if (!simple) return true;
+        }
+    }
+
+    // The one record that every path passes on, with whatever qualifiers.
+    std::optional<ValueId> joined_value(const Join& join, ValueReplacements& replacements) {
+        std::optional<ValueId> joined;
+        for (const auto& path : function_.values[join.phi.value].incoming) {
+            auto id = path.value;
+            while (converts_qualifiers(function_.values[id.value]))
+                id = function_.values[id.value].operands[0];
+            id = replacements.resolve(id);
+            if (id == join.phi) continue;
+            if (joined && *joined != id) return std::nullopt;
+            joined = id;
+        }
+        // A constant-folded call may read a const object. Unlike a
+        // store, a return or another phi requires the exact result type.
+        const auto& phi = function_.values[join.phi.value];
+        if (!joined || function_.values[joined->value].type == phi.type) return joined;
+        location_ = phi.location;
+        inline_site_ = phi.inline_site;
+        const auto result = reinterpret(*joined, phi.type);
+        place_at_start(join.block);
+        return result;
+    }
+
+    // Values added at the end of a block, before its terminator.
+    template <typename Body>
+    auto append_to(BlockId block, const ManagedValue& like, const Body& body) {
+        location_ = like.location;
+        inline_site_ = like.inline_site;
+        current_ = std::move(function_.blocks[block.value].values);
+        const auto result = body();
+        function_.blocks[block.value].values = std::move(current_);
+        current_.clear();
+        return result;
+    }
+
+    // Moves the values just added to the start of a block, after its phis.
+    void place_at_start(BlockId block) {
+        auto& values = function_.blocks[block.value].values;
+        values.insert(std::ranges::find_if(values, [&](ValueId id) {
+            return function_.values[id.value].kind != ValueKind::Phi;
+        }), current_.begin(), current_.end());
+        current_.clear();
+    }
+
+    // Follow the straight-line tail of a folded choice back to its load.
+    bool unchanged(ValueId load, BlockId from) const {
+        for (;;) {
+            const auto& block = function_.blocks[from.value];
+            for (const auto id : std::views::reverse(block.values)) {
+                if (id == load) return true;
+                const auto& value = function_.values[id.value];
+                if (value.effect_output && (!load_kind(value.kind) || value.is_volatile_access))
+                    return false;
+            }
+            if (from == function_.entry || block.predecessors.size() != 1) return false;
+            from = block.predecessors.front();
+            if (function_.blocks[from.value].terminator.kind != TerminatorKind::Branch) return false;
+        }
+    }
+
+    // The one read that follows the join where every path reads the record
+    // from memory that nothing writes from there on: of the same place, or,
+    // for more than the `held` bytes, of the address that the paths join.
+    std::optional<ValueId> join_address(const Join& join, std::uint64_t held, const UseLists& uses,
+                                        std::unordered_set<std::uint32_t>& removed) {
+        const auto phi = function_.values[join.phi.value];
+        const auto space = [&](const ManagedValue& load) {
+            return load.operands.empty() ? 0U
+                : module_.type(function_.values[load.operands[0].value].type).address_space;
+        };
+        std::vector<ManagedValue> loads;
+        std::vector<std::uint32_t> conversions;
+        for (const auto& path : phi.incoming) {
+            auto id = path.value;
+            for (auto user = join.phi;; user = std::exchange(id, function_.values[id.value].operands[0])) {
+                if (std::ranges::any_of(uses.uses(id), [&](const ValueUse& use) { return use.user != user; }))
+                    return std::nullopt;
+                if (!converts_qualifiers(function_.values[id.value])) break;
+                conversions.push_back(id.value);
+            }
+            const auto& load = function_.values[id.value];
+            if (!load_kind(load.kind) || load.is_volatile_access || !record(load.type) ||
+                !unchanged(id, path.predecessor)) return std::nullopt;
+            loads.push_back(load);
+        }
+        auto read = loads.front();
+        const bool one = std::ranges::all_of(loads, [&](const ManagedValue& load) {
+            return load.kind == read.kind && load.slot == read.slot && load.object == read.object &&
+                   load.operands == read.operands;
+        });
+        if (!one && (module_.record(*module_.type(phi.type).record).size <= held ||
+                     std::ranges::any_of(loads, [&](const ManagedValue& load) {
+                         return load.slot || space(load) != space(read); }))) return std::nullopt;
+        ManagedValue address;
+        address.kind = ValueKind::Phi;
+        unsigned known = 0;
+        auto site = phi.inline_site;
+        for (std::size_t index = 0; index < loads.size(); ++index) {
+            const auto& load = loads[index];
+            const auto from = phi.incoming[index].predecessor;
+            const auto same = std::ranges::find(address.incoming, from, &PhiIncoming::predecessor);
+            if (!one)
+                address.incoming.push_back({from, same != address.incoming.end() ? same->value
+                    : append_to(from, load, [&] { return record_bytes(load); })});
+            const auto at = alignment(load, load.type);
+            known = index == 0 ? at : std::min(known, at);
+            // The read keeps the site of an inlined body, whose record can
+            // overlap what its caller stores it in.
+            if (site == phi.inline_site) site = load.inline_site;
+            removed.insert(load.id.value);
+        }
+        location_ = phi.location;
+        inline_site_ = phi.inline_site;
+        if (one) {
+            read.effect_input.reset();
+            read.effect_output.reset();
+            read.memory_alignment = known;
+            read.type_classes = 0;
+            read.access_record.reset();
+            read.access_offset.reset();
+            read.access_begin = read.access_end = 0;
+        } else {
+            const auto bytes = function_.values[address.incoming.front().value.value].type;
+            address.type = bytes;
+            read = {};
+            read.kind = ValueKind::PointerLoad;
+            read.type = module_.unqualified(phi.type);
+            read.operands = {reinterpret(add(std::move(address)), pointer(read.type, bytes))};
+            read.memory_alignment = known;
+        }
+        inline_site_ = site;
+        const auto result = reinterpret(add(std::move(read)), phi.type);
+        place_at_start(join.block);
+        removed.insert(conversions.begin(), conversions.end());
+        return result;
+    }
+
+    // The read of a slot that every path stores the record in.
+    ValueId join_slot(const Join& join) {
+        const auto phi = function_.values[join.phi.value];
+        ManagedSlot slot;
+        slot.id = SlotId{static_cast<std::uint32_t>(function_.slots.size())};
+        slot.location = phi.location;
+        slot.type = module_.unqualified(phi.type);
+        slot.name = "$joined";
+        location_ = phi.location;
+        inline_site_ = phi.inline_site;
+        ManagedValue load;
+        load.kind = ValueKind::Load;
+        load.type = slot.type;
+        load.slot = slot.id;
+        const auto result = reinterpret(add(std::move(load)), phi.type);
+        // Before any path stores again: records that a loop exchanges keep
+        // what the previous iteration left.
+        place_at_start(join.block);
+        for (const auto& path : phi.incoming) {
+            if (path.value == join.phi) continue;
+            ManagedValue store;
+            store.kind = ValueKind::Store;
+            store.type = *module_.builtin(BuiltinType::Void);
+            store.slot = slot.id;
+            store.operands = {path.value};
+            append_to(path.predecessor, phi, [&] { return add(std::move(store)); });
+        }
+        function_.slots.push_back(std::move(slot));
+        return result;
     }
 
     // ---- Planning ----
@@ -518,9 +756,11 @@ private:
         const UseLists uses(function_);
         const AccessAnalysis analysis(function_, module_, target_);
         const auto limits = budget();
+        const DominatorTree dominators(function_);
         std::vector<std::optional<BlockId>> placed(function_.values.size());
         for (const auto& block : function_.blocks)
-            for (const auto id : block.values) placed[id.value] = block.id;
+            if (dominators.reachable(block.id))
+                for (const auto id : block.values) placed[id.value] = block.id;
         struct FloatingRead {
             MemoryUnit unit;
             BlockId block;
@@ -547,7 +787,7 @@ private:
             for (std::size_t position = 0; position < block.values.size(); ++position) {
                 const auto id = block.values[position];
                 const auto& value = function_.values[id.value];
-                if (!load_kind(value.kind) || value.is_volatile_access ||
+                if (!load_kind(value.kind) || value.is_volatile_access || !placed[id.value] ||
                     !value.effect_output || !record(value.type)) continue;
                 Copy copy{id, {}, {}, Strategy::Gather};
                 std::vector<ValueId> casts;
@@ -1327,6 +1567,24 @@ private:
         move_units(copy, load, source, value, destination, options_);
     }
 
+    // The blocks in order, but each after the one that dominates it: a store
+    // follows the load of its record.
+    std::vector<std::uint32_t> dominators_first() const {
+        const DominatorTree dominators(function_);
+        const auto count = static_cast<std::uint32_t>(function_.blocks.size());
+        std::priority_queue<std::uint32_t, std::vector<std::uint32_t>, std::greater<>> ready;
+        for (const auto root : dominators.roots()) ready.push(root.value);
+        std::vector<std::uint32_t> order;
+        while (!ready.empty()) {
+            order.push_back(ready.top());
+            ready.pop();
+            for (const auto child : dominators.children(BlockId{order.back()})) ready.push(child.value);
+        }
+        for (std::uint32_t index = 0; index < count; ++index)
+            if (!dominators.reachable(BlockId{index})) order.push_back(index);
+        return order;
+    }
+
     void rebuild(std::span<const sample::BlockCount> counts = {}) {
         const bool cold = module_.function(function_.source).temperature ==
                           hir::FunctionTemperature::Cold;
@@ -1343,8 +1601,7 @@ private:
             }
             return *compact;
         };
-        const auto count = static_cast<std::uint32_t>(function_.blocks.size());
-        for (std::uint32_t index = 0; index < count; ++index) {
+        for (const auto index : dominators_first()) {
             open(BlockId{index});
             const auto original_block = function_.blocks[index];
             const auto& original = original_block.values;
@@ -1937,6 +2194,18 @@ bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
                               const Subtarget& subtarget, const CompilerOptions& options,
                               MemoryExpansion mode, std::span<const sample::BlockCount> counts) {
     return AggregateCopyExpansion(function, module, subtarget, options, mode).run_memory(counts);
+}
+
+bool joins_records(const ManagedFunction& function, const hir::Module& module) {
+    const auto& entity = module.function(function.source);
+    if (entity.naked || entity.returns_twice()) return false;
+    bool found = false;
+    for (const auto& value : function.values) {
+        if (value.kind == ValueKind::Call && value.callee && module.function(*value.callee).returns_twice())
+            return false;
+        if (value.kind == ValueKind::Phi && copied_record(module, value.type)) found = true;
+    }
+    return found;
 }
 
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,

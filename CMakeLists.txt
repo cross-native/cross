@@ -17932,11 +17932,18 @@ if(BUILD_TESTING)
     endforeach()
     function(add_native_matrix_runtime fixture output_prefix area features)
         set(edge_source "${CMAKE_SOURCE_DIR}/test/${area}/${fixture}.x")
-        if(ARGN)
+        set(level O2)
+        if(ARGV4 MATCHES "^O[0-3gsz]$")
+            list(POP_FRONT ARGN level)
+            string(APPEND fixture "_${level}")
+            string(APPEND output_prefix "-${level}")
+            list(PREPEND ARGN "-${level}")
+        elseif(ARGN)
             string(APPEND fixture "_control")
             string(APPEND output_prefix "-control")
         endif()
-        set(edge_labels "check.runtime;backend.native;${features};opt.O2")
+        string(JOIN " " edge_flags ${ARGN})
+        set(edge_labels "check.runtime;backend.native;${features};opt.${level}")
         add_test(NAME cross_runtime_${fixture}_host
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
@@ -17951,7 +17958,7 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
                     -DLD=$<TARGET_FILE:cross_ld> -DSOURCE=${edge_source}
-                    "-DFLAGS=${ARGN}" -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-aarch64
+                    "-DFLAGS=${edge_flags}" -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-aarch64
                     -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
         set_tests_properties(cross_runtime_${fixture}_aarch64 PROPERTIES
             LABELS "${edge_labels};arch.aarch64;endian.little"
@@ -17987,7 +17994,7 @@ if(BUILD_TESTING)
                     -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${edge_source}
                     -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
                     -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
-                    "-DEXTRA_FLAGS=${ARGN}" -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-mips64-n64
+                    "-DEXTRA_FLAGS=${edge_flags}" -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-mips64-n64
                     -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
         set_tests_properties(cross_runtime_${fixture}_mips64_n64 PROPERTIES
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
@@ -18281,6 +18288,23 @@ if(BUILD_TESTING)
         LABELS check.codegen middle backend.native feature.optimization feature.profile
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.x"
              "${CMAKE_SOURCE_DIR}/test/middle/usual_targets.prof")
+    foreach(level O0 Og O1 O2 O3 Os Oz)
+        add_native_matrix_runtime(record_joins record-joins middle
+            "middle;feature.optimization;feature.sra;feature.records" ${level} -fno-eval-calls)
+        add_test(NAME cross_runtime_record_joins_${level}_powerpc
+            COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/programs.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> x ${level}
+                    "${CMAKE_CURRENT_BINARY_DIR}/record-joins-${level}-powerpc" middle/record_joins.x)
+        set_tests_properties(cross_runtime_record_joins_${level}_powerpc PROPERTIES
+            LABELS "check.runtime;arch.powerpc;endian.big;backend.native;middle;feature.records;feature.optimization;feature.sra;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping:")
+    endforeach()
+    add_native_matrix_runtime(record_joins record-joins middle
+        "middle;feature.optimization;feature.sra;feature.records" -fno-tree-sra -fno-eval-calls)
+    cross_target_tests(cross_record_joins_codegen "${CMAKE_SOURCE_DIR}/test/middle/record_joins.py"
+        ARCHS mips aarch64 x86_64 powerpc
+        LABELS check.codegen middle backend.native feature.optimization feature.records feature.sra
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/record_joins.x")
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
     cross_target_tests(cross_member_ranges_codegen "${CMAKE_SOURCE_DIR}/test/middle/member_ranges_codegen.py"
         ARCHS mips aarch64 x86_64

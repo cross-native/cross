@@ -364,6 +364,9 @@ bool expand_memory_intrinsics(ManagedFunction& function, hir::Module& module,
                               MemoryExpansion mode = MemoryExpansion::Codegen,
                               std::span<const sample::BlockCount> counts = {});
 
+// Whether a phi of the function joins records.
+[[nodiscard]] bool joins_records(const ManagedFunction& function, const hir::Module& module);
+
 // Copies the records that only stores consume as units, without the
 // temporary that holds a record value (-ftree-sra).
 bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
