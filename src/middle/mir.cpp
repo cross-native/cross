@@ -38614,24 +38614,6 @@ std::optional<ValueId> slp_divide(const ManagedFunction& function, const hir::Mo
     return search(search, root, 0) ? found : std::nullopt;
 }
 
-bool slp_depends_on(const ManagedFunction& function,
-                    const std::vector<std::optional<BlockId>>& definitions,
-                    BlockId block, ValueId root, ValueId possible_dependency,
-                    unsigned depth = 0) {
-    if (root == possible_dependency) return true;
-    if (depth >= 64 || root.value >= definitions.size() ||
-        !definitions[root.value] || *definitions[root.value] != block) {
-        return false;
-    }
-    return std::any_of(
-        function.values[root.value].operands.begin(),
-        function.values[root.value].operands.end(),
-        [&](ValueId operand) {
-            return slp_depends_on(function, definitions, block, operand,
-                                  possible_dependency, depth + 1U);
-        });
-}
-
 SlpTree build_slp_tree(
     const ManagedFunction& function, const hir::Module& hir_module,
     const std::vector<std::optional<BlockId>>& definitions,
@@ -39110,10 +39092,37 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     const bool scalar_lane = extract_pair && extract_pair->size() == 1;
 
     const auto definitions = value_definition_blocks(function);
+    std::vector<bool> seen(definitions.size());
+    std::vector<ValueId> pending;
     std::unordered_set<std::uint32_t> claimed;
     bool changed = false;
     for (auto& block : function.blocks) {
         if (only && block.id != *only) continue;
+        // Check each value once, even when a shared subexpression has
+        // exponentially many paths to it. Breadth-first order reaches
+        // each operand at its shallowest depth within the search limit.
+        const auto depends_on = [&](ValueId root, ValueId dependency) {
+            for (const auto id : pending) seen[id.value] = false;
+            pending.clear();
+            if (root == dependency) return true;
+            if (root.value >= definitions.size() || definitions[root.value] != block.id) return false;
+            pending.push_back(root);
+            seen[root.value] = true;
+            std::size_t begin = 0;
+            for (unsigned depth = 0; depth < 64 && begin < pending.size(); ++depth) {
+                const auto end = pending.size();
+                for (; begin < end; ++begin) {
+                    for (const auto operand : function.values[pending[begin].value].operands) {
+                        if (operand == dependency) return true;
+                        if (operand.value >= definitions.size() || seen[operand.value] ||
+                            definitions[operand.value] != block.id) continue;
+                        seen[operand.value] = true;
+                        pending.push_back(operand);
+                    }
+                }
+            }
+            return false;
+        };
         const auto inner = forest.innermost_loop(block.id);
         const auto* loop = scalar_lane && inner && options.move_loop_invariants &&
                 forest.loops()[*inner].preheader ? &forest.loops()[*inner] : nullptr;
@@ -39160,8 +39169,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                         slp_shape(function, hir_module, definitions, block.id, *candidate, claimed) != shape)
                         continue;
                     const bool dependent = std::ranges::any_of(roots, [&](ValueId prior) {
-                        return slp_depends_on(function, definitions, block.id, prior, *candidate) ||
-                               slp_depends_on(function, definitions, block.id, *candidate, prior);
+                        return depends_on(prior, *candidate) || depends_on(*candidate, prior);
                     });
                     if (dependent) continue;
                     ++matches;
