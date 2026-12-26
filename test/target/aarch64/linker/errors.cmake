@@ -85,6 +85,11 @@ link_fails(ldst16 "${head}\tldrh w0, [x1, :lo12:odd]\n\t.data\n\t.p2align 4\n\t.
            "R_AARCH64_LDST16_ABS_LO12_NC against 'odd': 0x[0-9a-f]*1 is not a multiple of 2")
 link_fails(branch_target "${head}\tbl odd\n\t.section .far,\"ax\"\n\t.p2align 4\n\t.byte 0, 0\n\t.globl odd\nodd:\n\tret\n" "${text}"
            "branch_target\\.o:\\(\\.text\\+0x0\\): R_AARCH64_CALL26 against 'odd': 0x[0-9a-f]+ is not a multiple of 4")
+# A veneer itself is aligned even when the original destination is not.
+link_fails(far_call "${head}\tbl target+2\n\t.section .far,\"ax\"\n\t.globl target\ntarget:\n\tret\n"
+           "${text};${far}0x50080000" "R_AARCH64_CALL26 against 'target': 0x50080002 is not a multiple of 4")
+link_fails(far_jump "${head}\tb target+2\n\t.section .far,\"ax\"\n\t.globl target\ntarget:\n\tret\n"
+           "${text};${far}0x200000000" "R_AARCH64_JUMP26 against 'target': 0x200000002 is not a multiple of 4")
 link_fails(tls_ldst64 "${head}\tldr x0, [x1, :tprel_lo12_nc:odd]\n\t.section .tdata,\"awT\",@progbits\n\t.word 0\n\t.globl odd\nodd:\n\t.xword 0\n"
            "${text}" "R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC against 'odd': 0x14 is not a multiple of 8")
 

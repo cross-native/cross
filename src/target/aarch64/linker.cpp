@@ -779,6 +779,7 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
             // A branch to an undefined weak symbol goes to the next
             // instruction (ld.lld).
             auto target = symbol.undefined ? p + (branch ? 4U : 0U) + static_cast<std::uint64_t>(addend) : s_a;
+            if (!check_aligned(target, 4)) continue;
             if (branch26(type) && !branch_reaches(target, p)) {
                 if (const auto veneer = veneer_address(context, relocation)) target = *veneer;
             }
