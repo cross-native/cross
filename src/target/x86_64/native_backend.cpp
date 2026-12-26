@@ -13830,7 +13830,15 @@ private:
                     continue;
                 }
                 const auto bits = instruction.uses.front().mode.bits;
-                const auto& immediate = *constants[constant.id];
+                auto immediate = *constants[constant.id];
+                // Loop bounds can retain a promoted constant such as
+                // 0xffffffff for a signed word comparison against -1.
+                // Encode the same bits as the register form would read.
+                if ((bits == 8 || bits == 16) && immediate.mode.bits > bits &&
+                    has_property(instruction.opcode, OpcodeProperty::Comparison)) {
+                    immediate.value &= (std::uint64_t{1} << bits) - 1;
+                    immediate.mode = instruction.uses.front().mode;
+                }
                 // Unsigned comparisons at the signed boundary are just sign
                 // tests.  Besides selecting the shorter TEST/Jcc form later,
                 // canonicalizing here removes an otherwise unencodable i64

@@ -10,7 +10,9 @@ struct Fields {
     uint32_t value;
     int32_t step;
 };
+struct Row { uint32_t tag, words[11]; };
 extern "C" {
+uint32_t descending(Row*, uint32_t, uint32_t);
 void add_word(int16_t*, int16_t);
 int16_t sum_word(int16_t*, int16_t);
 int old_word(int16_t*, int16_t);
@@ -83,6 +85,13 @@ void wide_literal(Fields*);
 }
 
 int main() {
+    Row rows[4] = {};
+    for (unsigned i = 0; i < 4; ++i) rows[i].tag = 11 * i;
+    for (unsigned n = 0; n < 16; ++n) {
+        unsigned expected = 17;
+        for (unsigned i = n % 4; i; --i) expected += n * (expected + rows[i].tag);
+        assert(descending(rows, n, 17) == expected);
+    }
     int16_t total = -241;
     add_word(&total, 314);
     assert(total == 73);

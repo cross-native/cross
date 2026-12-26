@@ -191,6 +191,16 @@ global i32 stack_cmp(i32 n) {
     return n == 31;
 }
 
+// The descending loop's guard may compare a word with a promoted -1.
+struct Row { u32 tag; u32 words[11]; };
+global u32 descending(struct Row* p, u32 n, u32 base) {
+    i16 limit = (i16)(n & 3u32);
+    for (i16 i = (i16)(limit - 1); i >= 0; --i) {
+        base += n * (base + p[i + 1].tag);
+    }
+    return base;
+}
+
 global i32 signed_below(in i8 *p) { return (i32)*p < -37; }
 global i32 above_byte(in i8 *p) { return (i32)*p < 154; }
 global i32 above_word(in i16 *p) { return (i32)*p > 700; }
