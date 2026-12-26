@@ -46,6 +46,7 @@ typedef u32 (*wp_step)(in u32);
 [[abi(WP_ABI)]] global u32 wp_explicit(in u32 value) { return value; }
 
 #ifdef WP_HOST
+global u32 wp_jump_target(u32 value) { return value * 3u32 + 7u32; }
 global u32 wp_manual(in u32 value "ecx") -> "eax" { return value; }
 [[naked]] global void wp_raw() { $::_ret(); }
 #endif

@@ -1689,6 +1689,8 @@ void internalize_whole_program(
                 if (value.rare->patch_initial_address) reference_address(*value.rare->patch_initial_address);
             }
         }
+        for (const auto id : raw.function_references)
+            reference(module.function({id}));
         for (const auto id : raw.object_references)
             reference_object({id});
         for (const auto id : raw.object_definitions)

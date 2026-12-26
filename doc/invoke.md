@@ -183,7 +183,8 @@ and later suffixes as unmangled link names. See [Object formats](targets.md#obje
 for the table layout.
 
 The default entry `_start` and references between groups keep external
-linkage and a fixed ABI. Export any other entry selected by a linker
+linkage and a fixed ABI. This includes direct jumps from naked functions
+in another group. Export any other entry selected by a linker
 script or `ld -e`. Taking a function's address fixes its ABI but permits
 local binding. An object whose address escapes can also bind locally.
 Its storage survives while observable. A removed reference need not
