@@ -1518,7 +1518,8 @@ rows. Each `field` block writes one value:
 | `address` | text | `absolute` | For `start` and `end`: `absolute`, or `pc_relative`, the address minus the field's own address. |
 
 - `start` and `end` are the address of the row's first instruction and the
-  address after its last, and `length` is their difference.
+  address after its last. Both address fields require `scale = 1`. The
+  `length` field is their difference and may be scaled.
 - `cfa_register` is the index in `cfa_registers` of the register the CFA is
   based on, and `cfa_offset` the CFA minus that register's value.
 - `frame_register` is the index in `frame_registers` of the frame register,
@@ -2585,7 +2586,7 @@ address_space "arena32" {
 
 | Property | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `bits` | integer | none | Required: the stored width, at most the target's pointer width. |
+| `bits` | integer | none | Required: 8, 16, 32, or 64 bits, at most the target's pointer width. |
 | `base` | integer | `0` | A constant base address. |
 | `base_object` | text | none | The link name of a `global` object of pointer type that holds the base at run time; it excludes `base`. |
 | `byte_order` | text | the target's | `big` or `little`: the order of the stored pointer's bytes. |

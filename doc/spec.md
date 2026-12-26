@@ -3346,7 +3346,8 @@ global i32 app::start() [[link_name("_start")]];
 global i32 c::puts(in const u8 *s) [[link_name("puts")]];
 ```
 
-`link_name` is permitted only on `global` or unresolved external entities.
+`link_name` names a `global` or unresolved external entity, or the file-local
+symbol of a `static` function or object. It does not change linkage.
 Its string must be nonempty and exactly representable by the selected object
 format. Two different Cross entities in one compilation group shall not select
 the same link name.
@@ -4176,6 +4177,8 @@ function also travel where the ABI places them. Callers follow this interface
 and the ABI's stack contract, and a call keeps every register outside the
 interface and the `clobber` contract, except for the additional clobbers of
 a [second return](#user-defined-non-local-control-and-frame-inspection).
+Preservation applies to the ABI's register view. The stack pointer and a
+frame pointer in use as such are preserved in full.
 In the body, a parameter that one
 register holds in a mode of its type's width names that register like a
 hard-bound register object. Any other parameter, such as a record, a channel
@@ -4821,7 +4824,7 @@ The following object, type, and symbol attributes are normative:
 | `exhaustive` | On a structure definition: a brace initializer of the structure must initialize each member other than an unnamed bit-field. |
 | `thread_local` | Gives a static-duration object thread-local storage. |
 | `tls_model("model")` | Selects a target TLS model for a thread-local entity. |
-| `link_name("name")` | Replaces the default link name of a global function, object, or label. |
+| `link_name("name")` | Names a function, object, or global label. A `static` function or object keeps local linkage. |
 | `maybe_unused` | On a function, an object, a local variable, or a parameter: the entity may be unused, and no warning says that it is. |
 
 `section`, symbol binding, aliasing, visibility, retention, TLS, and `noinit`
@@ -5205,12 +5208,9 @@ implementation-internal symbol names, and debugging information use that
 spelling, never a path the compiler resolved, and record `.` as the
 compilation directory. Source units of separate commands with the same
 identity have the same implementation-internal names, including the link
-names of `global` entities named with `$::meta::gensym`. Within a source
-unit and section, definitions are emitted in definition order, and source
-units in command-line order, so adding a definition to one source unit
-changes no other unit's symbols or the layout of its definitions, apart from
-the effects of group-wide optimization such as inlining and cloning; a later
-unit's position within a shared section may move.
+names of `global` entities named with `$::meta::gensym`. For fixed inputs and options, source-unit identity and emission order
+are deterministic. Units follow command-line order. The offsets of symbols
+in shared sections may change when any input changes.
 
 The inputs of one `cc` command form one compilation group, unless the command
 names groups (see “`cc`: Cross compiler driver”): then the inputs of each

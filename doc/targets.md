@@ -877,7 +877,9 @@ R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
 doubleword multiply or divide. The compiler expands doubleword arithmetic
 that needs those instructions into inline word operations. The entry has no
 FPU: the R5900's single-precision FPU, which has no infinities, NaNs, or
-denormals and rounds toward zero, is not modeled. MIPS-3D, MSA, MDMX,
+denormals and rounds toward zero, is not modeled. A feature option such as
+`-mhard-float` asserts what the machine provides and does not change what
+its FPU computes. MIPS-3D, MSA, MDMX,
 paired single, and SmartMIPS are not modeled. Release 3 and 5 CPUs
 produce Release 2 code and objects.
 

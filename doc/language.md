@@ -354,7 +354,8 @@ such as `.bss`, unless `-fzero-init-in-data` keeps them with the initialized
 data.
 Exported names are the qualified source names (`net::send`) unless
 `-mmangling` selects another encoding or `[[link_name("send")]]` gives an exact
-spelling. With `-fwhole-program`, eligible `global` definitions become
+spelling. On a `static` function or object, `link_name` names the file-local
+symbol without exporting it. With `-fwhole-program`, eligible `global` definitions become
 private. Mark an interface used by outside objects with
 `[[export]]` or supply its link name in a
 [whole-program export file](invoke.md#whole-program-compilation).

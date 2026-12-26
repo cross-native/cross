@@ -81,3 +81,16 @@ file(READ instrumented.s instrumented)
 if(NOT inherited STREQUAL explicit OR inherited STREQUAL instrumented)
     message(FATAL_ERROR "unexpected bounds instrumentation\n${inherited}\n${explicit}\n${instrumented}")
 endif()
+
+check(local_names "" [=[
+[[used, link_name("localData")]] static i32 value = 7;
+[[used, noinline, link_name("localFunc")]] static i32 read() { return value; }
+global i32 callLocal() { return read(); }
+]=])
+file(READ local_names.s local_names)
+foreach(symbol localData localFunc)
+    if(NOT local_names MATCHES "${symbol}:" OR
+       local_names MATCHES "[.](globl|global|weak)[ \t]+${symbol}([^a-zA-Z0-9_]|$)")
+        message(FATAL_ERROR "expected local symbol ${symbol}\n${local_names}")
+    endif()
+endforeach()
