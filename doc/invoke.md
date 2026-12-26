@@ -328,7 +328,8 @@ fixed ABI endpoint.
 `-fcheck-machine-writes` audits register writes in managed AArch64, MIPS,
 and x86-64 code against Machine IR definitions and clobbers. It diagnoses
 undeclared writes outside compiler-owned or reserved storage and is
-disabled by default.
+disabled by default. On x86-64 it also diagnoses an operation whose
+expansion overwrites a register that holds another value.
 
 ## Optimization
 

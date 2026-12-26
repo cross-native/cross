@@ -1096,6 +1096,72 @@ std::optional<std::size_t> register_unit(const machine::Function& function,
     return std::nullopt;
 }
 
+// For -fcheck-machine-writes: the steps that replace an operation may only
+// write registers that hold no other value past it. Call step before each
+// operation of a block and after the last. A fused condition reads flags
+// that its producer does not declare, and a pair names only one half.
+class ExpansionAudit {
+public:
+    ExpansionAudit(const machine::Function& function, const CompilerOptions& options, Diagnostics& diagnostics)
+        : function_(function), diagnostics_(diagnostics) {
+        if (resolved_bool(options, "f.check-machine-writes"))
+            live_ = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
+    }
+
+    void enter(const machine::Block& block) {
+        held_.clear();
+        names_.clear();
+        locations_.clear();
+        next_ = mark_ = 0;
+        if (!live_) return;
+        held_.resize(block.instructions.size());
+        for (const auto& op : block.instructions) {
+            names_.push_back(op.opcode);
+            locations_.push_back(op.location);
+        }
+        const auto unit = [&](machine::Register reg) { return register_unit(function_, reg); };
+        native::walk_liveness(block, live_->blocks[live_->index(block.id)], unit, phi_instruction,
+            [&](std::size_t index, const native::LiveSet&, const native::LiveSet& after) {
+                const auto& defs = block.instructions[index].defs;
+                if (std::ranges::any_of(defs, [&](const auto& def) {
+                        return def.mode.bits > 64 && def.kind == machine::RegisterKind::Virtual &&
+                               function_.virtual_register_classes[def.id] != machine::VirtualRegisterClass::Vector;
+                    })) return;
+                held_[index] = after;
+                held_[index].erase(flags_storage.value);
+                for (const auto def : defs)
+                    if (const auto id = unit(def)) held_[index].erase(*id);
+            });
+    }
+
+    void step(std::span<const machine::Instruction> code) {
+        if (!live_) return;
+        for (; next_ && mark_ < code.size(); ++mark_) {
+            const auto check = [&](machine::Register reg) {
+                const auto id = register_unit(function_, reg);
+                if (!id || !held_[next_ - 1].contains(*id)) return;
+                const auto* view = canonical_storage_view({static_cast<std::uint32_t>(*id)});
+                diagnostics_.error(locations_[next_ - 1], "expansion of '" +
+                    std::string(opcode_name(names_[next_ - 1])) + "' overwrites the live register " +
+                    std::string(view->name));
+            };
+            std::ranges::for_each(code[mark_].defs, check);
+            std::ranges::for_each(code[mark_].clobbers, check);
+        }
+        mark_ = code.size();
+        ++next_;
+    }
+
+private:
+    const machine::Function& function_;
+    Diagnostics& diagnostics_;
+    std::optional<native::MachineLiveness> live_;
+    std::vector<native::LiveSet> held_;
+    std::vector<machine::TargetOpcodeId> names_;
+    std::vector<SourceLocation> locations_;
+    std::size_t next_{}, mark_{};
+};
+
 bool reads_unit(const machine::Function& function, const machine::Instruction& inst,
                 std::size_t unit) {
     return std::ranges::any_of(inst.uses, [&](auto reg) {
@@ -22696,8 +22762,13 @@ private:
                     (shape->value != 64 && subtarget_.has_feature(Feature::Avx2)));
             }
             if (!subtarget_.has_feature(Feature::Avx2)) return false;
-            if (code == O::Vextract)
-                return op.operands.size() >= 2 && std::holds_alternative<machine::ImmediateOperand>(op.operands[1]);
+            if (code == O::Vextract) {
+                // XMM2 takes an upper part, and an integer lane to shift.
+                const auto* lane = op.operands.size() >= 2
+                    ? std::get_if<machine::ImmediateOperand>(&op.operands[1]) : nullptr;
+                const auto shape = vector_shape(op);
+                return lane && lane->value < (shape.floating ? 128U / shape.element_bits : 1U);
+            }
             return code == O::VandNot || code == O::VsignMask || code == O::Vsplat ||
                 code == O::VsplatConstant || code == O::Vbswap16 || code == O::Vbswap16Mask ||
                 code == O::Vselect || code == O::VselectSign || has_property(code, OpcodeProperty::Reduction);
@@ -24006,10 +24077,13 @@ private:
             }
             return id;
         };
+        ExpansionAudit audit(current_, options_, diagnostics_);
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
+            audit.enter(block);
             for (auto& operation : block.instructions) {
+                audit.step(code);
                 const auto start = code.size();
                 SimdSelection selection(current_, subtarget_, options_, homes, operation, code,
                                         &next_local_label, comparison_mask_);
@@ -24189,6 +24263,7 @@ private:
                     }
                 }
             }
+            audit.step(code);
             block.instructions = std::move(code);
         }
     }
@@ -28690,14 +28765,17 @@ private:
                 offsets.emplace(add, trunc);
             }
         }
+        ExpansionAudit audit(function, options_, diagnostics_);
         for (auto& block : function.blocks) {
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
+            audit.enter(block);
             std::unordered_map<std::uint32_t, std::uint32_t> bounds;
             const auto early_tests = plan_early_select_tests(function, block);
             std::vector<bool> moved(block.instructions.size());
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 const auto& operation = block.instructions[index];
+                audit.step(code);
                 if (const auto* test = early_tests[index]) {
                     moved[static_cast<std::size_t>(test - block.instructions.data())] = true;
                     auto& hoisted = code.emplace_back(*test);
@@ -28728,6 +28806,7 @@ private:
                     debug_result(function, operation, std::span(code).subspan(first));
                 }
             }
+            audit.step(code);
             block.instructions = std::move(code);
         }
         native::discard_debug_values(function, elided);
@@ -28773,11 +28852,14 @@ private:
                 }
             }
         }
+        ExpansionAudit audit(function, options_, diagnostics_);
         for (const auto id : function.layout) {
             auto& block = *std::ranges::find(function.blocks, id, &machine::Block::id);
             std::vector<machine::Instruction> code;
             code.reserve(block.instructions.size());
+            audit.enter(block);
             for (const auto& op : block.instructions) {
+                audit.step(code);
                 if (op.opcode == Opcode::Patch) {
                     const bool first = op.patch && selected_patch_cells_.insert(op.patch->identity).second;
                     SimdSelection(function, subtarget_, options_, homes, op, code).patch_cell(first, diagnostics_);
@@ -28799,8 +28881,8 @@ private:
                     debug_result(function, op, std::span(code).subspan(count));
                 }
             }
+            audit.step(code);
             block.instructions = std::move(code);
-
         }
     }
 
