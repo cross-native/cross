@@ -3324,6 +3324,19 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.frame;profile.n64;isa.mips64;endian.big;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(endian big little)
+        set(name cross_mips_unread_scratches_${endian})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/unread_scratches.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld -DN64_ENDIAN=${endian}
+            "-DEXTRA_FLAGS=-Os -march=mips64r2 -fno-tree-dce -fno-machine-combine -fno-machine-dce -fno-schedule-insns"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.scheduling;profile.n64;isa.mips64r2;endian.${endian};opt.Os"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_mips_frame_offsets_codegen COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DCASE=codegen -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-offsets
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/frame_offsets.cmake")

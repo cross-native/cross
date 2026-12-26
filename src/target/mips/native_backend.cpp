@@ -23673,8 +23673,9 @@ private:
         {
             // Per key, the last instruction that defined it, those that
             // read that value, and those that clobbered it since. A clobber
-            // follows the value's reads and precedes the next definition;
-            // clobbers need no order among themselves.
+            // follows the value's reads, or the definition of one that
+            // nothing reads, and precedes the next definition; clobbers
+            // need no order among themselves.
             std::unordered_map<std::uint32_t, std::size_t> writer;
             std::unordered_map<std::uint32_t, std::vector<std::size_t>> reading;
             std::unordered_map<std::uint32_t, std::vector<std::size_t>>
@@ -23775,6 +23776,8 @@ private:
                         continue;
                     }
                     follow(reading[key]);
+                    if (const auto found = writer.find(key); found != writer.end() && reading[key].empty())
+                        earlier[node].push_back(found->second);
                     clobbering[key].push_back(node);
                 }
                 // The return-address load accesses its private slot.
