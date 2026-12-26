@@ -6095,7 +6095,7 @@ if(BUILD_TESTING)
                     -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/slot_scratches.x
                     -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-slot-scratches-${level}
-                    -DEXPECTED=P "-DCC_FLAGS=-${level}"
+                    -DEXPECTED=P "-DCC_FLAGS=-${level};-fcheck-machine-writes"
                     -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_mips_slot_scratches_${level} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${level}"
@@ -6110,7 +6110,7 @@ if(BUILD_TESTING)
                     -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld
                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-distant-compare-${order}
                     -DN64_ENDIAN=${order} -DRUNTIME_TIMEOUT=60
-                    "-DEXTRA_FLAGS=-Os -march=mips64r2"
+                    "-DEXTRA_FLAGS=-Os -march=mips64r2 -fcheck-machine-writes"
                     -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
         set_tests_properties(cross_mips_distant_compare_${order} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;profile.n64;isa.mips64;endian.${order};opt.Os"
@@ -14042,7 +14042,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/conversion-scratches-${conversion_cpu}
                 -DMIPS_CPUS=${conversion_cpu} "-DMIPS_ENDIANS=b;l"
                 -DQEMU_CPU=${conversion_qemu} -DEXPECTED=P
-                "-DCC_FLAGS=-Os;-fno-eval-calls;-fno-tree-bit-ccp;-mabi=o32;-ffixed-s0;-ffixed-s1;-ffixed-s2;-ffixed-s3;-ffixed-s4;-ffixed-s5;-ffixed-s6;-ffixed-s7"
+                "-DCC_FLAGS=-Os;-fno-eval-calls;-fno-tree-bit-ccp;-fcheck-machine-writes;-mabi=o32;-ffixed-s0;-ffixed-s1;-ffixed-s2;-ffixed-s3;-ffixed-s4;-ffixed-s5;-ffixed-s6;-ffixed-s7"
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.floating;isa.${conversion_cpu};profile.o32;endian.big;endian.little;opt.Os"

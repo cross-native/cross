@@ -1339,6 +1339,7 @@ private:
     void print_final_layout(const machine::Function& function, const BlockTransfers& layout);
 
     void select_data_words(const machine::Function&, const BlockTransfers&);
+    void audit_expansions(const machine::Function& function, const BlockTransfers& layout) const;
     bool issue_data_words(const machine::Function&, const machine::Instruction&);
 
     const mir::ManagedModule& managed_;

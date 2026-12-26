@@ -296,7 +296,7 @@ an error. MIPS can use other general registers for expansion.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-fcheck-machine-writes` | off | Audit managed AArch64, MIPS and x86-64 register writes. Diagnose undeclared writes outside reserved or compiler-owned storage and, on x86-64, instruction sequences that overwrite another live value. |
+| `-fcheck-machine-writes` | off | Audit managed AArch64, MIPS and x86-64 register writes. Diagnose undeclared writes outside reserved or compiler-owned storage and, on MIPS and x86-64, instruction sequences that overwrite another live value. |
 
 ## Optimization
 

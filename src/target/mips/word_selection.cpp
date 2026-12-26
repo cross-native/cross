@@ -1164,6 +1164,62 @@ void FunctionPlanner::select_data_words(const machine::Function& function,
     plan_.frame_active = active;
 }
 
+// For -fcheck-machine-writes: the words that replace an operation may only
+// write registers that hold no other value past it.
+void FunctionPlanner::audit_expansions(const machine::Function& function, const BlockTransfers& layout) const {
+    if (!resolved_bool(options_, "f.check-machine-writes")) return;
+    const auto live = native::unit_liveness(function, PhysicalSet{}.size(), phi_instruction, true);
+    const auto unit = [&](machine::Register reg) -> std::optional<std::size_t> {
+        if (reg.kind == machine::RegisterKind::Physical) return reg.id;
+        const auto storage = machine::storage_register(function, reg.id);
+        return storage ? std::optional<std::size_t>{storage->value} : std::nullopt;
+    };
+    // HI and LO have tokens of their own.
+    const auto written = [&](machine::Register reg) {
+        const auto id = unit(reg);
+        return id && *id < PhysicalSet{}.size() ? physical_registers(function, reg) : PhysicalSet{};
+    };
+    for (const auto id : layout.emitted_blocks) {
+        const auto& block = function.blocks[id.value];
+        const auto& plan = layout.block(id);
+        std::vector<PhysicalSet> after(block.instructions.size());
+        native::walk_liveness(block, live.blocks[live.index(id)], unit, phi_instruction,
+            [&](std::size_t index, const native::LiveSet&, const native::LiveSet& set) {
+                set.each([&](std::size_t reg) { if (reg < after[index].size()) after[index].set(reg); });
+                after[index].reset(0).reset(29);
+            });
+        for (std::size_t index = 0; index < after.size(); ++index) {
+            const auto& value = block.instructions[index];
+            if (plan.moved.contains(index)) continue;
+            const auto program = plan.programs.find(index);
+            // One diamond can form several selects.
+            const auto count = program == plan.programs.end() ? 1 : program->second.consumed;
+            auto held = after[index + count - 1];
+            for (auto i = index; i < index + count; ++i)
+                for (const auto def : block.instructions[i].defs) held &= ~written(def);
+            const auto check = [&](const machine::Instruction& word) {
+                for (const auto* list : {&word.defs, &word.clobbers}) for (const auto reg : *list) {
+                    const auto lost = written(reg) & held;
+                    if (lost.none()) continue;
+                    const auto first = static_cast<std::uint32_t>(lost._Find_first());
+                    diagnostics_.error(value.location, "expansion of '" + std::string(opcode_name(value.opcode)) +
+                        "' overwrites the live register " + (first == fcc0.value ? std::string("fcc0") :
+                            std::string(first < fpr_physical_base ? gpr_name({first}) : fpr_name({first}))));
+                }
+            };
+            if (program != plan.programs.end()) {
+                for (const auto& step : program->second.selected) {
+                    check(step);
+                    if (step.delay_slot) check(*step.delay_slot);
+                }
+            } else if (const auto data = plan_.data.find(&value); data != plan_.data.end()) {
+                std::ranges::for_each(data->second, check);
+            }
+            index += count - 1;
+        }
+    }
+}
+
 bool FunctionPlanner::issue_data_words(const machine::Function& function, const machine::Instruction& value) {
     const auto found = plan_.data.find(&value);
     if (found == plan_.data.end()) return false;
