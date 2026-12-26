@@ -2415,7 +2415,7 @@ if(BUILD_TESTING)
     cross_component(cross_machine_transform_test)
 
     cross_target_tests(cross_register_reservations "${CMAKE_SOURCE_DIR}/test/backend/native/register_reservations.cmake"
-        ARCHS aarch64 mips x86_64
+        ARCHS aarch64 mips powerpc x86_64
         LABELS check.compile feature.model feature.register-allocation
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>)
 

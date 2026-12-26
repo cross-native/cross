@@ -141,7 +141,7 @@ private:
         const auto get = [&](unsigned n) { return std::get<machine::ImmediateOperand>(i.operands[n]).value; };
         const auto bytes = static_cast<unsigned>(get(1));
         const auto align = std::max(16U, static_cast<unsigned>(get(2)));
-        const auto sp = hard(stack_pointer), a = hard(12), b = hard(11);
+        const auto sp = hard(stack_pointer), a = i.clobbers[2], b = i.clobbers[1];
         const auto bound = i.uses[0];
         const auto to = i.defs[0];
         const auto reg = native::register_operand;

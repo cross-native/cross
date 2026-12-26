@@ -619,7 +619,26 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
             instruction.operands.push_back(immediate_operand(item.integer));
             instruction.operands.push_back(immediate_operand(item.integer_high));
             instruction.operands.push_back(immediate_operand(is_signed_integer(hir_, value(item.operands.front()).type)));
-            for (const auto unit : facts_.allocation_scratch)
+            // Stack allocation uses two general temporaries. Keep the
+            // chosen pair on the pseudo so expansion sees the same units
+            // as allocation, including any replacements for fixed GPRs.
+            const auto file = register_file(*abi_);
+            const auto gpr = *file.class_for(machine::VirtualRegisterClass::Integer, word_bits_);
+            auto scratch = facts_.allocation_scratch;
+            for (auto& unit : std::span(scratch).first(2)) {
+                if (!file.reserved.contains(unit)) continue;
+                const auto& order = file.classes[gpr].order;
+                const auto free = std::ranges::find_if(order, [&](auto candidate) {
+                    return file.available(candidate) &&
+                        std::ranges::find(scratch, candidate.first) == scratch.end();
+                });
+                if (free == order.end()) {
+                    diagnostics_.error(item.location, "no free temporary for dynamic stack allocation");
+                    return;
+                }
+                unit = free->first;
+            }
+            for (const auto unit : scratch)
                 instruction.clobbers.push_back(hard_register(unit, word_bits_));
         }
         emit(std::move(instruction));

@@ -20,6 +20,31 @@ if(TEST_ARCH STREQUAL "aarch64")
         endif()
     endforeach()
 endif()
+if(TEST_ARCH STREQUAL "aarch64" OR TEST_ARCH STREQUAL "powerpc")
+    file(WRITE "${OUTPUT}/vla.x" [=[
+global u32 init(u32 n) {
+    volatile u32 a[n];
+    a[0] = n + 3;
+    a[n - 1] = n;
+    return a[0] + a[n - 1];
+}
+]=])
+    if(TEST_ARCH STREQUAL "aarch64")
+        set(fixed -ffixed-x16 -ffixed-x17)
+        set(reserved "[wx]1[67][, )\n]")
+    else()
+        set(fixed -ffixed-r11 -ffixed-r12)
+        set(reserved "%r1[12][, )\n]")
+    endif()
+    foreach(level O0 O2)
+        execute_process(COMMAND "${CC}" -target "${TEST_ARCH}-unknown-linux-gnu"
+                        -${level} ${fixed} -fcheck-machine-writes -S "${OUTPUT}/vla.x" -o -
+                        RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+        if(NOT status EQUAL 0 OR assembly MATCHES "${reserved}")
+            message(FATAL_ERROR "${TEST_ARCH} VLA used reserved storage: ${errors}")
+        endif()
+    endforeach()
+endif()
 set(targets_aarch64 aarch64-none-elf)
 set(targets_x86_64 x86_64-unknown-linux-gnu)
 set(targets_mips mips-unknown-elf)

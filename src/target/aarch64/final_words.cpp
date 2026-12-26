@@ -169,33 +169,33 @@ private:
         word(Opcode::VlaStart, {}, {}, {trap});
         const auto bound = reg(instruction, 0);
         const bool sign = imm(instruction, 3) != 0;
-        const auto x16 = gpr(16, 64);
-        const auto x17 = gpr(17, 64);
+        const auto base = instruction.clobbers[1];
+        const auto temp = instruction.clobbers[2];
         const auto sp = gpr(stack_pointer, 64);
         const auto to = instruction.defs.front();
-        if (bound.mode.bits <= 32 && sign) word(Opcode::Sxtw, {x16}, {bound}, {reg(bound)});
-        else move(gpr(16, bound.mode.bits <= 32 ? 32 : 64), bound);
-        word(Opcode::CmpImmediate, {flags_register()}, {x16}, {reg(x16), imm(0)});
+        if (bound.mode.bits <= 32 && sign) word(Opcode::Sxtw, {base}, {bound}, {reg(bound)});
+        else move(gpr(base.id, bound.mode.bits <= 32 ? 32 : 64), bound);
+        word(Opcode::CmpImmediate, {flags_register()}, {base}, {reg(base), imm(0)});
         word(Opcode::BCond, {}, {flags_register()},
              {imm(static_cast<unsigned>(sign ? Condition::Le : Condition::Eq)), trap});
-        materialize(x17, imm(instruction, 1));
-        binary(Opcode::Umulh, to, x16, x17);
+        materialize(temp, imm(instruction, 1));
+        binary(Opcode::Umulh, to, base, temp);
         word(Opcode::Cbnz, {}, {to}, {reg(to), trap});
-        binary(Opcode::Mul, x16, x16, x17);
-        move(x17, sp);
-        word(Opcode::Cmp, {flags_register()}, {x17, x16}, {reg(x17), reg(x16)});
+        binary(Opcode::Mul, base, base, temp);
+        move(temp, sp);
+        word(Opcode::Cmp, {flags_register()}, {temp, base}, {reg(temp), reg(base)});
         word(Opcode::BCond, {}, {flags_register()}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
-        binary(Opcode::Sub, x16, x17, x16);
+        binary(Opcode::Sub, base, temp, base);
         const auto outgoing_alignment = std::max(16U, function_.frame.outgoing_argument_alignment);
         const auto alignment = std::max<std::uint64_t>(outgoing_alignment, imm(instruction, 2));
-        word(Opcode::AndImmediate, {x16}, {x16}, {reg(x16), imm(~(alignment - 1U))});
+        word(Opcode::AndImmediate, {base}, {base}, {reg(base), imm(~(alignment - 1U))});
         const auto outgoing = function_.frame.outgoing_argument_size;
-        const auto bottom = outgoing != 0 ? x17 : x16;
+        const auto bottom = outgoing != 0 ? temp : base;
         if (outgoing != 0) {
-            materialize(x17, (outgoing + outgoing_alignment - 1U) & ~(outgoing_alignment - 1U));
-            word(Opcode::Cmp, {flags_register()}, {x16, x17}, {reg(x16), reg(x17)});
+            materialize(temp, (outgoing + outgoing_alignment - 1U) & ~(outgoing_alignment - 1U));
+            word(Opcode::Cmp, {flags_register()}, {base, temp}, {reg(base), reg(temp)});
             word(Opcode::BCond, {}, {flags_register()}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
-            binary(Opcode::Sub, x17, x16, x17);
+            binary(Opcode::Sub, temp, base, temp);
         }
         const auto loop = imm(stack_probe_label_bit | next_probe_++);
         const auto tail = imm(stack_probe_label_bit | next_probe_++);
@@ -236,7 +236,7 @@ private:
         word(Opcode::LocalLabel, {}, {}, {trap});
         word(Opcode::Brk, {}, {}, {imm(0)});
         word(Opcode::LocalLabel, {}, {}, {done});
-        move(to, x16);
+        move(to, base);
     }
 
     void branch(Instruction& instruction, bool inverted) override {

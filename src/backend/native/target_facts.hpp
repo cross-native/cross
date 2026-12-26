@@ -30,7 +30,8 @@ struct TargetFacts {
     // does.
     std::array<std::uint32_t, 2> branch_scratch{};
     std::vector<std::uint32_t> call_scratch;
-    // What an allocation of stack space overwrites besides its result.
+    // Stack allocation overwrites two general temporaries, followed by
+    // any fixed clobbers, in addition to SP and its result.
     std::vector<std::uint32_t> allocation_scratch;
     // Registers in which a function can return the final cells of its
     // parameters, best first.
