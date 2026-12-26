@@ -11,6 +11,10 @@ struct Fields {
     int32_t step;
 };
 extern "C" {
+int signed_below(int8_t*);
+int above_byte(int8_t*);
+int above_word(int16_t*);
+void add_three(int16_t*);
 int stack_test(int);
 int stack_cmp(int);
 extern uint32_t storage;
@@ -74,6 +78,15 @@ void wide_literal(Fields*);
 }
 
 int main() {
+    for (int n = -128; n < 128; ++n) {
+        auto byte = int8_t(n);
+        auto word = int16_t(n * 250);
+        assert(signed_below(&byte) == (n < -37));
+        assert(above_byte(&byte));
+        assert(above_word(&word) == (word > 700));
+        add_three(&word);
+        assert(word == n * 250 + 3);
+    }
     for (int n = -64; n <= 64; ++n) {
         assert(stack_test(n) == (n ? 45 : -2));
         assert(stack_cmp(n) == (n == 31));

@@ -28581,6 +28581,7 @@ private:
         std::optional<machine::Register> base;
         unsigned bits;
         std::size_t result;
+        bool sign_extended{};
     };
 
     static std::optional<IntegerLoad> integer_load(const machine::Function& function,
@@ -28610,6 +28611,10 @@ private:
                        (!std::holds_alternative<machine::SymbolOperand>(address) &&
                         !std::holds_alternative<machine::StackSlotOperand>(address)))) return {};
         const auto access = [&](unsigned bits) { return IntegerLoad{address, base, bits, *result}; };
+        if (load.opcode == Opcode::ScalarMovsbl || load.opcode == Opcode::SimdMovsbq)
+            return IntegerLoad{address, base, 8, *result, true};
+        if (load.opcode == Opcode::ScalarMovswl || load.opcode == Opcode::SimdMovswq)
+            return IntegerLoad{address, base, 16, *result, true};
         if (load.opcode == Opcode::FrameMovzbl || load.opcode == Opcode::SimdMovzbq) return access(8);
         if (load.opcode == Opcode::SimdMovzwl || load.opcode == Opcode::SimdMovzwq) return access(16);
         if (load.opcode == Opcode::SimdMovl) return access(32);
@@ -28998,7 +29003,7 @@ private:
     }
 
     static bool memory_compare(const IntegerLoad& input, const machine::Instruction& load,
-                               machine::Instruction& cmp) {
+                               machine::Instruction& cmp, machine::TargetOpcodeId reader) {
         if (cmp.operands.size() != 2 || cmp.may_load || cmp.may_store || cmp.patch ||
             cmp.has_side_effects) return false;
         const auto* rhs = std::get_if<machine::RegisterOperand>(&cmp.operands[1]);
@@ -29010,13 +29015,35 @@ private:
         auto& left = cmp.operands.front();
         const bool self = test && left == cmp.operands[1];
         const auto* imm = std::get_if<machine::ImmediateOperand>(&left);
-        // Narrowing CMP can change signed ordering. A wider TEST is safe
-        // only if its sign bit stays clear in both widths.
-        if (bits != input.bits && !(test && bits > input.bits && imm && input.bits < 64 &&
-                                    imm->value < (1ULL << (input.bits - 1)))) return false;
+        if (bits != input.bits) {
+            if (bits < input.bits || input.bits > 32 ||
+                (input.sign_extended && bits > load.defs.front().mode.bits)) return false;
+            if (test && imm) {
+                if (imm->value >= (1ULL << (input.bits - 1))) return false;
+            } else {
+                // Both extensions preserve unsigned order. Only sign
+                // extension also preserves signed order at the wider width.
+                using O = Opcode;
+                const bool ordered = reader == O::FlagsSlt || reader == O::FlagsSle ||
+                    reader == O::FlagsSgt || reader == O::FlagsSge;
+                if (!(ordered && input.sign_extended) && reader != O::FlagsEq && reader != O::FlagsNe &&
+                    reader != O::FlagsUlt && reader != O::FlagsUle && reader != O::FlagsUgt &&
+                    reader != O::FlagsUge) return false;
+                if (!self) {
+                    if (!imm || test) return false;
+                    const auto mask = (1ULL << input.bits) - 1;
+                    const auto low = imm->value & mask;
+                    const auto extended = input.sign_extended && low > mask / 2 ? low | ~mask : low;
+                    if (bits < 64 ? static_cast<std::uint32_t>(extended) != static_cast<std::uint32_t>(imm->value)
+                                  : extended != imm->value) return false;
+                    left = immediate_operand(low, 0, machine::i64);
+                    cmp.opcode = SimdSelection::compare_form(input.bits, false);
+                }
+            }
+        }
         if (self) {
             left = immediate_operand(0, 0, machine::i64);
-            cmp.opcode = SimdSelection::compare_form(bits, false);
+            cmp.opcode = SimdSelection::compare_form(input.bits, false);
         } else if (test) {
             cmp.opcode = SimdSelection::compare_form(input.bits, true);
         }
@@ -29091,7 +29118,8 @@ private:
             for (const auto operation : {O::Add, O::Sub, O::And, O::Or, O::Xor, O::Neg, O::Not,
                                          O::Shl, O::ShrS, O::ShrU}) {
                 if (alu.opcode != SimdSelection::alu_form(operation, width)) continue;
-                if (operation == O::ShrS && width != bits) return false;
+                if (width != bits && (operation == O::ShrS || (operation == O::ShrU && input->sign_extended)))
+                    return false;
                 if (operation == O::Shl || operation == O::ShrU || operation == O::ShrS) {
                     if (!optimizing_for_size(options_)) return false;
                     // A qword shift masks the count to six bits. Every
@@ -29307,7 +29335,9 @@ private:
                     }
                 } else if (const auto input = integer_load(function, code[i - 1]);
                            input && !after[i].contains(input->result) &&
-                           memory_compare(*input, code[i - 1], op)) {
+                           memory_compare(*input, code[i - 1], op,
+                               i + 1 < code.size() && !after[i + 1].contains(flags_storage.value)
+                                   ? code[i + 1].condition_predicate : machine::TargetOpcodeId{})) {
                     discard(i - 1);
                 } else if (const auto load = fold_loaded_operand(function, code, i, removed, after[i])) {
                     discard(*load);
