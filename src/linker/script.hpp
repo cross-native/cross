@@ -15,6 +15,8 @@
 
 namespace cross::linker::script {
 
+SourceLocation location_at(const SourceFile& file, std::size_t offset);
+
 // The GNU ld linker-script subset the linker accepts, as a syntax tree.
 
 struct SelectionName {

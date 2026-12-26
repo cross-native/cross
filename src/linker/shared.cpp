@@ -163,7 +163,9 @@ bool arm_plt_jump(std::span<std::uint8_t> code, std::uint64_t offset, std::uint6
 
 class VersionTokens {
 public:
-    explicit VersionTokens(std::string_view text) : rest_(text) { next(); }
+    explicit VersionTokens(const SourceFile& file) : file_(file), rest_(file.text) { next(); }
+
+    SourceLocation location() const { return script::location_at(file_, offset_); }
 
     std::string_view token() const { return token_; }
     bool good() const { return good_; }
@@ -187,6 +189,7 @@ private:
     void next() {
         for (;;) {
             while (!rest_.empty() && std::isspace(static_cast<unsigned char>(rest_.front()))) rest_.remove_prefix(1);
+            offset_ = file_.text.size() - rest_.size();
             if (rest_.starts_with('#')) {
                 const auto end = rest_.find('\n');
                 rest_.remove_prefix(std::min(rest_.size(), end));
@@ -194,7 +197,8 @@ private:
                 const auto end = rest_.find("*/", 2);
                 if (end == rest_.npos) {
                     good_ = false;
-                    rest_ = {};
+                    token_ = rest_ = {};
+                    return;
                 } else rest_.remove_prefix(end + 2);
             } else break;
         }
@@ -222,7 +226,9 @@ private:
         }
     }
 
+    const SourceFile& file_;
     std::string_view rest_, token_;
+    std::size_t offset_{};
     bool good_{true};
     bool quoted_{};
 };
@@ -321,18 +327,23 @@ bool Link::exported(const Symbol& symbol) const {
 
 bool Link::read_version_script() {
     if (!options_.version_script) return true;
-    const auto path = options_.version_script->string();
-    const auto fail = [&](std::string message) {
-        diagnostics_.command_error(path + ": " + message);
+    std::ifstream input(*options_.version_script);
+    if (!input) {
+        diagnostics_.file_error(options_.version_script->string(), "cannot read version script");
+        return false;
+    }
+    const SourceFile file(*options_.version_script,
+        std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()));
+    VersionTokens tokens(file);
+    const auto fail = [&](std::string message, SourceLocation where = {}) {
+        if (!tokens.good()) message = "unterminated comment or quote in version script";
+        diagnostics_.error(where.valid() && tokens.good() ? where : tokens.location(), message);
         return false;
     };
-    std::ifstream input(*options_.version_script);
-    if (!input) return fail("cannot read version script");
-    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    VersionTokens tokens(text);
     std::set<std::string> names;
     std::map<std::pair<std::string, bool>, bool> pattern_scopes;
     while (!tokens.token().empty() || tokens.quoted()) {
+        const auto node_location = tokens.location();
         VersionNode node;
         if (!tokens.eat("{")) {
             node.name = tokens.word();
@@ -340,31 +351,35 @@ bool Link::read_version_script() {
         }
         if ((node.name.empty() && !version_nodes_.empty()) || names.contains("") ||
             !names.insert(node.name).second || version_nodes_.size() >= 0x7ffd)
-            return fail("invalid or duplicate version node '" + node.name + "'");
+            return fail("invalid or duplicate version node '" + node.name + "'", node_location);
         auto* patterns = &node.globals;
         while (!tokens.eat("}")) {
+            const auto pattern_location = tokens.location();
             const bool quoted = tokens.quoted();
             auto pattern = tokens.word();
             if (pattern.empty()) return fail("expected a version pattern or '}'");
             if (tokens.eat(":")) {
                 if (!quoted && pattern == "global") patterns = &node.globals;
                 else if (!quoted && pattern == "local") patterns = &node.locals;
-                else return fail("expected global: or local:");
+                else return fail("expected global: or local:", pattern_location);
                 continue;
             }
+            if (!quoted && pattern == "extern" && tokens.quoted() && tokens.token() == "C++")
+                return fail("C++ version patterns require demangling, use link names instead", pattern_location);
             if (!tokens.eat(";")) return fail("expected ';' after version pattern");
             const bool literal = quoted || pattern.find_first_of("*?[") == pattern.npos;
             const bool global = patterns == &node.globals;
             const auto [scope, added] = pattern_scopes.try_emplace({pattern, literal}, global);
             if (!added && scope->second != global)
-                return fail("duplicate version pattern '" + pattern + "' has conflicting scopes");
+                return fail("duplicate version pattern '" + pattern + "' has conflicting scopes", pattern_location);
             patterns->push_back({std::move(pattern), literal});
         }
         while (!tokens.eat(";")) {
+            const auto parent_location = tokens.location();
             auto parent = tokens.word();
             if (node.name.empty() || parent.empty() || parent == node.name || !names.contains(parent) ||
                 node.parents.size() == std::numeric_limits<std::uint16_t>::max() - 1)
-                return fail("invalid parent of version node '" + node.name + "'");
+                return fail("invalid parent of version node '" + node.name + "'", parent_location);
             node.parents.push_back(std::move(parent));
         }
         version_nodes_.push_back(std::move(node));

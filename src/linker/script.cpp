@@ -12,6 +12,14 @@
 #include <utility>
 
 namespace cross::linker::script {
+
+SourceLocation location_at(const SourceFile& file, std::size_t offset) {
+    const auto& starts = file.line_starts;
+    const auto line = std::upper_bound(starts.begin(), starts.end(), offset) - starts.begin();
+    const auto column = offset - starts[static_cast<std::size_t>(line) - 1] + 1;
+    return file.logical_location({&file, offset, static_cast<unsigned>(line), static_cast<unsigned>(column)});
+}
+
 namespace {
 
 bool image_name_start(char c) {
@@ -102,14 +110,7 @@ public:
 
 private:
     SourceLocation location(std::size_t offset) const {
-        const auto& starts = file_.line_starts;
-        const auto line = std::upper_bound(starts.begin(), starts.end(), offset) - starts.begin();
-        SourceLocation result;
-        result.file = &file_;
-        result.offset = offset;
-        result.line = static_cast<unsigned>(line);
-        result.column = static_cast<unsigned>(offset - starts[static_cast<std::size_t>(line) - 1] + 1);
-        return file_.logical_location(result);
+        return location_at(file_, offset);
     }
 
     void error(std::size_t offset, std::string_view message) {

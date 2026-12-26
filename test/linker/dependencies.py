@@ -220,6 +220,18 @@ shared("named.so", version_object, "--version-script=" + named)
 shared("anonymous.so", version_object, "--version-script=" + anonymous)
 
 
+for bad, expected in (
+    ('V { global:\n  extern "C++" { "foo()"; }; };', "2:3: error: C++ version patterns require demangling"),
+    ("V { global: api_new\n};", "2:1: error: expected ';'"),
+    ("V { global: *; };\n  V { };", "2:3: error: invalid or duplicate"),
+    ('V { global:\n  "api_*', "2:3: error: unterminated"),
+    ("V { };\n /* unfinished", "2:2: error: unterminated"),
+):
+    script = source("bad.map", bad)
+    run(ld, "-shared", version_object, "--version-script=" + script, "-o", "bad.so",
+        error="bad.map:" + expected)
+
+
 def exported_functions(file):
     symbols = run(readelf, "--dyn-syms", "-W", file)
     return {line.split()[7] for line in symbols.splitlines() if " FUNC " in line and " UND " not in line}

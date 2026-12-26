@@ -1572,7 +1572,7 @@ symbol with non-default visibility.
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
 | `-soname NAME`, `--soname=NAME` | Record the shared library's name in `DT_SONAME`. |
-| `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. Supports wildcards, quoted literals, named nodes with inheritance, and a single anonymous node. |
+| `--version-script=FILE` | Assign exported symbols to version nodes and select global or local visibility with `global:` and `local:` patterns. Supports wildcards, quoted literals, named nodes with inheritance, and a single anonymous node. Patterns match link names directly. `extern "C++"` blocks require demangling and are unsupported. |
 | `--dynamic-linker=PATH`, `--no-dynamic-linker` | Set or omit the interpreter of a dynamically linked executable. The defaults are `/lib64/ld-linux-x86-64.so.2` for x86-64 and `/lib/ld-linux-aarch64.so.1` for AArch64. |
 | `-rpath PATH` | Add PATH to the runtime library search path and the link-time search for indirect shared libraries. Accepts colon-separated paths and can be repeated. |
 | `--sysroot=DIR` | Use DIR as the target root for indirect shared libraries. In `-L`, `SEARCH_DIR` and `-rpath-link`, start a search directory with `=` or `$SYSROOT` to look under DIR. |
