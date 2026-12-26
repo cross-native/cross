@@ -9945,7 +9945,7 @@ if(BUILD_TESTING)
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> ${abi}
                     "${CMAKE_CURRENT_BINARY_DIR}/powerpc/codegen/${abi}")
         set_tests_properties(cross_powerpc_codegen_${abi} PROPERTIES
-            LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.abi;feature.variadic;feature.floating;feature.atomics;feature.frame;feature.branch;feature.debug;feature.naked"
+            LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.abi;feature.variadic;feature.floating;feature.atomics;feature.frame;feature.branch;feature.debug;feature.naked;feature.integer128"
             SKIP_REGULAR_EXPRESSION "skipping:")
     endforeach()
     foreach(case x-O0 x-O2 x-Os sysv_ppc-O2 eabi_ppc-O0)

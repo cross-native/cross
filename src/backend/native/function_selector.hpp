@@ -282,6 +282,14 @@ protected:
     [[nodiscard]] bool is_zero_register(Register value) const;
     Register constant(unsigned bits, std::uint64_t value);
     [[nodiscard]] bool has_result(const mir::ManagedValue& item) const;
+    // A 128-bit integer, which MIR keeps only at interfaces and the casts,
+    // shifts, and bitwise operations that join and split its halves.
+    bool wide_integer(hir::TypeId type) const {
+        const auto& entry = hir_.type(type);
+        return entry.kind == hir::Type::Kind::Builtin &&
+               (entry.builtin == BuiltinType::I128 || entry.builtin == BuiltinType::U128);
+    }
+
     [[nodiscard]] bool held(mir::ValueId id) const;
     [[nodiscard]] std::uint64_t element_size(const mir::ManagedValue& pointer) const;
     // The value a pointer reinterprets, through any chain of such casts.
@@ -317,6 +325,7 @@ protected:
     void read_stack_pointer(Register to);
     // The forms that join and split integers of two words, whose other
     // operations MIR has expanded into operations on the halves.
+    void lower_four_words(const mir::ManagedValue& item);
     void lower_wide(const mir::ManagedValue& item);
     void load_wide(const mir::ManagedValue& item, const Address& address);
     void store_wide(const mir::ManagedValue& item, mir::ValueId data, const Address& address);
@@ -518,6 +527,7 @@ protected:
     std::vector<std::optional<Register>> registers_;
     // The halves of each value in a pair of general registers, low first.
     std::unordered_map<std::uint32_t, std::pair<Register, Register>> wide_;
+    std::unordered_map<std::uint32_t, std::array<Register, 4>> four_words_;
     // The registers of each vector that one register does not hold.
     std::unordered_map<std::uint32_t, std::vector<Register>> vector_parts_;
     // The frame slot of each record or array value.

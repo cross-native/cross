@@ -15,8 +15,7 @@ work.mkdir(parents=True, exist_ok=True)
 tests = Path(__file__).resolve().parents[3]
 target = ["-target", "powerpc-unknown-linux-gnu"]
 OTHERS = {
-    "vectors and 128-bit integers": """middle/bitwise_conditions middle/constant_additions middle/packed_bytes
-        middle/vector_identities middle/vector_limits middle/vector_loop_entry middle/wide_division
+    "vectors": """middle/packed_bytes middle/vector_identities middle/vector_limits middle/vector_loop_entry
         backend/native/vector/wide_integer_runtime""",
     "ABIs and models of other targets": """backend/abi/large_record_runtime backend/native/atomic/wide
         backend/native/record_argument_models frontend/address_taken_statics language/address_space""",
@@ -25,6 +24,8 @@ OTHERS = {
         backend/native/variadic/unnamed_caller""",
     "identities that keep the bits of a NaN": "middle/floating_identities",
 }
+if abi != "x":
+    OTHERS["128-bit parameters and results"] = "middle/bitwise_conditions middle/constant_additions middle/wide_division"
 others = {name for names in OTHERS.values() for name in names.split()}
 qemu = shutil.which("qemu-ppc") or shutil.which("qemu-ppc-static")
 if not qemu:

@@ -267,7 +267,8 @@ bool FunctionSelector::has_result(const mir::ManagedValue& item) const {
 }
 
 bool FunctionSelector::held(mir::ValueId id) const {
-    return registers_[id.value].has_value() || wide_.contains(id.value) || vector_parts_.contains(id.value) ||
+    return registers_[id.value].has_value() || wide_.contains(id.value) || four_words_.contains(id.value) ||
+           vector_parts_.contains(id.value) ||
            aggregates_.contains(id.value);
 }
 
@@ -443,6 +444,10 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
         }
         if (involves(aggregates_)) {
             lower_aggregate(item);
+            return;
+        }
+        if (involves(four_words_)) {
+            lower_four_words(item);
             return;
         }
         if (involves(wide_)) {
@@ -723,6 +728,76 @@ void FunctionSelector::read_stack_pointer(Register to) {
     read.uses = {hard_register(facts_.stack_pointer, word_bits_)};
     read.has_side_effects = true;
     emit(std::move(read));
+}
+
+// On a 32-bit machine the two passes of expand_wide_integers leave
+// four-word integers only at ABI boundaries. Split and join in order of
+// significance. Only chunks() needs to know the target's byte order.
+void FunctionSelector::lower_four_words(const mir::ManagedValue& item) {
+    using mir::BinaryOperation;
+    using mir::CastOperation;
+    using mir::ValueKind;
+    const auto words = [&](mir::ValueId id) { return four_words_.at(id.value); };
+    switch (item.kind) {
+    case ValueKind::ConstantInteger: {
+        const auto to = words(item.id);
+        constant(to[0], item.integer);
+        constant(to[1], item.integer >> 32);
+        constant(to[2], item.integer_high);
+        constant(to[3], item.integer_high >> 32);
+        return;
+    }
+    case ValueKind::Undefined:
+        for (const auto word : words(item.id)) emit(machine::implicit_def(word, item.location));
+        return;
+    case ValueKind::Cast: {
+        const auto source = item.operands.front();
+        if (item.cast == CastOperation::Truncate && wide_.contains(item.id.value)) {
+            const auto [low, high] = wide_.at(item.id.value);
+            const auto from = words(source);
+            copy(low, from[0]);
+            copy(high, from[1]);
+            return;
+        }
+        if (item.cast == CastOperation::ZeroExtend && wide_.contains(source.value)) {
+            const auto [low, high] = wide_.at(source.value);
+            const auto to = words(item.id);
+            copy(to[0], low);
+            copy(to[1], high);
+            constant(to[2], 0);
+            constant(to[3], 0);
+            return;
+        }
+        break;
+    }
+    case ValueKind::Binary: {
+        const auto left = words(item.operands[0]);
+        const auto to = words(item.id);
+        if (item.binary == BinaryOperation::BitOr) {
+            const auto right = words(item.operands[1]);
+            for (unsigned i = 0; i < to.size(); ++i) bitwise(item.binary, to[i], left[i], right[i]);
+            return;
+        }
+        if (constant_of(item.operands[1]) != 64) break;
+        if (item.binary == BinaryOperation::ShiftLeft) {
+            constant(to[0], 0);
+            constant(to[1], 0);
+            copy(to[2], left[0]);
+            copy(to[3], left[1]);
+            return;
+        }
+        if (item.binary == BinaryOperation::ShiftRightLogical) {
+            copy(to[0], left[2]);
+            copy(to[1], left[3]);
+            constant(to[2], 0);
+            constant(to[3], 0);
+            return;
+        }
+        break;
+    }
+    default: break;
+    }
+    diagnostics_.error(item.location, std::string(facts_.name) + " selection met an unexpanded 128-bit integer operation");
 }
 
 void FunctionSelector::lower_wide(const mir::ManagedValue& item) {
@@ -1049,6 +1124,11 @@ void FunctionSelector::store_piece(Register data, const Address& address, unsign
 
 std::vector<Register> FunctionSelector::chunks(mir::ValueId id) {
     if (const auto found = vector_parts_.find(id.value); found != vector_parts_.end()) return found->second;
+    if (const auto found = four_words_.find(id.value); found != four_words_.end()) {
+        const auto& words = found->second;
+        if (big_endian_) return {words.rbegin(), words.rend()};
+        return {words.begin(), words.end()};
+    }
     if (const auto found = wide_.find(id.value); found != wide_.end()) {
         const auto [low, high] = found->second;
         return big_endian_ ? std::vector{high, low} : std::vector{low, high};
@@ -1394,6 +1474,8 @@ void FunctionSelector::create_registers() {
             unsupported(item.location, why);
         } else if (create_special_registers(item)) {
             continue;
+        } else if (word_bits_ == 32 && wide_integer(item.type)) {
+            for (auto& word : four_words_[item.id.value]) word = new_register(word_bits_);
         } else if (lives_in_pair(item.type)) {
             const auto low = new_register(word_bits_);
             wide_.emplace(item.id.value, std::pair{low, new_register(word_bits_)});

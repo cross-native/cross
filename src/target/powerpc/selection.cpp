@@ -68,7 +68,7 @@ private:
             if (type_bits(hir_, type) == 32 || type_bits(hir_, type) == 64) return {};
         }
         if (is_void(hir_, type) || native::interfaces::is_aggregate(hir_, type) ||
-            (native::interfaces::is_general_scalar(hir_, type) && type_bits(hir_, type) <= 64)) return {};
+            native::interfaces::is_general_scalar(hir_, type) || wide_integer(type)) return {};
         return "this scalar or vector type";
     }
     bool binds_data_base_{};

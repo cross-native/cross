@@ -43,6 +43,41 @@ for name, used in {"load_word": "lwbrx", "half_at": "lhbrx", "store_at": "stwbrx
 # The bytes of a value with two readers are exchanged in registers.
 assert "brx" not in bodies["both"] and "cmplw" not in bodies["clamp"], (bodies["both"], bodies["clamp"])
 
+if abi == "x":
+    tests = root.parents[2]
+    start = (root / "start.s").read_text()
+    for name, entry, expected in (("int128_shifts", "int128_shifts_entry", 1),
+                                  ("conversion/int128_float", "int128_float_entry", 180)):
+        (work / "wide.s").write_text(start.replace("bl test", f"bl {entry}"))
+        run(assembler, *target, work / "wide.s", "-o", work / "wide-start.o")
+        for level in ("O0", "O2", "Os"):
+            run(cc, *target, "-mabi=x", f"-{level}", "-fcheck-machine-writes", "-c",
+                tests / "backend/native" / f"{name}.x", "-o", work / "wide.o")
+            run(ld, work / "wide-start.o", work / "wide.o", "-o", work / "wide")
+            if qemu:
+                status = subprocess.run([qemu, "-cpu", "750", work / "wide"], timeout=15).returncode
+                assert status == expected, (entry, level, status)
+
+    # Check the four result words independently of the compiler's caller.
+    source = tests / "target/mips/int128_codegen.x"
+    (work / "wide.s").write_text(start.replace("bl test", """bl words
+        xori 3,3,1
+        xori 4,4,2
+        xori 5,5,3
+        xori 6,6,4
+        or 3,3,4
+        or 3,3,5
+        or 3,3,6"""))
+    run(assembler, *target, work / "wide.s", "-o", work / "wide-start.o")
+    run(cc, *target, "-O2", "-c", source, "-o", work / "wide.o")
+    run(ld, work / "wide-start.o", work / "wide.o", "-o", work / "wide")
+    if qemu:
+        run(qemu, "-cpu", "750", work / "wide")
+    for convention in ("sysv_ppc", "eabi_ppc"):
+        result = subprocess.run([cc, *target, f"-mabi={convention}", "-S", source, "-o", "-"],
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 1 and "passes by reference" in result.stderr, result.stderr
+
 for source in sorted(root.glob("*.x")):
     if source.name == "frames.x":
         # One instruction per call, more than a conditional branch can span.

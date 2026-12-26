@@ -366,14 +366,6 @@ private:
         return compute(opcode, to_bits, {from});
     }
 
-    // A 128-bit integer, which MIR keeps only at interfaces and the casts,
-    // shifts, and bitwise operations that join and split its halves.
-    bool wide_integer(hir::TypeId type) const {
-        const auto& entry = hir_.type(type);
-        return entry.kind == hir::Type::Kind::Builtin &&
-               (entry.builtin == BuiltinType::I128 || entry.builtin == BuiltinType::U128);
-    }
-
     bool soft_quad(hir::TypeId type) const {
         return !subtarget_.has_feature("fp") && is_floating(hir_, type) &&
                type_bits(hir_, type) == 128;

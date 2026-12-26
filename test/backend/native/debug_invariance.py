@@ -163,6 +163,7 @@ def main():
     if args.arch == "powerpc":
         linux = ["-target", "powerpc-unknown-linux-gnu"]
         variants.append(("backend/native/tls_models.x", linux))
+        variants.append(("middle/wide_division.x", linux))
         variants.append(("target/powerpc/codegen/memory.x", [*linux, "-fPIC"]))
     variants.append(("backend/native/shrink_wrap/cold_calls.x", [*flags, "-fno-ipa-ra", "-fno-eval-calls"]))
     if args.arch == "aarch64":

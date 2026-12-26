@@ -59,6 +59,8 @@ the code-generation subsets for [AArch64](targets.md#aarch64-code-generation)
 and [32-bit big-endian PowerPC](targets.md#powerpc). For example,
 `cc -target powerpc-unknown-linux-gnu -mabi=sysv_ppc -O2 -c example.x -o example.o`
 produces an ELF32 object using the Linux C calling convention.
+Use `-mabi=x` (the default) for [PowerPC](targets.md#powerpc) functions
+that take or return 128-bit integers.
 
 `-fstack-usage` writes one line per emitted function, in output order:
 `FILE:LINE:COLUMN:NAME`, a tab, the bytes, a tab, and `static` or `dynamic`.
