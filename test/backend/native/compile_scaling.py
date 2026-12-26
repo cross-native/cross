@@ -51,9 +51,9 @@ def main(cc, arch):
             sys.exit(run.stderr)
         counts.append(int(match[1]))
         print(source, counts[-1], flush=True)
-    # GCC and Clang builds use at most 1.86 times the work on copies
-    # and statements, and 2.35 times on address-taken locals.
-    limit = 2.55 if arch == "x86_64" else 2.0
+    # Doubling the size costs about 1.85 times the work on statements,
+    # 1.80 on copies and 2.35 on address-taken locals with GCC and Clang.
+    limit = {"mips": 1.88, "aarch64": 1.83, "x86_64": 2.38}[arch]
     if counts[1] > limit * counts[0]:
         sys.exit(f"doubling the input exceeded {limit:g} times the compiler instructions")
     return 0
