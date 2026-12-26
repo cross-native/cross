@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""programs.py CC AS LD ABI LEVEL WORK [SOURCE...]: the self-checking programs that all targets share, on PowerPC under qemu-ppc."""
+"""programs.py CC AS LD ABI LEVEL[,OPTION...] WORK [SOURCE...]: the self-checking programs that all targets share, on PowerPC under qemu-ppc."""
 import re
 import shutil
 import subprocess
@@ -39,7 +39,7 @@ def check(source):
     name = source.relative_to(tests).with_suffix("")
     unit = work / f"{str(name).replace('/', '-')}.o"
     image = unit.with_suffix("")
-    for command in ([cc, *target, f"-mabi={abi}", f"-{level}", "-c", source, "-o", unit],
+    for command in ([cc, *target, f"-mabi={abi}", *f"-{level}".split(","), "-c", source, "-o", unit],
                     [ld, work / "start.o", unit, "-o", image], [qemu, "-cpu", "750", image]):
         result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=60)
         if result.returncode:

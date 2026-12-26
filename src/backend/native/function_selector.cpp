@@ -238,8 +238,23 @@ Register FunctionSelector::either(Register left, Register right, unsigned bits) 
 
 std::optional<std::uint64_t> FunctionSelector::constant_of(mir::ValueId id) const {
     const auto& source = value(id);
-    if (source.kind != mir::ValueKind::ConstantInteger) return std::nullopt;
-    return source.integer;
+    if (source.kind == mir::ValueKind::ConstantInteger) return source.integer;
+    if (source.kind != mir::ValueKind::Phi) return std::nullopt;
+    // Without copy propagation phis can carry one constant around a loop.
+    std::vector<mir::ValueId> phis{id};
+    std::optional<std::uint64_t> result;
+    for (std::size_t at = 0; at < phis.size(); ++at) {
+        for (const auto& edge : value(phis[at]).incoming) {
+            const auto& item = value(edge.value);
+            if (item.kind == mir::ValueKind::ConstantInteger && result.value_or(item.integer) == item.integer)
+                result = item.integer;
+            else if (item.kind != mir::ValueKind::Phi || phis.size() == 8)
+                return std::nullopt;
+            else if (std::ranges::find(phis, edge.value) == phis.end())
+                phis.push_back(edge.value);
+        }
+    }
+    return result;
 }
 
 // --- Values and types ---

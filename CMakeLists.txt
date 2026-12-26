@@ -10114,6 +10114,13 @@ if(BUILD_TESTING)
             LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.optimization;feature.codegen"
             SKIP_REGULAR_EXPRESSION "skipping:" PROCESSORS 4)
     endforeach()
+    add_test(NAME cross_powerpc_carried_counts
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/programs.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> x O2,-fno-tree-copy-prop
+                "${CMAKE_CURRENT_BINARY_DIR}/powerpc/carried-counts" target/powerpc/carried_counts.x)
+    set_tests_properties(cross_powerpc_carried_counts PROPERTIES
+        LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.optimization;feature.codegen;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping:")
     # The PowerPC assembler and linker: every form of the shipped table and
     # every operand spelling against GNU as, a program linked with ld and with
     # GNU ld and run under qemu-ppc, and what both tools reject.
