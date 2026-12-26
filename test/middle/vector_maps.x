@@ -488,6 +488,44 @@ static i32 check_products() {
     return s ^ a[31];
 }
 
+// Early returns are no evidence that the loop after them is rare. An
+// explicit expectation is.
+#define PROBE_FLAG(k) if (flags[k]) return (k) + 1;
+#define PROBE_FLAGS(k) PROBE_FLAG(k) PROBE_FLAG(k+1) PROBE_FLAG(k+2) PROBE_FLAG(k+3)
+[[noinline]] global u32 tiles(u32 *d, const u32 *a, const volatile u32 *flags, u32 n) {
+    if (flags[0]) return 1;
+    PROBE_FLAGS(1)
+    PROBE_FLAGS(5)
+    PROBE_FLAGS(9)
+    PROBE_FLAGS(13)
+    PROBE_FLAGS(17)
+    PROBE_FLAGS(21)
+    PROBE_FLAGS(25)
+    for (u32 r = 0; r < n; ++r) {
+        for (u32 i = 0; i < 32; ++i) d[i] ^= a[i];
+        d += 32;
+    }
+    return 0;
+}
+
+[[noinline]] global u32 rare_tiles(u32 *d, const u32 *a, const volatile u32 *flags, u32 n) {
+    if ($::expect(flags[0] != 0, 1)) return 1;
+    PROBE_FLAGS(1)
+    PROBE_FLAGS(5)
+    PROBE_FLAGS(9)
+    PROBE_FLAGS(13)
+    PROBE_FLAGS(17)
+    PROBE_FLAGS(21)
+    PROBE_FLAGS(25)
+    for (u32 r = 0; r < n; ++r) {
+        for (u32 i = 0; i < 32; ++i) d[i] ^= a[i];
+        d += 32;
+    }
+    return 0;
+}
+#undef PROBE_FLAGS
+#undef PROBE_FLAG
+
 [[noinline]] global void bounded(u8 *restrict d, const u8 *a, u32 n) {
     for (u32 i = 0; i < 16u32 + (n & 15u32); ++i) d[i] = (u8)(a[i] ^ 45);
 }
@@ -706,6 +744,17 @@ global i32 test_main() {
         if (extrema[n] > high) high = extrema[n];
         if (n == 63 && keep_lane(extrema) != (high ^ extrema[31])) return 81;
     }
+    u32 row[96], mask[32], flags[29] = {};
+    for (u32 i = 0; i < 96; ++i) row[i] = 7u32 + i;
+    for (u32 i = 0; i < 32; ++i) mask[i] = i + 42u32;
+    if (tiles(row, mask, flags, 3)) return 84;
+    for (u32 i = 0; i < 96; ++i)
+        if (row[i] != ((7u32 + i) ^ mask[i % 32])) return 85;
+    if (rare_tiles(row, mask, flags, 3)) return 86;
+    flags[7] = 1;
+    if (tiles(row, mask, flags, 3) != 8) return 87;
+    for (u32 i = 0; i < 96; ++i)
+        if (row[i] != 7u32 + i) return 88;
     one_group(actual, left);
     short_countdown(actual, left, 11);
     for (i32 i = 0; i < 16; ++i)

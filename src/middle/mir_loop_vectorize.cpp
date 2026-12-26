@@ -923,15 +923,18 @@ struct Plan {
     double saving;
 };
 
-// Do not duplicate loops on a path taken less than once per eight
-// entries. This includes the unlikely arm of an explicit expectation.
+// Do not duplicate a loop on a path that is explicitly unlikely, or that a
+// profile saw taken less than once per eight entries. Static odds are no
+// evidence: four early returns would rule out the loop after them.
 constexpr unsigned cold_entry_ratio = 8;
 
 bool cold_preheader(const Map& map, const ManagedModule& managed) {
-    if (map.loop.preheader == map.f.entry) return false;
-    const auto counts = block_frequencies(managed, map.f, map.m, branch_certain);
-    const auto entry = counts[map.f.entry.value];
-    return counts[map.loop.preheader.value] <= (entry - 1) / cold_entry_ratio;
+    const auto block = map.loop.preheader;
+    if (block == map.f.entry) return false;
+    if (rare_blocks(map.f)[block.value]) return true;
+    const auto counts = sample_block_counts(managed, map.f, map.m);
+    const auto entries = counts.empty() ? 0 : counts[map.f.entry.value].executions;
+    return entries && counts[block.value].executions <= (entries - 1) / cold_entry_ratio;
 }
 
 struct Prices {
