@@ -262,7 +262,7 @@ other targets. A malformed sequence is reported at its first byte.
 | `-mabi=NAME` | Cross | Choose the ABI for global, unresolved and indirect calls. `x` names the Cross ABI. |
 | `-mmangling=NAME` | cross | Choose link-name encoding. |
 | `-mdata-bases=NAME[,NAME...]` | none | Place small objects within reach of [base registers](models.md#data-base-entries). `none` clears the selection. |
-| `-mms-bitfields` | off | Use [Microsoft layout](targets.md#bit-fields). On by default on Windows. |
+| `-mms-bitfields` | off | Use [Microsoft layout](targets.md#bit-fields). Windows applies it even when `--print-options` shows `off` with default origin. Use `-mno-ms-bitfields` to override. |
 | `-mrisc-cisc-balance=N` 0..100 | 0 / x86-64 100 | Weigh costs from load/store (0) to complex instructions (100). Leaves ISA unchanged. |
 | `-ffixed-REG` | none | Reserve a register and all its aliases. Repeat to reserve more. |
 | `--model=FILE` | shipped models | Load an additional model file. |
@@ -331,12 +331,12 @@ instruction set.
 | --- | --- |
 | `-O0` | Debug with local values in frame slots. |
 | `-Og` | Debug with register allocation and simple optimizations. Keep ordinary calls, loop invariants and dead stores in place. |
-| `-O1`, `-O` | Optimize for speed with limited inlining and loop changes. |
+| `-O1` | Optimize for speed with limited inlining and loop changes. |
 | `-O2` | Optimize for speed, including scheduling, unrolling and vectorization. Enables strict aliasing. |
 | `-O3` | Spend more compile time and code space on speed. |
 | `-Os` | Optimize for size. Allow some growth to reduce work in loops. |
 | `-Oz` | Minimize size, with tighter inlining and loop budgets. |
-| `-O=NAME` | Select any loaded [optimization preset](models.md). |
+| `-O`, `-O=NAME` | Select `-O1` or any loaded [optimization preset](models.md). |
 
 Explicit settings override the preset in either order. For example,
 `-fno-inline-functions -O3` leaves called-once inlining on. To disable
@@ -344,7 +344,8 @@ both, use `-fno-inline`. A negative switch disables the named optimization.
 Other optimizations can produce the same code. A limit by itself does
 not enable the optimization it controls.
 
-For options with values, the default column gives the `-O0` value followed by any exceptions. For example,
+For options with values, the default column gives the `-O0` value
+followed by any exceptions. For example,
 **2 / 4 O2 O3** means 4 at `-O2` and `-O3` and 2 elsewhere. The tables
 use the default ELF profiles. A value after a target name overrides all
 seven presets on that target. Ranges include both ends. **off** for a
@@ -955,11 +956,10 @@ and dump format](targets.md#elf-sample-probe-map) define how to group copies.
 
 ## Debugging information
 
-| Option | Effect |
-| --- | --- |
-| `-g` | Emit the debugging information of the profile's `debug` model entry, by default the shipped `dwarf`. |
-| `-g=NAME` | Emit that of the loaded `debug` entry `NAME`, such as the shipped `dwarf-lines`. |
-| `-g0` | Emit none (the default). |
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-g`, `-g=NAME` | empty | Emit the profile's debug information (normally `dwarf`) or select a loaded debug entry by name. |
+| `-g0` | default | Omit debugging information. |
 
 The last of these options counts. The shipped `dwarf` entry emits DWARF 5:
 line tables, call-frame information in the unloaded `.debug_frame` section,
@@ -1068,7 +1068,7 @@ keeps that setting whatever groups it also enables, wherever they appear, so
 | `-Wconversion` | off | — | An implicit integer conversion that may change a value: in an initializer, an assignment, an argument, or a `return`. |
 | `-Wcpp` | on | — | `#warning` directives. |
 | `-Wenum-conversion` | off | — | An integer or another enumeration in an initializer, assignment, argument, return, case or comparison expecting this enumeration. |
-| `-Werror` | off | — | Treat warnings as errors. `-Werror=NAME` also enables NAME. `-Wno-error=NAME` exempts it without enabling it. |
+| `-Werror`, `-Werror=NAME` | off | — | Treat warnings as errors. `-Werror=NAME` also enables NAME. `-Wno-error=NAME` exempts it without enabling it. |
 | `-Wextra` | off | — | Enable the warnings marked `-Wextra` below. Combine with `-Wunused` for unused parameters. |
 | `-Wfatal-errors` | off | — | Stop at the first error, including a promoted warning. |
 | `-Wfloat-conversion` | off | `-Wconversion` | An implicit conversion from a floating type to an integer or to a narrower floating type. |
@@ -1244,13 +1244,13 @@ GNU-syntax PowerPC into big-endian ELF32 (`powerpc-unknown-linux-gnu`,
 | `-mips16`, `-no-mips16` | Select or leave MIPS16 mode. |
 | `-32`, `-64` | Select o32 or n64 as with `-mabi=32` or `-mabi=64`. The latter switches to a 64-bit triple. `-mabi=eabi` selects EABI32. |
 | `-EB`, `-EL` | Select big or little endian in place of the triple's byte order. |
-| `-G N` | Maximum small common size in bytes (8, zero with abicalls). |
+| `-G N` | Maximum small common size in bytes (default 8, zero with abicalls). |
 | `-mgp32`, `-mgp64` | Override the general-register width for macros and `.MIPS.abiflags`. Default to the narrower of ISA and ABI widths. |
 | `-msym32`, `-mno-sym32` | Assume 32-bit symbol addresses or use full addresses, as with `.module sym32` or `nosym32`. |
 | `-mnan=2008`, `-mnan=legacy` | Select the NaN encoding. Other floating options follow the [MIPS ABI](targets.md#mips). |
 | `-KPIC`, `-call_shared`, `-mabicalls` | Assemble SVR4 PIC code as after `.abicalls`. |
 | `-call_nonpic`, `-non_shared` | Use abicalls without PIC, or neither (default). Last PIC mode wins. With `-mno-shared`, `.cpload` uses `__gnu_local_gp`. |
-| `-O0`, `-O1`, `-O2` | In reorder mode keep all potential hazard nops, drop unnecessary ones, or also fill delay slots (default). `-O` means 1 and higher levels mean 2. |
+| `-O0`, `-O1`, `-O2`, `-O` | In reorder mode keep all potential hazard nops, drop unnecessary ones, or also fill delay slots (default). `-O` means 1 and higher levels mean 2. |
 | `--break`, `-break`, `--no-trap` | Use breakpoints for divide checks (default). |
 | `--trap`, `-trap`, `--no-break` | Use traps for divide checks. |
 | `--traditional-format` | Use the native embedded MIPS ELF32 layout. |
@@ -1733,7 +1733,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `dol` or `rpx`. |
-| `-Ttext=ADDR`, `-Tdata=ADDR`, `-Tbss=ADDR` | Place the named section at a hexadecimal address. Double-dash forms `--Ttext`, `--Tdata` and `--Tbss` also work. |
+| `-Ttext=ADDR`, `-Tdata=ADDR`, `-Tbss=ADDR`, `--Ttext`, `--Tdata`, `--Tbss` | Place the named section at a hexadecimal address. |
 | `--section-start=NAME=ADDR` | Set the hexadecimal address of output section NAME. |
 | `--gc-sections`, `--no-gc-sections` | Discard unreachable sections or keep them (default). With `-r`, give a defined root with `-e` or `-u` or use `--gc-keep-exported`. |
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
@@ -1808,7 +1808,7 @@ use `dol` with the embedded `model/dol.ld` or a `-T` image marked
 | `--profile-link=NAME` | Apply profile, order and cache map options to the named image link scope. Required with cache maps in a script with link scopes. |
 | `--print-section-order=FILE` | Write the order to FILE as input section descriptions with a comment giving the cache interference score when cache facts are available. |
 | `--section-order-seed=FILE` | Preserve slots from a previous stable or ordinary order fragment. Omit to compute a fresh order. |
-| `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is zero. |
+| `--section-order-slack=BYTES` | Reserve this many bytes after each newly placed hot cluster. The default is 0. |
 | `--section-order-reserve=BYTES` | Reserve space before each fresh ordered range and record its absolute start. The default is 64 bytes. |
 | `--section-order-padding=BYTES` | Limit discretionary growth per seeded range when cache facts are available. |
 | `--section-order-range-conflicts`, `--no-section-order-range-conflicts` | Weigh cache interference across the linked image against the space used to shift displaced seeded ranges. Off by default. |
@@ -3446,7 +3446,7 @@ with `-target`, `-march`, or `-mprofile` to inspect another configuration.
 | `--help`, `--version` | Usage or version and default target. Also available in `cpp`. |
 | `-v` | Compilation stages on standard error. |
 | `--print-targets` | Compiled-in architectures and their triples. |
-| `--print-profiles`, `--print-abis` (`-mabi=help`), `--print-manglings`, `--print-optimizations`, `--print-models` | Model entries. |
+| `--print-profiles`, `--print-abis`, `--print-manglings`, `--print-optimizations`, `--print-models` | Model entries. `-mabi=help` also lists ABIs. |
 | `--print-model-entry=KIND:NAME` | Write the resolved entry as reloadable model source. Select its architecture with `-target`. Repeat to print several entries in order. |
 | `--print-cpus` | The target's CPU entries with their parents, features, issue widths, and function alignments where one is set. |
 | `--print-costs` | The latency, issue cost, and availability of each of the target's instructions for `-march` and `-mtune`: a `cpu: NAME  tune: NAME  issue_width: N` line, then one `INSTRUCTION  latency: N  issue: N  available: yes` (or `no`) line per instruction. |
@@ -3468,7 +3468,7 @@ feature.
 
 ### Machine IR
 
-`--print-machine-after=NAME[,NAME...]`, like LLVM's `-print-after`, goes with
+`--print-machine-after=NAME[,NAME...]` goes with
 a compilation (`-S` or `-c`) and writes each function's Machine IR, the target
 instructions between instruction selection and assembly output, to standard
 error after each named point or pass; the output files do not change. Every

@@ -683,14 +683,14 @@ The listed CPUs and aliases enable their workarounds with `-march`.
 Tuning alone does not. All are off for the generic CPU. Use the negative
 form to disable one.
 
-| Option | CPUs | Effect |
-| --- | --- | --- |
-| `-mfix-r4000` | `r4000` | An extended or variable shift may misexecute while a multiply runs: each multiply's `mflo` follows it at once, so none runs in the multiply's shadow. |
-| `-mfix-r4400` | `r4400` | A doubleword or variable shift may misexecute right after a divide starts. Divides are always followed by the `mflo` or `mfhi` that reads them and never fill a delay slot, which also avoids the R4000's divide errata. |
-| `-mfix-r10000` | `r10000` | LL/SC sequences retry with `beql`; requires branch-likely instructions. |
-| `-mfix-loongson3-llsc` | `gs464`, `loongson3a`, `gs464e`, `gs264e` | Every attempt of an LL/SC sequence starts with `sync`, and the exit that a compare-exchange takes between `ll` and `sc` starts with `sync`. |
-| `-mfix-r5900` | `r5900` | A loop of six instructions or fewer whose only branch ends it runs only once or twice unless that branch has a `nop` in its delay slot: such a branch keeps its slot empty. |
-| `-mfix4300` | (the `n64` profile) | Separate consecutive floating-point multiplies affected by the VR4300 erratum. |
+| Option | Default | Enabled by | Effect |
+| --- | --- | --- | --- |
+| `-mfix-r4000` | off | `r4000` | Read the product immediately to avoid overlapping a multiply with an extended or variable shift. |
+| `-mfix-r4400` | off | `r4400` | Keep divides out of delay slots and read the result immediately. This also avoids the R4000 divide errata. |
+| `-mfix-r10000` | off | `r10000` | Retry LL/SC with `beql`. Requires branch-likely instructions. |
+| `-mfix-loongson3-llsc` | off | `gs464`, `loongson3a`, `gs464e`, `gs264e` | Every attempt of an LL/SC sequence starts with `sync`, and the exit that a compare-exchange takes between `ll` and `sc` starts with `sync`. |
+| `-mfix-r5900` | off | `r5900` | Keep the closing branch slot empty in loops of up to six instructions with no other branch. Otherwise the loop can exit after one or two passes. |
+| `-mfix4300` | off | (the `n64` profile) | Separate consecutive floating-point multiplies affected by the VR4300 erratum. |
 
 `as` applies `-mfix-r5900` and `-mfix-loongson3-llsc` as GNU as does
 ([invoke.md](invoke.md)). For Loongson 3, a branch between LL and SC
