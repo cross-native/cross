@@ -14,6 +14,14 @@ static f32 drift_x[32];
 
 static f32 distance(in f32 a, in f32 b) { return a > b ? a - b : b - a; }
 
+// Compare a wide invariant in both directions. Truncation alone
+// would give k == 2^32 + 5 the same behavior as k == 5.
+[[noinline]] global u32 tagged_below(uptr k, u32 initial) {
+    for (uptr i = 0; i < 32; ++i)
+        if (k >= i && box_x[i] > 2.5f32) initial ^= weights[i];
+    return initial;
+}
+
 [[noinline]] global u32 contacts(in uptr k, in f32 x, in f32 y) {
     u32 total = 0u32;
     for (uptr j = 0; j < 32; ++j) {
@@ -158,6 +166,10 @@ global u32 test_entry() {
     const uptr ks[8] = {0, 5, 17, 31, 32, 100, 4294967301, 18446744073709551615};
     for (u32 index = 0u32; index < 8u32; ++index) {
         const uptr k = ks[index];
+        u32 expected = 173u32;
+        for (uptr i = 32; i > 0; --i)
+            if (i - 1 <= k && box_x[i - 1] > 2.5f32) expected ^= weights[i - 1];
+        if (tagged_below(k, 173u32) != expected) return 100u32 + index;
         for (u32 step = 0u32; step < 8u32; ++step) {
             const f32 x = (f32)(step * 4u32) + 0.5f32;
             const f32 y = (f32)(31u32 - step * 3u32) - 0.25f32;

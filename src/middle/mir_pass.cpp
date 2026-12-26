@@ -50,7 +50,6 @@ std::string_view pass_name(PassId pass) {
     case PassId::ShiftCount: return "shift-count";
     case PassId::LoopFill: return "loop-fill";
     case PassId::MemoryVectorization: return "memory-vectorization";
-    case PassId::ReductionVectorization: return "reduction-vectorization";
     case PassId::EarlyExitVectorization:
         return "early-exit-vectorization";
     case PassId::CompleteLoopPeeling: return "complete-loop-peeling";
@@ -78,7 +77,7 @@ std::string_view pass_name(PassId pass) {
 static bool copies_bindings(PassId pass) {
     return pass == PassId::BranchThreading || pass == PassId::CompleteLoopPeeling ||
            pass == PassId::PackedLoopPeeling || pass == PassId::LoopUnrolling || pass == PassId::MemoryVectorization ||
-           pass == PassId::ReductionVectorization || pass == PassId::EarlyExitVectorization;
+           pass == PassId::EarlyExitVectorization;
 }
 
 void FunctionPassManager::add(PassId id, FunctionPass pass) {

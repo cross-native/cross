@@ -68,9 +68,10 @@ foreach(symbol IN ITEMS "${local_reduction}" nested_reduction)
     endforeach()
 endforeach()
 
-# The nested loop rounds its main limit and masks the packed tail only once.
+# The nested loop rounds the limits of its main loop and of the packed tail
+# only once.
 extract_function("${assembly}" nested_reduction nested_body)
-foreach(mask IN ITEMS -16 12)
+foreach(mask IN ITEMS -16 -4)
     string(REGEX MATCHALL "and[ql][\t ]+[$]${mask}," mask_operations "${nested_body}")
     list(LENGTH mask_operations mask_count)
     if(NOT mask_count EQUAL 1)
@@ -178,10 +179,13 @@ if(vex_scalar_extract EQUAL -1)
         "${assembly}")
 endif()
 string(REGEX MATCHALL "vextractf128" floating_high_extracts "${assembly}")
+string(REGEX MATCHALL "vunpckhpd" floating_odd_lanes "${assembly}")
 list(LENGTH floating_high_extracts floating_high_extract_count)
-if(NOT floating_high_extract_count EQUAL 1)
+list(LENGTH floating_odd_lanes floating_odd_lane_count)
+math(EXPR floating_halves "2 * ${floating_high_extract_count}")
+if(floating_halves EQUAL 0 OR NOT floating_odd_lane_count EQUAL floating_halves)
     message(FATAL_ERROR
-        "strict floating reduction should extract its high half exactly once\n"
+        "strict floating reduction should extract each high half exactly once\n"
         "${assembly}")
 endif()
 if(assembly MATCHES "vpermilpd[	 ]+\\$0,")

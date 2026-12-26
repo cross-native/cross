@@ -41,7 +41,6 @@ enum class PassId : std::uint8_t {
     ShiftCount,
     ZeroScan,
     MemoryVectorization,
-    ReductionVectorization,
     EarlyExitVectorization,
     CompleteLoopPeeling,
     PackedLoopPeeling,
