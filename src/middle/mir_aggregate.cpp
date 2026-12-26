@@ -944,11 +944,12 @@ private:
             if (block.terminator.effect == from) block.terminator.effect = to;
     }
 
-    // Ends the expansion of an operation that goes: what read its effect
-    // follows what replaced it.
+    // remove_effectful_values forwards the removed operation's output
+    // to its input. Point that input at the end of the replacement, so
+    // all expansions redirect their readers in one walk.
     void finish(const ManagedValue& original) {
-        if (original.effect_output && *original.effect_output != effect_)
-            redirect(*original.effect_output, effect_);
+        if (original.effect_output)
+            function_.values[original.id.value].effect_input = effect_;
         dropped_.insert(original.id.value);
     }
 
