@@ -4,6 +4,7 @@
 
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/private_registers.hpp"
+#include "middle/machine_ir.hpp"
 #include "middle/mir_analysis.hpp"
 #include "model/model.hpp"
 #include "target/subtarget.hpp"
@@ -811,7 +812,10 @@ DynamicAbiPlans build_dynamic_abi_plans(
     for (const auto& plan : result.mutable_entries()) {
         const auto* body = managed.find(plan.function);
         if (!body) continue;
-        const auto paths = mir::return_paths(*body, hir_module);
+        // A frame that keeps saves even on nonreturning paths must
+        // honor its private contract across calls on those paths too.
+        const auto paths = machine::can_elide_saves(options, hir_module.function(plan.function))
+            ? mir::return_paths(*body, hir_module) : ReturnPaths{};
         for (const auto& block : body->blocks) {
             if (!paths.contains(block.id)) continue;
             for (auto id : block.values) {
