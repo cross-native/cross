@@ -3065,6 +3065,14 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.model;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.${load_level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME cross_mips_schedule_pricing
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/target/mips/schedule_pricing.py" $<TARGET_FILE:cross_cc>)
+        set_tests_properties(cross_mips_schedule_pricing PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 60
+            LABELS "check.compile;arch.mips;backend.native;feature.compile_time;feature.register-allocation;isa.mips32r2;profile.o32;endian.little;opt.O2")
+    endif()
     add_test(NAME cross_mips_load_latency_codegen
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

@@ -22016,7 +22016,8 @@ private:
     // coloring or schedule wins.
     std::uint64_t frame_accesses(
         const machine::Function& function,
-        const std::vector<std::uint64_t>& weights) const {
+        const std::vector<std::uint64_t>& weights,
+        std::span<std::uint64_t> per_block = {}) const {
         const auto layout = own_interface_layout(function);
         const auto uncolored = [&](const machine::Register& value) {
             return value.kind == machine::RegisterKind::Virtual &&
@@ -22025,11 +22026,16 @@ private:
                     machine::VirtualRegisterClass::Memory &&
                 !function.virtual_register_assignments[value.id];
         };
-        std::uint64_t accesses{};
+        std::uint64_t total{};
+        const auto add = [&](std::uint32_t block, std::uint64_t accesses) {
+            total += accesses;
+            if (!per_block.empty()) per_block[block] += accesses;
+        };
         const auto stored = stored_homes(function);
         for (const auto& block : function.blocks) {
             if (block.id.value >= weights.size()) continue;
             const auto weight = weights[block.id.value];
+            std::uint64_t accesses{};
             // A home that the value's definition stores needs no store at
             // a call.
             auto split = stored;
@@ -22070,14 +22076,15 @@ private:
                         &instruction.operands[operand + 1]);
                     if (!from || from->target.value >= weights.size()) continue;
                     const auto edge = weights[from->target.value];
-                    accesses += edge * static_cast<std::uint64_t>(
-                        std::count_if(instruction.defs.begin(),
-                                      instruction.defs.end(), uncolored));
-                    if (value && uncolored(value->value)) accesses += edge;
+                    const auto stores = std::count_if(instruction.defs.begin(),
+                                                      instruction.defs.end(), uncolored);
+                    const auto load = value && uncolored(value->value);
+                    add(from->target.value, edge * (static_cast<std::uint64_t>(stores) + load));
                 }
             }
+            add(block.id.value, accesses);
         }
-        return accesses;
+        return total;
     }
 
     // The moves between registers that an allocation's register copies and
@@ -22087,7 +22094,8 @@ private:
     static std::uint64_t weighted_moves(
         const machine::Function& function,
         const std::vector<std::uint64_t>& weights,
-        const EdgeCounts* odds = nullptr) {
+        const EdgeCounts* odds = nullptr,
+        std::span<std::uint64_t> per_block = {}) {
         const auto color = [&](const machine::Register& value)
             -> std::optional<machine::PhysicalRegisterId> {
             if (value.kind == machine::RegisterKind::Physical) {
@@ -22105,6 +22113,10 @@ private:
             return source && target && *source != *target;
         };
         std::uint64_t moves{};
+        const auto add = [&](std::uint32_t block, std::uint64_t count) {
+            moves += count;
+            if (!per_block.empty()) per_block[block] += count;
+        };
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 if (decode_opcode(instruction.opcode) == Opcode::Phi &&
@@ -22120,8 +22132,8 @@ private:
                                           instruction.defs.front()) &&
                             from->target.value < weights.size()) {
                             const auto count = weights[from->target.value];
-                            moves += odds ? apply_branch_probability(count,
-                                native::edge_probability(*odds, from->target.value, block.id.value)) : count;
+                            add(from->target.value, odds ? apply_branch_probability(count,
+                                native::edge_probability(*odds, from->target.value, block.id.value)) : count);
                         }
                     }
                 } else if (instruction.kind == machine::InstructionKind::Copy &&
@@ -22130,7 +22142,7 @@ private:
                            moves_between(instruction.uses.front(),
                                          instruction.defs.front()) &&
                            block.id.value < weights.size()) {
-                    moves += weights[block.id.value];
+                    add(block.id.value, weights[block.id.value]);
                 } else if (decode_opcode(instruction.opcode) == Opcode::Insert &&
                            instruction.defs.size() == 1 &&
                            instruction.uses.size() == 2 &&
@@ -22140,8 +22152,8 @@ private:
                     // INS copies its base into the result first, and a result
                     // in the field's register works in a scratch and moves.
                     const auto result = color(instruction.defs.front());
-                    moves += weights[block.id.value] *
-                        (result && result == color(instruction.uses.back()) ? 2U : 1U);
+                    add(block.id.value, weights[block.id.value] *
+                        (result && result == color(instruction.uses.back()) ? 2U : 1U));
                 }
             }
         }
@@ -22239,13 +22251,11 @@ private:
         const machine::Function& function) const {
         const auto weights = allocation_weights(function);
         std::vector<std::uint64_t> costs(weights.size());
-        std::vector<std::uint64_t> one(weights.size());
-        for (std::size_t block = 0; block < weights.size(); ++block) {
-            one[block] = weights[block];
-            costs[block] = frame_access_cycles * frame_accesses(function, one) +
-                weighted_moves(function, one);
-            one[block] = 0;
-        }
+        // Each event contributes to exactly one block. Accumulate all
+        // blocks together instead of rewalking the function once per ID.
+        frame_accesses(function, weights, costs);
+        for (auto& cost : costs) cost *= frame_access_cycles;
+        weighted_moves(function, weights, nullptr, costs);
         return costs;
     }
 
