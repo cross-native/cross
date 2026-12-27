@@ -3337,6 +3337,19 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.scheduling;profile.n64;isa.mips64r2;endian.${endian};opt.Os"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    foreach(level O2 Os)
+        set(name cross_mips_shared_borrows_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/shared_borrows.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P
+            "-DCC_FLAGS=-${level};-fno-eval-calls;-fno-tree-dce;-fno-machine-dce;-fno-cprop-registers;-fcheck-machine-writes"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.allocation;profile.o32;isa.mips32r2;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_mips_frame_offsets_codegen COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DCASE=codegen -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-offsets
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/frame_offsets.cmake")

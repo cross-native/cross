@@ -11369,9 +11369,10 @@ private:
                         });
                     }
                 });
-            // Coalesced subword views may be simultaneously live in the
-            // same register. An independent reload for each would destroy
-            // the equivalence that permits the overlapping live ranges.
+            // Coalesced views may be simultaneously live in the same
+            // register. An independent reload for each would destroy the
+            // equivalence that permits the overlapping live ranges. Views
+            // of an integer return together.
             for (std::size_t i = 0; i < live_values.size(); ++i) {
                 PhysicalSet seen;
                 for (const auto reg : live_values[i]) {
@@ -11384,7 +11385,7 @@ private:
                         occupy(fixed[i], reg);
                     }
                     const auto aliases = units & seen;
-                    for (unsigned unit = 0; aliases.any() && unit < aliases.size(); ++unit)
+                    for (unsigned unit = fpr_physical_base; aliases.any() && unit < aliases.size(); ++unit)
                         if (aliases.test(unit)) fixed[i].insert(unit);
                     seen |= units;
                 }
@@ -11736,12 +11737,24 @@ private:
                 }
                 std::vector<machine::Instruction> restores;
                 std::vector<Reg> restored_values;
-                for (const auto work : live_values[i]) {
-                    const auto unit = machine::storage_register(function, work.id)->value;
-                    const auto units = register_units(subtarget_, function, work);
+                native::DenseSet resumed(file.units.size());
+                for (const auto first : live_values[i]) {
+                    const auto unit = machine::storage_register(function, first.id)->value;
+                    const auto units = register_units(subtarget_, function, first);
                     bool evicted = false;
                     borrowed.each([&](std::size_t k) { evicted |= units.test(k); });
-                    if (!evicted) continue;
+                    if (!evicted || resumed.contains(unit)) continue;
+                    resumed.insert(unit);
+                    // Save the widest view of the register and define the
+                    // others from it again.
+                    auto work = first;
+                    std::vector<Reg> views;
+                    for (const auto other : live_values[i]) {
+                        if (other == first || machine::storage_register(function, other.id)->value != unit) continue;
+                        const bool wider = other.mode.bits > work.mode.bits;
+                        views.push_back(wider ? work : other);
+                        if (wider) work = other;
+                    }
                     const bool floating = unit >= fpr_physical_base;
                     const auto mode = work.mode.bits > 32 ? machine::i64 : machine::i32;
                     auto& cell = eviction_slots[work.id];
@@ -11773,6 +11786,18 @@ private:
                     restores.push_back(std::move(restore));
                     if (branch) restored_values.push_back(work);
                     std::erase(instruction.live_across_call, work);
+                    for (const auto view : views) {
+                        auto copy = target_instruction(Opcode::Reinterpret, instruction.location);
+                        copy.inline_site = instruction.inline_site;
+                        const auto name = split_name(view);
+                        versions[view.id].insert(name.id);
+                        copy.defs = {name};
+                        copy.uses = {restored};
+                        copy.operands = {register_operand(restored)};
+                        restores.push_back(std::move(copy));
+                        if (branch) restored_values.push_back(view);
+                        std::erase(instruction.live_across_call, view);
+                    }
                 }
                 for (const auto& [old, color] : reads) {
                     const auto reg = branch_sources.contains(old.id) ? Reg::physical_register({color}, old.mode)
@@ -11854,6 +11879,7 @@ private:
                 if (!edges.empty()) for (std::size_t i = 0; i < plan.owners.size(); ++i) {
                     const auto name = split_name(plan.owners[i]);
                     versions[plan.owners[i].id].insert(name.id);
+                    for (auto& view : edge.instructions) replace(view, edge.instructions[i].defs.front(), name, false);
                     edge.instructions[i].defs = {name};
                 }
                 machine::Instruction jump;
