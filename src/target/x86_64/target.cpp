@@ -418,6 +418,9 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.supports_manual_tail_outputs = true;
     info.cost_model.register_pressure = register_pressure;
     info.cost_model.memory_access = memory_access_instructions;
+    info.cost_model.floating_copy_access = [](const Subtarget&, unsigned bytes, unsigned) {
+        return bytes == 4 || bytes == 8 ? 1U : 0U;
+    };
     info.cost_model.base_displacement = [](std::uint64_t, std::int64_t bytes) {
         return std::in_range<std::int32_t>(bytes);
     };

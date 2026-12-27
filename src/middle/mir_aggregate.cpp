@@ -733,6 +733,191 @@ private:
         return units;
     }
 
+    // A record that scalar replacement can split, and the fields that the
+    // function reads and writes in it and in the other such records that
+    // it shares copies with. Something else may read it whole.
+    struct LocalRecord {
+        bool splits{}, written{}, whole{};
+        std::vector<MemoryUnit> fields;
+
+        // Wide units suit a record that only passes through.
+        bool by_field() const { return splits && !fields.empty() && (written || !whole); }
+    };
+
+    struct Candidate {
+        Copy copy;
+        std::vector<ValueId> casts;
+        BlockId block;
+        std::size_t position;
+    };
+
+    // More fields than any register file holds leave the record in memory.
+    static bool add_field(LocalRecord& local, const MemoryUnit& field) {
+        if (!local.splits || std::ranges::any_of(local.fields, [&](const MemoryUnit& other) {
+                return field.offset == other.offset && field.bytes == other.bytes && field.floating == other.floating;
+            })) return false;
+        if (local.fields.size() == 64) local.splits = false;
+        else local.fields.push_back(field);
+        return true;
+    }
+
+    MemoryUnit field_unit(std::uint64_t offset, std::uint64_t bytes, hir::TypeId type) const {
+        const auto floating_cost = target_.cost_model.floating_copy_access;
+        const auto width = static_cast<unsigned>(bytes);
+        return {offset, width, false, floating_copy_type(module_, type) && floating_cost &&
+            floating_cost(subtarget_, width, width) != 0};
+    }
+
+    std::vector<LocalRecord> local_records(const AccessAnalysis& analysis, std::span<const Candidate> copies,
+                                           const std::vector<std::optional<BlockId>>& placed) const {
+        std::vector<LocalRecord> locals(function_.slots.size());
+        if (!function_.labels.empty()) return locals;
+        for (const auto& slot : function_.slots)
+            locals[slot.id.value].splits = local_scalar_record(module_, slot, analysis);
+        std::unordered_set<std::uint32_t> copied;
+        for (const auto& candidate : copies) {
+            copied.insert(candidate.copy.load.value);
+            for (const auto store : candidate.copy.stores) copied.insert(store.value);
+        }
+        for (const auto& value : function_.values) {
+            if (!placed[value.id.value] || copied.contains(value.id.value) ||
+                (!load_kind(value.kind) && !store_kind(value.kind))) continue;
+            const auto access = analysis.access(value);
+            if (!access || access->address.base != MemoryAddress::Base::Slot) continue;
+            auto& local = locals[access->address.id];
+            if (!local.splits) continue;
+            const bool store = store_kind(value.kind);
+            const auto type = store ? function_.values[value.operands[stored_operand(value)].value].type : value.type;
+            const auto size = module_.record(*module_.type(function_.slots[access->address.id].type).record).size;
+            if (record(type)) {
+                local.whole = local.whole || !store;
+            } else if (!scalar_record_access(function_, value, module_, type, access, size)) {
+                local.splits = false;
+            } else if (!store || !zero_splat(function_, value.operands[stored_operand(value)])) {
+                add_field(local, field_unit(static_cast<std::uint64_t>(access->address.offset), access->size, type));
+                local.written = local.written || store;
+            }
+        }
+        struct Flow { std::uint32_t from, to; std::int64_t distance; };
+        std::vector<Flow> flows;
+        for (const auto& candidate : copies) {
+            const auto source = analysis.access(function_.values[candidate.copy.load.value]);
+            if (!source || source->address.base != MemoryAddress::Base::Slot) continue;
+            for (const auto store : candidate.copy.stores) {
+                const auto dest = analysis.access(function_.values[store.value]);
+                if (dest && dest->address.base == MemoryAddress::Base::Slot && !dest->address.index &&
+                    !source->address.index && locals[dest->address.id].splits)
+                    flows.push_back({source->address.id, dest->address.id,
+                                     source->address.offset - dest->address.offset});
+                else locals[source->address.id].whole = true;
+            }
+        }
+        // Records that share a copy share their units.
+        const auto share = [&](std::uint32_t from, std::uint32_t to, std::int64_t distance) {
+            bool changed = false;
+            auto& target = locals[to];
+            const auto merge = [&](bool& mine, bool theirs) {
+                changed = changed || (theirs && !mine);
+                mine = mine || theirs;
+            };
+            merge(target.written, locals[from].written);
+            merge(target.whole, locals[from].whole);
+            const auto size = module_.record(*module_.type(function_.slots[to].type).record).size;
+            for (const auto& source : locals[from].fields) {
+                const auto offset = static_cast<std::int64_t>(source.offset) + distance;
+                if (offset < 0 || static_cast<std::uint64_t>(offset) + source.bytes > size) continue;
+                auto field = source;
+                field.offset = static_cast<std::uint64_t>(offset);
+                changed = add_field(target, field) || changed;
+            }
+            return changed;
+        };
+        std::erase_if(flows, [&](const Flow& flow) { return flow.from == flow.to || !locals[flow.from].splits; });
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto& flow : flows) {
+                changed = share(flow.to, flow.from, flow.distance) || changed;
+                changed = share(flow.from, flow.to, -flow.distance) || changed;
+            }
+        }
+        return locals;
+    }
+
+    // The units of a copy into or out of records in registers, one for each
+    // field: a wider unit would only have to be taken apart or put together.
+    // The bytes between the fields move only if the record is also copied
+    // whole; otherwise nothing reads them.
+    std::vector<MemoryUnit> split_units(const Copy& copy, const std::optional<MemoryAccess>& source,
+                                        std::uint64_t size, unsigned load_alignment, unsigned store_alignment,
+                                        const AccessAnalysis& analysis, std::span<const LocalRecord> locals,
+                                        const std::array<unsigned, 2>& limits) const {
+        std::vector<MemoryUnit> fields;
+        bool whole = false;
+        const auto collect = [&](const std::optional<MemoryAccess>& access) {
+            if (!access || access->address.base != MemoryAddress::Base::Slot || access->address.index ||
+                access->address.offset < 0) return false;
+            const auto& local = locals[access->address.id];
+            if (!local.by_field()) return false;
+            whole = whole || local.whole;
+            const auto base = static_cast<std::uint64_t>(access->address.offset);
+            for (auto field : local.fields) {
+                if (field.offset < base || field.offset - base + field.bytes > size) continue;
+                field.offset -= base;
+                fields.push_back(field);
+            }
+            return true;
+        };
+        if (!collect(source) && !std::ranges::all_of(copy.stores, [&](ValueId store) {
+                return collect(analysis.access(function_.values[store.value]));
+            })) return {};
+        if (fields.empty()) return {};
+        std::ranges::sort(fields, [](const MemoryUnit& a, const MemoryUnit& b) {
+            return a.offset != b.offset ? a.offset < b.offset : a.bytes > b.bytes;
+        });
+        const auto register_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
+        const auto floating_cost = target_.cost_model.floating_copy_access;
+        std::vector<MemoryUnit> units;
+        std::array<unsigned, 2> counts{};
+        std::uint64_t offset = 0;
+        const auto ordinary = [&](std::uint64_t until) {
+            for (auto unit : plan_memory_units(until - offset, aligned_at(load_alignment, offset),
+                    aligned_at(store_alignment, offset), subtarget_, options_, MemoryUnitUse::ScalarTransfer)) {
+                unit.offset += offset;
+                units.push_back(unit);
+                ++counts[0];
+            }
+            offset = until;
+        };
+        const auto gap = [&](std::uint64_t until) {
+            if (whole && offset < until) ordinary(until);
+            offset = until;
+        };
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            auto field = fields[i];
+            if (field.offset + field.bytes <= offset) continue;
+            if (field.offset < offset) return {};
+            gap(field.offset);
+            // A float is a unit of its own unless something reads its bits.
+            for (auto j = i + 1; j < fields.size() && fields[j].offset < field.offset + field.bytes; ++j)
+                field.floating &= fields[j].floating && fields[j].bytes == field.bytes;
+            const auto from = aligned_at(load_alignment, offset), to = aligned_at(store_alignment, offset);
+            field.floating = field.floating && floating_cost(subtarget_, field.bytes, from) &&
+                floating_cost(subtarget_, field.bytes, to);
+            if (field.floating || (field.bytes <= register_bytes &&
+                    subtarget_.memory_access_instructions(options_, {field.bytes, from, false, false}) &&
+                    subtarget_.memory_access_instructions(options_, {field.bytes, to, true, false}))) {
+                units.push_back(field);
+                offset += field.bytes;
+                ++counts[field.floating];
+            } else {
+                ordinary(field.offset + field.bytes);
+            }
+        }
+        gap(size);
+        if (counts[0] > limits[0] || counts[1] > std::max(limits[1], 8U)) return {};
+        return units;
+    }
+
     // Whether each unit of a copy can load just before its store: nothing
     // between the load and its one store writes the source, and the two
     // overlap exactly or not at all. The language promises the latter for an
@@ -783,14 +968,16 @@ private:
                     static_cast<unsigned>(access->size), false, true}, *placed[value.id.value]});
             }
         }
+        std::vector<Candidate> candidates;
         for (const auto& block : function_.blocks) {
             for (std::size_t position = 0; position < block.values.size(); ++position) {
                 const auto id = block.values[position];
                 const auto& value = function_.values[id.value];
                 if (!load_kind(value.kind) || value.is_volatile_access || !placed[id.value] ||
                     !value.effect_output || !record(value.type)) continue;
-                Copy copy{id, {}, {}, Strategy::Gather};
-                std::vector<ValueId> casts;
+                Candidate candidate{{id, {}, {}, Strategy::Gather}, {}, block.id, position};
+                auto& copy = candidate.copy;
+                auto& casts = candidate.casts;
                 std::vector<ValueId> pending{id};
                 bool valid = true;
                 while (valid && !pending.empty()) {
@@ -816,94 +1003,105 @@ private:
                         }
                     }
                 }
-                if (!valid || copy.stores.empty()) continue;
-                const auto size = module_.record(*module_.type(value.type).record).size;
-                unsigned store_alignment = 0;
-                for (const auto store : copy.stores) {
-                    const auto& access = function_.values[store.value];
-                    const auto at = alignment(access, value.type);
-                    store_alignment = store_alignment == 0 ? at : std::min(store_alignment, at);
-                }
-                const auto source = analysis.access(value);
-                auto load_alignment = alignment(value, value.type);
-                // If a local copy feeds field reads, widening just because
-                // the parent is aligned can force the fields to be extracted
-                // and repacked. Keep the record's own units in that case.
-                if (value.access_record && load_alignment > 1 &&
-                    std::ranges::any_of(copy.stores, [&](ValueId store) {
-                        const auto dest = analysis.access(function_.values[store.value]);
-                        return dest && dest->address.base == MemoryAddress::Base::Slot &&
-                            scalar_reads[dest->address.id];
-                    }))
-                    load_alignment = std::min(load_alignment, natural_alignment_of(module_, value.type, target_));
-                // Integer cells can feed scalar reads of the destination.
-                // Values only ever copied whole can still use wide units.
-                const auto local = [&](const std::optional<MemoryAccess>& access) {
-                    return access && access->address.base == MemoryAddress::Base::Slot && !access->address.index &&
-                        local_scalar_record(module_, function_.slots[access->address.id], analysis);
-                };
-                const bool scalar_copy = function_.labels.empty() &&
-                    size <= limits[0] * (subtarget_.integer_register_bits() / 8U) && local(source) &&
-                    std::ranges::all_of(copy.stores, [&](ValueId store) {
-                        const auto dest = analysis.access(function_.values[store.value]);
-                        return local(dest) && scalar_reads[dest->address.id];
-                    });
-                copy.units = source && source->address.base == MemoryAddress::Base::Slot
-                    ? source_units(block, position, *source, size, load_alignment,
-                                   store_alignment, analysis, options_, scalar_copy
-                                       ? MemoryUnitUse::ScalarTransfer : MemoryUnitUse::Transfer)
-                    : plan_memory_units(size, load_alignment, store_alignment,
-                                        subtarget_, options_);
-                if (target_.cost_model.floating_copy_access && limits[1] != 0 &&
-                    copy.units.size() <= straight_unit_limit(options_)) {
-                    std::vector<MemoryUnit> fields;
-                    const auto collect = [&](const std::optional<MemoryAccess>& access, BlockId at) {
-                        if (!access || access->address.base != MemoryAddress::Base::Slot ||
-                            access->address.index || access->address.offset < 0) return;
-                        const auto base = static_cast<std::uint64_t>(access->address.offset);
-                        const bool addressed = analysis.addressed(SlotId{access->address.id});
-                        const auto& exit = function_.blocks[at.value].terminator;
-                        for (const auto& read : floating_fields[access->address.id]) {
-                            // For a slot that remains in memory, only count reads reached
-                            // directly by the copy. A conditional reader might never run.
-                            if (addressed && read.block != at &&
-                                (exit.kind != TerminatorKind::Branch ||
-                                 exit.successors.front() != read.block)) continue;
-                            auto field = read.unit;
-                            if (field.offset < base || field.offset - base >= size ||
-                                field.bytes > size - (field.offset - base)) continue;
-                            field.offset -= base;
-                            fields.push_back(field);
-                        }
-                    };
-                    collect(source, block.id);
-                    for (const auto store : copy.stores)
-                        collect(analysis.access(function_.values[store.value]), *placed[store.value]);
-                    std::sort(fields.begin(), fields.end(), [](const auto& left, const auto& right) {
-                        return left.offset != right.offset ? left.offset < right.offset
-                                                          : left.bytes > right.bytes;
-                    });
-                    prefer_floating_units(copy, fields, load_alignment, store_alignment);
-                }
-                std::array<unsigned, 2> counts{};
-                for (const auto& unit : copy.units) ++counts[unit.vector || unit.floating ? 1U : 0U];
-                copy.large = counts[0] > limits[0] || counts[1] > limits[1];
-                if (forward(copy, value, source, analysis)) {
-                    copy.strategy = Strategy::Forward;
-                } else if (copy.large) {
-                    // A value that may overlap its destination partially,
-                    // which no store changes before the copy's own.
-                    if (copy.stores.size() != 1 ||
-                        function_.values[copy.stores.front().value].effect_input !=
-                            value.effect_output)
-                        continue;
-                    copy.strategy = Strategy::Overlap;
-                }
-                for (const auto cast : casts) casts_.insert(cast.value);
-                for (const auto store : copy.stores) stores_[store.value] = copies_.size();
-                loads_[id.value] = copies_.size();
-                copies_.push_back(std::move(copy));
+                if (valid && !copy.stores.empty()) candidates.push_back(std::move(candidate));
             }
+        }
+        const auto locals = local_records(analysis, candidates, placed);
+        for (auto& candidate : candidates) {
+            auto& copy = candidate.copy;
+            const auto& casts = candidate.casts;
+            const auto& block = function_.blocks[candidate.block.value];
+            const auto position = candidate.position;
+            const auto id = copy.load;
+            const auto& value = function_.values[id.value];
+            const auto size = module_.record(*module_.type(value.type).record).size;
+            unsigned store_alignment = 0;
+            for (const auto store : copy.stores) {
+                const auto& access = function_.values[store.value];
+                const auto at = alignment(access, value.type);
+                store_alignment = store_alignment == 0 ? at : std::min(store_alignment, at);
+            }
+            const auto source = analysis.access(value);
+            auto load_alignment = alignment(value, value.type);
+            // If a local copy feeds field reads, widening just because
+            // the parent is aligned can force the fields to be extracted
+            // and repacked. Keep the record's own units in that case.
+            if (value.access_record && load_alignment > 1 &&
+                std::ranges::any_of(copy.stores, [&](ValueId store) {
+                    const auto dest = analysis.access(function_.values[store.value]);
+                    return dest && dest->address.base == MemoryAddress::Base::Slot &&
+                        scalar_reads[dest->address.id];
+                }))
+                load_alignment = std::min(load_alignment, natural_alignment_of(module_, value.type, target_));
+            // Integer cells can feed scalar reads of the destination.
+            // Values only ever copied whole can still use wide units.
+            const auto local = [&](const std::optional<MemoryAccess>& access) {
+                return access && access->address.base == MemoryAddress::Base::Slot && !access->address.index &&
+                    local_scalar_record(module_, function_.slots[access->address.id], analysis);
+            };
+            const bool scalar_copy = function_.labels.empty() &&
+                size <= limits[0] * (subtarget_.integer_register_bits() / 8U) && local(source) &&
+                std::ranges::all_of(copy.stores, [&](ValueId store) {
+                    const auto dest = analysis.access(function_.values[store.value]);
+                    return local(dest) && scalar_reads[dest->address.id];
+                });
+            copy.units = split_units(copy, source, size, load_alignment, store_alignment, analysis, locals, limits);
+            const bool split = !copy.units.empty();
+            if (!split) copy.units = source && source->address.base == MemoryAddress::Base::Slot
+                ? source_units(block, position, *source, size, load_alignment,
+                               store_alignment, analysis, options_, scalar_copy
+                                   ? MemoryUnitUse::ScalarTransfer : MemoryUnitUse::Transfer)
+                : plan_memory_units(size, load_alignment, store_alignment,
+                                    subtarget_, options_);
+            if (!split && target_.cost_model.floating_copy_access && limits[1] != 0 &&
+                copy.units.size() <= straight_unit_limit(options_)) {
+                std::vector<MemoryUnit> fields;
+                const auto collect = [&](const std::optional<MemoryAccess>& access, BlockId at) {
+                    if (!access || access->address.base != MemoryAddress::Base::Slot ||
+                        access->address.index || access->address.offset < 0) return;
+                    const auto base = static_cast<std::uint64_t>(access->address.offset);
+                    const bool addressed = analysis.addressed(SlotId{access->address.id});
+                    const auto& exit = function_.blocks[at.value].terminator;
+                    for (const auto& read : floating_fields[access->address.id]) {
+                        // For a slot that remains in memory, only count reads reached
+                        // directly by the copy. A conditional reader might never run.
+                        if (addressed && read.block != at &&
+                            (exit.kind != TerminatorKind::Branch ||
+                             exit.successors.front() != read.block)) continue;
+                        auto field = read.unit;
+                        if (field.offset < base || field.offset - base >= size ||
+                            field.bytes > size - (field.offset - base)) continue;
+                        field.offset -= base;
+                        fields.push_back(field);
+                    }
+                };
+                collect(source, block.id);
+                for (const auto store : copy.stores)
+                    collect(analysis.access(function_.values[store.value]), *placed[store.value]);
+                std::sort(fields.begin(), fields.end(), [](const auto& left, const auto& right) {
+                    return left.offset != right.offset ? left.offset < right.offset
+                                                      : left.bytes > right.bytes;
+                });
+                prefer_floating_units(copy, fields, load_alignment, store_alignment);
+            }
+            std::array<unsigned, 2> counts{};
+            for (const auto& unit : copy.units) ++counts[unit.vector || unit.floating ? 1U : 0U];
+            copy.large = !split && (counts[0] > limits[0] || counts[1] > limits[1]);
+            if (forward(copy, value, source, analysis)) {
+                copy.strategy = Strategy::Forward;
+            } else if (copy.large) {
+                // A value that may overlap its destination partially,
+                // which no store changes before the copy's own.
+                if (copy.stores.size() != 1 ||
+                    function_.values[copy.stores.front().value].effect_input !=
+                        value.effect_output)
+                    continue;
+                copy.strategy = Strategy::Overlap;
+            }
+            for (const auto cast : casts) casts_.insert(cast.value);
+            for (const auto store : copy.stores) stores_[store.value] = copies_.size();
+            loads_[id.value] = copies_.size();
+            copies_.push_back(std::move(copy));
         }
     }
 

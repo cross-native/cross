@@ -146,6 +146,9 @@ TargetInfo make_target() {
     result.cost_model.vector_operation = &powerpc::vector_operation;
     result.cost_model.select = &powerpc::select;
     result.cost_model.memory_access = &powerpc::memory_access;
+    result.cost_model.floating_copy_access = [](const Subtarget&, unsigned bytes, unsigned alignment) {
+        return alignment >= 4 && (bytes == 4 || bytes == 8) ? 1U : 0U;
+    };
     result.select_pair_arithmetic = true;
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_operation = &powerpc::integer_operation;
