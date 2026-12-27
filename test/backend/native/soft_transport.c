@@ -23,14 +23,23 @@ float external_single(double x, float y) {
 }
 
 #if defined(C_QUAD)
+typedef union { long double value; unsigned long long words[2]; } Quad;
+enum { high = __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ };
+
 long double cross_quad(int, long double, long double);
+
+long double external_quad(int tag, long double x, long double y, int last, long double stacked) {
+    Quad a = {x}, b = {y};
+    if (tag != 9 || last != 42 || a.words[high] != 0x3fff800000000000ULL || a.words[1 - high] ||
+        b.words[high] != 0xbfff000000000000ULL || b.words[1 - high] != 2) return 0;
+    return stacked;
+}
 #endif
 
 int run(void) {
 #if defined(C_QUAD)
-    union { long double value; unsigned long long words[2]; } quad;
+    Quad quad;
     quad.value = cross_quad(9, 1.5L, -0x1.0000000000000000000000000002p0L);
-    int high = __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__;
     if (quad.words[high] != 0xbfff800000000000ULL || quad.words[1 - high] != 3) return 33;
 #endif
     double d = cross_value(1.5f, 19, 3.0, -2.0f, 2.0, -0x1.0000000000001p0, 11, 99, 0.5f, 4.0);
@@ -40,7 +49,7 @@ int run(void) {
     return cross_check();
 }
 
-#if defined(__powerpc__)
+#if defined(__powerpc__) || defined(__PPC__)
 __asm__(".globl _start\n_start:\n stwu 1,-32(1)\n bl run\n li 0,1\n sc\n");
 #elif defined(__mips__)
 #if defined(__mips64)

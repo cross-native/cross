@@ -19,9 +19,12 @@ global volatile f64 saved;
 [[abi(C_ABI)]] global i32 cross_check() { return test_main(); }
 
 #if defined(C_QUAD)
+[[abi(C_ABI)]] global f128 external_quad(i32 tag, f128 x, f128 y, i32 last, f128 stacked);
 global volatile f128 quad_storage;
 [[abi(C_ABI)]] global f128 cross_quad(i32 tag, f128 a, f128 b) {
     quad_storage = tag == 9 ? a : b;
-    return quad_storage * b;
+    f128 x = quad_storage;
+    quad_storage = external_quad(tag, x, b, 42, x * b);
+    return quad_storage;
 }
 #endif
