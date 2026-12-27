@@ -50,9 +50,13 @@
     for (uptr i = 0; i < n; ++i) d[i] = (i32)a[i] + (i32)k;
 }
 
+[[noinline]] global void byte_delta(i16 *d, const i8 *a, const i8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (i16)((i16)a[i] - (i16)b[i]);
+}
+
 static i32 check_widths() {
     i32 a[132], expanded[132];
-    i16 h[132];
+    i16 h[132], diff[132];
     u16 w[132];
     u32 src[132], dst[132];
     i8 small[132];
@@ -89,6 +93,8 @@ static i32 check_widths() {
         }
         bias_half(expanded, h, -413, n);
         for (uptr i = 0; i < n; ++i) if (expanded[i] != (i32)h[i] - 413) return 71;
+        byte_delta(diff, small, (const i8 *)rgb, n);
+        for (uptr i = 0; i < n; ++i) if (diff[i] != (i32)small[i] - (i32)(i8)rgb[i]) return 72;
         truncate_words(d, a, n);
         for (uptr i = 0; i < n; ++i) if (d[i] != (u8)a[i]) return 68;
         mix_three(d, rgb, n);

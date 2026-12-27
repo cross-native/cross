@@ -1001,7 +1001,14 @@ struct Map {
             const auto from = integer_bits(m, get(input).type);
             if (!from) return false;
             if (from < need) {
-                if (from * 2 < bits) group_bits = std::min(group_bits, from);
+                // A half load needs an extension at some available
+                // vector width. Otherwise start with a full register
+                // and extend each half independently.
+                const auto op = v.cast == C::SignExtend ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth;
+                if (from * 2 < bits || (from * 2 == bits &&
+                    std::ranges::none_of(target.vector_widths(), [&](const auto& w) {
+                        return operation_size(op, w.bits, false) != 0;
+                    }))) group_bits = std::min(group_bits, from);
                 return resize(input, from, v.cast == C::SignExtend ? LaneOp::SignExtendLow : LaneOp::ZeroExtendLow);
             }
         }
@@ -1586,6 +1593,14 @@ struct Prices {
                 }
             }
             if (r.kind == RecipeKind::Uniform || r.kind == RecipeKind::Induction) continue;
+            // A wider load and its truncation share the scalar
+            // definition. Replace the register group at that point.
+            if (r.kind == RecipeKind::Resize && r.source == r.input) {
+                if (const auto it = held.find(r.source.value); it != held.end()) {
+                    live_now -= it->second;
+                    held.erase(it);
+                }
+            }
             const auto count = r.kind == RecipeKind::Read && !map.fp
                 ? map.parts(map.width_of(map.get(r.source).type)) : map.registers(r.source);
             if (held.emplace(r.source.value, count).second) live_now += count;
@@ -2358,11 +2373,19 @@ struct Emit {
     ValueId packed_op(BlockId body, hir::TypeId type, LaneOp op, ValueId a,
                       std::optional<ValueId> other = {}, unsigned shift = 0) {
         const auto& x = map.get(a);
-        if (op == LaneOp::TruncateLanes && other && x.kind == K::Intrinsic &&
+        if (other && x.kind == K::Intrinsic &&
             (x.intrinsic == LaneOp::SignExtendLow || x.intrinsic == LaneOp::ZeroExtendLow)) {
             const auto& y = map.get(*other);
-            if (y.kind == K::Intrinsic && (y.intrinsic == LaneOp::SignExtendHigh ||
-                y.intrinsic == LaneOp::ZeroExtendHigh) && x.operands == y.operands &&
+            // Truncation ignores both extension kinds. Saturation
+            // needs the matching extension on each input half.
+            const auto inverse = [&](LaneOp ext, LaneOp sign, LaneOp zero) {
+                if (ext == sign) return op == LaneOp::TruncateLanes || op == LaneOp::SaturateSigned;
+                return ext == zero && (op == LaneOp::TruncateLanes || op == LaneOp::SaturateUnsigned ||
+                                       op == LaneOp::SaturateSignedToUnsigned);
+            };
+            if (y.kind == K::Intrinsic && x.operands == y.operands &&
+                inverse(x.intrinsic, LaneOp::SignExtendLow, LaneOp::ZeroExtendLow) &&
+                inverse(y.intrinsic, LaneOp::SignExtendHigh, LaneOp::ZeroExtendHigh) &&
                 map.get(x.operands[0]).type == type) return x.operands[0];
         }
         ManagedValue v;

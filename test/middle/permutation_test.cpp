@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_permutation.hpp"
+#include "middle/mir_lane_width.hpp"
 #include "middle/mir_loop_shuffle.hpp"
 #include "model/model.hpp"
 #include "target/aarch64/instructions.hpp"
@@ -78,6 +79,42 @@ bool wide(const Subtarget& t) {
            first({0, 6, 5, 2, 3, 1, 7, 4}, I::Vpermd) &&
            first({0, 8, 1, 9, 4, 12, 5, 13}, I::Vunpcklps) &&
            first({6, 7, 4, 5, 2, 3, 0, 1}, I::Vpermq);
+}
+
+bool lane_widths() {
+    using I = IntrinsicOperation;
+    hir::Module m;
+    for (auto kind : {BuiltinType::I8, BuiltinType::U16, BuiltinType::I32}) {
+        hir::Type scalar;
+        scalar.kind = hir::Type::Kind::Builtin;
+        scalar.builtin = kind;
+        m.types.push_back(scalar);
+    }
+    ManagedFunction f;
+    f.values.resize(3);
+    f.values[0].type = m.vector_of({0}, 16);
+    f.values[1].type = m.vector_of({1}, 8);
+    f.values[2].type = m.vector_of({2}, 4);
+    ManagedValue v;
+    v.kind = ValueKind::Intrinsic;
+    v.type = f.values[1].type;
+    const auto valid = [&](I op) {
+        v.intrinsic = op;
+        return valid_lane_width(f, m, v);
+    };
+    v.operands = {ValueId{0}};
+    if (!valid(I::SignExtendHigh) || !valid(I::UnsignedPairSum) || valid(I::SaturateSigned)) return false;
+    v.operands = {ValueId{1}, ValueId{1}};
+    if (!valid(I::SignedMultiplyHigh) || valid(I::TruncateLanes)) return false;
+    v.operands = {ValueId{2}, ValueId{2}};
+    if (valid(I::ShiftNarrow) || !valid(I::SaturateSignedToUnsigned)) return false;
+    v.integer = 16;
+    if (!valid(I::RoundShiftNarrow) || valid(I::TruncateLanes)) return false;
+    v.integer = 17;
+    if (valid(I::RoundShiftNarrow)) return false;
+    v.integer = 0;
+    v.type = m.vector_of({1}, 4);
+    return !valid(I::SaturateUnsigned);
 }
 
 bool folds(const Subtarget& t) {
@@ -187,7 +224,7 @@ bool neon(const Subtarget& t, unsigned issue) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) return 1;
+    if (argc != 2 || !lane_widths()) return 1;
     const std::string_view target(argv[1]);
     if (target == "x86_64") {
         for (const auto* arch : {"x86-64", "x86-64-v2", "x86-64-v3"}) {
