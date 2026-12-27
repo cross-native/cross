@@ -199,15 +199,19 @@ abi "x" {
 cpu "generic" {
     architecture = "arm";
     issue_width = 1;
-    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3"];
+    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=2"];
 }
 cpu "armv4t" { architecture = "arm"; inherits = "generic"; }
-cpu "arm7tdmi" { architecture = "arm"; inherits = "armv4t"; }
+cpu "arm7tdmi" {
+    architecture = "arm";
+    inherits = "armv4t";
+    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=3"];
+}
 cpu "armv5te" {
     architecture = "arm";
     inherits = "generic";
     features = ["v5te"];
-    schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3"];
+    schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3", "multiple-setup=2"];
 }
 cpu "arm946e-s" { architecture = "arm"; inherits = "armv5te"; }
 cpu "arm9e" { architecture = "arm"; inherits = "armv5te"; }
@@ -216,7 +220,7 @@ cpu "armv6k" {
     architecture = "arm";
     inherits = "armv6";
     features = ["v6k"];
-    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=6"];
+    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=6", "multiple-setup=1"];
 }
 cpu "arm11mpcore" { architecture = "arm"; inherits = "armv6k"; features = ["v6k", "vfpv2"]; }
 cpu "mpcore" { architecture = "arm"; inherits = "arm11mpcore"; }
@@ -230,7 +234,7 @@ cpu "cortex-a9" {
     inherits = "armv7-a";
     features = ["v7-a", "vfpv3-d16", "mp", "sec"];
     issue_width = 2;
-    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8"];
+    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8", "multiple-setup=1"];
 }
 
 profile "arm-eabi" {

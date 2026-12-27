@@ -449,6 +449,24 @@ private:
         // The state shared by the arms of a switch can stay live across
         // hundreds of instructions while being read on every iteration.
         policy.prioritize_spill_cost = options.register_allocation && !lowering.entity.naked && calling_dispatch(f);
+        // A writeback can replace the increment only when its input
+        // and result share a register. Keep this a preference so a
+        // still-live old cursor needs no compensating copy.
+        if (options.peephole2 && options.register_allocation) {
+            std::vector<bool> bases(f.virtual_registers.size());
+            for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
+                const auto op = opcode(i.opcode);
+                if (op < Op::Ldr || op > Op::Strh || i.uses.size() != 1U + i.may_store ||
+                    i.is_volatile_access || i.uses.back().kind != machine::RegisterKind::Virtual) continue;
+                bases[i.uses.back().id] = true;
+            }
+            policy.preferred_uses = [bases = std::move(bases)](const auto& i) -> std::vector<std::size_t> {
+                if ((i.opcode == Op::Add || i.opcode == Op::Sub) && i.uses.size() == 1 &&
+                    i.uses[0].kind == machine::RegisterKind::Virtual && i.uses[0].id < bases.size() &&
+                    bases[i.uses[0].id]) return {0};
+                return {};
+            };
+        }
         policy.call_split = [speed](const native::CallSplitCosts& c) {
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };

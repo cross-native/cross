@@ -110,7 +110,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             assert "subcs " in (work / "plain.s").read_text()
             check(target, cpu, source / "streams.x", level, ("-fno-unroll-loops",))
             text = (work / "plain.s").read_text()
-            assert ",#12]" in text.split("adjacent:")[1].split(".size")[0]
+            assert "\tldmib " in body_of("adjacent") and body_of("adjacent").count("\tldr ") == 1
             assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
             check(target, cpu, source / "countdown.x", level, ("-fno-unroll-loops",))
             text = (work / "plain.s").read_text()
@@ -119,10 +119,20 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                 assert "\tsubs " in up and up.count("\tcmp ") == 1
             mask = text.split("mask:")[1].split(".size")[0]
             assert "\tands " in mask and "\ttst " not in mask
+            check(target, cpu, source / "bursts.x", level, ("-fno-unroll-loops",))
+            text = (work / "plain.s").read_text()
+            assert "stmib r3,{r0,r1,r2}" in body_of("put")
+            assert "ldmib r3,{r0,r1,r2}" in body_of("get")
+            assert ("\tldrd " in body_of("words")) == (target == "armv7")
+            assert ("\tstrd " in body_of("write")) == (target == "armv7")
+            assert ("r15}" in body_of("visit")) == (target != "arm")
+            assert ("bx r14" in body_of("visit")) == (target == "arm")
+            assert "],#8" in body_of("stride")
             check(target, cpu, source / "transfers.x", level)
             text = (work / "plain.s").read_text()
-            assert "\tldmia " in text.split("load:")[1].split(".size")[0]
-            assert "\tstmia " in text.split("store:")[1].split(".size")[0]
+            pair = target != "arm" or level == "-Os"
+            assert ("\tldmia " in body_of("load")) == pair
+            assert ("\tstmia " in body_of("store")) == pair
             assert ("\tldrd " in text.split("last:")[1].split(".size")[0]) == (target != "arm")
             assert text.split("twice:")[1].split(".size")[0].count("\tldr ") == 2
         fp = source.parents[1] / "middle/floating_pressure.x"
@@ -154,6 +164,9 @@ assert "],#4" not in (work / "plain.s").read_text()
 check("armv7", "cortex-a9", source / "countdown.x", "-O2", ("-fno-compare-branch-fusion",))
 assert "\tands " not in (work / "plain.s").read_text()
 
+# The default ARM7TDMI tune charges more to start a short list.
+check("arm", "arm926", source / "transfers.x", "-O2", ("-mtune=armv4t",))
+assert "\tldmia " in (work / "plain.s").read_text().split("load:")[1].split(".size")[0]
 check("armv7", "cortex-a9", source / "transfers.x", "-O2", ("-fno-peephole2",))
 assert "\tldrd " not in (work / "plain.s").read_text()
 

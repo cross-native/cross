@@ -45,7 +45,7 @@ const SubtargetTable subtargets{
 #include "target/arm/features.def"
 #undef X
     },
-    {{"alu", 1, 32}, {"load", 1, 64}, {"multiply", 1, 64}, {"branch-penalty", 0, 64}},
+    {{"alu", 1, 32}, {"load", 1, 64}, {"multiply", 1, 64}, {"branch-penalty", 0, 64}, {"multiple-setup", 0, 64}},
 };
 #undef LIST
 

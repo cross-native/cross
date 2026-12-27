@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "target/subtarget.hpp"
 
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/word_selection.hpp"
@@ -388,47 +389,75 @@ void constants(machine::Function& f) {
     }
 }
 
-// The address update and the access must agree on the physical base.
-// A trailing update with the same displacement as the access can also
-// use pre-indexing. No instruction between them may observe the old base.
+// Folding a later ADD advances the cursor early. Folding an earlier
+// ADD delays it. Rebase any intervening accesses to the same cursor
+// only after finding a legal pre- or post-indexed access.
+bool straight_line(const Instruction& i) {
+    const auto op = opcode(i.opcode);
+    return i.kind == machine::InstructionKind::Target && !i.frame_effect && !i.patch &&
+           i.clobbers.empty() && !i.has_side_effects && !i.is_volatile_access &&
+           (op == Op::Literal || (op >= Op::Mov && op <= Op::Strh));
+}
+
+bool mentions(const std::vector<Register>& regs, Register r) {
+    return std::ranges::any_of(regs, [&](auto v) { return v.id == r.id; });
+}
+
+void restrict_range(machine::Function& f, std::span<Instruction> code, std::size_t first, std::size_t last) {
+    if (f.debug_states.empty()) return;
+    const auto range = code.subspan(first, last - first + 1);
+    native::restrict_locations(f, std::span(&range, 1));
+}
+
 void fold_updates(machine::Function& f) {
+    std::vector<Instruction*> rebase;
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         for (std::size_t n = 0; n < code.size(); ++n) {
-            auto& i = code[n];
-            const auto op = opcode(i.opcode);
-            const auto b = i.may_store ? 1U : 0U;
-            if (op < Op::Ldr || op > Op::Strh || i.operands.size() != b + 2 ||
-                i.frame_effect || i.has_side_effects || i.is_volatile_access) continue;
-            const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands.back());
-            if (!offset) continue;
-            const auto base = i.uses[b];
-            const auto data = i.may_store ? i.uses[0] : i.defs[0];
-            if (base.id >= ip || base.id == data.id) continue;
-            for (std::size_t k = n + 1; k < code.size(); ++k) {
-                auto& update = code[k];
-                const auto kind = opcode(update.opcode);
-                if (kind == Op::DebugAnchor || kind == Op::DebugExit) continue;
-                if (update.frame_effect || update.patch || !update.clobbers.empty() ||
-                    update.kind != machine::InstructionKind::Target || kind == Op::Label ||
-                    kind == Op::Builtin || kind == Op::B || kind == Op::Bcc) break;
-                if ((kind == Op::Add || kind == Op::Sub) && update.uses.size() == 1 &&
-                    update.uses.front() == base && update.defs.front() == base) {
-                    auto delta = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(update.operands[1]).value);
-                    if (kind == Op::Sub) delta = -delta;
-                    if (!delta || !fits(op, delta) || (offset->value && offset->value != static_cast<std::uint64_t>(delta))) break;
-                    i.operands.push_back(imm(delta));
-                    i.defs.push_back(base);
-                    if (!f.debug_states.empty()) {
-                        const std::span<Instruction> moved(code.data() + n + 1, k - n);
-                        native::restrict_locations(f, std::span(&moved, 1));
+            auto& update = code[n];
+            if ((update.opcode != Op::Add && update.opcode != Op::Sub) || !straight_line(update) ||
+                update.uses.size() != 1 || update.defs != update.uses || update.operands.size() != 2) continue;
+            const auto base = update.uses[0];
+            if (base.id == sp || base.id >= pc) continue;
+            const auto* step = std::get_if<machine::ImmediateOperand>(&update.operands[1]);
+            if (!step || !step->value || step->value > 4095) continue;
+            auto delta = static_cast<std::int64_t>(step->value);
+            if (update.opcode == Op::Sub) delta = -delta;
+            const auto fold = [&](bool earlier) {
+                rebase.clear();
+                const auto adjust = earlier ? -delta : delta;
+                auto k = n;
+                while (earlier ? k > 0 : k + 1 < code.size()) {
+                    earlier ? --k : ++k;
+                    auto& i = code[k];
+                    if (i.opcode == Op::DebugAnchor) continue;
+                    if (!straight_line(i) || mentions(i.defs, base)) break;
+                    if (!mentions(i.uses, base)) continue;
+                    const auto op = opcode(i.opcode);
+                    const auto b = i.may_store ? 1U : 0U;
+                    if (op < Op::Ldr || op > Op::Strh || i.operands.size() != b + 2 ||
+                        i.uses[b] != base || (b && i.uses[0].id == base.id)) break;
+                    const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands.back());
+                    if (!offset) break;
+                    const auto disp = static_cast<std::int64_t>(offset->value);
+                    if (fits(op, delta) && (!disp || disp == -adjust)) {
+                        for (auto* word : rebase) {
+                            auto& arg = word->operands.back();
+                            arg = imm(static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(arg).value) + adjust);
+                        }
+                        i.operands.back() = imm(earlier ? disp : disp + delta);
+                        i.operands.push_back(imm(delta));
+                        i.defs.push_back(base);
+                        restrict_range(f, code, std::min(n, k), std::max(n, k));
+                        update = {};
+                        return true;
                     }
-                    update = {};
-                    break;
+                    if (!fits(op, disp + adjust)) break;
+                    rebase.push_back(&i);
                 }
-                if (std::ranges::find(update.uses, base) != update.uses.end() ||
-                    std::ranges::find(update.defs, base) != update.defs.end()) break;
-            }
+                return false;
+            };
+            if (!fold(true)) fold(false);
         }
         std::erase_if(code, [](const auto& i) {
             return i.kind == machine::InstructionKind::Target && i.opcode.empty();
@@ -436,55 +465,108 @@ void fold_updates(machine::Function& f) {
     }
 }
 
-// The selector already split unaligned words. Multiple transfers assign
-// registers in ascending order. Doubleword transfers additionally need
-// an even pair and, on the oldest cores, eight-byte alignment.
-void pair_words(machine::Function& f, bool doubleword) {
+// The selector already split unaligned words. A multiple transfer
+// visits registers in increasing address order. LDRD/STRD also need
+// an even pair and, before ARMv7, proof of doubleword alignment.
+void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
+    const bool size = options.optimize_for != OptimizationGoal::Speed;
+    const auto setup = cpu.schedule().size() < 5 ? 2U : cpu.schedule()[4];
+    const bool aligned_sp = f.frame.program && f.frame.program->entry_alignment >= 8;
+    std::vector<Register> regs;
+    std::vector<std::size_t> members;
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         for (std::size_t n = 0; n + 1 < code.size(); ++n) {
             auto& i = code[n];
-            const bool load = i.opcode == Op::Ldr;
+            const auto single = i.opcode;
+            const bool load = single == Op::Ldr;
             if (!load && i.opcode != Op::Str) continue;
-            auto k = n + 1;
-            while (k < code.size() && code[k].opcode == Op::DebugAnchor) ++k;
-            if (k == code.size()) break;
-            auto& j = code[k];
             const auto b = load ? 0U : 1U;
             const auto plain = [&](const Instruction& word) {
-                return word.opcode == i.opcode && !word.frame_effect && !word.is_volatile_access &&
-                       !word.has_side_effects && word.uses.size() == b + 1 && word.operands.size() == b + 2 &&
-                       std::holds_alternative<machine::ImmediateOperand>(word.operands.back());
+                return word.opcode == single && straight_line(word) && word.uses.size() == b + 1 &&
+                       word.operands.size() == b + 2 && std::holds_alternative<machine::ImmediateOperand>(word.operands.back());
             };
-            if (!plain(i) || !plain(j) || i.uses[b] != j.uses[b]) continue;
+            if (!plain(i)) continue;
             const auto base = i.uses[b];
-            auto lo = load ? i.defs[0] : i.uses[0];
-            auto hi = load ? j.defs[0] : j.uses[0];
-            auto offset = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(i.operands.back()).value);
-            auto next = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(j.operands.back()).value);
-            if (next < offset) {
-                std::swap(offset, next);
-                std::swap(lo, hi);
+            const auto data = [load](const Instruction& word) { return load ? word.defs[0] : word.uses[0]; };
+            const auto displacement = [](const Instruction& word) {
+                return static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(word.operands.back()).value);
+            };
+            if (base.id >= pc || data(i).id == base.id || data(i).id == sp || data(i).id >= pc) continue;
+            auto offset = displacement(i);
+            regs = {data(i)};
+            members = {n};
+            unsigned blocked = 0;
+            bool separated = false;
+            std::size_t last = n;
+            for (auto k = n + 1; k < code.size(); ++k) {
+                const auto& j = code[k];
+                if (j.opcode == Op::DebugAnchor) continue;
+                if (!plain(j) || j.uses[b] != base) {
+                    if (!straight_line(j) || j.may_load || j.may_store || mentions(j.defs, base)) break;
+                    // A hoisted load must not overwrite a live operand. A
+                    // store must still see the same value of its source.
+                    for (auto r : j.defs) if (r.id < pc) blocked |= 1U << r.id;
+                    if (load) for (auto r : j.uses) if (r.id < pc) blocked |= 1U << r.id;
+                    separated = true;
+                    continue;
+                }
+                auto reg = data(j);
+                if (reg.id >= pc || reg.id == sp || (blocked & (1U << reg.id))) break;
+                const auto next = displacement(j);
+                if (next == offset - 4 && reg.id < regs.front().id) {
+                    regs.insert(regs.begin(), reg);
+                    offset = next;
+                } else if (next == offset + 4 * static_cast<int>(regs.size()) && reg.id > regs.back().id)
+                    regs.push_back(reg);
+                else break;
+                members.push_back(k);
+                const auto bytes = 4 * static_cast<int>(regs.size());
+                const bool list = !offset || offset == 4 || offset == -bytes || offset == 4 - bytes;
+                const bool pair = regs.size() == 2 && cpu.has_feature("v5te") &&
+                    (cpu.has_feature("v7-a") || (base.id == sp && aligned_sp && offset % 8 == 0)) &&
+                    offset >= -255 && offset <= 255 && !(regs[0].id & 1) && regs[1].id == regs[0].id + 1;
+                // Estimate one transfer per word plus startup. Lose
+                // independent work between accesses only if it pays.
+                if ((list || pair) && (size || setup + separated <= regs.size())) {
+                    const bool dual = pair && (!list || base.id == sp);
+                    i.opcode = dual ? (load ? Op::Ldrd : Op::Strd) : (load ? Op::Ldm : Op::Stm);
+                    i.operands = {register_operand(base), imm(offset)};
+                    if (!dual) i.operands.push_back(imm(static_cast<int>(regs.size())));
+                    if (load) i.defs = regs;
+                    else {
+                        i.uses = regs;
+                        i.uses.push_back(base);
+                    }
+                    last = k;
+                }
+                if (load && reg.id == base.id) break;
             }
-            if (next != offset + 4 || lo.id >= hi.id || hi.id >= sp || base.id == lo.id || base.id == hi.id) continue;
-            if (doubleword && base.id == sp && f.frame.program && f.frame.program->entry_alignment >= 8 &&
-                offset % 8 == 0 && offset >= -255 && offset <= 255 && !(lo.id & 1) && hi.id == lo.id + 1)
-                i.opcode = load ? Op::Ldrd : Op::Strd;
-            else if (!offset) i.opcode = load ? Op::Ldm : Op::Stm;
-            else continue;
-            if (!f.debug_states.empty()) {
-                const std::span<Instruction> moved(code.data() + n + 1, k - n);
-                native::restrict_locations(f, std::span(&moved, 1));
-            }
-            i.operands = {register_operand(base), imm(offset)};
-            if (load) i.defs = {lo, hi};
-            else i.uses = {lo, hi, base};
-            j = {};
-            n = k;
+            if (last == n) continue;
+            restrict_range(f, code, n + 1, last);
+            for (auto k : members) if (k > n && k <= last) code[k] = {};
+            n = last;
         }
         std::erase_if(code, [](const auto& i) {
             return i.kind == machine::InstructionKind::Target && i.opcode.empty();
         });
+    }
+}
+
+// From ARMv5, an LDM into PC performs interworking. Keep the typed
+// stack transfer of the saved link for CFI, but write PC directly.
+void return_from_stack(machine::Function& f) {
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        if (code.size() < 2 || code.back().opcode != Op::Return) continue;
+        auto& pop = code[code.size() - 2];
+        if (!pop.frame_effect || pop.frame_effect->operation != machine::FrameOperation::Restore ||
+            pop.frame_effect->transfers.back().reg.id != lr) continue;
+        // Leave a zero-width CFG terminator. Only the frame word
+        // defines registers and consumes space in the literal layout.
+        pop.opcode = Op::Return;
+        for (auto& r : pop.defs) if (r.id == lr) r = hard(pc);
+        code.back().opcode = Op::None;
     }
 }
 
@@ -553,9 +635,10 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     if (cpu.has_feature("v7-a") && options.machine_combine) constants(f);
     if (options.peephole2 && options.register_allocation) {
         fold_updates(f);
-        pair_words(f, cpu.has_feature("v5te"));
+        group_words(f, cpu, options);
     }
     predicate_arms(f, cpu, options);
+    if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"));
 }
 

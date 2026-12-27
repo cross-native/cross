@@ -35,10 +35,10 @@ private:
         if (op == "bl" || op == "blx") writes.insert(lr);
         else if (op == "vmrs") writes.insert(apsr);
         else if (op.starts_with("vcmp")) writes.insert(fpscr);
-        else if (op == "stmdb" || op == "stmia" || op == "ldmia" || op == "vstmdb" || op == "vldmia") {
+        else if (op.starts_with("stm") || op.starts_with("ldm") || op == "vstmdb" || op == "vldmia") {
             if (args.find('!') != args.npos) writes.insert(sp);
             args.remove_prefix(args.find('{') + 1);
-            if (op.ends_with("ldmia")) while (!args.empty()) take();
+            if (op.starts_with("ldm") || op == "vldmia") while (!args.empty()) take();
         } else if (op.starts_with("cmp") || op == "tst" || op == "cmn" || op == "teq") writes.insert(apsr);
         else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic" && op != "bfi") &&
                  (!op.starts_with("str") || op.starts_with("strex")) && op != "vstr" && op != ".inst") {
@@ -107,7 +107,13 @@ private:
         case Op::AddLsl: line(text + " " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
         case Op::Ldm: case Op::Stm: {
             const auto& data = op == Op::Ldm ? i.defs : i.uses;
-            line(text + " " + arg(0) + ",{" + name(data[0]) + "," + name(data[1]) + "}");
+            const auto count = immediate_at(i, 2);
+            const auto offset = static_cast<std::int64_t>(immediate_at(i, 1));
+            if (offset > 0) text.replace(3, 2, "ib");
+            if (offset < 0) text.replace(3, 2, offset == -4 * static_cast<int>(count) ? "db" : "da");
+            text += " " + arg(0) + ",{" + name(data[0]);
+            for (unsigned n = 1; n < count; ++n) text += "," + name(data[n]);
+            line(text + "}");
             return;
         }
         case Op::Ldrd: case Op::Strd:
@@ -187,7 +193,7 @@ private:
             if (floating(e.transfers.front().reg.id)) text.insert(0, "v");
             for (const auto& t : e.transfers) {
                 if (text.back() != '{') text += ',';
-                text += name(t.reg);
+                text += name(i.opcode == Op::Return && t.reg.id == lr ? hard(pc) : t.reg);
             }
             line(text + "}");
         }
