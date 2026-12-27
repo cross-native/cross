@@ -203,6 +203,11 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     if (query.operation == O::WideningMultiply && !query.floating && query.element_bits == 32 &&
         query.vector_bits == 128 && !subtarget.has_feature(Feature::Sse41))
         return {I::Movdqa, I::Pmullw, I::Movdqa, I::Pmulhw, I::Punpcklwd};
+    if (query.operation == O::SignExtendQuarterWidth || query.operation == O::ZeroExtendQuarterWidth) {
+        if (query.floating || query.element_bits != 32 || query.vector_bits != 256 ||
+            !subtarget.has_feature(Feature::Avx2)) return {};
+        return {query.operation == O::SignExtendQuarterWidth ? I::Vpmovsxbd : I::Vpmovzxbd};
+    }
     if (query.operation == O::SignExtendHalfWidth || query.operation == O::ZeroExtendHalfWidth) {
         if (query.floating) return {};
         const bool sign = query.operation == O::SignExtendHalfWidth;

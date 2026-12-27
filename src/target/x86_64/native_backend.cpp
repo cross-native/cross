@@ -1461,15 +1461,18 @@ bool packed_word_extension(const machine::Instruction& instruction, const machin
         instruction.operands.size() != instruction.uses.size() + 2) return false;
     const auto* from = std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
     const auto* to = std::get_if<machine::ImmediateOperand>(&instruction.operands[2]);
-    if (!from || !to || from->high != to->high || to->value != 2 * from->value ||
+    if (!from || !to || from->high != to->high ||
         (from->value != 32 && from->value != 16 && from->value != 8)) return false;
+    const auto wide = subtarget.has_feature(Feature::Avx2) && preferred_vector_width(options) >= 256 &&
+                      options.optimize_for == OptimizationGoal::Speed;
+    const bool quarter = from->value == 8 && to->value == 32 && from->high == 8 && wide;
+    if (!quarter && to->value != 2 * from->value) return false;
     if (from->high * from->value == 64) {
         const auto input = instruction.uses.front();
         return input.kind == machine::RegisterKind::Virtual && input.mode.bits == 64 &&
                function.virtual_register_classes[input.id] == machine::VirtualRegisterClass::Floating;
     }
-    return from->value * from->high == 128 && subtarget.has_feature(Feature::Avx2) &&
-           preferred_vector_width(options) >= 256 && options.optimize_for == OptimizationGoal::Speed;
+    return from->value * from->high == 128 && wide;
 }
 
 std::string packed_lane_suffix(unsigned element_bits) {
@@ -5795,6 +5798,11 @@ private:
                                                   : (metadata.is_signed ? Op::SimdPsrad : Op::SimdPsrld);
                 form(unpack, {r(destination)}, r(destination), true);
                 form(shift, {imm(from_bits)}, r(destination), true);
+            } else if (input.mode.bits == 64) {
+                const auto assigned = color(input);
+                const auto narrow = view(assigned.value_or(xmm(0)), 128);
+                if (!assigned) load_float(input, narrow);
+                form(metadata.is_signed ? Op::SimdVpmovsxbd : Op::SimdVpmovzxbd, {r(narrow)}, r(destination));
             } else {
                 const auto narrow = load_vector(input, 0);
                 const auto op = from_bits == 8 ? (metadata.is_signed ? Op::SimdVpmovsxbw : Op::SimdVpmovzxbw)
@@ -26827,7 +26835,10 @@ private:
                     const auto& to = hir_.type(cast.type);
                     return cast.kind == mir::ValueKind::Cast && (cast.cast == mir::CastOperation::SignExtend ||
                            cast.cast == mir::CastOperation::ZeroExtend) && to.kind == hir::Type::Kind::Vector &&
-                           to.lanes == lanes && to.element && type_bits(hir_, *to.element) == 128 / lanes;
+                           to.lanes == lanes && to.element &&
+                           (type_bits(hir_, *to.element) == 128 / lanes ||
+                            (lanes == 8 && type_bits(hir_, *to.element) == 32 &&
+                             subtarget_.has_feature(Feature::Avx2) && preferred_vector_width(options_) >= 256));
                 })) return true;
                 word_loads.insert(value.id.value);
                 return false;

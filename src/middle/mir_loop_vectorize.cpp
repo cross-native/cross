@@ -1025,6 +1025,18 @@ struct Map {
         return {};
     }
 
+    // Use a short input group only when a single extension fills
+    // the result register. Any arithmetic on the narrow input will
+    // still require a full group in analyze().
+    bool quarter_input(unsigned from, unsigned need, bool sign) const {
+        if (need != bits || from * 4 != need) return false;
+        const auto op = sign ? O::SignExtendQuarterWidth : O::ZeroExtendQuarterWidth;
+        const auto limit = preferred_vector_bits(target, options, fp, bits);
+        return std::ranges::any_of(target.vector_widths(), [&](const auto& w) {
+            return w.bits <= limit && operation_size(op, w.bits, false) != 0;
+        });
+    }
+
     bool convert_lanes(const ManagedValue& cast, unsigned need) {
         if (!native() || !allow_conversion()) return false;
         auto input = cast.operands[0];
@@ -1040,7 +1052,7 @@ struct Map {
             // value, including the entire range of unsigned bytes.
             op = sign || from < need ? O::SignedLanesToFloat : O::UnsignedLanesToFloat;
             resize = sign ? LaneOp::SignExtendLow : LaneOp::ZeroExtendLow;
-            group_bits = std::min(group_bits, from);
+            if (!quarter_input(from, need, sign)) group_bits = std::min(group_bits, from);
         } else {
             const bool sign = cast.cast == C::FloatToSignedInteger;
             const auto bounds = float_bounds(input, need, sign);
@@ -1105,7 +1117,8 @@ struct Map {
                 // vector width. Otherwise start with a full register
                 // and extend each half independently.
                 const auto op = v.cast == C::SignExtend ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth;
-                if (from * 2 < bits || (from * 2 == bits &&
+                if ((from * 2 < bits && !quarter_input(from, need, v.cast == C::SignExtend)) ||
+                    (from * 2 == bits &&
                     std::ranges::none_of(target.vector_widths(), [&](const auto& w) {
                         return operation_size(op, w.bits, false) != 0;
                     }))) group_bits = std::min(group_bits, from);
@@ -1301,7 +1314,8 @@ struct Map {
     bool resize_steps(const Recipe& r, unsigned width, Apply apply) const {
         const auto to = lane_bits(r);
         for (auto from = r.from; from != to;) {
-            const auto next = from < to ? from * 2 : from / 2;
+            const bool quarter = from * 4 == to && to == group_bits;
+            const auto next = quarter ? to : from < to ? from * 2 : from / 2;
             Resize step{r.lane_op, next};
             if (step.op == LaneOp::SaturateSignedToUnsigned && next > to) step.op = LaneOp::SaturateSigned;
             // A scalar narrow cast on a saturating target first
@@ -1836,8 +1850,12 @@ struct Prices {
                     const auto n = map.parts(step.bits);
                     if (step.bits > r.from) {
                         const bool sign = step.op == LaneOp::SignExtendLow;
-                        if (step.bits == map.group_bits)
-                            return charge_lanes(sign ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth, step.bits, 1);
+                        if (step.bits == map.group_bits) {
+                            const auto op = step.bits == 4 * r.from
+                                ? (sign ? O::SignExtendQuarterWidth : O::ZeroExtendQuarterWidth)
+                                : (sign ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth);
+                            return charge_lanes(op, step.bits, 1);
+                        }
                         return charge_lanes(lane_cost(step.op), step.bits, n / 2) &&
                                charge_lanes(sign ? O::SignExtendHigh : O::ZeroExtendHigh, step.bits, n / 2);
                     }

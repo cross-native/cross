@@ -385,7 +385,7 @@ constexpr std::string_view selected_mnemonics[] = {
     "shrq",
     "sarl",
     "sarq",
-    "vpmovsxbw", "vpmovzxbw", "vpmovsxdq", "vpmovzxdq",
+    "vpmovsxbw", "vpmovzxbw", "vpmovsxbd", "vpmovzxbd", "vpmovsxdq", "vpmovzxdq",
     "vpmovsxwd", "vpmovzxwd", "punpcklwd", "punpckhwd", "psrad", "psrld",
     "cmpl",
     "cmpq",

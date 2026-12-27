@@ -917,6 +917,8 @@ enum class CostedVectorOperation {
     MaskedStore,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
+    SignExtendQuarterWidth,
+    ZeroExtendQuarterWidth,
     WideningMultiply,
     PairedWideningMultiply,
     WideningMultiplyAdd,
