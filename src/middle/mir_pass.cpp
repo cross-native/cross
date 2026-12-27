@@ -7,6 +7,7 @@
 #include "common/workers.hpp"
 
 #include <atomic>
+#include <optional>
 
 #include <utility>
 
@@ -103,16 +104,20 @@ bool FunctionPassManager::run(ManagedModule& module,
             if (module.settled(function)) return false;
             FunctionAnalysisManager analyses(function);
             bool function_changed = false;
+            // An unchanged function has the same debug bindings and copy counts.
+            std::optional<DebugCopyCounts> copies;
             for (auto at = first; at < last; ++at) {
                 const auto& pass = passes_[at];
-                const auto copies = copies_bindings(pass.id) ? DebugCopyCounts{} : count_debug_copies(function);
+                const bool track = !function.debug_bindings.empty() && !copies_bindings(pass.id);
+                if (track && !copies) copies = count_debug_copies(function);
                 const auto result = pass.run(function, analyses);
                 if (result.changed) {
                     if (drops_values_) compact_managed_values(function);
                     function_changed = true;
                     analyses.invalidate(result.preserved);
                     refresh_debug_bindings(function);
-                    lose_copied_variables(function, copies);
+                    if (track) lose_copied_variables(function, *copies);
+                    copies.reset();
                 }
                 if (observer) observer(pass.id, function, result);
             }

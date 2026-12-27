@@ -39,11 +39,18 @@ def guards(count):
             + "default: return 0u32; } }\n")
 
 
+def debug_value(_):
+    return "global u32 plus(in u32 n) { u32 x = n + 1u32; return x; }\n"
+
+
 def main(cc, kind):
     gdb = shutil.which("gdb")
     if not gdb:
         return 77
-    if kind == "guards":
+    if kind == "debug":
+        source_text, sizes, symbol = debug_value, (0, 1), "^cross::mir::count_debug_copies"
+        flags = ["-target", "x86_64-unknown-linux-gnu", "-g", "-O0"]
+    elif kind == "guards":
         source_text, sizes, symbol = guards, (1, 4), "RangeContext::assume_order"
         flags = ["-target", "powerpc-unknown-linux-gnu", "-O0", "-fthread-jumps"]
     elif kind == "stores":
@@ -69,6 +76,8 @@ run
 printf "visits %d\\n", $visits
 """)
         for count in sizes:
+            if kind == "debug" and count:
+                flags.append("-ftree-pre")
             source = root / "case.x"
             source.write_text(source_text(count))
             obj = root / f"count{count}.o"
@@ -84,6 +93,10 @@ printf "visits %d\\n", $visits
                 return 1
             totals.append(int(visits[1]))
     print(symbol, sizes, totals)
+    # The added PRE pass cannot change the straight-line function. It
+    # should reuse the previous pass's count of debug value copies.
+    if kind == "debug":
+        return int(totals[1] > totals[0])
     # The three extra arms share seven guards. Replaying the whole
     # window of eight facts six times per arm costs 144 visits.
     if kind == "guards":
