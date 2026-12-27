@@ -33519,6 +33519,7 @@ void unroll_loops(ManagedFunction& function,
     std::vector<CompletePeel> remainders;
     bool fold_exits = false;
     const auto initial_blocks = function.blocks.size();
+    const auto initial_values = function.values.size();
     // Pricing after a clone rebuilds dominance. A pressure trial also
     // copies the whole body and recomputes liveness. Charge the current
     // body size, including any earlier clones, against a linear budget.
@@ -33619,7 +33620,6 @@ void unroll_loops(ManagedFunction& function,
                             reuse_limit, guard_group(first_factor))) {
                 accept_remainder(first_factor);
             }
-            // An abandoned in-place clone can already have appended values.
             definitions = value_definition_blocks(function);
             continue;
         }
@@ -33650,6 +33650,8 @@ void unroll_loops(ManagedFunction& function,
     }
     peel_single_iteration_remainders(function, hir_module, remainders);
     if (fold_exits) (void)fold_constant_branches(function);
+    // Clones, abandoned ones too, leave values that no block lists.
+    if (function.values.size() != initial_values) compact_managed_values(function);
 }
 
 bool iteration_integer(const hir::Module& hir_module, hir::TypeId type) {
