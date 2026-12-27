@@ -965,7 +965,7 @@ public:
             return compressed_value(pc->field, displacement - pc->bias).has_value();
         return Target::short_range(kind, displacement);
     }
-    bool resolve_pc_relative(FixupKind kind, const assembler::Symbol& symbol) const override;
+    bool resolve_pc_relative(FixupKind kind, const assembler::Symbol& symbol, std::int64_t) const override;
     unsigned pc_symbol_bias(FixupKind kind, const assembler::Symbol& symbol) const override {
         const auto pc = compressed_pc(kind.value);
         return pc && pc->alignment > 1 && symbol_mode(symbol.other) != IsaMode::Standard ? 1 : 0;
@@ -2862,7 +2862,7 @@ void MipsTarget::divide_macro(Assembler& as, Statement& statement, std::string_v
 
 std::string_view trimmed(std::string_view text);
 
-bool MipsTarget::resolve_pc_relative(FixupKind kind, const assembler::Symbol& symbol) const {
+bool MipsTarget::resolve_pc_relative(FixupKind kind, const assembler::Symbol& symbol, std::int64_t) const {
     if (const auto pc = compressed_pc(kind.value)) {
         if (pc->alignment > 1) return true;
         const auto mode = kind.value >= fixup_compressed_reloc + r_micromips_26_s1

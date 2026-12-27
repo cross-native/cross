@@ -804,7 +804,7 @@ public:
     void label(Assembler&, assembler::SymbolId) override;
     void flush(Assembler&) override;
     bool short_range(FixupKind, std::int64_t) const override;
-    bool resolve_pc_relative(FixupKind, const assembler::Symbol&) const override;
+    bool resolve_pc_relative(FixupKind, const assembler::Symbol&, std::int64_t) const override;
     unsigned pc_symbol_bias(FixupKind k, const assembler::Symbol& symbol) const override {
         return k == kind(Field::TAdr8) || k == kind(Field::TAdr12) ? symbol.address_tag : 0;
     }
@@ -1410,10 +1410,17 @@ bool ArmAssembler::short_range(FixupKind k, std::int64_t n) const {
     return n >= 4 && n <= 1024 && !(n & 3);
 }
 
-bool ArmAssembler::resolve_pc_relative(FixupKind k, const assembler::Symbol& symbol) const {
+bool ArmAssembler::resolve_pc_relative(FixupKind k, const assembler::Symbol& symbol,
+                                       std::int64_t displacement) const {
     if (symbol.type != elf::stt_func) return true;
     const auto f = static_cast<Field>(k.value);
     if (f <= Field::Blx) return bool(symbol.address_tag) == (f == Field::Blx);
+    // A large function can put a local call outside BL's reach even
+    // within the same input section. Let the linker insert a veneer.
+    if (f == Field::LegacyLink || f == Field::TLink) {
+        const auto reach = 1 << (f == Field::LegacyLink ? 22 : 24);
+        if (displacement < 4 - reach || displacement >= 4 + reach) return false;
+    }
     if (f >= Field::TJump8 && f <= Field::LegacyBlx)
         return bool(symbol.address_tag) != (f == Field::TBlx || f == Field::LegacyBlx);
     return true;

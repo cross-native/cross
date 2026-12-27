@@ -399,6 +399,26 @@ def execute(path, cpu):
 def run_veneers():
     if not qemu:
         sys.exit(77)
+    # A long Thumb-1 function can be out of reach of its caller even
+    # when both symbols were assembled into the same section.
+    local = assemble(
+        "local",
+        """
+        .thumb_func
+    callee:
+        movs r0,#0
+        bx lr
+        .space 4194304
+        .global _start
+        .thumb_func
+    _start:
+        bl callee
+        movs r7,#1
+        svc #0
+        """,
+        "armv4t",
+    )
+    execute(link("local", local), "ti925t")
     # A positive addend produces a negative offset from Align(PC, 4).
     value = assemble(
         "back", '.section .literal,"a"\n.global back\nback: .word 1,2,3,42'

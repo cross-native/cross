@@ -4155,7 +4155,7 @@ bool Assembler::Impl::layout(bool report) {
                     const auto displacement = static_cast<std::int64_t>(address(symbol)) +
                                               as.target_.pc_symbol_bias(fixup.kind, symbol) +
                                               value->constant - static_cast<std::int64_t>(place);
-                    grow = !as.target_.resolve_pc_relative(fixup.kind, symbol) ||
+                    grow = !as.target_.resolve_pc_relative(fixup.kind, symbol, displacement) ||
                            !as.target_.short_range(fixup.kind, displacement);
                 }
                 if (!grow) continue;
@@ -4947,16 +4947,14 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
         return apply(fixup, info, value.constant, bytes, false);
     }
     const auto& target_symbol = as.symbols_[value.add->value];
-    if (info.pc_relative && !info.relocate &&
-        resolves_in_place(value, section_index, fixup) &&
-        as.target_.resolve_pc_relative(fixup.kind, target_symbol)) {
+    if (info.pc_relative && !info.relocate && resolves_in_place(value, section_index, fixup)) {
         const auto* base = as.base_symbol(target_symbol);
         const auto aligned_place = (place - info.place_back) & ~(std::uint64_t{info.place_alignment} - 1);
-        return apply(fixup, info,
-                     static_cast<std::int64_t>(address(*base)) + value.constant +
-                         as.target_.pc_symbol_bias(fixup.kind, target_symbol) -
-                         static_cast<std::int64_t>(aligned_place),
-                     bytes, false);
+        const auto displacement = static_cast<std::int64_t>(address(*base)) + value.constant +
+                                  as.target_.pc_symbol_bias(fixup.kind, target_symbol) -
+                                  static_cast<std::int64_t>(aligned_place);
+        if (as.target_.resolve_pc_relative(fixup.kind, target_symbol, displacement))
+            return apply(fixup, info, displacement, bytes, false);
     }
     if (!target_symbol.defined() && target_symbol.temporary) {
         as.error(fixup.location, "undefined local symbol '" + target_symbol.name + "'");

@@ -480,8 +480,9 @@ public:
     [[nodiscard]] virtual bool short_range(FixupKind, std::int64_t displacement) const {
         return displacement >= -127 && displacement <= 128;
     }
-    // Some code modes keep a relocation to labels with a different mode.
-    [[nodiscard]] virtual bool resolve_pc_relative(FixupKind, const Symbol&) const { return true; }
+    // Keep relocations when the linker must change code modes or
+    // bridge a displacement that the instruction cannot encode.
+    [[nodiscard]] virtual bool resolve_pc_relative(FixupKind, const Symbol&, std::int64_t) const { return true; }
     [[nodiscard]] virtual unsigned pc_symbol_bias(FixupKind, const Symbol&) const { return 0; }
     [[nodiscard]] virtual std::uint8_t alias_other(const Symbol& alias, const Symbol&) const {
         return alias.other;
