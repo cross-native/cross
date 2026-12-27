@@ -73,6 +73,21 @@ struct tail { u32 cells[4]; u32 last; };
     return total;
 }
 
+// The first call borrows the field. Only the last store reaches read_pair.
+[[noinline]] static u32 output_word(in u32 *dst, in u32 n) {
+    *dst = n + 1u32;
+    return n * 3u32;
+}
+
+[[noinline]] global u32 overwritten_output(in u32 n) {
+    struct pair p;
+    p.first = 7654321u32;
+    p.second = 0u32;
+    u32 result = output_word(&p.first, n);
+    p.first = n;
+    return read_pair(&p) + result;
+}
+
 global u32 test_entry() {
     if (float_bits(1.0f32) != 1065353216u32) return 1u32;
     if (float_bits(-2.5f32) != 3223322624u32) return 2u32;
@@ -84,5 +99,6 @@ global u32 test_entry() {
     copies(&t, 5u32);
     if (t.last != 15u32 || t.cells[0] != 5u32 || t.cells[3] != 8u32) return 7u32;
     if (read_copies(&t, &t.last, 5u32) != 90u32 || t.last != 15u32) return 8u32;
+    if (overwritten_output(4u32) != 24u32) return 9u32;
     return 0u32;
 }

@@ -63,5 +63,10 @@ expect(x86-O2 pair_sum "${x86_store}" FALSE)
 expect(x86-O2 escaped "${x86_store}" TRUE)
 expect(x86-O2 copies "[^0-9]16[(].*[^0-9]16[(]" FALSE)
 expect(x86-O2 read_copies "[^0-9]16[(].*[^0-9]16[(]" TRUE)
+# An inferred write-only parameter cannot see the dead initialization.
+expect(x86-O2 overwritten_output "7654321" FALSE)
+compile(x86-no-modref -O2 -fno-tree-sra -fno-ipa-modref ${x86})
+expect(x86-no-modref overwritten_output "7654321" TRUE)
+
 compile(x86-no-dse -O2 -fno-tree-dse -fno-tree-sra ${x86})
 expect(x86-no-dse float_bits "${x86_store}" TRUE)

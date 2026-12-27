@@ -1034,7 +1034,47 @@ bool capture_context_checks() {
     ok &= expect(!noncapturing.may_alias(*noncapturing.access(values[4]),
                                         *noncapturing.access(values[7])),
                  "a noncapturing call through a PHI does not publish its local origin");
+    effects.functions[0].reads_through = {false};
+    ok &= expect(!noncapturing.call_may_read(values[13], *noncapturing.access(values[4])),
+                 "an inferred output-only argument cannot read the old local");
+    effects.functions[0].reads_through = {true};
+    ok &= expect(noncapturing.call_may_read(values[13], *noncapturing.access(values[4])),
+                 "a private reader through a PHI observes the local");
     values[13].callee.reset();
+    {
+        auto difference = function;
+        hir::Type iptr;
+        iptr.builtin = BuiltinType::Iptr;
+        module.types.push_back(iptr);
+        auto& ops = difference.values;
+        ops.resize(20);
+        ops[16].kind = ValueKind::IndexedAddress;
+        ops[16].operands = {{2}, {3}};
+        ops[16].type = {4};
+        for (unsigned i : {17u, 18u}) {
+            ops[i].kind = ValueKind::Cast;
+            ops[i].cast = CastOperation::Reinterpret;
+            ops[i].operands = {i == 17 ? ValueId{16} : ValueId{2}};
+            ops[i].type = {6};
+        }
+        ops[19].kind = ValueKind::Binary;
+        ops[19].binary = BinaryOperation::Subtract;
+        ops[19].operands = {{17}, {18}};
+        ops[19].type = {6};
+        for (unsigned i = 16; i != 20; ++i) {
+            ops[i].id = {i};
+            difference.blocks[0].values.push_back({i});
+        }
+        const auto published = [&] {
+            return AccessAnalysis(difference, module, target).captured(SlotId{0}, ValueId{14});
+        };
+        ok &= expect(!published(), "a pointer difference cancels the local address");
+        ops[17].operands = {{1}};
+        ok &= expect(published(), "subtracting an unrelated integer can reveal the address");
+        ops[17].operands = {{16}};
+        difference.blocks[0].terminator.value = ValueId{18};
+        ok &= expect(published(), "a second use of the integer keeps the capture");
+    }
     function.blocks[2].terminator = {TerminatorKind::Branch, {}, {}, {{0}}, {}};
     function.blocks[0].predecessors = {{2}};
     const AccessAnalysis loop_analysis(function, module, target);

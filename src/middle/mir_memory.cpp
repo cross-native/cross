@@ -294,6 +294,45 @@ struct EffectOrigins {
     std::vector<bool> own;
 };
 
+// Pointer subtraction lowers to two conversions to iptr and an integer
+// subtraction. When both operands have the same storage root its address
+// cancels. Any other use of the integer still publishes the address.
+class PointerDifferences {
+public:
+    PointerDifferences(const ManagedFunction& function, const hir::Module& module,
+                       const std::vector<std::optional<std::uint32_t>>& roots)
+        : function_(function), module_(module), roots_(roots) {}
+
+    bool only_difference(const ManagedValue& cast) {
+        const auto root = converted(cast);
+        if (!root) return false;
+        if (!uses_) uses_.emplace(function_);
+        if (uses_->uses(cast.id).empty()) return false;
+        return std::ranges::all_of(uses_->uses(cast.id), [&](const ValueUse& use) {
+            if (use.kind != UseKind::Operand || !use.user) return false;
+            const auto& user = function_.values[use.user->value];
+            return user.kind == ValueKind::Binary && user.binary == BinaryOperation::Subtract &&
+                   converted(function_.values[user.operands[1 - use.index].value]) == root;
+        });
+    }
+
+private:
+    std::optional<std::uint32_t> converted(const ManagedValue& value) const {
+        if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret ||
+            !roots_[value.operands[0].value]) return {};
+        const auto& type = module_.type(value.type);
+        if (type.kind != hir::Type::Kind::Builtin || type.builtin != BuiltinType::Iptr ||
+            module_.type(function_.values[value.operands[0].value].type).kind != hir::Type::Kind::Pointer)
+            return {};
+        return roots_[value.operands[0].value];
+    }
+
+    const ManagedFunction& function_;
+    const hir::Module& module_;
+    const std::vector<std::optional<std::uint32_t>>& roots_;
+    std::optional<UseLists> uses_;
+};
+
 bool pointer_arithmetic(const ManagedValue& value, const hir::Module& hir_module) {
     return (value.kind == ValueKind::IndexedAddress ||
             (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
@@ -407,6 +446,7 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                     const floating::Environment& environment,
                     CalleeEffects callee_effects) {
     const auto& [argument, own] = origins;
+    PointerDifferences differences(function, hir_module, argument);
     const auto keep = [&](ValueId id) {
         if (argument[id.value]) set(effects.captures, *argument[id.value]);
     };
@@ -567,8 +607,9 @@ void summarize_body(const ManagedFunction& function, const hir::Module& hir_modu
                 for (const auto operand : value.operands) keep(operand);
                 break;
             case ValueKind::Cast:
-                if (value.cast != CastOperation::Reinterpret ||
-                    hir_module.type(value.type).kind != hir::Type::Kind::Pointer) {
+                if ((value.cast != CastOperation::Reinterpret ||
+                     hir_module.type(value.type).kind != hir::Type::Kind::Pointer) &&
+                    !differences.only_difference(value)) {
                     keep(value.operands[0]);
                 }
                 break;
@@ -989,6 +1030,7 @@ void AccessAnalysis::analyze_captures() {
     // Even a nonescaping address can reach a merge. Only escaping
     // roots need the dataflow of captures through the CFG.
     if (!bits) return;
+    PointerDifferences differences(function, module, slot_of_);
     std::vector<std::uint64_t> captures(function_.values.size());
     for (const auto& value : function_.values) {
         auto& mask = captures[value.id.value];
@@ -998,6 +1040,7 @@ void AccessAnalysis::analyze_captures() {
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
             const auto operand = value.operands[index];
             if (!origins[operand.value] || forwards(value, index) || (access && index == 0) || compared) continue;
+            if (value.kind == ValueKind::Cast && differences.only_difference(value)) continue;
             if (value.kind == ValueKind::Call &&
                 std::any_of(value.call_arguments.begin(), value.call_arguments.end(),
                             [&](const CallArgument& argument) { return argument.value == operand; }))
@@ -1302,8 +1345,16 @@ bool AccessAnalysis::call_accesses(const ManagedValue& call, const MemoryAccess&
 bool AccessAnalysis::call_may_read(const ManagedValue& call,
                                    const MemoryAccess& access) const {
     const auto& at = access.address;
-    if (callee_effects(call) && module_.function(*call.callee).effects)
-        return call_accesses(call, access, false, true);
+    if (const auto* effects = callee_effects(call)) {
+        // Before publication a private callee can read this local only
+        // through a supplied argument. In particular an output pointer
+        // need not expose the old value. Keep the wider answer once any
+        // capture reaches the call, including one by the call itself.
+        if (module_.function(*call.callee).effects ||
+            (at.base == MemoryAddress::Base::Slot && at.own && !effects->memory_barrier &&
+             !captured(at.id, call.id)))
+            return call_accesses(call, access, false, true);
+    }
     if (at.base != MemoryAddress::Base::Slot || captured(at.id, call.id)) return true;
     const auto root = [&](SlotId slot) { return storage_.empty() ? slot.value : storage_[slot.value]; };
     if (call.slot && root(*call.slot) == at.id) return true;
@@ -2540,6 +2591,21 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
                                   const TargetInfo& target, const GroupEffects* effects) {
     const AccessAnalysis analysis(function, hir_module, target, effects);
     std::unordered_set<std::uint32_t> removed;
+    std::optional<bool> ordinary;
+    const auto local_call = [&](const ManagedValue& call) {
+        if (call.callee->value >= effects->functions.size()) return false;
+        const auto& summary = effects->functions[call.callee->value];
+        if (!summary.known || summary.memory_barrier) return false;
+        if (!ordinary) {
+            ordinary = function.labels.empty() && !hir_module.function(function.source).naked &&
+                std::ranges::none_of(function.values, [&](const ManagedValue& op) {
+                    return op.kind == ValueKind::DynamicAlloca ||
+                           (op.kind == ValueKind::Call && op.callee &&
+                            hir_module.function(*op.callee).returns_twice());
+                });
+        }
+        return *ordinary;
+    };
     for (const auto& block : function.blocks) {
         // What later stores of the block write before anything may read it.
         std::vector<Access> written;
@@ -2575,10 +2641,24 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
                     return analysis.may_alias(entry, *access);
                 });
             } else {
-                // A declared call returns normally and cannot synchronize.
-                if (value.kind == ValueKind::Call && value.callee && effects &&
-                    hir_module.function(*value.callee).effects) {
+                if (value.kind == ValueKind::Call && value.callee && effects) {
+                    // Only an explicit contract promises normal return.
+                    // An unexposed automatic object cannot be observed on
+                    // an abnormal exit either, provided there is no reentry.
+                    const bool declared = static_cast<bool>(hir_module.function(*value.callee).effects);
+                    if (!declared && (written.empty() || !local_call(value))) {
+                        written.clear();
+                        continue;
+                    }
                     std::erase_if(written, [&](const Access& entry) {
+                        if (!declared) {
+                            const auto& at = entry.address;
+                            if (at.base != Address::Base::Slot || !at.own ||
+                                analysis.captured(SlotId{at.id}, value.id)) return true;
+                            const auto& slot = function.slots[at.id];
+                            if (slot.source_parameter || slot.live_on_return ||
+                                slot.physical_location || slot.is_volatile) return true;
+                        }
                         return analysis.call_may_read(value, entry);
                     });
                     continue;
