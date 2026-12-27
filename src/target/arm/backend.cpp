@@ -185,7 +185,7 @@ bool fold_offsets(machine::Function& f, bool updates) {
     return changed;
 }
 
-enum class Pass { Copies, Expressions, Products, Offsets, Dead, Tables };
+enum class Pass { Copies, Expressions, Products, Offsets, Dead, Tables, Flags };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
@@ -194,8 +194,47 @@ constexpr native::MachinePassInfo passes[] = {
     {Pass::Offsets, Stage::Canonicalization, "fold-address-offsets"},
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::Tables, Stage::ControlFlow, "form-jump-tables"},
+    {Pass::Flags, Stage::ControlFlow, "reuse-branch-flags"},
 };
 bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
+
+// Move the branch's Z definition back to the operation producing the
+// tested word. Neither carry chains nor other flag consumers may intervene.
+bool branch_flags(machine::Function& f) {
+    bool changed = false;
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        if (code.size() < 3 || code.back().kind != InstructionKind::ConditionalBranch ||
+            std::get<machine::ImmediateOperand>(code.back().operands[0]).value > Ne) continue;
+        const auto& test = code[code.size() - 2];
+        if (test.opcode == Op::Cmp) {
+            if (test.uses.size() != 1 || std::get<machine::ImmediateOperand>(test.operands[1]).value) continue;
+        } else if (test.opcode != Op::Tst || test.uses[0] != test.uses[1]) continue;
+        const auto input = test.uses.front();
+        if (input.kind != machine::RegisterKind::Virtual || input.mode.bits != 32) continue;
+        for (auto n = code.size() - 2; n; --n) {
+            auto& i = code[n - 1];
+            if (i.kind == InstructionKind::Call || i.opcode == Op::Builtin || i.opcode == Op::Phi ||
+                !i.clobbers.empty() || std::ranges::find(i.uses, hard(apsr)) != i.uses.end() ||
+                std::ranges::find(i.defs, hard(apsr)) != i.defs.end()) break;
+            if (i.defs.size() != 1 || i.defs.front() != input) continue;
+            switch (opcode(i.opcode)) {
+            case Op::Sub: i.opcode = Op::Subs; break;
+            case Op::Add: i.opcode = Op::Adds; break;
+            case Op::And: i.opcode = Op::Ands; break;
+            case Op::Orr: i.opcode = Op::Orrs; break;
+            case Op::Eor: i.opcode = Op::Eors; break;
+            case Op::Mov: i.opcode = Op::Movs; break;
+            default: continue;
+            }
+            i.defs.push_back(hard(apsr));
+            code.erase(code.end() - 2);
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
 
 void optimize(native::FunctionLowering& lowering) {
     const auto& options = lowering.options;
@@ -236,6 +275,9 @@ void optimize(native::FunctionLowering& lowering) {
             if (auto index = native::jump_table_index(block.instructions.back())) dispatch(f, lowering.module, block, *index);
         }
         return true;
+    });
+    manager.add(passes[6], [&](auto& f) {
+        return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked && branch_flags(f);
     });
     (void)manager.run(lowering.selected.function, lowering.printer);
 }

@@ -108,6 +108,7 @@ TargetInfo make_target() {
                                                   : SoftwareFloatExpansion::None;
     };
     result.select_pair_arithmetic = true;
+    result.cost_model.cheaper_zero_branch = true;
     result.cost_model.integer_operation = integer_operation;
     result.cost_model.base_displacement = [](std::uint64_t bytes, std::int64_t n) {
         if (bytes == 8) return n >= -1020 && n <= 1020 && n % 4 == 0;

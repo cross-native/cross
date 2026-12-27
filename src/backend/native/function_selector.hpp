@@ -308,7 +308,7 @@ protected:
     [[nodiscard]] std::optional<std::uint32_t> block_of(mir::ValueId id);
     // Comparisons whose only use is a select or branch of their own block,
     // which are emitted with it.
-    void find_fused_comparisons();
+    void find_fused_comparisons(bool word_zero_test = false);
     // Counts the calls before each value in its block.
     void count_calls();
     // Whether only `user` reads `id`, in the same block with no call between

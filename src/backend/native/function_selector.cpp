@@ -349,12 +349,16 @@ std::optional<std::uint32_t> FunctionSelector::block_of(mir::ValueId id) {
     return block;
 }
 
-void FunctionSelector::find_fused_comparisons() {
+void FunctionSelector::find_fused_comparisons(bool word_zero_test) {
     fused_.clear();
     const auto fusable = [&](mir::ValueId condition, std::uint32_t block) {
         const auto& compare = value(condition);
-        return compare.kind == mir::ValueKind::Binary && mir::is_comparison(compare.binary) &&
-               uses_[condition.value] == 1 && block_of(condition) == block && compare.operands.size() == 2 &&
+        const bool zero = word_zero_test && compare.kind == mir::ValueKind::Unary &&
+                          compare.unary == mir::UnaryOperation::IsZero &&
+                          bits_of(compare.operands[0]) <= word_bits_ && !is_floating(hir_, value(compare.operands[0]).type);
+        const bool binary = compare.kind == mir::ValueKind::Binary && mir::is_comparison(compare.binary) &&
+                            compare.operands.size() == 2;
+        return (zero || binary) && uses_[condition.value] == 1 && block_of(condition) == block &&
                compared_type(value(compare.operands[0]).type) &&
                !mir::traps_in_place(compare, *source_, hir_, options_.floating_environment);
     };

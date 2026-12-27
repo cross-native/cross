@@ -43,7 +43,8 @@ private:
                  (!op.starts_with("str") || op.starts_with("strex")) && op != "vstr" && op != ".inst") {
             take();
             if (op == "umull" || op == "smull" || op == "ldrexd" || (op == "vmov" && args.starts_with("r") && args.find(",d") != args.npos)) take();
-            if (op == "adds" || op == "subs") writes.insert(apsr);
+            if (op == "adds" || op == "subs" || op == "ands" || op == "orrs" || op == "eors" || op == "movs")
+                writes.insert(apsr);
         }
         return writes;
     }

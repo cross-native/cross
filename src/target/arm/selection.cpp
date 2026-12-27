@@ -55,7 +55,7 @@ private:
     }
     void prepare(const hir::Function&) override {
         count_uses();
-        find_fused_comparisons();
+        find_fused_comparisons(true);
     }
     bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value); }
     bool compared_type(hir::TypeId) const override { return true; }
@@ -401,10 +401,11 @@ private:
         return test;
     }
     unsigned flags(mir::ValueId id) {
-        if (fused_.contains(id.value)) return compare(value(id));
-        auto from = promoted(id, false);
+        const bool fused = fused_.contains(id.value);
+        if (fused && value(id).kind == mir::ValueKind::Binary) return compare(value(id));
+        const auto from = promoted(fused ? value(id).operands[0] : id, false);
         define(Op::Tst, hard(apsr), {from, from});
-        return Ne;
+        return fused ? Eq : Ne;
     }
     void branch_on(mir::ValueId id, Instruction& i) override {
         i.operands = {immediate_operand(flags(id))};

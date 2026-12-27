@@ -59,6 +59,13 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             text = (work / "plain.s").read_text()
             assert ",#12]" in text.split("adjacent:")[1].split(".size")[0]
             assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
+            check(target, cpu, source / "countdown.x", level, ("-fno-unroll-loops",))
+            text = (work / "plain.s").read_text()
+            if level == "-O2":
+                up = text.split("up:")[1].split(".size")[0]
+                assert "\tsubs " in up and up.count("\tcmp ") == 1
+            mask = text.split("mask:")[1].split(".size")[0]
+            assert "\tands " in mask and "\ttst " not in mask
         fp = source.parents[1] / "middle/floating_pressure.x"
         if target in ("armv6k", "armv7"):
             check(target, cpu, fp, level)
@@ -70,6 +77,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
 
 check("armv7", "cortex-a9", source / "streams.x", "-O2", ("-fno-peephole2", "-fno-unroll-loops"))
 assert "],#4" not in (work / "plain.s").read_text()
+
+check("armv7", "cortex-a9", source / "countdown.x", "-O2", ("-fno-compare-branch-fusion",))
+assert "\tands " not in (work / "plain.s").read_text()
 
 check("armv7", "cortex-a9", source / "cursors.x", "-O2",
       tuple(f"-ffixed-r{r}" for r in range(7, 12)))
