@@ -28465,7 +28465,8 @@ bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hi
 // has no other reader, and the test needs no bound register.
 bool count_passes_down(ManagedFunction& function,
                        const hir::Module& hir_module,
-                       std::span<const CanonicalLoop> loops, bool zero_branch) {
+                       std::span<const CanonicalLoop> loops, bool zero_branch,
+                       const floating::Environment& environment) {
     const auto definition_blocks = value_definition_blocks(function);
     // Parameters belong to no block.
     const auto invariant = [&](const CanonicalLoop& loop, ValueId id) {
@@ -28485,6 +28486,7 @@ bool count_passes_down(ManagedFunction& function,
         if (value.kind != ValueKind::ConstantInteger) return std::nullopt;
         return UInt128{value.integer, value.integer_high};
     };
+    std::unordered_set<std::uint32_t> removed;
     bool changed = false;
     std::optional<UseLists> uses;
     for (const auto& loop : loops) {
@@ -28554,6 +28556,7 @@ bool count_passes_down(ManagedFunction& function,
         // but the induction reads the update, and only the header's branch
         // reads the test; values that nothing reads do not count.
         if (!uses) uses.emplace(function);
+        std::unordered_set<std::uint32_t> obsolete;
         const auto dead = [&](ValueId id) {
             std::vector<ValueId> pending{id};
             std::unordered_set<std::uint32_t> seen{id.value};
@@ -28561,7 +28564,8 @@ bool count_passes_down(ManagedFunction& function,
                 const auto current = pending.back();
                 pending.pop_back();
                 const auto& value = function.values[current.value];
-                if (is_effectful_value(value) || value.kind == ValueKind::Phi) {
+                if (is_effectful_value(value) || value.kind == ValueKind::Phi ||
+                    traps_in_place(value, function, hir_module, environment)) {
                     return false;
                 }
                 for (const auto& use : uses->uses(current)) {
@@ -28571,6 +28575,7 @@ bool count_passes_down(ManagedFunction& function,
                     }
                 }
             }
+            obsolete.merge(seen);
             return true;
         };
         // A PHI on the equality edge can take the bound. This makes a
@@ -28596,13 +28601,8 @@ bool count_passes_down(ManagedFunction& function,
                               : std::find(readers.begin(), readers.end(),
                                           *use.user) != readers.end()) {
                     ++live;
-                } else if (!(id == induction_id && equal_exit(use))) {
-                    // Counting down retypes a signed index and its update.
-                    // Even dead readers still require the original type
-                    // until they are removed, and DCE can be disabled.
-                    if (!use.user ||
-                        (id != condition_id && !unsigned_integer_type(hir_module, induction.type)) ||
-                        !dead(*use.user)) return false;
+                } else if (!(id == induction_id && equal_exit(use)) && (!use.user || !dead(*use.user))) {
+                    return false;
                 }
             }
             return live == readers.size() + (branch ? 1U : 0U);
@@ -28625,6 +28625,10 @@ bool count_passes_down(ManagedFunction& function,
         const auto type = unsigned_integer_type(hir_module, induction.type) ? induction.type
             : *hir_module.builtin(bits == 8 ? BuiltinType::U8 : bits == 16 ? BuiltinType::U16
                                   : bits == 32 ? BuiltinType::U32 : BuiltinType::U64);
+        // A signed counter and its step change type. Remove their
+        // proven-dead readers even when general DCE is off. Compact
+        // once, after all loops have consumed the original value IDs.
+        if (type != induction.type) removed.merge(obsolete);
         const auto location = induction.location;
         const auto inline_site = induction.inline_site;
         const auto counts_up = update.binary == BinaryOperation::Add;
@@ -28701,6 +28705,7 @@ bool count_passes_down(ManagedFunction& function,
         uses.reset();
         changed = true;
     }
+    remove_replaced_values(function, removed);
     return changed;
 }
 
@@ -41982,7 +41987,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 FunctionAnalysisManager& analyses) {
                 return count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
-                           native && options.compare_branch_fusion && subtarget.target().cost_model.cheaper_zero_branch)
+                           native && options.compare_branch_fusion && subtarget.target().cost_model.cheaper_zero_branch,
+                           options.floating_environment)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });

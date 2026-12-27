@@ -15667,6 +15667,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_address_induction_aarch64_${record_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;endian.little;opt.${record_level}")
     endforeach()
+    add_test(NAME cross_countdown_readers_mips
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/countdown_readers.x
+            -P "${CMAKE_SOURCE_DIR}/test/middle/countdown_readers.cmake")
+    set_tests_properties(cross_countdown_readers_mips PROPERTIES
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "check.codegen;arch.mips;backend.native;middle;feature.optimization;isa.mips32r2;profile.o32;endian.big;opt.O2")
     add_test(NAME cross_runtime_countdown_readers_aarch64
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
