@@ -639,6 +639,7 @@ if(BUILD_TESTING)
                          "-DCC_FLAGS=-${level}"
                          -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_runtime_may_alias_${level} PROPERTIES
+            ENVIRONMENT "CROSS_VERIFY_MIR=1"
             LABELS "frontend;backend.native;arch.x86_64;check.runtime;feature.attributes;feature.evaluation;opt.${level}")
     endforeach()
     foreach(level O0 O2)

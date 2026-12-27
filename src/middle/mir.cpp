@@ -13578,7 +13578,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (!targets || call.kind != ValueKind::Call || !call.call_signature || call.bound) return std::nullopt;
         const auto usual = (*targets)(caller, call);
         if (!usual || usual->total < hot_count || usual->count < usual->total / 2 ||
-            !hir::callable_as(hir_module, usual->callee, *call.call_signature)) return std::nullopt;
+            !can_bind_call(hir_module, call, usual->callee)) return std::nullopt;
         auto direct = call;
         direct.callee = usual->callee;
         direct.call_signature.reset();
@@ -13891,7 +13891,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             state.layout.insert(std::find(state.layout.begin(), state.layout.end(), BlockId{block_index}) + 1,
                                 arms.begin(), arms.end());
             block_index = arms.front().value;
-            position = 0;
+            position = caller.blocks[block_index].values.size() - 1;
         }
         const auto call_id = caller.blocks[block_index].values[position];
         if (reporting && !mandatory) decision(caller, caller.values[call_id.value], &candidate, "taken");

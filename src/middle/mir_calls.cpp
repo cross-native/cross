@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace cross::mir {
@@ -183,6 +184,47 @@ bool has_indirect_calls(const ManagedFunction& function) {
     return std::ranges::any_of(function.values, indirect_call);
 }
 
+// Callable types ignore some qualifiers that are part of an SSA type.
+// Only an ordinary input can be viewed as another type at the call.
+bool can_bind_call(const hir::Module& module, const ManagedValue& call, hir::FunctionId callee) {
+    if (!hir::callable_as(module, callee, *call.call_signature)) return false;
+    const auto& target = module.function(callee);
+    if (target.result_type != call.type) return false;
+    for (std::size_t i = 0; i < target.parameters.size(); ++i) {
+        const auto& parameter = target.parameters[i];
+        const auto& argument = call.call_arguments[i];
+        if (argument.type != parameter.type &&
+            (parameter.mode != ParameterMode::In || !argument.value ||
+             argument.in_memory || argument.native_piece_count)) return false;
+    }
+    return true;
+}
+
+static void bind_call(ManagedValue& call, const hir::Module& module, hir::FunctionId callee,
+                      ManagedFunction& function, std::vector<ValueId>& prefix) {
+    call.callee = callee;
+    call.call_signature.reset();
+    call.bound = true;
+    call.operands.erase(call.operands.begin());
+    const auto& parameters = module.function(callee).parameters;
+    std::size_t operand = 0;
+    for (std::size_t i = 0; i < parameters.size(); ++i) {
+        auto& argument = call.call_arguments[i];
+        if (!argument.value) continue;
+        if (argument.type != parameters[i].type) {
+            argument.type = parameters[i].type;
+            auto view = make_cast(function, module, argument.type, CastOperation::Reinterpret, *argument.value);
+            view.location = call.location;
+            view.inline_site = call.inline_site;
+            view.id = {static_cast<std::uint32_t>(function.values.size())};
+            prefix.push_back(view.id);
+            argument.value = call.operands[operand] = view.id;
+            function.values.push_back(std::move(view));
+        }
+        operand += std::max(1U, argument.native_piece_count);
+    }
+}
+
 std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const hir::Module& module,
                                               const TargetInfo& target, const ConstantObjects* objects) {
     std::vector<std::pair<ValueId, hir::FunctionId>> known;
@@ -193,18 +235,30 @@ std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const h
             const auto callee = addresses(call.operands.front());
             // A call through a pointer of another type keeps that type's
             // interface.
-            if (callee && hir::callable_as(module, *callee, *call.call_signature))
+            if (callee && can_bind_call(module, call, *callee))
                 known.emplace_back(call.id, *callee);
         }
     }
     std::vector<hir::FunctionId> bound;
+    std::unordered_map<std::uint32_t, std::vector<ValueId>> insertions;
     for (const auto& [id, callee] : known) {
-        auto& call = function.values[id.value];
-        call.callee = callee;
-        call.call_signature.reset();
-        call.bound = true;
-        call.operands.erase(call.operands.begin());
+        auto call = std::move(function.values[id.value]);
+        std::vector<ValueId> prefix;
+        bind_call(call, module, callee, function, prefix);
+        function.values[id.value] = std::move(call);
+        if (!prefix.empty()) insertions.emplace(id.value, std::move(prefix));
         bound.push_back(callee);
+    }
+    if (!insertions.empty()) {
+        for (auto& block : function.blocks) {
+            std::vector<ValueId> values;
+            for (const auto id : block.values) {
+                if (const auto found = insertions.find(id.value); found != insertions.end())
+                    values.insert(values.end(), found->second.begin(), found->second.end());
+                values.push_back(id);
+            }
+            block.values = std::move(values);
+        }
     }
     return bound;
 }
@@ -340,23 +394,19 @@ std::array<BlockId, 3> guard_known_call(ManagedFunction& function, const hir::Mo
         const auto start = entry.id;
         auto call = original;
         call.bound = true;
-        if (block_id == direct) {
-            call.callee = callee;
-            call.call_signature.reset();
-            call.operands.erase(call.operands.begin());
-        }
+        ManagedBlock block;
+        if (block_id == direct) bind_call(call, module, callee, function, block.values);
         call.effect_input = start;
         const auto call_id = add_value(std::move(call));
         auto& output = add_effect(EffectKind::Operation);
         output.input = start;
         output.operation = call_id;
         function.values[call_id.value].effect_output = output.id;
-        ManagedBlock block;
         block.id = block_id;
         block.location = original.location;
         block.predecessors = {site};
         block.effect = start;
-        block.values = {call_id};
+        block.values.push_back(call_id);
         block.terminator.kind = TerminatorKind::Branch;
         block.terminator.location = original.location;
         block.terminator.inline_site = original.inline_site;

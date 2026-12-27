@@ -722,6 +722,8 @@ void fold_private_object_reads(ManagedModule& module, const hir::Module& hir_mod
 // function of the call's own type, and returns those functions. `objects`,
 // if any, resolves addresses that immutable objects hold.
 [[nodiscard]] bool has_indirect_calls(const ManagedFunction& function);
+[[nodiscard]] bool can_bind_call(const hir::Module& module, const ManagedValue& call,
+                                 hir::FunctionId callee);
 std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const hir::Module& module,
                                               const TargetInfo& target, const ConstantObjects* objects);
 // Puts a direct call of CALLEE beside an indirect call, for the case that its
