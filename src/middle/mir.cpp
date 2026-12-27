@@ -14121,9 +14121,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                     const auto candidate = evaluate(state, block.id.value, pos, false, reporting);
                     if (candidate && !candidate->mandatory) {
                         if (usage) ++usage->refused_sites;
-                        if (reporting)
-                            decision(state.body, state.body.values[block.values[pos].value],
-                                     &*candidate, "budget");
+                        if (reporting) {
+                            const auto& call = state.body.values[block.values[pos].value];
+                            const auto usual = usual_target(state.body, call);
+                            decision(state.body, usual ? *usual : call, &*candidate, "budget");
+                        }
                     }
                 }
             }

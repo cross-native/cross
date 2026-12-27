@@ -52,3 +52,8 @@ for flags in ((), (use, "-finline-hot-limit=0"), (use, "-fno-tree-ccp"), (use, "
     plain = bodies(*flags)
     for caller, callee in USUAL.items():
         assert not tests(plain[caller], callee) and indirect(plain[caller]) == 1, (flags, caller, plain[caller])
+# The inlining report names the usual target of a call that the budget refuses.
+report = subprocess.run([cc, "-S", "-O2", *FLAGS[arch], use, "-finline-group-growth=0", "--print-inlining",
+                         source, "-o", "-"], text=True, capture_output=True, check=True).stderr
+for caller, callee in USUAL.items():
+    assert re.search(rf"^inline-call\t{caller}\t{callee}\t.*\tbudget\t", report, re.MULTILINE), report
