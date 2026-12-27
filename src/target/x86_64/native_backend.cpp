@@ -8167,7 +8167,12 @@ private:
                                            BoundaryAddress address, machine::Register target) {
         auto operation = target_instruction(Opcode::AbiAddress, boundary.location);
         operation.inline_site = boundary.inline_site;
-        add_boundary_address(operation, std::move(address), "r11");
+        // Passing the address of an indirect result takes its home before
+        // the call defines its contents. An indirect argument reads them.
+        const auto* base = std::get_if<machine::RegisterOperand>(&address.base);
+        const bool output = address.value_home && base &&
+            std::ranges::find(boundary.defs, base->value) != boundary.defs.end();
+        add_boundary_address(operation, std::move(address), "r11", !output);
         if (target.kind == machine::RegisterKind::Virtual)
             append_fixed_clobber(operation, "rax", machine::i64);
         else

@@ -19358,6 +19358,7 @@ if(BUILD_TESTING)
                         -DENTRY=test_main -DEXPECTED=0
                         -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
             set_tests_properties(${record_test} PROPERTIES
+                ENVIRONMENT "CROSS_VERIFY_MIR=1"
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.records;feature.abi;opt.${record_level}")
         endforeach()
     endforeach()
