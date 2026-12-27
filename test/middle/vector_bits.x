@@ -23,6 +23,15 @@
     for (uptr i = 0; i < n; ++i) d[i] = $::rotl(a[i], -7) ^ $::rotr(a[i], 40);
 }
 
+[[noinline]] global void byte_counts(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i)
+        d[i] = (u8)($::popcount(a[i]) + 9u32 * $::clz(a[i]) + $::ctz(a[i]));
+}
+
+[[noinline]] global void word_counts(u32 *d, const u32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = $::popcount(a[i]);
+}
+
 i32 check_bits() {
     u64 wide[131];
     u32 words[131], result[131];
@@ -43,6 +52,16 @@ i32 check_bits() {
         if (ends[i] != $::clz(halves[i]) + $::ctz(halves[i])) return 142;
         if (low[i] != $::ctz(words[i])) return 143;
         if (result[i] != $::bswap(words[i])) return 144;
+    }
+    word_counts(result, words, 131);
+    for (u32 i = 0; i < 131; ++i)
+        if (result[i] != $::popcount(words[i])) return 146;
+    u8 bytes[256], counts[256];
+    for (u32 i = 0; i < 256; ++i) bytes[i] = (u8)i;
+    byte_counts(counts, bytes, 256);
+    for (u32 i = 0; i < 256; ++i) {
+        u8 x = (u8)i;
+        if (counts[i] != $::popcount(x) + 9u32 * $::clz(x) + $::ctz(x)) return 147;
     }
     rotate_words(result, words, 131);
     for (u32 i = 0; i < 131; ++i) {

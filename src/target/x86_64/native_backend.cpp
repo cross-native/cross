@@ -11060,7 +11060,11 @@ private:
             const bool literal_mask = op == I::Pand || op == I::Vpand || step.right == literal_operand;
             if (byte_mask || literal_mask || op == I::Vpermd) {
                 std::array<std::uint8_t, 32> bytes{};
-                if (byte_mask && step.element_bits) {
+                if (step.right == literal_operand && step.immediate) {
+                    for (unsigned i = 0; i < bytes.size(); ++i)
+                        bytes[i] = static_cast<std::uint8_t>(lane_byte(static_cast<LaneLiteral>(step.immediate),
+                            step.element_bits, i, static_cast<unsigned>(value.integer)));
+                } else if (byte_mask && step.element_bits) {
                     for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = static_cast<std::uint8_t>(2 * (i % 8) + step.immediate);
                 } else if (literal_mask) {
@@ -11086,7 +11090,12 @@ private:
                 }
                 const auto indices = found->second;
                 if (byte_mask || literal_mask) {
-                    inst.uses.push_back(indices);
+                    // A nibble lookup shuffles a literal table with
+                    // computed indices. A fixed shuffle does the reverse.
+                    if (byte_mask && step.right == literal_operand &&
+                        lookup_table(static_cast<LaneLiteral>(step.immediate)))
+                        inst.uses = {indices, regs[step.left]};
+                    else inst.uses.push_back(indices);
                     if (byte_mask && !subtarget_.has_feature(Feature::Avx))
                         append_fixed_clobber(inst, "xmm2", machine::i128);
                 } else inst.uses = {indices, regs[step.left]};

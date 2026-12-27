@@ -98,7 +98,7 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
-    if (query.operation >= O::SignExtendLow && query.operation <= O::UnsignedPairSum) {
+    if (query.operation >= O::SignExtendLow && query.operation <= O::LaneRotateRight) {
         std::vector<InstructionCostId> result;
         if (const auto plan = lane_width_steps(subtarget, query))
             for (const auto& step : plan->steps) result.push_back(step.instruction);
