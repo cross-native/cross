@@ -36,6 +36,7 @@ public:
         : FunctionSelector(module, cpu, options, diagnostics, facts()) {}
 
 private:
+    const Encoding encoding{subtarget_};
     using FunctionSelector::constant;
     native::RegisterFile register_file(const AbiEntry& abi) const override {
         return arm::register_file(subtarget_, options_, abi);
@@ -62,8 +63,8 @@ private:
 
     void constant(Register to, std::uint64_t n) override {
         const auto bits = static_cast<std::uint32_t>(n);
-        if (modified(bits)) define(Op::Mov, to, {}, {bits});
-        else if (modified(~bits)) define(Op::Mvn, to, {}, {~bits});
+        if (encoding.modified(bits)) define(Op::Mov, to, {}, {bits});
+        else if (encoding.modified(~bits)) define(Op::Mvn, to, {}, {~bits});
         else define(Op::Literal, to, {}, {bits});
     }
     void move(Register to, Register from) override {
@@ -267,8 +268,8 @@ private:
         }
         if (!a.offset) return a.base;
         const auto n = static_cast<std::uint32_t>(a.offset);
-        if (modified(n)) return compute(Op::Add, 32, {a.base}, {n});
-        if (modified(-n)) return compute(Op::Sub, 32, {a.base}, {static_cast<std::uint64_t>(-n)});
+        if (encoding.immediate(Op::Add, n)) return compute(Op::Add, 32, {a.base}, {n});
+        if (encoding.immediate(Op::Sub, -n)) return compute(Op::Sub, 32, {a.base}, {static_cast<std::uint64_t>(-n)});
         const auto off = constant(32, n);
         return compute(Op::Add, 32, {a.base, off});
     }
@@ -295,8 +296,8 @@ private:
             return;
         }
         const auto op = opcode(i.opcode);
-        if (!fits(op, a.offset) || (a.shift && !fits(op, 256)) ||
-            (a.kind == Address::Kind::Indexed && (op == Op::Vldr || op == Op::Vstr))) {
+        if (!encoding.displacement(op, a.offset) ||
+            (a.kind == Address::Kind::Indexed && !encoding.index(op, a.shift))) {
             address(i, Address::at(address_register(a)));
             return;
         }
@@ -392,9 +393,9 @@ private:
         }
         const auto a = promoted(left, sign);
         const auto n = constant_of(right);
-        if (n && modified(static_cast<unsigned>(*n)) && bits_of(right) == 32)
+        if (n && encoding.modified(static_cast<unsigned>(*n)) && bits_of(right) == 32)
             define(Op::Cmp, hard(apsr), {a}, {static_cast<unsigned>(*n)});
-        else if (n && bits_of(right) == 32 && modified(-static_cast<unsigned>(*n)))
+        else if (n && bits_of(right) == 32 && encoding.modified(-static_cast<unsigned>(*n)))
             define(Op::Cmn, hard(apsr), {a}, {static_cast<std::uint64_t>(-static_cast<unsigned>(*n))});
         else {
             const auto b = promoted(right, sign);
@@ -505,9 +506,9 @@ private:
         case B::Add: case B::Subtract: case B::BitAnd: case B::BitOr: case B::BitXor: {
             const auto code = op == B::Add ? Op::Add : op == B::Subtract ? Op::Sub :
                               op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Orr : Op::Eor;
-            if (imm && modified(n)) define(code, to, {a}, {n});
-            else if (imm && op == B::BitAnd && modified(~n)) define(Op::Bic, to, {a}, {~n});
-            else if (imm && (op == B::Add || op == B::Subtract) && modified(-n))
+            if (imm && encoding.immediate(code, n)) define(code, to, {a}, {n});
+            else if (imm && op == B::BitAnd && encoding.modified(~n)) define(Op::Bic, to, {a}, {~n});
+            else if (imm && (op == B::Add || op == B::Subtract) && encoding.immediate(code, -n))
                 define(op == B::Add ? Op::Sub : Op::Add, to, {a}, {static_cast<std::uint64_t>(-n)});
             else define(code, to, {a, b});
             return;

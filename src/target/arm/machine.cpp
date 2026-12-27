@@ -18,7 +18,8 @@ std::string_view mnemonic(machine::TargetOpcodeId id) noexcept {
     return id.value < std::size(names) ? names[id.value] : "";
 }
 
-bool modified(std::uint32_t n) {
+bool Encoding::modified(std::uint32_t n) const {
+    if (thumb) return thumb_modified(n).has_value();
     for (int i = 0; i < 32; i += 2) if (std::rotl(n, i) < 256) return true;
     return false;
 }

@@ -25,6 +25,7 @@ std::optional<unsigned> immediate(const Instruction& i) {
 class Operands {
     std::vector<const Instruction*> defs;
     std::vector<unsigned> uses;
+    const Encoding encoding;
     const bool extend, fields;
 
     const Instruction* source(Register r) const {
@@ -160,12 +161,12 @@ class Operands {
                              op == Op::And || op == Op::Orr || op == Op::Eor || op == Op::Teq ||
                              op == Op::Cmn || op == Op::Tst;
         const auto reverse = op == Op::Sub ? Op::Rsb : op == Op::Rsb ? Op::Sub :
-                             op == Op::Subs ? Op::Rsbs : op == Op::Sbc ? Op::Rsc : Op::None;
+                             op == Op::Subs ? Op::Rsbs : op == Op::Sbc && encoding.reverse_carry() ? Op::Rsc : Op::None;
         if (!unary && !commute && reverse == Op::None && op != Op::Bic && op != Op::Cmp && op != Op::CmpEq)
             return false;
         if (i.operands.size() != (unary ? 1U : 2U)) return false;
         if (op == Op::Sub && i.uses.size() == 2) {
-            if (auto n = constant(i.uses[0]); n && modified(*n)) {
+            if (auto n = constant(i.uses[0]); n && encoding.modified(*n)) {
                 replace(i, Op::Rsb, i.uses[1]);
                 i.operands.push_back(immediate_operand(*n));
                 return true;
@@ -190,7 +191,7 @@ class Operands {
                 return true;
             }
             const auto shift = opcode(s->opcode);
-            if (shift < Op::Lsl || shift > Op::Ror) continue;
+            if (shift < Op::Lsl || shift > Op::Ror || !encoding.shift_operand(s->uses.size() == 2)) continue;
             if (side) {
                 if (reverse != Op::None) i.opcode = reverse;
                 std::swap(i.uses[0], i.uses[1]);
@@ -209,7 +210,8 @@ class Operands {
 
 public:
     Operands(const machine::Function& f, const Subtarget& cpu)
-        : defs(f.virtual_registers.size()), uses(defs.size()), extend(cpu.has_feature("v6")), fields(cpu.has_feature("v7-a")) {
+        : defs(f.virtual_registers.size()), uses(defs.size()), encoding(cpu),
+          extend(cpu.has_feature("v6")), fields(cpu.has_feature("v7-a")) {
         for (const auto& b : f.blocks) for (const auto& i : b.instructions)
             for (auto r : i.uses) if (virt(r)) ++uses[r.id];
     }

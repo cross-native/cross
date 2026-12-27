@@ -5,6 +5,7 @@
 #include "common/options.hpp"
 #include "target/arm/assembler.hpp"
 #include "target/arm/elf.hpp"
+#include "target/arm/encoding.hpp"
 #include "target/arm/instructions.hpp"
 #include "target/arm/linker.hpp"
 #include "target/subtarget.hpp"
@@ -120,18 +121,22 @@ TargetInfo make_target() {
         return path;
     };
     result.cost_model.base_displacement = [](std::uint64_t bytes, std::int64_t n) {
-        if (bytes == 8) return n >= -1020 && n <= 1020 && n % 4 == 0;
-        const auto limit = bytes == 2 ? 255 : 4095;
-        return n >= -limit && n <= limit;
+        // This CPU-independent estimate uses the default execution state.
+        const auto op = bytes == 8 ? arm::Op::Vldr : bytes == 2 ? arm::Op::Ldrh : arm::Op::Ldr;
+        return arm::Encoding(false).displacement(op, n);
     };
-    result.cost_model.indexed_address = [](const Subtarget&, std::uint64_t scale, unsigned bytes) {
-        return scale == 1 || ((bytes == 1 || bytes == 4) && std::has_single_bit(scale)) ? 0U : 1U;
+    result.cost_model.indexed_address = [](const Subtarget& cpu, std::uint64_t scale, unsigned bytes) {
+        if (scale == 1) return 0U;
+        if (bytes != 1 && bytes != 2 && bytes != 4) return 1U;
+        const auto op = bytes == 2 ? arm::Op::Ldrh : arm::Op::Ldr;
+        return std::has_single_bit(scale) && arm::Encoding(cpu).index(op, static_cast<unsigned>(std::countr_zero(scale)))
+            ? 0U : 1U;
     };
     result.cost_model.address_writeback = [](const CompilerOptions& options, std::uint64_t bytes,
                                              std::int64_t offset, std::int64_t step) {
-        const auto limit = bytes == 4 ? 4095 : 255;
-        return options.peephole2 && options.register_allocation && bytes <= 4 &&
-               step && step >= -limit && step <= limit && (!offset || offset == step);
+        const arm::Encoding state(resolved_bool(options, "m.thumb", false));
+        return options.peephole2 && options.register_allocation && bytes <= 4 && step &&
+               state.update(bytes == 4 ? arm::Op::Ldr : arm::Op::Ldrh, step) && (!offset || offset == step);
     };
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };

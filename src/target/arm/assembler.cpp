@@ -754,6 +754,7 @@ SectionKey key(const Assembler& as) {
 class ArmAssembler final : public assembler::Target {
 public:
     explicit ArmAssembler(const Subtarget& st) : target_(st.target()) {
+        thumb_ = has_thumb_ = st.has_feature("thumb");
         for (auto& feature : target_.subtargets->features)
             if (st.has_feature(feature.name)) features_.emplace(feature.name);
         const auto& table = *model_registry().instruction_table("arm");

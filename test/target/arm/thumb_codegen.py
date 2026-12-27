@@ -1,0 +1,89 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise generated Thumb code with an A32 caller and both assemblers."""
+
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+
+cc, assembler, ld, directory = sys.argv[1:]
+work = Path(directory)
+work.mkdir(exist_ok=True, parents=True)
+source = Path(__file__).parent
+qemu = shutil.which("qemu-arm") or shutil.which("qemu-arm-static")
+if not qemu:
+    sys.exit(77)
+
+
+def run(*args):
+    subprocess.run(args, check=True, timeout=120)
+
+
+target = ("-target", "armv7-none-eabi")
+start = work / "start.o"
+run(assembler, *target, source / "start.s", "-o", start)
+
+
+def execute(obj):
+    run(ld, start, obj, "-o", work / "app")
+    run(qemu, "-cpu", "cortex-a9", work / "app")
+
+
+def check(path, level, *options):
+    obj = work / "test.o"
+    run(cc, *target, "-mthumb", level, "-fcheck-machine-writes", *options,
+        "-save-temps", "-c", path, "-o", obj)
+    text = obj.with_suffix(".s").read_text()
+    assert text.startswith(".syntax unified\n.thumb\n")
+    execute(obj)
+    if shutil.which("arm-none-eabi-as") and "-g" not in options:
+        run("arm-none-eabi-as", "-march=armv7-a", obj.with_suffix(".s"), "-o", work / "gnu.o")
+        execute(work / "gnu.o")
+    return text
+
+
+def assembly(*flags):
+    return subprocess.check_output([cc, *target, *flags, "-O2", "-S", source / "integer.x", "-o", "-"])
+
+
+assert assembly() == assembly("-mthumb", "-marm")
+assert assembly("-mthumb") == assembly("-marm", "-mthumb")
+for cpu in ("arm7tdmi", "armv6k", "armv6t2"):
+    result = subprocess.run([cc, *target, "-march=" + cpu, "-mthumb", "-S", source / "integer.x",
+                             "-o", work / "invalid.s"], text=True, capture_output=True)
+    assert result.returncode and "requires ARMv7-A" in result.stderr
+
+for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
+    check(source / "integer.x", level)
+    check(source / "machine.x", level)
+    check(source / "thumb.x", level, "-ffunction-sections")
+    if level in ("-O2", "-Os"):
+        for name in ("bursts", "countdown", "cursors", "dispatch", "division", "hint", "operands",
+                     "predication", "products", "registers", "streams", "transfers"):
+            check(source / (name + ".x"), level)
+        check(source / "registers.x", level, *(f"-ffixed-r{r}" for r in range(4, 12)))
+        check(source / "products.x", level, "-fno-div-by-constant")
+        check(source / "machine.x", level, "-mabi=aapcs_vfp", "-g")
+
+# Multiple pools inside a block of mixed 16- and 32-bit instructions.
+rng = random.Random(320000)
+numbers = [rng.getrandbits(32) for _ in range(1300)]
+islands = work / "islands.x"
+islands.write_text("global volatile u32 sum; global i32 test_main() {\n" +
+                   "".join(f"sum += {k}u32;\n" for k in numbers) +
+                   f"return sum != {sum(numbers) % (1 << 32)}u32; }}\n")
+check(islands, "-O2", "-fno-machine-combine")
+check(source / "thumb.x", "-O2", "-g", "-fasynchronous-unwind-tables", "-ffunction-sections")
+if readelf := shutil.which("arm-none-eabi-readelf"):
+    obj = work / "test.o"
+    symbols = subprocess.check_output([readelf, "-Ws", obj], text=True)
+    funcs = re.findall(r"\s+\d+:\s+(\w+)\s+\d+ FUNC\s+GLOBAL", symbols)
+    assert len(funcs) >= 6 and all(int(addr, 16) & 1 for addr in funcs)
+    frames = subprocess.check_output([readelf, "--debug-dump=frames", obj], text=True)
+    assert ".debug_frame" in frames and ".eh_frame" in frames
+    assert "Code alignment factor: 2" in frames and "Return address column: 14" in frames
+    lines = subprocess.check_output([readelf, "--debug-dump=rawline", obj], text=True)
+    assert re.search(r"Minimum Instruction Length:\s+2", lines)

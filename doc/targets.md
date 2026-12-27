@@ -42,11 +42,15 @@ The `arm` target has little-endian 32-bit addresses. Use
 `cc -target arm-none-eabi -S` for GNU unified A32 assembly or `-c` for
 an ELF32 EABI object. The compiler supports integer and pointer operations,
 records, direct and indirect calls and static data. Division uses integer
-instructions without a runtime library. A32 code returns through `bx` so
-that callers can also use Thumb. The compiler emits A32 code. The
-[assembler](assembly.md#arm-assembly) also accepts Thumb code. The
-[linker](invoke.md#arm) supports calls in both directions and a Thumb
-entry point.
+instructions without a runtime library.
+
+On ARMv7-A, `cc -target armv7-none-eabi -mthumb` selects Thumb-2
+(T32) throughout the translation unit, including naked functions and
+inline instructions. The [assembler](assembly.md#arm-assembly) chooses
+between 16-bit and 32-bit forms. Earlier CPUs require the default
+`-marm` (A32) for code generation. The [linker](invoke.md#arm)
+supports calls in both directions and keeps the state bit in function
+pointers and the entry point.
 Position-independent code and thread-local storage are unavailable.
 
 | Profile | Triple | CPU | ABI |
@@ -61,6 +65,7 @@ Position-independent code and thread-local storage are unavailable.
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| `-mthumb` | off | Generate T32 code on ARMv7-A. Use `-marm` to return to A32. |
 | `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
 | `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
 | `-mv7-a` | off | Select ARMv7-A, which includes both extensions. |

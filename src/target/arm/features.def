@@ -1,4 +1,5 @@
 // Model spelling, description and prerequisites.
+X("thumb", "generate Thumb code", ())
 X("v5t", "ARMv5T instructions", ())
 X("v5te", "ARMv5TE instructions", ("v5t"))
 X("v6", "ARMv6 instructions", ("v5te"))

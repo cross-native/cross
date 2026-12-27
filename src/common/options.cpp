@@ -220,6 +220,10 @@ bool common_option(int argc, char** argv, int& index, CompilerOptions& options,
         options.target_explicit = true;
         return true;
     }
+    if (argument == "-marm") {
+        add_command_option(options, "m.thumb", false, std::string(argument));
+        return true;
+    }
     if (argument == "-march" || argument.starts_with("-march=")) {
         const auto prefix = argument.starts_with("-march=")
                                 ? "-march=" : "-march";
@@ -2180,6 +2184,7 @@ void print_cc_help() {
   -mFEATURE/-mno-FEATURE
                         enable or disable a registered target feature
   -mOPTION=VALUE        set a registered target option
+  -mthumb, -marm        generate Thumb code on ARMv7-A or ARM code (default)
   -mabi=NAME            select a registered target ABI
   -mmangling=NAME       select a registered name-mangling model
   -mprofile=NAME        select a model profile

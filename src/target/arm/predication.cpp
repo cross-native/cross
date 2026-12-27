@@ -85,6 +85,16 @@ bool profitable(const Block& head, machine::BlockId taken, unsigned first, unsig
 
 } // namespace
 
+std::optional<unsigned> predicate_condition(const Instruction& i) {
+    if (i.condition_predicate.valid()) return i.condition_predicate.value - static_cast<unsigned>(Op::IfEq);
+    if (i.opcode == Op::ReturnCc) return condition(i);
+    if (i.opcode == Op::CmpEq) return Eq;
+    if (i.opcode == Op::SubCs) return Cs;
+    if (i.opcode == Op::MovCc || i.opcode == Op::Vselect)
+        return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[1]).value);
+    return {};
+}
+
 void predicate_arms(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
     if (!options.if_conversion || !options.register_allocation || cpu.schedule().empty() ||
         (options.if_conversion_limit_explicit && !options.if_conversion_limit)) return;

@@ -35,7 +35,8 @@ std::optional<native::EqualityBranch> equality_branch(const machine::Block& bloc
     return native::EqualityBranch{cmp.uses[0], key, yes, no, {code.size() - 2}, 32};
 }
 
-void dispatch(machine::Function& f, const hir::Module& module, machine::Block& head, std::size_t index) {
+void dispatch(machine::Function& f, const hir::Module& module, machine::Block& head, std::size_t index,
+              Encoding encoding) {
     const auto& table = f.jump_tables[index];
     auto jump = std::move(head.instructions.back());
     head.instructions.pop_back();
@@ -54,7 +55,7 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
         return i;
     };
     const auto immediate = [&](Op op, machine::Register to, unsigned n) {
-        if (modified(n)) make(op, to, {key}, {register_operand(key), immediate_operand(n)});
+        if (encoding.immediate(op, n)) make(op, to, {key}, {register_operand(key), immediate_operand(n)});
         else {
             const auto value = temp();
             make(Op::Literal, value, {}, {immediate_operand(n)});
@@ -151,7 +152,7 @@ bool combine_products(machine::Function& f) {
     return changed;
 }
 
-bool fold_offsets(machine::Function& f, bool updates) {
+bool fold_offsets(machine::Function& f, bool updates, Encoding encoding) {
     const auto delta = [](const machine::Instruction& i) -> std::optional<unsigned> {
         if (i.opcode != Op::Add && i.opcode != Op::Sub) return {};
         const auto n = static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands.back()).value);
@@ -162,8 +163,8 @@ bool fold_offsets(machine::Function& f, bool updates) {
         return memory(opcode(i.opcode)) && i.uses.size() == base + 1 &&
                i.operands.size() == base + 2 && std::holds_alternative<machine::ImmediateOperand>(i.operands.back());
     };
-    bool changed = native::fold_word_offsets(f, delta, displaced, [](const auto& i, auto n) {
-        return fits(opcode(i.opcode), n);
+    bool changed = native::fold_word_offsets(f, delta, displaced, [&](const auto& i, auto n) {
+        return encoding.displacement(opcode(i.opcode), n);
     });
     if (!updates) return changed;
     // End the old address's live range at its increment. This lets
@@ -201,7 +202,7 @@ bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
 
 // Move the branch's Z definition back to the operation producing the
 // tested word. Neither carry chains nor other flag consumers may intervene.
-bool branch_flags(machine::Function& f) {
+bool branch_flags(machine::Function& f, Encoding encoding) {
     bool changed = false, folded_boolean = false;
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -242,6 +243,10 @@ bool branch_flags(machine::Function& f) {
                 !i.clobbers.empty() || std::ranges::find(i.uses, hard(apsr)) != i.uses.end() ||
                 std::ranges::find(i.defs, hard(apsr)) != i.defs.end()) break;
             if (i.defs.size() != 1 || i.defs.front() != input) continue;
+            // ADDW and SUBW have no flag-setting form.
+            if ((i.opcode == Op::Add || i.opcode == Op::Sub) && i.uses.size() == 1 &&
+                !encoding.modified(static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[1]).value)))
+                continue;
             switch (opcode(i.opcode)) {
             case Op::Sub: i.opcode = Op::Subs; break;
             case Op::Add: i.opcode = Op::Adds; break;
@@ -278,7 +283,7 @@ void optimize(native::FunctionLowering& lowering) {
     });
     manager.add(passes[3], [&](auto& f) {
         return options.combine_addresses && !lowering.entity.naked &&
-               fold_offsets(f, options.peephole2 && options.register_allocation);
+               fold_offsets(f, options.peephole2 && options.register_allocation, Encoding(lowering.subtarget));
     });
     manager.add(passes[4], [&](auto& f) {
         return options.machine_combine && options.register_allocation && !lowering.entity.naked &&
@@ -301,12 +306,14 @@ void optimize(native::FunctionLowering& lowering) {
         for (std::size_t n = 0; n < f.blocks.size(); ++n) {
             auto& block = f.blocks[n];
             if (block.instructions.empty()) continue;
-            if (auto index = native::jump_table_index(block.instructions.back())) dispatch(f, lowering.module, block, *index);
+            if (auto index = native::jump_table_index(block.instructions.back()))
+                dispatch(f, lowering.module, block, *index, Encoding(lowering.subtarget));
         }
         return true;
     });
     manager.add(passes[7], [&](auto& f) {
-        return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked && branch_flags(f);
+        return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked &&
+               branch_flags(f, Encoding(lowering.subtarget));
     });
     (void)manager.run(lowering.selected.function, lowering.printer, lowering.diagnostics, phi);
 }
@@ -335,7 +342,7 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
 
 // Spills can push a slot beyond the immediate range of its access.
 // Check the finished layout, including copies introduced by spilling.
-bool frame_needs_ip(const machine::Function& f) {
+bool frame_needs_ip(const machine::Function& f, Encoding encoding) {
     if (f.frame.program->target_stack_effects) return true;
     for (const auto& slot : f.stack_slots)
         if (!slot.elided && slot.name == "$phi.cycle" && *slot.frame_offset > 1020) return true;
@@ -352,7 +359,7 @@ bool frame_needs_ip(const machine::Function& f) {
                     ? f.virtual_register_classes[data.id] == machine::VirtualRegisterClass::Floating : floating(data.id);
                 op = vfp ? Op::Vldr : access(true, (data.mode.bits + 7U) / 8);
             }
-            if (!fits(op, offset)) return true;
+            if (!encoding.displacement(op, offset)) return true;
         }
     }
     return false;
@@ -397,7 +404,8 @@ public:
             if (end == text.npos) break;
             start = end + 1;
         }
-        std::string prefix = ".syntax unified\n.arm\n";
+        std::string prefix = ".syntax unified\n";
+        prefix += Encoding(cpu).thumb ? ".thumb\n" : ".arm\n";
         if (cpu.has_feature("vfpv2")) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
         if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
@@ -405,6 +413,8 @@ public:
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
                       Diagnostics& diagnostics) const override {
         if (cpu.object_format() != ObjectFormat::Elf) diagnostics.command_error("ARM code generation requires ELF");
+        if (Encoding(cpu).thumb && !cpu.has_feature("v7-a"))
+            diagnostics.command_error("-mthumb code generation requires ARMv7-A");
         if (options.position_independent) diagnostics.command_error("ARM position-independent code is unsupported");
         for (const auto& object : module.objects)
             if (object.is_thread_local) diagnostics.error(object.location, "ARM thread-local storage is unsupported");
@@ -503,7 +513,7 @@ private:
             reserve_exchange_slot(f, file, own);
             lowering.printer.print(native::MachinePoint::Allocation, f);
             if (!arm::frame(lowering)) return {};
-            if (file.reserved.contains(ip) || !frame_needs_ip(f)) break;
+            if (file.reserved.contains(ip) || !frame_needs_ip(f, Encoding(lowering.subtarget))) break;
             file.reserved.insert(ip);
             lowering.selected = std::move(original);
         }
@@ -515,7 +525,7 @@ private:
         for (auto& f : module.functions) {
             const auto& abi = *native::interfaces::abi_model(f.abi, cpu.target());
             auto file = register_file(cpu, options, abi);
-            if (hir.function(f.source).naked || frame_needs_ip(f)) file.reserved.insert(ip);
+            if (hir.function(f.source).naked || frame_needs_ip(f, Encoding(cpu))) file.reserved.insert(ip);
             if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
             if (!finish_allocation(f, file, hir.function(f.source), abi, hir, cpu, options, diagnostics, fp,
@@ -530,11 +540,27 @@ private:
         }
         return !diagnostics.errors();
     }
-    bool verify_machine(const machine::Module& module, const Subtarget&, const CompilerOptions&,
+    bool verify_machine(const machine::Module& module, const Subtarget& cpu, const CompilerOptions&,
                         Diagnostics& diagnostics) const override {
-        for (const auto& f : module.functions)
+        const Encoding encoding(cpu);
+        for (const auto& f : module.functions) {
             if (!f.frame.finalized || !f.frame.program || f.frame.program->stack_pointer != hard(sp))
                 diagnostics.error(f.location, "ARM frame must use r13");
+            for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
+                const auto op = opcode(i.opcode);
+                if (op == Op::Rsc && !encoding.reverse_carry())
+                    diagnostics.error(i.location, "reverse carry requires A32");
+                if (!memory(op)) continue;
+                const auto n = i.may_store ? 2U : 1U;
+                const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands[n]);
+                const auto last = std::get_if<machine::ImmediateOperand>(&i.operands.back());
+                const auto value = last ? static_cast<std::int64_t>(last->value) : 0;
+                const bool valid = !offset ? encoding.index(op, static_cast<unsigned>(value)) :
+                                   n + 1 == i.operands.size() ? encoding.displacement(op, value) :
+                                   encoding.update(op, value);
+                if (!valid) diagnostics.error(i.location, "invalid ARM addressing mode for the execution state");
+            }
+        }
         return !diagnostics.errors();
     }
     mir::ManagedAssembly emit_machine_assembly(machine::Module& module, const mir::ManagedModule&,

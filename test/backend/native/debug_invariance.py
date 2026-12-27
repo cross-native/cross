@@ -129,10 +129,11 @@ def check_locations(cc, arch, flags, tests, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cc")
-    parser.add_argument("arch", choices=("mips", "aarch64", "x86_64", "powerpc"))
+    parser.add_argument("arch", choices=("mips", "arm", "aarch64", "x86_64", "powerpc"))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     flags = {
+        "arm": ["-target", "armv7-none-eabi", "-mthumb"],
         "mips": ["-mprofile=vr4300-o32"],
         "aarch64": ["-target", "aarch64-none-elf"],
         "x86_64": ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi"],
@@ -155,6 +156,8 @@ def main():
     if args.arch in ("mips", "powerpc"):
         cases.append("middle/index_sums.x")
     cases.extend({
+        "arm": ["target/arm/thumb.x", "target/arm/dispatch.x", "target/arm/predication.x",
+                "target/arm/countdown.x", "target/arm/streams.x", "target/arm/machine.x"],
         "mips": ["backend/native/shrink_wrap/mips.x", "middle/loop_shapes.x", "middle/narrow_shifts.x",
                  "target/mips/crossjumping.x"],
         "aarch64": ["target/aarch64/codegen/vla.x", "target/aarch64/codegen/tail_frames.x", "target/mips/crossjumping.x",
@@ -233,7 +236,7 @@ def main():
                         delta = difflib.diff_bytes(difflib.unified_diff, left, right, b"plain", b"debug")
                         raise SystemExit(f"{args.arch} -{opt} {name}: {kind}\n" +
                                          b"".join(delta).decode(errors="replace"))
-        if args.arch != "powerpc":
+        if args.arch not in ("powerpc", "arm"):
             check_locations(args.cc, args.arch, flags, tests, directory)
 
 

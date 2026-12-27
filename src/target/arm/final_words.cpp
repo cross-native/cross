@@ -22,10 +22,12 @@ machine::Operand imm(std::int64_t n) { return immediate_operand(static_cast<std:
 
 class Words final : public native::WordSelector {
 public:
-    Words(machine::Function& f, bool debug, Diagnostics& diagnostics) : WordSelector(f, facts(), debug, diagnostics) {}
+    Words(machine::Function& f, bool debug, Diagnostics& diagnostics, Encoding state)
+        : WordSelector(f, facts(), debug, diagnostics), encoding(state) {}
     unsigned next_label{};
 
 private:
+    const Encoding encoding;
     void add(Register to, Register base, std::int64_t delta) {
         const auto amount = static_cast<unsigned>(delta < 0 ? -delta : delta);
         if (!amount && to != base) word(Op::Mov, {to}, {base}, {register_operand(base)});
@@ -60,7 +62,7 @@ private:
             keep_ = false;
             return;
         }
-        if (!fits(opcode(i.opcode), offset)) {
+        if (!encoding.displacement(opcode(i.opcode), offset)) {
             add(hard(ip), base, offset);
             base = hard(ip);
             offset = 0;
@@ -130,7 +132,7 @@ private:
         word(Op::Label, {}, {}, {valid});
     }
     void materialize(Register to, unsigned n) {
-        word(modified(n) ? Op::Mov : Op::Literal, {to}, {}, {imm(n)});
+        word(encoding.modified(n) ? Op::Mov : Op::Literal, {to}, {}, {imm(n)});
     }
     void allocate(const Instruction& i) {
         const auto get = [&](unsigned n) { return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[n]).value); };
@@ -158,7 +160,11 @@ private:
             materialize(b, area);
             compare(a, b);
             guard(Cs);
-            word(Op::Sub, {stack}, {a, b}, {reg(a), reg(b)});
+            if (encoding.thumb) {
+                // In T32 an arithmetic write of SP must also read SP.
+                word(Op::Sub, {b}, {a, b}, {reg(a), reg(b)});
+                word(Op::Mov, {stack}, {b}, {reg(b)});
+            } else word(Op::Sub, {stack}, {a, b}, {reg(a), reg(b)});
         } else word(Op::Mov, {stack}, {a}, {reg(a)});
         word(Op::Mov, {i.defs[0]}, {a}, {reg(a)});
     }
@@ -409,7 +415,7 @@ void restrict_range(machine::Function& f, std::span<Instruction> code, std::size
     native::restrict_locations(f, std::span(&range, 1));
 }
 
-void fold_updates(machine::Function& f) {
+void fold_updates(machine::Function& f, Encoding encoding) {
     std::vector<Instruction*> rebase;
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -440,7 +446,7 @@ void fold_updates(machine::Function& f) {
                     const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands.back());
                     if (!offset) break;
                     const auto disp = static_cast<std::int64_t>(offset->value);
-                    if (fits(op, delta) && (!disp || disp == -adjust)) {
+                    if (encoding.update(op, delta) && (!disp || disp == -adjust)) {
                         for (auto* word : rebase) {
                             auto& arg = word->operands.back();
                             arg = imm(static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(arg).value) + adjust);
@@ -452,7 +458,7 @@ void fold_updates(machine::Function& f) {
                         update = {};
                         return true;
                     }
-                    if (!fits(op, disp + adjust)) break;
+                    if (!encoding.displacement(op, disp + adjust)) break;
                     rebase.push_back(&i);
                 }
                 return false;
@@ -466,9 +472,10 @@ void fold_updates(machine::Function& f) {
 }
 
 // The selector already split unaligned words. A multiple transfer
-// visits registers in increasing address order. LDRD/STRD also need
+// visits registers in increasing address order. A32 LDRD/STRD also need
 // an even pair and, before ARMv7, proof of doubleword alignment.
 void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
+    const Encoding encoding(cpu);
     const bool size = options.optimize_for != OptimizationGoal::Speed;
     const auto setup = cpu.schedule().size() < 5 ? 2U : cpu.schedule()[4];
     const bool aligned_sp = f.frame.program && f.frame.program->entry_alignment >= 8;
@@ -522,10 +529,10 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 else break;
                 members.push_back(k);
                 const auto bytes = 4 * static_cast<int>(regs.size());
-                const bool list = !offset || offset == 4 || offset == -bytes || offset == 4 - bytes;
+                const bool list = encoding.multiple(offset, bytes);
                 const bool pair = regs.size() == 2 && cpu.has_feature("v5te") &&
                     (cpu.has_feature("v7-a") || (base.id == sp && aligned_sp && offset % 8 == 0)) &&
-                    offset >= -255 && offset <= 255 && !(regs[0].id & 1) && regs[1].id == regs[0].id + 1;
+                    encoding.dual(offset, regs[0].id, regs[1].id);
                 // Estimate one transfer per word plus startup. Lose
                 // independent work between accesses only if it pays.
                 if ((list || pair) && (size || setup + separated <= regs.size())) {
@@ -570,9 +577,10 @@ void return_from_stack(machine::Function& f) {
     }
 }
 
-// PC points two words ahead. Each use bounds where the first word of
-// its pool may go, taking the entry's position within that pool into account.
-void place_literals(machine::Function& f, unsigned label, bool blx) {
+// Each use bounds the distance to the first pool word. Charge wide
+// instructions in Thumb state and allow for rounding the PC down and
+// the pool up to a word boundary. A pool must precede its next IT.
+void place_literals(machine::Function& f, unsigned label, bool blx, Encoding encoding) {
     std::vector<machine::Block*> blocks(f.blocks.size());
     for (auto& block : f.blocks) blocks[block.id.value] = &block;
     std::int64_t here = 0, deadline = INT64_MAX;
@@ -592,7 +600,8 @@ void place_literals(machine::Function& f, unsigned label, bool blx) {
                 return w;
             };
             const bool call = i.opcode == Op::Blx && !blx;
-            const int width = call ? 8 : facts().emits_word(i) ? 4 : 0;
+            const auto guard = encoding.thumb && predicate_condition(i) ? 2 : 0;
+            const int width = call ? 8 : facts().emits_word(i) ? 4 + guard : 0;
             const bool last = id == f.layout.back() && &i == &block.instructions.back();
             if (!pool.empty() && (here + width + 4 > deadline || last)) {
                 const auto resume = imm(label++);
@@ -612,7 +621,7 @@ void place_literals(machine::Function& f, unsigned label, bool blx) {
                     pool.push_back({i.operands[0], label++});
                     at = pool.end() - 1;
                 }
-                deadline = std::min(deadline, here + 8 + 4095 - 4 * (at - pool.begin()));
+                deadline = std::min(deadline, here + (encoding.thumb ? 0 : 8) + 4095 - 4 * (at - pool.begin()));
                 i.operands = {imm(at->id)};
             }
             if (call) {
@@ -630,16 +639,17 @@ void place_literals(machine::Function& f, unsigned label, bool blx) {
 } // namespace
 
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
-    Words words(f, options.debug_info.has_value(), diagnostics);
+    const Encoding encoding(cpu);
+    Words words(f, options.debug_info.has_value(), diagnostics, encoding);
     words.run();
     if (cpu.has_feature("v7-a") && options.machine_combine) constants(f);
     if (options.peephole2 && options.register_allocation) {
-        fold_updates(f);
+        fold_updates(f, encoding);
         group_words(f, cpu, options);
     }
     predicate_arms(f, cpu, options);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
-    place_literals(f, words.next_label, cpu.has_feature("v5te"));
+    place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding);
 }
 
 } // namespace cross::arm

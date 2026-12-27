@@ -1,0 +1,57 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "target/arm/instructions.hpp"
+#include "target/subtarget.hpp"
+
+namespace cross::arm {
+
+enum class Op : std::uint16_t {
+    None,
+#define X(id, name) id,
+#include "target/arm/opcodes.def"
+#undef X
+    Count
+};
+
+// The selector and all later rewrites must agree on Operand2 and on
+// each addressing mode, including accesses introduced after allocation.
+struct Encoding {
+    explicit Encoding(const Subtarget& cpu) : thumb(cpu.has_feature("thumb")) {}
+    explicit Encoding(bool t) : thumb(t) {}
+    bool thumb;
+
+    bool modified(std::uint32_t n) const;
+    bool immediate(Op op, std::uint32_t n) const {
+        return (thumb && (op == Op::Add || op == Op::Sub) && n < 4096) || modified(n);
+    }
+    bool shift_operand(bool by_register) const { return !thumb || !by_register; }
+    bool reverse_carry() const { return !thumb; }
+
+    static bool extra(Op op) {
+        return op == Op::Ldrh || op == Op::Ldrsb || op == Op::Ldrsh || op == Op::Strh;
+    }
+    bool displacement(Op op, std::int64_t n) const {
+        if (op == Op::Vldr || op == Op::Vstr) return n % 4 == 0 && n >= -1020 && n <= 1020;
+        if (thumb) return n >= -255 && n <= 4095;
+        const auto bound = extra(op) ? 255 : 4095;
+        return n >= -bound && n <= bound;
+    }
+    bool update(Op op, std::int64_t n) const {
+        return thumb ? n >= -255 && n <= 255 : displacement(op, n);
+    }
+    bool index(Op op, unsigned shift) const {
+        if (op == Op::Vldr || op == Op::Vstr) return false;
+        return thumb ? shift <= 3 : !shift || !extra(op);
+    }
+    bool multiple(std::int64_t offset, int bytes) const {
+        return !offset || offset == -bytes || (!thumb && (offset == 4 || offset == 4 - bytes));
+    }
+    bool dual(std::int64_t offset, unsigned first, unsigned second) const {
+        if (thumb) return offset % 4 == 0 && offset >= -1020 && offset <= 1020;
+        return offset >= -255 && offset <= 255 && !(first & 1) && second == first + 1;
+    }
+};
+
+} // namespace cross::arm
