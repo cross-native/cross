@@ -15722,8 +15722,7 @@ private:
                 const auto shape = instruction.operands.back();
                 const auto bias_value =
                     [&](machine::Register source,
-                        const Definition& definition,
-                        bool splat) {
+                        const Definition& definition) {
                         const auto bias_key =
                             (static_cast<std::uint64_t>(mask.id) << 32U) |
                             source.id;
@@ -15742,8 +15741,11 @@ private:
                             register_operand(source),
                             register_operand(mask), shape};
                         biased_values.emplace(bias_key, result);
-                        if (splat &&
-                            definition.block == current_.entry.value) {
+                        // The mask is defined immediately before the entry
+                        // terminator. A first vector load can be in this
+                        // block too, so its XOR must follow the mask just
+                        // like the XOR of an invariant splat.
+                        if (definition.block == current_.entry.value) {
                             entry_biases.push_back(std::move(bias));
                         } else {
                             biases_after_definition[points.after_definition[source.id]].push_back(
@@ -15759,11 +15761,9 @@ private:
                                     instruction.operands.size() - 2])
                                 .value)});
                 const auto biased_left = bias_value(
-                    instruction.uses[0], left_definition->second,
-                    left_splat);
+                    instruction.uses[0], left_definition->second);
                 const auto biased_right = bias_value(
-                    instruction.uses[1], right_definition->second,
-                    right_splat);
+                    instruction.uses[1], right_definition->second);
                 instruction.uses[0] = biased_left;
                 instruction.uses[1] = biased_right;
                 instruction.operands[0] = register_operand(biased_left);

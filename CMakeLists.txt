@@ -20232,6 +20232,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/early-exit-vectorization.s
                 -P "${CMAKE_SOURCE_DIR}/test/backend/native/vector/early_exit.cmake")
     set_tests_properties(cross_x86_64_early_exit_vectorization PROPERTIES
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
         LABELS "check.compile;arch.x86_64;backend.native;feature.vector;feature.optimization")
     add_test(NAME cross_runtime_x86_64_early_exit_vectorization
         COMMAND "${CMAKE_COMMAND}"
@@ -20245,6 +20246,7 @@ if(BUILD_TESTING)
                 "-DCC_FLAGS=-O3;-march=x86-64-v3"
                 -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
     set_tests_properties(cross_runtime_x86_64_early_exit_vectorization PROPERTIES
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
         LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;opt.O3")
     foreach(variant IN ITEMS "sse2;-march=x86-64" "avx2;-march=x86-64-v3")
         list(GET variant 0 variant_name)
