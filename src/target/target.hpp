@@ -1381,6 +1381,10 @@ struct TargetInfo {
 
     std::uint32_t record_transfer_limit_bytes{max_record_transfer_bytes};
     bool expand_wide_integer_vector_lanes{};
+    // Shapes the selector accepts as a whole, including its own multi-register
+    // forms. Split other shapes using native_vector_widths, down to scalars.
+    bool (*select_vector)(const Subtarget&, unsigned lane_bits, unsigned lanes, bool floating){};
+    unsigned narrow_before_vector_split{};
     SoftwareFloatExpansion (*software_float_expansion)(const Subtarget&, bool native_output){};
     bool reusable_native_fit_results{};
     bool supports_sample_capture{};

@@ -41326,6 +41326,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         options.emit == EmitKind::Link;
     const auto float_expansion = subtarget.target().software_float_expansion
         ? subtarget.target().software_float_expansion(subtarget, native) : SoftwareFloatExpansion::None;
+    const bool lower_vectors = native && subtarget.target().select_vector &&
+        std::ranges::any_of(hir_context.types, [](const auto& type) {
+            return type.kind == hir::Type::Kind::Vector && !type.scalable;
+        });
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
@@ -41344,6 +41348,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         }
         if (native && subtarget.target().expand_wide_integer_vector_lanes)
             expand_wide_vector_lanes(function, hir_context, subtarget.target().data_layout.byte_order);
+        if (lower_vectors)
+            lower_fixed_vectors(function, hir_context, subtarget, options);
         const bool soft_scalar = float_expansion == SoftwareFloatExpansion::Binary32_64_128;
         if (float_expansion != SoftwareFloatExpansion::None && (options.tree_ccp || options.tree_pre) &&
             std::ranges::any_of(function.values, [&](const ManagedValue& value) {

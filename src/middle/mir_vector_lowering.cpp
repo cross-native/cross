@@ -1,0 +1,463 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "middle/mir_transform.hpp"
+#include "middle/mir_permutation.hpp"
+
+#include <algorithm>
+#include <numeric>
+
+namespace cross::mir {
+namespace {
+
+using K = ValueKind;
+using B = BinaryOperation;
+using C = CastOperation;
+using hir::TypeId;
+
+bool fixed(const hir::Module& module, TypeId type) {
+    const auto& t = module.type(type);
+    return t.kind == hir::Type::Kind::Vector && !t.scalable;
+}
+
+bool split(const hir::Module& module, const Subtarget& target, TypeId type) {
+    if (!fixed(module, type)) return false;
+    const auto& t = module.type(type);
+    return !target.target().select_vector(target, type_bits(module, *t.element), t.lanes,
+                                          is_floating(module, *t.element));
+}
+
+// Parts always follow memory order. A scalar is a one-lane part. Different
+// types in the same expression can have different partition boundaries.
+struct Part {
+    unsigned first, count;
+    TypeId type;
+    ValueId value;
+};
+using Parts = std::vector<Part>;
+
+class VectorLowering {
+public:
+    VectorLowering(ManagedFunction& f, hir::Module& m, const Subtarget& target)
+        : f_(f), m_(m), target_(target), index_(*m.builtin(BuiltinType::Uptr)),
+          bool_(*m.builtin(BuiltinType::Bool)), parts_(f.values.size()) {}
+
+    void run() {
+        // Reserve typed forward references, including loop backedges, before
+        // visiting any blocks. A native value is its own only part.
+        for (unsigned i = 0; i < parts_.size(); ++i) {
+            const auto type = f_.values[i].type;
+            if (!fixed(m_, type)) continue;
+            if (!split(m_, target_, type)) {
+                parts_[i].push_back({0, m_.type(type).lanes, type, {i}});
+                continue;
+            }
+            const auto element = *m_.type(type).element;
+            const auto bits = type_bits(m_, element);
+            const auto lanes = m_.type(type).lanes;
+            for (unsigned first = 0; first < lanes;) {
+                unsigned count = 1;
+                for (const auto& width : target_.vector_widths()) {
+                    const auto n = width.bits / bits;
+                    if (n > count && n <= lanes - first &&
+                        width.supports(target_, is_floating(m_, element), bits)) count = n;
+                }
+                const auto part = count == 1 ? element : m_.vector_of(element, count);
+                ManagedValue placeholder;
+                placeholder.type = part;
+                placeholder.kind = K::Undefined;
+                placeholder.id = {static_cast<std::uint32_t>(f_.values.size())};
+                parts_[i].push_back({first, count, part, placeholder.id});
+                f_.values.push_back(std::move(placeholder));
+                first += count;
+            }
+        }
+        for (auto& block : f_.blocks) {
+            auto original = std::exchange(block.values, {});
+            current_ = &block.values;
+            for (auto id : original) {
+                const auto& value = f_.values[id.value];
+                if (!divided(id) && !std::ranges::any_of(value.operands, [&](ValueId v) { return divided(v); })) {
+                    current_->push_back(id);
+                    continue;
+                }
+                location_ = value.location;
+                site_ = value.inline_site;
+                lower(value);
+                if (!f_.debug_bindings.empty() && !current_->empty())
+                    positions_[id.value] = current_->back();
+            }
+        }
+        split_bindings();
+        replacements_.apply(f_);
+        compact_managed_values(f_);
+    }
+
+private:
+    TypeId type(ValueId v) const { return f_.values[v.value].type; }
+    bool divided(ValueId v) const {
+        const auto& p = parts_[v.value];
+        return !p.empty() && p.front().value != v;
+    }
+    const Part& containing(ValueId v, unsigned i) const {
+        const auto& p = parts_[v.value];
+        return *std::prev(std::ranges::upper_bound(p, i, {}, &Part::first));
+    }
+    ValueId add(ManagedValue v) {
+        v.id = {static_cast<std::uint32_t>(f_.values.size())};
+        v.location = location_;
+        v.inline_site = site_;
+        current_->push_back(v.id);
+        f_.values.push_back(std::move(v));
+        return current_->back();
+    }
+    ValueId make(K kind, TypeId result, std::initializer_list<ValueId> operands) {
+        ManagedValue v;
+        v.kind = kind;
+        v.type = result;
+        v.operands = operands;
+        return add(std::move(v));
+    }
+    ValueId constant(TypeId t, std::uint64_t n) {
+        ManagedValue v;
+        v.type = t;
+        v.integer = n;
+        return add(std::move(v));
+    }
+    ValueId binary(B op, TypeId result, ValueId a, ValueId b) {
+        ManagedValue v;
+        v.kind = K::Binary;
+        v.type = result;
+        v.binary = op;
+        v.operands = {a, b};
+        return add(std::move(v));
+    }
+    ValueId cast(TypeId t, ValueId from, C op = C::Reinterpret) {
+        if (t == type(from)) return from;
+        return add(make_cast(f_, m_, t, op, from));
+    }
+    ValueId lane(ValueId input, unsigned i) {
+        const auto& p = containing(input, i);
+        if (p.count == 1) return p.value;
+        const auto element = *m_.type(p.type).element;
+        const auto index = constant(index_, i - p.first);
+        return make(K::ExtractElement, element, {p.value, index});
+    }
+    template<class Emit>
+    ValueId pack(const Part& p, Emit emit) {
+        auto result = emit(p.first);
+        if (p.count == 1) return cast(p.type, result);
+        result = make(K::Splat, p.type, {result});
+        for (unsigned i = 1; i < p.count; ++i) {
+            const auto scalar = emit(p.first + i);
+            const auto index = constant(index_, i);
+            result = make(K::InsertElement, p.type, {result, index, scalar});
+        }
+        return result;
+    }
+
+    ValueId address(const ManagedValue& v) {
+        ManagedValue a;
+        if (v.slot) {
+            auto& slot = f_.slots[v.slot->value];
+            slot.address_taken = true;
+            a.kind = K::SlotAddress;
+            a.slot = v.slot;
+            a.type = m_.pointer_to(slot.type);
+        } else if (v.object) {
+            a.kind = K::GlobalAddress;
+            a.object = v.object;
+            a.type = m_.pointer_to(m_.object(*v.object).type);
+        } else if (v.kind == K::IndexedLoad) {
+            a.kind = K::IndexedAddress;
+            a.type = type(v.operands[0]);
+            a.operands = v.operands;
+        } else return v.operands[0];
+        return add(std::move(a));
+    }
+
+    void transfer(const ManagedValue& v, ValueId vector, bool store) {
+        const auto base = address(v);
+        const auto space = m_.type(type(base)).address_space;
+        const auto pointee = *m_.type(type(base)).pointee;
+        const auto alignment = v.memory_alignment ? v.memory_alignment :
+            static_cast<unsigned>(hir::natural_alignment(m_, pointee, target_.target()).value_or(1));
+        const auto stride = type_bits(m_, *m_.type(type(vector)).element) / 8;
+        auto effect = *v.effect_input;
+        for (const auto& p : parts_[vector.value]) {
+            const auto offset = p.first * stride;
+            const auto t = m_.add_qualifiers(p.type, false, v.is_volatile_access, m_.type(pointee).may_alias);
+            const auto ptr = m_.pointer_to(t, space);
+            auto at = cast(ptr, base);
+            if (offset) {
+                const auto index = constant(index_, p.first / p.count);
+                at = make(K::IndexedAddress, ptr, {at, index});
+            }
+            ManagedValue access;
+            access.kind = store ? K::PointerStore : K::PointerLoad;
+            access.type = store ? v.type : t;
+            access.operands = {at};
+            if (store) access.operands.push_back(p.value);
+            access.memory_alignment = std::gcd(alignment, offset);
+            access.is_volatile_access = v.is_volatile_access;
+            access.access_record = v.access_record;
+            access.access_begin = v.access_begin;
+            access.access_end = v.access_end;
+            if (v.access_offset) access.access_offset = *v.access_offset + offset;
+            access.type_classes = v.type_classes;
+            access.effect_input = effect;
+            if (&p == &parts_[vector.value].back()) {
+                access.effect_output = v.effect_output;
+            } else {
+                ManagedEffect next;
+                next.id = {static_cast<std::uint32_t>(f_.effects.size())};
+                next.kind = EffectKind::Operation;
+                next.location = location_;
+                access.effect_output = next.id;
+                f_.effects.push_back(std::move(next));
+            }
+            effect = *access.effect_output;
+            const auto id = add(std::move(access));
+            f_.effects[effect.value].operation = id;
+            f_.effects[effect.value].input = f_.values[id.value].effect_input;
+            if (!store) replacements_.add(p.value, cast(p.type, id));
+        }
+    }
+
+    // Reinterpret equal-size objects by significance within each lane.
+    // The lane order itself never reverses, including on big-endian targets.
+    TypeId word(unsigned bits) const {
+        return *m_.builtin(bits == 8 ? BuiltinType::U8 : bits == 16 ? BuiltinType::U16 :
+                           bits == 32 ? BuiltinType::U32 : bits == 64 ? BuiltinType::U64 : BuiltinType::U128);
+    }
+    ValueId reinterpret_lane(ValueId source, TypeId to, unsigned i) {
+        const auto in = type_bits(m_, *m_.type(type(source)).element);
+        const auto out = type_bits(m_, to);
+        const bool big = target_.target().data_layout.byte_order == ByteOrder::Big;
+        if (in == out) return cast(to, lane(source, i));
+        if (in > out) {
+            const auto n = in / out;
+            auto bits = cast(word(in), lane(source, i / n));
+            const auto shift = out * (big ? n - 1 - i % n : i % n);
+            if (shift) bits = binary(B::ShiftRightLogical, word(in), bits, constant(word(in), shift));
+            return cast(to, cast(word(out), bits, C::Truncate));
+        }
+        const auto n = out / in;
+        ValueId bits{};
+        for (unsigned j = 0; j < n; ++j) {
+            auto x = cast(word(in), lane(source, i * n + j));
+            x = cast(word(out), x, C::ZeroExtend);
+            const auto shift = in * (big ? n - 1 - j : j);
+            if (shift) x = binary(B::ShiftLeft, word(out), x, constant(word(out), shift));
+            bits = j ? binary(B::BitOr, word(out), bits, x) : x;
+        }
+        return cast(to, bits);
+    }
+
+    ValueId match(ValueId index, unsigned i) {
+        return binary(B::Equal, bool_, index, constant(type(index), i));
+    }
+    ValueId extract(const ManagedValue& v) {
+        const auto source = v.operands[0], index = v.operands[1];
+        const auto count = m_.type(type(source)).lanes;
+        const auto& at = f_.values[index.value];
+        if (at.kind == K::ConstantInteger && at.integer < count)
+            return lane(source, static_cast<unsigned>(at.integer));
+        auto result = lane(source, 0);
+        for (unsigned i = 1; i < count; ++i) {
+            const auto test = match(index, i);
+            const auto x = lane(source, i);
+            result = make(K::Select, v.type, {test, x, result});
+        }
+        return result;
+    }
+    ValueId insert(const ManagedValue& v, const Part& p) {
+        const auto source = v.operands[0], index = v.operands[1], x = v.operands[2];
+        const auto& at = f_.values[index.value];
+        if (at.kind == K::ConstantInteger) {
+            const auto original = containing(source, p.first).value;
+            if (at.integer < p.first || at.integer - p.first >= p.count) return original;
+            if (p.count == 1) return cast(p.type, x);
+            const auto local = constant(index_, at.integer - p.first);
+            return make(K::InsertElement, p.type, {original, local, x});
+        }
+        const auto t = *m_.type(v.type).element;
+        return pack(p, [&](unsigned i) {
+            const auto test = match(index, i);
+            const auto old = lane(source, i);
+            return make(K::Select, t, {test, cast(t, x), old});
+        });
+    }
+
+    ValueId scalar(const ManagedValue& v, unsigned i) {
+        const auto element = *m_.type(v.type).element;
+        if (v.kind == K::Cast && v.cast == C::Reinterpret)
+            return reinterpret_lane(v.operands[0], element, i);
+        if (is_permutation(v)) {
+            const auto n = m_.type(v.type).lanes;
+            const auto from = permutation_mask(v)[i];
+            return lane(v.operands[from / n], from % n);
+        }
+        ManagedValue op;
+        op.kind = v.kind;
+        op.binary = v.binary;
+        op.unary = v.unary;
+        op.cast = v.cast;
+        op.intrinsic = v.intrinsic;
+        const bool comparison = (v.kind == K::Binary && is_comparison(v.binary)) ||
+                                (v.kind == K::Unary && v.unary == UnaryOperation::IsZero);
+        op.type = comparison ? bool_ : element;
+        for (auto id : v.operands) {
+            auto x = fixed(m_, type(id)) ? lane(id, i) : id;
+            if (v.kind == K::Select && !op.operands.empty()) x = cast(element, x);
+            op.operands.push_back(x);
+        }
+        const auto result = add(std::move(op));
+        if (!comparison) return result;
+        const auto bit = cast(element, result, C::ZeroExtend);
+        return binary(B::Subtract, element, constant(element, 0), bit);
+    }
+
+    bool packed(const ManagedValue& v, const Part& p) const {
+        if (p.count == 1 || is_permutation(v)) return false;
+        for (auto id : v.operands) {
+            if (!fixed(m_, type(id))) continue;
+            if (m_.type(type(id)).lanes != m_.type(v.type).lanes) return false;
+            const auto& input = containing(id, p.first);
+            if (input.first != p.first || input.count != p.count) return false;
+        }
+        if (v.kind != K::Binary) return true;
+        using Op = CostedVectorOperation;
+        const auto element = *m_.type(type(v.operands[0])).element;
+        const auto bits = type_bits(m_, element);
+        VectorOperationCostQuery q{Op::Compare, bits, bits * p.count, is_floating(m_, element)};
+        switch (v.binary) {
+        case B::Add: q.operation = Op::Add; break;
+        case B::Subtract: q.operation = Op::Subtract; break;
+        case B::Multiply: q.operation = Op::Multiply; break;
+        case B::SignedDivide: case B::UnsignedDivide: q.operation = Op::Divide; break;
+        case B::BitAnd: q.operation = Op::BitAnd; break;
+        case B::BitOr: q.operation = Op::BitOr; break;
+        case B::BitXor: q.operation = Op::BitXor; break;
+        case B::ShiftLeft: q.operation = Op::ShiftLeft; break;
+        case B::ShiftRightLogical: q.operation = Op::ShiftRightLogical; break;
+        case B::ShiftRightArithmetic: q.operation = Op::ShiftRightArithmetic; break;
+        default:
+            if (!is_comparison(v.binary)) return false;
+            q.unsigned_order = v.binary >= B::UnsignedLess;
+            break;
+        }
+        const auto instructions = target_.vector_operation(q);
+        return instructions && !instructions->empty();
+    }
+
+    ValueId compute(const ManagedValue& v, const Part& p) {
+        switch (v.kind) {
+        case K::Undefined: return make(K::Undefined, p.type, {});
+        case K::Splat:
+            if (p.count == 1) return cast(p.type, v.operands[0]);
+            return make(K::Splat, p.type, {v.operands[0]});
+        case K::InsertElement: return insert(v, p);
+        case K::Phi: {
+            ManagedValue phi;
+            phi.kind = K::Phi;
+            phi.type = p.type;
+            for (const auto& edge : v.incoming)
+                phi.incoming.push_back({edge.predecessor, containing(edge.value, p.first).value});
+            return add(std::move(phi));
+        }
+        default: break;
+        }
+        if (!packed(v, p)) return pack(p, [&](unsigned i) { return scalar(v, i); });
+        auto op = v;
+        op.type = p.type;
+        for (auto& id : op.operands)
+            if (fixed(m_, type(id))) id = containing(id, p.first).value;
+        return add(std::move(op));
+    }
+
+    void lower(ManagedValue v) {
+        switch (v.kind) {
+        case K::GlobalLoad: case K::Load: case K::PointerLoad: case K::IndexedLoad:
+            return transfer(v, v.id, false);
+        case K::GlobalStore: case K::Store: case K::PointerStore:
+            return transfer(v, v.operands.back(), true);
+        case K::ExtractElement:
+            replacements_.add(v.id, extract(v));
+            return;
+        default:
+            for (const auto& p : parts_[v.id.value]) replacements_.add(p.value, compute(v, p));
+        }
+    }
+
+    void split_bindings() {
+        std::unordered_map<std::uint32_t, std::vector<DebugVariableId>> fragments;
+        for (const auto& binding : f_.debug_bindings) {
+            if (!binding.value || !divided(*binding.value)) continue;
+            auto& ids = fragments[binding.variable.value];
+            if (!ids.empty()) continue;
+            unsigned offset = 0;
+            for (const auto& p : parts_[binding.value->value]) {
+                const auto bytes = type_bits(m_, p.type) / 8;
+                ids.push_back(add_debug_fragment(f_, binding.variable, p.type, offset, bytes));
+                offset += bytes;
+            }
+        }
+        for (auto& binding : std::exchange(f_.debug_bindings, {})) {
+            for (auto& id : binding.after)
+                if (const auto at = positions_.find(id.value); at != positions_.end()) id = at->second;
+            const auto at = fragments.find(binding.variable.value);
+            if (at == fragments.end()) {
+                f_.debug_bindings.push_back(std::move(binding));
+                continue;
+            }
+            const auto source = binding.value;
+            unsigned i = 0;
+            for (const auto fragment : at->second) {
+                binding.variable = fragment;
+                if (source) binding.value = parts_[source->value][i++].value;
+                f_.debug_bindings.push_back(binding);
+            }
+        }
+    }
+
+    ManagedFunction& f_;
+    hir::Module& m_;
+    const Subtarget& target_;
+    TypeId index_, bool_;
+    std::vector<Parts> parts_;
+    std::vector<ValueId>* current_{};
+    SourceLocation location_;
+    std::optional<InlineSiteId> site_;
+    ValueReplacements replacements_;
+    std::unordered_map<std::uint32_t, ValueId> positions_;
+};
+
+} // namespace
+
+void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto needs_lowering = [&](const ManagedFunction& f) {
+        return std::ranges::any_of(f.values, [&](const auto& v) { return split(module, subtarget, v.type); });
+    };
+    if (!needs_lowering(function)) return;
+    // Preserve expressions that the selector already narrows to its own
+    // shapes. With wider results, narrow before choosing the part widths.
+    const auto minimum = subtarget.target().narrow_before_vector_split;
+    if (minimum && options.machine_combine) {
+        if (auto narrower = narrow_vector_expressions(function, module, minimum)) {
+            if (!needs_lowering(*narrower)) return;
+            function = std::move(*narrower);
+        }
+    }
+    if (split(module, subtarget, function.result_type)) return;
+    for (const auto& v : function.values) {
+        if (v.kind != K::Parameter && v.kind != K::Call && v.kind != K::MachineInstruction) continue;
+        if (split(module, subtarget, v.type) || std::ranges::any_of(v.operands, [&](ValueId id) {
+                return split(module, subtarget, function.values[id.value].type);
+            })) return;
+    }
+    VectorLowering(function, module, subtarget).run();
+}
+
+} // namespace cross::mir

@@ -34,8 +34,6 @@ foreach(mode RANGE 0 4)
     expect_vector_error(lane_update_oob "fixed-vector lane index is out of range"
         -fno-eval-calls "-DMODE=${mode}")
 endforeach()
-expect_vector_error(unsupported_width
-    "supports only 128-, 256-, or 512-bit fixed-vector values")
 expect_vector_error(shape_mismatch
     "vector conversion requires matching lane counts and scalability")
 expect_vector_error(scalable

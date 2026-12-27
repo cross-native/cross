@@ -21,6 +21,9 @@ namespace cross::mir {
     const hir::Module& module, const Subtarget& subtarget, const CompilerOptions& options,
     std::uint64_t save_budget);
 
+void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
+                         const Subtarget& subtarget, const CompilerOptions& options);
+
 void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
                               ByteOrder byte_order);
 

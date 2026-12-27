@@ -291,6 +291,7 @@ add_library(cross_middle
     src/middle/mir_ranges.cpp
     src/middle/mir_transform.cpp
     src/middle/mir_wide.cpp
+    src/middle/mir_vector_lowering.cpp
     src/middle/mir_soft_float.cpp
     src/middle/shrink_wrap.cpp
 )
@@ -703,6 +704,20 @@ if(BUILD_TESTING)
                          -P "${CMAKE_SOURCE_DIR}/test/language/aligned_typedef.cmake")
         set_tests_properties(cross_aligned_typedef_${arch} PROPERTIES
             LABELS "frontend;diagnostics;feature.layout;feature.attributes;feature.records;feature.array;feature.evaluation;arch.${arch};check.compile")
+    endforeach()
+    foreach(level O0 O2)
+        add_test(NAME cross_runtime_fixed_vectors_${level}_host
+                 COMMAND "${CMAKE_COMMAND}"
+                         -DCC=$<TARGET_FILE:cross_cc>
+                         -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                         -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/fixed_vectors.x
+                         -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/fixed-vectors-${level}-host
+                         -DENTRY=test_entry -DEXPECTED=0
+                         "-DCC_FLAGS=-${level};-fcheck-machine-writes;-fno-eval-calls"
+                         -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_fixed_vectors_${level}_host PROPERTIES
+            LABELS "middle;backend.native;arch.x86_64;check.runtime;feature.vector;opt.${level}")
     endforeach()
     foreach(level O0 O2)
         add_test(NAME cross_runtime_vector_explicit_splat_${level}

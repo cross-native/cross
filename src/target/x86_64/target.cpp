@@ -451,6 +451,11 @@ TargetInfo with_target_properties(TargetInfo info) {
     };
     info.cost_model.indexed_double_literal_select = true;
     info.expand_wide_integer_vector_lanes = true;
+    info.select_vector = [](const Subtarget&, unsigned bits, unsigned lanes, bool) {
+        const auto width = std::uint64_t{bits} * lanes;
+        return width == 128 || width == 256 || width == 512;
+    };
+    info.narrow_before_vector_split = 128;
     info.software_float_expansion = [](const Subtarget&, bool native_output) {
         return native_output ? SoftwareFloatExpansion::Binary128 : SoftwareFloatExpansion::None;
     };

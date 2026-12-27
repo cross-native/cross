@@ -28,6 +28,11 @@ None of the shipped targets registers an `interrupt` ABI or passes scalable
 vectors by value. The compiler diagnoses these interfaces on declarations
 as well as definitions.
 
+Lane zero of a fixed vector occupies the lowest address. A vector access
+can use one memory operation per register-sized part or scalar lane, split
+further where alignment requires it. This applies to volatile vectors too.
+A volatile access to one lane accesses only that lane.
+
 Machine instruction calls return `void` and write results through output
 operands. Using a call as a number or comparing it is an error.
 
@@ -535,7 +540,9 @@ align functions to 32 bytes. Others use 16. Size goals can use less.
 Override with `-falign-functions=N`.
 
 AVX2 permits per-lane 32-bit shifts without integer scratch registers.
-`-mno-avx` also disables AVX2 and AVX-512. Fixed vectors can contain
+`-mno-avx` also disables AVX2 and AVX-512. Fixed vectors of any lane count
+can be computed in parts, including when integer promotions make an
+intermediate wider than the stored result. Fixed vectors can contain
 `i128` or `u128`. Their arithmetic uses scalar sequences and their ABI
 is that of other fixed vectors of the same size.
 
