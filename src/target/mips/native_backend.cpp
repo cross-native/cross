@@ -23803,8 +23803,9 @@ private:
             std::vector<std::uint32_t> reads;
             std::vector<std::uint32_t> writes;
             std::vector<std::uint32_t> clobbers;
-            // A fixed ABI value must stay clear of the scratch registers
-            // used by instruction encodings that still expand in emission.
+            // A fixed ABI value, or one that renaming moved there, must stay
+            // clear of the scratch registers used by instruction encodings
+            // that still expand in emission.
             const auto scratch_slot = [&](unsigned id) {
                 for (unsigned slot = 0; slot < 4; ++slot) {
                     if (staging_gpr(function, slot).value == id) return slot;
@@ -23813,15 +23814,18 @@ private:
             };
             std::vector<std::uint32_t> fixed_scratch;
             for (std::size_t node = 0; node < count; ++node) {
-                if (at(node).kind != machine::InstructionKind::Copy) continue;
+                const bool copy = at(node).kind == machine::InstructionKind::Copy;
                 for (const auto* operands : {&at(node).uses, &at(node).defs}) {
                     for (const auto reg : *operands) {
-                        if (reg.kind != machine::RegisterKind::Physical) continue;
-                        if (scratch_slot(reg.id) < 4 ||
-                            (reg.id >= fpr_physical_base && reg.id < fpr_physical_base + 6)) {
-                            if (std::ranges::find(fixed_scratch, reg.id) == fixed_scratch.end())
-                                fixed_scratch.push_back(reg.id);
-                        }
+                        const bool fixed = reg.kind == machine::RegisterKind::Physical;
+                        if (fixed && !copy) continue;
+                        const auto unit = fixed ? std::optional{machine::PhysicalRegisterId{reg.id}}
+                                                : machine::storage_register(function, reg.id);
+                        if (!unit || (scratch_slot(unit->value) == 4 &&
+                                      (!fixed || unit->value < fpr_physical_base ||
+                                       unit->value >= fpr_physical_base + 6))) continue;
+                        if (std::ranges::find(fixed_scratch, unit->value) == fixed_scratch.end())
+                            fixed_scratch.push_back(unit->value);
                     }
                 }
             }

@@ -14702,6 +14702,20 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_floating_select_mips_transfers PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;isa.mips32r2;profile.o32;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS" ENVIRONMENT "CROSS_VERIFY_MIR=1")
+    # Renaming moved a reload into a register that a conversion writes, and
+    # scheduling then put the conversion between it and its reader.
+    add_test(NAME cross_runtime_scratch_names_mips
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/scratch_names.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/scratch-names
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P
+            "-DCC_FLAGS=-Oz;-fno-tree-bit-ccp;-ffixed-s0;-ffixed-s1;-ffixed-s3;-ffixed-s4;-ffixed-s6;-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_scratch_names_mips PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;isa.mips32r2;profile.o32;endian.big;endian.little;opt.Oz"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     foreach(select_level O2 O3)
         add_test(NAME cross_runtime_floating_select_mips_${select_level}
             COMMAND "${CMAKE_COMMAND}"
