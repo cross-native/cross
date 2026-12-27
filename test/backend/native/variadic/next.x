@@ -115,6 +115,19 @@ global i32 cross_caller() {
     return forward(ARGS);
 }
 #else
+struct single { f32 x; };
+struct twins { f32 x; f32 y; };
+
+[[variadic(void *ap "va_list")]]
+static i32 read_singles(i32 n, ...) {
+    for (i32 i = 0; i < n; ++i) {
+        struct twins t = $::variadic_next(ap, struct twins);
+        if (t.x != 3.0f32 || t.y != -1.5f32) return 8;
+    }
+    struct single last = $::variadic_next(ap, struct single);
+    return last.x == 7.0f32 ? 0 : 9;
+}
+
 [[variadic(void *ap "va_list")]]
 static i32 read_records(i32 fixed, ...) {
     struct mixed value = $::variadic_next(ap, struct mixed);
@@ -141,6 +154,13 @@ global i32 test_main() {
     if (total(30, SEQUENCE) != 465) return 6;
     struct mixed value = {1.2500000001, 17};
     i32 status = read_records(17, value);
+    if (status) return status;
+    // On PowerPC the seventh pair straddles f13 and the stack.
+    struct twins t = {3.0f32, -1.5f32};
+    struct single last = {7.0f32};
+    status = read_singles(7, t, t, t, t, t, t, t, last);
+    if (status) return status;
+    status = read_singles(0, last);
     if (status) return status;
     return walk(9, nine, 3.25, SEQUENCE);
 }

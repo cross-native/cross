@@ -1784,7 +1784,9 @@ of argument registers already used, two padding bytes and the pointers
 Under `x`, the `va_list` record holds two 32-bit register counts followed
 by the stack, integer and floating argument pointers. `gp_arg_area` and
 `fp_arg_area` point to the first unnamed arguments in the saved register
-banks and `overflow_arg_area` to the unnamed stack arguments.
+banks and `overflow_arg_area` to the unnamed stack arguments. The floating
+save area holds each `f32` record member as an `f64`. `$::variadic_next`
+converts it back to `f32`, even when later members are on the stack.
 
 The Cross ABI passes an `i128` or `u128` as four 32-bit words, most
 significant first. Arguments use the remaining registers through `r10`

@@ -1300,6 +1300,8 @@ struct TargetInfo {
     std::optional<unsigned> max_source_integer_vector_lane_bits{};
     // Whether named variadic arguments may overlay their automatic locations.
     bool supports_manual_variadic_parameters{};
+    // A doubleword store of a floating register represents f32 as f64.
+    bool saves_f32_as_f64{};
     // The target can deliver a manual output or pass its cell on at a tail transfer.
     bool supports_manual_tail_outputs{};
     // The registered ABI places a naked function's automatic endpoints;

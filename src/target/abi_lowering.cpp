@@ -1561,7 +1561,9 @@ std::optional<VariadicArgument> classify_variadic_read(
             ? scale - occupied : 0;
         result.pieces.push_back({static_cast<std::size_t>(cursor - result.cursors.begin()),
             area, offset + static_cast<std::int64_t>(pad), scale,
-            piece.value_bit_offset / 8U, size});
+            piece.value_bit_offset / 8U, size,
+            piece.kind == ScalarKind::Floating && piece.value_bits == 32 &&
+                bank.register_class == "floating" && scale == 8});
     }
     for (auto& cursor : result.cursors) {
         if (lowered->rule->cursor_advance) {

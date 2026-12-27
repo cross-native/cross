@@ -2195,7 +2195,9 @@ private:
             const auto width = std::bit_floor(std::min(8U, bytes - i));
             const auto type = *hir_.builtin(width == 8 ? BuiltinType::U64 :
                 width == 4 ? BuiltinType::U32 : width == 2 ? BuiltinType::U16 : BuiltinType::U8);
-            const auto pointer = hir_.pointer_to(type);
+            // This is a byte copy, even when a word came from a floating
+            // member. Its integer transport type implies no alias restriction.
+            const auto pointer = hir_.pointer_to(hir_.add_qualifiers(type, false, false, true));
             const auto source = cast(variadic_offset(from, i, location), pointer, location);
             const auto dest = cast(variadic_offset(to, offset + i, location), pointer, location);
             const auto value = load_pointer(source, location, 1);
@@ -2329,7 +2331,17 @@ private:
                 const auto disp = piece.displacement -
                     static_cast<std::int64_t>(consumed[piece.cursor] * piece.scale);
                 const auto base = variadic_offset(origin, disp, location);
-                const auto source = indexed_address(base, offset, byte, location);
+                auto source = indexed_address(base, offset, byte, location);
+                if (piece.f32_register && target_.saves_f32_as_f64) {
+                    // Only the saved register is widened. A following member
+                    // of the same record may already be on the stack.
+                    const auto single = *hir_.builtin(BuiltinType::F32);
+                    const auto pointer = hir_.pointer_to(*hir_.builtin(BuiltinType::F64));
+                    const auto value = *load_pointer(cast(source, pointer, location), location);
+                    const auto temp = compound_storage(single, location, false);
+                    (void)store_slot(temp, cast(value, single, location), location);
+                    source = variadic_offset(slot_address(temp, location), 0, location);
+                }
                 if (!gather || split) {
                     address = source;
                     break;

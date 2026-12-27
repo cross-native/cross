@@ -134,6 +134,7 @@ TargetInfo make_target() {
     result.naked_lowering = NakedLowering::Constrained;
     result.places_naked_endpoints = true;
     result.supports_manual_variadic_parameters = true;
+    result.saves_f32_as_f64 = true;
     result.supports_manual_tail_outputs = true;
     result.language_features = {{"variadics", {}}, {"atomics", {}}, {"thread_local", {}}};
     result.lock_free_atomic_widths = {{8, {}}, {16, {}}, {32, {}}};

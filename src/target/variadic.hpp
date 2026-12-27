@@ -21,6 +21,7 @@ struct VariadicPiece {
     std::size_t scale{};
     unsigned offset{};
     unsigned bytes{};
+    bool f32_register{};
 };
 
 struct VariadicArgument {
