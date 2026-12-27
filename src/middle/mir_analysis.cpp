@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_slot_liveness.hpp"
 #include "common/integer_semantics.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <limits>
 #include <utility>
 #include <unordered_set>
@@ -268,38 +268,6 @@ const LocalPointerTargets& LocalPointerAnalysis::targets(ValueId value) const {
     static const LocalPointerTargets unknown{true, {}};
     return value.value < values_.size() ? values_[value.value] : unknown;
 }
-
-namespace {
-
-class SlotSet {
-public:
-    explicit SlotSet(std::size_t count = 0) : words_((count + 63) / 64) {}
-    void insert(std::size_t index) { words_[index / 64] |= std::uint64_t{1} << (index % 64); }
-    void erase(std::size_t index) { words_[index / 64] &= ~(std::uint64_t{1} << (index % 64)); }
-    bool empty() const { return std::ranges::all_of(words_, [](auto word) { return word == 0; }); }
-    void join(const SlotSet& other) {
-        for (std::size_t word = 0; word < words_.size(); ++word) words_[word] |= other.words_[word];
-    }
-    // The members that `other` lacks.
-    [[nodiscard]] SlotSet without(const SlotSet& other) const {
-        auto result = *this;
-        for (std::size_t word = 0; word < words_.size(); ++word) result.words_[word] &= ~other.words_[word];
-        return result;
-    }
-    template <typename Visit>
-    void each(Visit visit) const {
-        for (std::size_t word = 0; word < words_.size(); ++word) {
-            for (auto bits = words_[word]; bits != 0; bits &= bits - 1)
-                visit(word * 64 + static_cast<std::size_t>(std::countr_zero(bits)));
-        }
-    }
-    friend bool operator==(const SlotSet&, const SlotSet&) = default;
-
-private:
-    std::vector<std::uint64_t> words_;
-};
-
-} // namespace
 
 std::vector<bool> calls_with_live_frame_addresses(const ManagedFunction& function,
                                                   const hir::Module& module) {

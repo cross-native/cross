@@ -3,6 +3,7 @@
 
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_pass.hpp"
+#include "middle/mir_slot_liveness.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/subtarget.hpp"
 
@@ -56,6 +57,32 @@ cross::mir::ManagedFunction loop_function() {
     function.blocks[3].predecessors = {{1}};
     function.blocks[3].terminator.kind = TerminatorKind::Return;
     return function;
+}
+
+bool slot_liveness_checks() {
+    using namespace cross::mir;
+    auto loop = loop_function();
+    loop.slots.resize(65);
+    loop.slots[64].live_on_return = true;
+    std::vector<unsigned> visits(loop.blocks.size());
+    std::vector<SlotSet> exits(loop.blocks.size());
+    visit_slot_liveness(loop, [&](const ManagedBlock& block, SlotSet& live, bool final) {
+        const auto id = block.id.value;
+        if (final) exits[id] = live;
+        else ++visits[id];
+        if (id == 2) live.insert(0);
+        if (id == 1) live.erase(64);
+    });
+    SlotSet from_return(65), from_latch(65);
+    from_return.insert(64);
+    from_latch.insert(0);
+    auto merged = from_return;
+    merged.join(from_latch);
+    bool ok = expect(exits == std::vector<SlotSet>{from_latch, merged, from_latch, from_return},
+                     "slot liveness should propagate the latch read and kill the copy-out");
+    ok &= expect(visits[3] == 1 && visits[0] == 1,
+                 "loop convergence should not rescan the independent exit or entry");
+    return ok;
 }
 
 cross::hir::Module transform_hir() {
@@ -1071,6 +1098,7 @@ bool narrow_debug_values() {
 int main() {
     using namespace cross::mir;
     bool ok = local_pointer_analysis_checks();
+    ok &= slot_liveness_checks();
     ok &= integer_distance_checks();
     ok &= type_class_checks();
     ok &= placement_checks();

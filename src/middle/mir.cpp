@@ -19,6 +19,7 @@
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_pass.hpp"
 #include "middle/mir_profile.hpp"
+#include "middle/mir_slot_liveness.hpp"
 #include "middle/patch_sink.hpp"
 #include "middle/naked.hpp"
 #include "middle/mir_transform.hpp"
@@ -15219,11 +15220,11 @@ ContainedSlots contained_slot_addresses(const ManagedFunction& function) {
     return result;
 }
 
-std::vector<bool> transfer_slot_liveness(
+void transfer_slot_liveness(
     const ManagedFunction& function, const ManagedBlock& block,
-    std::vector<bool> needed,
+    SlotSet& needed,
     const ContainedSlots& contained,
-    std::unordered_set<std::uint32_t>* removed = nullptr) {
+    std::unordered_set<std::uint32_t>* removed) {
     for (auto item = block.values.rbegin();
          item != block.values.rend(); ++item) {
         const auto& value = function.values[item->value];
@@ -15235,8 +15236,8 @@ std::vector<bool> transfer_slot_liveness(
              value.kind == ValueKind::PointerStore)) {
             if (const auto slot = contained.pointee[value.operands[0].value]) {
                 if (value.kind != ValueKind::PointerStore) {
-                    needed[slot->value] = true;
-                } else if (removed && !needed[slot->value]) {
+                    needed.insert(slot->value);
+                } else if (removed && !needed.contains(slot->value)) {
                     removed->insert(value.id.value);
                 }
                 continue;
@@ -15253,23 +15254,23 @@ std::vector<bool> transfer_slot_liveness(
             value.slot && visible(*value.slot)) {
             const auto slot = value.slot->value;
             if (value.kind == ValueKind::Load) {
-                needed[slot] = true;
+                needed.insert(slot);
             } else if (value.kind == ValueKind::Store) {
-                if (removed && !needed[slot]) {
+                if (removed && !needed.contains(slot)) {
                     removed->insert(value.id.value);
                 }
                 // This definition supplies all later reads, so the value held
                 // before it is not live even when the store itself is live.
-                needed[slot] = false;
+                needed.erase(slot);
             } else if (value.kind == ValueKind::LifetimeEnd &&
                        function.slots[slot].live_on_return) {
                 // ABI copy-out consumes the final parameter-cell value at the
                 // return boundary, after source lifetime markers.
-                needed[slot] = true;
+                needed.insert(slot);
             } else {
                 // Neither the previous nor the next source lifetime may use
                 // the storage value across a lifetime boundary.
-                needed[slot] = false;
+                needed.erase(slot);
             }
             continue;
         }
@@ -15280,61 +15281,19 @@ std::vector<bool> transfer_slot_liveness(
         for (const auto& argument : value.call_arguments) {
             if (argument.cell &&
                 optimizable_slot(function, *argument.cell)) {
-                needed[argument.cell->value] = true;
+                needed.insert(argument.cell->value);
             }
         }
     }
-    return needed;
 }
 
 void eliminate_dead_stores(ManagedFunction& function) {
-    const auto slots = function.slots.size();
+    if (function.slots.empty()) return;
     const auto contained = contained_slot_addresses(function);
-    std::vector<std::vector<bool>> live_in(
-        function.blocks.size(), std::vector<bool>(slots));
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (auto block = function.blocks.rbegin();
-             block != function.blocks.rend(); ++block) {
-            std::vector<bool> live_out(slots);
-            if (block->terminator.kind == TerminatorKind::Return) {
-                for (std::size_t slot = 0; slot < slots; ++slot) {
-                    live_out[slot] = function.slots[slot].live_on_return;
-                }
-            }
-            for (const auto successor : block->terminator.successors) {
-                for (std::size_t slot = 0; slot < slots; ++slot) {
-                    live_out[slot] = live_out[slot] ||
-                                     live_in[successor.value][slot];
-                }
-            }
-            auto next = transfer_slot_liveness(
-                function, *block, std::move(live_out), contained);
-            if (next != live_in[block->id.value]) {
-                live_in[block->id.value] = std::move(next);
-                changed = true;
-            }
-        }
-    }
-
     std::unordered_set<std::uint32_t> removed;
-    for (const auto& block : function.blocks) {
-        std::vector<bool> live_out(slots);
-        if (block.terminator.kind == TerminatorKind::Return) {
-            for (std::size_t slot = 0; slot < slots; ++slot) {
-                live_out[slot] = function.slots[slot].live_on_return;
-            }
-        }
-        for (const auto successor : block.terminator.successors) {
-            for (std::size_t slot = 0; slot < slots; ++slot) {
-                live_out[slot] = live_out[slot] ||
-                                 live_in[successor.value][slot];
-            }
-        }
-        (void)transfer_slot_liveness(
-            function, block, std::move(live_out), contained, &removed);
-    }
+    visit_slot_liveness(function, [&](const ManagedBlock& block, SlotSet& live, bool final) {
+        transfer_slot_liveness(function, block, live, contained, final ? &removed : nullptr);
+    });
     remove_effectful_values(function, removed);
 }
 
