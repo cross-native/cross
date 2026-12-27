@@ -15655,6 +15655,17 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_address_induction_aarch64_${record_level} PROPERTIES
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;feature.records;feature.pointer;endian.little;opt.${record_level}")
     endforeach()
+    add_test(NAME cross_runtime_countdown_readers_aarch64
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/countdown_readers.x
+            -DOPT_LEVEL=-O2 -DFLAGS=-fno-tree-dce
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-countdown-readers-aarch64
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+    set_tests_properties(cross_runtime_countdown_readers_aarch64 PROPERTIES
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping:")
     # Bases that the loops form, without loop-invariant motion.
     add_test(NAME cross_runtime_address_induction_mips_formed_O2
         COMMAND "${CMAKE_COMMAND}"

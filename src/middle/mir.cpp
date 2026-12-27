@@ -28596,8 +28596,13 @@ bool count_passes_down(ManagedFunction& function,
                               : std::find(readers.begin(), readers.end(),
                                           *use.user) != readers.end()) {
                     ++live;
-                } else if (!(id == induction_id && equal_exit(use)) && (!use.user || !dead(*use.user))) {
-                    return false;
+                } else if (!(id == induction_id && equal_exit(use))) {
+                    // Counting down retypes a signed index and its update.
+                    // Even dead readers still require the original type
+                    // until they are removed, and DCE can be disabled.
+                    if (!use.user ||
+                        (id != condition_id && !unsigned_integer_type(hir_module, induction.type)) ||
+                        !dead(*use.user)) return false;
                 }
             }
             return live == readers.size() + (branch ? 1U : 0U);
