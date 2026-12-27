@@ -4389,13 +4389,18 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
         const auto register_piece = [](const ValuePiece& piece) {
             return piece.location.kind == LocationKind::Register && piece.indirect_value_bits == 0;
         };
-        const auto carrier = [](const ValuePiece& piece) {
+        const bool big = target.data_layout.byte_order == ByteOrder::Big;
+        const auto carrier = [&](const ValuePiece& piece) {
+            // The final field of a three-float record can occupy just the
+            // low word of its floating register. Capture that view directly.
+            if (!big && piece.value_bits == 32 && piece.carrier_bits == 64 &&
+                bank_for(piece) == RecordPieceBank::PackedFloating) return 32U;
             return std::bit_ceil(std::max(32U, static_cast<unsigned>(piece.carrier_bits)));
         };
         const auto floating_piece = [&](const ValuePiece& piece) {
             const auto bank = bank_for(piece);
             return (bank == RecordPieceBank::Floating || bank == RecordPieceBank::PackedFloating) &&
-                piece.value_bits == piece.carrier_bits && (piece.value_bits == 32 || piece.value_bits == 64);
+                piece.value_bits == carrier(piece) && (piece.value_bits == 32 || piece.value_bits == 64);
         };
         const auto vector_piece = [&](const ValuePiece& piece) {
             return register_piece(piece) && piece.value_bits == 128 && piece.carrier_bits == 128 &&
@@ -4498,7 +4503,6 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 load.operands = {address};
                 return append(list, location, std::move(load));
             };
-            const bool big = target.data_layout.byte_order == ByteOrder::Big;
             // Entry captures: whole register pieces, and the units a callee-copy
             // snapshot takes before the body can change the caller's object.
             std::unordered_map<std::uint64_t, ValueId> entry_parts;

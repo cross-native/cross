@@ -39,6 +39,7 @@ bool dwords(const Subtarget& t) {
             const auto imm = step.immediate;
             Quad out{};
             switch (static_cast<I>(step.instruction.value)) {
+            case I::Movss: out = {b[0], a[1], a[2], a[3]}; break;
             case I::Movlhps: case I::Vmovlhps: out = {a[0], a[1], b[0], b[1]}; break;
             case I::Movhlps: case I::Vmovhlps: out = {b[2], b[3], a[2], a[3]}; break;
             case I::Unpcklps: case I::Vunpcklps: out = {a[0], b[0], a[1], b[1]}; break;
@@ -63,6 +64,19 @@ bool dwords(const Subtarget& t) {
         if ((recipe->steps.empty() ? values.front() : values.back()) != want) return false;
     }
     return true;
+}
+
+bool wide(const Subtarget& t) {
+    using I = x86_64::Instruction;
+    const auto first = [&](std::array<std::uint8_t, 8> mask, I op) {
+        const auto recipe = t.lane_permutation({32, true, mask});
+        return recipe && recipe->steps.size() == 1 &&
+               recipe->steps.front().instruction == InstructionCostId{op};
+    };
+    return first({4, 5, 6, 7, 8, 9, 10, 11}, I::Vperm2f128) &&
+           first({0, 6, 5, 2, 3, 1, 7, 4}, I::Vpermd) &&
+           first({0, 8, 1, 9, 4, 12, 5, 13}, I::Vunpcklps) &&
+           first({6, 7, 4, 5, 2, 3, 0, 1}, I::Vpermq);
 }
 
 bool folds(const Subtarget& t) {
@@ -126,7 +140,7 @@ int main(int argc, char** argv) {
     if (target == "x86_64") {
         for (const auto* arch : {"x86-64", "x86-64-v2", "x86-64-v3"}) {
             const auto t = select({"cc", "-target", "x86_64-unknown-linux-gnu", std::string("-march=") + arch});
-            if (!t || !dwords(*t) || !folds(*t)) {
+            if (!t || !dwords(*t) || !folds(*t) || (std::string_view(arch) == "x86-64-v3" && !wide(*t))) {
                 std::cerr << "permutation or fold failed on " << arch << '\n';
                 return 1;
             }

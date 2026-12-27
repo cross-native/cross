@@ -3653,7 +3653,14 @@ private:
     // that the scalar extracts, or the scalar's own register at lane 0.
     std::optional<std::pair<Register, std::uint64_t>> element_of(mir::ValueId id, const VectorShape& shape) const {
         const auto& splat = value(id);
-        if (!options_.machine_combine || splat.kind != mir::ValueKind::Splat) return std::nullopt;
+        if (!options_.machine_combine) return std::nullopt;
+        if (mir::is_permutation(splat) && splat.operands.size() == 1) {
+            const auto mask = mir::permutation_mask(splat);
+            if (std::all_of(mask.begin(), mask.begin() + shape.lanes, [&](auto i) { return i == mask[0]; }))
+                if (auto source = registers_[splat.operands.front().value])
+                    return std::pair{*source, std::uint64_t{mask[0]}};
+        }
+        if (splat.kind != mir::ValueKind::Splat) return std::nullopt;
         const auto scalar = splat.operands.front();
         if (!registers_[scalar.value] || bits_of(scalar) != shape.element_bits || carried_.contains(scalar.value) ||
             !floating_scalar(value(scalar).type)) {

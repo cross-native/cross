@@ -928,6 +928,9 @@ enum class CostedVectorOperation {
     InsertFloat,
     ExtractFloat,
     JoinFloatPair,
+    AlternatingSubtractAdd,
+    MultiplyByElement,
+    InsertFloatLoad,
 };
 
 // A lane index addresses the concatenation of one or two equal vectors.

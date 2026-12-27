@@ -54,6 +54,8 @@ inline std::vector<InstructionCostId> vector_operation(const Subtarget& target, 
     case O::Multiply: return {cost(pair ? "ps_mul" : "fmuls")};
     case O::Divide: return {cost(pair ? "ps_div" : "fdivs")};
     case O::BitXor: return {cost(pair ? "ps_neg" : "fneg")};
+    case O::MultiplyByElement: return {cost("ps_muls0")};
+    case O::JoinFloatPair:
     case O::BroadcastFloat:
     case O::InsertFloat: return {cost("ps_merge00")};
     case O::ExtractFloat:

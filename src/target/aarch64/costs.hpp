@@ -276,6 +276,7 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         switch (query.operation) {
         case O::Add:
         case O::Subtract: return {I::VectorFadd};
+        case O::MultiplyByElement:
         case O::Multiply: return {I::VectorFmul};
         case O::BroadcastFloat:
         case O::ExtractFloat: return {I::VectorDup};

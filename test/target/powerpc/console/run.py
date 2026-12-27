@@ -84,8 +84,11 @@ for profile in ("gamecube", "wii"):
     for op in ("l", "st"):
         assert re.search(rf"psq_{op} .*?,1,1\n", convert), op
     assert "ps_add " in loops.split(".size update")[0]
-    assert "psq_st " in loops.split("complex_product:")[1].split(".size")[0]
-    assert "ps_sum1 " in loops.split("complex_product:")[1].split(".size")[0]
+    product = loops.split("complex_product:")[1].split(".size")[0]
+    # Two lane products give both terms of each component. Select the
+    # difference in lane zero and the sum in lane one before the store.
+    for op in ("ps_muls0", "ps_muls1", "ps_merge01", "psq_st"):
+        assert op + " " in product, op
     for name in ("ordered", "total"):
         assert "ps_sum0 " in loops.split(name + ":")[1].split(".size")[0], name
     assert "fsel " in loops.split("sign_choice:")[1].split(".size")[0]

@@ -97,6 +97,16 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.operation == O::InsertFloatLoad) {
+        if (query.floating && query.element_bits == 32 && query.vector_bits == 128 &&
+            subtarget.has_feature(Feature::Avx)) return {I::Vinsertps};
+        return {};
+    }
+    if (query.operation == O::AlternatingSubtractAdd) {
+        if (!query.floating || query.element_bits != 32 || !subtarget.has_feature(Feature::Sse3) ||
+            (query.vector_bits != 128 && query.vector_bits != 256)) return {};
+        return {subtarget.has_feature(Feature::Avx) ? I::Vaddsubps : I::Addsubps};
+    }
     if (query.operation == O::ShuffleBytes && query.vector_bits == 128 &&
         subtarget.has_feature(Feature::Ssse3)) return {I::Pshufb};
     if (query.operation == O::MaskedStore) {
@@ -204,6 +214,10 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         return {};
     }
     if (query.operation == O::ExtractOrdered) {
+        // An ordered low pair needs both scalars simultaneously. The
+        // low half stays live while a shuffle selects the second lane.
+        if (query.floating && query.element_bits == 32 && query.vector_bits == 64)
+            return {I::Movdqa, I::Pshufd};
         const auto lanes = query.vector_bits / query.element_bits;
         const auto lanes_per_chunk = 128U / query.element_bits;
         const auto chunks = query.vector_bits / 128U;

@@ -22,6 +22,7 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
             if (q.lanes[i] != index(i)) return false;
         return true;
     };
+    const auto last = q.lanes.back() / n;
     const bool single = std::ranges::all_of(q.lanes, [&](unsigned lane) { return lane / n == first; });
     const unsigned half = 16 / bytes;
     if (!wide || bytes >= 4 || avx2) {
@@ -67,6 +68,9 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
             else if (lo == d[1] / words && hi == d[3] / words)
                 choice.offer({{shuffle, lo, hi, imm}});
         }
+        if (!wide && !vex && matches([&](unsigned i) { return (i ? last : first) * n + i; }) &&
+            q.element_bits == 32)
+            choice.offer({{I::Movss, last, first}});
         if (target.has_feature(Feature::Sse41)) {
             unsigned blend = 0;
             bool in_place = true;
@@ -122,7 +126,6 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
             }
         }
     }
-    const auto last = q.lanes.back() / n;
     const auto start = q.lanes[0] % half;
     if ((!wide || avx2) && target.has_feature(Feature::Ssse3) &&
         matches([&](unsigned i) {

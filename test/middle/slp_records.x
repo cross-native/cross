@@ -72,6 +72,57 @@ static inline f32 step8(f32 a, f32 b) {
     return step8(step8(step8(step8(step8(step8(step8(step8(a, b), b), b), b), b), b), b), b);
 }
 
+struct triple { f32 x, y, z; };
+[[noinline]] global struct triple scale_three(struct triple v, f32 k) {
+    return (struct triple){ v.x * k, v.y * k, v.z * k };
+}
+
+[[noinline]] global struct point turn_pair(struct point a, struct point b) {
+    return (struct point){ a.x * b.x - a.y * b.y, a.y * b.x + a.x * b.y };
+}
+
+[[noinline]] global void backwards(struct row *dst, const struct row *src) {
+    const struct row a = *src;
+    *dst = (struct row){ a.w, a.z, a.y, a.x };
+}
+
+[[noinline]] global void transpose_pair(struct row *dst, const struct row *l, const struct row *r) {
+    const struct row a = *l, b = *r;
+    *dst = (struct row){ a.x + b.y, a.y + b.x, a.z + b.w, a.w + b.z };
+}
+
+[[noinline]] global void row_times_matrix(f32 *d, const f32 *a, const f32 *b) {
+    for (i32 c = 0; c < 4; ++c)
+        d[c] = ((a[0] * b[c] + a[1] * b[4+c]) + a[2] * b[8+c]) + a[3] * b[12+c];
+}
+
+[[noinline]] global void gather_four(struct row *d, const f32 *a, const i32 *index) {
+    *d = (struct row){ a[index[0]], a[index[1]], a[index[2]], a[index[3]] };
+}
+
+[[noinline]] global void every_other(struct row *sum, struct row *d, const struct row *l, const struct row *r) {
+    const struct row a = *l, b = *r;
+    *sum = (struct row){ a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w };
+    *d = (struct row){ a.x, b.x, a.y, b.y };
+}
+
+[[noinline]] global void wide_rows(f32 *d, const f32 *input, u32 n) {
+    f32 rows[64];
+    for (u32 i = 0; i < 64; ++i) rows[i] = input[i] * 2.0f32;
+    rows[n & 63] = 1.0f32;
+    for (u32 i = 0; i < 64; ++i) d[i] = input[i] * rows[i];
+}
+
+[[noinline]] global void flip_rows(struct rows *d, const struct rows *s) {
+    const struct rows r = *s;
+    *d = (struct rows){ r.h, r.g, r.f, r.e, r.d, r.c, r.b, r.a };
+}
+
+[[noinline]] global void shuffle_rows(struct rows *d, const struct rows *s) {
+    const struct rows r = *s;
+    *d = (struct rows){ r.g, r.c, r.f, r.a, r.h, r.d, r.b, r.e };
+}
+
 global i32 test_entry() {
     struct row a = { 1, 2, 3, 4 }, b = { 4, 5, 6, 7 };
     product(&a, &a, &b);
@@ -97,6 +148,37 @@ global i32 test_entry() {
     if (wide.a != -2 || wide.d != -8 || wide.e != -10 || wide.h != -16) return 9;
     if (squared_length(t) != 509) return 10;
     if (chain(5, -1) != -1) return 11;
+    struct triple v = scale_three((struct triple){ 1, 2, 3 }, -2);
+    if (v.x != -2 || v.y != -4 || v.z != -6) return 12;
+    struct point p = turn_pair((struct point){ 3, 2 }, (struct point){ 5, -7 });
+    if (p.x != 29 || p.y != -11) return 13;
+    backwards(&b, &b);
+    if (b.x != 1 || b.w != 1) return 14;
+    a = (struct row){ 1, 2, 4, 8 };
+    backwards(&a, &a);
+    if (a.x != 8 || a.y != 4 || a.z != 2 || a.w != 1) return 15;
+    transpose_pair(&a, &a, &a);
+    if (a.x != 12 || a.y != 12 || a.z != 3 || a.w != 3) return 16;
+    f32 matrix[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+    f32 input[4] = { 1, 2, 3, 4 }, output[4];
+    row_times_matrix(output, input, matrix);
+    if (output[0] != 10 || output[3] != 10) return 17;
+    // Each store changes the dot product in the following column.
+    row_times_matrix(input, input, matrix);
+    if (input[0] != 10 || input[1] != 19 || input[2] != 36 || input[3] != 69) return 18;
+    row_times_matrix(matrix + 1, output, matrix);
+    if (matrix[1] != 40 || matrix[2] != 430 || matrix[3] != 4330 || matrix[4] != 43330) return 19;
+    i32 index[4] = { 3, 0, 2, 3 };
+    gather_four(&a, input, index);
+    if (a.x != 69 || a.y != 10 || a.z != 36 || a.w != 69) return 20;
+    b = (struct row){ 2, 4, 8, 16 };
+    every_other(&a, &b, &a, &b);
+    if (a.x != 138 || a.w != 1104 || b.x != 69 || b.y != 2 || b.z != 10 || b.w != 4) return 21;
+    flip_rows(&wide, &wide);
+    if (wide.a != -16 || wide.d != -10 || wide.e != -8 || wide.h != -2) return 22;
+    shuffle_rows(&wide, &wide);
+    if (wide.a != -4 || wide.b != -12 || wide.c != -6 || wide.d != -16 ||
+        wide.e != -2 || wide.f != -10 || wide.g != -14 || wide.h != -8) return 23;
     return 0;
 }
 

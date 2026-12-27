@@ -2089,7 +2089,8 @@ public:
             splat(shape);
         } else if (has_property(value_.opcode, OpcodeProperty::Reduction)) {
             reduce(shape);
-        } else if (value_.opcode == Op::VbroadcastPointer || value_.opcode == Op::VbroadcastIndexed ||
+        } else if (value_.opcode == Op::VinsertPointer || value_.opcode == Op::VinsertIndexed ||
+                   value_.opcode == Op::VbroadcastPointer || value_.opcode == Op::VbroadcastIndexed ||
                    value_.opcode == Op::VlaneStorePointer || value_.opcode == Op::VlaneStoreIndexed) {
             lane_access(shape);
         } else {
@@ -7458,8 +7459,9 @@ private:
 
     void lane_access(const VectorShape& shape) {
         const auto op = value_.opcode;
-        const bool load = op == Op::VbroadcastPointer || op == Op::VbroadcastIndexed;
-        const bool indexed = op == Op::VbroadcastIndexed || op == Op::VlaneStoreIndexed;
+        const bool insert = op == Op::VinsertPointer || op == Op::VinsertIndexed;
+        const bool load = insert || op == Op::VbroadcastPointer || op == Op::VbroadcastIndexed;
+        const bool indexed = op == Op::VbroadcastIndexed || op == Op::VlaneStoreIndexed || op == Op::VinsertIndexed;
         Reg reg;
         unsigned width = 128;
         if (!load) {
@@ -7494,7 +7496,14 @@ private:
         machine::ImmediateOperand displacement{0, 0, machine::i64, true};
         if (field < value_.operands.size())
             displacement = std::get<machine::ImmediateOperand>(value_.operands[field]);
-        if (load) {
+        if (insert) {
+            const auto lane = std::get<machine::ImmediateOperand>(value_.operands[value_.operands.size() - 2]).value;
+            const auto data = load_vector(value_.uses.back(), 1);
+            auto& access = form(Op::SimdMemoryInsertPs, {imm(lane << 4), r(data)}, r(reg));
+            access.may_load = true;
+            append_address(access, view(base, 64), index, scale, displacement);
+            store_vector(value_.defs.front(), reg);
+        } else if (load) {
             const auto opcode = shape.element_bits == 32 ? Op::SimdMemoryBroadcastSs
                 : width == 256 ? Op::SimdMemoryBroadcastSd : Op::SimdMemoryMovddup;
             auto& access = form(opcode, {}, r(reg));
@@ -10346,6 +10355,23 @@ private:
             std::any_of(source.slots.begin(), source.slots.end(),
                         [](const mir::ManagedSlot& slot) { return slot.result; }) &&
             whole_indirect_result(source);
+        // The number of saved registers can shift a local array by a word.
+        // Keep consecutive YMM accesses within cache lines regardless of
+        // which callee-saved registers happen to be allocated.
+        std::unordered_set<unsigned> wide_arrays;
+        if (!source.slots.empty() && subtarget_.has_feature(Feature::Avx) &&
+            options_.optimize_for == OptimizationGoal::Speed && !hir_.function(source.source).naked) {
+            std::optional<mir::AccessAnalysis> accesses;
+            for (const auto& block : source.blocks) for (auto id : block.values) {
+                const auto& load = source.values[id.value];
+                if (load.kind != mir::ValueKind::PointerLoad || !is_vector(hir_, load.type) ||
+                    type_bits(hir_, load.type) != 256) continue;
+                if (!accesses) accesses.emplace(source, hir_, subtarget_.target());
+                const auto a = accesses->access(load);
+                if (a && a->address.base == mir::MemoryAddress::Base::Slot && a->address.offset % 32 == 0)
+                    wide_arrays.insert(a->address.id);
+            }
+        }
         for (const auto& slot : source.slots) {
             machine::StackSlot target;
             target.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
@@ -10356,6 +10382,9 @@ private:
             target.alignment = std::max({storage_alignment(hir_, slot.type),
                 static_cast<unsigned>(hir::natural_alignment(hir_, slot.type, x86_64_target()).value_or(1)),
                 slot.minimum_alignment});
+            if (wide_arrays.contains(slot.id.value) && hir_.type(slot.type).kind == hir::Type::Kind::Array &&
+                !slot.physical_location && !slot.result && !slot.rounded_alignment)
+                target.alignment = std::max(target.alignment, 32U);
             if (target.size == 0) {
                 diagnostics_.error(slot.location,
                                    "managed stack object has no fixed x86-64 storage size");
@@ -10894,8 +10923,30 @@ private:
         const auto& type = hir_.type(value.type);
         const LanePermutation query{type_bits(hir_, *type.element), vector_is_floating(hir_, value.type),
                                     {mask.data(), static_cast<std::size_t>(type.lanes)}};
-        const auto plan = subtarget_.lane_permutation(query);
         const auto out = reg(value.id);
+        // The even differences and odd sums of the same operands are one
+        // operation. The unused full-width expressions die in machine DCE.
+        if (query.floating && query.element_bits == 32 && value.operands.size() == 2 &&
+            subtarget_.has_feature(Feature::Sse3) && !options_.floating_environment.traps) {
+            const auto& sub = source_->values[value.operands.front().value];
+            const auto& add = source_->values[value.operands.back().value];
+            bool alternating = sub.kind == mir::ValueKind::Binary && add.kind == mir::ValueKind::Binary &&
+                sub.binary == mir::BinaryOperation::Subtract && add.binary == mir::BinaryOperation::Add &&
+                sub.operands == add.operands;
+            for (unsigned i = 0; i < query.count(); ++i)
+                alternating &= mask[i] == (i % 2) * query.count() + i;
+            if (alternating) {
+                auto inst = target_instruction(Opcode::VpermuteLanes, value.location);
+                const auto op = subtarget_.has_feature(Feature::Avx) ? I::Vaddsubps : I::Addsubps;
+                inst.defs = {out};
+                inst.uses = {reg(sub.operands.front()), reg(sub.operands.back())};
+                inst.operands = {register_operand(inst.uses[0]), register_operand(inst.uses[1]),
+                                 immediate_operand(0, InstructionCostId{op}.value, machine::i128),
+                                 vector_metadata(value.type)};
+                return inst;
+            }
+        }
+        const auto plan = subtarget_.lane_permutation(query);
         if (!plan) {
             diagnostics_.error(value.location, "unsupported x86-64 vector permutation");
             return machine::implicit_def(out, value.location);
@@ -18064,8 +18115,8 @@ private:
 
     // A splat of a scalar floating load broadcasts from memory, and a store
     // of a floating lane stores it from its vector: VBROADCASTSS, VMOVDDUP,
-    // or VBROADCASTSD; VMOVSS, VMOVSD, VEXTRACTPS, or VMOVHPS. The load or
-    // store keeps its place, so no memory access moves.
+    // or VBROADCASTSD; VMOVSS, VMOVSD, VEXTRACTPS, or VMOVHPS. Only a
+    // VINSERTPS memory operand can delay the original read.
     void fold_vector_lane_memory() {
         if (!options_.fold_memory_operands ||
             !subtarget_.has_feature(Feature::Avx)) {
@@ -18118,6 +18169,43 @@ private:
                     }
                     return &block.instructions[found->second];
                 };
+                // Delay a private scalar read to its insertion only if
+                // there is no intervening write, trap or other effect.
+                if (instruction.opcode == Opcode::Vinsert && instruction.uses.size() == 2 &&
+                    instruction.defs.size() == 1 && instruction.defs.front().mode.bits == 128 &&
+                    vector_shape(instruction).floating && vector_shape(instruction).element_bits == 32 &&
+                    !instruction.patch && std::holds_alternative<machine::ImmediateOperand>(instruction.operands[1])) {
+                    const auto scalar = instruction.uses.back();
+                    const auto* load = defining(scalar);
+                    const bool pointer = load && load->opcode == Opcode::FpointerLoad;
+                    const bool indexed = load && load->opcode == Opcode::FindexedLoad;
+                    if ((pointer || indexed) && !load->has_side_effects && !load->is_volatile_access &&
+                        !load->patch && load->defs.size() == 1 && load->defs.front().mode.bits == 32 &&
+                        std::none_of(load + 1, static_cast<const machine::Instruction*>(&instruction),
+                            [](const auto& between) {
+                                return between.may_store || between.may_trap || between.has_side_effects ||
+                                    between.is_volatile_access || between.kind == machine::InstructionKind::Call;
+                            })) {
+                        const auto input = instruction.uses.front();
+                        const auto lane = instruction.operands[1];
+                        const auto metadata = instruction.operands.back();
+                        instruction.uses = load->uses;
+                        instruction.uses.push_back(input);
+                        instruction.operands = load->operands;
+                        if (indexed && instruction.operands.size() < 3)
+                            instruction.operands.push_back(immediate_operand(4, 0, machine::i64));
+                        if (instruction.operands.size() < (pointer ? 2U : 4U))
+                            instruction.operands.push_back(immediate_operand(0, 0, machine::i64));
+                        instruction.operands.push_back(register_operand(input));
+                        instruction.operands.push_back(lane);
+                        instruction.operands.push_back(metadata);
+                        instruction.opcode = pointer ? Opcode::VinsertPointer : Opcode::VinsertIndexed;
+                        instruction.memory = load->memory;
+                        instruction.may_load = true;
+                        instruction.may_trap |= load->may_trap;
+                        removed.insert(definitions.at(scalar.id));
+                    }
+                }
                 if (instruction.opcode == Opcode::Vsplat &&
                     instruction.defs.size() == 1 &&
                     instruction.uses.size() == 1) {
@@ -21669,6 +21757,7 @@ private:
                 const bool has_vector_register = any_operand(vector_register_operand);
                 static constexpr std::array direct_vector_forms{
                     Opcode::Vphi, Opcode::Vsplat, Opcode::VsplatConstant, Opcode::Vconstant,
+                    Opcode::VinsertIndexed, Opcode::VinsertPointer,
                     Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
                     Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
                     Opcode::VmaskedStore,
@@ -22540,6 +22629,7 @@ private:
                     opcode == Opcode::VindexedStore ||
                     opcode == Opcode::VpointerLoad ||
                     opcode == Opcode::VpointerStore || opcode == Opcode::VmaskedStore ||
+                    opcode == Opcode::VinsertIndexed || opcode == Opcode::VinsertPointer ||
                     opcode == Opcode::VbroadcastIndexed ||
                     opcode == Opcode::VbroadcastPointer ||
                     opcode == Opcode::VlaneStoreIndexed ||
@@ -22750,6 +22840,7 @@ private:
                     instruction.opcode == Opcode::Vconstant ||
                     instruction.opcode == Opcode::VindexedLoad ||
                     instruction.opcode == Opcode::VindexedStore ||
+                    instruction.opcode == Opcode::VinsertIndexed ||
                     instruction.opcode == Opcode::VbroadcastIndexed ||
                     instruction.opcode == Opcode::VlaneStoreIndexed ||
                     instruction.opcode == Opcode::Vload ||
@@ -22840,6 +22931,7 @@ private:
                         item->opcode == Opcode::IndexedAddress ||
                         item->opcode == Opcode::PointerLoad ||
                         item->opcode == Opcode::PointerStore ||
+                        item->opcode == Opcode::VinsertPointer ||
                         item->opcode == Opcode::VbroadcastPointer ||
                         item->opcode == Opcode::VlaneStorePointer ||
                         item->opcode == Opcode::GlobalLoad ||
@@ -34343,7 +34435,8 @@ private:
                 append(render_register(reg(3)));
             }
         } else if (layout == Layout::Address || layout == Layout::CompareAddress || layout == Layout::X87Address) {
-            const std::size_t at = value.opcode == O::SimdMemoryExtractPs ||
+            const std::size_t at = value.opcode == O::SimdMemoryInsertPs ? 3 :
+                value.opcode == O::SimdMemoryExtractPs ||
                 value.opcode == O::SimdMaskStorePs || value.opcode == O::SimdMaskStorePd ? 2 : 1;
             const bool indexed = value.operands.size() == at + 4;
             std::string address;
@@ -34366,6 +34459,11 @@ private:
             }
             if (layout == Layout::X87Address) {
                 append(std::move(address));
+            } else if (value.opcode == O::SimdMemoryInsertPs) {
+                append(render(value.operands[0]));
+                append(std::move(address));
+                append(render_register(reg(1)));
+                append(render_register(reg(2)));
             } else if (value.may_store) {
                 for (std::size_t i = 0; i < at; ++i) append(render(value.operands[i]));
                 append(std::move(address));

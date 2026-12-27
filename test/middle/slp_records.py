@@ -37,10 +37,27 @@ if arch == "x86_64":
     assert "subps" in body(on, "pair_by_value")
     assert "mulps" not in body(off, "row_by_value")
     assert "movaps" not in row
-    wide = body(compile_with("-march=x86-64-v3"), "scale_rows")
+    assert "pshufd" in body(on, "backwards")
+    assert "mulps" in body(on, "turn_pair")
+    for abi in ("x", "sysv_abi"):
+        three = body(compile_with("-mabi=" + abi), "scale_three")
+        assert "movq" not in three and "movd" not in three, three
+    avx = compile_with("-march=x86-64-v3")
+    assert "vaddsubps" in body(avx, "turn_pair")
+    assert body(avx, "gather_four").count("vinsertps") == 3
+    assert "vunpcklps" in body(avx, "every_other")
+    assert "vperm2f128" in body(avx, "flip_rows")
+    assert "vpermd" in body(avx, "shuffle_rows")
+    local = body(avx, "wide_rows")
+    assert "%ymm" in local and re.search(r"andq\s+\$-32,", local), local
+    wide = body(avx, "scale_rows")
     assert wide.count("vmulps") == 1 and "%ymm" in wide, wide
 elif arch == "aarch64":
     assert re.search(r"fmul\s+v\d+\.4s", body(on, "product"))
+    assert "rev64" in body(on, "transpose_pair")
+    matrix = body(on, "row_times_matrix")
+    assert re.search(r"fmul\s+v\d+\.4s, v\d+\.4s, v\d+\.s\[3\]", matrix), matrix
+    assert re.search(r"fmul\s+s", matrix), matrix
 elif arch == "powerpc":
     assert "ps_mul" in body(on, "product")
 else:

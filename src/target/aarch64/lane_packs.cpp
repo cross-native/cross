@@ -353,10 +353,11 @@ bool fold_pair_construction(machine::Function& fn, const LanePacking& policy) {
     return changed;
 }
 
-// Work in one straight-line region. A packed result stays in the SIMD bank
-// across its consumers, including when their lane order is cyclically shifted.
-bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end,
-                 const std::vector<unsigned>& defs, const std::vector<unsigned>& uses, bool strict) {
+// Whole f32 pairs and quads are the MIR graph's responsibility. Keep
+// lane reads of a Q load, f64 pairs and three-float arithmetic using
+// overlapping D loads or post-indexed loads with an exact footprint.
+bool fold_lane_loads(machine::Function& fn, Code& code, unsigned begin, unsigned end,
+                     const std::vector<unsigned>& defs, const std::vector<unsigned>& uses, bool strict) {
     if (end - begin < 3) return false;
     std::vector<Pack> packs;
     std::map<unsigned, Lane> lanes;
@@ -389,7 +390,7 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             while (it != offsets.end() && members.size() < 128 / bits &&
                    offset <= INT32_MAX && it->first == offset + static_cast<std::int64_t>(members.size() * bits / 8))
                 members.push_back(it++->second);
-            if (members.size() < 2 || (strict && offset != 0) ||
+            if (members.size() < (bits == 64 ? 2U : 3U) || (strict && offset != 0) ||
                 !encodable_memory_offset(offset, members.size() == 4 || bits == 64 ? 16 : 8)) continue;
             const auto position = *std::min_element(members.begin(), members.end());
             add({Opcode::None, bits, std::move(members), position, 0, 0, 0, false, {}});
@@ -401,7 +402,7 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
     // the same inputs without commuting either floating operand.
     for (;;) {
         using Key = std::tuple<Opcode, unsigned, unsigned, unsigned>;
-        std::map<Key, std::array<std::optional<unsigned>, 4>> candidates;
+        std::map<Key, std::array<std::optional<unsigned>, 3>> candidates;
         for (auto at = begin; at < end; ++at) {
             const auto& insn = code[at];
             const auto op = packed_operation(insn);
@@ -411,7 +412,10 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             if (a == lanes.end() || b == lanes.end()) continue;
             const auto left = a->second, right = b->second;
             const auto n = static_cast<unsigned>(packs[left.pack].members.size());
-            if (n != packs[right.pack].members.size() || packs[left.pack].bits != insn.defs[0].mode.bits ||
+            // Four floats can feed scalar lane readers directly. Do not
+            // rebuild a competing arithmetic tree from those loads.
+            if (n == 4 || n != packs[right.pack].members.size() ||
+                packs[left.pack].bits != insn.defs[0].mode.bits ||
                 packs[right.pack].bits != insn.defs[0].mode.bits) continue;
             candidates[{op, left.pack, right.pack, (right.index + n - left.index) % n}][left.index] = at;
         }
@@ -489,8 +493,8 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
     std::map<unsigned, unsigned> folded;
     std::map<unsigned, Lane> pairwise;
     std::vector<std::vector<std::pair<unsigned, Lane>>> readers(end - begin);
-    // Two scalar stores immediately following this region can read the
-    // low D directly, in their original memory order.
+    // Store the low D of a triple without extracting its second
+    // lane. The third scalar store keeps its original address.
     const auto store_pair = [&]() -> std::optional<std::pair<Lane, Lane>> {
         if (strict || code.size() - end < 2) return std::nullopt;
         const auto& a = code[end];
@@ -505,7 +509,8 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         const auto low = std::get<machine::ImmediateOperand>(a.operands[2]).value;
         const auto high = std::get<machine::ImmediateOperand>(b.operands[2]).value;
         const auto x = lanes.at(a.uses[0].id), y = lanes.at(b.uses[0].id);
-        if (x.pack != y.pack || !packs[x.pack].needed || a.uses[1] != b.uses[1] || high != low + 4 ||
+        if (x.pack != y.pack || packs[x.pack].members.size() != 3 || !packs[x.pack].needed ||
+            a.uses[1] != b.uses[1] || high != low + 4 ||
             !encodable_memory_offset(std::bit_cast<std::int64_t>(low), 8)) return std::nullopt;
         return std::pair{x, y};
     }();
@@ -655,8 +660,7 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
         auto& pack = packs[id];
         if (!pack.needed) continue;
         const auto n = static_cast<unsigned>(pack.members.size());
-        const auto width = n * pack.bits > 64 ? 128U : 64U;
-        const auto shape = (pack.bits == 64 ? 6U : 4U) + (width == 128 ? 1U : 0U);
+        const auto shape = pack.bits == 64 ? 7U : 5U;
         auto& out = before[pack.position - begin];
         const auto emit = [&](Opcode op, Register dst, std::initializer_list<Register> rs,
                               std::initializer_list<unsigned> constants) {
@@ -670,10 +674,10 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             for (auto c : constants) insn.operands.emplace_back(imm(c));
             out.push_back(std::move(insn));
         };
-        pack.result = temporary(fn, width);
+        pack.result = temporary(fn, 128);
         if (pack.op == Opcode::None) {
             auto load = code[pack.members[0]];
-            const auto bytes = n == 3 ? 8U : width / 8;
+            const auto bytes = n == 3 ? 8U : 16U;
             const bool overlap = n == 3 && orientation[id] != 0;
             const bool update = n == 3 && !overlap && post_index(pack);
             const auto low = n == 3 && !update && !overlap ? temporary(fn, 128) : pack.result;
@@ -703,12 +707,12 @@ bool pack_region(machine::Function& fn, Code& code, unsigned begin, unsigned end
             const auto rotate = [&](unsigned source, unsigned distance) {
                 const auto input = packs[source].result;
                 if (!distance) return input;
-                const auto result = temporary(fn, width);
+                const auto result = temporary(fn, 128);
                 // With three active elements one wrapped lane needs INS.
                 const auto offset = n == 3 && distance == 2 ? 3 : distance;
                 const bool fix_wrap = rotation_words(source, distance) == 2;
-                const auto shifted = fix_wrap ? temporary(fn, width) : result;
-                emit(Opcode::VectorExt, shifted, {input, input}, {offset * pack.bits / 8, width == 128 ? 1U : 0U});
+                const auto shifted = fix_wrap ? temporary(fn, 128) : result;
+                emit(Opcode::VectorExt, shifted, {input, input}, {offset * pack.bits / 8, 1});
                 if (fix_wrap) {
                     const bool one = distance == 1;
                     emit(Opcode::VectorInsertLane, result, {shifted, input}, {one ? 2U : 0U, one ? 0U : 2U, 32});
@@ -835,7 +839,7 @@ bool pack_lanes(machine::Function& function, const LanePacking& policy) {
         while (end > 0) {
             auto begin = end;
             while (begin && !barrier(code[begin - 1])) --begin;
-            changed = pack_region(function, code, begin, end, defs, uses, policy.strict) || changed;
+            changed = fold_lane_loads(function, code, begin, end, defs, uses, policy.strict) || changed;
             end = begin ? begin - 1 : 0;
         }
     }
