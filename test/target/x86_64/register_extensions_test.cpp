@@ -70,12 +70,32 @@ int main() {
     const auto signed_wide = move(O::SimdMovsbq, 0, 8, 2, 64);
     const auto partial = move(O::SimdMovw, 1, 16, 0, 16);
     const auto high = move(O::ScalarMovbHigh, 1, 8, 0, 8);
+    const auto count = m::Register::physical_register({1}, {8});
+    auto shift = move(O::ShrU, 2, 64, 2, 64);
+    shift.ties = {{0, 0}};
+    shift.uses.push_back(count);
+    shift.operands.insert(shift.operands.begin(), m::RegisterOperand{count});
+    auto untied = shift;
+    untied.ties.clear();
+    auto bmi = move(O::Shrx, 2, 64, 3, 64);
+    bmi.uses.push_back(count);
+    bmi.operands.insert(bmi.operands.begin(), m::RegisterOperand{count});
+    auto replaced = move(O::Shrx, 2, 64, 0, 64);
+    replaced.uses.push_back(count);
+    replaced.operands.insert(replaced.operands.begin(), m::RegisterOperand{count});
+    auto clobber = shift;
+    clobber.clobbers.push_back(dword.defs.front());
     auto call = m::Instruction{};
     call.kind = m::InstructionKind::Call;
     return !(check("coalesced byte", byte, byte, move(O::FrameMovzbl, 0, 8, 0, 32), O::IntrinsicNoop) &&
              check("byte to another register", byte, byte, byte_again, O::SimdMovl) &&
              check("word on both arms", byte, word, word_again, O::SimdMovl) &&
              check("dword writes", signed_byte, dword, dword_self, O::IntrinsicNoop) &&
+             check("other shift", dword, dword, dword_self, O::IntrinsicNoop, {shift}) &&
+             check("other BMI2 shift", dword, dword, dword_self, O::IntrinsicNoop, {bmi}) &&
+             check("shift destination", dword, dword, dword_self, O::SimdMovl, {replaced}) &&
+             check("shift clobber", dword, dword, dword_self, O::SimdMovl, {clobber}) &&
+             check("unselected shift", dword, dword, dword_self, O::SimdMovl, {untied}) &&
              check("other address", dword, dword, dword_self, O::IntrinsicNoop,
                    {move(O::RelocLeaq, 1, 64, 2, 64)}) &&
              check("replaced by address", dword, dword, dword_self, O::SimdMovl,

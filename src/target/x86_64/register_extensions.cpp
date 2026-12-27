@@ -146,7 +146,13 @@ void transfer(const machine::Function& fn, machine::Instruction& inst, Facts& fa
     const bool address = (op == Opcode::RelocLeaq || (op == Opcode::RelocMovl && !inst.may_load)) &&
                          !inst.defs.empty() &&
                          inst.defs.front().kind == machine::RegisterKind::Physical;
-    if (inst.patch || inst.frame_effect || (!address && !explicit_simd_form(inst.opcode) &&
+    // Tied shifts (count in CL) and BMI2 shifts name their output.
+    // Keep unrelated facts, killing definitions and reservations below.
+    const bool selected_shift =
+        (!inst.ties.empty() && (op == Opcode::Shl || op == Opcode::ShrS || op == Opcode::ShrU ||
+                                op == Opcode::Rotl || op == Opcode::Rotr)) ||
+        op == Opcode::Shlx || op == Opcode::Shrx || op == Opcode::Sarx;
+    if (inst.patch || inst.frame_effect || (!address && !selected_shift && !explicit_simd_form(inst.opcode) &&
         op != Opcode::SpillSave && op != Opcode::SpillRestore &&
         op != Opcode::ScalarFoldedAnd && op != Opcode::ScalarFoldedOr && op != Opcode::ScalarFoldedXor &&
         op != Opcode::ScalarPointerLoad && op != Opcode::ScalarIndexedLoad &&
