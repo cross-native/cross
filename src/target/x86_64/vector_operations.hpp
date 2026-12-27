@@ -104,6 +104,12 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
             for (const auto& step : plan->steps) result.push_back(step.instruction);
         return result;
     }
+    if (query.floating && query.element_bits == 32 &&
+        (query.vector_bits == 128 || (query.vector_bits == 256 && subtarget.has_feature(Feature::Avx)))) {
+        const bool vex = subtarget.has_feature(Feature::Avx);
+        if (query.operation == O::SignedLanesToFloat) return {vex ? I::Vcvtdq2ps : I::Cvtdq2ps};
+        if (query.operation == O::BoundedFloatToSigned) return {vex ? I::Vcvttps2dq : I::Cvttps2dq};
+    }
     if (query.operation == O::InsertFloatLoad) {
         if (query.floating && query.element_bits == 32 && query.vector_bits == 128 &&
             subtarget.has_feature(Feature::Avx)) return {I::Vinsertps};

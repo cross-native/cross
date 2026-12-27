@@ -326,6 +326,10 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         case O::ExtractFloat: return {I::VectorDup};
         case O::InsertFloat: return {I::VectorIns};
         case O::Divide: return {I::VectorFdiv};
+        case O::SignedLanesToFloat: return {I::VectorScvtf};
+        case O::UnsignedLanesToFloat: return {I::VectorUcvtf};
+        case O::SaturatingFloatToUnsigned: return {I::VectorFcvtzu};
+        case O::SaturatingFloatToSigned:
         case O::FloatToSignedInteger: return {I::VectorFcvtzs};
         case O::FloatToUnsignedInteger: return {I::VectorFcvtzu};
         case O::Compare: return {I::VectorFcmgt};

@@ -923,6 +923,10 @@ enum class CostedVectorOperation {
     WideningMultiplySubtract,
     FloatToSignedInteger,
     FloatToUnsignedInteger,
+    // Equal-width conversions. A saturating conversion maps a NaN to
+    // zero. A bounded conversion requires a range proof in the planner.
+    SignedLanesToFloat, UnsignedLanesToFloat,
+    SaturatingFloatToSigned, SaturatingFloatToUnsigned, BoundedFloatToSigned,
     PackSignedToFloat,
     BroadcastWord,
     SplicePrevious,

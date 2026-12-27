@@ -1379,7 +1379,7 @@ auto find_contractions(const machine::Function& function, Opcode add, Opcode mul
 }
 
 struct PermutationWord {
-    enum Form { Unary, Binary, Immediate, Shift };
+    enum Form { Unary, Binary, Immediate, Shift, Convert };
     Opcode opcode;
     Form form;
 };
@@ -1896,7 +1896,9 @@ public:
             const auto word = permutation_word(InstructionCostId{static_cast<std::uint16_t>(control.high)});
             const auto src = load_vector(value_.uses[0], 0, 0, bits);
             auto dest = resident(target, bits).value_or(xmm(2, bits));
-            if (word.form == PermutationWord::Unary) {
+            if (word.form == PermutationWord::Convert) {
+                form(word.opcode, {r(src)}, r(dest)).may_trap = value_.may_trap;
+            } else if (word.form == PermutationWord::Unary) {
                 form(word.opcode, {imm(control.value), r(src)}, r(dest));
             } else if (word.form == PermutationWord::Shift) {
                 if (avx()) form(word.opcode, {imm(control.value), r(src)}, r(dest));
@@ -11057,7 +11059,8 @@ private:
                         append_fixed_clobber(inst, "xmm2", machine::i128);
                 } else inst.uses = {indices, regs[step.left]};
             } else if (op == I::Por || (permutation_word(step.instruction).form != PermutationWord::Unary &&
-                                      permutation_word(step.instruction).form != PermutationWord::Shift)) {
+                                      permutation_word(step.instruction).form != PermutationWord::Shift &&
+                                      permutation_word(step.instruction).form != PermutationWord::Convert)) {
                 inst.uses.push_back(regs[step.right]);
             }
             for (auto input : inst.uses) inst.operands.push_back(register_operand(input));
@@ -12015,6 +12018,20 @@ private:
         }
         if (value.kind == ValueKind::Cast) {
             if (auto packed = select_four_singles(value)) return *packed;
+            const auto input_type = source_->values[value.operands.front().value].type;
+            if (is_vector(hir_, value.type) && is_vector(hir_, input_type) &&
+                type_bits(hir_, *hir_.type(value.type).element) == 32 &&
+                type_bits(hir_, *hir_.type(input_type).element) == 32 &&
+                hir_.type(value.type).lanes == hir_.type(input_type).lanes &&
+                (value.cast == mir::CastOperation::SignedIntegerToFloat ||
+                 value.cast == mir::CastOperation::FloatToSignedInteger)) {
+                using O = CostedVectorOperation;
+                const auto kind = value.cast == mir::CastOperation::SignedIntegerToFloat
+                    ? O::SignedLanesToFloat : O::BoundedFloatToSigned;
+                const auto code = subtarget_.vector_operation({kind, 32, type_bits(hir_, value.type), true});
+                if (code && code->size() == 1)
+                    return lower_lane_steps(value, before, PermutationRecipe{{{code->front(), 0}}, 1});
+            }
             if (const auto slice = word_half(value)) {
                 auto instruction = target_instruction(Opcode::VwordHalf, value.location);
                 const auto source = reg(slice->first);

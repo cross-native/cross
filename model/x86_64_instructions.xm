@@ -6249,6 +6249,52 @@ instruction "cvtdq2ps" {
     writes = ["dst"];
 }
 
+instruction "vcvtdq2ps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "src:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["src"];
+    writes = ["dst"];
+}
+
+instruction "vcvtdq2ps.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvtdq2ps";
+    operands = ["dst:ymm", "src:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["src"];
+    writes = ["dst"];
+}
+
+instruction "cvttps2dq" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "src:xmm"];
+    encoding = "forms";
+    reads = ["src"];
+    writes = ["dst"];
+}
+
+instruction "vcvttps2dq" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "src:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["src"];
+    writes = ["dst"];
+}
+
+instruction "vcvttps2dq.2" {
+    architecture = "x86-64";
+    mnemonic = "vcvttps2dq";
+    operands = ["dst:ymm", "src:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["src"];
+    writes = ["dst"];
+}
+
 instruction "cvtss2sd" {
     architecture = "x86-64";
     operands = ["dst:xmm", "src:xmm"];

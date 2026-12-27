@@ -72,6 +72,12 @@ encodings:
 	kshiftlw $3, %k2, %k1
 	andnq %rax, %rbx, %rcx
 	shlxq %rax, %rbx, %rcx
+	cvtdq2ps %xmm2, %xmm3
+	vcvtdq2ps %xmm2, %xmm3
+	vcvtdq2ps %ymm2, %ymm3
+	cvttps2dq %xmm2, %xmm3
+	vcvttps2dq %xmm2, %xmm3
+	vcvttps2dq %ymm2, %ymm3
 	rorxq $7, %rax, %rbx
 	bzhiq %rax, %rbx, %rcx
 	fldl (%rsp)

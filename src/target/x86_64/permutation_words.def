@@ -3,6 +3,10 @@
 
 // Machine word, mnemonic, operand layout. The shared costs precede
 // these additions in the target's instruction table.
+SHARED_WORD(Cvtdq2ps, "cvtdq2ps", Convert)
+NEW_WORD(Vcvtdq2ps, "vcvtdq2ps", Convert)
+NEW_WORD(Cvttps2dq, "cvttps2dq", Convert)
+NEW_WORD(Vcvttps2dq, "vcvttps2dq", Convert)
 NEW_WORD(Vpunpckhbw, "vpunpckhbw", Binary)
 NEW_WORD(Vpunpcklbw, "vpunpcklbw", Binary)
 NEW_WORD(Punpckhbw, "punpckhbw", Binary)

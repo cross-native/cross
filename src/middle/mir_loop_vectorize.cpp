@@ -119,7 +119,7 @@ struct Pair {
     std::optional<ValueId> right;
 };
 
-enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Quotient, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect };
+enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Convert, Quotient, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -563,10 +563,16 @@ struct Map {
         return outputs <= 1 || outputs == writes.size();
     }
 
+    bool allow_conversion() const {
+        return !options.floating_environment.traps &&
+               exception_behavior(f, m, options.floating_environment) == floating::ExceptionBehavior::Ignore;
+    }
+
+    // Paired singles load and store converted scalar elements directly.
     bool converting(const ManagedValue& cast, bool read) const {
         const auto integer = read ? get(cast.operands[0]).type : cast.type;
         const auto real = read ? cast.type : get(cast.operands[0]).type;
-        if (m.type(real).builtin != BuiltinType::F32 || pointer_end || !options.machine_combine ||
+        if (!allow_conversion() || m.type(real).builtin != BuiltinType::F32 || pointer_end || !options.machine_combine ||
             (integer_bits(m, integer) != 8 && integer_bits(m, integer) != 16)) return false;
         const auto op = read ? (cast.cast == C::SignedIntegerToFloat ? O::LoadSignedToFloat : O::LoadUnsignedToFloat)
                              : (cast.cast == C::FloatToSignedInteger ? O::StoreFloatToSigned : O::StoreFloatToUnsigned);
@@ -679,9 +685,11 @@ struct Map {
             bytes = integer_bits(m, type) / 8;
             if (integer_bits(m, *ptr.pointee) != bytes * 8 || (v.memory_alignment && v.memory_alignment < bytes))
                 return false;
-        } else if (!fp && v.kind != K::PointerStore && !real_width(id)) {
-            bytes = integer_bits(m, v.type) / 8;
-            if (integer_bits(m, *ptr.pointee) != bytes * 8) return false;
+        } else if (v.kind != K::PointerStore) {
+            const auto floating = real_width(id);
+            bytes = (floating ? floating : integer_bits(m, v.type)) / 8;
+            if (!bytes || (floating ? m.type(*ptr.pointee).builtin != m.type(v.type).builtin
+                                   : integer_bits(m, *ptr.pointee) != bytes * 8)) return false;
         } else if (width_of(*ptr.pointee) != bits) return false;
         if (hir::layout_size(m, *ptr.pointee, target.target()) != bytes) return false;
         std::uint64_t first = 0;
@@ -979,10 +987,91 @@ struct Map {
         return true;
     }
 
+    // Only ordered comparisons with the original value in the false
+    // arm pass a NaN through to the conversion. Both bounds must be
+    // exact in the source format. A clamp in either order is equivalent.
+    struct Bounds { ValueId input; LaneOp narrow; };
+    std::optional<Bounds> float_bounds(ValueId id, unsigned need, bool sign) const {
+        if (need > 16) return {};
+        const auto limit = [&](ValueId select, bool low, int limit_value) -> std::optional<ValueId> {
+            const auto& s = get(select);
+            if (s.kind != K::Select) return {};
+            const auto& cmp = get(s.operands[0]);
+            if (cmp.kind != K::Binary) return {};
+            const auto k = s.operands[1], x = s.operands[2];
+            if (get(k).kind != K::ConstantFloating || !real_width(k)) return {};
+            const auto pattern = real_width(k) == 32
+                ? std::bit_cast<std::uint32_t>(static_cast<float>(limit_value))
+                : std::bit_cast<std::uint64_t>(static_cast<double>(limit_value));
+            if (get(k).integer != pattern) return {};
+            auto predicate = cmp.binary;
+            if (cmp.operands[0] == k && cmp.operands[1] == x) predicate = swapped_comparison(predicate);
+            else if (cmp.operands[0] != x || cmp.operands[1] != k) return {};
+            if (predicate != (low ? B::SignedLess : B::SignedGreater) &&
+                predicate != (low ? B::SignedLessEqual : B::SignedGreaterEqual)) return {};
+            return x;
+        };
+        for (bool negative : {false, true}) {
+            if (negative && !sign) continue;
+            const int lo = negative ? -(1 << (need - 1)) : 0;
+            const int hi = (1 << (need - negative)) - 1;
+            for (bool low : {false, true}) {
+                const auto inner = limit(id, low, low ? lo : hi);
+                if (!inner) continue;
+                if (const auto x = limit(*inner, !low, low ? hi : lo))
+                    return Bounds{*x, negative ? LaneOp::SaturateSigned : LaneOp::SaturateSignedToUnsigned};
+            }
+        }
+        return {};
+    }
+
+    bool convert_lanes(const ManagedValue& cast, unsigned need) {
+        if (!native() || !allow_conversion()) return false;
+        auto input = cast.operands[0];
+        const bool to_float = real_width(cast.id) != 0;
+        const auto from = to_float ? integer_bits(m, get(input).type) : real_width(input);
+        const auto integer = to_float ? from : integer_bits(m, cast.type);
+        if (!integer || integer > 32 || !from) return false;
+        O op;
+        LaneOp resize;
+        if (to_float) {
+            const bool sign = cast.cast == C::SignedIntegerToFloat;
+            // Zero extension into a wider signed lane preserves the
+            // value, including the entire range of unsigned bytes.
+            op = sign || from < need ? O::SignedLanesToFloat : O::UnsignedLanesToFloat;
+            resize = sign ? LaneOp::SignExtendLow : LaneOp::ZeroExtendLow;
+            group_bits = std::min(group_bits, from);
+        } else {
+            const bool sign = cast.cast == C::FloatToSignedInteger;
+            const auto bounds = float_bounds(input, need, sign);
+            op = sign ? O::SaturatingFloatToSigned : O::SaturatingFloatToUnsigned;
+            resize = LaneOp::TruncateLanes;
+            const auto saturating = target.vector_operation({op, from, 128, true});
+            if (saturating && !saturating->empty()) {
+                if (bounds) {
+                    input = bounds->input;
+                    resize = sign ? bounds->narrow : LaneOp::SaturateUnsigned;
+                }
+            } else {
+                // Scalar and packed truncation can have different
+                // indefinite results. Keep both bounds. For a NaN the
+                // low 8 or 16 bits of either indefinite value are zero.
+                if (!bounds) return false;
+                op = O::BoundedFloatToSigned;
+                if (bounds->narrow == LaneOp::SaturateSignedToUnsigned)
+                    resize = LaneOp::SaturateSignedToUnsigned;
+            }
+        }
+        if (!value(input, from)) return false;
+        recipes.push_back({RecipeKind::Convert, cast.id, op, false, {}, {}, input, from, 0, resize});
+        return true;
+    }
+
     bool define(ValueId id, unsigned need) {
         const auto& v = get(id);
-        const auto width = width_of(v.type);
-        if (width < need || (real_width(id) && width != need) || (need != bits && (fp || !native()))) return false;
+        const auto real = real_width(id);
+        const auto width = real ? real : integer_bits(m, v.type);
+        if (width < need || (real && width != need) || (need != bits && !native())) return false;
         const auto resize = [&](ValueId input, unsigned from, LaneOp op, unsigned shift = 0) {
             if (!native()) return false;
             if (need < bits && from > need) group_bits = std::min(group_bits, need);
@@ -999,12 +1088,15 @@ struct Map {
             recipes.push_back({RecipeKind::Read, id});
             return true;
         }
+        if (v.kind == K::Cast && (v.cast == C::SignedIntegerToFloat || v.cast == C::UnsignedIntegerToFloat ||
+                                  v.cast == C::FloatToSignedInteger || v.cast == C::FloatToUnsignedInteger))
+            return convert_lanes(v, need);
         if (need == bits && integer_flag(v)) {
             if (!condition(v.operands[0])) return false;
             recipes.push_back({RecipeKind::Flag, id, O::BitAnd});
             return true;
         }
-        if (!fp && v.kind == K::Cast && (v.cast == C::ZeroExtend || v.cast == C::SignExtend)) {
+        if (!real && v.kind == K::Cast && (v.cast == C::ZeroExtend || v.cast == C::SignExtend)) {
             const auto input = v.operands[0];
             const auto from = integer_bits(m, get(input).type);
             if (!from) return false;
@@ -1022,8 +1114,8 @@ struct Map {
         }
         // Strip views before broadcasting. The same bound can appear
         // with and without qualifiers in a comparison and its select.
-        if (v.kind == K::Cast && real_width(v.operands[0]) == real_width(id) &&
-            width_of(get(v.operands[0]).type) >= need &&
+        if (v.kind == K::Cast && real_width(v.operands[0]) == real &&
+            (real || integer_bits(m, get(v.operands[0]).type) >= need) &&
             (v.cast == C::Truncate || v.cast == C::Reinterpret ||
              v.cast == C::ZeroExtend || v.cast == C::SignExtend)) {
             if (!value(v.operands[0], need)) return false;
@@ -1037,7 +1129,7 @@ struct Map {
             recipes.push_back({RecipeKind::Induction, id, O::Add});
             return true;
         }
-        if (need == bits && !fp && !pointer_end && !countdown && v.kind == K::Binary &&
+        if (need == bits && !fp && !real && !pointer_end && !countdown && v.kind == K::Binary &&
             v.binary == B::Multiply && (v.operands[0] == index || v.operands[1] == index)) {
             const auto scale = v.operands[v.operands[0] == index];
             if (invariant(scale)) {
@@ -1055,12 +1147,26 @@ struct Map {
             recipes.push_back({RecipeKind::Read, id});
             return true;
         }
-        if (const auto match = need == bits ? pair(id) : std::nullopt) {
+        if (const auto match = !real && need == bits ? pair(id) : std::nullopt) {
             if (!value(match->left) || (match->right && !value(*match->right))) return false;
             recipes.push_back({RecipeKind::Pair, id, match->operation, false, {}, match});
             return true;
         }
         if (v.kind == K::Select) {
+            if (real && (!fp || need != bits)) {
+                const auto& cmp = get(v.operands[0]);
+                if (cmp.kind != K::Binary || !is_comparison(cmp.binary) ||
+                    real_width(cmp.operands[0]) != need || real_width(cmp.operands[1]) != need) return false;
+                if (seen.insert(key(cmp.id, need)).second) {
+                    if (!value(cmp.operands[0], need) || !value(cmp.operands[1], need)) return false;
+                    Recipe predicate{RecipeKind::Compare, cmp.id, O::Compare, false, cmp.binary};
+                    predicate.width = need;
+                    recipes.push_back(predicate);
+                }
+                if (!value(v.operands[1], need) || !value(v.operands[2], need)) return false;
+                recipes.push_back({RecipeKind::Select, id, O::Select});
+                return true;
+            }
             if (!fp && width > need) {
                 if (const auto clipped = clamp(id, need))
                     return resize(clipped->input, width_of(get(clipped->input).type), clipped->op);
@@ -1103,7 +1209,7 @@ struct Map {
             return true;
         }
         case B::SignedDivide:
-            if (!fp) return false;
+            if (!real) return false;
             op = O::Divide;
             break;
         case B::BitAnd: op = O::BitAnd; break;
@@ -1198,6 +1304,11 @@ struct Map {
             const auto next = from < to ? from * 2 : from / 2;
             Resize step{r.lane_op, next};
             if (step.op == LaneOp::SaturateSignedToUnsigned && next > to) step.op = LaneOp::SaturateSigned;
+            // A scalar narrow cast on a saturating target first
+            // converts to a word. Preserve that boundary for f64.
+            if (r.kind == RecipeKind::Convert && next == 32 && from == 64 &&
+                step.op == LaneOp::TruncateLanes)
+                step.op = r.operation == O::SaturatingFloatToSigned ? LaneOp::SaturateSigned : LaneOp::SaturateUnsigned;
             const auto supported = [&](LaneOp op) {
                 const auto code = target.vector_operation({lane_cost(op), next, width, false, false, false,
                                                            {}, false, {}, r.shift});
@@ -1309,7 +1420,7 @@ struct Map {
     // An unsigned order against 2^(n-1) only asks for the sign.
     std::optional<B> sign_test(const Recipe& r) const {
         const auto limit = get(r.source).operands[1];
-        if (fp || r.kind != RecipeKind::Compare || !constant(limit)) return {};
+        if (fp || r.kind != RecipeKind::Compare || real_width(limit) || !constant(limit)) return {};
         const auto sign = std::uint64_t{1} << (bits - 1);
         const auto x = get(limit).integer & mask(bits);
         if ((r.predicate == B::UnsignedLess && x == sign) ||
@@ -1330,7 +1441,8 @@ struct Map {
     // and the target has that minimum or maximum.
     bool extremum(const Recipe& r, unsigned width) const {
         const auto readers = uses.uses(r.source);
-        if (fp || r.kind != RecipeKind::Compare || r.predicate < B::SignedLess || readers.size() != 1 ||
+        if (fp || r.kind != RecipeKind::Compare || real_width(get(r.source).operands[0]) ||
+            r.predicate < B::SignedLess || readers.size() != 1 ||
             !readers[0].user || get(*readers[0].user).kind != K::Select || readers[0].index ||
             !operation_size(O::Extremum, width, unsigned_order(r.predicate))) return false;
         const auto& inputs = get(r.source).operands;
@@ -1407,8 +1519,9 @@ struct Map {
                     if (std::ranges::find(writes, id) == writes.end()) return false;
                     written = true;
                 } else if (v.kind == K::PointerLoad || v.kind == K::IndexedLoad) {
-                    if (block != body || (written && !records) || !seen.contains(key(id, partial || conversions.contains(id.value)
-                            ? bits : width_of(v.type))) || !stream(id))
+                    const auto read_bits = partial || conversions.contains(id.value) ? bits :
+                        real_width(id) ? real_width(id) : integer_bits(m, v.type);
+                    if (block != body || (written && !records) || !seen.contains(key(id, read_bits)) || !stream(id))
                         return false;
                 } else if (v.effect_input || v.effect_output ||
                            !(invariant(id) || v.kind == K::Unary || v.kind == K::Binary ||
@@ -1574,7 +1687,7 @@ struct Prices {
         struct Use { unsigned left{}, held{}; };
         std::unordered_map<std::uint64_t, Use> usage;
         const auto inputs = [&](const Recipe& r, auto visit) {
-            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Quotient) {
+            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert || r.kind == RecipeKind::Quotient) {
                 visit(map.key(r.input, r.from));
             } else if (r.pair) {
                 visit(r.pair->left.value);
@@ -1783,7 +1896,16 @@ struct Prices {
             const auto product = map.product_inputs.empty() ? std::nullopt :
                 target.vector_operation({O::WideningMultiply, bits, width, false});
             const bool fused = product && !product->empty();
-            if (r.kind == RecipeKind::Resize) {
+            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert) {
+                if (r.kind == RecipeKind::Convert) {
+                    const auto lane = std::max(bits, r.from);
+                    const auto cast = target.vector_operation({r.operation, lane, width, true});
+                    if (!cast || cast->empty()) return {};
+                    for (auto id : *cast) {
+                        s.work += ic * map.parts(lane) * std::max(1U, target.instruction_cost(id).issue);
+                        s.size += ic * map.parts(lane);
+                    }
+                }
                 if (fused && map.product_inputs.contains(map.key(r.source, bits))) continue;
                 if (!map.resize_steps(r, width, [&](Map::Resize step) {
                     const auto n = map.parts(step.bits);
@@ -1987,7 +2109,8 @@ struct Prices {
         for (auto r : map.recipes) {
             if (r.kind == RecipeKind::Resize && (r.lane_op == LaneOp::SaturateSigned ||
                 r.lane_op == LaneOp::SaturateSignedToUnsigned)) arithmetic += 3;
-            arithmetic += r.kind == RecipeKind::Resize || r.kind == RecipeKind::Quotient ||
+            arithmetic += r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
+                          r.kind == RecipeKind::Quotient ||
                           r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
                           r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare ||
                           r.kind == RecipeKind::IndexTest || r.kind == RecipeKind::Logic ||
@@ -2086,14 +2209,20 @@ struct Emit {
     ValueId trips{}, consumed{};
 
     hir::TypeId integer_lane(unsigned bits) const {
-        if (bits == map.bits) return lane;
+        if (bits == map.bits && !map.fp) return lane;
         return *m.builtin(bits == 8 ? BuiltinType::U8 : bits == 16 ? BuiltinType::U16 :
                           bits == 32 ? BuiltinType::U32 : BuiltinType::U64);
     }
 
+    // Qualified scalar views, including typedefs with reduced alignment,
+    // have one arithmetic lane type. Keep alignment on the stream.
+    hir::TypeId real_lane(unsigned bits) const {
+        if (map.fp && bits == map.bits) return lane;
+        return *m.builtin(bits == 32 ? BuiltinType::F32 : BuiltinType::F64);
+    }
+
     hir::TypeId element(const Recipe& r) const {
-        if (map.fp) return lane;
-        if (map.real_width(r.source)) return m.unqualified(map.get(r.source).type);
+        if (const auto bits = map.real_width(r.source)) return real_lane(bits);
         return integer_lane(map.lane_bits(r));
     }
 
@@ -2416,6 +2545,14 @@ struct Emit {
         std::vector<ValueId> inputs;
         for (unsigned j = 0; j < map.parts(r.from); ++j)
             inputs.push_back(values.at(part(r.input, j, r.from)));
+        const bool cast = r.kind == RecipeKind::Convert;
+        const bool to_float = cast && map.real_width(r.source);
+        if (cast && !to_float) {
+            const auto type = m.vector_of(integer_lane(r.from), width / r.from);
+            const auto op = r.operation == O::SaturatingFloatToUnsigned
+                ? C::FloatToUnsignedInteger : C::FloatToSignedInteger;
+            for (auto& x : inputs) x = b.cast(body, type, op, x);
+        }
         map.resize_steps(r, width, [&](Map::Resize step) {
             const auto type = m.vector_of(integer_lane(step.bits), width / step.bits);
             std::vector<ValueId> outputs;
@@ -2445,6 +2582,11 @@ struct Emit {
             inputs = std::move(outputs);
             return true;
         });
+        if (to_float) {
+            const auto type = m.vector_of(element(r), width / map.lane_bits(r));
+            const auto op = r.operation == O::SignedLanesToFloat ? C::SignedIntegerToFloat : C::UnsignedIntegerToFloat;
+            for (auto& x : inputs) x = b.cast(body, type, op, x);
+        }
         for (unsigned j = 0; j < inputs.size(); ++j) values.emplace(part(r.source, j, r.width), inputs[j]);
     }
 
@@ -2626,8 +2768,8 @@ struct Emit {
         const auto memory_type = [&](const Stream& stream) {
             // A load and its truncation can share a scalar ID. The
             // element type of the read still belongs to the stream.
-            const auto scalar = !map.fp && !map.real_width(stream.access)
-                ? integer_lane(stream.bytes * 8) : lane;
+            const auto scalar = map.get(stream.access).kind == K::PointerStore ? lane :
+                map.real_width(stream.access) ? real_lane(stream.bytes * 8) : integer_lane(stream.bytes * 8);
             return m.vector_of(scalar, s.lanes() / map.transfers(stream));
         };
         for (auto base : bases) {
@@ -2790,7 +2932,7 @@ struct Emit {
                         c.current = b.binary(body, packed, B::Add, c.current, c.step);
                     continue;
                 }
-                if (r.kind == RecipeKind::Resize) {
+                if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert) {
                     resize(body, s, values, r);
                     continue;
                 }
@@ -2884,7 +3026,10 @@ struct Emit {
                         x = b.append(body, std::move(unary));
                     } else if (r.kind == RecipeKind::Compare) {
                         const auto y = values.at(part(scalar.operands[1], j, r.width));
-                        if (const auto sign = map.sign_test(r)) {
+                        if (map.real_width(scalar.operands[0])) {
+                            const auto type = *m.builtin(map.lane_bits(r) == 32 ? BuiltinType::I32 : BuiltinType::I64);
+                            x = b.binary(body, m.vector_of(type, s.lanes() / pieces), r.predicate, x, y);
+                        } else if (const auto sign = map.sign_test(r)) {
                             const auto zero = splat(map.get(x).type, b.constant(entry, lane, 0));
                             x = b.binary(body, mask_type(s.vf), *sign, x, zero);
                         } else if (map.extremum(r, s.vf * map.bits)) {
