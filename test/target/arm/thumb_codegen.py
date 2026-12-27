@@ -87,3 +87,26 @@ if readelf := shutil.which("arm-none-eabi-readelf"):
     assert "Code alignment factor: 2" in frames and "Return address column: 14" in frames
     lines = subprocess.check_output([readelf, "--debug-dump=rawline", obj], text=True)
     assert re.search(r"Minimum Instruction Length:\s+2", lines)
+
+# The range check remains ahead of both widths. Beyond byte reach,
+# each entry is a halfword even for the first few destinations.
+text = check(source / "integer.x", "-O2")
+assert "\ttbb " in text
+text = check(source / "predication.x", "-O2")
+assert "\tite " in text and "\titttt " in text
+text = check(source / "predication.x", "-O2", "-fno-if-conversion")
+assert "\tcbz " in text and "\tcbnz " in text
+text = check(source / "predication.x", "-O2", "-fno-compare-branch-fusion")
+assert "\tcbz " not in text and "\tcbnz " not in text
+
+switch = work / "many.x"
+switch.write_text(
+    "global volatile u32 seed = 30;\n"
+    "[[noinline]] global u32 many(u32 k) { switch (k) {\n"
+    + "".join(f"case {n}: return seed + {n + 7};\n" for n in range(90))
+    + "default: return 99; } }\n"
+    "global i32 test_main() { for (u32 k = 0; k < 90; ++k)\n"
+    "    if (many(k) != k + 37) return 1; return many(99) != 99; }\n"
+)
+assert "\ttbh " in check(switch, "-Os")
+check(switch, "-O2", "-ffunction-sections", "-g")

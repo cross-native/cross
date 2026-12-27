@@ -3,6 +3,7 @@
 #include "target/arm/machine.hpp"
 #include "target/subtarget.hpp"
 
+#include "backend/native/jump_tables.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/word_selection.hpp"
 #include "backend/native/variable_locations.hpp"
@@ -601,7 +602,13 @@ void place_literals(machine::Function& f, unsigned label, bool blx, Encoding enc
             };
             const bool call = i.opcode == Op::Blx && !blx;
             const auto guard = encoding.thumb && predicate_condition(i) ? 2 : 0;
-            const int width = call ? 8 : facts().emits_word(i) ? 4 + guard : 0;
+            auto width = call ? 8 : facts().emits_word(i) ? 4 + guard : 0;
+            if (encoding.thumb) {
+                if (auto table = native::jump_table_index(i)) {
+                    i.opcode = Op::Tbh;
+                    width = 6 + 6 * static_cast<int>(f.jump_tables[*table].entries.size());
+                }
+            }
             const bool last = id == f.layout.back() && &i == &block.instructions.back();
             if (!pool.empty() && (here + width + 4 > deadline || last)) {
                 const auto resume = imm(label++);
@@ -650,6 +657,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     predicate_arms(f, cpu, options);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding);
+    if (encoding.thumb) thumb_branches(f, options);
 }
 
 } // namespace cross::arm

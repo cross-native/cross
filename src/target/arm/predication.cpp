@@ -4,6 +4,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace cross::arm {
 namespace {
@@ -178,6 +179,153 @@ void predicate_arms(machine::Function& f, const Subtarget& cpu, const CompilerOp
             jump.opcode = Op::ReturnCc;
             jump.uses.push_back(hard(lr));
         }
+    }
+}
+
+namespace {
+
+bool end_it(const Instruction& i) {
+    return i.opcode == Op::ReturnCc || std::ranges::find(i.defs, hard(apsr)) != i.defs.end();
+}
+
+// Pool insertion is already complete. Only debug anchors may separate
+// adjacent slots, and neither a PC write nor a new flag value can have
+// another slot after it.
+void it_blocks(Block& block) {
+    auto& code = block.instructions;
+    std::vector<Instruction> result;
+    std::size_t next = 0;
+    for (std::size_t n = 0; n < code.size(); ++n) {
+        if (n < next) continue;
+        const auto cc = predicate_condition(code[n]);
+        if (!cc) continue;
+        if (result.empty()) result.reserve(code.size() + 1);
+        for (; next < n; ++next) result.push_back(std::move(code[next]));
+        auto& it = result.emplace_back();
+        it.opcode = Op::It;
+        it.location = code[n].location;
+        it.inline_site = code[n].inline_site;
+        it.debug_continuation = true;
+        it.uses = {hard(apsr)};
+        for (auto k = n; k < code.size() && it.operands.size() < 4; ++k) {
+            if (anchor(code[k])) continue;
+            auto cond = predicate_condition(code[k]);
+            if (!cond || (*cond ^ *cc) > 1) break;
+            it.operands.push_back(native::immediate_operand(*cond));
+            next = k + 1;
+            if (end_it(code[k])) break;
+        }
+        for (auto k = n; k < next; ++k) result.push_back(std::move(code[k]));
+    }
+    if (result.empty()) return;
+    for (; next < code.size(); ++next) result.push_back(std::move(code[next]));
+    code.swap(result);
+}
+
+bool zero_branch(std::vector<Instruction>& code, std::size_t n) {
+    auto& branch = code[n];
+    while (n && anchor(code[n - 1])) --n;
+    if (!n || condition(branch) > Ne) return false;
+    auto& test = code[n - 1];
+    if (predicate_condition(test) || test.operands.size() != 2 || test.uses.empty() || test.uses[0].id > 7)
+        return false;
+    if (test.opcode == Op::Cmp) {
+        const auto* imm = std::get_if<machine::ImmediateOperand>(&test.operands[1]);
+        if (!imm || imm->value) return false;
+    } else if (test.opcode != Op::Tst || test.uses.size() != 2 || test.uses[0] != test.uses[1]) return false;
+    branch.opcode = condition(branch) == Eq ? Op::Cbz : Op::Cbnz;
+    branch.operands[0] = test.operands[0];
+    branch.uses = {test.uses[0]};
+    test.opcode = Op::DebugAnchor;
+    test.defs.clear();
+    test.uses.clear();
+    test.operands.clear();
+    return true;
+}
+
+// Distances are measured from the end of the function. At a dispatch,
+// 'here' excludes the table and its optional out-of-line destinations.
+// Entries are unsigned halfword counts from the PC just past TBB/TBH.
+std::int64_t table_width(const machine::Function& f, const Block& block, Instruction& i,
+                         const std::vector<std::int64_t>& positions, std::int64_t here) {
+    const auto index = std::get<machine::ImmediateOperand>(i.operands[1]).value;
+    const auto& entries = f.jump_tables[index].entries;
+    const auto count = static_cast<std::int64_t>(entries.size());
+    std::set<unsigned> stubs;
+    std::int64_t furthest = 0;
+    for (const auto id : entries) {
+        const auto dest = positions[id.value];
+        if (dest < 0 || f.blocks[id.value].cold != block.cold || here - dest + 6 * count > 131070)
+            stubs.insert(id.value);
+        else furthest = std::max(furthest, here - dest);
+    }
+    for (auto id : stubs) i.operands.push_back(native::immediate_operand(id));
+    const auto extra = 4 * static_cast<std::int64_t>(stubs.size());
+    const auto small = (count + 1) & ~std::int64_t{1};
+    if (small + extra + furthest <= 510) i.opcode = Op::Tbb;
+    // TBB/TBH uses Align(PC,4) as its table base.
+    return 6 + extra + (i.opcode == Op::Tbb ? small : count * 2);
+}
+
+} // namespace
+
+void thumb_branches(machine::Function& f, const CompilerOptions& options) {
+    std::vector<std::int64_t> positions(f.blocks.size(), -1);
+    std::int64_t here = 0;
+    // Visit successors first. Count wide forms until the assembler has
+    // chosen the narrowest legal form and relaxed local branches.
+    for (auto at = f.layout.rbegin(); at != f.layout.rend(); ++at) {
+        auto& block = f.blocks[at->value];
+        it_blocks(block);
+        auto& code = block.instructions;
+        for (auto n = code.size(); n; --n) {
+            auto& i = code[n - 1];
+            if (!facts().emits_word(i)) continue;
+            if (i.opcode == Op::Tbh) {
+                here += table_width(f, block, i, positions, here);
+                continue;
+            }
+            if (options.compare_branch_fusion && conditional(i)) {
+                const auto id = std::get<machine::BlockOperand>(i.operands[1]).target.value;
+                // CBZ is two bytes long but reads PC four bytes ahead.
+                const auto offset = here - positions[id] - 2;
+                if (positions[id] >= 0 && block.cold == f.blocks[id].cold &&
+                    offset >= 0 && offset <= 126 && zero_branch(code, n - 1)) {
+                    here += 2;
+                    continue;
+                }
+            }
+            here += i.opcode == Op::It ? 2 : i.opcode == Op::PoolWord ? 6 : 4;
+        }
+        positions[at->value] = here;
+    }
+}
+
+void verify_thumb(const machine::Function& f, Diagnostics& diagnostics) {
+    for (const auto& block : f.blocks) {
+        const Instruction* it = nullptr;
+        std::size_t slot = 0;
+        for (const auto& i : block.instructions) {
+            if (anchor(i)) continue;
+            const auto cc = predicate_condition(i);
+            if (it) {
+                if (!cc || *cc != std::get<machine::ImmediateOperand>(it->operands[slot]).value)
+                    diagnostics.error(i.location, "inconsistent Thumb IT predicate");
+                if (++slot == it->operands.size()) it = nullptr;
+                else if (end_it(i)) diagnostics.error(i.location, "Thumb IT block continues after a flag or PC write");
+            } else if (cc) diagnostics.error(i.location, "missing Thumb IT block");
+            if (i.opcode == Op::It) {
+                if (i.operands.empty() || i.operands.size() > 4)
+                    diagnostics.error(i.location, "invalid Thumb IT length");
+                else {
+                    it = &i;
+                    slot = 0;
+                }
+            }
+            if ((i.opcode == Op::Cbz || i.opcode == Op::Cbnz) && i.uses[0].id > 7)
+                diagnostics.error(i.location, "Thumb compare branch requires a low register");
+        }
+        if (it) diagnostics.error(it->location, "incomplete Thumb IT block");
     }
 }
 

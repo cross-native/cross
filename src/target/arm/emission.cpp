@@ -80,14 +80,23 @@ private:
     }
     void emit_target(const Instruction& i) override {
         const auto op = opcode(i.opcode);
-        if (encoding.thumb)
-            if (auto cc = predicate_condition(i)) line(std::string("it ") + conditions[*cc], false);
         std::string text(mnemonic(i.opcode));
         const std::string suffix(mnemonic(i.condition_predicate));
         text += suffix;
         const auto arg = [&](unsigned n) { return operand(i.operands[n]); };
         switch (op) {
         case Op::None: case Op::DebugAnchor: case Op::DebugExit: return;
+        case Op::It: {
+            const auto cc = immediate_at(i, 0);
+            for (unsigned n = 1; n < i.operands.size(); ++n)
+                text += immediate_at(i, n) == cc ? 't' : 'e';
+            line(text + " " + conditions[cc], false);
+            return;
+        }
+        case Op::Cbz: case Op::Cbnz:
+            line(text + " " + arg(0) + "," + branch_target(i.operands[1]), false);
+            return;
+        case Op::Tbb: case Op::Tbh: inline_table(i, op == Op::Tbb); return;
         case Op::Label: out_ << branch_target(i.operands[0]) << ":\n"; return;
         case Op::PoolWord: {
             if (encoding.thumb) out_ << ".p2align 2\n";
@@ -231,7 +240,30 @@ private:
         return {f.frame.has_frame_pointer ? fp : sp, f.frame.program->stack_size};
     }
     std::string local_label(std::uint64_t id) const override { return own_label("local." + std::to_string(id)); }
+    void inline_table(const Instruction& i, bool bytes) {
+        const auto index = immediate_at(i, 1);
+        const auto base = table_name(hir_, *function_, index);
+        std::map<unsigned, std::string> stubs;
+        for (std::size_t n = 2; n < i.operands.size(); ++n) {
+            if (const auto* id = std::get_if<machine::ImmediateOperand>(&i.operands[n]))
+                stubs.emplace(static_cast<unsigned>(id->value), base + ".to." + std::to_string(id->value));
+        }
+        out_ << ".p2align 2\n";
+        line(std::string(bytes ? "tbb [r15," : "tbh [r15,") + name(i.uses[0]) + (bytes ? "]" : ",lsl #1]"), false);
+        out_ << base << ":\n";
+        for (auto id : function_->jump_tables[index].entries) {
+            const auto it = stubs.find(id.value);
+            out_ << (bytes ? "\t.byte (" : "\t.short (") << (it == stubs.end() ? block_label(id) : it->second)
+                 << "-" << base << ")/2\n";
+        }
+        if (bytes) out_ << ".p2align 1\n";
+        for (const auto& [id, label] : stubs) {
+            out_ << label << ":\n";
+            line("b " + block_label({id}));
+        }
+    }
     void emit_jump_table(const machine::Function& f, std::size_t index) override {
+        if (encoding.table_branch(f.jump_tables[index].entries.size())) return;
         out_ << ".p2align 2\n" << table_name(hir_, f, index) << ":\n";
         for (const auto entry : f.jump_tables[index].entries)
             out_ << "\t.long " << block_label(entry) << (encoding.thumb ? "+1" : "") << '\n';

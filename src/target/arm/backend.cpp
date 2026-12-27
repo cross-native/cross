@@ -18,7 +18,12 @@ using machine::InstructionKind;
 using native::register_operand;
 using native::immediate_operand;
 
-constexpr native::JumpTableCosts costs{{2, 8}, {9, 24}, {2, 8}, {1, 4}, {1, 4}, {5, 12}, {2, 8}, 4, 4};
+native::JumpTableCosts costs(const Subtarget& cpu) {
+    // A Thumb dispatch loads its unsigned halfword offset relative to PC.
+    // Layout can still shrink that to a byte for near destinations.
+    if (Encoding(cpu).thumb) return {{2, 4}, {6, 10}, {2, 4}, {1, 4}, {1, 2}, {5, 12}, {2, 8}, 2, 2};
+    return {{2, 8}, {9, 24}, {2, 8}, {1, 4}, {1, 4}, {5, 12}, {2, 8}, 4, 4};
+}
 
 std::optional<native::EqualityBranch> equality_branch(const machine::Block& block) {
     const auto& code = block.instructions;
@@ -77,6 +82,13 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
         check.uses = {hard(apsr)};
         check.operands = {immediate_operand(Cs)};
         block = &native::checked_dispatch(f, head, table, destinations, std::move(check));
+    }
+    if (encoding.table_branch(table.entries.size())) {
+        jump.uses = {key};
+        jump.operands = {register_operand(key), immediate_operand(index)};
+        for (auto id : destinations) jump.operands.push_back(native::block_operand(id.value));
+        block->instructions.push_back(std::move(jump));
+        return;
     }
     machine::SymbolOperand symbol;
     symbol.name = table_name(module, f, index);
@@ -296,14 +308,15 @@ void optimize(native::FunctionLowering& lowering) {
         if (!options.jump_tables || lowering.entity.naked) return false;
         native::JumpTablePolicy policy;
         policy.goal = options.optimize_for;
-        policy.costs = costs;
+        policy.costs = costs(lowering.subtarget);
         policy.equality_branch = equality_branch;
         policy.is_phi = phi;
         policy.is_addressable = [&](auto id) {
             return std::ranges::any_of(f.labels, [&](const auto& label) { return label.block == id; });
         };
         if (!native::form_jump_tables(f, policy)) return false;
-        for (std::size_t n = 0; n < f.blocks.size(); ++n) {
+        const auto count = f.blocks.size();
+        for (std::size_t n = 0; n < count; ++n) {
             auto& block = f.blocks[n];
             if (block.instructions.empty()) continue;
             if (auto index = native::jump_table_index(block.instructions.back()))
@@ -387,8 +400,8 @@ public:
             return name(hard(id.value, mode.bits));
         }};
     }
-    native::JumpTableCosts dispatch_costs(const Subtarget&, const CompilerOptions&, unsigned) const override {
-        return costs;
+    native::JumpTableCosts dispatch_costs(const Subtarget& cpu, const CompilerOptions&, unsigned) const override {
+        return costs(cpu);
     }
     void format_directives(std::string& text, const Subtarget& cpu) const override {
         // GNU ARM uses @ for comments and % for ELF directive arguments.
@@ -546,6 +559,7 @@ private:
         for (const auto& f : module.functions) {
             if (!f.frame.finalized || !f.frame.program || f.frame.program->stack_pointer != hard(sp))
                 diagnostics.error(f.location, "ARM frame must use r13");
+            if (encoding.thumb) verify_thumb(f, diagnostics);
             for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
                 const auto op = opcode(i.opcode);
                 if (op == Op::Rsc && !encoding.reverse_carry())

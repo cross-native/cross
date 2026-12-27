@@ -29,6 +29,10 @@ struct Encoding {
     bool shift_operand(bool by_register) const { return !thumb || !by_register; }
     bool reverse_carry() const { return !thumb; }
 
+    // Leave room for one branch per destination beyond the inline
+    // table, even if every case precedes its dispatch.
+    bool table_branch(std::size_t entries) const { return thumb && entries <= 131070 / 6; }
+
     static bool extra(Op op) {
         return op == Op::Ldrh || op == Op::Ldrsb || op == Op::Ldrsh || op == Op::Strh;
     }

@@ -27,6 +27,8 @@ std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, cons
 bool frame(native::FunctionLowering& lowering);
 bool fold_operands(machine::Function&, const Subtarget&);
 std::optional<unsigned> predicate_condition(const machine::Instruction&);
+void thumb_branches(machine::Function&, const CompilerOptions&);
+void verify_thumb(const machine::Function&, Diagnostics&);
 void predicate_arms(machine::Function&, const Subtarget&, const CompilerOptions&);
 void final_words(machine::Function&, const Subtarget&, const CompilerOptions&, Diagnostics&);
 mir::ManagedAssembly emit(const machine::Module&, const hir::Module&, const Subtarget&, const CompilerOptions&,

@@ -104,11 +104,21 @@ atomic operations except for signal fences. Use `-g` for DWARF
 debugging information and `-fasynchronous-unwind-tables` for call-frame
 information.
 
-With `-fif-conversion`, the compiler can guard short A32 sequences,
+With `-fif-conversion`, the compiler can guard short ARM sequences,
 comparisons and returns with condition codes. It weighs the work on the
 skipped path against the tuned CPU's `branch-penalty` and gives additional
 weight to instructions saved when optimizing for size. An explicit
 `-fif-conversion-limit` also caps the number of guarded instructions.
+In Thumb state, the compiler groups up to four instructions with the
+same or opposite conditions under one `it`. A branch or a change to the
+condition flags ends the group. With `-fcompare-branch-fusion`, short
+forward tests of a low register against zero can use `cbz` or `cbnz`.
+
+For a dense switch in Thumb state, the range check can lead to `tbb`
+or `tbh`. Table entries count halfwords from the end of the instruction.
+The compiler uses a byte per entry if every destination is in reach,
+or two bytes per entry for longer distances. A backward destination
+needs a forward entry that branches to it.
 
 With `-fmachine-combine`, arithmetic, logical and comparison instructions
 can take a shifted register directly. ARMv6 also supports extending a byte
