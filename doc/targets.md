@@ -109,10 +109,17 @@ comparisons and returns with condition codes. It weighs the work on the
 skipped path against the tuned CPU's `branch-penalty` and gives additional
 weight to instructions saved when optimizing for size. An explicit
 `-fif-conversion-limit` also caps the number of guarded instructions.
+
 In Thumb state, the compiler groups up to four instructions with the
 same or opposite conditions under one `it`. A branch or a change to the
 condition flags ends the group. With `-fcompare-branch-fusion`, short
 forward tests of a low register against zero can use `cbz` or `cbnz`.
+
+The allocator prefers r0–r7 for operands that can use a 16-bit
+encoding. At `-Os` and `-Oz` the estimated saving counts against
+copy and register-save bytes. At speed it breaks ties. When condition
+flags are dead, the compiler can select a short instruction that sets
+them. In an `it` block the corresponding narrow form preserves them.
 
 For a dense switch in Thumb state, the range check can lead to `tbb`
 or `tbh`. Table entries count halfwords from the end of the instruction.

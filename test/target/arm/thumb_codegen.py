@@ -49,6 +49,13 @@ def assembly(*flags):
     return subprocess.check_output([cc, *target, *flags, "-O2", "-S", source / "integer.x", "-o", "-"])
 
 
+# Plain assembly starts in the selected state too. This source has
+# no directive that would override the command line.
+plain = work / "plain.s"
+plain.write_text(".syntax unified\n.text\n.global test_main\n.type test_main,%function\n"
+                 "test_main:\n  movs.n r0,#0\n  bx r14\n")
+run(assembler, *target, "-mthumb", plain, "-o", work / "plain.o")
+execute(work / "plain.o")
 assert assembly() == assembly("-mthumb", "-marm")
 assert assembly("-mthumb") == assembly("-marm", "-mthumb")
 for cpu in ("arm7tdmi", "armv6k", "armv6t2"):
@@ -110,3 +117,14 @@ switch.write_text(
 )
 assert "\ttbh " in check(switch, "-Os")
 check(switch, "-O2", "-ffunction-sections", "-g")
+
+# Five halfwords including the return. The low-half add in carry
+# supplies C to the high half before the logical operation.
+for level in ("-O2", "-Os", "-Oz"):
+    text = check(source / "thumb_narrow.x", level)
+    body = text.split("\ncompact:")[1].split(".size")[0]
+    assert all("\t" + op + " " in body for op in ("adds", "eors", "muls", "lsrs"))
+    if readelf:
+        symbols = subprocess.check_output([readelf, "-Ws", work / "test.o"], text=True)
+        assert re.search(r"\s10 FUNC\s+GLOBAL.* compact$", symbols, re.MULTILINE)
+    check(source / "thumb_narrow.x", level, "-g", "-ffixed-r2", "-ffixed-r3", "-ffixed-r4")

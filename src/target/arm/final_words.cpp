@@ -657,7 +657,10 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     predicate_arms(f, cpu, options);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding);
-    if (encoding.thumb) thumb_branches(f, options);
+    if (encoding.thumb) {
+        thumb_branches(f, options);
+        if (options.peephole2) narrow_words(f);
+    }
 }
 
 } // namespace cross::arm

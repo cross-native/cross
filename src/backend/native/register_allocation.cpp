@@ -2219,8 +2219,15 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
                     save += policy.save_cost ? policy.save_cost(saves, static_cast<std::uint16_t>(unit)) : 1;
                 }
             });
+            // At size the target prices copies, saves and the form
+            // selected by this register in bytes. At speed the form
+            // only distinguishes otherwise equivalent colors.
+            const auto encoding = policy.encoding_cost ? policy.encoding_cost(id, color) : 0U;
+            const auto move = policy.copy_move_bytes ? policy.copy_move_bytes(id) : 0U;
+            const auto bytes = move ? (backedge_cost + !tied) * move + affinity_cost * move / 2 +
+                                       save + encoding : 0;
             return std::tuple{!allowed, split, -static_cast<std::int64_t>(endpoint_rank(value, color.first)),
-                              !tied, partner_splits, affinity_cost, backedge_cost, save};
+                              bytes, !tied, partner_splits, affinity_cost, backedge_cost, save, encoding};
         };
         using Rank = decltype(rank(RegisterCandidate{}));
         std::optional<std::pair<RegisterCandidate, Rank>> best;

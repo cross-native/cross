@@ -235,7 +235,163 @@ public:
     }
 };
 
+// Describe the register restrictions once, both before coloring and
+// when choosing the flag effect of the final physical instruction.
+enum class Tie { None, Left, Either, Multiply };
+struct Narrow {
+    Op flags = Op::None;
+    Tie tie = Tie::None;
+};
+
+std::optional<Narrow> narrow(const Instruction& i) {
+    const auto op = opcode(i.opcode);
+    const auto imm = immediate(i);
+    const auto count = i.operands.size();
+    if (op >= Op::Ldr && op <= Op::Strh) {
+        const unsigned base = i.may_store ? 1 : 0;
+        if (count == base + 1 && std::holds_alternative<machine::StackSlotOperand>(i.operands[base]))
+            return Narrow{};
+        if (count != base + 2) return {};
+        if (!imm) return Narrow{}; // Unscaled register index.
+        if (op == Op::Ldrsh || op == Op::Ldrsb) return {};
+        const unsigned bytes = op == Op::Ldr || op == Op::Str ? 4 : op == Op::Ldrh || op == Op::Strh ? 2 : 1;
+        if (*imm % bytes == 0 && *imm < 32 * bytes) return Narrow{};
+        return {};
+    }
+    switch (op) {
+    case Op::Select: case Op::Boolean: case Op::Literal: case Op::Rev: case Op::Rev16:
+        return Narrow{};
+    case Op::Uxtb: case Op::Uxth: case Op::Sxtb: case Op::Sxth:
+        if (count == 1) return Narrow{};
+        break;
+    case Op::Cmp:
+        if (count == 2 && imm && *imm < 256) return Narrow{};
+        break;
+    case Op::Tst: case Op::Cmn:
+        if (count == 2 && !imm) return Narrow{};
+        break;
+    case Op::Mov: case Op::Movs:
+        if (count == 1 && imm && *imm < 256) return Narrow{Op::Movs};
+        if (count == 3 && imm && std::get<machine::ImmediateOperand>(i.operands[1]).value != static_cast<unsigned>(Op::Ror))
+            return Narrow{Op::Movs};
+        break;
+    case Op::Mvn:
+        if (count == 1 && !imm) return Narrow{Op::Mvns};
+        break;
+    case Op::Rsb: case Op::Rsbs:
+        if (count == 2 && imm == 0) return Narrow{Op::Rsbs};
+        break;
+    case Op::Add: case Op::Adds: case Op::Sub: case Op::Subs:
+        if (count == 2 && (!imm || *imm < 256))
+            return Narrow{op == Op::Add || op == Op::Adds ? Op::Adds : Op::Subs,
+                          imm && *imm >= 8 ? Tie::Left : Tie::None};
+        break;
+    case Op::Lsl: case Op::Lsr: case Op::Asr:
+        return Narrow{op == Op::Lsl ? Op::Lsls : op == Op::Lsr ? Op::Lsrs : Op::Asrs, imm ? Tie::None : Tie::Left};
+    default:
+        if (count != 2 || imm) break;
+        switch (op) {
+        case Op::Adc: return Narrow{Op::Adcs, Tie::Either};
+        case Op::Sbc: return Narrow{Op::Sbcs, Tie::Left};
+        case Op::Ror: return Narrow{Op::Rors, Tie::Left};
+        case Op::And: case Op::Ands: return Narrow{Op::Ands, Tie::Either};
+        case Op::Orr: case Op::Orrs: return Narrow{Op::Orrs, Tie::Either};
+        case Op::Eor: case Op::Eors: return Narrow{Op::Eors, Tie::Either};
+        case Op::Bic: return Narrow{Op::Bics, Tie::Left};
+        case Op::Mul: return Narrow{Op::Muls, Tie::Multiply};
+        default: break;
+        }
+    }
+    return {};
+}
+
+bool low_operands(const Instruction& i) {
+    const auto low = [](Register r) { return virt(r) || r.id < 8 || r.id == apsr; };
+    return std::ranges::all_of(i.defs, low) && std::ranges::all_of(i.uses, low);
+}
+
+void shorten(Instruction& i, bool live) {
+    auto form = narrow(i);
+    if (!form || form->flags == Op::None || i.defs.empty()) return;
+    const auto dest = i.defs.front();
+    const auto exchange = [&] {
+        std::swap(i.operands[0], i.operands[1]);
+        std::swap(i.uses[0], i.uses[1]);
+    };
+    // The high-register ADD preserves flags even outside IT.
+    if (i.opcode == Op::Add && !immediate(i)) {
+        if (i.uses[0] == dest) return;
+        if (i.uses[1] == dest) {
+            exchange();
+            return;
+        }
+    }
+    if (form->tie != Tie::None) {
+        const unsigned at = form->tie == Tie::Multiply ? 1 : 0;
+        if (i.uses[at] != dest) {
+            if (form->tie == Tie::Left || i.uses[1 - at] != dest) return;
+            exchange();
+        }
+    }
+    if (live || predicate_condition(i) || !low_operands(i) || i.opcode == form->flags) return;
+    i.opcode = form->flags;
+    i.defs.push_back(hard(apsr));
+}
+
 } // namespace
+
+void prefer_narrow(native::AllocationPolicy& policy, const machine::Function& f, OptimizationGoal goal) {
+    std::vector<unsigned> bytes(f.virtual_registers.size());
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions) {
+        if (!narrow(i) || !low_operands(i)) continue;
+        for (auto r : i.defs) if (virt(r)) bytes[r.id] += 2;
+        for (auto r : i.uses) if (virt(r)) bytes[r.id] += 2;
+    }
+    policy.encoding_cost = [bytes = std::move(bytes)](std::uint32_t id, native::RegisterCandidate color) {
+        return color.first >= 8 && color.first < pc && id < bytes.size() ? bytes[id] : 0U;
+    };
+    policy.preferred_uses = [cursor = std::move(policy.preferred_uses)](const Instruction& i) -> std::vector<std::size_t> {
+        if (auto form = narrow(i); form && form->tie != Tie::None && low_operands(i)) {
+            if (form->tie == Tie::Left) return {0};
+            return {0, 1};
+        }
+        return cursor(i);
+    };
+    if (goal != OptimizationGoal::Size && goal != OptimizationGoal::MinimumSize) return;
+    policy.copy_move_bytes = [&f](std::uint32_t id) {
+        return id < f.virtual_register_classes.size() &&
+               f.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer ? 2U : 0U;
+    };
+    policy.save_cost = [](const native::DenseSet& saves, std::uint16_t unit) {
+        if (unit >= pc) return 1U;
+        // A new list needs PUSH and POP. Later saves only cost bytes
+        // when a high register forces both lists to grow.
+        bool any = false;
+        for (unsigned r = 4; r < sp; ++r) {
+            if (!saves.contains(r)) continue;
+            if (r >= 8) return 0U;
+            any = true;
+        }
+        return (any ? 0U : 4U) + (unit >= 8 && unit != lr ? 4U : 0U);
+    };
+}
+
+void narrow_words(machine::Function& f) {
+    // Predication can carry flags through a fallthrough block boundary.
+    // Walk the final layout, ignoring zero-width debug records. A
+    // conditional definition still needs the old flags on its other path.
+    bool live = false;
+    for (auto at = f.layout.rbegin(); at != f.layout.rend(); ++at) {
+        auto& code = f.blocks[at->value].instructions;
+        for (auto it = code.rbegin(); it != code.rend(); ++it) {
+            auto& i = *it;
+            if (!facts().emits_word(i)) continue;
+            shorten(i, live);
+            if (std::ranges::find(i.defs, hard(apsr)) != i.defs.end()) live = false;
+            if (std::ranges::find(i.uses, hard(apsr)) != i.uses.end()) live = true;
+        }
+    }
+}
 
 bool fold_operands(machine::Function& f, const Subtarget& cpu) {
     Operands forms(f, cpu);

@@ -59,7 +59,9 @@ private:
             } else if (op == "ldrd") take();
             take();
             if (op == "umull" || op == "smull" || op == "ldrexd" || (op == "vmov" && args.starts_with("r") && args.find(",d") != args.npos)) take();
-            if (op == "adds" || op == "subs" || op == "rsbs" || op == "ands" || op == "orrs" || op == "eors" || op == "movs")
+            if (op == "adds" || op == "subs" || op == "rsbs" || op == "ands" || op == "orrs" || op == "eors" ||
+                op == "movs" || op == "mvns" || op == "adcs" || op == "sbcs" || op == "bics" || op == "lsls" ||
+                op == "lsrs" || op == "asrs" || op == "rors" || op == "muls")
                 writes.insert(apsr);
         }
         return writes;

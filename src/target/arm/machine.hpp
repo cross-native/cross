@@ -3,6 +3,7 @@
 #pragma once
 
 #include "backend/native/function_backend.hpp"
+#include "backend/native/register_allocation.hpp"
 #include "target/arm/encoding.hpp"
 
 namespace cross::arm {
@@ -25,6 +26,8 @@ native::RegisterFile register_file(const Subtarget&, const CompilerOptions&, con
 std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, const hir::Module&, const Subtarget&,
                                              const CompilerOptions&, Diagnostics&);
 bool frame(native::FunctionLowering& lowering);
+void prefer_narrow(native::AllocationPolicy&, const machine::Function&, OptimizationGoal);
+void narrow_words(machine::Function&);
 bool fold_operands(machine::Function&, const Subtarget&);
 std::optional<unsigned> predicate_condition(const machine::Instruction&);
 void thumb_branches(machine::Function&, const CompilerOptions&);

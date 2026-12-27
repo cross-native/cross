@@ -10262,7 +10262,8 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/interop.py" $<TARGET_FILE:cross_cc>
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/interop")
     set_tests_properties(cross_arm_interop PROPERTIES SKIP_RETURN_CODE 77
-        LABELS "arch.arm;isa.a32;abi.aapcs;abi.aapcs_vfp;feature.abi;feature.records;check.runtime")
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "arch.arm;isa.a32;isa.t32;abi.aapcs;abi.aapcs_vfp;feature.abi;feature.records;check.runtime")
     foreach(case armv6k-O0 armv7-O2 armv7-Os)
         string(REGEX MATCH "^(.*)-(O.)$" match "${case}")
         add_test(NAME cross_arm_programs_${case}

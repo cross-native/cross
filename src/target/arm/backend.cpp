@@ -489,6 +489,8 @@ private:
                     bases[i.uses[0].id]) return {0};
                 return {};
             };
+            if (Encoding(lowering.subtarget).thumb && !lowering.entity.naked)
+                prefer_narrow(policy, f, options.optimize_for);
         }
         policy.call_split = [speed](const native::CallSplitCosts& c) {
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
