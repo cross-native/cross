@@ -304,6 +304,19 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
     return result;
 }
 
+bool calling_dispatch(const machine::Function& f) {
+    if (f.jump_tables.empty()) return false;
+    native::DenseSet handlers(f.blocks.size());
+    for (const auto& table : f.jump_tables)
+        for (auto id : table.entries) handlers.insert(id.value);
+    for (const auto& block : f.blocks) {
+        if (!handlers.contains(block.id.value)) continue;
+        for (const auto& i : block.instructions)
+            if (i.kind == InstructionKind::Call && !i.must_tail && !i.tail_transfer) return true;
+    }
+    return false;
+}
+
 class Backend final : public native::FunctionBackend {
 public:
     Backend() : FunctionBackend(facts()) {}
@@ -379,6 +392,9 @@ private:
         };
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
         policy.keep_region_reloads = speed;
+        // The state shared by the arms of a switch can stay live across
+        // hundreds of instructions while being read on every iteration.
+        policy.prioritize_spill_cost = options.register_allocation && !lowering.entity.naked && calling_dispatch(f);
         policy.call_split = [speed](const native::CallSplitCosts& c) {
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };

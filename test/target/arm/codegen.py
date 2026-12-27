@@ -46,6 +46,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         if level in ("-O2", "-Os"):
             check(target, cpu, source.parents[1] / "backend/native/join_words.x", level)
             assert "orr " not in (work / "plain.s").read_text().split("combine:")[0]
+            check(target, cpu, source / "dispatch.x", level)
+            dispatch = (work / "plain.s").read_text().split("\ndispatch:")[1].split(".size")[0]
+            assert ".jump.table." in dispatch and dispatch.count("[r13") <= 2
             check(target, cpu, source / "operands.x", level)
             text = (work / "plain.s").read_text()
 

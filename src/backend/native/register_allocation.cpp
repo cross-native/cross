@@ -2129,6 +2129,10 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         if (x.dispatch_base != y.dispatch_base) return x.dispatch_base;
         if (!benefit.empty() && benefit[a] != benefit[b]) return benefit[a] > benefit[b];
         if (!traffic.empty() && traffic[a] != traffic[b]) return traffic[a] > traffic[b];
+        // A dispatch can span all the handlers in a loop. Its hot
+        // state is expensive to spill even when its lifetime is long.
+        if (policy.prioritize_spill_cost && x.spill_cost != y.spill_cost)
+            return x.spill_cost > y.spill_cost;
         const auto wx = static_cast<long double>(x.weight) / static_cast<long double>(x.length + 1);
         const auto wy = static_cast<long double>(y.weight) / static_cast<long double>(y.length + 1);
         return wx != wy ? wx > wy : x.neighbors.size() > y.neighbors.size();
