@@ -229,7 +229,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
         }
     }
     if (debug_) {
-        debug_->begin_function(function.source);
+        debug_->begin_function(function.source, function.debug_fragments);
         debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
             const auto* abi = abi_model(callee.abi, subtarget_.target());
             auto layout = abi ? classify_function(hir_, callee, subtarget_, *abi) : std::nullopt;

@@ -98,7 +98,7 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
         const auto unit = facts_.unit(piece->location.reg);
         if (!unit) return {};
         return hard_register(*unit, piece->carrier_bits);
-    });
+    }, &vector_parts_);
     for (const auto& label : source.labels) function.labels.push_back({label.label, {label.block.value}});
     expose_indirect_phi_edges();
     complete();

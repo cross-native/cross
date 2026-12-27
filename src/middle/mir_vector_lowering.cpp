@@ -526,6 +526,33 @@ private:
     std::unordered_map<std::uint32_t, ValueId> positions_;
 };
 
+// The regular scalar promotion pass does not bind vector assignments.
+// Record them before forwarding removes the stores, including on targets
+// whose selector keeps the value in multiple registers.
+void bind_vector_stores(ManagedFunction& f, const hir::Module& m, const Subtarget& target) {
+    std::unordered_map<std::uint32_t, DebugVariableId> cells;
+    for (std::uint32_t i = 0; i < f.debug_variables.size(); ++i) {
+        const auto& variable = f.debug_variables[i];
+        if (!variable.slot || !fixed(m, variable.type) || split(m, target, variable.type)) continue;
+        const auto& slot = f.slots[variable.slot->value];
+        if (!slot.address_taken && !slot.is_volatile && !slot.physical_location)
+            cells.emplace(slot.id.value, DebugVariableId{i});
+    }
+    if (cells.empty()) return;
+    for (const auto& block : f.blocks) {
+        for (const auto id : block.values) {
+            const auto& v = f.values[id.value];
+            if (!v.slot || (v.kind != K::Store && v.kind != K::LifetimeStart)) continue;
+            const auto it = cells.find(v.slot->value);
+            if (it == cells.end()) continue;
+            DebugBinding binding{it->second, {}, block.id, {id}, {}};
+            if (v.kind == K::Store) binding.value = v.operands.front();
+            f.debug_bindings.push_back(std::move(binding));
+        }
+    }
+    refresh_debug_bindings(f);
+}
+
 } // namespace
 
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
@@ -533,6 +560,8 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
     const auto needs_lowering = [&](const ManagedFunction& f) {
         return std::ranges::any_of(f.values, [&](const auto& v) { return split(module, subtarget, v.type); });
     };
+    if (options.tree_copy_prop && !function.debug_variables.empty())
+        bind_vector_stores(function, module, subtarget);
     if (!needs_lowering(function)) return;
     // Preserve expressions that the selector already narrows to its own
     // shapes. With wider results, narrow before choosing the part widths.

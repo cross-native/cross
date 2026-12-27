@@ -85,10 +85,19 @@ def check_locations(cc, arch, flags, tests, directory):
             depth = rows[max(row for row in rows if row <= pc)]
             assert depth > rows[low] and -depth <= int(offset) < 0, (hex(pc), offset, rows)
 
-    if arch == "x86_64":
-        product = variables("middle/fixed_vectors.x", opts)["product"]
-        assert any(line.count("DW_OP_piece 0x4") == 3 and line.count("DW_OP_reg") == 3
-                   for line in product.splitlines()), product
+    vectors = variables("middle/fixed_vectors.x", opts)
+    if arch == "aarch64":
+        partial = vectors["partial"]
+        assert any("DW_OP_piece 0x10" in line and "DW_OP_piece 0xc" in line and
+                   line.count("DW_OP_reg") == 2 for line in partial.splitlines()), partial
+    else:
+        product = vectors["product"]
+        # Scheduling can consume the first product before the last
+        # register becomes available. Check each piece over its own range.
+        locations = [line.split("DW_OP_piece 0x4") for line in product.splitlines()
+                     if line.count("DW_OP_piece 0x4") == 3]
+        for i in range(3):
+            assert any("DW_OP_reg" in row[i] for row in locations), product
 
     source = "backend/native/debug_invariance.x"
     if arch == "mips":

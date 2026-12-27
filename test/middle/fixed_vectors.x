@@ -3,6 +3,7 @@
 
 typedef u8 bytes [[vector_size(32)]];
 typedef u8 tail [[ext_vector_type(17)]];
+typedef i32 seven [[ext_vector_type(7)]];
 typedef i32 three [[ext_vector_type(3)]];
 typedef u8 octets [[ext_vector_type(12)]];
 union image { three lanes; octets raw; };
@@ -18,6 +19,11 @@ typedef i64 quads [[vector_size(16)]];
 global i32 dot(const three *a, const three *b, u32 i) {
     three product = *a * *b;
     return product[i] + product[1];
+}
+
+global i32 sum(const seven *a, const seven *b, u32 i) {
+    seven partial = *a + *b;
+    return partial[i] + partial[0];
 }
 
 [[noinline]] static void multiply(tail *dst, const tail *a, const tail *b) {

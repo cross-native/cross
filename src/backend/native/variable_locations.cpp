@@ -185,7 +185,8 @@ void DebugBindingSelection::mark(std::vector<machine::Instruction>& instructions
 void DebugBindingSelection::finish(
     const hir::Module& module, const TargetInfo& target,
     const std::function<std::optional<machine::Register>(mir::ValueId)>& reg,
-    const std::function<std::optional<machine::Register>(unsigned, std::uint64_t)>& entry) {
+    const std::function<std::optional<machine::Register>(unsigned, std::uint64_t)>& entry,
+    const VectorParts* vector_parts) {
     if (!active_) return;
     // What holds each bound MIR value in the machine code.
     std::unordered_map<std::uint64_t, std::optional<machine::DebugValue>> holders;
@@ -235,8 +236,9 @@ void DebugBindingSelection::finish(
             entry_registers[index] = entry(index, (module.address_bits + 7U) / 8U);
         }
     }
+    std::unordered_map<std::uint32_t, std::uint32_t> fragments;
     for (const auto& state : states_) {
-        std::vector<machine::DebugValue> values;
+        std::vector<machine::DebugValue> values, pieces;
         for (std::uint32_t variable = 0; variable < state.size(); ++variable) {
             const auto& declared = source_.debug_variables[variable];
             if (declared.output_channel && returns_parameter_cell(entity, *declared.parameter)) continue;
@@ -256,6 +258,40 @@ void DebugBindingSelection::finish(
                 }
             }
             if (state[variable].kind != Held::Kind::Value) continue;
+            // A selector may itself keep a vector in registers, including
+            // a partial last register. Use the same byte ranges as MIR.
+            if (vector_parts && !vector_parts->empty()) {
+                const auto id = state[variable].value.value;
+                const auto at = vector_parts->find(id);
+                if (at != vector_parts->end() && !at->second.empty() &&
+                    source_.values[id].type == declared.type) {
+                    const auto& regs = at->second;
+                    if (regs.size() == 1) {
+                        machine::DebugValue binding;
+                        binding.variable = variable;
+                        binding.value = regs.front();
+                        values.push_back(binding);
+                        continue;
+                    }
+                    const auto first = static_cast<std::uint32_t>(
+                        source_.debug_variables.size() + target_.debug_fragments.size());
+                    const auto [it, inserted] = fragments.emplace(variable, first);
+                    const auto bytes = type_bits(module, declared.type) / 8;
+                    const auto parent = declared.fragment.value_or(mir::DebugFragment{{variable}, 0, bytes});
+                    unsigned offset = 0;
+                    for (unsigned i = 0; i < regs.size() && offset < bytes; ++i) {
+                        const auto size = std::min(bytes - offset, regs[i].mode.bits / 8U);
+                        if (inserted)
+                            target_.debug_fragments.push_back({parent.variable, parent.offset + offset, size});
+                        machine::DebugValue piece;
+                        piece.variable = it->second + i;
+                        piece.value = regs[i];
+                        pieces.push_back(piece);
+                        offset += size;
+                    }
+                    continue;
+                }
+            }
             // A narrow load can be shared by the old wide variable and
             // its truncation. Only the latter still has a matching size.
             const auto key = (std::uint64_t{declared.type.value} << 32) | state[variable].value.value;
@@ -270,6 +306,10 @@ void DebugBindingSelection::finish(
                 !source.parameter_byte_offset && !source.parameter_fields && !source.parameter_unused)
                 value.entry_register = entry_registers[source.parameter_index];
             if (found->second || value.entry_register) values.push_back(value);
+        }
+        if (!pieces.empty()) {
+            std::ranges::sort(pieces, {}, &machine::DebugValue::variable);
+            values.insert(values.end(), pieces.begin(), pieces.end());
         }
         target_.debug_states.push_back(std::move(values));
     }
