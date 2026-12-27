@@ -22,6 +22,21 @@ float external_single(double x, float y) {
     return ((Double){x}).u == 0xbff0000000000001ULL ? y : 0;
 }
 
+double cross_variadic(int tag, ...);
+
+double external_variadic(int tag, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, tag);
+    Double d = {__builtin_va_arg(args, double)};
+    Double c = {__builtin_va_arg(args, double)};
+    Double b = {__builtin_va_arg(args, double)};
+    Double a = {__builtin_va_arg(args, double)};
+    __builtin_va_end(args);
+    if (tag != 37 || d.u != 0x4012000000000000ULL || c.u != 0x400e000000000000ULL ||
+        b.u != 0x4004000000000000ULL) return 0;
+    return a.f;
+}
+
 #if defined(C_QUAD)
 typedef union { long double value; unsigned long long words[2]; } Quad;
 enum { high = __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ };
@@ -46,6 +61,8 @@ int run(void) {
     if (((Double){d}).u != 0xbfe0000000000001ULL) return 31;
     float s = cross_single(-0x1.0000000000001p0, 1.25f);
     if (((Single){s}).u != 0x3fe00000) return 32;
+    d = cross_variadic(37, 1.25, 2.5, 3.75, 4.5);
+    if (((Double){d}).u != 0x3ff4000000000000ULL) return 34;
     return cross_check();
 }
 

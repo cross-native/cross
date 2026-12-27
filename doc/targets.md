@@ -1917,8 +1917,10 @@ a floating register as a 64-bit double. With `paired`, a function that
 must save both the double and the second lane is an error.
 
 With `-mno-hard-float`, `f32` and `f64` use general registers and stack slots
-under the selected calling convention. Arithmetic, conversions, comparisons
-and square root use integer instructions and leave FPSCR unchanged.
+under the selected calling convention. A variadic function keeps the usual
+`va_list` layout and saves only the general argument registers. Arithmetic,
+conversions, comparisons and square root use integer instructions and
+leave FPSCR unchanged.
 
 The generator supports integers through 128 bits, `f32` and `f64`, records
 and arrays, static data, switch tables, direct and indirect calls,

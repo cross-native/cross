@@ -1015,6 +1015,9 @@ private:
         return insn;
     }
     std::optional<machine::TargetOpcodeId> variadic_save(std::uint32_t unit, unsigned bits, SourceLocation) override {
+        // The va_list layout still reserves a floating save area under
+        // soft float. All unnamed arguments use GPRs or the stack.
+        if (floating(unit) && !subtarget_.has_feature("hard-float")) return {};
         return access(false, floating(unit), bits / 8);
     }
     unsigned copy_unit() const override { return 4; }

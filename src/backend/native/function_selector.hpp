@@ -209,7 +209,7 @@ protected:
     // The load of a general register from a slot.
     [[nodiscard]] virtual Instruction word_load(Register to, machine::StackSlotOperand from) const = 0;
     // The store that saves an argument register of `bits` for variadic
-    // access, or none after a diagnostic.
+    // access, or none for an unused register bank or after a diagnostic.
     virtual std::optional<machine::TargetOpcodeId> variadic_save(std::uint32_t unit, unsigned bits,
                                                                  SourceLocation location) = 0;
     virtual void vector_memory(mir::ValueId id, Address base, bool read, unsigned alignment,

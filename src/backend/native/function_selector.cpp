@@ -1757,7 +1757,10 @@ void FunctionSelector::save_variadic_registers(const hir::Function& entity) {
                 return;
             }
             const auto opcode = variadic_save(*physical, bank->register_bits, entity.location);
-            if (!opcode) return;
+            if (!opcode) {
+                if (diagnostics_.errors()) return;
+                continue;
+            }
             auto instruction = target(*opcode);
             instruction.location = entity.location;
             const auto data = hard_register(*physical, bank->register_bits);

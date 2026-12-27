@@ -18,6 +18,16 @@ global volatile f64 saved;
 }
 [[abi(C_ABI)]] global i32 cross_check() { return test_main(); }
 
+[[abi(C_ABI)]] global f64 external_variadic(i32 tag, ...);
+[[abi(C_ABI), variadic(void *args "va_list")]]
+global f64 cross_variadic(i32 tag, ...) {
+    f64 a = $::variadic_next(args, f64);
+    f64 b = $::variadic_next(args, f64);
+    f64 c = $::variadic_next(args, f64);
+    f64 d = $::variadic_next(args, f64);
+    return external_variadic(tag, d, c, b, a);
+}
+
 #if defined(C_QUAD)
 [[abi(C_ABI)]] global f128 external_quad(i32 tag, f128 x, f128 y, i32 last, f128 stacked);
 global volatile f128 quad_storage;

@@ -536,7 +536,7 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND AND CROSS_TEST_CLANG)
         cross_target_tests(cross_soft_transport "${CMAKE_SOURCE_DIR}/test/backend/native/soft_transport.py"
             ARCHS arm powerpc mips
-            LABELS feature.floating feature.abi check.runtime
+            LABELS feature.floating feature.abi feature.variadic check.runtime
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
     endif()
