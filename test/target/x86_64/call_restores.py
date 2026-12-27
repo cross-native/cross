@@ -38,13 +38,17 @@ for flags in ([], ["-fno-rematerialize"], ["--model=" + str(model), "-mtune=slow
 for level in ("-Os", "-Oz"):
     cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", level,
            "-fcheck-machine-writes", "-fno-eval-calls", source]
-    asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
-    assert re.search(r"\bcall\s+sum.*\n\s*movabsq", asm), asm
-    obj, exe = directory / "test.o", directory / "test"
-    subprocess.run([*cmd, "-c", "-o", obj], check=True)
-    subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
-                    obj, "-o", exe], check=True)
-    subprocess.run([exe], check=True)
+    # The byte-cost retry can keep the constants live across the call.
+    # Reserve one saved register to force the split under both orders.
+    for pressure in ([], ["-ffixed-rbx"]):
+        if pressure:
+            asm = subprocess.check_output([*cmd, *pressure, "-S", "-o", "-"], text=True)
+            assert re.search(r"\bcall\s+sum.*\n\s*movabsq", asm), asm
+        obj, exe = directory / "test.o", directory / "test"
+        subprocess.run([*cmd, *pressure, "-c", "-o", obj], check=True)
+        subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
+                        obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
 
 # The loop's PHIs can use volatile colors that a private leaf never
 # writes. Respect both its declared effect and DIV's implicit high half.

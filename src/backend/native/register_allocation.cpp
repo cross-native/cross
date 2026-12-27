@@ -1976,16 +1976,12 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             return true;
         };
         if (!by_weight) retry(DegreeOrder::Density);
-        // A spilled value read repeatedly across calls can cost more
-        // bytes than the hot value that displaced it. Try static costs
-        // ahead of endpoint and depth ranks. Include dispatch values
-        // even with a single use, which can be a multiway transfer.
+        // A spilled value can cost more bytes than the hot value that
+        // displaced it. Try static costs ahead of endpoint and depth ranks.
         if (!by_weight && disjoint && policy.copy_move_bytes) {
-            dispatch = dispatch_values(function, problem);
             for (std::size_t id = 0; id < problem.values.size(); ++id) {
                 const auto& value = problem.values[id];
-                if (value.active && !assignments[id] && !value.calls.empty() &&
-                    (value.uses > 1 || dispatch.contains(id)) && value.fresh_save_budget.value_or(0))
+                if (value.active && !assignments[id] && value.fresh_save_budget.value_or(0))
                     memory_bank[banks[id]] = true;
             }
             if (std::ranges::any_of(memory_bank, [](bool enabled) { return enabled; })) {
@@ -1994,6 +1990,13 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                     traffic.push_back(value.fresh_save_budget.value_or(0));
                 best = cost();
                 retry(DegreeOrder::Traffic);
+                // A long range can displace several cheaper temporaries.
+                // Rank by bytes per live instruction, scoring the result
+                // at the full spill and split prices.
+                std::vector<std::uint64_t> density(traffic.size());
+                for (std::size_t id = 0; id < traffic.size(); ++id)
+                    density[id] = traffic[id] * 65536 / (problem.values[id].length + 16);
+                retry(DegreeOrder::Traffic, density);
             }
         }
         // ABI affinities can keep cold values in registers across a whole

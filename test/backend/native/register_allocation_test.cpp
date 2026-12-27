@@ -1013,8 +1013,20 @@ bool spill_footprint_test() {
         (void)native::color_registers(function, file, {{0}}, policy, problem);
         return function.virtual_register_assignments[0].has_value();
     };
-    return expect(!wide_in_register(0) && wide_in_register(16),
-                  "sharing a narrow home avoids spilling the wide range for one cold access");
+    if (!expect(!wide_in_register(0) && wide_in_register(16),
+                "sharing a narrow home avoids spilling the wide range for one cold access")) return false;
+
+    // No calls. Each short range saves fewer bytes on its own, but they
+    // can take turns in the one register and together save more.
+    problem.values[0].spill_cost = 8;
+    problem.values[0].length = 64;
+    problem.values[0].fresh_save_budget = 10;
+    problem.values[1].fresh_save_budget = problem.values[2].fresh_save_budget = 6;
+    policy.copy_move_bytes = [](std::uint32_t) { return 3U; };
+    if (!expect(!wide_in_register(0) && function.virtual_register_assignments[1] &&
+                function.virtual_register_assignments[2], "keep both short ranges for size")) return false;
+    problem.values[0].fresh_save_budget = 13;
+    return expect(wide_in_register(0), "charge the full cost of spilling the longer range");
 }
 
 bool phi_cycle_test(bool homes) {
