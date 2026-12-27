@@ -220,6 +220,9 @@ enum class IntrinsicOperation : std::uint8_t {
     // 2^32 is defined. A target may partition the inputs differently.
     ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,
     MaskedStore,
+    // One or two vectors of the result type. Byte i of integer:integer_high
+    // (low bytes first) selects lane i from the concatenated operands.
+    PermuteLanes,
 };
 [[nodiscard]] inline bool packed_integer_intrinsic(IntrinsicOperation operation) {
     return operation >= IntrinsicOperation::UnsignedRoundedAverage &&

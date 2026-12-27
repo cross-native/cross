@@ -130,6 +130,8 @@ public:
     // one of them, and no value when the target does not describe it.
     [[nodiscard]] std::optional<std::vector<InstructionCostId>>
     vector_operation(const VectorOperationCostQuery& query) const;
+    // An identity has an empty recipe. No recipe means the mask is unsupported.
+    [[nodiscard]] std::optional<PermutationRecipe> lane_permutation(const LanePermutation&) const;
     [[nodiscard]] unsigned integer_register_bits() const;
     [[nodiscard]] std::span<const VectorWidthEntry> vector_widths() const { return vector_widths_; }
     [[nodiscard]] std::optional<std::uint64_t> known_register(std::string_view name) const;

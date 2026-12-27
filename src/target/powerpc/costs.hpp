@@ -3,6 +3,7 @@
 #pragma once
 
 #include "target/subtarget.hpp"
+#include "target/permutation.hpp"
 #include "target/target.hpp"
 #include "target/powerpc/machine.hpp"
 
@@ -22,6 +23,16 @@ inline unsigned memory_access(const Subtarget& target, const CompilerOptions&, c
         return !target.vector_widths().empty() && query.bytes == 8 && query.alignment >= 4 ? query.count : 0;
     // The integer unit accesses words at any alignment.
     return query.bytes <= 4 ? query.count : 0;
+}
+
+inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target, const LanePermutation& q) {
+    if (target.vector_widths().empty() || !q.floating || q.element_bits != 32 || q.count() != 2) return {};
+    constexpr std::string_view names[] = {"ps_merge00", "ps_merge01", "ps_merge10", "ps_merge11"};
+    const unsigned a = q.lanes[0], b = q.lanes[1], control = 2 * (a % 2) + b % 2;
+    PermutationChoice choice{target};
+    if (const auto op = find_instruction_cost(target.target(), names[control]))
+        choice.offer({{*op, a / 2, b / 2, control}});
+    return choice.best;
 }
 
 inline std::vector<InstructionCostId> vector_operation(const Subtarget& target, const VectorOperationCostQuery& query) {

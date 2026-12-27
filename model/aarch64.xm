@@ -1285,6 +1285,7 @@ cpu "cost-arm-divide-signed-12-20" {
 # uses the load delay to price reloads across calls.
 cpu "cost-cross-a53" {
     architecture = "aarch64";
+    instruction "tbl/q" { issue = 2; }
     schedule = ["alu=1", "shift=2", "rotate=2", "variable=1",
                 "multiply=4", "multiply.issue=2", "fadd=4",
                 "load=2", "load.address=3", "load.store=1", "address.extra=1",
@@ -1297,6 +1298,7 @@ cpu "cost-cross-a53" {
 # Store data gets the ordinary load delay.
 cpu "cost-cross-a57" {
     architecture = "aarch64";
+    instruction "tbl/q" { issue = 3; }
     schedule = ["alu=1", "shift=2", "rotate=1", "variable=1",
                 "multiply=5", "multiply.issue=3", "fadd=5",
                 "load=4", "load.address=5", "load.store=4", "address.extra=0",

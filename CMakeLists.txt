@@ -2383,6 +2383,15 @@ if(BUILD_TESTING)
     set_tests_properties(cross_threaded_lifetimes PROPERTIES
         LABELS "check.unit;middle;feature.frame;feature.optimization;arch.x86_64")
 
+    add_executable(cross_permutation_test test/middle/permutation_test.cpp)
+    target_link_libraries(cross_permutation_test PRIVATE cross_middle)
+    cross_component(cross_permutation_test)
+    foreach(arch IN ITEMS x86_64 aarch64 powerpc)
+        add_test(NAME cross_permutation_${arch} COMMAND $<TARGET_FILE:cross_permutation_test> ${arch})
+        set_tests_properties(cross_permutation_${arch} PROPERTIES
+            LABELS "check.unit;arch.${arch};middle;feature.vectors;feature.vectorization")
+    endforeach()
+
     add_executable(cross_forwarding_blocks_test test/middle/forwarding_blocks_test.cpp)
     target_link_libraries(cross_forwarding_blocks_test PRIVATE cross_middle)
     cross_component(cross_forwarding_blocks_test)

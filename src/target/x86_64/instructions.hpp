@@ -128,6 +128,11 @@ enum class Instruction : std::uint16_t {
     Pavgb, Pavgw, Paddusb, Paddusw, Pminsw, Pmaxsw, Pminub, Pmaxub, Psubb,
     Psadbw, Pmaddwd,
     Mulss,
+#define SHARED_WORD(name, mnemonic, form)
+#define NEW_WORD(name, mnemonic, form) name,
+#include "target/x86_64/permutation_words.def"
+#undef NEW_WORD
+#undef SHARED_WORD
     Count,
 };
 

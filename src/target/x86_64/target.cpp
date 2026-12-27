@@ -12,6 +12,7 @@
 #include "target/x86_64/manual_endpoint.hpp"
 #include "target/x86_64/select_operations.hpp"
 #include "target/x86_64/vector_operations.hpp"
+#include "target/x86_64/permutation.hpp"
 
 #include <bit>
 #include <utility>
@@ -397,6 +398,11 @@ constexpr std::string_view selected_mnemonics[] = {
     "pavgb", "pavgw", "paddusb", "paddusw", "pminsw", "pmaxsw", "pminub", "pmaxub", "psubb",
     "psadbw", "pmaddwd",
     "mulss",
+#define SHARED_WORD(name, mnemonic, form)
+#define NEW_WORD(name, mnemonic, form) mnemonic,
+#include "target/x86_64/permutation_words.def"
+#undef NEW_WORD
+#undef SHARED_WORD
 };
 static_assert(std::size(selected_mnemonics) ==
               static_cast<unsigned>(x86_64::Instruction::Count));
@@ -759,6 +765,7 @@ TargetInfo target = with_target_properties({
          return std::nullopt;
      },
      .vector_operation = x86_64::vector_operation_instructions,
+     .lane_permutation = x86_64::lane_permutation,
      .polynomial_byte = polynomial_byte,
      .shifted_mask = x86_64::shifted_mask_instructions,
      .select_size_delta = &x86_64::select_size_delta,

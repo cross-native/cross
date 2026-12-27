@@ -18,6 +18,7 @@
 #include "middle/mir_loop_builder.hpp"
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_pass.hpp"
+#include "middle/mir_permutation.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_slot_liveness.hpp"
 #include "middle/patch_sink.hpp"
@@ -10325,6 +10326,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                     value.intrinsic !=
                                         IntrinsicOperation::Expect &&
                                     value.intrinsic != IntrinsicOperation::SelectNonnegative &&
+                                    value.intrinsic != IntrinsicOperation::PermuteLanes &&
                                     !packed_integer_intrinsic(value.intrinsic) &&
                                     !floating_intrinsic_operation(value.intrinsic) &&
                                     !bit_intrinsic_operation(value.intrinsic)) ||
@@ -10652,7 +10654,10 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                          "invalid dynamic stack-restore operation");
                 }
             }
-            if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::MaskedStore) {
+            if (is_permutation(value)) {
+                if (!valid_permutation(function, hir_module, value))
+                    fail(value.location, "invalid vector lane permutation");
+            } else if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::MaskedStore) {
                 const auto valid_store = [&] {
                     if (value.operands.size() != 3 || value.type != *hir_module.builtin(BuiltinType::Void) ||
                         std::ranges::any_of(value.operands, [&](ValueId id) {

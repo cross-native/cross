@@ -1959,6 +1959,66 @@ instruction "rev/w" {
     writes = ["rd"];
 }
 
+instruction "rev64/v8b" {
+    architecture = "aarch64";
+    mnemonic = "rev64";
+    operands = ["rd:v8b", "rn:v8b"];
+    encoding = "00001110 00100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev64/v16b" {
+    architecture = "aarch64";
+    mnemonic = "rev64";
+    operands = ["rd:v16b", "rn:v16b"];
+    encoding = "01001110 00100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev64/v4h" {
+    architecture = "aarch64";
+    mnemonic = "rev64";
+    operands = ["rd:v4h", "rn:v4h"];
+    encoding = "00001110 01100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev64/v8h" {
+    architecture = "aarch64";
+    mnemonic = "rev64";
+    operands = ["rd:v8h", "rn:v8h"];
+    encoding = "01001110 01100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev64/v2s" {
+    architecture = "aarch64";
+    mnemonic = "rev64";
+    operands = ["rd:v2s", "rn:v2s"];
+    encoding = "00001110 10100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev64/v4s" {
+    architecture = "aarch64";
+    mnemonic = "rev64";
+    operands = ["rd:v4s", "rn:v4s"];
+    encoding = "01001110 10100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
 instruction "rev64" {
     architecture = "aarch64";
     alias = "rev/x";

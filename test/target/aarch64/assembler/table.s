@@ -219,6 +219,12 @@
 	rev x26, x27 // rev/x
 	rev w28, w29 // rev/w
 	rev64 x0, x1 // rev64
+	rev64 v24.8b, v25.8b // rev64/v8b
+	rev64 v24.16b, v25.16b // rev64/v16b
+	rev64 v24.4h, v25.4h // rev64/v4h
+	rev64 v24.8h, v25.8h // rev64/v8h
+	rev64 v24.2s, v25.2s // rev64/v2s
+	rev64 v24.4s, v25.4s // rev64/v4s
 	crc32b w1, w2, w3 // crc32b
 	crc32h w1, w2, w3 // crc32h
 	crc32w w1, w2, w3 // crc32w

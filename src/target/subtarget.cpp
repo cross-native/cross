@@ -155,6 +155,19 @@ std::optional<std::vector<InstructionCostId>> Subtarget::vector_operation(
     return instructions;
 }
 
+std::optional<PermutationRecipe> Subtarget::lane_permutation(const LanePermutation& q) const {
+    if (!target_ || !target_->cost_model.lane_permutation ||
+        (q.element_bits != 8 && q.element_bits != 16 && q.element_bits != 32 && q.element_bits != 64) ||
+        (q.count() != 2 && q.count() != 4 && q.count() != 8 && q.count() != 16)) return {};
+    bool identity = true;
+    for (unsigned i = 0; i < q.count(); ++i) {
+        if (q.lanes[i] >= 2 * q.count()) return {};
+        identity &= q.lanes[i] == i;
+    }
+    if (identity) return PermutationRecipe{};
+    return target_->cost_model.lane_permutation(*this, q);
+}
+
 std::optional<unsigned> Subtarget::path_latency(
     const std::vector<InstructionCostId>& instructions) const {
     if (instructions.empty()) return std::nullopt;

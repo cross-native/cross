@@ -11,6 +11,7 @@
 #include "common/patch_address.hpp"
 
 #include <optional>
+#include <span>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -929,6 +930,28 @@ enum class CostedVectorOperation {
     JoinFloatPair,
 };
 
+// A lane index addresses the concatenation of one or two equal vectors.
+// A recipe numbers its inputs 0 and 1, then its results from 2 upwards.
+// The selector owns the instruction, arrangement and immediate of each step.
+struct LanePermutation {
+    unsigned element_bits;
+    bool floating;
+    std::span<const std::uint8_t> lanes;
+
+    unsigned count() const { return static_cast<unsigned>(lanes.size()); }
+    unsigned bits() const { return count() * element_bits; }
+};
+
+struct PermutationStep {
+    InstructionCostId instruction;
+    unsigned left{}, right{}, immediate{}, element_bits{};
+};
+
+struct PermutationRecipe {
+    std::vector<PermutationStep> steps;
+    unsigned issue{};
+};
+
 struct VectorOperationCostQuery {
     CostedVectorOperation operation{CostedVectorOperation::Add};
     unsigned element_bits{};
@@ -1016,6 +1039,7 @@ struct TargetCostModel {
     // inputs in one operation. Equality and unordered take the false arm.
     std::optional<unsigned> (*ordered_extremum_cost)(unsigned bits){};
     VectorOperationInstructions vector_operation{};
+    std::optional<PermutationRecipe> (*lane_permutation)(const Subtarget&, const LanePermutation&){};
     // Allocation colors and emitter headroom for MIR loop profitability.
     RegisterPressureModel (*register_pressure)(
         const Subtarget&, const CompilerOptions&,

@@ -8,6 +8,7 @@
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/mir_permutation.hpp"
 #include "target/powerpc/machine.hpp"
 
 #include <algorithm>
@@ -429,6 +430,7 @@ private:
         case K::InsertElement: return safe(item.operands[0]) && safe(item.operands[2]);
         case K::Select: return safe(item.operands[1]) && safe(item.operands[2]);
         case K::Intrinsic:
+            if (mir::is_permutation(item)) return std::ranges::all_of(item.operands, safe);
             return item.intrinsic == mir::IntrinsicOperation::SelectNonnegative &&
                    safe(item.operands[1]) && safe(item.operands[2]);
         case K::Phi:
@@ -770,6 +772,18 @@ private:
                 break;
             case K::Select: choose(item.operands[0], {{to, input(1), input(2)}}); break;
             case K::Intrinsic:
+                if (mir::is_permutation(item)) {
+                    const auto mask = mir::permutation_mask(item);
+                    const auto plan = subtarget_.lane_permutation({32, true, {mask.data(), 2}});
+                    if (parts.size() != 1 || !plan) return unsupported(item.location, "this pair permutation");
+                    if (plan->steps.empty()) copy(to, input(0));
+                    else {
+                        const auto& step = plan->steps.front();
+                        merge(to, {input(step.left), bool(step.immediate & 2)},
+                                  {input(step.right), bool(step.immediate & 1)});
+                    }
+                    break;
+                }
                 if (item.intrinsic != mir::IntrinsicOperation::SelectNonnegative)
                     return unsupported(item.location, "this paired intrinsic");
                 define(Opcode::PsSel, to, {input(0), input(1), input(2)});

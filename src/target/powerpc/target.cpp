@@ -144,6 +144,7 @@ TargetInfo make_target() {
     result.native_vector_widths = {{64, {}, "paired", 32, false}};
     result.native_vectors_available = [](const Subtarget& st) { return powerpc::float_gqr(st).has_value(); };
     result.cost_model.vector_operation = &powerpc::vector_operation;
+    result.cost_model.lane_permutation = &powerpc::lane_permutation;
     result.cost_model.select = &powerpc::select;
     result.cost_model.memory_access = &powerpc::memory_access;
     result.cost_model.floating_copy_access = [](const Subtarget&, unsigned bytes, unsigned alignment) {

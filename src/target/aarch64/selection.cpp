@@ -10,6 +10,8 @@
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_carry.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/mir_permutation.hpp"
+#include "target/permutation.hpp"
 #include "target/aarch64/abi.hpp"
 #include "target/aarch64/atomic.hpp"
 #include "target/aarch64/costs.hpp"
@@ -3090,6 +3092,49 @@ private:
         return known && (*known & low_mask(shape.element_bits - 1U)) == 0;
     }
 
+    void lower_permutation(const mir::ManagedValue& item) {
+        const auto shape = *shape_of(item.id);
+        const auto mask = mir::permutation_mask(item);
+        const LanePermutation q{shape.element_bits, shape.floating, {mask.data(), shape.lanes}};
+        const auto plan = subtarget_.lane_permutation(q);
+        if (!plan) return unsupported(item.location, "this lane permutation");
+        if (plan->steps.empty()) return copy(reg(item.id), reg(item.operands[0]));
+        std::vector<Register> regs{reg(item.operands[0]), reg(item.operands.back())};
+        using I = aarch64::Instruction;
+        for (const auto& step : plan->steps) {
+            const auto a = regs[step.left], b = regs[step.right];
+            const auto to = &step == &plan->steps.back() ? reg(item.id) : new_floating(shape.bits);
+            const auto op = static_cast<I>(step.instruction.value);
+            const auto width = step.element_bits ? step.element_bits : shape.element_bits;
+            const auto arrangement = VectorShape{shape.bits, width}.arrangement();
+            switch (op) {
+            case I::VectorTbl: {
+                const auto bytes = permutation_bytes(q, step.left);
+                const auto indices = new_floating(128);
+                literal(indices, VectorShape{128, 8, 16}, {bytes.begin(), bytes.end()});
+                define(Opcode::VectorTbl, to, {a, indices}, {shape.bytes()});
+                break;
+            }
+            case I::VectorOrr: define(Opcode::VectorOrr, to, {a, b}, {shape.bytes()}); break;
+            case I::VectorIns:
+                define(Opcode::VectorInsertLane, to, {a, b},
+                       {step.immediate / shape.lanes, step.immediate % shape.lanes, width});
+                break;
+            case I::VectorDup: define(Opcode::VectorDupLane, to, {a}, {step.immediate, arrangement}); break;
+            case I::VectorExt: define(Opcode::VectorExt, to, {a, b}, {step.immediate, shape.bytes()}); break;
+            case I::VectorRev64: define(Opcode::VectorRev64, to, {a}, {arrangement}); break;
+            case I::VectorZip1: define(Opcode::VectorZip1, to, {a, b}, {arrangement}); break;
+            case I::VectorZip2: define(Opcode::VectorZip2, to, {a, b}, {arrangement}); break;
+            case I::VectorUzp1: define(Opcode::VectorUzp1, to, {a, b}, {arrangement}); break;
+            case I::VectorUzp2: define(Opcode::VectorUzp2, to, {a, b}, {arrangement}); break;
+            case I::VectorTrn1: define(Opcode::VectorTrn1, to, {a, b}, {arrangement}); break;
+            case I::VectorTrn2: define(Opcode::VectorTrn2, to, {a, b}, {arrangement}); break;
+            default: return unsupported(item.location, "this permutation step");
+            }
+            regs.push_back(to);
+        }
+    }
+
     // A vector of `shape` whose every lane holds the low element bits of
     // `bits_value`: movi of 0, all ones, or a byte, halfword, or word of up
     // to 8 bits; fmov of an 8-bit floating immediate; otherwise dup of a
@@ -3136,6 +3181,7 @@ private:
         case ValueKind::Cast: lower_vector_cast(item); return;
         case ValueKind::Select: lower_vector_select(item); return;
         case ValueKind::Intrinsic:
+            if (mir::is_permutation(item)) return lower_permutation(item);
             if (mir::packed_integer_intrinsic(item.intrinsic)) {
                 using I = mir::IntrinsicOperation;
                 if (item.intrinsic == I::ShuffleBytes) {

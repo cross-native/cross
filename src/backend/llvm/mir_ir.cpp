@@ -1235,6 +1235,7 @@ private:
             case mir::IntrinsicOperation::EqualByteCount:
             case mir::IntrinsicOperation::SignedPairProducts:
             case mir::IntrinsicOperation::MaskedStore:
+            case mir::IntrinsicOperation::PermuteLanes:
             case mir::IntrinsicOperation::ShuffleBytes:
             case mir::IntrinsicOperation::SignedAbsoluteDifference:
             case mir::IntrinsicOperation::UnsignedAbsoluteDifference:

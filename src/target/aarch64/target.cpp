@@ -5,6 +5,7 @@
 #include "common/options.hpp"
 #include "target/aarch64/assembler.hpp"
 #include "target/aarch64/costs.hpp"
+#include "target/aarch64/permutation.hpp"
 #include "target/aarch64/elf.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/aarch64/linker.hpp"
@@ -197,7 +198,7 @@ const InstructionModel instruction_model{
 #include "target/aarch64/instructions.def"
 #undef X
     },
-    {"sdiv/w", "sdiv/x", "udiv/w", "udiv/x"},
+    {"sdiv/w", "sdiv/x", "udiv/w", "udiv/x", "tbl/q"},
 };
 
 TargetInfo make_target() {
@@ -250,6 +251,7 @@ TargetInfo make_target() {
     result.cost_model.multiply_add = aarch64::Instruction::Madd;
     result.cost_model.multiply_subtract = aarch64::Instruction::Msub;
     result.cost_model.vector_operation = &aarch64::vector_operation_instructions;
+    result.cost_model.lane_permutation = &aarch64::lane_permutation;
     result.cost_model.memory_access = &aarch64::memory_access_instructions;
     result.cost_model.floating_copy_access = [](const Subtarget& subtarget, unsigned bytes, unsigned) {
         return subtarget.has_feature("fp") && (bytes == 4 || bytes == 8) ? 1U : 0U;

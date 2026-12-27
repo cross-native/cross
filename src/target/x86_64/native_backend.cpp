@@ -34,6 +34,8 @@
 #include "target/x86_64/select_operations.hpp"
 #include "target/x86_64/target.hpp"
 #include "target/x86_64/vector_operations.hpp"
+#include "target/permutation.hpp"
+#include "middle/mir_permutation.hpp"
 
 #include "model/model.hpp"
 
@@ -1374,6 +1376,24 @@ auto find_contractions(const machine::Function& function, Opcode add, Opcode mul
     return matches;
 }
 
+struct PermutationWord {
+    enum Form { Unary, Binary, Immediate };
+    Opcode opcode;
+    Form form;
+};
+
+PermutationWord permutation_word(InstructionCostId id) {
+    switch (static_cast<x86_64::Instruction>(id.value)) {
+#define SHARED_WORD(name, mnemonic, layout) \
+    case x86_64::Instruction::name: return {Opcode::Simd##name, PermutationWord::layout};
+#define NEW_WORD SHARED_WORD
+#include "target/x86_64/permutation_words.def"
+#undef NEW_WORD
+#undef SHARED_WORD
+    default: std::abort();
+    }
+}
+
 struct VectorShape {
     unsigned element_bits{};
     unsigned lanes{};
@@ -1866,6 +1886,29 @@ public:
             move(Op::SimdMovdqa, current, dest);
             form(Op::SimdPslldq, {imm(bytes)}, r(dest), true);
             form(Op::SimdPor, {r(xmm(0))}, r(dest), true);
+            store_vector(target, dest);
+        } else if (value_.opcode == Op::VpermuteLanes) {
+            const auto target = value_.defs.front();
+            const auto bits = target.mode.bits;
+            const auto& control = std::get<machine::ImmediateOperand>(value_.operands[value_.uses.size()]);
+            const auto word = permutation_word(InstructionCostId{static_cast<std::uint16_t>(control.high)});
+            const auto src = load_vector(value_.uses[0], 0, 0, bits);
+            auto dest = resident(target, bits).value_or(xmm(2, bits));
+            if (word.form == PermutationWord::Unary) {
+                form(word.opcode, {imm(control.value), r(src)}, r(dest));
+            } else {
+                const auto other = load_vector(value_.uses[1], 1, 0, bits);
+                const auto immediate = word.form == PermutationWord::Immediate;
+                if (avx()) {
+                    if (immediate) form(word.opcode, {imm(control.value), r(other), r(src)}, r(dest));
+                    else form(word.opcode, {r(other), r(src)}, r(dest));
+                } else {
+                    if (dest == other && dest != src) dest = xmm(2);
+                    move(Op::SimdMovaps, src, dest);
+                    if (immediate) form(word.opcode, {imm(control.value), r(other)}, r(dest), true);
+                    else form(word.opcode, {r(other)}, r(dest), true);
+                }
+            }
             store_vector(target, dest);
         } else if (value_.opcode == Op::VshuffleSingles) {
             const auto target = value_.defs.front();
@@ -10844,6 +10887,66 @@ private:
         return add;
     }
 
+    machine::Instruction lower_permutation(const mir::ManagedValue& value,
+                                           std::vector<machine::Instruction>& before) {
+        using I = x86_64::Instruction;
+        const auto mask = mir::permutation_mask(value);
+        const auto& type = hir_.type(value.type);
+        const LanePermutation query{type_bits(hir_, *type.element), vector_is_floating(hir_, value.type),
+                                    {mask.data(), static_cast<std::size_t>(type.lanes)}};
+        const auto plan = subtarget_.lane_permutation(query);
+        const auto out = reg(value.id);
+        if (!plan) {
+            diagnostics_.error(value.location, "unsupported x86-64 vector permutation");
+            return machine::implicit_def(out, value.location);
+        }
+        std::vector<machine::Register> regs{reg(value.operands.front()), reg(value.operands.back())};
+        if (plan->steps.empty()) return boundary_copy(out, regs.front(), machine::implicit_def(out, value.location), false);
+        const auto temp = [&] { return scalar_temporary(out.mode, value.location, machine::VirtualRegisterClass::Vector); };
+        for (const auto& step : plan->steps) {
+            const bool last = &step == &plan->steps.back();
+            const auto op = static_cast<I>(step.instruction.value);
+            auto inst = target_instruction(op == I::Pshufb ? Opcode::VshuffleBytes :
+                                           op == I::Por ? Opcode::Vor : Opcode::VpermuteLanes, value.location);
+            const auto result = last ? out : temp();
+            inst.defs = {result};
+            inst.uses = {regs[step.left]};
+            if (op == I::Pshufb) {
+                const auto indices = temp();
+                auto mask_load = target_instruction(Opcode::Vconstant, value.location);
+                mask_load.defs = {indices};
+                for (auto index : permutation_bytes(query, step.left))
+                    mask_load.operands.push_back(immediate_operand(index, 0, machine::i8));
+                mask_load.operands.push_back(immediate_operand(8, 16, machine::i128));
+                before.push_back(std::move(mask_load));
+                inst.uses.push_back(indices);
+                if (!subtarget_.has_feature(Feature::Avx)) append_fixed_clobber(inst, "xmm2", machine::i128);
+            } else if (op == I::Vpermd) {
+                const auto indices = temp();
+                auto mask_load = target_instruction(Opcode::Vconstant, value.location);
+                mask_load.defs = {indices};
+                const auto bytes = query.element_bits / 8;
+                for (unsigned i = 0; i < 32; i += 4) {
+                    const auto dword = ((query.lanes[i / bytes] % query.count()) * bytes + i % bytes) / 4;
+                    mask_load.operands.push_back(immediate_operand(dword, 0, machine::i32));
+                }
+                mask_load.operands.push_back(immediate_operand(32, 8, machine::i128));
+                before.push_back(std::move(mask_load));
+                inst.uses = {indices, regs[step.left]};
+            } else if (op == I::Por || permutation_word(step.instruction).form != PermutationWord::Unary) {
+                inst.uses.push_back(regs[step.right]);
+            }
+            for (auto input : inst.uses) inst.operands.push_back(register_operand(input));
+            if (op != I::Pshufb && op != I::Por)
+                inst.operands.push_back(immediate_operand(step.immediate, step.instruction.value, machine::i128));
+            inst.operands.push_back(vector_metadata(value.type));
+            if (last) return inst;
+            before.push_back(std::move(inst));
+            regs.push_back(result);
+        }
+        std::abort();
+    }
+
     machine::Instruction lower_value(const mir::ManagedValue& value,
                                      std::optional<mir::FrameSlotAccess> frame,
                                      std::vector<machine::Instruction>& before) {
@@ -11597,6 +11700,7 @@ private:
             instruction.has_side_effects = true;
             return instruction;
         }
+        if (mir::is_permutation(value)) return lower_permutation(value, before);
         if (value.kind == ValueKind::Intrinsic && value.intrinsic == mir::IntrinsicOperation::MaskedStore) {
             auto instruction = target_instruction(Opcode::VmaskedStore, value.location);
             for (auto id : value.operands) {
@@ -21470,7 +21574,7 @@ private:
                 (base == Opcode::Shl || base == Opcode::ShrS || base == Opcode::ShrU);
             const bool legacy_float = !subtarget_.has_feature(Feature::Avx) &&
                 (op == Opcode::Fsub || op == Opcode::Fdiv ||
-                 op == Opcode::Vsub || op == Opcode::Vsdiv || op == Opcode::VshuffleSingles ||
+                 op == Opcode::Vsub || op == Opcode::Vsdiv || op == Opcode::VshuffleSingles || op == Opcode::VpermuteLanes ||
                  op == Opcode::FselectMin || op == Opcode::FselectMax ||
                  (op == Opcode::Vextremum && vector_shape(instruction).floating));
             if ((base == Opcode::Sub || legacy_shift || legacy_float) &&
@@ -21572,7 +21676,7 @@ private:
                     Opcode::VmulDwordsSigned, Opcode::VmulDwordsUnsigned,
                     Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned, Opcode::VwordLowProduct,
                     Opcode::VwordSignedHigh, Opcode::VwordUnsignedHigh, Opcode::VwordZipLow, Opcode::VwordZipHigh,
-                    Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpackSignedToFloat,
+                    Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpermuteLanes, Opcode::VpackSignedToFloat,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                     Opcode::VsumBytes, Opcode::Vsad, Opcode::VcountBytes, Opcode::VdotPairs,
@@ -23155,7 +23259,7 @@ private:
                 code == O::Fneg || code == O::Fiszero || code == O::Fextend ||
                 code == O::Ftruncate || code == O::Freinterpret ||
                 code == O::Vload || code == O::Vstore || code == O::Vconstant ||
-                code == O::Vadd || code == O::Vsub || code == O::Vsdiv || code == O::VshuffleSingles ||
+                code == O::Vadd || code == O::Vsub || code == O::Vsdiv || code == O::VshuffleSingles || code == O::VpermuteLanes ||
                 code == O::Vand || code == O::Vor || code == O::Vxor ||
                 code == O::VshuffleBytes || code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff ||
                 code == O::Vfraction || code == O::VsumBytes || code == O::Vsad || code == O::VcountBytes ||
@@ -23702,7 +23806,7 @@ private:
                         operation.opcode == Opcode::Vand || operation.opcode == Opcode::Vor ||
                         operation.opcode == Opcode::Vxor) return {{0, 0}, {0, 1}};
                     if (operation.opcode == Opcode::Vsub || operation.opcode == Opcode::Vsdiv ||
-                        operation.opcode == Opcode::VshuffleSingles) return {{0, 0}};
+                        operation.opcode == Opcode::VshuffleSingles || operation.opcode == Opcode::VpermuteLanes) return {{0, 0}};
                 }
                 if (operation.defs.size() != 1 || operation.uses.empty() ||
                     operation.defs.front().mode.bits > 64) return {};

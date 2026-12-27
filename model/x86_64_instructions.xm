@@ -6762,6 +6762,185 @@ instruction "psrad" {
     writes = ["dst"];
 }
 
+instruction "unpcklps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm"];
+    encoding = "forms";
+    reads = ["dst", "op1"];
+    writes = ["dst"];
+}
+
+instruction "vunpcklps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vunpcklps.2" {
+    architecture = "x86-64";
+    mnemonic = "vunpcklps";
+    operands = ["dst:ymm", "op1:ymm", "op2:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "unpckhps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm"];
+    encoding = "forms";
+    reads = ["dst", "op1"];
+    writes = ["dst"];
+}
+
+instruction "vunpckhps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vunpckhps.2" {
+    architecture = "x86-64";
+    mnemonic = "vunpckhps";
+    operands = ["dst:ymm", "op1:ymm", "op2:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "unpcklpd" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm"];
+    encoding = "forms";
+    reads = ["dst", "op1"];
+    writes = ["dst"];
+}
+
+instruction "vunpcklpd" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vunpcklpd.2" {
+    architecture = "x86-64";
+    mnemonic = "vunpcklpd";
+    operands = ["dst:ymm", "op1:ymm", "op2:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "unpckhpd" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm"];
+    encoding = "forms";
+    reads = ["dst", "op1"];
+    writes = ["dst"];
+}
+
+instruction "vunpckhpd" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vunpckhpd.2" {
+    architecture = "x86-64";
+    mnemonic = "vunpckhpd";
+    operands = ["dst:ymm", "op1:ymm", "op2:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "movlhps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm"];
+    encoding = "forms";
+    reads = ["dst", "op1"];
+    writes = ["dst"];
+}
+
+instruction "vmovlhps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "movhlps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm"];
+    encoding = "forms";
+    reads = ["dst", "op1"];
+    writes = ["dst"];
+}
+
+instruction "vmovhlps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "insertps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:i8"];
+    encoding = "forms";
+    features = ["sse4.1"];
+    reads = ["dst", "op1"];
+    writes = ["dst"];
+}
+
+instruction "vinsertps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm", "op3:i8"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vpermilps" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:i8"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1"];
+    writes = ["dst"];
+}
+
+instruction "vpermilps.2" {
+    architecture = "x86-64";
+    mnemonic = "vpermilps";
+    operands = ["dst:ymm", "op1:ymm", "op2:i8"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1"];
+    writes = ["dst"];
+}
+
 instruction "shufps" {
     architecture = "x86-64";
     operands = ["dst:xmm", "op1:xmm", "op2:i8"];
