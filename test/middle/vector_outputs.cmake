@@ -115,7 +115,12 @@ if(ARCH STREQUAL "x86-64")
     expect(one_pack bounded_products "punpckhwd" FALSE)
     compile(separate -fno-machine-combine)
     expect(separate signed_windows "psrad" TRUE)
-    expect(separate unsigned_windows "psrld" TRUE)
+    # With combining off, unpack against the shared zero and keep the
+    # unsigned dword products separate from the extensions.
+    expect(separate unsigned_windows "punpcklwd" TRUE)
+    expect(separate unsigned_windows "pmuludq" TRUE)
+    expect(separate unsigned_windows "pmulhuw" FALSE)
+    expect(separate unsigned_windows "psrld" FALSE)
 endif()
 if(ARCH STREQUAL "x86-64-v3")
     compile(eight_terms -O3 -fpeel-times=8 -fno-unroll-loops)
