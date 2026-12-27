@@ -93,6 +93,30 @@ typedef u32 (*Transform)(in u32);
 [[noinline]] global u32 chosen(in u32 x) { return decide(x, (u32)1); }
 [[noinline]] global u32 varied(in u32 x, in u32 kind) { return decide(x, kind); }
 
+struct Components { f32 a, b, c, d; };
+
+[[link_name("add_components")]]
+static inline struct Components add_components(struct Components x, struct Components y) {
+    return (struct Components){x.a + y.a, x.b + y.b, x.c + y.c, x.d + y.d};
+}
+
+[[noinline]] global f32 accumulate(struct Components x, struct Components step) {
+    // Even four operations per call exhaust the ordinary size budget.
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    x = add_components(x, step);
+    return x.a + x.b + x.c + x.d;
+}
+
 global u32 test_entry() {
     if (loop_entry($::runtime(21u32), $::runtime(9u32)) != 2284032787u32) return 1u32;
     if (straight_entry($::runtime(21u32), $::runtime(10u32)) != 75031488u32) return 2u32;
@@ -104,6 +128,9 @@ global u32 test_entry() {
     if (varied(7u32, $::runtime(0u32)) != 8u32 ||
         varied(7u32, $::runtime(1u32)) != 21u32 ||
         varied(7u32, $::runtime(2u32)) != 8u32) return 8u32;
+    struct Components x = {1, 2, 3, 4};
+    struct Components step = {$::runtime(2.0f32), 1, 1, -1};
+    if (accumulate(x, step) != 46.0f32) return 9u32;
     return 0u32;
 }
 

@@ -13370,11 +13370,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     const auto ordinary_limit =
         static_cast<std::size_t>(options.inline_unit_limit);
     const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
-    const bool vector_speed = !headers && options.optimize_for == OptimizationGoal::Speed &&
-        inline_limit && inline_limit->origin == OptionOrigin::Preset &&
+    const bool vector_target = !headers && inline_limit && inline_limit->origin == OptionOrigin::Preset &&
         !subtarget.vector_widths().empty();
+    const bool vector_speed = vector_target && options.optimize_for == OptimizationGoal::Speed;
+    // Counting eliminated field moves is a poorer proxy for bytes when
+    // the target can fold memory operands into other instructions.
+    const bool vector_size = vector_target && options.risc_cisc_balance <= 50 &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     const bool credit_retirement = vector_speed && (options.tree_loop_vectorize || options.tree_slp_vectorize);
-    const bool credit_transport = vector_speed && options.tree_sra && options.tree_slp_vectorize;
+    const bool credit_transport = (vector_speed || vector_size) && options.tree_sra && options.tree_slp_vectorize;
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -13707,7 +13711,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 const auto arguments = known_arguments(caller, call, hir_module);
                 // A splice turns by-value parameter cells into ordinary locals.
                 // Price fixed field accesses as for other scalarizable records.
-                const bool records = relative && record_parameters;
+                const bool records = (relative || vector_size) && record_parameters;
                 if (!records && std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
                 const auto priced = [&] {
                     return estimated_instructions(*callee, hir_module, subtarget, options, arguments, {}, {}, records);

@@ -75,6 +75,27 @@ assert choices() == {"triple"}
 assert choices("-fno-tree-ccp") == {"increment"}
 
 
+def additions(level, *flags):
+    result = subprocess.run(
+        [cc, "-target", target, level, *flags, "-fno-eval-calls", "--print-inlining",
+         "-S", source, "-o", output], check=True, capture_output=True, text=True,
+    )
+    return len({row[3] for line in result.stderr.splitlines()
+                if (row := line.split("\t"))[:3] == ["inline-call", "accumulate", "add_components"]
+                and row[6] == "taken"})
+
+
+if target.startswith(("x86_64", "aarch64")):
+    for level in ("-Os", "-Oz"):
+        assert (additions(level) == 12) == target.startswith("aarch64")
+        assert additions(level, "-mrisc-cisc-balance=100") < 12
+        risc = "-mrisc-cisc-balance=0"
+        assert additions(level, risc) == 12
+        assert additions(level, risc, "-fno-tree-slp-vectorize") < 12
+        assert additions(level, risc, "-fno-tree-sra") < 12
+        assert additions(level, risc, "-finline-limit=0") == 0
+
+
 def check_state(flags, call, memory):
     subprocess.run([cc, "-target", target, "-O2", "-fno-eval-calls", *flags,
                     "-S", source, "-o", output], check=True)
