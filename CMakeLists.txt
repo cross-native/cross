@@ -9354,6 +9354,19 @@ if(BUILD_TESTING)
     set_tests_properties(cross_interleaved_vr4300 PROPERTIES
         LABELS "check.runtime;arch.mips;isa.vr4300;endian.big;backend.native;middle;feature.vector;feature.optimization"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        add_test(NAME cross_runtime_x86_64_lane_shift COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/lane_shift.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-x86-lane-shift
+            -DENTRY=test_main -DEXPECTED=0
+            "-DCC_FLAGS=-O2;-march=x86-64;-fno-machine-combine;-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_x86_64_lane_shift PROPERTIES
+            ENVIRONMENT "CROSS_VERIFY_MIR=1"
+            LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;opt.O2")
+    endif()
     foreach(output_arch aarch64 x86-64 x86-64-v3)
         if(output_arch STREQUAL "aarch64")
             set(output_label arch.aarch64)

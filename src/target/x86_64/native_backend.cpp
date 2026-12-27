@@ -5039,9 +5039,13 @@ private:
         const bool divide = op == Op::Vsdiv || op == Op::Vudiv || op == Op::Vsrem || op == Op::Vurem;
         const bool signed_divide = op == Op::Vsdiv || op == Op::Vsrem;
         const bool shift = op == Op::Vshl || op == Op::VshrS || op == Op::VshrU;
+        // A cast can change the shift's signedness without changing
+        // the lane type. Extend for the operation before shifting in a
+        // full register, just as we do for division.
+        const bool signed_left = shift ? op == Op::VshrS :
+                                 divide ? signed_divide : shape.signed_integer;
         for (unsigned lane = 0; lane < shape.lanes; ++lane) {
-            load_integer_lane(value_.uses[0], bits, lane, left,
-                              divide ? signed_divide : shape.signed_integer);
+            load_integer_lane(value_.uses[0], bits, lane, left, signed_left);
             if (shift) {
                 load_integer_lane(value_.uses[1], bits, lane, count, false);
                 const auto opcode = op == Op::Vshl ? Op::SimdShlq :
