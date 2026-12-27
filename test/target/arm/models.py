@@ -33,6 +33,9 @@ for triple, cpu, features in [
 ]:
     opts = options(triple)
     assert opts["arch"] == opts["tune"] == cpu, opts
+    assert opts["risc-cisc-balance"] == "50"
+    for balance in ("0", "100"):
+        assert options(triple, "-mrisc-cisc-balance=" + balance)["risc-cisc-balance"] == balance
     for feature in [
         "v5te",
         "v6",

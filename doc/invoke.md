@@ -251,7 +251,7 @@ other targets. A malformed sequence is reported at its first byte.
 | `-mmangling=NAME` | cross | Choose link-name encoding. |
 | `-mdata-bases=NAME[,NAME...]` | none | Place small objects within reach of [base registers](models.md#data-base-entries). `none` clears the selection. |
 | `-mms-bitfields` | off | Use [Microsoft layout](targets.md#bit-fields). Windows applies it even when `--print-options` shows `off` with default origin. Use `-mno-ms-bitfields` to override. |
-| `-mrisc-cisc-balance=N` 0..100 | 0 / x86-64 100 | Weigh costs from load/store (0) to complex instructions (100). Leaves ISA unchanged. |
+| `-mrisc-cisc-balance=N` 0..100 | 0 / ARM 50 / x86-64 100 | Weigh costs from load/store (0) to complex instructions (100). Leaves ISA unchanged. |
 | `-ffixed-REG` | none | Reserve a register and all its aliases. Repeat to reserve more. |
 | `--model=FILE` | shipped models | Load an additional model file. |
 | `--model-path=DIR` | none | Add a directory to search for `--model` names. |

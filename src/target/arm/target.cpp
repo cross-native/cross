@@ -88,6 +88,9 @@ TargetInfo make_target() {
          OptionImplementation::Partial, "ARM CPU"},
         {"m.tune", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0, OptionCategory::Target, true,
          OptionImplementation::Partial, "ARM scheduling and cost CPU"},
+        {"m.risc-cisc-balance", {}, OptionValueKind::Unsigned, std::uint64_t{50}, {}, 0, 100,
+         OptionCategory::Target, true, OptionImplementation::Partial,
+         "continuous MIR cost position: 0 is RISC-like, 100 is CISC-like"},
     };
 #define X(spelling, description, prerequisites) \
     result.options.push_back({"m." spelling, {}, OptionValueKind::Boolean, false, {}, 0, 0, \
