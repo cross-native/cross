@@ -11448,6 +11448,8 @@ private:
             instruction.call_signature = value.call_signature;
             instruction.must_tail = value.must_tail;
             instruction.noreturn_call = value.callee && hir_.function(*value.callee).noreturn();
+            if (value.callee && hir_.function(*value.callee).returns_twice())
+                current_.calls_returns_twice = true;
             if (value.callee) {
                 instruction.operands.push_back(machine::SymbolOperand{
                     hir_.function(*value.callee).link_symbol, 0, true,
@@ -22128,11 +22130,7 @@ private:
     }
 
     void share_temporary_homes() {
-        // A second return can revisit a home after its last ordinary use.
-        for (const auto& value : source_->values)
-            if (value.kind == mir::ValueKind::Call && value.callee &&
-                hir_.function(*value.callee).returns_twice()) return;
-
+        if (current_.calls_returns_twice) return;
         auto homes = spill_homes();
         const auto required = native::required_allocation_homes(current_);
         for (std::size_t id = 0; id < homes.size(); ++id)
@@ -24140,7 +24138,7 @@ private:
                                                      machine::next_frame_color(current_), !for_size);
         // A single-use loop PHI updated directly into its own backedge
         // home need not travel through a register at the top of the loop.
-        if (options_.fold_memory_operands) {
+        if (options_.fold_memory_operands && !current_.calls_returns_twice) {
             for (std::uint32_t id = 0; id < count; ++id) {
                 if (!spill_colors[id] || current_.virtual_register_assignments[id] ||
                     !defining[id] || !immediate_home_update(*defining[id])) continue;
@@ -24161,7 +24159,7 @@ private:
         // reloads the unchanged state on each incoming edge and stores
         // it back on the latch. Use the header home on both sides of the
         // join. Only edge copies change, never an instruction's scratch.
-        if (options_.cprop_registers) {
+        if (options_.cprop_registers && !current_.calls_returns_twice) {
             for (std::uint32_t id = 0; id < count; ++id) {
                 const auto* header = defining[id];
                 if (!spill_colors[id] || current_.virtual_register_assignments[id] ||

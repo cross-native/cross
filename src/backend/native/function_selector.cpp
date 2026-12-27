@@ -2732,6 +2732,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
         block_->instructions.back().has_side_effects = true;
     }
     if (callee) {
+        if (callee->returns_twice()) result_.function.calls_returns_twice = true;
         if (calls_through_register(*callee)) {
             const auto address = new_register(word_bits_);
             symbol_address(address, {callee->link_symbol, 0, true, std::nullopt, callee->id},

@@ -769,6 +769,9 @@ struct Function {
     std::optional<std::array<PhysicalRegisterId, 6>> expansion_registers;
     // The target frame must provide an address base for a relaxed local jump.
     bool needs_branch_base{};
+    // A second return can revisit a spill home after its last ordinary
+    // use. The control-flow graph does not include that transfer.
+    bool calls_returns_twice{};
     FrameInfo frame;
     std::vector<Block> blocks;
     std::vector<BlockId> layout;

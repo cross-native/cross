@@ -6549,6 +6549,7 @@ private:
             result.call_signature = value.call_signature;
             result.must_tail = value.must_tail;
             result.noreturn_call = entity && entity->noreturn();
+            if (entity && entity->returns_twice()) current_.calls_returns_twice = true;
             if (value.callee) {
                 result.operands.push_back(machine::SymbolOperand{
                     hir_.function(*value.callee).link_symbol, 0, true,

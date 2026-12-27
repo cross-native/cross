@@ -1241,6 +1241,11 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
 std::vector<std::optional<std::uint32_t>> color_spill_homes(
     const machine::Function& function, const AllocationProblem& problem,
     std::vector<std::uint32_t> spill_order, std::uint32_t base, bool weight_edge_copies) {
+    if (function.calls_returns_twice) {
+        std::vector<std::optional<std::uint32_t>> separate(function.virtual_registers.size());
+        for (const auto id : spill_order) separate[id] = base++;
+        return separate;
+    }
     std::sort(spill_order.begin(), spill_order.end(),
               [&](std::uint32_t left, std::uint32_t right) {
                   if (problem.values[left].neighbors.size() != problem.values[right].neighbors.size()) {
@@ -2352,6 +2357,10 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
 void color_home_slots(machine::Function& function, const machine::Function& memory,
     const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value,
     const LivenessIdentity& home) {
+    for (auto& slot : function.stack_slots) {
+        if (slot.kind == machine::StackSlotKind::Spill) slot.frame_color.reset();
+    }
+    if (function.calls_returns_twice) return;
     const LivenessIdentity slot_of = home ? home : virtual_identity;
     const auto live = compute_liveness(memory, used.size(), slot_of, is_phi);
     std::vector<std::vector<std::size_t>> neighbors(used.size());
@@ -2407,9 +2416,6 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
         adjacent.erase(std::unique(adjacent.begin(), adjacent.end()), adjacent.end());
     }
     std::vector<std::size_t> colors, blocked(used.size());
-    for (auto& slot : function.stack_slots) {
-        if (slot.kind == machine::StackSlotKind::Spill) slot.frame_color.reset();
-    }
     // Locals keep their colors; homes take colors above them.
     const auto base = machine::next_frame_color(function);
     for (auto& slot : function.stack_slots) {

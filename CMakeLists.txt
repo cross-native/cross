@@ -2123,6 +2123,23 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping MIPS"
             LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.raw;feature.abi;isa.vr4300;profile.o32;endian.big;endian.little;opt.O2")
     endforeach()
+    foreach(level O0 O2)
+        if(level STREQUAL "O0")
+            set(reentry_flags -O0 -ftree-fre)
+        else()
+            set(reentry_flags -O2 -fno-register-allocation)
+        endif()
+        add_test(NAME cross_mips_reentry_spill_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/noreturn/reentry_spill.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/reentry-spill-${level}
+            -DEXPECTED=P -DMIPS_CPUS=vr4300 "-DCC_FLAGS=${reentry_flags};-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_reentry_spill_${level} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "skipping MIPS" ENVIRONMENT "CROSS_VERIFY_MIR=1"
+            LABELS "check.runtime;arch.mips;backend.native;feature.frame;feature.abi;feature.register-allocation;isa.vr4300;profile.o32;endian.big;endian.little;opt.${level}")
+    endforeach()
     foreach(level O1 O2 O3 Os)
         add_test(NAME cross_mips_noreturn_pressure_${level} COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc>

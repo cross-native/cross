@@ -1458,6 +1458,16 @@ bool home_color_test() {
     ok &= expect(!f.stack_slots[0].frame_color && !f.stack_slots[1].frame_color &&
                   f.stack_slots[2].frame_color == 0 && !f.stack_slots[0].elided && f.stack_slots[1].elided,
                   "recoloring clears skipped colors and preserves caller elision");
+    f.calls_returns_twice = true;
+    native::color_home_slots(f, memory, {true, false, true}, is_phi);
+    ok &= expect(!f.stack_slots[0].frame_color && !f.stack_slots[2].frame_color,
+                 "a second return keeps separate homes after ordinary last use");
+    f.virtual_registers = memory.virtual_registers;
+    native::AllocationProblem problem;
+    problem.values.resize(3);
+    const auto colors = native::color_spill_homes(f, problem, {0, 2}, 5, false);
+    ok &= expect(colors[0] && colors[2] && *colors[0] >= 5 && *colors[2] >= 5 &&
+                 *colors[0] != *colors[2], "a second return separates noninterfering spills");
     return ok;
 }
 
