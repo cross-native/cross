@@ -607,7 +607,8 @@ private:
         case K::Select: choose(item.operands[0], {{to, reg(item.operands[1]), reg(item.operands[2])}}); return;
         case K::Intrinsic:
             switch (item.intrinsic) {
-            case I::Assume: case I::Unreachable: return;
+            // The block terminator emits the trap.
+            case I::Assume: case I::Trap: case I::Unreachable: return;
             case I::Expect: copy(to, reg(item.operands[0])); return;
             case I::Fabs: case I::Sqrt:
                 define(item.intrinsic == I::Fabs ? Op::Vabs : Op::Vsqrt, to, {reg(item.operands[0])});
@@ -631,8 +632,8 @@ private:
             }
             case I::Clz: clz(to, reg(item.operands[0])); return;
             case I::Bswap: swap_bytes(to, reg(item.operands[0]), bits_of(item.operands[0])); return;
-            case I::MachineNop: case I::Trap: {
-                auto i = target(item.intrinsic == I::Trap ? Op::Trap : Op::Nop);
+            case I::MachineNop: {
+                auto i = target(Op::Nop);
                 i.has_side_effects = true;
                 emit(std::move(i));
                 return;

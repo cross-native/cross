@@ -56,6 +56,12 @@ old = subprocess.run([cc, "-target", "armv5te-none-eabi", "-S", source.parents[1
                       "-o", work / "old.s"], capture_output=True, text=True)
 assert old.returncode and "atomic" in old.stderr, old.stderr
 
+trap = work / "trap.x"
+trap.write_text("global void stop() { $::trap(); }\n")
+for level in ("-O0", "-O2"):
+    run(cc, "-target", "arm-none-eabi", level, "-fcheck-machine-writes", "-S", trap, "-o", work / "trap.s")
+    assert (work / "trap.s").read_text().count("0xe7f000f0") == 1
+
 if shutil.which("arm-none-eabi-readelf"):
     obj = work / "frame.o"
     run(cc, "-target", "armv7-none-eabi", "-g", "-fasynchronous-unwind-tables", "-O2",
