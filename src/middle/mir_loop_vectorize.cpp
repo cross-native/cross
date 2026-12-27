@@ -1394,7 +1394,8 @@ struct Prices {
         if (map.records) {
             for (const auto& stream : map.streams) {
                 const auto& shuffle = stream.shuffle;
-                const auto ops = ic * (shuffle.lookups + shuffle.merges);
+                const auto lookup = map.operation_size(O::ShuffleBytes, detail::RecordShuffle::bytes * 8, false);
+                const auto ops = ic * (shuffle.lookups * lookup + shuffle.merges);
                 s.setup += shuffle.lookups;
                 s.work += ops;
                 s.size += ops;
