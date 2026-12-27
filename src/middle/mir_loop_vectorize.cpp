@@ -155,7 +155,7 @@ struct Map {
     std::optional<ValueId> store{}, store_condition{};
     std::optional<BlockId> store_arm{};
     std::vector<ValueId> writes{};
-    bool records{};
+    bool records{}, flat{};
     unsigned outputs{};
     std::vector<unsigned> order{};
     B test{};
@@ -640,6 +640,52 @@ struct Map {
         return true;
     }
 
+    // If renaming each column's reads to the next column's reads
+    // also renames the result, the computation commutes with the
+    // transpose. Each scalar field can stand for a consecutive vector.
+    // Keep the record step and the existing bounds and alias tests.
+    bool flat_records() const {
+        const auto& out = streams.front();
+        if (out.fields.empty() || std::ranges::any_of(streams, [&](const Stream& s) {
+                return s.stride() != out.stride();
+            })) return false;
+
+        for (unsigned column = 1; column < out.stride(); ++column) {
+            std::unordered_map<std::uint32_t, ValueId> rename;
+            for (unsigned j = 1; j < streams.size(); ++j) {
+                const auto& fields = streams[j].fields;
+                rename.emplace(fields[0]->value, *fields[column]);
+            }
+            // Memoize shared subexpressions. A common value can be
+            // broadcast only when it does not depend on the record.
+            const auto same = [&](auto& self, ValueId a, ValueId b) -> bool {
+                if (a == b) return invariant(a);
+                const auto& x = get(a);
+                const auto& y = get(b);
+                if (x.kind != y.kind || x.type != y.type) return false;
+                if (constant(a) && constant(b)) return x.integer == y.integer;
+                if (x.kind == K::ConstantFloating) return x.integer == y.integer && x.integer_high == y.integer_high;
+                if (!inside(a) || !inside(b)) return false;
+                auto [it, fresh] = rename.emplace(a.value, b);
+                if (!fresh) return it->second == b;
+                switch (x.kind) {
+                case K::Unary: if (x.unary != y.unary) return false; break;
+                case K::Binary: if (x.binary != y.binary) return false; break;
+                case K::Cast: if (x.cast != y.cast) return false; break;
+                case K::Intrinsic: if (x.intrinsic != y.intrinsic) return false; break;
+                case K::Select: break;
+                default: return false;
+                }
+                for (unsigned i = 0; i < x.operands.size(); ++i)
+                    if (!self(self, x.operands[i], y.operands[i])) return false;
+                return true;
+            };
+            if (!same(same, get(*out.fields[0]).operands[1], get(*out.fields[column]).operands[1]))
+                return false;
+        }
+        return true;
+    }
+
     bool plan_records() {
         if (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
             options.emit != EmitKind::Link) return false;
@@ -649,6 +695,10 @@ struct Map {
             if (std::ranges::any_of(s.fields, [](const auto& id) { return !id; })) return false;
         auto& out = streams[0];
         if (outputs > 1) return std::ranges::any_of(streams, [](const Stream& s) { return s.stride() > 1; });
+        if (flat_records()) {
+            flat = true;
+            return true;
+        }
         // Compose a pure field permutation before materializing either
         // transpose. A single permutation per register often suffices.
         if (!out.fields.empty() && streams.size() == 2 && out.stride() == streams[1].stride()) {
@@ -1985,8 +2035,9 @@ struct Prices {
             control += static_cast<unsigned>(map.streams.size());
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
         Shape rows = s;
-        const bool paired = map.records && row_products(rows);
-        if (map.records) {
+        const bool paired = map.records && !map.flat && row_products(rows);
+        if (map.flat) s.layouts.resize(map.streams.size());
+        else if (map.records) {
             // A permutation of the fields can also be implemented by
             // reordering whole columns between two structure operations.
             const auto layouts = [&](Shape& shape, std::span<const unsigned> order) {
@@ -3189,7 +3240,7 @@ struct Emit {
             const auto& output = map.streams.front();
             if (!output.fields.empty()) {
                 std::vector<ValueId> fields;
-                if (s.layouts[0].steps.empty()) {
+                if (!map.order.empty() && s.layouts[0].steps.empty()) {
                     for (auto id : map.streams[1].fields) fields.push_back(values.at(id->value));
                 } else {
                     for (auto id : output.fields) fields.push_back(values.at(map.get(*id).operands[1].value));
