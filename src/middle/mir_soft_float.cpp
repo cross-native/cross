@@ -583,6 +583,21 @@ private:
         return ordered(less);
     }
 
+    ValueId align_addend(ValueId sig, ValueId gap, Format f) {
+        if (f.width() < 128) return jam(sig, gap);
+        // A variable shift and its sticky test each cross a limb.
+        // Equal exponents need neither, including exact cancellation.
+        const auto head = block_;
+        const auto align = new_block();
+        const auto done = new_block();
+        branch(ne(gap, n(0)), {align, done});
+        enter(align);
+        const auto shifted = jam(sig, gap);
+        branch({}, {done});
+        enter(done);
+        return phi(work_, {{head, sig}, {align, shifted}});
+    }
+
     ValueId sum(const Number& a, const Number& b, ValueId bsign, Format f) {
         const auto swap = lt(a.magnitude, b.magnitude);
         const auto sign = choose(swap, bsign, a.sign);
@@ -600,7 +615,7 @@ private:
         enter(near);
         const auto l = shl(lhs.significand, n(3));
         const auto unshifted = shl(rhs.significand, n(3));
-        const auto r = jam(unshifted, gap);
+        const auto r = align_addend(unshifted, gap, f);
         const auto same = eq(a.sign, bsign);
         const auto total = add(l, r);
         const auto magnitude = choose(same, total, sub(l, r));
@@ -615,10 +630,18 @@ private:
             return Normal{shl(magnitude, distance), sub(biased, distance)};
         });
         const auto raised = normalized.significand;
-        const auto sticky = band(raised, c(1));
-        const auto extended = bor(shr(raised, carry), sticky);
+        ValueId extended;
+        if (f.width() == 128) {
+            // Place the binary point above four low bits. The sticky
+            // bit stays below the guard even after a left shift.
+            const auto carried = ne(carry, n(0));
+            extended = choose(carried, raised, shl(raised, n(1)));
+        } else {
+            const auto sticky = band(raised, c(1));
+            extended = bor(shr(raised, carry), sticky);
+        }
         const auto field = add(normalized.exponent, carry);
-        auto packed = round(extended, field, f, 3);
+        auto packed = round(extended, field, f, f.width() == 128 ? 4 : 3);
         if (!options_.finite_math_only) {
             const auto overflow = lt(n(2 * f.bias - 1), field);
             packed = choose(overflow, c(f.infinity()), packed);
