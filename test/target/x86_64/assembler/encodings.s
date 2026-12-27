@@ -42,6 +42,14 @@ encodings:
 	pshufd $0x1b, %xmm2, %xmm3
 	movq %rax, %xmm0
 	movd %xmm0, %eax
+	vpmuludq %xmm3, %xmm1, %xmm4
+	vpmuludq 32(%rax), %xmm1, %xmm4
+	vpmuludq %ymm3, %ymm1, %ymm4
+	vpmuludq 32(%rax), %ymm1, %ymm4
+	vpminud %xmm3, %xmm1, %xmm4
+	vpminud 32(%rax), %xmm1, %xmm4
+	vpminud %ymm3, %ymm1, %ymm4
+	vpminud 32(%rax), %ymm1, %ymm4
 	vaddps %ymm1, %ymm0, %ymm3
 	vaddps %xmm8, %xmm7, %xmm6
 	vmovaps %xmm8, %xmm0

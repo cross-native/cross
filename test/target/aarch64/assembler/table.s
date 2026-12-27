@@ -2530,3 +2530,36 @@
 	umax v1.8h, v2.8h, v3.8h // umax/v8h
 	umax v1.2s, v2.2s, v3.2s // umax/v2s
 	umax v1.4s, v2.4s, v3.4s // umax/v4s
+	saddlp v1.8h, v2.16b // saddlp/v8h
+	saddlp v1.4s, v2.8h // saddlp/v4s
+	saddlp v1.2d, v2.4s // saddlp/v2d
+	smull2 v1.8h, v2.16b, v3.16b // smull2/v8h
+	smull2 v1.2d, v2.4s, v3.4s // smull2/v2d
+	sadalp v1.8h, v2.16b // sadalp/v8h
+	sadalp v1.4s, v2.8h // sadalp/v4s
+	sadalp v1.2d, v2.4s // sadalp/v2d
+	smlal2 v1.8h, v2.16b, v3.16b // smlal2/v8h
+	smlal2 v1.4s, v2.8h, v3.8h // smlal2/v4s
+	smlal2 v1.2d, v2.4s, v3.4s // smlal2/v2d
+	uaddlp v1.2d, v2.4s // uaddlp/v2d
+	umull2 v1.8h, v2.16b, v3.16b // umull2/v8h
+	umull2 v1.4s, v2.8h, v3.8h // umull2/v4s
+	umull2 v1.2d, v2.4s, v3.4s // umull2/v2d
+	uadalp v1.8h, v2.16b // uadalp/v8h
+	uadalp v1.4s, v2.8h // uadalp/v4s
+	uadalp v1.2d, v2.4s // uadalp/v2d
+	umlal2 v1.8h, v2.16b, v3.16b // umlal2/v8h
+	umlal2 v1.4s, v2.8h, v3.8h // umlal2/v4s
+	umlal2 v1.2d, v2.4s, v3.4s // umlal2/v2d
+	shrn v1.8b, v2.8h, #5 // shrn/v8b
+	shrn v1.4h, v2.4s, #13 // shrn/v4h
+	shrn v1.2s, v2.2d, #29 // shrn/v2s
+	rshrn v1.8b, v2.8h, #5 // rshrn/v8b
+	rshrn v1.4h, v2.4s, #13 // rshrn/v4h
+	rshrn v1.2s, v2.2d, #29 // rshrn/v2s
+	shrn2 v1.16b, v2.8h, #8 // shrn2/v16b
+	shrn2 v1.8h, v2.4s, #16 // shrn2/v8h
+	shrn2 v1.4s, v2.2d, #32 // shrn2/v4s
+	rshrn2 v1.16b, v2.8h, #8 // rshrn2/v16b
+	rshrn2 v1.8h, v2.4s, #16 // rshrn2/v8h
+	rshrn2 v1.4s, v2.2d, #32 // rshrn2/v4s
