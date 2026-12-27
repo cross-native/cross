@@ -129,6 +129,7 @@ def check(args):
     for mode, overrides in {
         "on": ["-fmove-loop-invariants", "-fstrict-aliasing"],
         "off": ["-fno-move-loop-invariants", "-fstrict-aliasing"],
+        "neither": ["-fno-move-loop-invariants", "-fno-tree-sra", "-fstrict-aliasing"],
         "no-modref": ["-fno-ipa-modref", "-fstrict-aliasing"],
         "no-strict-aliasing": ["-fno-strict-aliasing"],
         "size": ["-Os", "-fstrict-aliasing"],
@@ -157,12 +158,19 @@ def check(args):
                     raise AssertionError(f"{mode}: unexpected home in {name}\n{body}")
             if mode == "size-off":
                 continue
-        if args.target in {"aarch64", "x86_64"} and mode in {"on", "off"}:
+        if args.target in {"aarch64", "x86_64"} and mode in {"on", "off", "neither"}:
             body = re.search(r"\ncold_observer:\n(.*?)\n\.size\s+cold_observer,", asm, re.S)[1]
             loop = "\n".join(loop_lines(body, branch, False, skip_calls=True))
             stack = "[sp" if args.target == "aarch64" else "(%rsp)"
-            if (stack in loop) != (mode == "off"):
+            if (stack in loop) != (mode == "neither"):
                 raise AssertionError(f"{mode}: unexpected hot loop access to the borrowed record\n{body}")
+        if args.target in {"x86_64", "aarch64"} and mode == "off":
+            body = re.search(r"\nseparate_fields:\n(.*?)\n\.size\s+separate_fields,", asm, re.S)[1]
+            loop = loop_lines(body, branch, False)
+            if any(stack in line and not line.strip().startswith("lea") for line in loop):
+                raise AssertionError(f"unrelated borrower caused a home access\n{body}")
+        if mode == "neither":
+            continue
         if args.target == "mips":
             body = re.search(r"\nminimum_index:\n(.*?)\n\.size\s+minimum_index,", asm, re.S)[1]
             loop = "\n".join(loop_lines(body, branch, True))

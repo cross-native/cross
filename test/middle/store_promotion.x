@@ -231,8 +231,8 @@ struct observed_pair { u32 sum; u32 salt; };
     return word;
 }
 
-// The call is in the loop and can update both words. The invocation
-// after the loop prevents scalar replacement at a single call.
+// A cold update in the loop and a last read after it both need
+// the latest sum. Only the first call can change it.
 [[noinline]] static void update_pair(in struct observed_pair *state) {
     state->sum += state->salt;
     state->salt++;
@@ -249,6 +249,48 @@ struct observed_pair { u32 sum; u32 salt; };
         ++i;
     } while (i < n);
     return finish_pair(&state);
+}
+
+// All three calls borrow the record. Only the middle one can change
+// the sum, and that write can be skipped. An indexed access to the tail
+// must still meet a constant access to the same element.
+struct borrowed_state { u32 sum; u32 salt; u32 tail[2]; };
+
+[[noinline]] static void change_salt(in struct borrowed_state *s) {
+    s->salt += 4u32;
+}
+
+[[noinline]] static u32 last_sum(in const struct borrowed_state *s) {
+    return s->sum;
+}
+
+[[noinline]] global u32 borrowed_tail(in u32 n, in u32 mask) {
+    struct borrowed_state s;
+    s.sum = 1u32;
+    s.salt = 5u32;
+    s.tail[0] = 1u32;
+    s.tail[1] = 2u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        s.sum += i;
+        s.tail[0] += 3u32;
+        s.tail[i & 1u32] += s.sum;
+        if (i == 1u32) [[unlikely]] change_salt(&s);
+        if (i == 2u32) [[unlikely]] adjust(&s.sum, mask);
+    }
+    return last_sum(&s) + s.salt + s.tail[0] + s.tail[1];
+}
+
+// The call on every trip only updates salt. Spilling the sum before
+// that call and reloading it afterwards would cost as much as the loop.
+[[noinline]] global u32 separate_fields(in u32 n) {
+    struct borrowed_state s;
+    s.sum = 1u32;
+    s.salt = 5u32;
+    for (u32 i = 0u32; i < n; ++i) {
+        s.sum += i;
+        change_salt(&s);
+    }
+    return last_sum(&s) + s.salt;
 }
 
 global u32 test_entry() {
@@ -349,6 +391,10 @@ global u32 test_entry() {
         $::runtime(borrowed_word(4u32, 5u32)) != 276u32) return 26u32;
     if ($::runtime(cold_observer(4u32, 1u32)) != 15u32 ||
         $::runtime(cold_observer(4u32, 0u32)) != 18u32) return 27u32;
+    if ($::runtime(borrowed_tail(0u32, 0u32)) != 9u32 ||
+        $::runtime(borrowed_tail(4u32, 0u32)) != 45u32 ||
+        $::runtime(borrowed_tail(6u32, 3u32)) != 99u32) return 28u32;
+    if ($::runtime(separate_fields(4u32)) != 28u32) return 29u32;
     return 0u32;
 }
 

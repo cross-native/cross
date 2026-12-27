@@ -7,6 +7,7 @@
 #include "common/options.hpp"
 #include "common/workers.hpp"
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_call_fields.hpp"
 #include "middle/mir_fit_fields.hpp"
 #include "target/subtarget.hpp"
 
@@ -157,6 +158,9 @@ struct KeyWriter {
         (*this)(records.count, records.stride);
     }
     void put(const WrittenKind& kind) { (*this)(kind.type_classes, kind.record, kind.bytes, kind.defined); }
+    void put(const BorrowedRange& range) {
+        (*this)(range.offset, range.size, range.store);
+    }
     void put(const FunctionEffects& effects) {
         (*this)(effects.known, effects.reads_inaccessible, effects.writes_inaccessible,
                 effects.writes_other, effects.other_kinds, effects.other_objects,
@@ -234,6 +238,10 @@ Key body_key(const ManagedFunction& body, std::size_t layout, std::size_t first,
             const bool present = id < inputs.effects->functions.size();
             out(present);
             if (present) out(inputs.effects->functions[id]);
+            const auto* ranges = inputs.borrowers;
+            const bool refined = ranges && id < ranges->functions.size() && !ranges->functions[id].empty();
+            out(refined);
+            if (refined) out(ranges->functions[id]);
         }
     }
     ids.labels.merge(out.key.labels);

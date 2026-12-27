@@ -41446,11 +41446,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     };
 
     FunctionPassManager pipeline(options);
+    BorrowedFields borrowers;
     if (options.tree_sra && group_effects) {
+        borrowers = borrowed_fields(module, hir_module, subtarget, *group_effects);
         pipeline.add(
             PassId::PromoteScalarSlots,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return promote_call_fields(function, module, hir_module, subtarget, options, *group_effects)
+                return promote_call_fields(function, module, hir_module, subtarget, options,
+                                           *group_effects, borrowers)
                     ? PassResult::changed_values() : PassResult::unchanged();
             });
     }
@@ -41607,7 +41610,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         // solving the group. Keep the seeds through the later range queries.
         std::optional<FitCache::Passes> prefix;
         if (module.fit_cache)
-            prefix.emplace(*module.fit_cache, hir_module, group_effects, "scalar-prefix", !data_module);
+            prefix.emplace(*module.fit_cache, hir_module, group_effects, "scalar-prefix", !data_module, &borrowers);
         (void)pipeline.run(module, checked, options.jobs, prefix ? &*prefix : nullptr);
         pipeline = FunctionPassManager(options);
     }
@@ -42545,7 +42548,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     std::optional<FitCache::Passes> reuse;
     if (module.fit_cache)
         reuse.emplace(*module.fit_cache, hir_module, group_effects,
-                      options.ipa_vrp ? "scalar-ranges" : "scalar", !data_module);
+                      options.ipa_vrp ? "scalar-ranges" : "scalar", !data_module, &borrowers);
     (void)pipeline.run(module, checked, options.jobs, reuse ? &*reuse : nullptr);
     if (options.ipa_vrp)
         for (auto& function : module.functions) function.private_call_ranges.reset();

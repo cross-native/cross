@@ -11,6 +11,7 @@
 namespace cross::mir {
 
 struct GroupEffects;
+struct BorrowedFields;
 
 // One fitter owns this cache. Its target, data initializers, profile and
 // resolved options are fixed within each kind of trial and cleanup.
@@ -51,6 +52,7 @@ public:
         const GroupEffects* effects{};
         std::string_view phase;
         bool cleanup{};
+        const BorrowedFields* borrowers{};
     };
 
     bool run(const Passes& inputs, ManagedModule& module, unsigned jobs, bool serial,

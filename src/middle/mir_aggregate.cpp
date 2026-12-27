@@ -3862,20 +3862,120 @@ std::vector<RecordRegisterPiece> record_register_pieces(
     return record_register_pieces(module, subtarget, assignment.pieces, assignment.value.mode.bits, bank_for);
 }
 
-// Split a local around its one call by address. A dominating field
-// definition makes the write-back unconditional and supplies an address
-// already valid at the call. The call may be the last user, or borrow the
-// home for a read or an update. Keep all other fields in the real record.
+namespace {
+
+// The same slot may supply several arguments, including pointers to
+// different members. Only follow arithmetic with a fixed displacement.
+const ManagedValue& argument_base(const ManagedFunction& function, const hir::Module& module, ValueId id) {
+    using K = ValueKind;
+    for (;;) {
+        const auto& op = function.values[id.value];
+        if ((op.kind == K::Cast && op.cast == CastOperation::Reinterpret &&
+             module.type(op.type).kind == hir::Type::Kind::Pointer) ||
+            (op.kind == K::IndexedAddress &&
+             function.values[op.operands[1].value].kind == K::ConstantInteger)) {
+            id = op.operands[0];
+        } else {
+            return op;
+        }
+    }
+}
+
+// A complete list or no refinement. In particular, a forwarded pointer
+// or a merge can have effects the direct memory operations do not show.
+std::optional<std::vector<BorrowedRange>> parameter_ranges(
+    const ManagedFunction& function, const hir::Module& module,
+    const UseLists& uses, const AccessAnalysis& analysis, ValueId parameter) {
+    using K = ValueKind;
+    std::vector<BorrowedRange> ranges;
+    std::vector<ValueId> work{parameter};
+    while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        for (const auto& use : uses.uses(id)) {
+            if (!use.user || use.kind != UseKind::Operand) return std::nullopt;
+            const auto& op = function.values[use.user->value];
+            if (op.kind == K::Binary && is_comparison(op.binary)) continue;
+            if (use.index != 0) return std::nullopt;
+            if ((op.kind == K::Cast && op.cast == CastOperation::Reinterpret &&
+                 module.type(op.type).kind == hir::Type::Kind::Pointer) ||
+                op.kind == K::IndexedAddress) {
+                work.push_back(op.id);
+                continue;
+            }
+            if (op.kind != K::PointerLoad && op.kind != K::PointerStore && op.kind != K::IndexedLoad)
+                return std::nullopt;
+            const auto access = analysis.access(op);
+            if (!access || access->address.base != MemoryAddress::Base::Value ||
+                access->address.id != parameter.value || access->address.index) return std::nullopt;
+            ranges.push_back({access->address.offset, access->size, op.kind == K::PointerStore});
+        }
+    }
+    return ranges;
+}
+
+} // namespace
+
+// Snapshot only the possible borrowers, before the parallel function
+// passes start to rewrite them. A declaration binds a replaceable body
+// but does not give the byte ranges of another definition.
+BorrowedFields borrowed_fields(const ManagedModule& managed, const hir::Module& module,
+                               const Subtarget& subtarget, const GroupEffects& effects) {
+    using K = ValueKind;
+    BorrowedFields result;
+    auto& table = result.functions;
+    table.resize(effects.functions.size());
+    for (const auto& function : managed.functions) {
+        if (std::ranges::none_of(function.slots, &ManagedSlot::address_taken)) continue;
+        for (const auto& call : function.values) {
+            if (call.kind != K::Call || !call.callee) continue;
+            const auto id = call.callee->value;
+            const auto& effect = effects.functions[id];
+            if (!effect.known || module.function(*call.callee).effects) continue;
+            for (unsigned i = 0; i < call.call_arguments.size() && i < effect.captures.size(); ++i) {
+                const auto value = call.call_arguments[i].value;
+                if (!value || effect.captures[i] ||
+                    argument_base(function, module, *value).kind != K::SlotAddress) continue;
+                if (table[id].empty()) table[id].resize(effect.captures.size());
+                table[id][i].emplace();
+            }
+        }
+    }
+    for (const auto& function : managed.functions) {
+        auto& fields = table[function.source.value];
+        if (fields.empty()) continue;
+        std::vector<std::optional<ValueId>> parameters(fields.size());
+        for (const auto& value : function.values) {
+            if (value.kind != K::Parameter || value.parameter_index >= fields.size()) continue;
+            const auto i = value.parameter_index;
+            if (parameters[i] || value.parameter_address || value.parameter_memory || value.parameter_byte_offset ||
+                module.type(value.type).kind != hir::Type::Kind::Pointer) fields[i].reset();
+            parameters[i] = value.id;
+        }
+        const UseLists uses(function);
+        const AccessAnalysis analysis(function, module, subtarget.target());
+        for (unsigned i = 0; i < fields.size(); ++i) {
+            if (!parameters[i]) fields[i].reset();
+            if (fields[i]) fields[i] = parameter_ranges(function, module, uses, analysis, *parameters[i]);
+        }
+    }
+    return result;
+}
+
+// Split a local around calls by address. A dominating field definition
+// makes each write-back unconditional and supplies an address already
+// valid there. Keep all other fields in the real record.
 bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed,
                          const hir::Module& module, const Subtarget& subtarget,
-                         const CompilerOptions& options, const GroupEffects& effects) {
+                         const CompilerOptions& options, const GroupEffects& effects,
+                         const BorrowedFields& borrowers) {
     using K = ValueKind;
     if (!function.labels.empty() || module.function(function.source).naked ||
         std::ranges::none_of(function.slots, &ManagedSlot::address_taken)) return false;
     struct Object {
         std::vector<ValueId> addresses;
         std::vector<ValueId> direct;
-        std::optional<ValueId> call;
+        std::vector<ValueId> calls;
         bool rejected{};
     };
     std::vector<Object> objects(function.slots.size());
@@ -3895,16 +3995,10 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
         for (const auto& argument : value.call_arguments) {
             if (argument.cell) objects[argument.cell->value].rejected = true;
             if (!argument.value) continue;
-            auto id = *argument.value;
-            while (function.values[id.value].kind == K::Cast &&
-                   function.values[id.value].cast == CastOperation::Reinterpret &&
-                   module.type(function.values[id.value].type).kind == hir::Type::Kind::Pointer)
-                id = function.values[id.value].operands.front();
-            const auto& address = function.values[id.value];
+            const auto& address = argument_base(function, module, *argument.value);
             if (address.kind != K::SlotAddress) continue;
-            auto& object = objects[address.slot->value];
-            if (object.call) object.rejected = true;
-            object.call = value.id;
+            auto& calls = objects[address.slot->value].calls;
+            if (calls.empty() || calls.back() != value.id) calls.push_back(value.id);
             any = true;
         }
     }
@@ -3923,36 +4017,37 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
         bool reload;
     };
     std::vector<Boundary> plans;
+    bool changed = false;
     for (std::uint32_t i = 0; i < objects.size(); ++i) {
         auto& object = objects[i];
-        if (!object.call || object.rejected) continue;
+        if (object.calls.empty() || object.rejected) continue;
         const auto slot = function.slots[i];
         if (slot.is_volatile || slot.result || slot.live_on_return ||
             slot.source_parameter || slot.physical_location || slot.provides_storage ||
             slot.variadic_binding || slot.rounded_alignment || module.type(slot.type).is_atomic) continue;
-        const auto& call = function.values[object.call->value];
         if (!uses) uses.emplace(function);
-        if (!uses->definition_block(call.id)) continue;
-        // Every path from this slot's address must end in an exact access
-        // or the single call. A merge may carry the pointer beyond it.
+        if (std::ranges::any_of(object.calls, [&](ValueId id) { return !uses->definition_block(id); })) continue;
+        // Follow every use. A merge can carry a pointer past a call.
         auto& accesses = object.direct;
         while (!object.addresses.empty() && !object.rejected) {
             const auto address = object.addresses.back();
             object.addresses.pop_back();
             for (const auto& use : uses->uses(address)) {
-                if (use.user == call.id) continue;
+                if (use.user && function.values[use.user->value].kind == K::Call &&
+                    std::ranges::any_of(function.values[use.user->value].call_arguments,
+                        [&](const CallArgument& arg) { return arg.value == address; }) &&
+                    argument_base(function, module, address).kind == K::SlotAddress) continue;
                 if (use.user && use.kind == UseKind::Operand) {
                     const auto& op = function.values[use.user->value];
                     if (op.kind == K::Binary && is_comparison(op.binary)) continue;
                     if (use.index == 0) {
-                        if (op.kind == K::PointerLoad || op.kind == K::PointerStore) {
+                        if (op.kind == K::PointerLoad || op.kind == K::PointerStore || op.kind == K::IndexedLoad) {
                             accesses.push_back(op.id);
                             continue;
                         }
                         if ((op.kind == K::Cast && op.cast == CastOperation::Reinterpret &&
                              module.type(op.type).kind == hir::Type::Kind::Pointer) ||
-                            (op.kind == K::IndexedAddress &&
-                             function.values[op.operands[1].value].kind == K::ConstantInteger)) {
+                            op.kind == K::IndexedAddress) {
                             object.addresses.push_back(op.id);
                             continue;
                         }
@@ -3974,15 +4069,40 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             unsigned stores{};
         };
         std::map<std::int64_t, Field> fields;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> excluded;
+        const auto size = hir::layout_size(module, slot.type, target).value_or(0);
         for (auto id : accesses) {
             const auto& op = function.values[id.value];
             auto at = analysis->access(op);
             if (!at || !uses->definition_block(id) || at->address.base != MemoryAddress::Base::Slot || at->address.id != i ||
-                at->address.index || at->address.offset < 0 ||
+                at->address.offset < 0 ||
                 analysis->captured(slot.id, id) || op.partial_update_read || op.copy_out_read ||
                 op.bit_field_region || op.lane_access || op.rare->patch_sink) {
                 object.rejected = true;
                 break;
+            }
+            if (at->address.index) {
+                // Bound the actual remaining index, which may be an
+                // outer subscript after inlining and constant folding.
+                // Keep the displacement in one signed address window.
+                const auto index = *at->address.index;
+                const auto width = hir::natural_size(module, function.values[index.value].type, target);
+                const auto scale = at->address.scale;
+                const auto start = static_cast<std::uint64_t>(at->address.offset);
+                if (!width || *width * 8 != module.address_bits || !module.address_bits ||
+                    module.address_bits > 64 || !scale || start >= size || at->size > size - start) {
+                    object.rejected = true;
+                    break;
+                }
+                const auto limit = (std::uint64_t{1} << (module.address_bits - 1U)) - 1;
+                if (!dom) dom.emplace(function);
+                const auto range = unsigned_bounds_on_entry(function, module, *dom, *uses->definition_block(id), index);
+                if (!range || size > limit || range->second > (size - start - at->size) / scale) {
+                    object.rejected = true;
+                    break;
+                }
+                excluded.emplace_back(start + scale * range->first, start + scale * range->second + at->size);
+                continue;
             }
             const auto store = store_kind(op.kind);
             auto type = store ? function.values[op.operands.back().value].type : op.type;
@@ -3997,7 +4117,6 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             field.stores += store;
         }
         if (object.rejected) continue;
-        const auto size = hir::layout_size(module, slot.type, target).value_or(0);
         std::uint64_t end = 0;
         for (const auto& [offset, field] : fields) {
             const auto start = static_cast<std::uint64_t>(offset);
@@ -4005,39 +4124,93 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             end = start + field.bytes;
         }
         if (object.rejected) continue;
-        const auto at = *uses->definition_block(call.id);
-        const auto& block = function.blocks[at.value];
         for (const auto& [offset, field] : fields) {
+            const auto start = static_cast<std::uint64_t>(offset);
+            if (std::ranges::any_of(excluded, [&](const auto& range) {
+                return start < range.second && range.first < start + field.bytes;
+            })) continue;
             const auto& type = module.type(field.type);
             if (field.stores < 2 || field.stores == field.ops.size() ||
                 (type.kind != hir::Type::Kind::Builtin && type.kind != hir::Type::Kind::Pointer) ||
                 type.is_atomic || type.is_volatile || field.bytes > subtarget.integer_register_bits() / 8) continue;
             if (!dom) dom.emplace(function);
-            const auto before_call = [&](ValueId id) {
-                const auto b = *uses->definition_block(id);
-                if (b != at) return dom->dominates(b, at);
-                return std::ranges::find(block.values, id) < std::ranges::find(block.values, call.id);
-            };
-            const auto initial = std::ranges::find_if(field.ops, [&](ValueId id) {
-                return store_kind(function.values[id.value].kind) && before_call(id);
-            });
-            if (initial == field.ops.end()) continue;
-            const auto& write = function.values[initial->value];
-            const auto access = *analysis->access(write);
-            const bool reload = !analysis->captured(slot.id, call.id) && analysis->call_may_write(call, access);
-            if (reload && (write.kind != K::Store || field.stores * 2 >= field.ops.size())) continue;
-            if (analysis->captured(slot.id, call.id) &&
-                block.terminator.kind != TerminatorKind::Return) continue;
-
+            std::vector<Boundary> transfers_at;
+            std::uint64_t record_update = 0;
+            bool legal = true;
+            const auto access = *analysis->access(function.values[field.ops.front().value]);
+            for (const auto id : object.calls) {
+                const auto& call = function.values[id.value];
+                const auto at = *uses->definition_block(id);
+                const auto& block = function.blocks[at.value];
+                const bool captured = analysis->captured(slot.id, id);
+                if (captured && (object.calls.size() != 1 ||
+                                 block.terminator.kind != TerminatorKind::Return)) {
+                    legal = false;
+                    break;
+                }
+                bool observe = captured;
+                bool reload = false;
+                for (unsigned arg = 0; arg < call.call_arguments.size(); ++arg) {
+                    const auto value = call.call_arguments[arg].value;
+                    if (!value) continue;
+                    const auto& base = argument_base(function, module, *value);
+                    if (base.kind != K::SlotAddress || base.slot != slot.id) continue;
+                    const auto root = analysis->decompose(*value);
+                    if (!call.callee || root.base != MemoryAddress::Base::Slot || root.id != i || root.index ||
+                        arg >= borrowers.functions[call.callee->value].size() ||
+                        !borrowers.functions[call.callee->value][arg]) {
+                        observe |= analysis->call_may_read(call, access);
+                        reload |= analysis->call_may_write(call, access);
+                        continue;
+                    }
+                    for (const auto& span : *borrowers.functions[call.callee->value][arg]) {
+                        const auto from = static_cast<__int128_t>(root.offset) + span.offset;
+                        // Only use a disjointness proof inside the object.
+                        // A larger displacement could wrap on a narrow target.
+                        if (from < 0 || from + span.size > size ||
+                            (from < start + field.bytes && from + span.size > start)) {
+                            observe = true;
+                            reload |= span.store;
+                        }
+                    }
+                }
+                // A partial or conditional write can leave old bytes intact.
+                if (!observe && !reload) continue;
+                const auto initial = std::ranges::find_if(field.ops, [&](ValueId op) {
+                    if (!store_kind(function.values[op.value].kind)) return false;
+                    const auto b = *uses->definition_block(op);
+                    if (b != at) return dom->dominates(b, at);
+                    return std::ranges::find(block.values, op) < std::ranges::find(block.values, id);
+                });
+                if (initial == field.ops.end()) {
+                    legal = false;
+                    break;
+                }
+                const auto& write = function.values[initial->value];
+                if (!captured && write.kind == K::PointerStore && analysis->call_may_write(call, access)) {
+                    if (visits.empty()) visits = block_frequencies(managed, function, module, 1U << 20);
+                    record_update = std::max(record_update, visits[at.value]);
+                }
+                transfers_at.push_back({id, {}, write, reload && !captured});
+            }
+            if (!legal || (field.stores * 2 >= field.ops.size() && transfers_at.size() == 1 &&
+                           transfers_at.front().reload)) continue;
             if (visits.empty()) visits = block_frequencies(managed, function, module, 1U << 20);
             const auto bytes = static_cast<unsigned>(field.bytes);
             const auto cost = [&](const ManagedValue& value, bool store) {
                 return std::max(1U, subtarget.memory_access_instructions(options,
                     {bytes, access_alignment(function, module, target, value, field.type), store}));
             };
-            const auto transfers = cost(write, true) + (reload ? cost(write, false) : 0U);
-            __uint128_t saved = 0;
-            __uint128_t added = static_cast<__uint128_t>(visits[at.value]) * transfers;
+            unsigned transfers = 0;
+            __uint128_t updates = 0;
+            __uint128_t saved = 0, added = 0;
+            for (const auto& boundary : transfers_at) {
+                const unsigned count = cost(boundary.write, true) + (boundary.reload ? cost(boundary.write, false) : 0U);
+                transfers += count;
+                const auto frequency = visits[uses->definition_block(boundary.call)->value];
+                if (boundary.reload) updates += frequency;
+                added += static_cast<__uint128_t>(frequency) * count;
+            }
             unsigned removed = 0;
             std::uint64_t busiest = 0;
             for (const auto id : field.ops) {
@@ -4048,11 +4221,18 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
                 busiest = std::max(busiest, frequency);
                 saved += static_cast<__uint128_t>(frequency) * memory;
             }
+            // Split a record updated in place for a hotter use. Without
+            // a measurable update, require one eliminated load per home
+            // transfer, including reloads on paths rounded to zero.
+            if (busiest <= record_update ||
+                (!updates && field.ops.size() - field.stores < transfers)) continue;
             // Leave room for merge copies at competing definitions.
             if (saved <= added * 2 || (size_goal && removed <= transfers + field.stores + 1)) continue;
             if (!registers) registers = field_register_room(function, module, subtarget, options);
             if (!registers->weight) continue;
-            const auto weight = registers->weight(write.operands.back());
+            const auto weight = registers->weight(*std::ranges::find_if(field.ops, [&](ValueId op) {
+                return !store_kind(function.values[op.value].kind);
+            }));
             const unsigned bank = weight[1] ? 1 : 0;
             const auto units = weight[bank];
             if (!units) continue;
@@ -4074,8 +4254,10 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
                 if (store_kind(function.values[id.value].kind)) defines[id.value] = true;
                 else use(id);
             }
-            use(call.id);
-            defines[call.id.value] = reload;
+            for (const auto& boundary : transfers_at) {
+                use(boundary.call);
+                defines[boundary.call.value] = boundary.reload;
+            }
             unsigned spills = 0;
             std::uint64_t peak = 0;
             bool crosses_call = false;
@@ -4122,8 +4304,14 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             // and a single update it suffices to fit at the hottest
             // access: the spill home can span the colder blocks.
             const bool crowded = peak && (field.stores > 2 || peak >= busiest);
-            const auto copies = field.stores + 1 + (crosses_call ? 2 * units : 0);
-            const bool accept = saved > added && (!reload || !crowded || across_calls <= visits[at.value]) &&
+            // A mutable value split at several calls needs a register
+            // at its hot accesses between them. Under a size goal also
+            // allow for copies into and out of the competing ranges.
+            const bool split = transfers_at.size() > 1 && updates;
+            const auto copies = (split ? 2 * field.stores : field.stores + 1) +
+                                (crosses_call ? 2 * units : 0);
+            const bool accept = saved > added && (!updates || !crowded || across_calls <= updates) &&
+                (!split || peak < busiest) &&
                 (!size_goal || (!spills && removed > transfers + copies));
             if (!accept) continue;
             for (const auto id : points) {
@@ -4134,7 +4322,11 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             cell.id = {static_cast<std::uint32_t>(function.slots.size())};
             cell.type = field.type;
             cell.location = slot.location;
-            plans.push_back({call.id, cell.id, write, reload});
+            changed = true;
+            for (auto& boundary : transfers_at) {
+                boundary.cell = cell.id;
+                plans.push_back(std::move(boundary));
+            }
             for (auto id : field.ops) {
                 auto& op = function.values[id.value];
                 const auto store = store_kind(op.kind);
@@ -4153,7 +4345,7 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             function.slots.push_back(std::move(cell));
         }
     }
-    if (plans.empty()) return false;
+    if (!changed) return false;
     for (auto& plan : plans) {
         auto& list = function.blocks[uses->definition_block(plan.call)->value].values;
         auto pos = std::ranges::find(list, plan.call);
@@ -4176,9 +4368,17 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
         if (plan.reload) {
             ++pos;
             load.slot = plan.write.slot;
-            plan.write.slot = plan.cell;
-            plan.write.operands.back() = append(load);
-            append(plan.write);
+            if (plan.write.kind == K::PointerStore) {
+                load.kind = K::PointerLoad;
+                load.operands = {plan.write.operands.front()};
+                load.memory_alignment = plan.write.memory_alignment;
+            }
+            ManagedValue store;
+            store.kind = K::Store;
+            store.type = plan.write.type;
+            store.slot = plan.cell;
+            store.operands = {append(load)};
+            append(store);
         }
     }
     chain_effects(function);
