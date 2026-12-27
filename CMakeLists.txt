@@ -13704,6 +13704,7 @@ if(BUILD_TESTING)
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-loop-peeling-aarch64-${peel_mode}
                 -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
         set_tests_properties(cross_runtime_loop_peeling_aarch64_${peel_mode} PROPERTIES
+            ENVIRONMENT "CROSS_VERIFY_MIR=1"
             LABELS "check.runtime;arch.aarch64;backend.native;middle;feature.optimization;endian.little;opt.${peel_level}")
     endforeach()
     cross_target_tests(cross_selected_loads_codegen "${CMAKE_SOURCE_DIR}/test/middle/selected_loads.py"
