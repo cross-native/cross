@@ -50,10 +50,9 @@ native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& 
             if (auto id = unit(text)) return machine::PhysicalRegisterId{*id};
             return {};
         });
-    // IP belongs to veneers, frame addresses and indirect sibling calls.
-    file.reserved.insert(ip);
+    if (!options.register_allocation) file.reserved.insert(ip);
     native::RegisterClass core;
-    for (unsigned id : {3U, 2U, 1U, 0U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U})
+    for (unsigned id : {3U, 2U, 1U, 0U, ip, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, lr})
         core.order.push_back({static_cast<std::uint16_t>(id)});
     file.classes.push_back(std::move(core));
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 32, 0});
@@ -72,7 +71,7 @@ native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& 
         file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 64, 64, 2});
     }
     native::DenseSet tails(file.units.size());
-    for (unsigned i = 0; i < ip; ++i) tails.insert(i);
+    for (unsigned i = 0; i <= ip; ++i) tails.insert(i);
     file.subsets.push_back(std::move(tails));
     return file;
 }

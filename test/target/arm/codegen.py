@@ -78,6 +78,13 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             pair = text.split("pick:")[1].split(".size")[0]
             assert pair.count("\tcmp ") + pair.count("\ttst ") == 1
             assert "\tbeq " not in pair and "\tbne " not in pair
+            check(target, cpu, source / "registers.x", level)
+            text = (work / "plain.s").read_text()
+            assert "r12" in body_of("mix") and " r14," in body_of("mix")
+            check(target, cpu, source / "registers.x", level, ("-ffixed-r12",))
+            text = (work / "plain.s").read_text()
+            assert "r12" not in body_of("mix")
+            check(target, cpu, source / "registers.x", level, tuple(f"-ffixed-r{r}" for r in range(4, 12)))
             check(target, cpu, source / "hint.x", level)
             text = (work / "plain.s").read_text()
             for name in ("on_nonzero", "below", "negative", "keep"):

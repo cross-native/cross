@@ -37,6 +37,22 @@ bool frame(native::FunctionLowering& lowering) {
     };
     if (link) save(lr);
     if (frame.has_frame_pointer) save(fp);
+    // With an odd number of core saves a leaf needs a padding word
+    // to keep SP aligned. Pushing the link in that word avoids both
+    // stack adjustments and allows an interworking pop into PC.
+    if (!link && !frame.has_frame_pointer && program.entry_alignment == 8 &&
+        lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")) {
+        unsigned words = 0;
+        for (const auto& slot : f.stack_slots) {
+            if (slot.elided || (slot.kind == Kind::IncomingArgument && slot.name != "$variadic.home")) continue;
+            if (slot.kind != Kind::CalleeSave || slot.saved_register->id >= lr) {
+                words = 0;
+                break;
+            }
+            ++words;
+        }
+        if (words % 2) save(lr);
+    }
     std::vector<machine::StackSlotId> locals;
     std::vector<machine::StackSlot*> saves;
     machine::StackSlot* home = nullptr;

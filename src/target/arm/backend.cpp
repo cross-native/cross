@@ -317,7 +317,12 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
     if (i.opcode == Op::Mul || i.opcode == Op::Mla || i.opcode == Op::Smull || i.opcode == Op::Umull)
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses.front());
     if (i.opcode == Op::Atomic || i.opcode == Op::AtomicPair)
-        for (auto d : i.defs) for (auto u : i.uses) result.distinct.emplace_back(d, u);
+        for (auto d : i.defs) {
+            for (auto u : i.uses) result.distinct.emplace_back(d, u);
+            // The exclusive loop writes its status into IP before
+            // the result registers have had their last use.
+            result.distinct.emplace_back(d, hard(ip));
+        }
     // The preparatory copy into Rd must preserve the field source.
     if (i.opcode == Op::Bfi) result.distinct.emplace_back(i.defs[0], i.uses[1]);
     if (i.opcode == Op::Divide)
@@ -326,6 +331,31 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
         for (unsigned n = 0; n < i.uses.size(); ++n)
             if (n != tie.use) result.distinct.emplace_back(i.defs[tie.definition], i.uses[n]);
     return result;
+}
+
+// Spills can push a slot beyond the immediate range of its access.
+// Check the finished layout, including copies introduced by spilling.
+bool frame_needs_ip(const machine::Function& f) {
+    if (f.frame.program->target_stack_effects) return true;
+    for (const auto& slot : f.stack_slots)
+        if (!slot.elided && slot.name == "$phi.cycle" && *slot.frame_offset > 1020) return true;
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
+        if (i.opcode == Op::StackAddress) continue;
+        for (const auto& operand : i.operands) {
+            const auto* at = std::get_if<machine::StackSlotOperand>(&operand);
+            if (!at) continue;
+            const auto offset = static_cast<std::int64_t>(*f.stack_slots[at->slot.value].frame_offset) + at->offset;
+            auto op = opcode(i.opcode);
+            if (i.kind == InstructionKind::Copy) {
+                const auto data = i.defs.empty() ? i.uses.front() : i.defs.front();
+                const bool vfp = data.kind == machine::RegisterKind::Virtual
+                    ? f.virtual_register_classes[data.id] == machine::VirtualRegisterClass::Floating : floating(data.id);
+                op = vfp ? Op::Vldr : access(true, (data.mode.bits + 7U) / 8);
+            }
+            if (!fits(op, offset)) return true;
+        }
+    }
+    return false;
 }
 
 bool calling_dispatch(const machine::Function& f) {
@@ -422,12 +452,43 @@ private:
         policy.call_split = [speed](const native::CallSplitCosts& c) {
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };
-        if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) lowering.file.reserved.insert(fp);
+        auto& file = lowering.file;
+        if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) file.reserved.insert(fp);
+        auto own = lowering.own;
+        bool link = false, tail = false, read_link = false;
+        for (auto& block : f.blocks) for (auto& i : block.instructions) {
+            if (i.kind == InstructionKind::Call) {
+                if (i.must_tail || i.tail_transfer) tail = true;
+                else {
+                    link = true;
+                    // ARMv4T sets LR from PC before BX reads the target.
+                    if (!lowering.subtarget.has_feature("v5te") &&
+                        std::holds_alternative<machine::RegisterOperand>(i.operands.front())) {
+                        using C = machine::OperandConstraint;
+                        i.constraints.push_back({C::Role::Use, 0, C::Kind::Subset, 0, {}});
+                    }
+                }
+            }
+            if (std::ranges::find(i.uses, hard(lr)) != i.uses.end()) read_link = true;
+        }
+        if (lowering.entity.naked) file.reserved.insert(ip);
+        else if (options.register_allocation && !read_link && (link || !tail) &&
+                 !register_reserved(lowering.subtarget.target(), options, lowering.abi, "r14")) {
+            file.reserved.erase(lr);
+            // A leaf must pay for saving the link if it uses this color.
+            if (!link) own.preserved_bits[lr] = 32;
+        }
         native::place_implicit_defs(f, phi);
-        if (!native::allocate_registers(f, lowering.file, lowering.own, policy, lowering.diagnostics).valid) return {};
-        lowering.printer.print(native::MachinePoint::Allocation, f);
-        reserve_exchange_slot(f, lowering.file, lowering.own);
-        if (!arm::frame(lowering)) return {};
+        auto original = lowering.selected;
+        for (;;) {
+            if (!native::allocate_registers(f, file, own, policy, lowering.diagnostics).valid) return {};
+            reserve_exchange_slot(f, file, own);
+            lowering.printer.print(native::MachinePoint::Allocation, f);
+            if (!arm::frame(lowering)) return {};
+            if (file.reserved.contains(ip) || !frame_needs_ip(f)) break;
+            file.reserved.insert(ip);
+            lowering.selected = std::move(original);
+        }
         return 32;
     }
     bool finalize_machine(machine::Module& module, const hir::Module& hir, const Subtarget& cpu,
@@ -436,6 +497,9 @@ private:
         for (auto& f : module.functions) {
             const auto& abi = *native::interfaces::abi_model(f.abi, cpu.target());
             auto file = register_file(cpu, options, abi);
+            if (hir.function(f.source).naked || frame_needs_ip(f)) file.reserved.insert(ip);
+            if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
+                !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
             if (!finish_allocation(f, file, hir.function(f.source), abi, hir, cpu, options, diagnostics, fp,
                                    Op::Eor, constraints)) return false;
             if (options.register_allocation && options.reorder_blocks) {

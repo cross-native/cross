@@ -118,7 +118,10 @@ std::vector<machine::PhysicalRegisterId> written_registers(const machine::Functi
         }
     }
     if (returns) {
-        for (const auto saved : function.callee_saved_registers) written[saved.value] = false;
+        // A branch with link replaces the caller's value before the
+        // callee saves its own return address.
+        for (const auto saved : function.callee_saved_registers)
+            if (saved.value != facts.link_register) written[saved.value] = false;
     }
     std::vector<machine::PhysicalRegisterId> result;
     for (std::uint32_t unit = 0; unit < written.size(); ++unit) {

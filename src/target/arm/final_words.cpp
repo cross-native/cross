@@ -91,7 +91,7 @@ private:
     }
     void protect_tail_target(Instruction& i) override {
         auto& dest = std::get<machine::RegisterOperand>(i.operands.front()).value;
-        if (dest.id < 4) return;
+        if (dest.id < 4 || dest.id == ip) return;
         // All four argument registers may be occupied. IP survives
         // the epilogue and no frame reference remains to need it.
         word(Op::Mov, {hard(ip)}, {dest}, {register_operand(dest)});
