@@ -17716,6 +17716,7 @@ if(BUILD_TESTING)
             -DOUTPUT=${output}-host -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=${flags}"
             -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
         set_tests_properties(cross_record_phi_copies_host_${mode} PROPERTIES
+            ENVIRONMENT "CROSS_VERIFY_MIR=1"
             LABELS "${labels};arch.x86_64")
 
         string(JOIN " " aarch64_flags ${flags})

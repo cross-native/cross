@@ -26349,7 +26349,6 @@ private:
             (options_.unwind_tables || options_.asynchronous_unwind_tables)) {
             place_frame(true, false);
         }
-        current_.frame.finalized = true;
     }
 
     void prepare_edge_programs();
@@ -27706,6 +27705,8 @@ public:
         for (auto& function : module_.functions) {
             const auto& entity = hir_.function(function.source);
             prepare_frame(function);
+            // A pushed save gets its offset only when the pushes are ordered.
+            function.frame.finalized = true;
             if (!function.frame.program) continue;
             if (options_.combine_addresses && options_.fold_frame_offsets)
                 native::fold_frame_offsets(function, Opcode::StackAddress, Opcode::AddImm, Opcode::SubImm,
