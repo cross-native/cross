@@ -23,14 +23,40 @@ machine::Operand imm(std::int64_t n) { return immediate_operand(static_cast<std:
 
 class Words final : public native::WordSelector {
 public:
-    Words(machine::Function& f, bool debug, Diagnostics& diagnostics, Encoding state)
-        : WordSelector(f, facts(), debug, diagnostics), encoding(state) {}
+    Words(machine::Function& f, bool debug, Diagnostics& diagnostics, Encoding state, unsigned temp)
+        : WordSelector(f, facts(), debug, diagnostics), encoding(state), scratch(hard(temp)) {}
     unsigned next_label{};
 
 private:
     const Encoding encoding;
+    const Register scratch;
+    void thumb_bump(Register to, std::int64_t offset) {
+        while (offset > 0) {
+            const auto step = std::min<std::int64_t>(offset, 255);
+            word(Op::Add, {to}, {to}, {register_operand(to), imm(step)});
+            offset -= step;
+        }
+    }
+    void thumb_address(Register to, Register base, std::int64_t offset) {
+        if (base.id == sp && offset >= 0 && offset <= 1020 && !(offset % 4)) {
+            word(Op::Add, {to}, {base}, {register_operand(base), imm(offset)});
+        } else if (offset) {
+            // Literal loads and high-register ADD preserve a live carry.
+            word(Op::Literal, {to}, {}, {imm(static_cast<unsigned>(offset))});
+            word(Op::Add, {to}, {to, base}, {register_operand(to), register_operand(base)});
+        } else word(Op::Mov, {to}, {base}, {register_operand(base)});
+    }
     void add(Register to, Register base, std::int64_t delta) {
         const auto amount = static_cast<unsigned>(delta < 0 ? -delta : delta);
+        if (encoding.t16) {
+            if (to.id != sp) return thumb_address(to, base, delta);
+            for (unsigned left = amount; left; ) {
+                const auto step = std::min(left, 508U);
+                word(delta < 0 ? Op::Sub : Op::Add, {to}, {base}, {register_operand(base), imm(step)});
+                left -= step;
+            }
+            return;
+        }
         if (!amount && to != base) word(Op::Mov, {to}, {base}, {register_operand(base)});
         for (unsigned shift = 0; shift < 32; shift += 8) {
             auto part = amount & (255U << shift);
@@ -48,6 +74,39 @@ private:
         auto base = hard(function_.frame.has_frame_pointer && slot.kind != Kind::OutgoingArgument ? fp : sp);
         auto offset = static_cast<std::int64_t>(*slot.frame_offset) + at->offset;
         const auto& program = *function_.frame.program;
+        if (encoding.t16) {
+            const bool aligned = program.target_stack_effects && slot.kind != Kind::Spill && slot.kind != Kind::IncomingArgument &&
+                                 slot.kind != Kind::OutgoingArgument;
+            if (aligned) {
+                const auto mask = program.body_alignment - 1;
+                const auto shift = std::countr_zero(program.body_alignment);
+                thumb_address(scratch, base, mask + (offset & ~std::int64_t(mask)));
+                word(Op::Lsr, {scratch}, {scratch}, {register_operand(scratch), imm(shift)});
+                word(Op::Lsl, {scratch}, {scratch}, {register_operand(scratch), imm(shift)});
+                offset &= mask;
+                base = scratch;
+            }
+            if (i.opcode == Op::StackAddress) {
+                debug_anchor();
+                if (base == scratch) {
+                    word(Op::Mov, {i.defs[0]}, {base}, {register_operand(base)});
+                    thumb_bump(i.defs[0], offset);
+                } else thumb_address(i.defs[0], base, offset);
+                keep_ = false;
+                return;
+            }
+            if (!(base.id == sp ? encoding.sp_offset(opcode(i.opcode), offset) :
+                  base.id < 8 && encoding.displacement(opcode(i.opcode), offset))) {
+                if (base == scratch) thumb_bump(scratch, offset);
+                else thumb_address(scratch, base, offset);
+                base = scratch;
+                offset = 0;
+            }
+            i.uses.push_back(base);
+            i.operands[index] = register_operand(base);
+            i.operands.push_back(imm(offset));
+            return;
+        }
         if (program.target_stack_effects && slot.kind != Kind::IncomingArgument && slot.kind != Kind::OutgoingArgument) {
             const auto mask = program.body_alignment - 1;
             add(hard(ip), base, mask);
@@ -94,6 +153,7 @@ private:
         if (inverted) std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 1;
     }
     void protect_tail_target(Instruction& i) override {
+        if (encoding.t16) return; // thumb1_words handles both kinds of sibling transfer.
         auto& dest = std::get<machine::RegisterOperand>(i.operands.front()).value;
         if (dest.id < 4 || dest.id == ip) return;
         // All four argument registers may be occupied. IP survives
@@ -118,8 +178,16 @@ private:
         word(Op::Adds, {q, flags}, {q}, {reg(q), reg(q)});
         word(Op::Adc, {r}, {r, flags}, {reg(r), reg(r)});
         word(Op::Cmp, {flags}, {r, d}, {reg(r), reg(d)});
-        word(Op::SubCs, {r}, {r, d, flags}, {reg(r), reg(d)});
-        word(Op::Adc, {q}, {q, flags}, {reg(q), imm(0)});
+        if (encoding.t16) {
+            const auto skip = imm(next_label++);
+            word(Op::Bcc, {}, {flags}, {imm(Cc), skip});
+            word(Op::Sub, {r}, {r, d}, {reg(r), reg(d)});
+            word(Op::Add, {q}, {q}, {reg(q), imm(1)});
+            word(Op::Label, {}, {}, {skip});
+        } else {
+            word(Op::SubCs, {r}, {r, d, flags}, {reg(r), reg(d)});
+            word(Op::Adc, {q}, {q, flags}, {reg(q), imm(0)});
+        }
         word(Op::Subs, {count, flags}, {count}, {reg(count), imm(1)});
         word(Op::Bcc, {}, {flags}, {imm(Ne), label});
     }
@@ -153,8 +221,13 @@ private:
         }
         compare(stack, a);
         guard(Cs);
-        word(Op::Sub, {a}, {stack, a}, {reg(stack), reg(a)});
-        for (unsigned shift = 0; shift < 32; shift += 8)
+        if (encoding.t16) {
+            word(Op::Mov, {b}, {stack}, {reg(stack)});
+            word(Op::Sub, {a}, {b, a}, {reg(b), reg(a)});
+            materialize(b, mask);
+            word(Op::Bic, {a}, {a, b}, {reg(a), reg(b)});
+        } else word(Op::Sub, {a}, {stack, a}, {reg(stack), reg(a)});
+        for (unsigned shift = 0; !encoding.t16 && shift < 32; shift += 8)
             if (auto part = mask & (255U << shift)) word(Op::Bic, {a}, {a}, {reg(a), imm(part)});
         const auto area = (function_.frame.outgoing_argument_size + 7U) & ~7U;
         if (area) {
@@ -319,6 +392,21 @@ private:
             debug_anchor();
             const auto to = i.defs.front();
             const auto test = std::get<machine::ImmediateOperand>(i.operands.back()).value;
+            if (encoding.t16) {
+                const auto otherwise = imm(next_label++), done = imm(next_label++);
+                word(Op::Bcc, {}, {hard(apsr)}, {immediate_operand(test ^ 1), otherwise});
+                const auto arm = [&](unsigned n) {
+                    if (i.opcode == Op::Boolean) word(Op::Mov, {to}, {}, {imm(1 - n)});
+                    else if (i.uses[n] != to) word(Op::Mov, {to}, {i.uses[n]}, {i.operands[n]});
+                };
+                arm(0);
+                word(Op::B, {}, {}, {done});
+                word(Op::Label, {}, {}, {otherwise});
+                arm(1);
+                word(Op::Label, {}, {}, {done});
+                keep_ = false;
+                return;
+            }
             for (unsigned n : {0U, 1U}) {
                 if (i.opcode == Op::Boolean)
                     word(Op::MovCc, {to}, {hard(apsr), to}, {imm(1 - n), immediate_operand(test ^ n)});
@@ -587,7 +675,7 @@ void return_from_stack(machine::Function& f) {
 // Each use bounds the distance to the first pool word. Charge wide
 // instructions in Thumb state and allow for rounding the PC down and
 // the pool up to a word boundary. A pool must precede its next IT.
-void place_literals(machine::Function& f, unsigned label, bool blx, Encoding encoding) {
+void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding encoding) {
     std::vector<machine::Block*> blocks(f.blocks.size());
     for (auto& block : f.blocks) blocks[block.id.value] = &block;
     std::int64_t here = 0, deadline = INT64_MAX;
@@ -609,7 +697,8 @@ void place_literals(machine::Function& f, unsigned label, bool blx, Encoding enc
             const bool call = i.opcode == Op::Blx && !blx;
             const auto guard = encoding.thumb && predicate_condition(i) ? 2 : 0;
             auto width = call ? 8 : facts().emits_word(i) ? 4 + guard : 0;
-            if (encoding.thumb) {
+            if (encoding.t16) width = static_cast<int>(thumb1_max_bytes(i));
+            else if (encoding.thumb) {
                 if (auto table = native::jump_table_index(i)) {
                     i.opcode = Op::Tbh;
                     width = 6 + 6 * static_cast<int>(f.jump_tables[*table].entries.size());
@@ -634,7 +723,7 @@ void place_literals(machine::Function& f, unsigned label, bool blx, Encoding enc
                     pool.push_back({i.operands[0], label++});
                     at = pool.end() - 1;
                 }
-                deadline = std::min(deadline, here + (encoding.thumb ? 0 : 8) + 4095 - 4 * (at - pool.begin()));
+                deadline = std::min(deadline, here + (encoding.t16 ? 1016 : encoding.thumb ? 4095 : 4103) - 4 * (at - pool.begin()));
                 i.operands = {imm(at->id)};
             }
             if (call) {
@@ -653,8 +742,15 @@ void place_literals(machine::Function& f, unsigned label, bool blx, Encoding enc
 
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
     const Encoding encoding(cpu);
-    Words words(f, options.debug_info.has_value(), diagnostics, encoding);
+    const unsigned temp = encoding.t16 ? thumb_scratch(cpu, options) : ip;
+    Words words(f, options.debug_info.has_value(), diagnostics, encoding, temp);
     words.run();
+    if (encoding.t16) {
+        thumb1_words(f, words.next_label, cpu, options, diagnostics);
+        place_literals(f, words.next_label, true, encoding);
+        thumb1_branches(f, temp);
+        return;
+    }
     if (cpu.has_feature("v7-a") && options.machine_combine) constants(f);
     if (options.peephole2 && options.register_allocation) {
         fold_updates(f, encoding);

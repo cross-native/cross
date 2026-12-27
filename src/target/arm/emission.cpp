@@ -14,8 +14,12 @@ public:
     using FunctionEmitter::FunctionEmitter;
 private:
     const Encoding encoding{subtarget_};
+    unsigned next_stub{};
     void begin_function(const machine::Function& f) override {
         if (!encoding.thumb) return;
+        // A debug build can share one emitter across the whole module.
+        // Stub labels already have the function's prefix.
+        next_stub = 0;
         // Static label tables use the source label, while the CFG and
         // debug records refer to a separate, even block address.
         for (const auto& binding : f.labels) {
@@ -112,9 +116,37 @@ private:
             return;
         }
         case Op::Literal: line(std::string("ldr") + suffix + " " + name(i.defs[0]) + "," + branch_target(i.operands[0])); return;
+        case Op::LongCc: case Op::FarCc: case Op::Far: {
+            const auto base = own_label("branch." + std::to_string(next_stub++));
+            const bool cc = op != Op::Far;
+            if (cc) line(std::string("b") + conditions[immediate_at(i, 0) ^ 1] + " " + base + ".end");
+            const auto dest = branch_target(i.operands[cc]);
+            if (op == Op::LongCc) line("b " + dest);
+            else {
+                const auto reg = name(hard(thumb_scratch(subtarget_, options_)));
+                line("ldr " + reg + "," + base);
+                line("bx " + reg);
+                out_ << ".p2align 2\n" << base << ":\n\t.long " << dest << "+1\n";
+            }
+            if (cc) out_ << base << ".end:\n";
+            return;
+        }
         case Op::B: case Op::Bl: line(text + " " + branch_target(i.operands[0])); return;
         case Op::Bx: case Op::Blx:
-            line(std::string(op == Op::Bx || !subtarget_.has_feature("v5te") ? "bx " : "blx ") + arg(0));
+            if (encoding.t16 && op == Op::Blx && !encoding.blx) {
+                // ARMv4T has no register BLX. BL supplies the Thumb
+                // return bit and the near stub exchanges states.
+                const auto base = own_label("call." + std::to_string(next_stub++));
+                line("bl " + base);
+                line("b " + base + ".end");
+                out_ << base << ":\n";
+                line("bx " + arg(0));
+                out_ << base << ".end:\n";
+                return;
+            }
+            if (encoding.t16 && std::holds_alternative<machine::SymbolOperand>(i.operands[0]))
+                return line("bx " + name(i.uses.back()));
+            line(std::string(op == Op::Bx || (!encoding.t16 && !subtarget_.has_feature("v5te")) ? "bx " : "blx ") + arg(0));
             return;
         case Op::Bcc: line(std::string("b") + conditions[immediate_at(i, 0)] + " " + branch_target(i.operands[1])); return;
         case Op::ReturnCc: line(text + conditions[immediate_at(i, 0)] + " r14"); return;
@@ -170,7 +202,7 @@ private:
             line(text + " " + name(i.defs[0]) + "," + arg(0) + ",[" + arg(1) + "]");
             return;
         case Op::Trap: line(encoding.thumb ? "udf #0" : ".inst 0xe7f000f0"); return;
-        case Op::Nop: line("mov r0,r0", false); return;
+        case Op::Nop: line(encoding.t16 ? "mov r8,r8" : "mov r0,r0", false); return;
         case Op::Builtin: builtin(i); return;
         case Op::PatchLoad:
             line("ldr " + name(i.defs[0]) + ",[" + arg(0) + "]");
@@ -223,6 +255,25 @@ private:
         } else if (e.operation == F::CopyBase) {
             line("mov " + name(*e.destination) + "," + name(e.base));
         } else {
+            if (encoding.t16 && e.transfers.front().reg.id >= 8) {
+                const auto temp = name(hard(thumb_scratch(subtarget_, options_)));
+                const auto high = name(e.transfers.front().reg);
+                if (e.operation == F::Save) {
+                    line("mov " + temp + "," + high);
+                    line("push {" + temp + "}");
+                } else {
+                    line("pop {" + temp + "}");
+                    if (cfi_) {
+                        // Between POP and MOV, SP has changed but the
+                        // high register still has its saved location.
+                        auto popped = e;
+                        popped.transfers.clear();
+                        cfi_frame_.transition(out_, cfi_state_, cfi_frame_.after(cfi_state_, popped));
+                    }
+                    line("mov " + high + "," + temp);
+                }
+                return;
+            }
             std::string text = e.operation == F::Save ? "stmdb r13!,{" : "ldmia r13!,{";
             if (floating(e.transfers.front().reg.id)) text.insert(0, "v");
             else if (encoding.thumb) text = e.operation == F::Save ? "push {" : "pop {";
@@ -232,6 +283,14 @@ private:
             }
             line(text + "}");
         }
+    }
+    void adjust_frame_state(const Instruction& i, native::CfiState& after) const override {
+        const auto& e = *i.frame_effect;
+        if (!encoding.t16 || e.operation != machine::FrameOperation::Restore ||
+            e.transfers.front().reg.id < 8) return;
+        auto moved = e;
+        moved.stack_delta = 0; // POP already advanced the CFA.
+        after = cfi_frame_.after(cfi_state_, moved);
     }
     std::optional<Place> slot_place(const machine::Function& f, const machine::StackSlot& s) const override {
         if (!s.frame_offset || (f.frame.program->target_stack_effects && s.kind != machine::StackSlotKind::IncomingArgument))

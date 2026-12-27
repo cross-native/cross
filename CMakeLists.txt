@@ -362,6 +362,7 @@ add_library(cross_native_backend
     src/target/arm/frame.cpp
     src/target/arm/machine.cpp
     src/target/arm/selection.cpp
+    src/target/arm/thumb1.cpp
     src/target/powerpc/backend.cpp
     src/target/powerpc/emission.cpp
     src/target/powerpc/final_words.cpp
@@ -10243,12 +10244,29 @@ if(BUILD_TESTING)
     set_tests_properties(cross_arm_codegen PROPERTIES SKIP_RETURN_CODE 77
         ENVIRONMENT "CROSS_VERIFY_MIR=1"
         LABELS "arch.arm;isa.a32;endian.little;feature.codegen;feature.debug;feature.frame;check.runtime")
+    add_test(NAME cross_arm_thumb1
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/thumb1.py" $<TARGET_FILE:cross_cc>
+                $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/thumb1")
+    set_tests_properties(cross_arm_thumb1 PROPERTIES SKIP_RETURN_CODE 77
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "arch.arm;isa.t16;endian.little;feature.codegen;feature.debug;feature.frame;check.runtime")
     add_test(NAME cross_arm_thumb_codegen
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/thumb_codegen.py" $<TARGET_FILE:cross_cc>
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/thumb-codegen")
     set_tests_properties(cross_arm_thumb_codegen PROPERTIES SKIP_RETURN_CODE 77
         ENVIRONMENT "CROSS_VERIFY_MIR=1"
         LABELS "arch.arm;isa.t32;endian.little;feature.codegen;feature.debug;feature.frame;check.runtime")
+    foreach(arch arm armv5te armv6k)
+        foreach(level O2 Os)
+            add_test(NAME cross_arm_programs_thumb1-${arch}-${level}
+                COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
+                        $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                        "${arch}" x "${level},-mthumb" "${CMAKE_CURRENT_BINARY_DIR}/arm/programs/thumb1-${arch}-${level}")
+            set_tests_properties(cross_arm_programs_thumb1-${arch}-${level} PROPERTIES SKIP_RETURN_CODE 77 PROCESSORS 4
+                ENVIRONMENT "CROSS_VERIFY_MIR=1"
+                LABELS "arch.arm;isa.t16;check.runtime;endian.little;backend.native;feature.optimization;feature.codegen")
+        endforeach()
+    endforeach()
     foreach(level O2 Os)
         add_test(NAME cross_arm_programs_thumb7-${level}
             COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
@@ -10263,7 +10281,7 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/interop")
     set_tests_properties(cross_arm_interop PROPERTIES SKIP_RETURN_CODE 77
         ENVIRONMENT "CROSS_VERIFY_MIR=1"
-        LABELS "arch.arm;isa.a32;isa.t32;abi.aapcs;abi.aapcs_vfp;feature.abi;feature.records;check.runtime")
+        LABELS "arch.arm;isa.a32;isa.t16;isa.t32;abi.aapcs;abi.aapcs_vfp;feature.abi;feature.records;check.runtime")
     foreach(case armv6k-O0 armv7-O2 armv7-Os)
         string(REGEX MATCH "^(.*)-(O.)$" match "${case}")
         add_test(NAME cross_arm_programs_${case}

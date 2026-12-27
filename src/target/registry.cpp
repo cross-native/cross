@@ -63,6 +63,7 @@ std::vector<std::string_view> language_features(const CompilerOptions& options) 
     for (const auto& feature : target->language_features) {
         if (feature.name == "thread_local" && profile && profile->tls_models && profile->tls_models->empty())
             continue;
+        if (feature.available && !feature.available(options)) continue;
         if (feature.option.empty() || resolved_bool(options, feature.option))
             result.push_back(feature.name);
     }

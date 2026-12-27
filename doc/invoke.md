@@ -247,7 +247,7 @@ other targets. A malformed sequence is reported at its first byte.
 | `-mprofile=NAME` | target profile | Set target, ABI, mangling, optimization preset and options together. |
 | `-march=CPU` | generic / PowerPC 750 / ARM arm7tdmi | Select a [CPU](models.md#cpu-entries) and its instructions. |
 | `-mtune=CPU` | generic / PowerPC 750 / ARM arm7tdmi | Use a CPU's instruction costs for selection and scheduling. Defaults to the `-march` CPU. |
-| `-mthumb`, `-marm` | `-marm` | Generate Thumb code on [ARMv7-A](targets.md#arm) or select A32. The last switch applies to the whole translation unit. |
+| `-mthumb`, `-marm` | `-marm` | Select [Thumb](targets.md#arm) on ARMv4T through ARMv6K and ARMv7-A, or select A32. The last switch applies to the whole translation unit. |
 | `-mabi=NAME` | Cross | Choose the ABI for global, unresolved and indirect calls. `x` names the Cross ABI. |
 | `-mmangling=NAME` | cross | Choose link-name encoding. |
 | `-mdata-bases=NAME[,NAME...]` | none | Place small objects within reach of [base registers](models.md#data-base-entries). `none` clears the selection. |

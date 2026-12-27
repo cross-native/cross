@@ -47,8 +47,9 @@ instructions without a runtime library.
 On ARMv7-A, `cc -target armv7-none-eabi -mthumb` selects Thumb-2
 (T32) throughout the translation unit, including naked functions and
 inline instructions. The [assembler](assembly.md#arm-assembly) chooses
-between 16-bit and 32-bit forms. Earlier CPUs require the default
-`-marm` (A32) for code generation. The [linker](invoke.md#arm)
+between 16-bit and 32-bit forms. On ARMv4T, ARMv5TE and ARMv6K,
+`-mthumb` selects the original Thumb instruction set (T16). The
+default is `-marm` (A32). The [linker](invoke.md#arm)
 supports calls in both directions and keeps the state bit in function
 pointers and the entry point.
 Position-independent code and thread-local storage are unavailable.
@@ -65,7 +66,7 @@ Position-independent code and thread-local storage are unavailable.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-mthumb` | off | Generate T32 code on ARMv7-A. Use `-marm` to return to A32. |
+| `-mthumb` | off | Generate T16 on ARMv4T through ARMv6K or T32 on ARMv7-A. Use `-marm` to return to A32. |
 | `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
 | `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
 | `-mv7-a` | off | Select ARMv7-A, which includes both extensions. |
@@ -92,8 +93,8 @@ records of up to four words in r0–r3. All three conventions preserve
 r9 and allow calls to clobber r12. As a Cross extension, 128-bit
 integers can travel in four words, with results in r0–r3.
 
-The compiler uses scalar VFP instructions for `f32` and `f64` when the CPU
-has VFPv2 or VFPv3-D16. With `aapcs`, the arguments and results still
+In A32 and T32 the compiler uses scalar VFP instructions for `f32` and `f64`
+when the CPU has VFPv2 or VFPv3-D16. With `aapcs`, arguments and results
 travel in core registers or on the stack. Without VFP the compiler
 expands floating-point operations into integer code without helper calls.
 
@@ -104,13 +105,30 @@ atomic operations except for signal fences. Use `-g` for DWARF
 debugging information and `-fasynchronous-unwind-tables` for call-frame
 information.
 
+In T16 the compiler uses core registers for floating-point arguments
+and integer expansions for floating-point arithmetic, even on ARMv6K
+with VFP. The floating-point register ABI and atomic operations other
+than signal fences are unavailable. The compiler expands full products
+using halfword parts and counts leading zeros in software.
+
+T16 arithmetic and memory operands use r0–r7. High registers can hold
+spill values through moves. The compiler saves high registers through a
+low register and returns with `bx` so an ARMv4T caller resumes in the
+right state. A conditional branch beyond its range becomes an inverted
+test around a jump. A jump beyond the reach of `b` loads its destination
+from a nearby word and uses `bx`, preserving the link register. Dense
+switches use tables of Thumb addresses with bit 0 set. Keep at least
+one of r4–r7 available for the frame temporary in nonleaf functions.
+If r12 is fixed, a sibling call needs a free register among r0–r3
+for its target.
+
 With `-fif-conversion`, the compiler can guard short ARM sequences,
 comparisons and returns with condition codes. It weighs the work on the
 skipped path against the tuned CPU's `branch-penalty` and gives additional
 weight to instructions saved when optimizing for size. An explicit
 `-fif-conversion-limit` also caps the number of guarded instructions.
 
-In Thumb state, the compiler groups up to four instructions with the
+In T32, the compiler groups up to four instructions with the
 same or opposite conditions under one `it`. A branch or a change to the
 condition flags ends the group. With `-fcompare-branch-fusion`, short
 forward tests of a low register against zero can use `cbz` or `cbnz`.
@@ -121,7 +139,7 @@ copy and register-save bytes. At speed it breaks ties. When condition
 flags are dead, the compiler can select a short instruction that sets
 them. In an `it` block the corresponding narrow form preserves them.
 
-For a dense switch in Thumb state, the range check can lead to `tbb`
+For a dense switch in T32, the range check can lead to `tbb`
 or `tbh`. Table entries count halfwords from the end of the instruction.
 The compiler uses a byte per entry if every destination is in reach,
 or two bytes per entry for longer distances. A backward destination

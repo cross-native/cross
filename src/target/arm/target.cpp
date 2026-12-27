@@ -60,6 +60,13 @@ std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedInt
     if (query.bits == 64 && !query.native_only && op == O::MultiplyHigh)
         return std::vector<InstructionCostId>(4, cost("umull"));
     if (query.bits != 32) return {};
+    if (arm::Encoding(cpu).t16 && op == O::MultiplyHigh) {
+        if (query.native_only) return {};
+        // Four halfword products plus their shifts and carries.
+        std::vector<InstructionCostId> path(4, cost("mul"));
+        path.resize(query.is_signed ? 24 : 18, cost("add"));
+        return path;
+    }
     switch (op) {
     case O::Multiply: return {cost("mul")};
     case O::MultiplyHigh: return {cost(query.is_signed ? "smull" : "umull")};
@@ -106,10 +113,11 @@ TargetInfo make_target() {
     result.places_naked_endpoints = true;
     result.supports_manual_variadic_parameters = true;
     result.supports_manual_tail_outputs = true;
-    result.language_features = {{"integer128", {}}, {"variadics", {}}, {"atomics", "m.v6k"}};
+    result.language_features = {{"integer128", {}}, {"variadics", {}},
+        {"atomics", "m.v6k", [](const CompilerOptions& o) { return !arm::Encoding::thumb1(o); }}};
     result.lock_free_atomic_widths = {{8, {"v6k"}}, {16, {"v6k"}}, {32, {"v6k"}}, {64, {"v6k"}, false, 8}};
     result.software_float_expansion = [](const Subtarget& cpu, bool native) {
-        return native && !cpu.has_feature("vfpv2") ? SoftwareFloatExpansion::Binary32_64_128
+        return native && !arm::Encoding(cpu).vfp(cpu) ? SoftwareFloatExpansion::Binary32_64_128
                                                   : SoftwareFloatExpansion::None;
     };
     result.select_pair_arithmetic = true;
@@ -117,7 +125,7 @@ TargetInfo make_target() {
     result.cost_model.integer_operation = integer_operation;
     result.cost_model.bit_operation = [](const Subtarget& cpu, CostedBitOperation op, unsigned bits) {
         std::vector<InstructionCostId> path;
-        if (op == CostedBitOperation::CountLeadingZeros && bits == 32 && cpu.has_feature("v5te"))
+        if (op == CostedBitOperation::CountLeadingZeros && bits == 32 && !arm::Encoding(cpu).t16 && cpu.has_feature("v5te"))
             path.push_back(*find_instruction_cost(cpu.target(), "clz"));
         return path;
     };
@@ -136,13 +144,13 @@ TargetInfo make_target() {
     result.cost_model.address_writeback = [](const CompilerOptions& options, std::uint64_t bytes,
                                              std::int64_t offset, std::int64_t step) {
         const arm::Encoding state(resolved_bool(options, "m.thumb", false));
-        return options.peephole2 && options.register_allocation && bytes <= 4 && step &&
+        return !arm::Encoding::thumb1(options) && options.peephole2 && options.register_allocation && bytes <= 4 && step &&
                state.update(bytes == 4 ? arm::Op::Ldr : arm::Op::Ldrh, step) && (!offset || offset == step);
     };
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.floating_copy_access = [](const Subtarget& cpu, unsigned bytes, unsigned alignment) {
-        return cpu.has_feature("vfpv2") && alignment >= 4 && (bytes == 4 || bytes == 8) ? 1U : 0U;
+        return arm::Encoding(cpu).vfp(cpu) && alignment >= 4 && (bytes == 4 || bytes == 8) ? 1U : 0U;
     };
     result.elf_machine = arm::em_arm;
     result.integrated_assembler = &arm::assemble;

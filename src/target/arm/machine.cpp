@@ -19,6 +19,7 @@ std::string_view mnemonic(machine::TargetOpcodeId id) noexcept {
 }
 
 bool Encoding::modified(std::uint32_t n) const {
+    if (t16) return n < 256;
     if (thumb) return thumb_modified(n).has_value();
     for (int i = 0; i < 32; i += 2) if (std::rotl(n, i) < 256) return true;
     return false;
@@ -45,19 +46,35 @@ Op access(bool load, unsigned bytes, bool sign) {
     return Op::Ldr;
 }
 
+// A low temporary is needed for far frame references and transfers
+// between the stack and high registers. Leave ABI endpoints available.
+unsigned thumb_scratch(const Subtarget& cpu, const CompilerOptions& options) {
+    for (unsigned r = 7; r >= 4; --r)
+        if (!register_reserved(cpu.target(), options, cpu.abi_info(), name(hard(r)))) return r;
+    return 7;
+}
+
 native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& options, const AbiEntry& abi) {
     auto file = native::build_register_file(cpu.target(), options, abi,
         [](std::string_view text) -> std::optional<machine::PhysicalRegisterId> {
             if (auto id = unit(text)) return machine::PhysicalRegisterId{*id};
             return {};
         });
-    if (!options.register_allocation) file.reserved.insert(ip);
+    const Encoding encoding(cpu);
+    if (!options.register_allocation || encoding.t16) file.reserved.insert(ip);
+    if (encoding.t16) file.reserved.insert(thumb_scratch(cpu, options));
     native::RegisterClass core;
     for (unsigned id : {3U, 2U, 1U, 0U, ip, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, lr})
-        core.order.push_back({static_cast<std::uint16_t>(id)});
+        if (!encoding.t16 || id < 8) core.order.push_back({static_cast<std::uint16_t>(id)});
     file.classes.push_back(std::move(core));
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 32, 0});
-    if (cpu.has_feature("vfpv2")) {
+    if (encoding.t16) {
+        native::RegisterClass high;
+        for (std::uint16_t r = 8; r <= ip; ++r) high.order.push_back({r});
+        file.classes.push_back(std::move(high));
+        file.transfers.push_back({0, 1, 32, 1, 1});
+    }
+    if (encoding.vfp(cpu)) {
         file.part_bits = 32;
         file.copies_between_classes = false;
         native::RegisterClass singles, doubles;

@@ -1,0 +1,91 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise generated Thumb code with an A32 caller and both assemblers."""
+
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+
+cc, assembler, ld, directory = sys.argv[1:]
+work = Path(directory)
+work.mkdir(exist_ok=True, parents=True)
+source = Path(__file__).parent
+sys.path.insert(0, str(source.parents[1] / "backend/native"))
+from debug_invariance import code_lines
+
+qemu = shutil.which("qemu-arm") or shutil.which("qemu-arm-static")
+if not qemu:
+    sys.exit(77)
+
+
+def run(*args):
+    subprocess.run(args, check=True, timeout=120)
+
+
+def check(path, level, *options):
+    obj = work / "target.o"
+    run(cc, *target, "-mthumb", level, "-fcheck-machine-writes", *options,
+        "-save-temps", "-c", path, "-o", obj)
+    asm = obj.with_suffix(".s")
+    text = asm.read_text()
+    assert text.startswith(".syntax unified\n.thumb\n")
+    assert not re.search(r"^\s*(it[te]*|[su]mull|clz|[su]div|blx?\.w|v\w+\.f\d+)\s", text, re.M)
+    objects = [obj]
+    if shutil.which("arm-none-eabi-as") and "-g" not in options:
+        objects.append(work / "gnu.o")
+        run("arm-none-eabi-as", "-march=" + arch, asm, "-o", objects[-1])
+    for item in objects:
+        run(ld, work / "start.o", item, "-o", work / "app")
+        run(qemu, "-cpu", cpu, work / "app")
+    return text
+
+
+def reject(path, reason, *extra):
+    result = subprocess.run([cc, *target, "-mthumb", *extra, "-S", path, "-o", work / "bad.s"],
+                            capture_output=True, text=True)
+    assert result.returncode and reason in result.stderr, result.stderr[:180]
+
+
+rng = random.Random(340000)
+numbers = [rng.getrandbits(32) for _ in range(520)]
+large = work / "far.x"
+large.write_text("global volatile u32 sum; [[noinline]] global void far(u32 count) {\n"
+                 "while (count != 0) {\n" +
+                 "".join(f"sum += {n}u32;\n" for n in numbers) +
+                 "count -= 1; } }\nglobal i32 test_main() { far(0); far(2);\n"
+                 f"return sum != {2 * sum(numbers) % (1 << 32)}u32; }}\n")
+for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11mpcore")):
+    target = ("-target", arch + "-none-eabi")
+    run(assembler, *target, source / "start.s", "-o", work / "start.o")
+    for level in ("-O0", "-O2", "-Os"):
+        for name in ("thumb1", "integer", "division", "products", "thumb_narrow"):
+            check(source / (name + ".x"), level, "-ffunction-sections")
+    frame = ("-ffixed-r7", "-fasynchronous-unwind-tables", "-ffunction-sections")
+    plain = check(source / "thumb1.x", "-O2", *frame)
+    debug = check(source / "thumb1.x", "-O2", *frame, "-g")
+    assert code_lines(plain.encode()) == code_lines(debug.encode())
+    if dwarf := shutil.which("llvm-dwarfdump"):
+        run(dwarf, "--verify", work / "target.o")
+    if readelf := shutil.which("arm-none-eabi-readelf"):
+        frames = subprocess.check_output([readelf, "--debug-dump=frames", work / "target.o"], text=True)
+        assert "Code alignment factor: 2" in frames and "r14" in frames
+    text = check(large, "-O2", "-fno-unroll-loops")
+    assert text.count(".p2align 2") > 4
+    assert ".branch." in text and "+1" in text
+    table = check(source / "dispatch.x", "-O2")
+    assert ".jump.table." in table and "+1" in table
+    fixed = check(source / "thumb1.x", "-O2", "-ffixed-r12")
+    assert not re.search(r"\br12\b", fixed)
+    if arch == "armv5te":
+        # Register BLX arrived with v5T, before the DSP extension.
+        assert "\tblx " in check(source / "thumb1.x", "-O2", "-march=armv5t")
+    if arch == "armv6k":
+        reject(source / "registers.x", "free register among r4 to r7", *(f"-ffixed-r{r}" for r in range(4, 8)))
+        reject(source / "thumb1.x", "require VFP", "-mabi=aapcs_vfp")
+        reject(source / "thumb1.x", "Thumb-1 requires software floating point", "-mhard-float")
+        atom = work / "atom.x"
+        atom.write_text("[[atomic]] global u32 x; global u32 read() { return x; }\n")
+        reject(atom, "atomic operations in Thumb-1")

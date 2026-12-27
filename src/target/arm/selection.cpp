@@ -42,7 +42,7 @@ private:
         return arm::register_file(subtarget_, options_, abi);
     }
     bool lives_in_floating(hir::TypeId type) const override {
-        return subtarget_.has_feature("vfpv2") && is_floating(hir_, type);
+        return encoding.vfp(subtarget_) && is_floating(hir_, type);
     }
     bool lives_in_pair(hir::TypeId type) const override {
         return type_bits(hir_, type) == 64 && (native::interfaces::is_general_scalar(hir_, type) ||
@@ -64,7 +64,7 @@ private:
     void constant(Register to, std::uint64_t n) override {
         const auto bits = static_cast<std::uint32_t>(n);
         if (encoding.modified(bits)) define(Op::Mov, to, {}, {bits});
-        else if (encoding.modified(~bits)) define(Op::Mvn, to, {}, {~bits});
+        else if (!encoding.t16 && encoding.modified(~bits)) define(Op::Mvn, to, {}, {~bits});
         else define(Op::Literal, to, {}, {bits});
     }
     void move(Register to, Register from) override {
@@ -156,6 +156,7 @@ private:
             emit(std::move(i));
             return;
         }
+        if (encoding.t16) return unsupported(item.location, "atomic operations in Thumb-1 state");
         if (!subtarget_.has_feature("v6k")) return unsupported(item.location, "atomics before ARMv6K");
         const auto barrier = [&] {
             if (item.memory_order == MemoryOrder::Relaxed) return;
@@ -219,7 +220,7 @@ private:
         if (bits >= 32) return from;
         if (subtarget_.has_feature("v6") && (bits == 8 || bits == 16))
             return compute(sign ? (bits == 8 ? Op::Sxtb : Op::Sxth) : (bits == 8 ? Op::Uxtb : Op::Uxth), 32, {from});
-        if (!sign && bits <= 8) return compute(Op::And, 32, {from}, {(1U << bits) - 1U});
+        if (!encoding.t16 && !sign && bits <= 8) return compute(Op::And, 32, {from}, {(1U << bits) - 1U});
         const auto high = compute(Op::Lsl, 32, {from}, {32 - bits});
         return compute(sign ? Op::Asr : Op::Lsr, 32, {high}, {32 - bits});
     }
@@ -263,6 +264,10 @@ private:
     Register address_register(const Address& a) override {
         if (a.kind == Address::Kind::Slot) return slot_address(a.slot, static_cast<std::int32_t>(a.offset));
         if (a.kind == Address::Kind::Indexed) {
+            if (encoding.t16 && a.shift) {
+                const auto offset = compute(Op::Lsl, 32, {a.index}, {a.shift});
+                return compute(Op::Add, 32, {a.base, offset});
+            }
             if (a.shift) return compute(Op::AddLsl, 32, {a.base, a.index}, {a.shift});
             return compute(Op::Add, 32, {a.base, a.index});
         }
@@ -310,6 +315,12 @@ private:
         } else i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
     }
     void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol) override {
+        if (encoding.t16 && sign && bytes < 4) {
+            auto raw = new_register(32);
+            load_bytes(raw, a, bytes, false, vol);
+            copy(to, extend(raw, bytes * 8, true));
+            return;
+        }
         auto i = target(floating_register(to) ? Op::Vldr : access(true, bytes, sign));
         i.defs = {to};
         i.may_load = true;
@@ -383,8 +394,14 @@ private:
             auto [lo, hi] = wide_.at(left.value);
             auto [low, high] = wide_.at(right.value);
             if (sign) {
-                hi = compute(Op::Eor, 32, {hi}, {1U << 31});
-                high = compute(Op::Eor, 32, {high}, {1U << 31});
+                if (encoding.t16) {
+                    const auto bit = constant(32, 1U << 31);
+                    hi = compute(Op::Eor, 32, {hi, bit});
+                    high = compute(Op::Eor, 32, {high, bit});
+                } else {
+                    hi = compute(Op::Eor, 32, {hi}, {1U << 31});
+                    high = compute(Op::Eor, 32, {high}, {1U << 31});
+                }
                 test = test == Ge ? Cs : test == Lt ? Cc : test == Gt ? Hi : Ls;
             }
             define(Op::Cmp, hard(apsr), {hi, high});
@@ -395,7 +412,7 @@ private:
         const auto n = constant_of(right);
         if (n && encoding.modified(static_cast<unsigned>(*n)) && bits_of(right) == 32)
             define(Op::Cmp, hard(apsr), {a}, {static_cast<unsigned>(*n)});
-        else if (n && bits_of(right) == 32 && encoding.modified(-static_cast<unsigned>(*n)))
+        else if (!encoding.t16 && n && bits_of(right) == 32 && encoding.modified(-static_cast<unsigned>(*n)))
             define(Op::Cmn, hard(apsr), {a}, {static_cast<std::uint64_t>(-static_cast<unsigned>(*n))});
         else {
             const auto b = promoted(right, sign);
@@ -518,6 +535,30 @@ private:
         const auto result = rem ? r : q;
         copy(to, sign ? magnitude(result, mask) : result);
     }
+    void high_product(Register to, Register x, Register y, bool sign) {
+        // Add one cross product to the upper half of the low product,
+        // then the other to the low half of that sum. Neither can wrap.
+        const auto xl = extend(x, 16, false);
+        const auto yl = extend(y, 16, false);
+        const auto high = [&](Register v) { return compute(Op::Lsr, 32, {v}, {16}); };
+        const auto xh = high(x), yh = high(y);
+        const auto ll = compute(Op::Mul, 32, {xl, yl});
+        const auto hl = compute(Op::Mul, 32, {xh, yl});
+        const auto mid = compute(Op::Add, 32, {hl, high(ll)});
+        const auto lh = compute(Op::Mul, 32, {xl, yh});
+        const auto sum = compute(Op::Add, 32, {lh, extend(mid, 16, false)});
+        const auto hh = compute(Op::Mul, 32, {xh, yh});
+        const auto top = compute(Op::Add, 32, {hh, high(mid)});
+        auto result = compute(Op::Add, 32, {top, high(sum)});
+        if (sign) {
+            for (auto [a, b] : {std::pair{x, y}, std::pair{y, x}}) {
+                const auto mask = compute(Op::Asr, 32, {a}, {31});
+                const auto correction = compute(Op::And, 32, {b, mask});
+                result = compute(Op::Sub, 32, {result, correction});
+            }
+        }
+        copy(to, result);
+    }
     void binary(const V& item) {
         const auto op = item.binary;
         const auto to = reg(item.id);
@@ -537,7 +578,7 @@ private:
             const auto code = op == B::Add ? Op::Add : op == B::Subtract ? Op::Sub :
                               op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Orr : Op::Eor;
             if (imm && encoding.immediate(code, n)) define(code, to, {a}, {n});
-            else if (imm && op == B::BitAnd && encoding.modified(~n)) define(Op::Bic, to, {a}, {~n});
+            else if (!encoding.t16 && imm && op == B::BitAnd && encoding.modified(~n)) define(Op::Bic, to, {a}, {~n});
             else if (imm && (op == B::Add || op == B::Subtract) && encoding.immediate(code, -n))
                 define(op == B::Add ? Op::Sub : Op::Add, to, {a}, {static_cast<std::uint64_t>(-n)});
             else define(code, to, {a, b});
@@ -545,6 +586,7 @@ private:
         }
         case B::Multiply: define(Op::Mul, to, {a, b}); return;
         case B::SignedMultiplyHigh: case B::UnsignedMultiplyHigh: {
+            if (encoding.t16) return high_product(to, a, b, op == B::SignedMultiplyHigh);
             const auto low = new_register(32);
             define(op == B::SignedMultiplyHigh ? Op::Smull : Op::Umull, low, {a, b}).defs.push_back(to);
             return;
@@ -565,7 +607,7 @@ private:
         }
     }
     void clz(Register to, Register x) {
-        if (subtarget_.has_feature("v5te")) return void(define(Op::Clz, to, {x}));
+        if (!encoding.t16 && subtarget_.has_feature("v5te")) return void(define(Op::Clz, to, {x}));
         auto result = constant(32, 0);
         for (unsigned step : {16U, 8U, 4U, 2U, 1U}) {
             const auto high = compute(Op::Lsr, 32, {x}, {32 - step});
@@ -587,10 +629,13 @@ private:
             define(bits == 16 ? Op::Rev16 : Op::Rev, to, {from});
             return;
         }
-        auto result = compute(Op::And, 32, {from}, {255});
+        const auto byte_of = [&](Register x) {
+            return encoding.t16 ? extend(x, 8, false) : compute(Op::And, 32, {x}, {255});
+        };
+        auto result = byte_of(from);
         for (unsigned n = 8; n < bits; n += 8) {
             const auto shifted = compute(Op::Lsr, 32, {from}, {n});
-            const auto byte = compute(Op::And, 32, {shifted}, {255});
+            const auto byte = byte_of(shifted);
             const auto high = compute(Op::Lsl, 32, {result}, {8});
             result = compute(Op::Orr, 32, {high, byte});
         }

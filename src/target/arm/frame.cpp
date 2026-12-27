@@ -35,12 +35,41 @@ bool frame(native::FunctionLowering& lowering) {
         if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == hard(id); }))
             native::add_callee_save(f, hard(id), "$save." + name(hard(id)));
     };
+    const Encoding state(lowering.subtarget);
+    const bool t16 = state.t16;
+    if (t16) {
+        const auto fixed = [&](unsigned r) {
+            return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
+        };
+        // A pre-v6 flag-preserving copy needs a high temporary. If
+        // IP is fixed, keep the return address safe on the stack.
+        if (!state.low_move && fixed(ip) && !fixed(lr))
+            machine::for_each_instruction(f, [&](const auto& i) {
+                if (std::ranges::find(i.uses, hard(apsr)) != i.uses.end()) link = true;
+            });
+        // A small leaf with only low saves and no frame references
+        // cannot need a veneer, a high save or an address temporary.
+        bool temp = link || frame.has_frame_pointer;
+        unsigned count = 0;
+        machine::for_each_instruction(f, [&](const auto& i) {
+            temp |= i.kind == machine::InstructionKind::Call || i.kind == machine::InstructionKind::IndirectBranch;
+            if (i.kind != machine::InstructionKind::ImplicitDef) ++count;
+        });
+        for (const auto& s : f.stack_slots)
+            temp |= !s.elided && (!s.saved_register || s.saved_register->id >= 8);
+        if (temp || count > 32) {
+            const auto scratch = thumb_scratch(lowering.subtarget, lowering.options);
+            if (fixed(scratch))
+                return error("Thumb-1 frame requires a free register among r4 to r7");
+            save(scratch);
+        }
+    }
     if (link) save(lr);
     if (frame.has_frame_pointer) save(fp);
     // With an odd number of core saves a leaf needs a padding word
     // to keep SP aligned. Pushing the link in that word avoids both
     // stack adjustments and allows an interworking pop into PC.
-    if (!link && !frame.has_frame_pointer && program.entry_alignment == 8 &&
+    if (!t16 && !link && !frame.has_frame_pointer && program.entry_alignment == 8 &&
         lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")) {
         unsigned words = 0;
         for (const auto& slot : f.stack_slots) {
@@ -73,6 +102,18 @@ bool frame(native::FunctionLowering& lowering) {
             locals.push_back(s.id);
             program.body_alignment = std::max(program.body_alignment, s.alignment);
         }
+    }
+    if (t16) {
+        // Place spills before over-aligned objects. Their reloads may
+        // separate a flag producer from its reader and must not perform
+        // a flag-setting stack realignment.
+        std::vector<machine::StackSlotId> spills;
+        std::erase_if(locals, [&](auto id) {
+            if (f.stack_slots[id.value].kind != Kind::Spill) return false;
+            spills.push_back(id);
+            return true;
+        });
+        outgoing = machine::place_frame_slots(f, spills, outgoing);
     }
     frame.local_size = machine::place_frame_slots(f, locals, outgoing);
     const auto padding = program.body_alignment - program.entry_alignment;
@@ -107,7 +148,7 @@ bool frame(native::FunctionLowering& lowering) {
         // Core lists use a mask. VFP pushes a consecutive range.
         const bool vfp = floating(saves[begin]->saved_register->id);
         end = begin + 1;
-        while (end < saves.size() && floating(saves[end]->saved_register->id) == vfp &&
+        while (end < saves.size() && (!t16 || saves[end]->saved_register->id < 8) && floating(saves[end]->saved_register->id) == vfp &&
                (!vfp || saves[end]->saved_register->id == saves[end - 1]->saved_register->id + 1)) ++end;
         machine::FrameEffect push;
         push.base = hard(sp);
@@ -128,9 +169,7 @@ bool frame(native::FunctionLowering& lowering) {
         pair(push, pop);
     }
     // Each update is one encodable instruction with its own CFA change.
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        const auto step = below & (255U << shift);
-        if (!step) continue;
+    const auto adjust_stack = [&](unsigned step) {
         machine::FrameEffect adjust;
         adjust.base = hard(sp);
         adjust.operation = F::AdjustStack;
@@ -138,6 +177,15 @@ bool frame(native::FunctionLowering& lowering) {
         auto release = adjust;
         release.stack_delta = -adjust.stack_delta;
         pair(adjust, release);
+    };
+    if (t16) {
+        while (below) {
+            const auto step = std::min(508U, below);
+            adjust_stack(step);
+            below -= step;
+        }
+    } else for (unsigned shift = 0; shift < 32; shift += 8) {
+        if (const auto step = below & (255U << shift)) adjust_stack(step);
     }
     if (frame.has_frame_pointer) {
         machine::FrameEffect set;

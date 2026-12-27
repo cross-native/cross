@@ -58,10 +58,9 @@ run(assembler, *target, "-mthumb", plain, "-o", work / "plain.o")
 execute(work / "plain.o")
 assert assembly() == assembly("-mthumb", "-marm")
 assert assembly("-mthumb") == assembly("-marm", "-mthumb")
-for cpu in ("arm7tdmi", "armv6k", "armv6t2"):
-    result = subprocess.run([cc, *target, "-march=" + cpu, "-mthumb", "-S", source / "integer.x",
-                             "-o", work / "invalid.s"], text=True, capture_output=True)
-    assert result.returncode and "requires ARMv7-A" in result.stderr
+result = subprocess.run([cc, *target, "-march=armv6t2", "-mthumb", "-S", source / "integer.x",
+                         "-o", work / "invalid.s"], text=True, capture_output=True)
+assert result.returncode and "requires ARMv7-A" in result.stderr
 
 for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
     check(source / "integer.x", level)

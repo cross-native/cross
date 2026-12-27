@@ -152,7 +152,7 @@ for target, cpu, arch, abi, fp in [
         clang = ["--target=arm-none-eabi"] if compiler == "clang" else []
         run(compiler, *clang, "-march=" + arch, *fp, "-marm", "-O2", "-ffreestanding",
             "-c", work / "peer.c", "-o", work / "c.o")
-        modes = ("-marm", "-mthumb") if target == "armv7" else ("-marm",)
+        modes = ("-marm", "-mthumb") if target == "armv7" or abi == "aapcs" else ("-marm",)
         for mode in modes:
             for level in ("-O0", "-O2", "-Os"):
                 run(cc, *opts, mode, level, "-fcheck-machine-writes", "-mabi=" + abi,

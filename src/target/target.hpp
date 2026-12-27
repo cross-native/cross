@@ -1158,6 +1158,8 @@ struct InstructionAddressMode {
 struct LanguageFeatureEntry {
     std::string_view name;
     std::string_view option;
+    // The execution state can further restrict a CPU capability.
+    bool (*available)(const CompilerOptions&){};
 };
 
 // An ELF ABI tag that model ABI entries of the architecture may request

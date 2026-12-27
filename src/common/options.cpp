@@ -1150,7 +1150,11 @@ bool resolve_registered_options(
                 options.ignored_warning_options.push_back(assignment.source);
                 return;
             }
-            if (assignment.name == "f.ipa-sra") {
+            if (assignment.name == "m.hard-float" && canonical.contains("m.thumb")) {
+                diagnostics.command_error(
+                    "ARM does not accept '-mhard-float'. Thumb-1 requires software floating point, "
+                    "use '-mabi=aapcs_vfp' for the VFP calling convention in A32 or Thumb-2");
+            } else if (assignment.name == "f.ipa-sra") {
                 diagnostics.command_error(
                     "option '-fipa-sra' is reserved for scalar replacement; "
                     "use '-fprivate-abi' for private call placement");
@@ -2184,7 +2188,7 @@ void print_cc_help() {
   -mFEATURE/-mno-FEATURE
                         enable or disable a registered target feature
   -mOPTION=VALUE        set a registered target option
-  -mthumb, -marm        generate Thumb code on ARMv7-A or ARM code (default)
+  -mthumb, -marm        generate Thumb code or ARM code (default)
   -mabi=NAME            select a registered target ABI
   -mmangling=NAME       select a registered name-mangling model
   -mprofile=NAME        select a model profile

@@ -19,9 +19,13 @@ using native::register_operand;
 using native::immediate_operand;
 
 native::JumpTableCosts costs(const Subtarget& cpu) {
-    // A Thumb dispatch loads its unsigned halfword offset relative to PC.
+    // Original Thumb scales the index separately and reads an absolute
+    // target. Include the pool word that holds the table address.
+    const Encoding state(cpu);
+    if (state.t16) return {{2, 4}, {10, 16}, {2, 4}, {1, 2}, {2, 2}, {6, 10}, {3, 6}, 4, 2};
+    // T32 dispatch loads its unsigned halfword offset relative to PC.
     // Layout can still shrink that to a byte for near destinations.
-    if (Encoding(cpu).thumb) return {{2, 4}, {6, 10}, {2, 4}, {1, 4}, {1, 2}, {5, 12}, {2, 8}, 2, 2};
+    if (state.thumb) return {{2, 4}, {6, 10}, {2, 4}, {1, 4}, {1, 2}, {5, 12}, {2, 8}, 2, 2};
     return {{2, 8}, {9, 24}, {2, 8}, {1, 4}, {1, 4}, {5, 12}, {2, 8}, 4, 4};
 }
 
@@ -96,7 +100,11 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
     const auto base = temp();
     const auto dest = temp();
     make(Op::Literal, base, {}, {symbol});
-    make(Op::Ldr, dest, {base, key}, {register_operand(base), register_operand(key), immediate_operand(2)}).may_load = true;
+    if (encoding.t16) {
+        const auto scaled = temp();
+        make(Op::Lsl, scaled, {key}, {register_operand(key), immediate_operand(2)});
+        make(Op::Ldr, dest, {base, scaled}, {register_operand(base), register_operand(scaled)}).may_load = true;
+    } else make(Op::Ldr, dest, {base, key}, {register_operand(base), register_operand(key), immediate_operand(2)}).may_load = true;
     jump.uses = {dest};
     jump.operands = {register_operand(dest)};
     for (auto id : destinations) jump.operands.push_back(native::block_operand(id.value));
@@ -281,6 +289,7 @@ bool branch_flags(machine::Function& f, Encoding encoding) {
 void optimize(native::FunctionLowering& lowering) {
     const auto& options = lowering.options;
     native::MachineFunctionPassManager manager;
+    const Encoding state(lowering.subtarget);
     manager.add(passes[0], [&](auto& f) { return options.cprop_registers && native::propagate_word_copies(f, Op::Phi); });
     manager.add(passes[1], [&](auto& f) {
         return options.machine_cse && native::eliminate_redundant_expressions(f, [](const auto& i) {
@@ -291,15 +300,15 @@ void optimize(native::FunctionLowering& lowering) {
         });
     });
     manager.add(passes[2], [&](auto& f) {
-        return options.machine_combine && options.register_allocation && !lowering.entity.naked && combine_products(f);
+        return options.machine_combine && options.register_allocation && !lowering.entity.naked && !state.t16 && combine_products(f);
     });
     manager.add(passes[3], [&](auto& f) {
         return options.combine_addresses && !lowering.entity.naked &&
-               fold_offsets(f, options.peephole2 && options.register_allocation, Encoding(lowering.subtarget));
+               fold_offsets(f, !state.t16 && options.peephole2 && options.register_allocation, state);
     });
     manager.add(passes[4], [&](auto& f) {
         return options.machine_combine && options.register_allocation && !lowering.entity.naked &&
-               fold_operands(f, lowering.subtarget);
+               !state.t16 && fold_operands(f, lowering.subtarget);
     });
     manager.add(passes[5], [&](auto& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
@@ -326,7 +335,7 @@ void optimize(native::FunctionLowering& lowering) {
     });
     manager.add(passes[7], [&](auto& f) {
         return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked &&
-               branch_flags(f, Encoding(lowering.subtarget));
+               !state.t16 && branch_flags(f, state);
     });
     (void)manager.run(lowering.selected.function, lowering.printer, lowering.diagnostics, phi);
 }
@@ -420,19 +429,19 @@ public:
         std::string prefix = ".syntax unified\n";
         prefix += Encoding(cpu).thumb ? ".thumb\n" : ".arm\n";
         if (cpu.has_feature("idiv")) prefix += ".arch_extension idiv\n";
-        if (cpu.has_feature("vfpv2")) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
+        if (Encoding(cpu).vfp(cpu)) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
         if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
     }
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
                       Diagnostics& diagnostics) const override {
         if (cpu.object_format() != ObjectFormat::Elf) diagnostics.command_error("ARM code generation requires ELF");
-        if (Encoding(cpu).thumb && !cpu.has_feature("v7-a"))
+        if (Encoding(cpu).thumb && !Encoding(cpu).t16 && !cpu.has_feature("v7-a"))
             diagnostics.command_error("-mthumb code generation requires ARMv7-A");
         if (options.position_independent) diagnostics.command_error("ARM position-independent code is unsupported");
         for (const auto& object : module.objects)
             if (object.is_thread_local) diagnostics.error(object.location, "ARM thread-local storage is unsupported");
-        if (!cpu.has_feature("vfpv2")) {
+        if (!Encoding(cpu).vfp(cpu)) {
             if (floating_arguments(cpu.abi_info()))
                 diagnostics.command_error("ARM floating argument registers require VFP");
             else for (const auto& entity : module.functions) {
@@ -457,6 +466,7 @@ private:
     std::optional<unsigned> lower_function(native::FunctionLowering& lowering) const override {
         auto& f = lowering.selected.function;
         const auto& options = lowering.options;
+        const Encoding state(lowering.subtarget);
         optimize(lowering);
         native::widen_integer_registers(f);
         native::AllocationPolicy policy;
@@ -490,12 +500,13 @@ private:
                     bases[i.uses[0].id]) return {0};
                 return {};
             };
-            if (Encoding(lowering.subtarget).thumb && !lowering.entity.naked)
+            if (state.thumb && !state.t16 && !lowering.entity.naked)
                 prefer_narrow(policy, f, options.optimize_for);
         }
         policy.call_split = [speed](const native::CallSplitCosts& c) {
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };
+        if (state.t16) constrain_thumb1(f, policy);
         auto& file = lowering.file;
         if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) file.reserved.insert(fp);
         auto own = lowering.own;
@@ -515,8 +526,18 @@ private:
             }
             if (std::ranges::find(i.uses, hard(lr)) != i.uses.end()) read_link = true;
         }
+        if (state.t16 && !lowering.entity.naked && !f.frame.dynamic_stack && !link && !tail &&
+            !register_reserved(lowering.subtarget.target(), options, lowering.abi, "r12")) {
+            // Only a leaf can keep a spill in IP. On older cores a
+            // flag-preserving low move also needs a high temporary.
+            bool bridge = false;
+            if (!state.low_move) machine::for_each_instruction(f, [&](const auto& i) {
+                bridge |= std::ranges::find(i.uses, hard(apsr)) != i.uses.end();
+            });
+            if (!bridge) file.reserved.erase(ip);
+        }
         if (lowering.entity.naked) file.reserved.insert(ip);
-        else if (options.register_allocation && !read_link && (link || !tail) &&
+        else if (!state.t16 && options.register_allocation && !read_link && (link || !tail) &&
                  !register_reserved(lowering.subtarget.target(), options, lowering.abi, "r14")) {
             file.reserved.erase(lr);
             // A leaf must pay for saving the link if it uses this color.
@@ -527,9 +548,10 @@ private:
         for (;;) {
             if (!native::allocate_registers(f, file, own, policy, lowering.diagnostics).valid) return {};
             reserve_exchange_slot(f, file, own);
+            if (state.t16 && options.register_allocation && !lowering.entity.naked) thumb_homes(f, file);
             lowering.printer.print(native::MachinePoint::Allocation, f);
             if (!arm::frame(lowering)) return {};
-            if (file.reserved.contains(ip) || !frame_needs_ip(f, Encoding(lowering.subtarget))) break;
+            if (state.t16 || file.reserved.contains(ip) || !frame_needs_ip(f, Encoding(lowering.subtarget))) break;
             file.reserved.insert(ip);
             lowering.selected = std::move(original);
         }
@@ -541,7 +563,10 @@ private:
         for (auto& f : module.functions) {
             const auto& abi = *native::interfaces::abi_model(f.abi, cpu.target());
             auto file = register_file(cpu, options, abi);
-            if (hir.function(f.source).naked || frame_needs_ip(f, Encoding(cpu))) file.reserved.insert(ip);
+            if (Encoding(cpu).t16) {
+                if (std::ranges::find(f.virtual_register_homes, machine::PhysicalRegisterId{ip}) != f.virtual_register_homes.end())
+                    file.reserved.erase(ip);
+            } else if (hir.function(f.source).naked || frame_needs_ip(f, Encoding(cpu))) file.reserved.insert(ip);
             if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
             if (!finish_allocation(f, file, hir.function(f.source), abi, hir, cpu, options, diagnostics, fp,
@@ -562,7 +587,8 @@ private:
         for (const auto& f : module.functions) {
             if (!f.frame.finalized || !f.frame.program || f.frame.program->stack_pointer != hard(sp))
                 diagnostics.error(f.location, "ARM frame must use r13");
-            if (encoding.thumb) verify_thumb(f, diagnostics);
+            if (encoding.t16) verify_thumb1(f, diagnostics);
+            else if (encoding.thumb) verify_thumb(f, diagnostics);
             for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
                 const auto op = opcode(i.opcode);
                 if (op == Op::Rsc && !encoding.reverse_carry())
@@ -572,8 +598,9 @@ private:
                 const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands[n]);
                 const auto last = std::get_if<machine::ImmediateOperand>(&i.operands.back());
                 const auto value = last ? static_cast<std::int64_t>(last->value) : 0;
+                const bool stack = std::get<machine::RegisterOperand>(i.operands[n - 1]).value.id == sp;
                 const bool valid = !offset ? encoding.index(op, static_cast<unsigned>(value)) :
-                                   n + 1 == i.operands.size() ? encoding.displacement(op, value) :
+                                   n + 1 == i.operands.size() ? (stack ? encoding.sp_offset(op, value) : encoding.displacement(op, value)) :
                                    encoding.update(op, value);
                 if (!valid) diagnostics.error(i.location, "invalid ARM addressing mode for the execution state");
             }

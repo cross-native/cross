@@ -27,10 +27,20 @@ def check(source):
     stem = "-".join(source.relative_to(tests).with_suffix("").parts)
     obj = work / (stem + ".o")
     exe = work / stem
+    # These programs exercise the runtime-free atomic operations.
+    # Original Thumb must reject them even with an ARMv6K CPU.
+    reject = "-mthumb" in level and version != "armv7" and stem in {
+        "middle-loaded_loop_bounds", "middle-loop_field_reuse", "middle-store_promotion", "language-byte_order"
+    }
     for cmd in ([cc, *target, f"-mabi={abi}", *("-" + level).split(","), "-fcheck-machine-writes",
                  "-c", source, "-o", obj],
                 [ld, "-e", "_start", start, obj, "-o", exe], [qemu, "-cpu", cpu, exe]):
         result = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=90)
+        if reject and cmd[0] == cc:
+            if result.returncode and ("no runtime-free atomic operation" in result.stderr or
+                                      "atomic operations in Thumb-1" in result.stderr):
+                return None
+            return f"{stem} expected Thumb-1 atomic diagnostic"
         if result.returncode:
             return f"{stem} {Path(cmd[0]).name} {result.returncode} {result.stderr[:300]}"
 

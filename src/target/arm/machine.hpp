@@ -26,6 +26,13 @@ native::RegisterFile register_file(const Subtarget&, const CompilerOptions&, con
 std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, const hir::Module&, const Subtarget&,
                                              const CompilerOptions&, Diagnostics&);
 bool frame(native::FunctionLowering& lowering);
+unsigned thumb_scratch(const Subtarget&, const CompilerOptions&);
+void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
+void thumb_homes(machine::Function&, const native::RegisterFile&);
+void thumb1_words(machine::Function&, unsigned& label, const Subtarget&, const CompilerOptions&, Diagnostics&);
+unsigned thumb1_max_bytes(const machine::Instruction&);
+void thumb1_branches(machine::Function&, unsigned scratch);
+void verify_thumb1(const machine::Function&, Diagnostics&);
 void prefer_narrow(native::AllocationPolicy&, const machine::Function&, OptimizationGoal);
 void narrow_words(machine::Function&);
 bool fold_operands(machine::Function&, const Subtarget&);
