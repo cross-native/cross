@@ -10974,9 +10974,12 @@ private:
             const auto result = last ? out : temp();
             inst.defs = {result};
             inst.uses = {regs[step.left]};
-            if (byte_mask || op == I::Vpermd) {
+            const bool low_bytes = op == I::Pand || op == I::Vpand;
+            if (byte_mask || low_bytes || op == I::Vpermd) {
                 auto bytes = permutation_bytes<32>(query, step.left);
-                if (!byte_mask) {
+                if (low_bytes) {
+                    for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = i % 2 ? 0 : 255;
+                } else if (!byte_mask) {
                     // VPERMD takes one little-endian dword per lane.
                     for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = i % 4 ? 0 : bytes[i] / 4;
@@ -10993,9 +10996,10 @@ private:
                     before.push_back(std::move(literal));
                 }
                 const auto indices = found->second;
-                if (byte_mask) {
+                if (byte_mask || low_bytes) {
                     inst.uses.push_back(indices);
-                    if (!subtarget_.has_feature(Feature::Avx)) append_fixed_clobber(inst, "xmm2", machine::i128);
+                    if (byte_mask && !subtarget_.has_feature(Feature::Avx))
+                        append_fixed_clobber(inst, "xmm2", machine::i128);
                 } else inst.uses = {indices, regs[step.left]};
             } else if (op == I::Por || (permutation_word(step.instruction).form != PermutationWord::Unary &&
                                       permutation_word(step.instruction).form != PermutationWord::Shift)) {

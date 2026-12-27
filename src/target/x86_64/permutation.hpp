@@ -8,6 +8,35 @@
 
 namespace cross::x86_64 {
 
+// Extract one subword of each lane, then join two vectors. For
+// bytes, masking the low byte takes one instruction less than
+// sign extension. AVX2 packs within each 128-bit half.
+inline void subword_pack(PermutationChoice& choice, bool wide, bool vex, unsigned bits,
+                         bool high, unsigned first, unsigned last) {
+    using I = Instruction;
+    const bool bytes = bits == 8;
+    const auto pack = bytes ? (vex ? I::Vpackuswb : I::Packuswb) : (vex ? I::Vpackssdw : I::Packssdw);
+    std::array<PermutationStep, 6> steps;
+    unsigned used = 0;
+    const auto extract = [&](unsigned source) {
+        if (!bytes && !high) {
+            steps[used] = {vex ? I::Vpslld : I::Pslld, source, source, bits};
+            source = 2 + used++;
+        }
+        const auto op = !bytes ? (vex ? I::Vpsrad : I::Psrad) :
+                        high ? (vex ? I::Vpsrlw : I::Psrlw) : (vex ? I::Vpand : I::Pand);
+        steps[used] = {op, source, source, bits};
+        return 2 + used++;
+    };
+    const auto a = extract(first), b = extract(last);
+    steps[used++] = {pack, a, b};
+    if (wide) {
+        const auto packed = used + 1;
+        steps[used++] = {I::Vpermq, packed, packed, 0xd8};
+    }
+    choice.offer(std::span(steps).first(used), bytes && !high);
+}
+
 // A dword shuffle can also move whole groups of smaller elements or the
 // two words of a double. Do not split a group unless they move together.
 inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target, const LanePermutation& q) {
@@ -145,32 +174,9 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
                           {I::Psrlw, first, first, 8}, {I::Psllw, 6, 6, 8}, {I::Por, 5, 7}});
     }
     if ((!wide || avx2) && bytes <= 2 && !single) {
-        // Sign-extend the selected subword in place. Signed packing is
-        // then exact for every bit pattern. AVX2 packs within 128-bit
-        // halves, so exchange the middle two quadwords afterwards.
-        const auto left = bytes == 1 ? (vex ? I::Vpsllw : I::Psllw) : (vex ? I::Vpslld : I::Pslld);
-        const auto right = bytes == 1 ? (vex ? I::Vpsraw : I::Psraw) : (vex ? I::Vpsrad : I::Psrad);
-        const auto pack = bytes == 1 ? (vex ? I::Vpacksswb : I::Packsswb) : (vex ? I::Vpackssdw : I::Packssdw);
-        const unsigned shift = bytes * 8, odd = q.lanes[0] % 2;
-        if (matches([&](unsigned i) { return (i < n / 2 ? first : last) * n + (2 * i + odd) % n; })) {
-            std::array<PermutationStep, 6> steps;
-            unsigned used = 0;
-            const auto extract = [&](unsigned source) {
-                if (!odd) {
-                    steps[used] = {left, source, source, shift};
-                    source = 2 + used++;
-                }
-                steps[used] = {right, source, source, shift};
-                return 2 + used++;
-            };
-            const auto a = extract(first), b = extract(last);
-            steps[used++] = {pack, a, b};
-            if (wide) {
-                const auto packed = used + 1;
-                steps[used++] = {I::Vpermq, packed, packed, 0xd8};
-            }
-            choice.offer(std::span(steps).first(used));
-        }
+        const unsigned odd = q.lanes[0] % 2;
+        if (matches([&](unsigned i) { return (i < n / 2 ? first : last) * n + (2 * i + odd) % n; }))
+            subword_pack(choice, wide, vex, bytes * 8, odd, first, last);
     }
     if (wide && avx2 && single) {
         const auto flip = (q.lanes.front() % n) / half;
