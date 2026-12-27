@@ -25953,6 +25953,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
     // can enter.
     bool changed = false;
     std::unordered_set<std::uint32_t> unguarded;
+    std::optional<bool> ordinary;
     for (;;) {
         const DominatorTree dominators(function);
         const LoopForest forest(function, dominators);
@@ -26063,8 +26064,23 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 const auto type = function.values[stored.value].type;
                 if ((!integer_type(hir_module, type) && !pointer_type(hir_module, type) &&
                      !floating_type(hir_module, type)) || access.size > 8) continue;
+                // A cold call that borrows an automatic object may see the
+                // promoted field. Synchronize its home around that call.
+                std::optional<ValueId> observer;
+                const bool local = address.base == MemoryAddress::Base::Slot && address.own &&
+                    !address.index && !function.slots[address.id].source_parameter &&
+                    !function.slots[address.id].live_on_return && function.labels.empty() &&
+                    !hir_module.function(function.source).naked && !size_goal;
                 if (std::ranges::any_of(calls, [&](ValueId id) {
-                        return !analysis.call_preserves(function.values[id.value], access);
+                        const auto& call = function.values[id.value];
+                        if (analysis.call_preserves(call, access)) return false;
+                        if (!local || observer || !effects || !call.callee ||
+                            call.callee->value >= effects->functions.size() ||
+                            !effects->functions[call.callee->value].known ||
+                            effects->functions[call.callee->value].memory_barrier ||
+                            analysis.captured(SlotId{address.id}, id)) return true;
+                        observer = id;
+                        return false;
                     })) continue;
 
                 const auto count = function.blocks.size();
@@ -26098,6 +26114,25 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                     }
                 }
                 if (aliases) continue;
+                if (observer) {
+                    if (!load) continue;
+                    if (!ordinary) {
+                        ordinary = std::ranges::none_of(function.values, [&](const ManagedValue& op) {
+                            return op.kind == ValueKind::DynamicAlloca ||
+                                   (op.kind == ValueKind::Call && op.callee &&
+                                    hir_module.function(*op.callee).returns_twice());
+                        });
+                    }
+                    if (!*ordinary) continue;
+                    const auto block = *uses.definition_block(*observer);
+                    if (!frequencies)
+                        frequencies = block_frequencies(module, function, hir_module, 1U << 20);
+                    if ((*frequencies)[block.value] * 4 >= (*frequencies)[candidate.block.value]) continue;
+                    // Never introduce a write on a path with none. The
+                    // original store's address also dominates the call.
+                    if (block == candidate.block || !dominators.dominates(candidate.block, block))
+                        continue;
+                }
 
                 // Whether every path to the end of a block has stored.
                 std::vector<bool> written(count, true);
@@ -26389,6 +26424,12 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                         multiply(frequency, memory + (site.store ? 0U : load_speed)));
                     added_body = add(added_body, multiply(frequency, scalar));
                 }
+                if (observer) {
+                    const auto frequency = runs[uses.definition_block(*observer)->value];
+                    const auto sync = store_cost + init_size;
+                    added_size += sync;
+                    added_body = add(added_body, multiply(frequency, sync + load_speed));
+                }
                 auto removed_speed = removed_body;
                 auto added_speed = add(added_body, multiply(entries, entry_speed));
                 for (const auto& [from, to] : exits) {
@@ -26441,7 +26482,15 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                         fits &= pressure->peak[bank] + extra[bank] <= capacity[bank] &&
                             (calls.empty() || pressure->across[bank] + extra[bank] <= preserved[bank]);
                     }
-                    if (!fits) continue;
+                    if (!fits) {
+                        // The cold call splits the live range. Charge at
+                        // least one copy per trip for a carried value
+                        // unless we already priced competing definitions.
+                        if (!observer || guards || !latches_write) continue;
+                        if (store_sites == 1 &&
+                            !(add(added_speed, multiply(runs[loop.header.value], copy_cost)) < removed_speed))
+                            continue;
+                    }
                 }
 
                 const auto store_copy = store;
@@ -26499,6 +26548,42 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                     initial.dirty = literal(bool_type);
                     yes = literal(bool_type, true);
                 }
+                std::optional<ValueId> sync_store, sync_load;
+                if (observer) {
+                    // Replace the call's effect edge with write, call,
+                    // read. Preserve the old output for all its users.
+                    const auto block = *uses.definition_block(*observer);
+                    auto& values = function.blocks[block.value].values;
+                    const auto where = std::ranges::find(values, *observer) - values.begin();
+                    auto before = store_copy;
+                    auto after = function.values[initial.value.value];
+                    const auto fresh = [&](ValueId op, EffectId input) {
+                        const EffectId id{static_cast<std::uint32_t>(function.effects.size())};
+                        auto& value = function.values[op.value];
+                        function.effects.push_back({id, value.location, EffectKind::Operation, input, op, {}});
+                        value.effect_input = input;
+                        value.effect_output = id;
+                        return id;
+                    };
+                    const auto add_sync = [&](ManagedValue value, std::ptrdiff_t index) {
+                        const ValueId id{static_cast<std::uint32_t>(function.values.size())};
+                        value.id = id;
+                        values.insert(values.begin() + index, id);
+                        function.values.push_back(std::move(value));
+                        return id;
+                    };
+                    sync_store = add_sync(std::move(before), where);
+                    sync_load = add_sync(std::move(after), where + 2);
+                    auto& call = function.values[observer->value];
+                    const auto output = *call.effect_output;
+                    const auto stored_effect = fresh(*sync_store, *call.effect_input);
+                    const auto called_effect = fresh(*observer, stored_effect);
+                    auto& read = function.values[sync_load->value];
+                    read.effect_input = called_effect;
+                    read.effect_output = output;
+                    function.effects[output.value].operation = read.id;
+                    function.effects[output.value].input = called_effect;
+                }
                 const auto phi = [&](BlockId block, hir::TypeId phi_type) {
                     ManagedValue value;
                     value.location = store_copy.location;
@@ -26521,6 +26606,8 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                         current = pred == entry ? initial : leaving[pred.value];
                     }
                     for (const auto id : function.blocks[block.value].values) {
+                        if (id == sync_store) function.values[id.value].operands.back() = current.value;
+                        if (id == sync_load) current.value = id;
                         if (!group.contains(id.value)) continue;
                         const auto& operation = function.values[id.value];
                         if (operation.kind == ValueKind::Store ||

@@ -149,6 +149,12 @@ def check(args):
             loop = "\n".join(loop_lines(body, branch, False, skip_calls=True))
             if "[sp" in loop or "[sp" not in body:
                 raise AssertionError(f"expected the home only outside the hot cycle\n{body}")
+        if args.target in {"aarch64", "x86_64"} and mode in {"on", "off"}:
+            body = re.search(r"\ncold_observer:\n(.*?)\n\.size\s+cold_observer,", asm, re.S)[1]
+            loop = "\n".join(loop_lines(body, branch, False, skip_calls=True))
+            stack = "[sp" if args.target == "aarch64" else "(%rsp)"
+            if (stack in loop) != (mode == "off"):
+                raise AssertionError(f"{mode}: unexpected hot loop access to the borrowed record\n{body}")
         if args.target == "mips":
             body = re.search(r"\nminimum_index:\n(.*?)\n\.size\s+minimum_index,", asm, re.S)[1]
             loop = "\n".join(loop_lines(body, branch, True))

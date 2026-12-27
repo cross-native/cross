@@ -231,6 +231,26 @@ struct observed_pair { u32 sum; u32 salt; };
     return word;
 }
 
+// The call is in the loop and can update both words. The invocation
+// after the loop prevents scalar replacement at a single call.
+[[noinline]] static void update_pair(in struct observed_pair *state) {
+    state->sum += state->salt;
+    state->salt++;
+}
+
+[[noinline]] global u32 cold_observer(in u32 n, in u32 mask) {
+    struct observed_pair state;
+    state.sum = 0u32;
+    state.salt = 2u32;
+    u32 i = 0u32;
+    do {
+        state.sum += i;
+        if ((i & mask) == 0u32) [[unlikely]] update_pair(&state);
+        ++i;
+    } while (i < n);
+    return finish_pair(&state);
+}
+
 global u32 test_entry() {
     top_cell = 9u32;
     conditional_cell = 4u32;
@@ -327,6 +347,8 @@ global u32 test_entry() {
         $::runtime(final_record(3u32, samples)) != 79u32) return 25u32;
     if ($::runtime(borrowed_word(4u32, 2u32)) != 261u32 ||
         $::runtime(borrowed_word(4u32, 5u32)) != 276u32) return 26u32;
+    if ($::runtime(cold_observer(4u32, 1u32)) != 15u32 ||
+        $::runtime(cold_observer(4u32, 0u32)) != 18u32) return 27u32;
     return 0u32;
 }
 
