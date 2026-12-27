@@ -2044,6 +2044,11 @@ private:
                     finish(value);
                     continue;
                 }
+                // A loop that copies an earlier parameter in ends the entry block.
+                if (value.kind == ValueKind::Parameter && block_.value != index && !value.effect_output) {
+                    function_.blocks[index].values.push_back(id);
+                    continue;
+                }
                 current_.push_back(id);
                 if (value.effect_output) effect_ = *value.effect_output;
             }

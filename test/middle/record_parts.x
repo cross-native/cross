@@ -134,6 +134,18 @@ static struct rows spare;
     return h;
 }
 
+// At size goals the copy in is a loop, and the second parameter follows it.
+struct long_row { u32 at[60]; };
+[[noinline]] static void raise(inout struct long_row row, u32 by, u32 unread) {
+    row.at[1] = row.at[59] + by;
+}
+
+[[noinline]] global u32 raised(const struct long_row *input) {
+    struct long_row row = *input;
+    raise(row, 5, 6);
+    return row.at[1] * 100 + row.at[0];
+}
+
 global i32 test_entry() {
     if (first_from_second() != 5) return 1;
     if (exchange() != 0x00030002) return 2;
@@ -163,6 +175,10 @@ global i32 test_entry() {
     input.hi = 3;
     if (both_fields(&input) != 4) return 12;
     if (written_by_view(4) != 85) return 13;
+    static struct long_row row;
+    row.at[0] = 7;
+    row.at[59] = 30;
+    if (raised(&row) != 3507) return 14;
     return 0;
 }
 
