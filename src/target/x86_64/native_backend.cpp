@@ -1422,8 +1422,9 @@ unsigned preferred_vector_width(const CompilerOptions& options) {
 
 bool packed_word_extension(const machine::Instruction& instruction, const machine::Function& function,
                            const Subtarget& subtarget, const CompilerOptions& options) {
-    if (instruction.opcode != Opcode::Vcast || instruction.operands.size() != 3 ||
-        instruction.uses.size() != 1 || instruction.defs.size() != 1) return false;
+    if (instruction.opcode != Opcode::Vcast || instruction.defs.size() != 1 ||
+        (instruction.uses.size() != 1 && instruction.uses.size() != 2) ||
+        instruction.operands.size() != instruction.uses.size() + 2) return false;
     const auto* from = std::get_if<machine::ImmediateOperand>(&instruction.operands[1]);
     const auto* to = std::get_if<machine::ImmediateOperand>(&instruction.operands[2]);
     if (!from || !to || from->high != to->high || to->value != 2 * from->value ||
@@ -4901,10 +4902,15 @@ private:
             return;
         }
         const auto bits = shape.element_bits;
+        const bool extremum = value_.opcode == Op::VreduceExtremum;
+        const bool maximum = extremum && std::get<machine::ImmediateOperand>(value_.operands.front()).value;
+        const auto combine = !extremum ? (bits == 32 ? Op::SimdVaddps : Op::SimdVaddpd)
+                            : maximum ? (bits == 32 ? Op::SimdVmaxps : Op::SimdVmaxpd)
+                                      : (bits == 32 ? Op::SimdVminps : Op::SimdVminpd);
         const auto part = xmm(2);
         if (width == 256) {
             form(Op::SimdVextractf128, {imm(1), r(source)}, r(part));
-            form(bits == 32 ? Op::SimdVaddps : Op::SimdVaddpd, {r(part), r(view(source, 128))}, r(part)).may_trap = value_.may_trap;
+            form(combine, {r(part), r(view(source, 128))}, r(part)).may_trap = value_.may_trap;
         } else {
             move(avx() ? Op::SimdVmovaps : Op::SimdMovaps, view(source, 128), part);
         }
@@ -4917,10 +4923,18 @@ private:
             }
         } else {
             form(Op::SimdVmovshdup, {r(part)}, r(acc));
-            form(Op::SimdVaddps, {r(acc), r(part)}, r(part)).may_trap = value_.may_trap;
+            form(combine, {r(acc), r(part)}, r(part)).may_trap = value_.may_trap;
             form(Op::SimdVmovhlps, {r(part), r(part)}, r(acc));
         }
-        scalar_add(part, acc, bits);
+        if (!extremum) {
+            scalar_add(part, acc, bits);
+        } else if (avx()) {
+            const auto op = maximum ? (bits == 32 ? Op::ScalarVmaxss : Op::ScalarVmaxsd)
+                                    : (bits == 32 ? Op::ScalarVminss : Op::ScalarVminsd);
+            form(op, {r(part), r(acc)}, r(acc)).may_trap = value_.may_trap;
+        } else {
+            form(maximum ? Op::ScalarMaxsd : Op::ScalarMinsd, {r(part)}, r(acc), true).may_trap = value_.may_trap;
+        }
         if (seeded) {
             load_float(value_.uses.front(), part);
             scalar_add(part, acc, bits);
@@ -5658,7 +5672,13 @@ private:
         if (packed_word_extension(value_, function_, subtarget_, options_)) {
             const auto width = output.mode.bits;
             const auto destination = resident(output, width).value_or(xmm(0, width));
-            if (width == 128 && from_bits == 32) {
+            if (width == 128 && value_.uses.size() == 2) {
+                const auto zeros = load_vector(value_.uses.back(), 1);
+                load_float(input, destination);
+                const auto unpack = from_bits == 8 ? Op::SimdPunpcklbw :
+                                    from_bits == 16 ? Op::SimdPunpcklwd : Op::SimdPunpckldq;
+                form(unpack, {r(zeros)}, r(destination), true);
+            } else if (width == 128 && from_bits == 32) {
                 load_float(input, destination);
                 const auto high = xmm(1);
                 if (metadata.is_signed) {
@@ -13759,6 +13779,36 @@ private:
         }
     }
 
+    // Share the zero half of a series of unsigned unpacks. Create this
+    // operand after selecting rematerializable zeroes so it can keep a
+    // color until the last unpack. A single extension still uses a shift.
+    void share_unpack_zeros() {
+        if (!options_.vector_combine || options_.optimize_for != OptimizationGoal::Speed) return;
+        const auto extends = [&](const machine::Instruction& i) {
+            return packed_word_extension(i, current_, subtarget_, options_) &&
+                   i.defs.front().mode.bits == 128 &&
+                   !std::get<machine::ImmediateOperand>(i.operands[1]).is_signed;
+        };
+        for (auto& block : current_.blocks) {
+            auto& ops = block.instructions;
+            const auto first = std::ranges::find_if(ops, extends);
+            if (first == ops.end() || std::find_if(std::next(first), ops.end(), extends) == ops.end())
+                continue;
+            auto init = target_instruction(Opcode::VsplatConstant, first->location);
+            const auto zeros = scalar_temporary(machine::i128, first->location, machine::VirtualRegisterClass::Vector);
+            init.defs = {zeros};
+            init.operands = {immediate_operand(0, 0, machine::i32), first->operands[2]};
+            for (auto i = first; i != ops.end(); ++i) {
+                if (!extends(*i)) continue;
+                i->operands.push_back(register_operand(zeros));
+                i->uses.push_back(zeros);
+                if (std::get<machine::ImmediateOperand>(i->operands[1]).value != 32)
+                    append_fixed_clobber(*i, "xmm1", machine::i128);
+            }
+            ops.insert(first, std::move(init));
+        }
+    }
+
     void select_rematerialization() {
         select_boundary_homes();
         const auto homes = native::required_allocation_homes(current_);
@@ -13801,6 +13851,7 @@ private:
             }
         }
 
+        share_unpack_zeros();
         // A scalar floating literal is smaller as a RIP-relative constant
         // pool use than as a movabs/movq pair, and keeping it as an ordinary
         // SSA allocation artificially raises SIMD pressure across loops.
@@ -14014,6 +14065,14 @@ private:
                 std::optional<unsigned> extremum;
                 if (floating) {
                     reduction_operation = Opcode::Fadd;
+                    if (lane_one_follows && floating_reassociation(options_) &&
+                        first_operation_position < block.instructions.size()) {
+                        const auto predicate = block.instructions[first_operation_position].opcode;
+                        if (predicate == Opcode::FcmpGt || predicate == Opcode::FcmpLt) {
+                            extremum = predicate == Opcode::FcmpGt ? 1U : 0U;
+                            reduction_operation = predicate;
+                        }
+                    }
                 } else if (first_operation_position <
                            block.instructions.size()) {
                     const auto candidate =
@@ -14165,7 +14224,8 @@ private:
                         const auto& select = block.instructions[cursor + 2];
                         matches = extract.defs.front().mode.bits == element_bits &&
                                   add.uses[0] == extract.defs.front() && add.uses[1] == previous &&
-                                  single_use(add.defs.front()) && select.opcode == Opcode::Select &&
+                                  single_use(add.defs.front()) &&
+                                  select.opcode == (floating ? Opcode::Fselect : Opcode::Select) &&
                                   select.uses.size() == 3 && select.defs.size() == 1 &&
                                   select.uses[0] == add.defs.front() && select.uses[1] == add.uses[0] &&
                                   select.uses[2] == previous;
@@ -21324,10 +21384,10 @@ private:
             if (op == Opcode::Vcast && target.mode.bits != input.mode.bits) {
                 // Unpacking the low half reads it before overwriting the
                 // destination. Lane-by-lane conversion still needs the rest.
-                if (packed_word_extension(instruction, current_, subtarget_, options_))
+                if (packed_word_extension(instruction, current_, subtarget_, options_)) {
                     add(Kind::Prefer, 0);
-                else
-                    late(0);
+                    if (count == 2) late(1);
+                } else late(0);
             }
             if (op == Opcode::VreduceAddOrdered) {
                 late(count - 1);
