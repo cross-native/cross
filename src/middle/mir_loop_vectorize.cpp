@@ -2537,10 +2537,12 @@ struct Emit {
             if (map.outputs > 1) {
                 for (unsigned j = 0; j < map.outputs; ++j) {
                     const auto& stream = map.streams[j];
+                    // Forming the address can reallocate the MIR values.
+                    const auto destination = address(j, i);
                     const auto& write = map.get(stream.access);
                     v.memory_alignment = stream.alignment;
                     v.location = write.location;
-                    v.operands = {address(j, i), values.at(write.operands[1].value)};
+                    v.operands = {destination, values.at(write.operands[1].value)};
                     b.operation(body, v, effect);
                 }
                 continue;

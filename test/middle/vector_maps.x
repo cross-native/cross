@@ -258,6 +258,14 @@ static u8 left[128], right[128], output[128];
     }
 }
 
+[[noinline]] global void split_triples(u32 *d, u32 *e, const u32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        u32 x = a[3*i], y = a[3*i+1], z = a[3*i+2];
+        d[i] = x + z;
+        e[i] = y - x;
+    }
+}
+
 [[noinline]] global void complex_pairs(f32 *d, const f32 *a, const f32 *b, uptr n) {
     for (uptr i = 0; i < n; ++i) {
         f32 r = a[2*i]*b[2*i] - a[2*i+1]*b[2*i+1];
@@ -337,8 +345,10 @@ static i32 check_records() {
     f32 x[604], y[604];
     u8 a[805], d[805], e[201], g[201];
     u16 words[402], low[201], high[201];
+    u32 triples[600], sums[200], differences[200];
     for (uptr i = 0; i < 805; ++i) {
         if (i < 604) x[i] = (f32)(i % 97);
+        if (i < 600) triples[i] = (u32)(i * i + 17);
         a[i] = (u8)(i * 51 + 11);
         if (i < 402) words[i] = (u16)(i * 53177 + 31);
     }
@@ -353,6 +363,10 @@ static i32 check_records() {
         for (uptr i = 0; i < 2*n; ++i) if (d[i] != a[i]) return 119;
         split_words(low, high, words, n);
         for (uptr i = 0; i < n; ++i) if (low[i] != words[2*i] || high[i] != words[2*i+1]) return 120;
+        split_triples(sums, differences, triples, n);
+        for (uptr i = 0; i < n; ++i)
+            if (sums[i] != triples[3*i] + triples[3*i+2] ||
+                differences[i] != triples[3*i+1] - triples[3*i]) return 127;
         complex_pairs(y, x, x+1, n);
         for (uptr i = 0; i < n; ++i)
             if (y[2*i] != x[2*i]*x[2*i+1]-x[2*i+1]*x[2*i+2] ||
