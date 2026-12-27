@@ -216,6 +216,7 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
+    if (query.operation == O::ShuffleBytes && query.vector_bits == 128) return {I::VectorTbl};
     if (!query.floating && query.vector_bits == 128 && query.element_bits == 16) {
         switch (query.operation) {
         case O::BroadcastWord: return {I::VectorDup};

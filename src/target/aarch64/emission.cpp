@@ -108,7 +108,7 @@ private:
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh", "stxp", "stlxp"};
         constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
         constexpr std::string_view vector_first_def[] = {
-            "ext", "uzp1", "uzp2", "zip1", "zip2", "trn2", "dup", "movi", "ins", "umov", "not",
+            "ext", "tbl", "uzp1", "uzp2", "zip1", "zip2", "trn2", "dup", "movi", "ins", "umov", "not",
             "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
@@ -953,6 +953,13 @@ private:
                  vector(instruction.defs.front(), arrangement) + ", " +
                  vector(register_at(instruction, 1), arrangement) + ", " +
                  vector(register_at(instruction, 2), arrangement));
+            return;
+        }
+        case Opcode::VectorTbl: {
+            const auto arrangement = immediate_at(instruction, 2);
+            line("tbl " + vector(instruction.defs.front(), arrangement) + ", {" +
+                 vector(register_at(instruction, 0), arrangement) + "}, " +
+                 vector(register_at(instruction, 1), arrangement));
             return;
         }
         case Opcode::VectorUzp1: lanes("uzp1", 2); return;

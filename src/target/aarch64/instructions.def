@@ -1020,6 +1020,8 @@ X(VectorLd3, "ld3",
   "rt:list_v2s_3, address:mem_base | reads=memory writes=rt")
 X(VectorLd4, "ld4",
   "rt:list_v2s_4, address:mem_base | reads=memory writes=rt")
+X(VectorTbl, "tbl",
+  "rd:v16b, rn:list_v16b, rm:v16b | reads=rn,rm writes=rd")
 X(VectorUzp1, "uzp1",
   "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd",
   "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd")

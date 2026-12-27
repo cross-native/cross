@@ -3138,6 +3138,11 @@ private:
         case ValueKind::Intrinsic:
             if (mir::packed_integer_intrinsic(item.intrinsic)) {
                 using I = mir::IntrinsicOperation;
+                if (item.intrinsic == I::ShuffleBytes) {
+                    define(Opcode::VectorTbl, reg(item.id), {reg(item.operands[0]), reg(item.operands[1])},
+                           {shape_of(item.id)->arrangement()});
+                    return;
+                }
                 if (item.intrinsic == I::ByteSum || item.intrinsic == I::ByteDistanceSum ||
                     item.intrinsic == I::EqualByteCount) {
                     const auto bytes = VectorShape{128, 8, 16}.arrangement();

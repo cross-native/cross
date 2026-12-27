@@ -214,6 +214,8 @@ enum class IntrinsicOperation : std::uint8_t {
     SignedFractionalMultiply,
     SignedAbsoluteDifference,
     UnsignedAbsoluteDifference,
+    // Each index selects a byte of a 16-byte table, or 255 for zero.
+    ShuffleBytes,
     // Partial reductions. Only the sum of all result lanes modulo
     // 2^32 is defined. A target may partition the inputs differently.
     ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,

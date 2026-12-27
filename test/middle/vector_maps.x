@@ -189,6 +189,71 @@ static u8 left[128], right[128], output[128];
     for (uptr i = 0; i < n; ++i) if (a[i] > 0) d[i] = b[i];
 }
 
+[[noinline]] global void pixels(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        d[3*i] = a[3*i+2];
+        d[3*i+1] = a[3*i+1];
+        d[3*i+2] = a[3*i];
+    }
+}
+
+[[noinline]] global void colors(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        d[4*i] = a[4*i+3];
+        d[4*i+1] = a[4*i];
+        d[4*i+2] = a[4*i+1];
+        d[4*i+3] = a[4*i+2];
+    }
+}
+
+[[noinline]] global void squared_axes(f32 *d, const f32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        d[2*i] = a[2*i] * a[2*i] + (f32)1;
+        d[2*i+1] = a[2*i+1] * a[2*i+1] - (f32)2;
+    }
+}
+
+[[noinline]] global void squared_length(f32 *d, const f32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i)
+        d[i] = a[3*i]*a[3*i] + a[3*i+1]*a[3*i+1] + a[3*i+2]*a[3*i+2];
+}
+
+[[noinline]] global void part(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        d[3*i] = a[3*i+2];
+        d[3*i+2] = a[3*i];
+    }
+}
+
+static i32 check_records() {
+    f32 x[604], y[604];
+    u8 a[805], d[805];
+    for (uptr i = 0; i < 805; ++i) {
+        if (i < 604) x[i] = (f32)(i % 97);
+        a[i] = (u8)(i * 51 + 11);
+    }
+    for (uptr n = 0; n <= 200; ++n) {
+        d[3*n] = 50;
+        pixels(d, a, n);
+        if (d[3*n] != 50) return 111;
+        for (uptr i = 0; i < n; ++i)
+            for (uptr j = 0; j < 3; ++j) if (d[3*i+j] != a[3*i+2-j]) return 112;
+        colors(d, a, n);
+        for (uptr i = 0; i < n; ++i)
+            for (uptr j = 0; j < 4; ++j) if (d[4*i+j] != a[4*i+((j+3)%4)]) return 113;
+        squared_axes(y, x, n);
+        for (uptr i = 0; i < n; ++i)
+            if (y[2*i] != x[2*i]*x[2*i]+(f32)1 || y[2*i+1] != x[2*i+1]*x[2*i+1]-(f32)2) return 114;
+        squared_length(y, x, n);
+        for (uptr i = 0; i < n; ++i)
+            if (y[i] != x[3*i]*x[3*i]+x[3*i+1]*x[3*i+1]+x[3*i+2]*x[3*i+2]) return 115;
+    }
+    // The first store changes the last load when both bases coincide.
+    pixels(a, a, 200);
+    for (uptr i = 0; i < 200; ++i) if (a[3*i] != a[3*i+2]) return 116;
+    return 0;
+}
+
 static i32 check_guarded() {
     i32 a[201], b[201], d[201];
     f64 input[201], output[201];
@@ -1077,6 +1142,8 @@ global i32 test_main() {
     for (u32 i = 0; i < 128; ++i) b[i] = (31u32 - i) & 31u32;
     shift_lanes(d, a, b, 125);
     for (u32 i = 0; i < 125; ++i) if (d[i] != (a[i] << b[i])) return 34;
+    i32 records_status = check_records();
+    if (records_status) return records_status;
     i32 guarded_status = check_guarded();
     if (guarded_status) return guarded_status;
     i32 pair_status = check_joint_folds();

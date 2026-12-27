@@ -97,6 +97,8 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.operation == O::ShuffleBytes && query.vector_bits == 128 &&
+        subtarget.has_feature(Feature::Ssse3)) return {I::Pshufb};
     if (query.operation == O::MaskedStore) {
         if (!subtarget.has_feature(Feature::Avx) ||
             (query.vector_bits != 128 && query.vector_bits != 256)) return {};

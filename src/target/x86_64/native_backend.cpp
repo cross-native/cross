@@ -1921,7 +1921,8 @@ public:
         } else if (value_.opcode == Op::VsumBytes || value_.opcode == Op::Vsad ||
                    value_.opcode == Op::VcountBytes || value_.opcode == Op::VdotPairs) {
             partial_sum();
-        } else if (value_.opcode == Op::Vaverage || value_.opcode == Op::VsaturatingAdd ||
+        } else if (value_.opcode == Op::VshuffleBytes || value_.opcode == Op::Vaverage ||
+                   value_.opcode == Op::VsaturatingAdd ||
                    value_.opcode == Op::Vfraction || value_.opcode == Op::VabsDiff ||
                    value_.opcode == Op::VmulDwordsSigned || value_.opcode == Op::VmulDwordsUnsigned) {
             packed_pair(shape);
@@ -5322,9 +5323,18 @@ private:
         auto left = load_vector(value_.uses[0], 0, 0, width);
         auto right = load_vector(value_.uses[1], 1, 0, width);
         const auto result = resident(target, width).value_or(xmm(0, width));
-        // All pair operations commute. SSE overwrites its first input.
-        if (!avx() && result == right) std::swap(left, right);
-        if (value_.opcode == Op::VmulDwordsSigned || value_.opcode == Op::VmulDwordsUnsigned) {
+        // SSE overwrites the first input. A shuffle cannot commute, so
+        // preserve the indices if their register is also the result.
+        const bool shuffle_bytes = value_.opcode == Op::VshuffleBytes;
+        if (!avx() && result == right && left != right) {
+            if (shuffle_bytes) {
+                move(Op::SimdMovdqa, right, xmm(2, width));
+                right = xmm(2, width);
+            } else std::swap(left, right);
+        }
+        if (shuffle_bytes) {
+            packed_operation(Op::SimdPshufb, Op::SimdVpshufb, left, right, result, avx());
+        } else if (value_.opcode == Op::VmulDwordsSigned || value_.opcode == Op::VmulDwordsUnsigned) {
             const bool sign = value_.opcode == Op::VmulDwordsSigned;
             packed_operation(sign ? Op::SimdPmuldq : Op::SimdPmuludq,
                              sign ? Op::SimdVpmuldq : Op::SimdVpmuludq, left, right, result, avx());
@@ -11528,7 +11538,8 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic && mir::packed_integer_intrinsic(value.intrinsic)) {
             using I = mir::IntrinsicOperation;
-            const auto op = value.intrinsic == I::ByteSum ? Opcode::VsumBytes :
+            const auto op = value.intrinsic == I::ShuffleBytes ? Opcode::VshuffleBytes :
+                            value.intrinsic == I::ByteSum ? Opcode::VsumBytes :
                             value.intrinsic == I::ByteDistanceSum ? Opcode::Vsad :
                             value.intrinsic == I::EqualByteCount ? Opcode::VcountBytes :
                             value.intrinsic == I::SignedPairProducts ? Opcode::VdotPairs :
@@ -11538,7 +11549,8 @@ private:
             auto instruction = target_instruction(op, value.location);
             if (op == Opcode::VsumBytes || op == Opcode::VcountBytes)
                 append_fixed_clobber(instruction, "xmm1", machine::i128);
-            if (op == Opcode::VabsDiff || op == Opcode::Vfraction || op == Opcode::VcountBytes)
+            if (op == Opcode::VabsDiff || op == Opcode::Vfraction || op == Opcode::VcountBytes ||
+                (op == Opcode::VshuffleBytes && !subtarget_.has_feature(Feature::Avx)))
                 append_fixed_clobber(instruction, "xmm2", machine::i128);
             for (auto id : value.operands) {
                 const auto input = reg(id);
@@ -11729,7 +11741,12 @@ private:
             const auto source = reg(value.operands.front());
             instruction.operands.push_back(register_operand(source));
             if (is_vector(hir_, source_type)) {
-                instruction.operands.push_back(vector_metadata(source_type));
+                // An equal-size representation change copies the bits,
+                // even when the source and result have different lanes.
+                // Give Vcast one shape for both sides of that transfer.
+                const bool raw = value.cast == mir::CastOperation::Reinterpret &&
+                    is_vector(hir_, value.type) && source.mode == reg(value.id).mode;
+                instruction.operands.push_back(vector_metadata(raw ? value.type : source_type));
             }
             if (is_vector(hir_, value.type)) {
                 instruction.operands.push_back(vector_metadata(value.type));
@@ -21440,7 +21457,7 @@ private:
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                     Opcode::VsumBytes, Opcode::Vsad, Opcode::VcountBytes, Opcode::VdotPairs,
-                    Opcode::Vaverage, Opcode::VsaturatingAdd, Opcode::VabsDiff, Opcode::Vfraction,
+                    Opcode::VshuffleBytes, Opcode::Vaverage, Opcode::VsaturatingAdd, Opcode::VabsDiff, Opcode::Vfraction,
                 };
                 bool vector_register_safe = std::ranges::find(
                     direct_vector_forms, decode_opcode(instruction.opcode)) != direct_vector_forms.end() ||
@@ -23022,7 +23039,7 @@ private:
                 code == O::Vload || code == O::Vstore || code == O::Vconstant ||
                 code == O::Vadd || code == O::Vsub || code == O::Vsdiv || code == O::VshuffleSingles ||
                 code == O::Vand || code == O::Vor || code == O::Vxor ||
-                code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff ||
+                code == O::VshuffleBytes || code == O::Vaverage || code == O::VsaturatingAdd || code == O::VabsDiff ||
                 code == O::Vfraction || code == O::VsumBytes || code == O::Vsad || code == O::VcountBytes ||
                 code == O::VdotPairs || code == O::VmulDwordsSigned || code == O::VmulDwordsUnsigned)
                 return true;

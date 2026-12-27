@@ -665,6 +665,11 @@ With `dynamic`, checks can select a vector path that skips cleanup when
 vectors cover the range. Widening stores that could overwrite later
 inputs require disjoint ranges on that path.
 
+On targets with byte shuffles, a loop may also read or write complete
+groups of two to four adjacent elements, such as the channels of an
+RGB image. If the scalar loop writes a field before reading another,
+the grouped path requires separate input and output ranges.
+
 A store guarded by a comparison can use an AVX masked store for
 32-bit or 64-bit elements. Inactive lanes leave memory untouched.
 Loads inside the guarded arm prevent this transformation.

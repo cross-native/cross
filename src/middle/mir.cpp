@@ -10678,6 +10678,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 if (value.operands.size() != inputs || type.kind != hir::Type::Kind::Vector ||
                     !type.element || !integer_type(hir_module, *type.element) ||
                     (partial && type_bits(hir_module, *type.element) != 32) ||
+                    (value.intrinsic == IntrinsicOperation::ShuffleBytes &&
+                     (type.lanes != 16 || type_bits(hir_module, *type.element) != 8)) ||
                     std::ranges::any_of(value.operands, [&](ValueId id) {
                         if (id.value >= function.values.size()) return true;
                         const auto source = function.values[id.value].type;

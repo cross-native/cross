@@ -4,6 +4,7 @@
 #include "middle/mir_loop_vectorize.hpp"
 
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_loop_shuffle.hpp"
 #include "middle/mir_profile.hpp"
 #include "target/subtarget.hpp"
 
@@ -77,6 +78,11 @@ struct Stream {
     unsigned bytes;
     std::optional<ValueId> conversion;
     std::optional<Offset> offset{};
+    std::vector<std::optional<ValueId>> fields{};
+    detail::RecordShuffle shuffle{};
+
+    unsigned stride() const { return fields.empty() ? 1U : static_cast<unsigned>(fields.size()); }
+    unsigned step() const { return bytes * stride(); }
 };
 
 struct Induction {
@@ -137,6 +143,8 @@ struct Map {
     ValueId index{}, initial{}, bound{}, result{};
     std::optional<ValueId> store{}, store_condition{};
     std::optional<BlockId> store_arm{};
+    std::vector<ValueId> writes{};
+    bool records{}, permute{};
     B test{};
     unsigned bits{}, index_bits{};
     std::uint64_t lead{}; // Added to the index in the loop's test.
@@ -436,8 +444,9 @@ struct Map {
         std::optional<ValueId> write;
         for (const auto id : f.blocks[store_arm.value_or(body).value].values) {
             if (get(id).kind != K::PointerStore) continue;
-            if (write) return false;
-            write = id;
+            if (writes.size() == 4) return false;
+            writes.push_back(id);
+            if (!write) write = id;
         }
         if (!write && (store_arm || folds.empty())) return false;
         store = write;
@@ -461,7 +470,10 @@ struct Map {
         for (const auto& fold : folds)
             if (get(fold.phi).type != get(result).type &&
                 (fp || integer_bits(m, get(fold.phi).type) != bits)) return false;
-        return !store || stream(*store);
+        if (writes.size() > 1 && (store_arm || !folds.empty() || !conversions.empty())) return false;
+        for (const auto id : writes)
+            if ((id != store && width_of(get(get(id).operands[1]).type) != bits) || !stream(id)) return false;
+        return streams.size() <= 1;
     }
 
     bool converting(const ManagedValue& cast, bool read) const {
@@ -504,6 +516,75 @@ struct Map {
             }
         }
         return found ? std::optional{sum} : std::nullopt;
+    }
+
+    // A record is a complete set of adjacent fields. Use full-width
+    // subscripts so the induction cannot wrap within a legal object.
+    bool field(ValueId id, ValueId base, unsigned bytes, ValueId scaled, std::uint64_t column) {
+        if (!store || store_arm || !folds.empty() || pointer_end || countdown ||
+            !constant(initial) || get(initial).integer || bytes != bits / 8 || index_bits != m.address_bits ||
+            (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
+             options.emit != EmitKind::Link)) return false;
+        const auto& v = get(scaled);
+        if (v.kind != K::Binary || v.operands[0] != index || !constant(v.operands[1])) return false;
+        auto count = get(v.operands[1]).integer;
+        if (v.binary == B::ShiftLeft && count <= 2) count = 1U << count;
+        else if (v.binary != B::Multiply) return false;
+        if (count < 2 || count > 4 || column >= count) return false;
+        const bool output = get(id).kind == K::PointerStore;
+        const auto alignment = get(id).memory_alignment ? get(id).memory_alignment : bytes;
+        auto group = std::ranges::find_if(streams, [&](const Stream& s) {
+            return s.base == base && s.stride() == count && output == (s.access == store);
+        });
+        if (group == streams.end()) {
+            streams.push_back({id, base, alignment, 0, bytes, {}});
+            group = std::prev(streams.end());
+            group->fields.resize(count);
+        }
+        if (group->fields[column]) return false;
+        group->fields[column] = id;
+        group->alignment = std::min(group->alignment, alignment);
+        records = true;
+        safe_trips = std::min(safe_trips, mask(m.address_bits) / group->step());
+        return true;
+    }
+
+    bool plan_records() {
+        if (!conversions.empty() || !narrow.empty() || !folds.empty() || !sequences.empty() || store_condition ||
+            !operation_size(O::ShuffleBytes, detail::RecordShuffle::bytes * 8, false)) return false;
+        for (const auto& s : streams)
+            if (std::ranges::any_of(s.fields, [](const auto& id) { return !id; })) return false;
+        auto& out = streams[0];
+        if (out.stride() != writes.size()) return false;
+        // Compose a pure field permutation before materializing either
+        // transpose. Adjacent records often fit in the same table.
+        if (streams.size() == 2 && out.stride() == streams[1].stride()) {
+            const auto& inputs = streams[1].fields;
+            std::vector<unsigned> order;
+            for (auto write : out.fields) {
+                const auto id = view(get(*write).operands[1], bits);
+                const auto it = std::ranges::find(inputs, id);
+                if (it == inputs.end()) break;
+                order.push_back(static_cast<unsigned>(it - inputs.begin()));
+            }
+            if (order.size() == out.stride()) {
+                permute = true;
+                out.shuffle.plan(out.stride(), out.bytes, [&](unsigned i, unsigned k, unsigned lanes) {
+                    const auto at = i * lanes + k;
+                    return at - at % out.stride() + order[at % out.stride()];
+                });
+                return true;
+            }
+        }
+        for (auto& s : streams) {
+            if (s.fields.empty()) continue;
+            s.shuffle.plan(s.stride(), s.bytes, [&](unsigned i, unsigned k, unsigned lanes) {
+                if (s.access != store) return k * s.stride() + i;
+                const auto at = i * lanes + k;
+                return (at % s.stride()) * lanes + at / s.stride();
+            });
+        }
+        return true;
     }
 
     bool stream(ValueId id) {
@@ -566,6 +647,8 @@ struct Map {
                 subtract = input.binary == B::Subtract;
                 sub = input.operands[0];
             }
+            if (get(*sub).kind == K::Binary && !extended && !offset && !subtract)
+                return field(id, base, bytes, *sub, displacement);
             const auto iv = std::ranges::find(inductions, *sub, &Induction::phi);
             if (iv == inductions.end() || iv->pointer || iv->stride || (countdown && *sub == index))
                 return false;
@@ -1009,6 +1092,8 @@ struct Map {
     bool analyze() {
         if (!shape()) return false;
         if (store && !value(result)) return false;
+        for (auto id : writes)
+            if (id != store && !value(get(id).operands[1])) return false;
         if (store_condition && (!condition(*store_condition) || !conversions.empty())) return false;
         if (const auto sum = partial_sum()) {
             inputs_per_lane = sum->operation == O::SignedPairProducts ? 2 : 4;
@@ -1037,10 +1122,11 @@ struct Map {
                     if (block != loop.header) return false;
                     continue;
                 }
-                if (id == store) {
+                if (v.kind == K::PointerStore) {
+                    if (std::ranges::find(writes, id) == writes.end()) return false;
                     written = true;
                 } else if (v.kind == K::PointerLoad || v.kind == K::IndexedLoad) {
-                    if (block != body || written || !seen.contains(id.value) || !stream(id))
+                    if (block != body || (written && !records) || !seen.contains(id.value) || !stream(id))
                         return false;
                 } else if (v.effect_input || v.effect_output ||
                            !(invariant(id) || v.kind == K::Unary || v.kind == K::Binary ||
@@ -1052,6 +1138,7 @@ struct Map {
             if (block == latch) break;
         }
 
+        if (records && !plan_records()) return false;
         // Only flow dependences can be reversed by issuing all reads
         // before the store. Forget loop-varying offsets before asking
         // about storage identity or effective types.
@@ -1082,7 +1169,7 @@ struct Map {
         for (unsigned i = 1; i < streams.size(); ++i) {
             const auto read = streams[i];
             const auto from = access.decompose(read.base);
-            if (out.bytes == read.bytes && to.base == from.base && to.id == from.id &&
+            if (!records && out.bytes == read.bytes && to.base == from.base && to.id == from.id &&
                 to.index == from.index && to.scale == from.scale && out.offset == read.offset) {
                 // As in the dynamic test, measure the forward distance
                 // modulo pointer width. A partial element still conflicts.
@@ -1099,9 +1186,11 @@ struct Map {
             }
             if (std::ranges::any_of(checks, [&](unsigned j) {
                     return streams[j].base == read.base && streams[j].first == read.first &&
-                           streams[j].bytes == read.bytes && streams[j].offset == read.offset;
+                           streams[j].step() == read.step() && streams[j].offset == read.offset;
                 })) continue;
-            if (may_read_written(dst, memory(read))) checks.push_back(i);
+            // Grouping may reverse a store and a later load of the
+            // same record. Require complete disjointness in that case.
+            if (records || may_read_written(dst, memory(read))) checks.push_back(i);
         }
         return checks.size() <= resolved_unsigned(options, "f.vector-max-alias-checks");
     }
@@ -1154,7 +1243,7 @@ struct Prices {
 
     unsigned memory(unsigned bytes, unsigned count, bool vector) const {
         unsigned sum = 0;
-        for (auto s : map.streams) {
+        for (const auto& s : map.streams) {
             if (vector && map.store_condition && s.access == map.store) {
                 const auto cost = map.operation_size(O::MaskedStore, bytes * 8, false);
                 if (!cost) return 0;
@@ -1169,7 +1258,7 @@ struct Prices {
             const auto cost = target.memory_access_instructions(
                 options, {transfer, s.alignment, s.access == map.store, vector, false, count});
             if (!cost) return 0;
-            sum += cost;
+            sum += s.stride() * cost;
         }
         return sum;
     }
@@ -1209,11 +1298,15 @@ struct Prices {
     }
 
     std::optional<Shape> price(unsigned width, unsigned ic) const {
+        if (map.records && width != detail::RecordShuffle::bytes * 8) return {};
         const auto mem = memory(width / 8, ic, true);
         // Keep both the packed data index and its increment live, the
         // carriers, and the later groups' loads, which come first.
         const auto constants = uniforms + 2 * static_cast<unsigned>(map.sequences.size());
-        const auto loads = static_cast<unsigned>(map.streams.size() - map.store.has_value());
+        auto loads = static_cast<unsigned>(map.streams.size() - map.store.has_value());
+        if (map.records)
+            for (const auto& s : map.streams)
+                if (s.access != map.store) loads += s.stride() - 1;
         if ((!mem && !map.streams.empty()) ||
             constants + ic * map.folds.size() + (ic - 1) * loads + std::max(loads, live) + 1 > registers) return {};
         // Index update, comparison and branch. Address modes that need
@@ -1223,6 +1316,15 @@ struct Prices {
         if (indexed && (ic > 1 || indexed(target, map.bits / 8, width / 8)))
             control += static_cast<unsigned>(map.streams.size());
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
+        if (map.records) {
+            for (const auto& stream : map.streams) {
+                const auto& shuffle = stream.shuffle;
+                const auto ops = ic * (shuffle.lookups + shuffle.merges);
+                s.setup += shuffle.lookups;
+                s.work += ops;
+                s.size += ops;
+            }
+        }
         for (auto seq : map.sequences)
             s.setup += map.starts(seq, s.vf).instructions;
         const auto product = map.product_inputs.empty() ? std::nullopt :
@@ -1485,6 +1587,7 @@ struct Emit {
     const BlockId pre{map.loop.preheader};
     const BlockId header{map.loop.header};
     LoopBuilder b{f, m, f.blocks[header.value].location};
+    detail::ShuffleBuilder shuffles{b, m, pre};
     const hir::TypeId word{*m.builtin(BuiltinType::Uptr)};
     const hir::TypeId truth{*m.builtin(BuiltinType::Bool)};
     const hir::TypeId lane{m.unqualified(map.get(map.result).type)};
@@ -1643,7 +1746,7 @@ struct Emit {
             const auto src = b.cast(entry, word, C::Reinterpret, bases[i]);
             const auto delta = b.binary(entry, word, B::Subtract, dst, src);
             ValueId ok;
-            if (map.streams[i].bytes != map.streams[0].bytes) {
+            if (map.records || map.streams[i].bytes != map.streams[0].bytes) {
                 // Unequal strides can catch up later in the loop. Require
                 // disjoint ranges, not just a safe distance for one group.
                 const auto covers = [&](ValueId distance, unsigned bytes) {
@@ -1655,9 +1758,9 @@ struct Emit {
                     const auto length = b.binary(entry, word, B::Multiply, trips, unit);
                     return b.binary(entry, truth, B::UnsignedGreaterEqual, distance, length);
                 };
-                const auto after = covers(delta, map.streams[i].bytes);
+                const auto after = covers(delta, map.streams[i].step());
                 const auto back = b.binary(entry, word, B::Subtract, src, dst);
-                const auto before = covers(back, map.streams[0].bytes);
+                const auto before = covers(back, map.streams[0].step());
                 ok = b.binary(entry, truth, B::BitAnd, after, before);
             } else {
                 const auto offset = b.binary(entry, word, B::Subtract, delta, one);
@@ -1943,21 +2046,26 @@ struct Emit {
         std::vector<Group> groups(s.ic);
         std::vector<ValueId> pointers;
         for (auto base : bases) {
-            const auto stream = map.streams[pointers.size()];
+            const auto& stream = map.streams[pointers.size()];
+            const auto scaled = [&](BlockId block, ValueId at) {
+                if (stream.stride() == 1) return at;
+                return b.binary(block, word, B::Multiply, at, b.constant(pre, word, stream.stride()));
+            };
             const auto pack = m.vector_of(element(stream.access), s.lanes());
             const auto type = stream.conversion ? map.get(base).type : m.pointer_to(pack);
             if (advance) {
-                if (cleanup) base = indexed(entry, base, consumed);
+                if (cleanup) base = indexed(entry, base, scaled(entry, consumed));
                 const auto start = b.cast(entry, type, C::Reinterpret, base);
                 pointers.push_back(b.phi(body, type, {{entry, start}, {body, {}}}));
             } else {
-                const auto start = indexed(body, base, pos);
+                const auto start = indexed(body, base, scaled(body, pos));
                 pointers.push_back(b.cast(body, type, C::Reinterpret, start));
             }
         }
-        const auto address = [&](unsigned stream, unsigned group) {
-            if (!group) return pointers[stream];
-            const auto delta = b.constant(body, word, group * (map.streams[stream].conversion ? s.vf : 1));
+        const auto address = [&](unsigned stream, unsigned group, unsigned part = 0) {
+            if (!group && !part) return pointers[stream];
+            const auto& access = map.streams[stream];
+            const auto delta = b.constant(body, word, group * (access.conversion ? s.vf : access.stride()) + part);
             return indexed(body, pointers[stream], delta);
         };
         for (auto r : map.recipes) {
@@ -1979,13 +2087,25 @@ struct Emit {
             for (auto& group : groups) group.emplace(r.source.value, broadcast);
         }
         for (unsigned j = map.store.has_value(); j < map.streams.size(); ++j) {
-            const auto stream = map.streams[j];
+            const auto& stream = map.streams[j];
             for (unsigned i = 0; i < s.ic; ++i) {
                 ManagedValue v;
                 v.kind = K::PointerLoad;
                 v.type = m.vector_of(element(stream.access), s.lanes());
                 v.location = map.get(stream.access).location;
                 v.memory_alignment = stream.alignment;
+                if (!stream.fields.empty()) {
+                    std::vector<ValueId> inputs;
+                    for (unsigned k = 0; k < stream.stride(); ++k) {
+                        v.operands = {address(j, i, k)};
+                        inputs.push_back(b.operation(body, v, effect));
+                    }
+                    const auto& shuffle = map.permute ? map.streams.front().shuffle : stream.shuffle;
+                    const auto output = shuffles.emit(shuffle, body, packed, inputs);
+                    for (unsigned k = 0; k < stream.stride(); ++k)
+                        groups[i].emplace(stream.fields[k]->value, output[k]);
+                    continue;
+                }
                 v.operands = {address(j, i)};
                 if (stream.conversion) {
                     // Keep memory in its scalar type. No integer vector
@@ -2120,6 +2240,21 @@ struct Emit {
             v.type = map.get(*map.store).type;
             v.location = map.get(*map.store).location;
             v.memory_alignment = map.streams[0].alignment;
+            const auto& output = map.streams.front();
+            if (!output.fields.empty()) {
+                std::vector<ValueId> fields;
+                if (map.permute) {
+                    for (auto id : map.streams[1].fields) fields.push_back(values.at(id->value));
+                } else {
+                    for (auto id : output.fields) fields.push_back(values.at(map.get(*id).operands[1].value));
+                    fields = shuffles.emit(output.shuffle, body, packed, fields);
+                }
+                for (unsigned k = 0; k < output.stride(); ++k) {
+                    v.operands = {address(0, i, k), fields[k]};
+                    b.operation(body, v, effect);
+                }
+                continue;
+            }
             v.operands = {address(0, i), values.at(map.result.value)};
             if (map.store_condition) {
                 v.kind = K::Intrinsic;
@@ -2157,7 +2292,10 @@ struct Emit {
             const auto units = b.constant(pre, word, s.ic);
             for (unsigned i = 0; i < pointers.size(); ++i) {
                 const auto pointer = pointers[i];
-                const auto inc = indexed(body, pointer, map.streams[i].conversion ? step : units);
+                const auto& stream = map.streams[i];
+                const auto increment = stream.stride() > 1 ? b.constant(pre, word, s.ic * stream.stride())
+                                      : stream.conversion ? step : units;
+                const auto inc = indexed(body, pointer, increment);
                 f.values[pointer.value].incoming.back().value = inc;
             }
         }

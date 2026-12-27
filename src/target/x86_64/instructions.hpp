@@ -95,6 +95,7 @@ enum class Instruction : std::uint16_t {
     Divps,
     Cmpps,
     Movdqa,
+    Pshufb,
     Vmaskmovps,
     Vmaskmovpd,
     Pshufd,
