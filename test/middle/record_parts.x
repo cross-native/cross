@@ -105,6 +105,17 @@ static struct rows spare;
     return r * 3 + c.last.hi;
 }
 
+[[noinline]] static void add_high(inout struct half value) {
+    value.lo += value.hi;
+}
+
+// Only the callee reads the high field of the copy.
+[[noinline]] global u32 low_sum(const struct half *input) {
+    struct half value = *input;
+    add_high(value);
+    return value.lo;
+}
+
 global i32 test_entry() {
     if (first_from_second() != 5) return 1;
     if (exchange() != 0x00030002) return 2;
@@ -126,6 +137,10 @@ global i32 test_entry() {
     spare.first[0].a.v = 50;
     for (u32 i = 0; i < 16; ++i)
         if (columns(i & 3, i >> 2, 7) != 77) return 8;
+    struct half input = { 1, 3 };
+    if (low_sum(&input) != 4) return 9;
+    input.hi = 7;
+    if (low_sum(&input) != 8) return 10;
     return 0;
 }
 

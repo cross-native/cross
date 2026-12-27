@@ -777,6 +777,13 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
             addressed_[value.slot->value] = true;
             names_slot = true;
         }
+        // A call reads or writes the whole argument cell without a
+        // SlotAddress operand. Its caller's field accesses are incomplete.
+        for (const auto& argument : value.call_arguments) {
+            if (!argument.cell) continue;
+            addressed_[argument.cell->value] = true;
+            names_slot = true;
+        }
         incoming_storage |= value.kind == ValueKind::Parameter &&
             (value.parameter_address || value.parameter_memory || value.parameter_byte_offset);
         names_private |= value.kind == ValueKind::GlobalAddress && private_object(*value.object);
