@@ -41,6 +41,10 @@ bool verify_machine_pass(const machine::Function& function, PhiPredicate is_phi,
             [&](std::uint32_t b) -> const auto& { return function.blocks[b].successors; },
             [&](std::uint32_t b) -> const auto& { return function.blocks[b].predecessors; });
     }
+    const auto same_class = [&](Register a, Register b) {
+        return a.kind != RegisterKind::Virtual || b.kind != RegisterKind::Virtual ||
+               function.virtual_register_classes[a.id] == function.virtual_register_classes[b.id];
+    };
     for (const auto& block : function.blocks) {
         for (std::size_t i = 0; i < block.instructions.size(); ++i) {
             const auto& op = block.instructions[i];
@@ -52,6 +56,11 @@ bool verify_machine_pass(const machine::Function& function, PhiPredicate is_phi,
                 return fail(op.location, "machine virtual register " + std::to_string(reg.id) +
                             (def ? " does not dominate its use" : " has no definition"));
             };
+            if (ssa) {
+                for (const auto& tie : op.ties)
+                    if (!same_class(op.defs[tie.definition], op.uses[tie.use]))
+                        return fail(op.location, "tied machine operands disagree on register class");
+            }
             if (!is_phi(op)) {
                 if (ssa) {
                     for (auto use : op.uses)
@@ -75,9 +84,7 @@ bool verify_machine_pass(const machine::Function& function, PhiPredicate is_phi,
                 if (!ssa) continue;
                 if (op.uses.size() != op.operands.size() / 2 || op.uses[n / 2] != reg)
                     return fail(op.location, "machine phi input disagrees with its use");
-                if (reg.mode != result.mode ||
-                    (reg.kind == RegisterKind::Virtual && result.kind == RegisterKind::Virtual &&
-                     function.virtual_register_classes[reg.id] != function.virtual_register_classes[result.id]))
+                if (reg.mode != result.mode || !same_class(reg, result))
                     return fail(op.location, "machine phi input width or class disagrees with its result");
                 if (!available(reg, from->target, function.blocks[from->target.value].instructions.size()))
                     return false;

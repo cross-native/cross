@@ -84,10 +84,10 @@ bool machine_pass_test() {
     auto function = partition_fixture({{1, 2}, {3}, {3}, {}}, std::vector<sample::BlockCount>(4));
     function.symbol = "diamond";
     function.abi = {0};
-    function.virtual_registers.assign(3, i64);
-    function.virtual_register_classes.assign(3, VirtualRegisterClass::Integer);
-    function.virtual_register_assignments.resize(3);
-    function.rematerialized_immediates.resize(3);
+    function.virtual_registers.assign(4, i64);
+    function.virtual_register_classes.assign(4, VirtualRegisterClass::Integer);
+    function.virtual_register_assignments.resize(4);
+    function.rematerialized_immediates.resize(4);
     for (auto& block : function.blocks) {
         block.instructions.back().opcode = {};
         block.instructions.erase(block.instructions.begin(), block.instructions.begin() + 2);
@@ -136,6 +136,13 @@ bool machine_pass_test() {
     function.virtual_register_classes[1] = VirtualRegisterClass::Floating;
     ok &= check("width or class");
     function.virtual_register_classes[1] = VirtualRegisterClass::Integer;
+    auto tied = target(1, {reg(3)}, {reg(2)});
+    tied.ties.push_back({0, 0});
+    join.insert(join.begin() + 1, tied);
+    ok &= check("");
+    function.virtual_register_classes[3] = VirtualRegisterClass::Floating;
+    ok &= check("tied machine operands");
+    join.erase(join.begin() + 1);
     right.insert(right.begin(), target(1, {}, {reg(1)}));
     ok &= check("does not dominate");
     right.erase(right.begin() + 1);
