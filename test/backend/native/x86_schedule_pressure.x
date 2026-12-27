@@ -21,6 +21,21 @@ global u32 stream_state[8];
     return a ^ b ^ c ^ d ^ e ^ f ^ g ^ h;
 }
 
+// The five bases live through the loop. Products and partial sums
+// compete with them for integer registers only briefly.
+[[noinline]] global u32 mix_streams(in u32 count, in const u32 *a, in const u32 *b,
+                                   in const u32 *c, in const u32 *d, in const u32 *e) {
+    u32 x = 5, y = 7, z = 11;
+    for (u32 j = 0; j < count; ++j) {
+        x += a[j] * (a[j] + y); y ^= x; z += y;
+        x += b[j] * (b[j] + y); y ^= x; z += y;
+        x += c[j] * (c[j] + y); y ^= x; z += y;
+        x += d[j] * (d[j] + y); y ^= x; z += y;
+        x += e[j] * (e[j] + y); y ^= x; z += y;
+    }
+    return x + y + z;
+}
+
 global f32 row_samples[128];
 
 // Three entry parameters stay invariant while each row's eight
@@ -61,5 +76,10 @@ global u32 test_entry() {
     for (u32 i = 0u32; i < 8u32; ++i) stream_state[i] = 0xdeadbeefu32 * (i + 1u32);
     for (u32 i = 0u32; i < 37u32; ++i)
         if (update_streams(i) != reference(i)) return i + 1u32;
+    u32 expected[5] = {23u32, 261021826u32, 4032974544u32, 616535119u32, 2009543071u32};
+    for (u32 i = 0u32; i < 5u32; ++i) {
+        if (mix_streams(i, &stream_state[0], &stream_state[1], &stream_state[2],
+                        &stream_state[3], &stream_state[4]) != expected[i]) return 38u32 + i;
+    }
     return 0u32;
 }

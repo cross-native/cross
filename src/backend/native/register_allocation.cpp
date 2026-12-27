@@ -2011,6 +2011,35 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
             if (std::ranges::any_of(memory_bank, [](bool enabled) { return enabled; })) {
                 best = cost();
                 retry(DegreeOrder::Traffic);
+                // A long range can displace several non-overlapping
+                // temporaries even if each costs less on its own. Look
+                // for repeated spills of definitions in a loop block.
+                const auto spills_locals = [&] {
+                    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+                        if (weights[b] <= 1) continue;
+                        unsigned spills = 0;
+                        for (const auto& op : function.blocks[b].instructions) {
+                            if (policy.is_phi(op)) continue;
+                            for (const auto def : op.defs) {
+                                if (!virtual_reg(def) || assignments[def.id] || !memory_bank[banks[def.id]]) continue;
+                                const auto& value = problem.values[def.id];
+                                if (value.uses && !value.rematerializable && value.calls.empty() &&
+                                    value.backedges.empty() && ++spills == 2) return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                if (!by_weight && !policy.dispatch_load_cost && spills_locals()) {
+                    // Discount traffic by lifetime, with a bias of 128
+                    // instructions so that a very short range does not
+                    // outrank a frequently used loop variable on length
+                    // alone. Score the result at the full traffic price.
+                    std::vector<std::uint64_t> density(traffic.size());
+                    for (std::size_t id = 0; id < traffic.size(); ++id)
+                        density[id] = traffic[id] * 65536 / (problem.values[id].length + 128);
+                    retry(DegreeOrder::Traffic, density);
+                }
                 // Values live through a dispatch compete for registers
                 // preserved by calls in the handlers. The benefit of
                 // keeping one in a preserved register is capped by its

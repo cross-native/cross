@@ -142,3 +142,15 @@ check_comparison(x O3 20)
 # Keeping the Win64 backedge free of a home-to-home swap avoids four moves.
 check_comparison(ms_abi O2 23)
 check_comparison(ms_abi O3 22)
+
+# Spilling a base at entry and on the tail can be cheaper than repeatedly
+# spilling temporary products in the unrolled loop.
+compile_body("${SOURCE}" mix_streams mixed -O2 -fno-eval-calls)
+string(REGEX REPLACE "\n[^\t\n][^\n]*:\n" ";" blocks "${mixed}")
+foreach(block IN LISTS blocks)
+    string(REGEX MATCHALL "[(]%r(sp|bp)[)]" frame_operands "${block}")
+    list(LENGTH frame_operands frame_count)
+    if(frame_count GREATER 14)
+        message(FATAL_ERROR "mix_streams block uses ${frame_count} frame operands\n${block}")
+    endif()
+endforeach()
