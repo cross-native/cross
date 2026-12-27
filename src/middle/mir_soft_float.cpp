@@ -4,6 +4,9 @@
 #include "middle/mir_transform.hpp"
 
 #include "common/diagnostic.hpp"
+#include "common/options.hpp"
+#include "target/subtarget.hpp"
+#include "target/target.hpp"
 
 #include <algorithm>
 
@@ -17,6 +20,7 @@ struct Format {
     unsigned bits;
     unsigned fraction;
     int bias;
+    unsigned width() const { return bits == 80 ? 128 : bits; }
     bool extended() const { return bits == 80; }
     unsigned logical_bits() const { return bits - extended(); }
     UInt128 sign() const { return shift_left({1}, logical_bits() - 1); }
@@ -28,7 +32,8 @@ std::optional<Format> format(const hir::Module& module, hir::TypeId id) {
     if (type.kind != hir::Type::Kind::Builtin) return {};
     switch (type.builtin) {
     case BuiltinType::F32: return Format{32, 23, 127};
-    case BuiltinType::F64: case BuiltinType::Fptr: return Format{64, 52, 1023};
+    case BuiltinType::F64: return Format{64, 52, 1023};
+    case BuiltinType::Fptr: return module.address_bits == 32 ? Format{32, 23, 127} : Format{64, 52, 1023};
     case BuiltinType::F80: return Format{80, 63, 16383};
     case BuiltinType::F128: return Format{128, 112, 16383};
     default: return {};
@@ -41,14 +46,14 @@ floating::Format ieee_format(Format f) {
            f.bits == 80 ? floating::Format::Extended80 : floating::Format::Binary128;
 }
 
-// Expand operations in place with integer SSA. Products and quotients
-// use normalized significands with the integer bit at bit 112. Packing
-// rounds once, including at the normal/subnormal boundary.
+// Use the format's storage width for significands, u32 for exponents,
+// and twice the storage width only for the exact product.
 class Expansion {
 public:
     Expansion(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
-              const floating::Environment& environment, floating::NanEncoding encoding)
-        : function_(function), module_(module), soft_scalar_(soft_scalar), environment_(environment), encoding_(encoding),
+              const Subtarget& subtarget, const CompilerOptions& options)
+        : function_(function), module_(module), soft_scalar_(soft_scalar), subtarget_(subtarget),
+          options_(options), environment_(options.floating_environment), encoding_(subtarget.nan_encoding()),
           wide_(*module.builtin(BuiltinType::U128)),
           word_(*module.builtin(BuiltinType::U64)), count_(*module.builtin(BuiltinType::U32)),
           bool_(*module.builtin(BuiltinType::Bool)) {}
@@ -122,12 +127,6 @@ public:
 private:
     hir::TypeId type(ValueId id) const { return function_.values[id.value].type; }
 
-    bool fits_word(hir::TypeId id) const {
-        const auto& t = module_.type(id);
-        return t.kind == hir::Type::Kind::Builtin &&
-            t.builtin != BuiltinType::I128 && t.builtin != BuiltinType::U128;
-    }
-
     bool needs_expansion(const ManagedValue& v) const {
         if (v.operands.empty() || (v.kind != ValueKind::Binary && v.kind != ValueKind::Unary &&
             v.kind != ValueKind::Select && v.kind != ValueKind::Intrinsic &&
@@ -138,7 +137,7 @@ private:
             v.intrinsic != IntrinsicOperation::Fmax) return false;
         const auto software = [&](hir::TypeId id) {
             const auto f = format(module_, id);
-            return f && ((soft_scalar_ && !f->extended()) || f->bits == 128);
+            return f && (soft_scalar_ || f->bits == 128);
         };
         return software(v.type) || software(type(v.operands.front()));
     }
@@ -184,12 +183,22 @@ private:
         return emit(std::move(value));
     }
 
+    ValueId unlikely(ValueId condition) {
+        ManagedValue v;
+        v.kind = ValueKind::Intrinsic;
+        v.intrinsic = IntrinsicOperation::Expect;
+        v.type = bool_;
+        v.integer = 0;
+        v.operands = {condition};
+        return emit(std::move(v));
+    }
+
     template<class Compute>
     ValueId uncommon(ValueId condition, ValueId ordinary, Compute compute) {
         const auto head = block_;
         const auto slow = new_block();
         const auto done = new_block();
-        branch(condition, {slow, done});
+        branch(unlikely(condition), {slow, done});
         enter(slow);
         const auto value = compute();
         const auto tail = block_;
@@ -206,7 +215,7 @@ private:
         v.integer_high = bits.high;
         return emit(std::move(v));
     }
-    ValueId c(UInt128 bits) { return literal(wide_, bits); }
+    ValueId c(UInt128 bits) { return literal(work_, bits); }
     ValueId n(std::int64_t value) { return literal(count_, {static_cast<std::uint32_t>(value)}); }
     ValueId op(Binary b, ValueId x, ValueId y) {
         ManagedValue v;
@@ -237,7 +246,43 @@ private:
         v.operands = {cond, x, y};
         return emit(std::move(v));
     }
+    // On cores without a leading-zero instruction, halve the search
+    // distance each time. Scan only the first nonempty word of a pair.
     ValueId clz(ValueId x) {
+        if (!subtarget_.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32)) {
+            const auto width = hir::type_bits(module_, type(x));
+            if (width > 32) {
+                const auto half = integer(width / 2);
+                const auto top = resize(half, shr(x, n(width / 2)));
+                const auto low = resize(half, x);
+                const auto empty = eq(top, literal(half, 0));
+                const auto zero = n(0);
+                const auto offset = choose(empty, n(width / 2), zero);
+                return add(offset, clz(choose(empty, low, top)));
+            }
+            const auto head = block_;
+            const auto loop = new_block();
+            const auto done = new_block();
+            const auto zero = n(0);
+            const auto half = n(16);
+            branch({}, {loop});
+            enter(loop);
+            const auto word = phi(count_, {{head, x}});
+            const auto zeros = phi(count_, {{head, zero}});
+            const auto step = phi(count_, {{head, half}});
+            const auto distance = sub(n(32), step);
+            const auto empty = eq(shr(word, distance), zero);
+            const auto shift = choose(empty, step, zero);
+            const auto moved = shl(word, shift);
+            const auto count = add(zeros, shift);
+            const auto next = shr(step, n(1));
+            function_.values[word.value].incoming.push_back({loop, moved});
+            function_.values[zeros.value].incoming.push_back({loop, count});
+            function_.values[step.value].incoming.push_back({loop, next});
+            branch(ne(next, zero), {loop, done});
+            enter(done);
+            return add(count, resize(count_, eq(moved, zero)));
+        }
         ManagedValue v;
         v.kind = ValueKind::Intrinsic;
         v.intrinsic = IntrinsicOperation::Clz;
@@ -245,44 +290,56 @@ private:
         v.operands = {x};
         return emit(std::move(v));
     }
-    ValueId flag(ValueId condition) { return cast(Cast::ZeroExtend, wide_, condition); }
+    ValueId flag(ValueId condition) { return cast(Cast::ZeroExtend, work_, condition); }
     hir::TypeId storage(Format f) const {
         return f.bits == 32 ? count_ : f.bits == 64 ? word_ : wide_;
     }
+    hir::TypeId integer(unsigned bits) const {
+        return bits <= 32 ? count_ : bits <= 64 ? word_ : wide_;
+    }
+    ValueId resize(hir::TypeId to, ValueId x) {
+        const auto bits = hir::type_bits(module_, type(x));
+        const auto dest = hir::type_bits(module_, to);
+        return cast(bits < dest ? Cast::ZeroExtend : bits > dest ? Cast::Truncate : Cast::Reinterpret, to, x);
+    }
+    ValueId fraction(ValueId x, unsigned bits) {
+        return band(x, literal(type(x), mask_to(bit_not({}), bits)));
+    }
+    ValueId align(hir::TypeId to, ValueId x, unsigned count) {
+        const auto value = resize(to, x);
+        return shl(value, n(count));
+    }
+    ValueId signed_bit(ValueId negative, Format f) {
+        const auto sign = c(f.sign());
+        return choose(negative, sign, c(0));
+    }
+    ValueId bit_at(unsigned position) { return c(shift_left({1}, position)); }
     ValueId raw(ValueId x, Format f) {
-        const auto bits = cast(Cast::ZeroExtend, wide_, cast(Cast::Reinterpret, storage(f), x));
+        const auto bits = cast(Cast::Reinterpret, storage(f), x);
         if (!f.extended()) return bits;
-        // Extended80 stores its integer bit explicitly. The expansion uses
-        // contiguous IEEE fields with an implicit integer bit.
+        // Keep contiguous fields internally, omitting the x87 integer bit.
         const auto low = fraction(bits, 63);
         const auto high = shr(bits, n(1));
         return bor(low, band(high, c(UInt128{0x8000000000000000ULL, 0x7fff})));
     }
     ValueId encode(ValueId x, Format f) {
-        if (f.extended()) {
-            const auto exponent = band(x, c(f.infinity()));
-            const auto nonzero = flag(ne(exponent, c(0)));
-            const auto explicit_bit = shl(nonzero, n(63));
-            const auto low = bor(fraction(x, 63), explicit_bit);
-            const auto high = band(x, c(bit_or(f.infinity(), f.sign())));
-            x = bor(low, shl(high, n(1)));
-        }
-        return cast(Cast::Truncate, storage(f), x);
-    }
-    ValueId fraction(ValueId x, unsigned bits) {
-        return band(x, c(mask_to(bit_not({}), bits)));
+        if (!f.extended()) return x;
+        const auto exponent = band(x, c(f.infinity()));
+        const auto nonzero = flag(ne(exponent, c(0)));
+        const auto explicit_bit = shl(nonzero, n(63));
+        const auto low = bor(fraction(x, 63), explicit_bit);
+        const auto high = band(x, c(bit_or(f.infinity(), f.sign())));
+        return bor(low, shl(high, n(1)));
     }
     ValueId jam(ValueId x, ValueId shift) {
-        // All discarded bits collapse to one at or beyond the word width.
-        const auto in_range = lt(shift, n(127));
-        shift = choose(in_range, shift, n(127));
-        const auto q = shr(x, shift);
-        ManagedValue trailing;
-        trailing.kind = ValueKind::Intrinsic;
-        trailing.intrinsic = IntrinsicOperation::Ctz;
-        trailing.type = count_;
-        trailing.operands = {x};
-        return bor(q, flag(lt(emit(std::move(trailing)), shift)));
+        const auto kept = shr(x, shift);
+        const auto discarded = ne(shl(kept, shift), x);
+        return bor(kept, flag(discarded));
+    }
+    ValueId jam_constant(ValueId x, unsigned count) {
+        const auto kept = resize(work_, shr(x, n(count)));
+        const auto dropped = fraction(x, count);
+        return bor(kept, flag(ne(dropped, literal(type(x), 0))));
     }
 
     struct Number {
@@ -297,23 +354,8 @@ private:
     ValueId is_zero(const Number& x) { return eq(x.magnitude, c(0)); }
 
     struct Normal { ValueId significand, exponent; };
-    ValueId exponent_field(const Number& x, Format f) {
-        return cast(Cast::Truncate, count_, shr(x.magnitude, n(f.fraction)));
-    }
-
-    Normal unpack(const Number& x, Format f) {
-        const auto field = exponent_field(x, f);
-        const auto subnormal = eq(field, n(0));
-        const auto tail = fraction(x.magnitude, f.fraction);
-        const auto zero = c(0);
-        const auto sig = bor(tail, choose(subnormal, zero, c(shift_left({1}, f.fraction))));
-        const auto biased = choose(subnormal, n(1), field);
-        return {sig, sub(biased, n(f.bias))};
-    }
-    Normal normalize(Normal x, Format f) {
-        const auto leading = clz(x.significand);
-        const auto distance = sub(leading, n(127 - f.fraction));
-        return {shl(x.significand, distance), sub(x.exponent, distance)};
+    ValueId exponent_field(ValueId magnitude, Format f) {
+        return resize(count_, shr(magnitude, n(f.fraction)));
     }
 
     template<class Compute>
@@ -321,59 +363,97 @@ private:
         const auto head = block_;
         const auto slow = new_block();
         const auto done = new_block();
-        branch(condition, {slow, done});
+        branch(unlikely(condition), {slow, done});
         enter(slow);
         const auto adjusted = compute();
+        const auto tail = block_;
         branch({}, {done});
         enter(done);
-        return {phi(wide_, {{head, ordinary.significand}, {slow, adjusted.significand}}),
-                phi(count_, {{head, ordinary.exponent}, {slow, adjusted.exponent}})};
+        return {phi(work_, {{head, ordinary.significand}, {tail, adjusted.significand}}),
+                phi(count_, {{head, ordinary.exponent}, {tail, adjusted.exponent}})};
     }
 
-    Normal normalize_if_subnormal(Normal x, Format f) {
-        const auto integer_bit = band(x.significand, c(shift_left({1}, f.fraction)));
-        const auto subnormal = eq(integer_bit, c(0));
-        return uncommon_normal(subnormal, x, [&] { return normalize(x, f); });
+    Normal unpack(ValueId magnitude, Format f) {
+        const auto field = exponent_field(magnitude, f);
+        const auto subnormal = eq(field, n(0));
+        const auto tail = fraction(magnitude, f.fraction);
+        const auto bit = bit_at(f.fraction);
+        const auto sig = choose(subnormal, tail, bor(tail, bit));
+        return {sig, choose(subnormal, n(1), field)};
     }
 
-    // extended has two rounding bits (guard, sticky) and an explicit integer bit.
-    ValueId round(ValueId extended, ValueId field, Format f) {
-        const auto low = cast(Cast::Truncate, count_, extended);
-        const auto guard = shr(low, n(2));
-        const auto odd = band(guard, n(1));
-        const auto increment = cast(Cast::ZeroExtend, wide_, add(n(1), odd));
-        const auto incremented = add(extended, increment);
-        const auto retained = shr(incremented, n(2));
-        const auto wide_field = cast(Cast::ZeroExtend, wide_, field);
-        const auto exponent = shl(wide_field, n(f.fraction));
+    // Nonzero finite argument, with a biased (possibly negative) exponent.
+    Normal normalized(ValueId magnitude, ValueId field, Format f) {
+        const auto tail = fraction(magnitude, f.fraction);
+        const auto sig = bor(tail, bit_at(f.fraction));
+        return uncommon_normal(eq(field, n(0)), {sig, field}, [&] {
+            const auto zeros = clz(tail);
+            const auto distance = sub(zeros, n(f.width() - 1 - f.fraction));
+            return Normal{shl(tail, distance), sub(n(1), distance)};
+        });
+    }
+
+    // The explicit integer bit contributes one unit to the exponent.
+    // Add half an ulp minus one, plus the retained low bit for ties.
+    ValueId round(ValueId sig, ValueId field, Format f, unsigned drop = 2) {
+        const auto low = resize(count_, sig);
+        const auto kept = shr(low, n(drop));
+        const auto odd = band(kept, n(1));
+        const auto increment = add(odd, n((1U << (drop - 1)) - 1));
+        const auto incremented = add(sig, resize(work_, increment));
+        const auto retained = shr(incremented, n(drop));
+        const auto exponent = align(work_, field, f.fraction);
         return add(exponent, retained);
     }
 
-    ValueId pack_normalized(ValueId extended, ValueId exponent, Format f) {
-        const auto biased = add(exponent, n(f.bias));
-        const auto field = sub(biased, n(1));
-        const auto tiny = op(Binary::SignedLess, field, n(0));
-        const auto adjusted = uncommon(tiny, extended, [&] {
-            return jam(extended, sub(n(0), field));
-        });
-        auto finite = round(adjusted, choose(tiny, n(0), field), f);
-        if (environment_.flush_denormal_results) {
-            const auto subnormal = lt(finite, c(shift_left({1}, f.fraction)));
-            finite = choose(subnormal, c(0), finite);
-        }
-        const auto overflow = op(Binary::SignedGreater, exponent, n(f.bias));
-        return choose(overflow, c(f.infinity()), finite);
+    ValueId flush(ValueId magnitude, Format f) {
+        if (!environment_.flush_denormal_results) return magnitude;
+        const auto subnormal = lt(magnitude, bit_at(f.fraction));
+        return choose(subnormal, c(0), magnitude);
     }
 
-    ValueId jam_constant(ValueId x, unsigned count) {
-        const auto kept = shr(x, n(count));
-        const auto dropped = fraction(x, count);
-        return bor(kept, flag(ne(dropped, c(0))));
+    ValueId pack(ValueId sig, ValueId field, Format f) {
+        // One unsigned test covers both ends of the exponent range.
+        const auto outside = op(Binary::UnsignedGreaterEqual, field, n(2 * f.bias));
+        const auto adjusted = uncommon_normal(outside, {sig, field}, [&] {
+            const auto distance = sub(n(0), field);
+            const auto limit = n(f.fraction + 3);
+            const auto shift = choose(lt(distance, limit), distance, limit);
+            const auto tiny = jam(sig, shift);
+            if (options_.finite_math_only) return Normal{tiny, n(0)};
+            const auto overflow = op(Binary::SignedGreater, field, n(0));
+            const auto inf = n(2 * f.bias + 1);
+            return Normal{choose(overflow, c(0), tiny), choose(overflow, inf, n(0))};
+        });
+        return flush(round(adjusted.significand, adjusted.exponent, f), f);
     }
 
     ValueId product(const Normal& a, const Normal& b, Format f) {
-        const auto al = fraction(a.significand, 64), bl = fraction(b.significand, 64);
-        const auto ah = shr(a.significand, n(64)), bh = shr(b.significand, n(64));
+        ValueId sig;
+        if (f.width() <= 64) {
+            const auto full = integer(2 * f.width());
+            const auto left = resize(full, a.significand);
+            const auto right = resize(full, b.significand);
+            sig = jam_constant(mul(left, right), f.fraction - 3);
+        } else {
+            const auto left = shl(a.significand, n(112 - f.fraction));
+            const auto right = shl(b.significand, n(112 - f.fraction));
+            sig = wide_product(left, right, f);
+        }
+        const auto large = resize(count_, shr(sig, n(f.fraction + 4)));
+        const auto biased = add(a.exponent, b.exponent);
+        const auto field = sub(biased, n(f.bias + 1));
+        // In [1,2), discard one bit. In [2,4), discard two.
+        const auto high = shr(sig, large);
+        const auto sticky = band(sig, c(1));
+        const auto low = bor(sticky, band(high, c(1)));
+        const auto extended = bor(shr(high, n(1)), low);
+        return pack(extended, add(field, large), f);
+    }
+
+    ValueId wide_product(ValueId a, ValueId b, Format f) {
+        const auto al = fraction(a, 64), bl = fraction(b, 64);
+        const auto ah = shr(a, n(64)), bh = shr(b, n(64));
         const auto ll = mul(al, bl);
         const auto lh = mul(al, bh), hl = mul(ah, bl);
         const auto lh_low = fraction(lh, 64);
@@ -393,81 +473,104 @@ private:
         const auto below = bor(middle_rest, fraction(ll, 64));
         const auto sticky = ne(below, c(0));
         const auto significand = bor(leading, flag(sticky));
-        return pack_product(significand, add(a.exponent, b.exponent), f);
+        return jam_constant(significand, 113 - f.fraction);
     }
 
     ValueId quotient(const Normal& a, const Normal& b, Format f) {
         const auto smaller = lt(a.significand, b.significand);
-        const auto dividend = choose(smaller, shl(a.significand, n(1)), a.significand);
+        const auto twice = shl(a.significand, n(1));
+        const auto dividend = choose(smaller, twice, a.significand);
+        const auto difference = sub(a.exponent, b.exponent);
+        const auto biased = add(difference, n(f.bias - 1));
+        const auto field = sub(biased, resize(count_, smaller));
+        const auto width = std::min(64U, subtarget_.selected_integer_bits());
+        IntegerOperationCostQuery query{width, false};
+        query.native_only = true;
+        const bool divide = subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, query).has_value();
+        if (divide && 2 * f.fraction + 3 <= width) {
+            const auto numerator = align(word_, dividend, f.fraction + 1);
+            const auto denominator = resize(word_, b.significand);
+            const auto q = op(Binary::UnsignedDivide, numerator, denominator);
+            const auto rem = sub(numerator, mul(denominator, q));
+            const auto kept = align(work_, q, 1);
+            const auto sticky = flag(ne(rem, literal(word_, 0)));
+            return pack(bor(kept, sticky), field, f);
+        }
+        // A digit estimate uses at most half the hardware divide width
+        // minus one bit. The truncated divisor has at least one more
+        // significant bit than the digit, so one correction suffices.
+        const auto max_digit = divide ? width / 2 - 1 : 1U;
+        const auto steps = (f.fraction + max_digit) / max_digit;
+        const auto digit = (f.fraction + steps) / steps;
+        const auto total = digit * steps;
+        const auto discard = f.fraction + 1 + digit - width;
+        const auto div_type = integer(width);
+        const auto divisor = divide ? resize(div_type, shr(b.significand, n(discard))) : b.significand;
         const auto initial = sub(dividend, b.significand);
         const auto one = c(1);
-        const auto enough_bits = c(shift_left({1}, 116));
-        // Four radix-2^29 digits put the integer bit at bit 116. Dividing
-        // the leading 64 numerator bits by the leading 35 divisor bits
-        // overestimates a digit by at most one.
-        const auto divisor = cast(Cast::Truncate, word_, shr(b.significand, n(78)));
+        const auto enough_bits = bit_at(total);
         const auto head = block_;
         const auto loop = new_block();
         const auto done = new_block();
         branch({}, {loop});
         enter(loop);
-        const auto quotient = phi(wide_, {{head, one}});
-        const auto remainder = phi(wide_, {{head, initial}});
-        const auto numerator = cast(Cast::Truncate, word_, shr(remainder, n(49)));
-        const auto estimate = cast(Cast::ZeroExtend, wide_, op(Binary::UnsignedDivide, numerator, divisor));
-        const auto scaled = shl(remainder, n(29));
-        const auto residual = sub(scaled, mul(estimate, b.significand));
-        const auto borrow = op(Binary::SignedLess, residual, c(0));
-        const auto rem = choose(borrow, add(residual, b.significand), residual);
-        const auto shifted = shl(quotient, n(29));
-        const auto q = bor(shifted, sub(estimate, flag(borrow)));
+        const auto quotient = phi(work_, {{head, one}});
+        const auto remainder = phi(work_, {{head, initial}});
+        const auto scaled = shl(remainder, n(digit));
+        const auto shifted = shl(quotient, n(digit));
+        ValueId q, rem;
+        if (divide) {
+            const auto numerator = discard >= digit ? shr(remainder, n(discard - digit))
+                                                    : shl(remainder, n(digit - discard));
+            const auto top = resize(div_type, numerator);
+            const auto estimate = resize(work_, op(Binary::UnsignedDivide, top, divisor));
+            // Even when the product wraps, the residual fits in a signed word.
+            const auto residual = sub(scaled, mul(estimate, b.significand));
+            const auto borrow = op(Binary::SignedLess, residual, c(0));
+            rem = choose(borrow, add(residual, b.significand), residual);
+            q = bor(shifted, sub(estimate, flag(borrow)));
+        } else {
+            const auto trial = sub(scaled, divisor);
+            const auto keep = op(Binary::SignedGreaterEqual, trial, c(0));
+            rem = choose(keep, trial, scaled);
+            q = bor(shifted, flag(keep));
+        }
         function_.values[quotient.value].incoming.push_back({loop, q});
         function_.values[remainder.value].incoming.push_back({loop, rem});
         branch(lt(q, enough_bits), {loop, done});
         enter(done);
-        const auto difference = sub(a.exponent, b.exponent);
-        const auto exponent = sub(difference, cast(Cast::ZeroExtend, count_, smaller));
-        const auto extended = jam_constant(bor(q, flag(ne(rem, c(0)))), 114 - f.fraction);
-        return pack_normalized(extended, exponent, f);
-    }
-
-    // A product with its binary point at bit 116 may be in [2, 4).
-    ValueId pack_product(ValueId significand, ValueId exponent, Format f) {
-        const auto below_two = lt(significand, c(shift_left({1}, 117)));
-        exponent = add(exponent, cast(Cast::ZeroExtend, count_, eq(below_two, literal(bool_, 0))));
-        const auto high = choose(below_two, shl(significand, n(1)), significand);
-        return pack_normalized(jam_constant(high, 115 - f.fraction), exponent, f);
+        const auto sticky = flag(ne(rem, c(0)));
+        const auto kept = total == f.fraction + 1 ? shl(q, n(1))
+                        : total == f.fraction + 2 ? q : jam_constant(q, total - f.fraction - 2);
+        return pack(bor(kept, sticky), field, f);
     }
 
     ValueId compare(Binary operation, const Number& a, const Number& b) {
-        const auto a_nan = is_nan(a);
-        const auto unordered = bor(a_nan, is_nan(b));
-        const auto ordered = eq(unordered, literal(bool_, 0));
-        const auto magnitudes = bor(a.magnitude, b.magnitude);
-        const auto zeros = eq(magnitudes, c(0));
+        const auto combined = bor(a.magnitude, b.magnitude);
+        const auto zeros = eq(combined, c(0));
+        const auto ordered = [&](ValueId result) {
+            if (options_.finite_math_only) return result;
+            const auto first = is_nan(a);
+            const auto unordered = bor(first, is_nan(b));
+            return band(result, eq(unordered, literal(bool_, 0)));
+        };
         if (operation == Binary::Equal || operation == Binary::NotEqual) {
-            const auto equal = band(ordered, bor(eq(a.raw, b.raw), zeros));
+            const auto equal = ordered(bor(eq(a.raw, b.raw), zeros));
             return operation == Binary::Equal ? equal : eq(equal, literal(bool_, 0));
         }
         const bool reverse = operation == Binary::SignedGreater || operation == Binary::SignedGreaterEqual;
         const bool inclusive = operation == Binary::SignedLessEqual || operation == Binary::SignedGreaterEqual;
         const auto key = [&](const Number& x) {
-            const auto mask = c(mask_to(bit_not({}), x.format.logical_bits() - 1));
-            const auto aligned = shl(x.raw, n(128 - x.format.logical_bits()));
-            const auto sign_mask = op(Binary::ShiftRightArithmetic, aligned, c(127));
-            return op(Binary::BitXor, x.raw, band(sign_mask, mask));
+            const auto width = x.format.width();
+            const auto aligned = shl(x.raw, n(width - x.format.logical_bits()));
+            const auto mask = op(Binary::ShiftRightArithmetic, aligned, c(width - 1));
+            return op(Binary::BitXor, aligned, shr(mask, n(1)));
         };
         const auto lhs = key(reverse ? b : a);
         const auto rhs = key(reverse ? a : b);
-        // The sign is at the top of binary128, and at a lower position in
-        // narrower formats' zero-extended keys.
-        const auto predicate = a.format.bits == 128
-            ? (inclusive ? Binary::SignedLessEqual : Binary::SignedLess)
-            : (inclusive ? Binary::UnsignedLessEqual : Binary::UnsignedLess);
-        const auto flip = a.format.bits == 128 ? c(0) : c(a.format.sign());
-        const auto left = op(Binary::BitXor, lhs, flip);
-        const auto in_order = op(predicate, left, op(Binary::BitXor, rhs, flip));
-        return band(ordered, choose(zeros, literal(bool_, inclusive), in_order));
+        const auto predicate = inclusive ? Binary::SignedLessEqual : Binary::SignedLess;
+        const auto less = op(predicate, lhs, rhs);
+        return ordered(choose(zeros, literal(bool_, inclusive), less));
     }
 
     ValueId sum(const Number& a, const Number& b, ValueId bsign, Format f) {
@@ -475,156 +578,165 @@ private:
         const auto sign = choose(swap, bsign, a.sign);
         const auto large = choose(swap, b.magnitude, a.magnitude);
         const auto small = choose(swap, a.magnitude, b.magnitude);
-        const auto lhs = unpack({large, large, sign, f}, f);
-        const auto rhs = unpack({small, small, sign, f}, f);
-        const auto exp = lhs.exponent;
-        const auto gap = sub(exp, rhs.exponent);
-        // Even below a power of two, a smaller operand this far away is
-        // below halfway to the nearest representable neighbor.
-        const auto near = lt(gap, n(f.fraction + 3));
-        return uncommon(near, bor(large, sign), [&] {
-            const auto l = shl(lhs.significand, n(3));
-            const auto unshifted = shl(rhs.significand, n(3));
-            const auto r = uncommon(ne(gap, n(0)), unshifted, [&] { return jam(unshifted, gap); });
-            const auto same = eq(a.sign, bsign);
-            const auto total = add(l, r);
-            const auto magnitude = choose(same, total, sub(l, r));
-
-            // Cancellation can move the leading bit left of its nominal
-            // position. Stop shifting at the minimum exponent.
-            const auto point = f.fraction + 3;
-            const auto biased = add(exp, n(f.bias - 1));
-            const auto carry_bit = band(magnitude, c(shift_left({1}, point + 1)));
-            const auto carry = ne(carry_bit, c(0));
-            const auto carried = cast(Cast::ZeroExtend, count_, carry);
-            const auto shortfall = lt(magnitude, c(shift_left({1}, point)));
-            const auto normalized = uncommon_normal(band(shortfall, ne(biased, n(0))), {magnitude, biased}, [&] {
-                const auto zeros = clz(magnitude);
-                const auto leading = sub(zeros, n(127 - point));
-                const auto distance = choose(lt(leading, biased), leading, biased);
-                return Normal{shl(magnitude, distance), sub(biased, distance)};
-            });
-            const auto raised = normalized.significand;
-            const auto extended = jam_constant(choose(carry, raised, shl(raised, n(1))), 2);
-            auto packed = round(extended, add(normalized.exponent, carried), f);
-            const auto final_exponent = add(biased, carried);
-            const auto overflow = op(Binary::SignedGreater, final_exponent, n(2 * f.bias - 1));
-            const auto vanished = eq(magnitude, c(0));
-            const auto zero = c(0);
-            packed = choose(vanished, zero, choose(overflow, c(f.infinity()), packed));
-            if (environment_.flush_denormal_results) {
-                const auto subnormal = lt(packed, c(shift_left({1}, f.fraction)));
-                packed = choose(subnormal, c(0), packed);
-            }
-            const auto keep_sign = bor(same, ne(magnitude, c(0)));
-            return bor(choose(keep_sign, sign, c(0)), packed);
+        const auto lhs = unpack(large, f);
+        const auto rhs = unpack(small, f);
+        const auto gap = sub(lhs.exponent, rhs.exponent);
+        const auto far = lt(n(f.fraction + 2), gap);
+        const auto head = block_;
+        const auto done = new_block();
+        const auto near = new_block();
+        const auto dominant = bor(large, sign);
+        branch(far, {done, near});
+        enter(near);
+        const auto l = shl(lhs.significand, n(3));
+        const auto unshifted = shl(rhs.significand, n(3));
+        const auto r = jam(unshifted, gap);
+        const auto same = eq(a.sign, bsign);
+        const auto total = add(l, r);
+        const auto magnitude = choose(same, total, sub(l, r));
+        const auto point = f.fraction + 3;
+        const auto biased = sub(lhs.exponent, n(1));
+        const auto carry = resize(count_, shr(magnitude, n(point + 1)));
+        const auto shortfall = lt(magnitude, bit_at(point));
+        const auto normalized = uncommon_normal(shortfall, {magnitude, biased}, [&] {
+            const auto zeros = clz(magnitude);
+            const auto leading = sub(zeros, n(f.width() - 1 - point));
+            const auto distance = choose(lt(leading, biased), leading, biased);
+            return Normal{shl(magnitude, distance), sub(biased, distance)};
         });
+        const auto raised = normalized.significand;
+        const auto sticky = band(raised, c(1));
+        const auto extended = bor(shr(raised, carry), sticky);
+        const auto field = add(normalized.exponent, carry);
+        auto packed = round(extended, field, f, 3);
+        if (!options_.finite_math_only) {
+            const auto overflow = lt(n(2 * f.bias - 1), field);
+            packed = choose(overflow, c(f.infinity()), packed);
+        }
+        const auto vanished = eq(magnitude, c(0));
+        const auto zero = options_.signed_zeros ? band(a.sign, bsign) : c(0);
+        const auto result = choose(vanished, zero, bor(sign, flush(packed, f)));
+        const auto tail = block_;
+        branch({}, {done});
+        enter(done);
+        return phi(work_, {{head, dominant}, {tail, result}});
     }
 
-    ValueId arithmetic(Binary op, const Number& a, const Number& b, Format f) {
-        const auto inf = c(f.infinity());
-        const auto quiet = c(shift_left({1}, f.fraction - 1));
-        const auto nan = c(floating::nan(ieee_format(f), encoding_).bits);
-        const bool multiply = op == Binary::Multiply;
-        const bool divide = op == Binary::SignedDivide || op == Binary::UnsignedDivide;
-        const auto bsign = op == Binary::Subtract ? this->op(Binary::BitXor, b.sign, c(f.sign())) : b.sign;
-
-        const auto a_special = has_max_exponent(a, f);
-        auto special = bor(a_special, has_max_exponent(b, f));
-        if (multiply || divide) {
-            const auto a_zero = is_zero(a);
-            special = bor(special, bor(a_zero, is_zero(b)));
+    floating::NanPropagation propagation(Format f) const {
+        return encoding_.propagation[static_cast<unsigned>(ieee_format(f))];
+    }
+    ValueId default_nan(Format f) {
+        const auto bits = floating::nan(ieee_format(f), encoding_).bits;
+        if (!f.extended()) return c(bits);
+        return c(bit_or(f.infinity(), UInt128{1ULL << 62, encoding_.negative_default ? 0x4000U : 0U}));
+    }
+    bool default_only(Format f) const {
+        return propagation(f) == floating::NanPropagation::Default ||
+               propagation(f) == floating::NanPropagation::Unimplemented;
+    }
+    ValueId propagate(const Number& a, const Number& b, Format f, ValueId otherwise) {
+        const auto a_nan = is_nan(a);
+        const auto b_nan = is_nan(b);
+        const auto either = bor(a_nan, b_nan);
+        if (default_only(f)) return choose(either, default_nan(f), otherwise);
+        const auto quiet = bit_at(f.fraction - 1);
+        auto take_a = a_nan;
+        if (propagation(f) == floating::NanPropagation::FirstSignaling) {
+            const auto zero = c(0);
+            const auto a_quiet = ne(band(a.raw, quiet), zero);
+            const auto b_signaling = eq(band(b.raw, quiet), zero);
+            const auto prefer_b = band(b_nan, band(a_quiet, b_signaling));
+            take_a = band(a_nan, eq(prefer_b, literal(bool_, 0)));
+        } else if (propagation(f) == floating::NanPropagation::LargerSignificand) {
+            const auto greater = lt(b.magnitude, a.magnitude);
+            const auto tie = eq(a.magnitude, b.magnitude);
+            take_a = bor(greater, band(tie, eq(a.sign, c(0))));
         }
-        const auto finite = new_block();
+        const auto selected = choose(take_a, a.raw, b.raw);
+        return choose(either, bor(selected, quiet), otherwise);
+    }
+
+    ValueId arithmetic(Binary operation, const Number& a, const Number& b, Format f) {
+        const bool multiply = operation == Binary::Multiply;
+        const bool divide = operation == Binary::SignedDivide || operation == Binary::UnsignedDivide;
+        const auto bsign = operation == Binary::Subtract ? op(Binary::BitXor, b.sign, c(f.sign())) : b.sign;
+        if (!multiply && !divide && options_.finite_math_only) return sum(a, b, bsign, f);
+        const auto sign = op(Binary::BitXor, a.sign, bsign);
+        const auto special = [&](const Number& x) {
+            if (options_.finite_math_only) return is_zero(x);
+            const auto inf = c(f.infinity());
+            if (!multiply && !divide) return op(Binary::UnsignedGreaterEqual, x.magnitude, inf);
+            const auto one = c(1);
+            const auto val = sub(x.magnitude, one);
+            return op(Binary::UnsignedGreaterEqual, val, sub(inf, one));
+        };
+        const auto first = special(a);
         const auto exceptional = new_block();
+        const auto finite = new_block();
         const auto done = new_block();
-        branch(special, {exceptional, finite});
+        branch(unlikely(bor(first, special(b))), {exceptional, finite});
+
+        enter(exceptional);
+        auto selected = sign;
+        if (!options_.finite_math_only) {
+            const auto inf = c(f.infinity());
+            const auto nan = default_nan(f);
+            const auto a_inf = is_inf(a);
+            const auto b_inf = is_inf(b);
+            if (multiply || divide) {
+                const auto a_zero = is_zero(a);
+                const auto b_zero = is_zero(b);
+                const auto high = bor(a_inf, multiply ? b_inf : b_zero);
+                const auto low = bor(a_zero, multiply ? b_zero : b_inf);
+                const auto regular = choose(high, bor(sign, inf), sign);
+                selected = choose(band(high, low), nan, regular);
+            } else {
+                const auto infinities = band(a_inf, b_inf);
+                const auto invalid = band(infinities, ne(a.sign, bsign));
+                const auto infinity = bor(inf, choose(a_inf, a.sign, bsign));
+                selected = choose(invalid, nan, infinity);
+            }
+            selected = propagate(a, b, f, selected);
+        }
+        branch({}, {done});
 
         enter(finite);
         ValueId result;
         if (multiply || divide) {
-            auto x = normalize_if_subnormal(unpack(a, f), f);
-            auto y = normalize_if_subnormal(unpack(b, f), f);
-            x.significand = shl(x.significand, n(112 - f.fraction));
-            y.significand = shl(y.significand, n(112 - f.fraction));
+            const auto x = normalized(a.magnitude, exponent_field(a.magnitude, f), f);
+            const auto y = normalized(b.magnitude, exponent_field(b.magnitude, f), f);
             const auto mag = multiply ? product(x, y, f) : quotient(x, y, f);
-            result = bor(this->op(Binary::BitXor, a.sign, b.sign), mag);
+            result = bor(sign, mag);
         } else {
             result = sum(a, b, bsign, f);
         }
         const auto regular_end = block_;
         branch({}, {done});
-
-        enter(exceptional);
-        ValueId selected;
-        if (multiply || divide) {
-            const auto sign = this->op(Binary::BitXor, a.sign, b.sign);
-            const auto a_inf = is_inf(a);
-            const auto put_inf = bor(a_inf, multiply ? is_inf(b) : is_zero(b));
-            // Infinity times zero, zero divided by zero, or infinity
-            // divided by infinity.
-            const auto first = multiply ? is_inf(a) : is_zero(a);
-            const auto first_pair = band(first, is_zero(b));
-            const auto second = multiply ? is_inf(b) : is_inf(a);
-            const auto second_pair = band(second, multiply ? is_zero(a) : is_inf(b));
-            const auto invalid = bor(first_pair, second_pair);
-            selected = choose(invalid, nan, bor(sign, choose(put_inf, inf, c(0))));
-        } else {
-            const auto a_inf = is_inf(a);
-            const auto infinities = band(a_inf, is_inf(b));
-            const auto invalid = band(infinities, ne(a.sign, bsign));
-            selected = choose(invalid, nan, bor(inf, choose(is_inf(a), a.sign, bsign)));
-        }
-        const auto a_nan = is_nan(a);
-        auto take_b = eq(a_nan, literal(bool_, 0));
-        if (encoding_.propagation[static_cast<unsigned>(ieee_format(f))] == floating::NanPropagation::FirstSignaling) {
-            const auto b_nan = is_nan(b);
-            const auto a_bit = band(a.raw, quiet);
-            const auto a_quiet = ne(a_bit, c(0));
-            const auto b_bit = band(b.raw, quiet);
-            const auto b_signaling = eq(b_bit, c(0));
-            take_b = band(b_nan, bor(take_b, band(a_quiet, b_signaling)));
-        }
-        const auto first_nan = is_nan(a);
-        const auto any_nan = bor(first_nan, is_nan(b));
-        selected = choose(any_nan, bor(choose(take_b, b.raw, a.raw), quiet), selected);
-        branch({}, {done});
-
         enter(done);
-        return phi(wide_, {{regular_end, result}, {exceptional, selected}});
-    }
-
-    ValueId has_max_exponent(const Number& x, Format f) {
-        const auto exponent = band(x.raw, c(f.infinity()));
-        return eq(exponent, c(f.infinity()));
+        return phi(work_, {{regular_end, result}, {exceptional, selected}});
     }
 
     ValueId square_root(const Number& a, Format f) {
         const auto zero = is_zero(a);
-        const auto zero_or_max = bor(zero, has_max_exponent(a, f));
-        const auto special = bor(zero_or_max, ne(a.sign, c(0)));
+        const auto special = options_.finite_math_only ? zero
+            : bor(zero, op(Binary::UnsignedGreaterEqual, a.raw, c(f.infinity())));
         const auto exceptional = new_block();
         const auto finite = new_block();
         const auto done = new_block();
-        branch(special, {exceptional, finite});
-
+        branch(unlikely(special), {exceptional, finite});
         enter(exceptional);
-        const auto nan = c(floating::nan(ieee_format(f), encoding_).bits);
-        const auto quiet = c(shift_left({1}, f.fraction - 1));
-        const auto nan_input = is_nan(a);
-        const auto quieted = bor(a.raw, quiet);
-        const auto zero_input = is_zero(a);
-        const auto kept = bor(zero_input, eq(a.sign, c(0)));
-        const auto selected = choose(nan_input, quieted, choose(kept, a.raw, nan));
+        auto selected = a.raw;
+        if (!options_.finite_math_only) {
+            const auto nan = default_nan(f);
+            const auto quieted = default_only(f) ? nan : bor(a.raw, bit_at(f.fraction - 1));
+            const auto kept = bor(zero, eq(a.sign, c(0)));
+            const auto other = choose(kept, a.raw, nan);
+            selected = choose(is_nan(a), quieted, other);
+        }
         branch({}, {done});
-
         enter(finite);
-        const auto input_field = exponent_field(a, f);
-        const auto tail = fraction(a.magnitude, f.fraction);
-        const auto subnormal = eq(input_field, n(0));
-        const auto x = uncommon_normal(subnormal,
-            {bor(tail, c(shift_left({1}, f.fraction))), sub(input_field, n(f.bias))},
-            [&] { return normalize({tail, n(1 - f.bias)}, f); });
+        auto x = normalized(a.magnitude, exponent_field(a.magnitude, f), f);
+        x.exponent = sub(x.exponent, n(f.bias));
         const auto integer = storage(f);
         const auto low_bit = band(x.exponent, n(1));
         const auto odd = ne(low_bit, n(0));
@@ -635,7 +747,7 @@ private:
         // a root digit of one. Stream the remaining pairs, then zero bits.
         const auto leading = cast(Cast::Truncate, count_, shr(mantissa, n(f.fraction)));
         const auto initial = cast(Cast::ZeroExtend, integer, sub(leading, n(1)));
-        const auto stream = shl(mantissa, n(f.bits - f.fraction));
+        const auto stream = shl(mantissa, n(f.width() - f.fraction));
         const auto digits = n(f.fraction);
         const auto head = block_;
         const auto loop = new_block();
@@ -647,12 +759,12 @@ private:
         const auto input = phi(integer, {{head, stream}});
         const auto count = phi(count_, {{head, digits}});
         const auto scaled = shl(remainder, n(2));
-        const auto partial = bor(scaled, shr(input, n(f.bits - 2)));
+        const auto partial = bor(scaled, shr(input, n(f.width() - 2)));
         const auto trial = bor(shl(root, n(2)), one);
         const auto residual = sub(partial, trial);
         // The residual fits in the signed loop type. Read its sign bit
         // directly even when the loop type is split into two registers.
-        const auto sign = cast(Cast::Truncate, count_, shr(residual, n(f.bits - 1)));
+        const auto sign = cast(Cast::Truncate, count_, shr(residual, n(f.width() - 1)));
         const auto keep = eq(sign, n(0));
         const auto rest = choose(keep, residual, partial);
         const auto digit = cast(Cast::ZeroExtend, integer, keep);
@@ -674,139 +786,177 @@ private:
         const auto field = add(exponent, n(f.bias - 1));
         const auto wide_field = cast(Cast::ZeroExtend, integer, field);
         const auto packed = add(rounded, shl(wide_field, n(f.fraction)));
-        const auto result = cast(Cast::ZeroExtend, wide_, packed);
         branch({}, {done});
 
         enter(done);
-        return phi(wide_, {{exceptional, selected}, {finish, result}});
+        return phi(work_, {{exceptional, selected}, {finish, packed}});
+    }
+
+    ValueId from_integer(ValueId input, bool signed_input, Format f) {
+        const auto bits = hir::type_bits(module_, type(input));
+        const auto width = std::max(32U, bits);
+        const auto t = integer(width);
+        const auto x = bits == width ? resize(t, input)
+            : cast(signed_input ? Cast::SignExtend : Cast::ZeroExtend, t, input);
+        const auto zero = literal(t, 0);
+        const auto negative = signed_input ? op(Binary::SignedLess, x, zero) : literal(bool_, 0);
+        const auto mag = signed_input ? choose(negative, sub(zero, x), x) : x;
+        const auto leading = clz(mag);
+        const auto top = shl(mag, leading);
+        const auto field = sub(n(f.bias + int(width) - 2), leading);
+        ValueId result;
+        if (bits - unsigned(signed_input) <= f.fraction + 1) {
+            const auto sig = width <= f.fraction + 1
+                ? align(work_, top, f.fraction + 1 - width)
+                : resize(work_, shr(top, n(width - 1 - f.fraction)));
+            result = add(sig, align(work_, field, f.fraction));
+        } else {
+            // Rounding the largest u128 to binary32 can carry into infinity.
+            const auto drop = width - 1 - f.fraction;
+            if (drop < 32 && width == f.width()) {
+                const auto kept = shr(top, n(drop));
+                const auto odd = band(kept, c(1));
+                const auto low = fraction(top, drop);
+                const auto threshold = sub(bit_at(drop - 1), odd);
+                const auto up = op(Binary::UnsignedLess, threshold, low);
+                const auto rounded = add(kept, flag(up));
+                result = add(rounded, align(work_, field, f.fraction));
+            } else {
+                const auto extended = jam_constant(top, drop - 2);
+                result = round(extended, field, f);
+            }
+        }
+        const auto sign = signed_bit(negative, f);
+        const auto nonzero = bor(sign, result);
+        const auto empty = eq(mag, zero);
+        return encode(choose(empty, c(0), nonzero), f);
+    }
+
+    ValueId to_integer(const Number& a, hir::TypeId to, bool signed_result) {
+        const auto f = a.format;
+        const auto width = std::max(f.width(), hir::type_bits(module_, to));
+        const auto t = integer(width);
+        const auto field = exponent_field(a.magnitude, f);
+        const auto tail = fraction(a.raw, f.fraction);
+        const auto significand = bor(tail, bit_at(f.fraction));
+        const auto aligned = align(t, significand, width - 1 - f.fraction);
+        const auto shifted = shr(aligned, sub(n(int(width) + f.bias - 1), field));
+        const auto below_one = lt(field, n(f.bias));
+        const auto zero = literal(t, 0);
+        auto result = choose(below_one, zero, shifted);
+        if (signed_result) {
+            const auto negative = ne(a.sign, c(0));
+            result = choose(negative, sub(zero, result), result);
+        }
+        return resize(to, result);
+    }
+
+    ValueId convert(const Number& a, Format to) {
+        const auto from = a.format;
+        if (from.bits == to.bits) return encode(a.raw, to);
+        const auto negative = ne(a.sign, c(0));
+        const auto nan_input = is_nan(a);
+        const auto infinite = is_inf(a);
+        const auto zero = is_zero(a);
+        const auto payload = fraction(a.raw, from.fraction);
+        const bool widen = from.fraction < to.fraction;
+        ValueId finite;
+        if (widen) {
+            if (from.bias == to.bias) {
+                work_ = storage(to);
+                const auto mag = resize(work_, a.magnitude);
+                finite = flush(shl(mag, n(to.fraction - from.fraction)), to);
+            } else {
+                const auto x = normalized(a.magnitude, exponent_field(a.magnitude, from), from);
+                const auto field = add(x.exponent, n(to.bias - from.bias - 1));
+                work_ = storage(to);
+                const auto exponent = align(work_, field, to.fraction);
+                const auto sig = align(work_, x.significand, to.fraction - from.fraction);
+                const auto packed = add(exponent, sig);
+                finite = choose(zero, c(0), packed);
+            }
+        } else {
+            const auto x = unpack(a.magnitude, from);
+            const auto field = add(x.exponent, n(to.bias - from.bias - 1));
+            work_ = storage(to);
+            const auto sig = jam_constant(x.significand, from.fraction - to.fraction - 2);
+            finite = pack(sig, field, to);
+        }
+        const auto sign = signed_bit(negative, to);
+        auto result = bor(sign, finite);
+        if (!options_.finite_math_only) {
+            const auto inf = bor(sign, c(to.infinity()));
+            result = choose(infinite, inf, result);
+            auto nan = default_nan(to);
+            if (!default_only(to)) {
+                const auto moved = widen ? align(work_, payload, to.fraction - from.fraction)
+                                         : resize(work_, shr(payload, n(from.fraction - to.fraction)));
+                const auto quiet = bor(inf, bit_at(to.fraction - 1));
+                nan = bor(quiet, moved);
+            }
+            result = choose(nan_input, nan, result);
+        }
+        return encode(result, to);
     }
 
     std::optional<ValueId> expand(const ManagedValue& v) {
         const auto input = v.operands.front();
         const auto from = format(module_, type(input)), to = format(module_, v.type);
+        work_ = storage(from ? *from : *to);
         if (v.kind == ValueKind::Cast && !from && to &&
-            (v.cast == Cast::SignedIntegerToFloat || v.cast == Cast::UnsignedIntegerToFloat)) {
-            const bool signed_input = v.cast == Cast::SignedIntegerToFloat;
-            if (to->bits == 128 && fits_word(type(input))) {
-                const auto x = cast(signed_input ? Cast::SignExtend : Cast::ZeroExtend, word_, input);
-                const auto negative = signed_input ? op(Binary::SignedLess, x, literal(word_, 0)) : literal(bool_, 0);
-                const auto magnitude = choose(negative, sub(literal(word_, 0), x), x);
-                const auto count = clz(magnitude);
-                const auto sig = cast(Cast::ZeroExtend, wide_, shl(magnitude, count));
-                const auto exp = cast(Cast::ZeroExtend, wide_, sub(n(to->bias + 62), count));
-                const auto exponent_bits = shl(exp, n(112));
-                const auto packed = add(exponent_bits, shl(sig, n(49)));
-                const auto zero = eq(magnitude, literal(word_, 0));
-                const auto nonzero = choose(zero, c(0), packed);
-                const auto sign = c(to->sign());
-                return bor(choose(negative, sign, c(0)), nonzero);
-            }
-            const auto x = cast(signed_input ? Cast::SignExtend : Cast::ZeroExtend, wide_, input);
-            const auto negative = signed_input ? op(Binary::SignedLess, x, c(0)) : literal(bool_, 0);
-            const auto mag = choose(negative, sub(c(0), x), x);
-            const auto leading = clz(mag);
-            const auto exponent = sub(n(127), leading);
-            const auto extended = jam_constant(shl(mag, leading), 125 - to->fraction);
-            const auto rounded = to->bits == 128
-                ? round(extended, add(exponent, n(to->bias - 1)), *to)
-                : pack_normalized(extended, exponent, *to);
-            const auto zero = eq(mag, c(0));
-            const auto magnitude = choose(zero, c(0), rounded);
-            const auto sign = c(to->sign());
-            return encode(bor(choose(negative, sign, c(0)), magnitude), *to);
-        }
+            (v.cast == Cast::SignedIntegerToFloat || v.cast == Cast::UnsignedIntegerToFloat))
+            return from_integer(input, v.cast == Cast::SignedIntegerToFloat, *to);
         if (v.kind == ValueKind::Select && to) {
-            const auto first = raw(v.operands[1], *to);
-            return cast(Cast::Truncate, storage(*to), choose(input, first, raw(v.operands[2], *to)));
+            const auto first = cast(Cast::Reinterpret, work_, v.operands[1]);
+            const auto second = cast(Cast::Reinterpret, work_, v.operands[2]);
+            return choose(input, first, second);
         }
         if (!from) return {};
         const auto a = decode(raw(input, *from), *from);
         if (v.kind == ValueKind::Cast) {
-            if (v.cast == Cast::FloatToSignedInteger || v.cast == Cast::FloatToUnsignedInteger) {
-                // Valid integer results have exponents from 0 through
-                // 127. Align the integer bit first so truncation always shifts
-                // to the right, including results above 2^112.
-                const auto field = exponent_field(a, *from);
-                const auto exponent = sub(field, n(from->bias));
-                const auto tail = fraction(a.raw, from->fraction);
-                const auto significand = bor(tail, c(shift_left({1}, from->fraction)));
-                const auto aligned = shl(significand, n(127 - from->fraction));
-                const auto shifted = shr(aligned, sub(n(127), exponent));
-                const auto below_one = op(Binary::SignedLess, exponent, n(0));
-                auto result = choose(below_one, c(0), shifted);
-                if (v.cast == Cast::FloatToSignedInteger) {
-                    const auto negative = ne(a.sign, c(0));
-                    result = choose(negative, sub(c(0), result), result);
-                }
-                return cast(Cast::Truncate, v.type, result);
-            }
-            if (!to) return {};
-            const auto fields = unpack(a, *from);
-            auto payload = fraction(a.raw, from->fraction);
-            payload = from->fraction > to->fraction ? shr(payload, n(from->fraction - to->fraction))
-                                                    : shl(payload, n(to->fraction - from->fraction));
-            const auto nan = bor(c(bit_or(to->infinity(), shift_left({1}, to->fraction - 1))), payload);
-            ValueId finite;
-            if (from->bias == to->bias && from->fraction < to->fraction) {
-                finite = shl(a.magnitude, n(to->fraction - from->fraction));
-                if (environment_.flush_denormal_results) {
-                    const auto subnormal = lt(finite, c(shift_left({1}, to->fraction)));
-                    finite = choose(subnormal, c(0), finite);
-                }
-            } else if (from->bias < to->bias && from->fraction < to->fraction) {
-                const auto sig = cast(Cast::Truncate, word_, fields.significand);
-                const auto zeros = clz(sig);
-                const auto distance = sub(zeros, n(63 - from->fraction));
-                const auto normal = cast(Cast::ZeroExtend, wide_, shl(sig, distance));
-                const auto field = sub(add(fields.exponent, n(to->bias - 1)), distance);
-                const auto wide_field = cast(Cast::ZeroExtend, wide_, field);
-                const auto exponent_bits = shl(wide_field, n(to->fraction));
-                finite = add(exponent_bits, shl(normal, n(to->fraction - from->fraction)));
-                const auto zero = is_zero(a);
-                finite = choose(zero, c(0), finite);
-            } else {
-                const auto aligned = jam_constant(shl(fields.significand, n(125 - from->fraction)),
-                                                  123 - to->fraction);
-                finite = pack_normalized(aligned, fields.exponent, *to);
-            }
-            const auto nan_input = is_nan(a);
-            const auto infinite = is_inf(a);
-            const auto result = choose(nan_input, nan, choose(infinite, c(to->infinity()), finite));
-            const auto positive = eq(a.sign, c(0));
-            const auto zero = c(0);
-            return encode(bor(choose(positive, zero, c(to->sign())), result), *to);
+            if (v.cast == Cast::FloatToSignedInteger || v.cast == Cast::FloatToUnsignedInteger)
+                return to_integer(a, v.type, v.cast == Cast::FloatToSignedInteger);
+            if (to) return convert(a, *to);
+            return {};
         }
         if (v.kind == ValueKind::Unary) {
             if (v.unary == UnaryOperation::IsZero) return is_zero(a);
-            return cast(Cast::Truncate, storage(*from), op(Binary::BitXor, a.raw, c(from->sign())));
+            return encode(op(Binary::BitXor, a.raw, c(from->sign())), *from);
         }
         if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Fabs)
-            return cast(Cast::Truncate, storage(*from), a.magnitude);
+            return encode(a.magnitude, *from);
         if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Sqrt)
-            return cast(Cast::Truncate, storage(*from), square_root(a, *from));
+            return encode(square_root(a, *from), *from);
         if (v.operands.size() != 2) return {};
         const auto b = decode(raw(v.operands[1], *from), *from);
         if (v.kind == ValueKind::Binary) {
             if (v.binary >= Binary::Equal) return compare(v.binary, a, b);
-            return cast(Cast::Truncate, storage(*from), arithmetic(v.binary, a, b, *from));
+            return encode(arithmetic(v.binary, a, b, *from), *from);
         }
         if (v.kind == ValueKind::Intrinsic &&
             (v.intrinsic == IntrinsicOperation::Fmin || v.intrinsic == IntrinsicOperation::Fmax)) {
-            const auto keep = compare(v.intrinsic == IntrinsicOperation::Fmin
+            auto keep = compare(v.intrinsic == IntrinsicOperation::Fmin
                 ? Binary::SignedLessEqual : Binary::SignedGreaterEqual, a, b);
-            return cast(Cast::Truncate, storage(*from), choose(bor(is_nan(b), keep), a.raw, b.raw));
+            if (!options_.finite_math_only) {
+                const auto right_nan = is_nan(b);
+                const auto left_number = op(Binary::UnsignedLessEqual, a.magnitude, c(from->infinity()));
+                keep = band(left_number, bor(right_nan, keep));
+            }
+            return encode(choose(keep, a.raw, b.raw), *from);
         }
         if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Copysign)
-            return cast(Cast::Truncate, storage(*from), bor(a.magnitude, b.sign));
+            return encode(bor(a.magnitude, b.sign), *from);
         return {};
     }
 
     ManagedFunction& function_;
     const hir::Module& module_;
     bool soft_scalar_;
+    const Subtarget& subtarget_;
+    const CompilerOptions& options_;
     const floating::Environment& environment_;
     floating::NanEncoding encoding_;
-    hir::TypeId wide_, word_, count_, bool_;
+    hir::TypeId wide_, word_, count_, bool_, work_;
     SourceLocation location_;
     std::optional<InlineSiteId> site_;
     BlockId block_;
@@ -816,9 +966,8 @@ private:
 } // namespace
 
 bool expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
-                              const floating::Environment& environment, floating::NanEncoding encoding,
-                              bool fold, Diagnostics& diagnostics) {
-    return Expansion(function, module, soft_scalar, environment, encoding).run(fold, diagnostics);
+                              const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics) {
+    return Expansion(function, module, soft_scalar, subtarget, options).run(options.tree_ccp, diagnostics);
 }
 
 } // namespace cross::mir

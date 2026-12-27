@@ -195,6 +195,8 @@ def main():
                     "target/powerpc/codegen/dispatch_order.x", "target/powerpc/codegen/memory.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
+    if args.arch == "arm":
+        variants.append(("middle/floating_environment/soft_arithmetic.x", ["-target", "arm-none-eabi"]))
     if args.arch == "powerpc":
         linux = ["-target", "powerpc-unknown-linux-gnu"]
         variants.append(("backend/native/tls_models.x", linux))

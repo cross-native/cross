@@ -41366,9 +41366,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 distribute_floating_operations(function, module, hir_context, subtarget, options);
         }
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
-            expand_software_floating(function, hir_context, soft_scalar,
-                                     options.floating_environment, subtarget.nan_encoding(),
-                                     options.tree_ccp, diagnostics);
+            expand_software_floating(function, hir_context, soft_scalar, subtarget, options, diagnostics);
         // Combine whole constants before splitting a wide add into halves and a carry.
         if (options.tree_ccp)
             fold_constant_additions(function, hir_context, subtarget, options,

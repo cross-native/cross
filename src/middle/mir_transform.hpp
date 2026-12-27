@@ -278,8 +278,8 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
 bool fold_constants(ManagedFunction& function, const hir::Module& module,
                     const floating::Environment& environment, floating::NanEncoding encoding);
 bool expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
-                              const floating::Environment& environment, floating::NanEncoding encoding,
-                              bool fold, Diagnostics& diagnostics);
+                              const Subtarget& subtarget, const CompilerOptions& options,
+                              Diagnostics& diagnostics);
 
 // Splits integers wider than the subtarget's selected integer width into
 // operations on halves, in descending rounds, as inline sequences: division and
