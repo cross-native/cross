@@ -63,6 +63,24 @@ branch = text.split("\nbefore_branch:\n")[1].split(".size")[0]
 assert 0 <= branch.find("\tfcmp") < branch.find("\tstw "), branch
 
 if abi == "x":
+    def roots(*flags):
+        text = subprocess.check_output([cc, *target, "-mabi=x", "-O2", "-fcheck-machine-writes", *flags,
+                                        "-S", root / "roots.x", "-o", "-"], text=True)
+        return dict(re.findall(r"^(\w+):\n(.*?)^\.size \1\b", text, re.M | re.S))
+
+    ordinary = roots()
+    for name in ("single_root", "double_root"):
+        assert "frsqrte " in ordinary[name] and "fmadd " in ordinary[name] and "fdiv" not in ordinary[name]
+    assert "frsqrte " not in roots("-march=generic")["double_root"]
+    assert "fdivs " in ordinary["inverse"]
+    fast = roots("-ffast-math")
+    for name in ("inverse", "ratio"):
+        assert "frsqrte " in fast[name] and "fdiv" not in fast[name]
+    assert "fdivs " in roots("-ffast-math", "-fno-machine-combine")["inverse"]
+    strict = roots(f"--model={model}", "-mprofile=flags-fp", "-ffp-exception-behavior=strict")
+    for name in ("single_root", "double_root"):
+        assert 0 <= strict[name].find("mffs ") < strict[name].find("mtfsb0 ") < strict[name].find("mtfsf ")
+
     tests = root.parents[2]
     start = (root / "start.s").read_text()
     for name, entry, expected in (("int128_shifts", "int128_shifts_entry", 1),

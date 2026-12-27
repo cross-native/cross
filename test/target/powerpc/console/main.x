@@ -8,6 +8,7 @@ u32 extra;
 i32 pairs();
 i32 loops();
 i32 conversions();
+i32 inverse_roots();
 
 [[packed]] struct Readings { u8 tag; f32 single; f64 wide; };
 global volatile struct Readings readings;
@@ -48,6 +49,8 @@ global i32 run() {
     i32 result = pairs();
     if (result != 0) return result;
     result = loops();
+    if (result != 0) return result;
+    result = inverse_roots();
     if (result != 0) return result;
     return conversions();
 }

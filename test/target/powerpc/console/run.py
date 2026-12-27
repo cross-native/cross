@@ -66,6 +66,8 @@ for profile in ("gamecube", "wii"):
         subprocess.run([*args, "-c", "-o", work / (name + ".o")], check=True)
         return subprocess.check_output([*args, "-S", "-o", "-"], text=True)
 
+    inverse = compile_program("inverse", "-ffast-math")
+    assert "ps_rsqrte " in inverse and "frsqrte " in inverse and "fdiv" not in inverse
     pairs = compile_program("paired", "-ffp-contract=fast")
     assert "ps_merge00" not in pairs.split("duplicate:")[1].split(".size")[0]
     loops = compile_program("loops", "-O3", "-ffp-contract=off")
@@ -98,7 +100,7 @@ for profile in ("gamecube", "wii"):
         assert part in assembly, part
     image = work / "boot.dol"
     subprocess.run([linker, "--oformat=dol", *layout, work / "start.o", work / "main.o", work / "data.o",
-                    work / "paired.o", work / "loops.o", work / "convert.o", "-o", image], check=True)
+                    work / "paired.o", work / "loops.o", work / "convert.o", work / "inverse.o", "-o", image], check=True)
     blob = image.read_bytes()
     header = struct.unpack_from(">64I", blob)
     assert header[56] == header[18] == 0x80003100 and not any(header[57:])

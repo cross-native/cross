@@ -1750,6 +1750,13 @@ cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
 `604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
 (Wii), or `espresso` (Wii U).
 
+The 750 implements `$::sqrt` inline. With `-mfp-graphics` the compiler
+refines a reciprocal square root estimate using fused operations. The
+result rounds to the operand type, including when `-ffp-contract=off`.
+With `-ffast-math`, finite values and all traps masked, division by a
+square root can multiply by the refined reciprocal directly. This also
+applies to paired singles and can change the last bits of the quotient.
+
 ### PowerPC small data
 
 `-mdata-bases=ppc-sda,ppc-sda2` selects small data. `ppc-sda` puts writable

@@ -154,6 +154,9 @@ private:
         count_uses();
         find_fused_comparisons();
         find_byte_swaps();
+        if (options_.machine_combine && floating_reassociation(options_) && options_.finite_math_only &&
+            !options_.floating_environment.traps && subtarget_.has_feature("fp-graphics"))
+            find_inverse_roots();
         if (subtarget_.has_feature("paired")) find_conversions();
         if (!vector_parts_.empty()) find_pair_copies();
         if (gqr_ && accesses_ && options_.tree_slp_vectorize && options_.machine_combine &&
@@ -465,6 +468,45 @@ private:
         return id;
     }
 
+    std::unordered_map<unsigned, mir::ValueId> inverse_roots_;
+
+    std::unordered_map<unsigned, std::pair<mir::ValueId, mir::ValueId>> paired_roots_;
+
+    void find_inverse_roots() {
+        const auto root = [&](const V& v) {
+            return v.kind == K::Intrinsic && v.intrinsic == mir::IntrinsicOperation::Sqrt && uses_[v.id.value] == 1;
+        };
+        for (const auto& block : source_->blocks) for (auto id : block.values) {
+            const auto& item = value(id);
+            if (item.kind != K::Binary || item.binary != B::SignedDivide) continue;
+            const auto& divisor = value(item.operands[1]);
+            if (root(divisor)) {
+                fused_.insert(divisor.id.value);
+                inverse_roots_.emplace(id.value, divisor.operands[0]);
+                continue;
+            }
+            // SLP can already have paired the divisions and built the
+            // denominator by inserting a second root into a splat.
+            if (divisor.kind != K::InsertElement || hir_.type(divisor.type).lanes != 2 ||
+                uses_[divisor.id.value] != 1 || constant_of(divisor.operands[1]) != 1) continue;
+            const auto& first = value(divisor.operands[0]);
+            if (first.kind != K::Splat || uses_[first.id.value] != 1) continue;
+            const auto& x = value(first.operands[0]);
+            const auto& y = value(divisor.operands[2]);
+            if (!root(x) || !root(y)) continue;
+            for (auto part : {divisor.id, first.id, x.id, y.id}) fused_.insert(part.value);
+            paired_roots_.emplace(id.value, std::pair{x.operands[0], y.operands[0]});
+        }
+    }
+
+    mir::ValueId packed_input(const V& item, unsigned i) const {
+        if (i == 1 && item.binary == B::SignedDivide) {
+            const auto it = inverse_roots_.find(item.id.value);
+            if (it != inverse_roots_.end()) return it->second;
+        }
+        return item.operands[i];
+    }
+
     // Keep reads together only between writes. Delay a store only across
     // pure computations, so even pointers into the same array are safe.
     void find_adjacent_pairs() {
@@ -474,7 +516,7 @@ private:
             x = float_source(x);
             y = float_source(y);
             if (packable(x, y)) {
-                for (unsigned i = 0; i < 2; ++i) self(self, value(x).operands[i], value(y).operands[i]);
+                for (unsigned i = 0; i < 2; ++i) self(self, packed_input(value(x), i), packed_input(value(y), i));
             } else {
                 for (auto input : {x, y}) {
                     const auto found = loaded_lanes_.find(input.value);
@@ -539,9 +581,11 @@ private:
         const auto& a = value(x);
         const auto& b = value(y);
         if (a.kind != K::Binary || b.kind != K::Binary || uses_[x.value] != 1 || uses_[y.value] != 1) return false;
-        if (a.binary == b.binary)
-            return a.binary == B::Add || a.binary == B::Subtract || a.binary == B::Multiply ||
-                   a.binary == B::SignedDivide;
+        if (a.binary == b.binary) {
+            if (a.binary == B::SignedDivide)
+                return inverse_roots_.contains(x.value) == inverse_roots_.contains(y.value);
+            return a.binary == B::Add || a.binary == B::Subtract || a.binary == B::Multiply;
+        }
         // A complex product interleaves a difference and a sum.
         return a.binary == B::Subtract && b.binary == B::Add && adjacent_product(a) && adjacent_product(b);
     }
@@ -587,6 +631,13 @@ private:
             const auto high = compute_floating(Opcode::PsMerge11, 32, {products, products});
             const auto real = compute_floating(Opcode::Fsubs, 32, {products, high});
             return compute_floating(Opcode::PsSum1, pair_bits, {cross, real, cross});
+        }
+        if (inverse_roots_.contains(x.value)) {
+            const auto right = pack(packed_input(a, 1), packed_input(b, 1));
+            const auto inverse = inverse_root(right, pair_bits);
+            if (floating_one(a.operands[0]) && floating_one(b.operands[0])) return inverse;
+            const auto left = pack(a.operands[0], b.operands[0]);
+            return compute_floating(Opcode::PsMul, pair_bits, {left, inverse});
         }
         const auto left = pack(a.operands[0], b.operands[0]);
         const auto right = pack(a.operands[1], b.operands[1]);
@@ -733,7 +784,17 @@ private:
                 case B::Add: define(Opcode::PsAdd, to, {input(0), input(1)}); break;
                 case B::Subtract: define(Opcode::PsSub, to, {input(0), input(1)}); break;
                 case B::Multiply: pair_product(to, item, n, Opcode::PsMul, {}); break;
-                case B::SignedDivide: define(Opcode::PsDiv, to, {input(0), input(1)}); break;
+                case B::SignedDivide:
+                    if (const auto it = paired_roots_.find(item.id.value); it != paired_roots_.end()) {
+                        const auto [x, y] = it->second;
+                        const auto pair = new_floating(pair_bits);
+                        merge(pair, scalar(x), scalar(y));
+                        const auto inverse = inverse_root(pair, pair_bits);
+                        const auto& numerator = value(item.operands[0]);
+                        if (numerator.kind == K::Splat && floating_one(numerator.operands[0])) copy(to, inverse);
+                        else define(Opcode::PsMul, to, {input(0), inverse});
+                    } else define(Opcode::PsDiv, to, {input(0), input(1)});
+                    break;
                 default: return unsupported(item.location, "this paired arithmetic operation");
                 }
                 break;
@@ -1333,6 +1394,13 @@ private:
         auto b = reg(right);
         if (floating_register(to)) {
             const bool single = to.mode.bits == 32;
+            if (const auto it = inverse_roots_.find(item.id.value); it != inverse_roots_.end()) {
+                auto inverse = inverse_root(reg(it->second), to.mode.bits);
+                if (!floating_one(left)) inverse = compute_floating(Opcode::Fmul, 64, {a, inverse});
+                if (single) define(Opcode::Frsp, to, {inverse});
+                else copy(to, inverse);
+                return;
+            }
             if (single && gqr_ && options_.machine_combine) {
                 if (op == B::Add && !loaded_lanes_.empty() && adjacent_product(item)) {
                     const auto products = pack(left, right);
@@ -1502,9 +1570,97 @@ private:
         select_flags(So, {{to, y, ordered}});
     }
 
-    // The 750 has no square-root instruction. Normalize into [1,4) so
-    // that even the residual of the last step stays in the normal range.
+    bool floating_one(mir::ValueId id) const {
+        const auto& v = value(id);
+        return v.kind == K::ConstantFloating &&
+               v.integer == (bits_of(id) == 32 ? 0x3f800000ULL : 0x3ff0000000000000ULL);
+    }
+
+    // With reassociation, stop at 1/sqrt(a). Form a*y before the
+    // second product so neither y*y nor half the argument has to fit.
+    Register inverse_root(Register a, unsigned bits) {
+        const bool pair = bits == pair_bits;
+        const unsigned width = pair ? pair_bits : 64;
+        const auto multiply = pair ? Opcode::PsMul : Opcode::Fmul;
+        auto y = compute_floating(pair ? Opcode::PsRsqrte : Opcode::Frsqrte, width, {a});
+        Register half;
+        if (pair) {
+            const auto scalar = new_floating(32);
+            floating_constant(scalar, 0x3f000000);
+            half = compute_floating(Opcode::PsMerge00, pair_bits, {scalar, scalar});
+        } else half = literal(0.5);
+        for (int i = 0; i < (bits == 64 ? 4 : 3); ++i) {
+            const auto s = compute_floating(multiply, width, {a, y});
+            const auto h = compute_floating(multiply, width, {y, half});
+            const auto error = compute_floating(pair ? Opcode::PsNmsub : Opcode::Fnmsub, width, {s, h, half});
+            y = compute_floating(pair ? Opcode::PsMadd : Opcode::Fmadd, width, {y, error, y});
+        }
+        return y;
+    }
+
+    // Round the root and its half reciprocal together, then correct the
+    // root with a fresh fused residual (the two products drift apart).
+    Register refine_root(Register a, Register seed) {
+        const auto half = literal(0.5);
+        auto h = compute_floating(Opcode::Fmul, 64, {half, seed});
+        auto s = compute_floating(Opcode::Fmul, 64, {a, seed});
+        for (int i = 0; i < 3; ++i) {
+            const auto error = compute_floating(Opcode::Fnmsub, 64, {s, h, half});
+            h = compute_floating(Opcode::Fmadd, 64, {h, error, h});
+            s = compute_floating(Opcode::Fmadd, 64, {s, error, s});
+        }
+        const auto residual = compute_floating(Opcode::Fnmsub, 64, {s, s, a});
+        return compute_floating(Opcode::Fmadd, 64, {residual, h, s});
+    }
+
+    // Newton steps can be inexact even for a perfect square. When XE
+    // is enabled, expose only the rounding of the root itself.
+    std::optional<Register> mask_inexact() {
+        if (!(options_.floating_environment.traps & floating::exception_set(floating::Exception::Inexact))) return {};
+        const auto saved = new_floating(64);
+        define(Opcode::Mffs, saved, {}).has_side_effects = true;
+        auto mask = target(Opcode::Mtfsb0);
+        mask.operands = {immediate_operand(28)};
+        mask.has_side_effects = true;
+        emit(std::move(mask));
+        return saved;
+    }
+    void restore_status(Register saved) {
+        auto restore = target(Opcode::Mtfsf);
+        restore.operands = {immediate_operand(255), register_operand(saved)};
+        restore.uses = {saved};
+        restore.has_side_effects = true;
+        emit(std::move(restore));
+    }
+
+    // Every nonzero binary32 input and every residual fits in binary64.
+    // In [1,4), input and squared binary32 midpoint differ by at least
+    // 2^-48. Thus the root is more than 2^-50 from the midpoint, well
+    // beyond the binary64 rounding error of the residual correction.
+    void single_root(Register to, Register x) {
+        const auto one = literal(1);
+        const auto zero = literal(0);
+        const auto magnitude = compute_floating(Opcode::Fabs, 64, {x});
+        const auto test = compute_floating(Opcode::Fneg, 64, {magnitude});
+        const auto nonzero = compute_floating(Opcode::Fsel, 64, {test, one, x});
+        const auto seed = compute_floating(Opcode::Frsqrte, 64, {nonzero});
+        // A zero estimate identifies +infinity. Use zero in the product
+        // for both special cases, avoiding both 0*inf and 1/0.
+        const auto tag = compute_floating(Opcode::Fsel, 64, {test, zero, seed});
+        const auto special = compute_floating(Opcode::Fneg, 64, {tag});
+        const auto a = compute_floating(Opcode::Fsel, 64, {special, zero, x});
+        const auto saved = mask_inexact();
+        const auto root = refine_root(a, seed);
+        const auto answer = compute_floating(Opcode::Fsel, 64, {special, x, root});
+        if (saved) restore_status(*saved);
+        define(Opcode::Frsp, to, {answer});
+    }
+
+    // Normalize into [1,4) so even the residual of the last step stays
+    // in the normal range. Older cores lack the graphics instructions.
     void square_root(Register to, Register x) {
+        const bool estimate = subtarget_.has_feature("fp-graphics");
+        if (estimate && to.mode.bits == 32) return single_root(to, x);
         const auto zero = literal(0);
         const auto one = literal(1);
         const auto power = literal(0x1p54);
@@ -1536,12 +1692,26 @@ private:
         const auto a = new_floating(64);
         join_pair(a, low, mantissa);
 
-        auto y = literal(1.5);
-        const auto half = literal(0.5);
-        for (int i = 0; i < 6; ++i) {
-            const auto quotient = compute_floating(Opcode::Fdiv, 64, {a, y});
-            const auto twice = compute_floating(Opcode::Fadd, 64, {y, quotient});
-            y = compute_floating(Opcode::Fmul, 64, {twice, half});
+        Register seed;
+        if (estimate) {
+            const auto negative = compute_floating(Opcode::Fneg, 64, {a});
+            const auto argument = new_floating(64);
+            define(Opcode::Fcmpu, cr(), {x, zero});
+            select_flags(Lt, {{argument, negative, a}});
+            seed = compute_floating(Opcode::Frsqrte, 64, {argument});
+        }
+        const auto saved = mask_inexact();
+        Register y;
+        if (estimate) {
+            y = refine_root(a, seed);
+        } else {
+            y = literal(1.5);
+            const auto half = literal(0.5);
+            for (int i = 0; i < 6; ++i) {
+                const auto quotient = compute_floating(Opcode::Fdiv, 64, {a, y});
+                const auto twice = compute_floating(Opcode::Fadd, 64, {y, quotient});
+                y = compute_floating(Opcode::Fmul, 64, {twice, half});
+            }
         }
         // In units of ulp^2, a-y^2 is an integer. The squared midpoints
         // differ from y^2 by +/-y*ulp + ulp^2/4, hence the asymmetric tests.
@@ -1559,18 +1729,39 @@ private:
         select_flags(Gt, {{root, up, below}});
         const auto result = compute_floating(Opcode::Fmul, 64, {root, factor});
 
-        // Preserve signed zeros, infinities and NaNs. Raise invalid by
-        // dividing zero by zero only for a negative nonzero argument.
+        if (saved) {
+            if (to.mode.bits == 64) {
+                // The normalized residual is zero exactly for squares.
+                // Scale it below half an ulp of one to signal inexact.
+                const auto error = compute_floating(Opcode::Fnmsub, 64, {root, root, a});
+                const auto finite = new_floating(64);
+                const auto delta = new_floating(64);
+                define(Opcode::Cmpwi, cr(), {exponent}, {2047});
+                select_flags(Eq, {{finite, zero, error}});
+                define(Opcode::Fcmpu, cr(), {x, zero});
+                select_flags(Gt, {{delta, finite, zero}});
+                const auto small = literal(0x1p-5);
+                restore_status(*saved);
+                const auto unused = new_floating(64);
+                define(Opcode::Fmadd, unused, {delta, small, one}).has_side_effects = true;
+            } else restore_status(*saved);
+        }
+
+        // frsqrte already raised invalid and returned a quiet NaN for
+        // negative inputs. Without it, divide zero by zero only there.
         const auto nonzero = new_floating(64);
         const auto positive = new_floating(64);
-        const auto divisor = new_floating(64);
         define(Opcode::Cmpwi, cr(), {exponent}, {2047});
         select_flags(Eq, {{nonzero, scaled, result}});
         define(Opcode::Fcmpu, cr(), {x, zero});
         select_flags(Eq, {{positive, scaled, nonzero}});
-        define(Opcode::Fcmpu, cr(), {x, zero});
-        select_flags(Lt, {{divisor, zero, one}});
-        const auto invalid = compute_floating(Opcode::Fdiv, 64, {zero, divisor});
+        auto invalid = seed;
+        if (!estimate) {
+            const auto divisor = new_floating(64);
+            define(Opcode::Fcmpu, cr(), {x, zero});
+            select_flags(Lt, {{divisor, zero, one}});
+            invalid = compute_floating(Opcode::Fdiv, 64, {zero, divisor});
+        }
         const auto answer = to.mode.bits == 32 ? new_floating(64) : to;
         define(Opcode::Fcmpu, cr(), {x, zero});
         select_flags(Lt, {{answer, invalid, positive}});

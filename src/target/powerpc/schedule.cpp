@@ -52,7 +52,8 @@ Op describe(const Word& i, Costs costs) {
             const auto n = costs[op == Opcode::Fdiv ? DoubleDivide : FloatDivide];
             return {Floating, n, n};
         }
-        if (op == Opcode::Fmul || op == Opcode::Fnmsub)
+        if (op == Opcode::Fmul || op == Opcode::Fnmsub || op == Opcode::Fmadd ||
+            op == Opcode::Frsqrte || op == Opcode::PsRsqrte)
             return {Floating, costs[DoubleMultiply], costs[DoubleInterval]};
         return {Floating, costs[Float]};
     }
