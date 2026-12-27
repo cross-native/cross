@@ -66,7 +66,7 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
             successors[b].push_back(target);
         }
     }
-    std::vector<std::size_t> pending;
+    std::vector<std::size_t> order;
     // Solve successors first. In an acyclic region a predecessor then
     // reads its outgoing edges just once, including multiway dispatches.
     std::vector<bool> queued(function.blocks.size());
@@ -78,7 +78,7 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
         while (!stack.empty()) {
             auto& [b, at] = stack.back();
             if (at == successors[b].size()) {
-                pending.push_back(b);
+                order.push_back(b);
                 stack.pop_back();
             } else {
                 const auto child = successors[b][at++];
@@ -88,30 +88,34 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
             }
         }
     }
-    std::reverse(pending.begin(), pending.end());
-    while (!pending.empty()) {
-        const auto b = pending.back(); pending.pop_back(); queued[b] = false;
-        auto& live = result.blocks[b];
-        auto out = edge_uses[b];
-        out.unite_inputs(successors[b], [&](std::size_t successor) -> const LiveSet& {
-            return result.blocks[successor].in;
-        });
-        if (debug_copies) {
-            // A read under the successor's PHI name does not make that
-            // name live around the loop through the predecessor's writes.
-            const auto& copies = function.blocks[b].debug_phi_copies;
-            for (const auto& copy : copies) out.erase(copy.first.value);
-            for (const auto& copy : copies)
-                if (auto id = identity(copy.second)) out.insert(*id);
-        }
-        auto in = out;
-        in.subtract(live.defs);
-        in.unite(live.uses);
-        const bool changed = in != live.in;
-        live.in = std::move(in);
-        live.out = std::move(out);
-        if (changed) for (auto predecessor : predecessors[b]) if (!queued[predecessor]) {
-            queued[predecessor] = true; pending.push_back(predecessor);
+    // Each round visits a block once, with all that the round before has
+    // changed. Following every change at once passes single values around
+    // the handlers of an interpreter, each of which jumps to all others.
+    for (bool again = true; again;) {
+        again = false;
+        for (const auto b : order) {
+            if (!queued[b]) continue;
+            queued[b] = false;
+            auto& live = result.blocks[b];
+            auto out = edge_uses[b];
+            out.unite_inputs(successors[b], [&](std::size_t successor) -> const LiveSet& {
+                return result.blocks[successor].in;
+            });
+            if (debug_copies) {
+                // A read under the successor's PHI name does not make that
+                // name live around the loop through the predecessor's writes.
+                const auto& copies = function.blocks[b].debug_phi_copies;
+                for (const auto& copy : copies) out.erase(copy.first.value);
+                for (const auto& copy : copies)
+                    if (auto id = identity(copy.second)) out.insert(*id);
+            }
+            auto in = out;
+            in.subtract(live.defs);
+            in.unite(live.uses);
+            const bool changed = in != live.in;
+            live.in = std::move(in);
+            live.out = std::move(out);
+            if (changed) for (auto predecessor : predecessors[b]) queued[predecessor] = again = true;
         }
     }
     return result;

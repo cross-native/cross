@@ -31,6 +31,18 @@ def checksum(n):
     return "global u32 checksum(u32 x, const u32 *p) {\n" + body + "return x;\n}\n"
 
 
+def dispatch(n):
+    # Every handler jumps to all others, with values that merge on the way.
+    names = ", ".join(f"op{i}" for i in range(n))
+    body = "".join(f"op{i}: a += b > c ? b : c * {i + 3}u32;\n"
+                   f"if (a & 1u32) b ^= a; else c -= code[{i % 7}];\n"
+                   f"p[a & 7u32] = b && c ? a : c;\n"
+                   f"goto table[*code++ % {n}u32];\n" for i in range(n))
+    return ("global u32 interpret(const u8 *code, u32 *p, u32 a, u32 b, u32 c) {\n"
+            f"static const label table[{n + 1}] = {{ {names}, done }};\n"
+            f"goto table[*code++ % {n + 1}u32];\n" + body + "done: return a + b + c;\n}\n")
+
+
 def main(cc, arch):
     qemu = shutil.which("qemu-x86_64")
     if not qemu:
@@ -48,16 +60,18 @@ def main(cc, arch):
     if arch == "mips":
         # The loads are ready together, unlike the operations of a chain.
         check(qemu, plugin, cc, target, checksum, 96, 2.7)
+        # The edges between handlers grow with the square of their number.
+        check(qemu, plugin, cc, target, dispatch, 8, 5.0, "-O0")
     return 0
 
 
-def check(qemu, plugin, cc, target, generate, size, limit):
+def check(qemu, plugin, cc, target, generate, size, limit, level="-O2"):
     counts = []
     for n in (size, 2 * size, 4 * size):
         source = Path(f"{generate.__name__}-{n}.x")
         source.write_text(generate(n))
         run = subprocess.run([qemu, "-plugin", str(plugin) + ",inline=true", "-d", "plugin",
-                              cc, "-target", *target, "-O2", "-S", source, "-o", os.devnull],
+                              cc, "-target", *target, level, "-S", source, "-o", os.devnull],
                              stderr=subprocess.PIPE, text=True)
         match = re.search(r"total insns: (\d+)", run.stderr)
         if run.returncode or not match:
