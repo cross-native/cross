@@ -49,13 +49,28 @@ that callers can also use Thumb. The compiler emits A32 code. The
 entry point.
 Position-independent code and thread-local storage are unavailable.
 
-| Profile | Example triple | CPU | ABI |
+| Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |
 | `arm-eabi` | `arm-none-eabi` | `arm7tdmi` (ARMv4T) | `aapcs` |
 | `armv5te-eabi` | `armv5te-none-eabi` | `arm946e-s` | `aapcs` |
 | `armv6k-eabi` | `armv6k-none-eabi` | `arm11mpcore` with VFPv2 | `aapcs` |
 | `armv7-eabi` | `armv7-none-eabi` | `cortex-a9` with VFPv3-D16 | `aapcs` |
-| `armv7-linux` | `arm-linux-gnueabihf` | `cortex-a9` | `aapcs_vfp` |
+| `armv7-linux` | `armv7-unknown-linux-gnueabihf` | `cortex-a9` with VFPv3-D16 | `aapcs_vfp` |
+
+### ARM options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
+| `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
+| `-mv7-a` | off | Select ARMv7-A, which includes both extensions. |
+| `-mvfpv2`, `-mvfpv3-d16` | off | Use hardware floating point with sixteen double registers. |
+| `-midiv` | off | Accept `sdiv` and `udiv` in assembly. Compiled code divides without them. |
+| `-mmp`, `-msec`, `-mvirt` | off | Accept multiprocessing, security or virtualization instructions. |
+
+The defaults are those of the `arm7tdmi`. A CPU enables the features it has.
+
+### ARM interfaces
 
 `aapcs` describes core argument registers r0–r3 and results in r0 or
 r0–r1. `aapcs_vfp` adds overlapping single and double register banks for

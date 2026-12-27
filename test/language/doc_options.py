@@ -14,6 +14,7 @@ targets = {
     "aarch64": ("AArch64", "aarch64-unknown-linux-gnu"),
     "mips": ("MIPS", "mips-unknown-elf"),
     "powerpc": ("PowerPC", "powerpc-none-eabi"),
+    "arm": ("ARM", "arm-none-eabi"),
 }
 cpu, triple = targets[arch]
 errors = []
@@ -108,7 +109,7 @@ for name, text in docs.items():
             entries[tool][flag] = here, first, default, other
 
 
-# The four target sections give profiles in the same column order.
+# The target sections give profiles in the same column order.
 profiles = {}
 for name, target, abi in re.findall(r"^(\S+)  target: (\S+)  abi: (\S+)",
                                     output(cc, "--print-profiles"), re.MULTILINE):

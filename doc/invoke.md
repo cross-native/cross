@@ -245,8 +245,8 @@ other targets. A malformed sequence is reported at its first byte.
 | --- | --- | --- |
 | `-target TRIPLE` | build target | Select architecture, object format and default ABI. |
 | `-mprofile=NAME` | target profile | Set target, ABI, mangling, optimization preset and options together. |
-| `-march=CPU` | generic / PowerPC 750 | Select a [CPU](models.md#cpu-entries) and its instructions. |
-| `-mtune=CPU` | generic / PowerPC 750 | Use a CPU's instruction costs for selection and scheduling. Defaults to the `-march` CPU. |
+| `-march=CPU` | generic / PowerPC 750 / ARM arm7tdmi | Select a [CPU](models.md#cpu-entries) and its instructions. |
+| `-mtune=CPU` | generic / PowerPC 750 / ARM arm7tdmi | Use a CPU's instruction costs for selection and scheduling. Defaults to the `-march` CPU. |
 | `-mabi=NAME` | Cross | Choose the ABI for global, unresolved and indirect calls. `x` names the Cross ABI. |
 | `-mmangling=NAME` | cross | Choose link-name encoding. |
 | `-mdata-bases=NAME[,NAME...]` | none | Place small objects within reach of [base registers](models.md#data-base-entries). `none` clears the selection. |
