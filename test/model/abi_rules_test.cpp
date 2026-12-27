@@ -1119,8 +1119,8 @@ int main(int argc, char** argv) {
     for (const auto& rule : joined->rules) rules.push_back(rule.canonical_name);
     const std::vector<std::string> expected = {
         "prefix", "zero", "integer", "preceding", "floating32", "same-gap", "second-after",
-        "first-after", "floating64", "aggregate-registers", "aggregate-result-memory",
-        "argument-memory", "right-only"
+        "first-after", "floating64", "vector-words", "vector-wide-input",
+        "aggregate-registers", "aggregate-result-memory", "argument-memory", "right-only"
     };
     if (rules != expected || joined->stack_alignment != 32 ||
         joined->rules[4].action != AbiRuleAction::Ignore ||

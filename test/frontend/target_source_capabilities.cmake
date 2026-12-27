@@ -37,8 +37,7 @@ elseif(TEST_ARCH STREQUAL "aarch64")
     check_source(aarch64-none-elf "${OUTPUT}/indirect.x"
         "the AArch64 ABI 'x' cannot place this call's arguments")
 elseif(TEST_ARCH STREQUAL "mips")
-    check_source(mips64-unknown-elf "${LANES}"
-        "this operation on a 128-bit integer has no runtime-free lowering for the target")
+    check_source(mips64-unknown-elf "${LANES}" "")
     check_source(mips64-unknown-elf "${OUTPUT}/manual.x"
         "manual MIPS input requires a compatible location")
     check_source(mips64-unknown-elf "${OUTPUT}/indirect.x"
