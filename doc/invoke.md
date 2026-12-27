@@ -2450,10 +2450,11 @@ assigned to a physical register, and `$REG:iBITS` a physical register,
 spelled as the target's assembler spells it. The format is meant for reading
 and may change.
 
-With `CROSS_VERIFY_MIR=1` in the environment the compiler checks its earlier
-representation too, after every optimization pass that runs once calls are
-inlined. An error then names the function and the pass. It is always a fault
-of the compiler.
+With `CROSS_VERIFY_MIR=1` in the environment the compiler checks its own work:
+the machine representation after instruction selection and every machine pass,
+and the representation before it after every optimization pass that runs once
+calls are inlined. An error then names the function and the pass. It is always
+a fault of the compiler.
 
 ### Inlining decisions and sizes
 
