@@ -31,10 +31,17 @@ global Operation volatile callbacks[2] = {leading, identity};
     return (x - 2.0) * 7.5;
 }
 
+// At -O0 the incoming link goes to a frame slot.
+[[noinline]] global uptr site(i16 key, u32 x) {
+    return (uptr)$::return_address() + (uptr)(u32)key * x;
+}
+
 global i32 test_main() {
     if (jump(4) != 29 || through(callbacks[0], 0) != 32) return 1;
     if (callbacks[1] != identity || callbacks[1](15) != 15) return 2;
     if (frame(0xffffffffu64, 1, 0x100000001u64, 2) != 0x200000004u64) return 3;
     if (scaled(-1.0) != -22.5) return 4;
+    uptr first = site(3, 0), second = site(0, 7);
+    if (first == 0 || first == second) return 5;
     return 0;
 }

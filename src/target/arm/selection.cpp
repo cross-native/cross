@@ -38,6 +38,18 @@ public:
 private:
     const Encoding encoding{subtarget_};
     using FunctionSelector::constant;
+    // T16 stores only low registers. A spill of the incoming link must
+    // store a moved copy, so that move cannot be folded into the store.
+    void complete() override {
+        if (!encoding.t16) return;
+        for (auto& capture : captures_) {
+            const auto from = capture.uses.front();
+            if (from.id < 8) continue;
+            capture.kind = machine::InstructionKind::Target;
+            capture.opcode = Op::Mov;
+            capture.operands = {native::register_operand(from)};
+        }
+    }
     native::RegisterFile register_file(const AbiEntry& abi) const override {
         return arm::register_file(subtarget_, options_, abi);
     }
