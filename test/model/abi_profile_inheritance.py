@@ -154,8 +154,10 @@ abi "via-alias" { inherits = "custom-word"; }
 abi "has-alias" { inherits = "x32"; aliases = ["custom-word"]; }
 ''')
 listing = run(f"--model={aliases}", "-target", "mips64-unknown-elf", "--print-abis").decode()
-for name, count in [("word", 8), ("wide", 10), ("via-alias", 8)]:
-    assert re.search(rf"^  {name} .* rules: {count}$", listing, re.M), listing
+counts = dict(re.findall(r"^  (\S+) .* rules: (\d+)$", listing, re.M))
+assert counts["x32"] != counts["x64"], listing
+for name, base in [("word", "x32"), ("wide", "x64"), ("via-alias", "x32")]:
+    assert counts[name] == counts[base], listing
 reject('abi "bad" { inherits = ["x32", "x"]; architecture = "mips"; address_bits = 32; }',
        "bad", "base 'x32' twice")
 
