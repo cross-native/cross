@@ -200,6 +200,8 @@ def main():
     if args.arch == "x86_64":
         variants.append(("backend/native/x86_schedule_pressure.x", [*flags, "-fno-eval-calls"]))
         variants.append(("backend/native/phi_frame_copies.x", [*flags, "-fno-eval-calls"]))
+        variants.append(("target/x86_64/sse_reload.x",
+                         [*flags, "-fno-eval-calls", *(f"-ffixed-xmm{i}" for i in range(6, 16))]))
         variants.append(("target/x86_64/pressure_folds.x", [*flags, "-fno-register-allocation"]))
         transport = Path("target/x86_64/automatic_abi/transport.x")
         variants.append((transport, [*flags, "--model=" + str(tests / transport.with_suffix(".xm"))]))

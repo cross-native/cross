@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Exercise selected spill operands and forward joins on each integer ABI."""
+"""Exercise selected spill operands and forward joins on each x86-64 ABI."""
 from pathlib import Path
 import re
 import subprocess
@@ -24,11 +24,13 @@ def address_registers(code):
 
 for fixture in (tests / "backend/native/scratch_colors.x",
                 tests / "target/x86_64/loop_operand_folds.x",
+                tests / "target/x86_64/sse_reload.x",
                 tests / "language/semantics/memory_intrinsics.x", Path(__file__).with_suffix(".x")):
     source = directory / fixture.name
     source.write_text(fixture.read_text() +
                       '\n[[abi("sysv_abi")]] global u32 check_pressure() { return (u32)test_entry(); }\n')
     flags = {"scratch_colors": ["-g"], "loop_operand_folds": ["-march=x86-64-v3"],
+             "sse_reload": [f"-ffixed-xmm{i}" for i in range(6, 16)],
              # Its loops have to stay scalar.
              "memory_intrinsics": ["-g", "-I", str(fixture.parent), "-fno-tree-loop-vectorize"],
              "pressure_folds": ["-fno-register-allocation"]}[fixture.stem]
@@ -53,7 +55,11 @@ for fixture in (tests / "backend/native/scratch_colors.x",
         disable = "-fno-peephole2" if fixture.stem == "memory_intrinsics" else "-fno-fold-memory-operands"
         mode = [] if folded else [disable]
         assembly = subprocess.check_output([*args, *flags, *mode, "-S", source, "-o", "-"], text=True)
-        if fixture.stem == "scratch_colors":
+        if fixture.stem == "sse_reload":
+            body = assembly.split("\nweighted:\n", 1)[1].split("\n.size weighted,", 1)[0]
+            assert re.search(r"\tmovss\s+" + home + ", %xmm", body), body
+            assert not re.search(r"\tmovss\s+" + home + r", (%xmm\d+)\n\tmovaps\s+\1,", body), body
+        elif fixture.stem == "scratch_colors":
             body = assembly.split("\ncrowded:\n", 1)[1].split("\n.size crowded,", 1)[0]
             update = re.search(r"^\t(?:add|xor|and|or)[lq]\s+(?:%\w+|\$-?\d+), " + home, body, re.M)
             assert bool(update) == folded, body

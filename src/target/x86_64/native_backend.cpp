@@ -25330,9 +25330,12 @@ private:
                             if (commutative) std::swap(lhs, rhs);
                             else destination = fp("xmm0");
                         }
-                        auto left = *assigned(place(lhs, literal(lhs)
-                            ? (target_color && assigned(rhs) != target_color ? destination : fp("xmm2"))
-                            : fp("xmm0")));
+                        // A destructive SSE operation can reload directly into
+                        // its accumulator unless the other input still needs it.
+                        const bool direct = target_color && assigned(rhs) != target_color &&
+                                            (!avx || literal(lhs));
+                        auto left = *assigned(place(lhs, direct ? destination :
+                            fp(literal(lhs) ? "xmm2" : "xmm0")));
                         machine::Operand right;
                         std::optional<machine::Register> right_reg;
                         if (rhs == lhs) {
