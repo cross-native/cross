@@ -4110,6 +4110,7 @@ if(BUILD_TESTING)
         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-naked-forms
         -P "${CMAKE_SOURCE_DIR}/test/target/mips/naked_forms.cmake")
     set_tests_properties(cross_mips_naked_forms PROPERTIES
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
         LABELS "check.compile;arch.mips;backend.native;feature.raw;diagnostics;isa.r3000;isa.mips32;isa.vr4300;opt.O0;opt.O2")
     add_test(NAME cross_mips_manual_register_errors COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc>

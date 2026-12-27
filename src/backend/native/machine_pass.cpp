@@ -123,7 +123,9 @@ bool MachineFunctionPassManager::run(
     }();
     bool ssa = true;
     const auto check = [&](std::string_view pass) {
-        if (diagnostics.errors()) return false;
+        // A rejected program may have incomplete IR. Leave error
+        // recovery to the passes that also run without verification.
+        if (diagnostics.errors()) return true;
         if (verify_machine_pass(function, is_phi, ssa, diagnostics, operands)) return true;
         diagnostics.note(function.location, "after machine pass '" + std::string(pass) +
                          "' in '" + function.symbol + "'");
