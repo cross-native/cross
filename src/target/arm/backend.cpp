@@ -202,7 +202,7 @@ bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
 // Move the branch's Z definition back to the operation producing the
 // tested word. Neither carry chains nor other flag consumers may intervene.
 bool branch_flags(machine::Function& f) {
-    bool changed = false;
+    bool changed = false, folded_boolean = false;
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         if (code.size() < 3 || code.back().kind != InstructionKind::ConditionalBranch ||
@@ -212,7 +212,30 @@ bool branch_flags(machine::Function& f) {
             if (test.uses.size() != 1 || std::get<machine::ImmediateOperand>(test.operands[1]).value) continue;
         } else if (test.opcode != Op::Tst || test.uses[0] != test.uses[1]) continue;
         const auto input = test.uses.front();
-        if (input.kind != machine::RegisterKind::Virtual || input.mode.bits != 32) continue;
+        if (input.kind != machine::RegisterKind::Virtual) continue;
+        // A hint may widen a Boolean before testing it. Both copies
+        // and masks retaining bit zero preserve 0 and 1 without writing
+        // flags, so branch on the condition that produced the Boolean.
+        auto value = input;
+        auto pos = code.size() - 2;
+        while (pos) {
+            const auto& i = code[pos - 1];
+            if (i.defs.size() != 1 || i.defs.front() != value || i.uses.size() != 1 ||
+                i.uses.front().kind != machine::RegisterKind::Virtual) break;
+            if (i.kind != InstructionKind::Copy &&
+                !(i.opcode == Op::And && (std::get<machine::ImmediateOperand>(i.operands.back()).value & 1))) break;
+            value = i.uses.front();
+            --pos;
+        }
+        if (pos && code[pos - 1].opcode == Op::Boolean && code[pos - 1].defs.front() == value) {
+            auto& condition = std::get<machine::ImmediateOperand>(code.back().operands[0]).value;
+            const auto original = std::get<machine::ImmediateOperand>(code[pos - 1].operands.back()).value;
+            condition = original ^ (condition == Eq);
+            code.erase(code.end() - 2);
+            folded_boolean = true;
+            continue;
+        }
+        if (input.mode.bits != 32) continue;
         for (auto n = code.size() - 2; n; --n) {
             auto& i = code[n - 1];
             if (i.kind == InstructionKind::Call || i.opcode == Op::Builtin || i.opcode == Op::Phi ||
@@ -234,7 +257,8 @@ bool branch_flags(machine::Function& f) {
             break;
         }
     }
-    return changed;
+    if (folded_boolean) (void)native::eliminate_dead_definitions(f, {}, true);
+    return changed || folded_boolean;
 }
 
 void optimize(native::FunctionLowering& lowering) {

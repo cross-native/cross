@@ -78,6 +78,15 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             pair = text.split("pick:")[1].split(".size")[0]
             assert pair.count("\tcmp ") + pair.count("\ttst ") == 1
             assert "\tbeq " not in pair and "\tbne " not in pair
+            check(target, cpu, source / "hint.x", level)
+            text = (work / "plain.s").read_text()
+            for name in ("on_nonzero", "below", "negative", "keep"):
+                body = body_of(name)
+                assert body.count("\tcmp ") == 1 and "\ttst " not in body and "\tands " not in body
+            assert "\tmoveq " in body_of("keep")
+            check(target, cpu, source / "hint.x", level, ("-fno-compare-branch-fusion",))
+            text = (work / "plain.s").read_text()
+            assert "\ttst " in body_of("on_nonzero")
             check(target, cpu, source / "division.x", level)
             body = (work / "plain.s").read_text().split("check_pair:")[1].split(".size")[0]
             assert ("\tclz " in body) == (target != "arm")
