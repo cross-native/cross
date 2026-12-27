@@ -13419,7 +13419,6 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     // The calls that remain to each function, and whether its body would
     // stay once all of them are inlined.
     std::optional<CallSites> sites;
-    if (data_module) sites = count_call_sites(module, hir_module, *data_module);
     // Inlined copies of a failing call share its source position.
     std::set<std::pair<std::pair<const SourceFile*, std::size_t>, std::string>>
         reported;
@@ -13493,6 +13492,16 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                           !options.inline_group_growth && options.inline_unit_growth &&
                           (budget || revisit.empty());
     if (relative && revisit.empty()) budget = 0;
+    // With no group queue the source-order walk normally interleaves
+    // required and ordinary calls. At size, give required calls a pass
+    // of their own so dead alternatives cannot spend the caller's limit.
+    const bool fold_required = !budget && data_module && !headers && revisit.empty() &&
+        options.optimize_for == OptimizationGoal::Size && !module.sample_profile &&
+        options.inline_functions && options.tree_ccp && options.tree_copy_prop &&
+        std::ranges::any_of(module.functions, [&](const auto& body) {
+            return has_function_attribute(hir_module.function(body.source), "always_inline");
+        });
+    if (data_module && !fold_required) sites = count_call_sites(module, hir_module, *data_module);
     const auto visits = [&](hir::FunctionId caller) {
         return revisit.empty() || revisit[caller.value].has_value();
     };
@@ -13919,7 +13928,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto call_id = caller.blocks[block_index].values[position];
         if (reporting && !mandatory) decision(caller, caller.values[call_id.value], &candidate, "taken");
         const auto* callee = find_body(*caller.values[call_id.value].callee);
-        if (mandatory && rank_time && options.tree_ccp && options.tree_copy_prop &&
+        if (mandatory && (rank_time || fold_required) && options.tree_ccp && options.tree_copy_prop &&
             !state.constant_control && callee->blocks.size() > 1) {
             IntegerFolder fold(caller, hir_module);
             state.constant_control = std::ranges::any_of(caller.values[call_id.value].call_arguments,
@@ -13984,14 +13993,14 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         state.rare.clear();
         state.changed = false;
     };
-    const auto initial_walk = [&](Caller& state) {
+    const auto initial_walk = [&](Caller& state, bool required_only) {
         auto& caller = state.body;
         if (!visits(caller.source)) return;
         const bool naked = hir_module.function(caller.source).naked;
         for (std::uint32_t block = 0; block < caller.blocks.size(); ++block)
             for (std::size_t position = 0; position < caller.blocks[block].values.size();)
-                if (const auto candidate = evaluate(state, block, position, budget.has_value(), reporting && !budget))
-                    splice(state, *candidate, !budget);
+                if (const auto candidate = evaluate(state, block, position, required_only, reporting && !required_only))
+                    splice(state, *candidate, !required_only);
                 else
                     ++position;
         if (!revisit.empty()) {
@@ -14027,9 +14036,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
         }
         compact(state);
-        // When ranking by estimated run time, remove dead arms of a
-        // required expansion before estimating frequencies and spending
-        // the allowance. A surviving pointer may now name just one body.
+        // Remove dead arms before pricing ordinary calls. A surviving
+        // pointer may now name just one body.
         if (state.constant_control && !naked) {
             promote_scalar_slots(caller, hir_module);
             (void)fold_constants(caller, hir_module, options.floating_environment, subtarget.nan_encoding());
@@ -14040,9 +14048,16 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     };
 
     if (!budget) {
+        if (fold_required) {
+            for (std::size_t index = 0; index < no_body; ++index) {
+                auto state = initialize(index);
+                initial_walk(state, true);
+            }
+            sites = count_call_sites(module, hir_module, *data_module);
+        }
         for (std::size_t index = 0; index < no_body; ++index) {
             auto state = initialize(index);
-            initial_walk(state);
+            initial_walk(state, false);
         }
         return body_costs;
     }
@@ -14051,7 +14066,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     callers.reserve(module.functions.size());
     for (std::size_t index = 0; index < no_body; ++index) {
         auto state = initialize(index);
-        initial_walk(state);
+        initial_walk(state, true);
         callers.push_back(std::move(state));
     }
     if (!options.inline_functions && !reporting) return body_costs;

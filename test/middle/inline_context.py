@@ -73,6 +73,9 @@ def choices(*flags):
 
 assert choices() == {"triple"}
 assert choices("-fno-tree-ccp") == {"increment"}
+assert choices("-Os") == {"triple"}
+assert choices("-Os", "-fno-tree-ccp") == {"increment"}
+assert choices("-Os", "-fno-tree-copy-prop") == {"increment"}
 
 
 def additions(level, *flags):

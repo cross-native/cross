@@ -468,6 +468,11 @@ required. A naked caller can inline only `[[raw_inline]]` and
 inlining together can eliminate a private wrapper called several times
 by one caller.
 
+With the size preset (`-Os`) and no sample profile, the source-order
+inliner expands required calls first. With constant and copy propagation
+enabled it folds constant branches in those expansions before counting
+calls and spending the ordinary expansion budget.
+
 #### Per-call limits
 
 | Option | Default | Effect |
