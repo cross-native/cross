@@ -2646,10 +2646,32 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                     code.push_back(access(false, whole(instruction.uses[0], instruction.defs[0]), instruction.defs[0], instruction));
                     continue;
                 }
-                if (selected(instruction.uses[0]) && !virtual_reg(instruction.defs[0]) &&
-                    !recipes_.contains(instruction.uses[0].id)) {
-                    code.push_back(access(true, whole(instruction.defs[0], instruction.uses[0]), instruction.uses[0], instruction));
-                    continue;
+                if (selected(instruction.uses[0]) && !virtual_reg(instruction.defs[0])) {
+                    const auto use = instruction.uses[0];
+                    const auto dest = instruction.defs[0];
+                    const auto recipe = recipes_.find(use.id);
+                    if (recipe == recipes_.end()) {
+                        code.push_back(access(true, whole(dest, use), use, instruction));
+                        continue;
+                    }
+                    // A reserved argument register is writable here, but a
+                    // fresh reload cannot take its color. Earlier arguments
+                    // may already occupy every other register in the class.
+                    if (file_.reserved.contains(dest.id) && dest.mode == use.mode &&
+                        recipe->second.size() == 1 && recipe->second.front().uses.empty() &&
+                        recipe->second.front().defs.front() == use) {
+                        const auto cls = file_.class_for(function_.virtual_register_classes[use.id], use.mode.bits);
+                        if (cls && std::ranges::any_of(file_.classes[*cls].order, [&](RegisterCandidate c) {
+                                return c.count == 1 && c.first == dest.id;
+                            })) {
+                            auto form = recipe->second.front();
+                            replace(form, use, dest, true);
+                            form.location = instruction.location;
+                            form.inline_site = instruction.inline_site;
+                            code.push_back(std::move(form));
+                            continue;
+                        }
+                    }
                 }
             }
             std::vector<Register> uses;

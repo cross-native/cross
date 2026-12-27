@@ -8666,6 +8666,18 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;endian.little;opt.${runtime_level}")
         endforeach()
     endforeach()
+    set(fixed_args "")
+    foreach(number RANGE 2 31)
+        string(APPEND fixed_args " -ffixed-d${number}")
+    endforeach()
+    add_test(NAME cross_aarch64_codegen_fixed_argument COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+        -DSOURCE=${aarch64_codegen}/fixed_argument.x
+        -DOPT_LEVEL=-O2 "-DFLAGS=${fixed_args}"
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/fixed-argument
+        -P "${aarch64_codegen}/runtime.cmake")
+    set_tests_properties(cross_aarch64_codegen_fixed_argument PROPERTIES
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;endian.little;opt.O2")
     add_test(NAME cross_aarch64_codegen_vla_pressure
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as>
                 -DLD=$<TARGET_FILE:cross_ld> -DOPT_LEVEL=-O0
