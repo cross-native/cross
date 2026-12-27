@@ -1055,9 +1055,10 @@ Software arithmetic leaves the floating-point status flags unchanged.
 
 `$::trap()`, like a failed `-fbounds-trap` check, executes `break 7`.
 
-`$::sqrt` executes `sqrt.s` or `sqrt.d`, which MIPS I lacks: there it is an
-error and `$::has_intrinsic($::sqrt)` is 0. `$::copysign` transfers the sign
-bit in general registers. `$::fabs` clears it using the sign-operation
+With hardware floating point, `$::sqrt` requires `sqrt.s` or `sqrt.d`.
+MIPS I lacks these instructions, so `$::has_intrinsic($::sqrt)` is 0
+there with hardware floating point and 1 with `-msoft-float`.
+`$::copysign` transfers the sign bit in general registers. `$::fabs` clears it using the sign-operation
 rules above. Both preserve the NaN payload. `$::fmin` and
 `$::fmax` branch on quiet comparisons, which compare the second operand also
 when the first is a NaN, and copy the selected operand.
@@ -1065,8 +1066,8 @@ when the first is a NaN, and copy the selected operand.
 ### MIPS objects and branches
 
 Code with 64-bit addresses (`n64`, and `x64` on `mips64` triples) produces
-ELF64 objects that assume a 64-bit FPU; the other ABIs produce ELF32, even on
-a 64-bit CPU.
+ELF64 objects. With hardware floating point they assume a 64-bit FPU.
+The other ABIs produce ELF32, even on a 64-bit CPU.
 The objects record the CPU's ISA level, the ABI (`o32` or `eabi32` in ELF32),
 `32bitmode` for 64-bit registers in ELF32, `noreorder`, and `nan2008` in the
 header flags, and the floating-point ABI in `.MIPS.abiflags`: soft float,
@@ -1173,9 +1174,10 @@ Other references use `initial-exec`. See [ELF thread-local storage](invoke.md#el
 ### MIPS language support
 
 Supported: integer and pointer operations, 64-bit integers on 32-bit CPUs,
-128-bit integers, hard-float `f32` and `f64`, structures and unions by value
-under every ABI, function pointers, variable-length arrays, computed goto,
-`$::patch` values, LL/SC atomics, variadic functions, `-mabicalls` code,
+128-bit integers, hardware and software `f32` and `f64`, structures and
+unions by value under every ABI, function pointers, variable-length arrays,
+computed goto, `$::patch` values, LL/SC atomics, variadic functions,
+`-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Register endpoints are available on naked functions and on
 managed scalar interfaces. Fixed vectors use scalar lanes. MIPS16,
@@ -1918,9 +1920,10 @@ With `-mno-hard-float`, `f32` and `f64` use general registers and stack slots
 under the selected calling convention. Arithmetic, conversions, comparisons
 and square root use integer instructions and leave FPSCR unchanged.
 
-The generator supports integers through 128 bits, `f32` and `f64`, records and arrays, static data, switch tables, direct and
-indirect calls, sibling calls and `[[musttail]]`, variable-length arrays,
-machine instruction built-ins, constrained `[[naked]]` functions, debug
+The generator supports integers through 128 bits, `f32` and `f64`, records
+and arrays, static data, switch tables, direct and indirect calls,
+sibling calls and `[[musttail]]`, variable-length arrays, machine instruction
+built-ins, constrained `[[naked]]` functions, debug
 information and call-frame directives. A 64-bit integer occupies two
 general registers, high word first. Integer conversions to and from the
 floating registers use a stack slot. The same slot lets integer word
@@ -1965,7 +1968,7 @@ Memory holds the most significant word first. Converting an `i128` result
 to a `u128` argument preserves all four words.
 
 Fixed vectors use scalar lanes where paired singles do not apply.
-Software floating point and atomics wider than 32 bits are unsupported.
+Atomics wider than 32 bits are unsupported.
 
 ### PowerPC addressing
 

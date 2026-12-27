@@ -360,6 +360,12 @@ global u32 has_root = $::has_intrinsic($::sqrt);
         endif()
         expect(queries-${cpu} "${stdout}" "has_sqrt = ${value};" "has_root = ${value};")
     endforeach()
+    execute_process(COMMAND "${CPP}" -target mips-unknown-elf -march=r3000 -msoft-float "${queries}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "software square root queries failed\n${stderr}")
+    endif()
+    expect(queries-soft "${stdout}" "has_sqrt = 0;" "has_root = 1;")
 elseif(TEST_ARCH STREQUAL "x86_64")
     set(lzcnt "${OUTPUT}/lzcnt.x")
     file(WRITE "${lzcnt}" "global u64 leading(u64 x) {

@@ -784,11 +784,19 @@ std::string Preprocessor::evaluate_query(
     // A core entry the target lowers through a registry instruction is
     // usable only where a form of that instruction is.
     const auto* core = find_core_expression_builtin(argument);
+    // The preprocessor asks about native compilation. A software
+    // square root does not require its target instruction.
+    const auto software_root = [&] {
+        if (argument != "$::sqrt" || !target->software_float_expansion) return false;
+        const auto subtarget = resolve_subtarget(*target, options_, diagnostics_);
+        return subtarget && target->software_float_expansion(*subtarget, true) ==
+                                SoftwareFloatExpansion::Binary32_64_128;
+    };
     const bool core_usable = core && (!target ||
         std::none_of(target->intrinsic_forms.begin(), target->intrinsic_forms.end(),
             [&](const IntrinsicFormEntry& required) {
                 return required.intrinsic == argument &&
-                    !instruction_available(required.instruction);
+                    !instruction_available(required.instruction) && !software_root();
             }));
     if (name == "$::has_intrinsic") {
         return core_usable && core->kind == CoreBuiltinKind::Intrinsic ? "1" : "0";
