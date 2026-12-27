@@ -1559,7 +1559,8 @@ std::string_view x87_arithmetic_mnemonic(machine::TargetOpcodeId opcode) {
 bool is_packed_arithmetic(machine::TargetOpcodeId opcode) {
     return opcode == Opcode::PackedAdd || opcode == Opcode::PackedSub ||
            opcode == Opcode::PackedMul || opcode == Opcode::PackedDiv ||
-           opcode == Opcode::PackedFma || opcode == Opcode::PackedAnd ||
+           opcode == Opcode::PackedFma || opcode == Opcode::PackedFma213 ||
+           opcode == Opcode::PackedFma231 || opcode == Opcode::PackedAnd ||
            opcode == Opcode::PackedOr || opcode == Opcode::PackedXor ||
            opcode == Opcode::PackedShl || opcode == Opcode::PackedShrS ||
            opcode == Opcode::PackedShrU;
@@ -1572,7 +1573,9 @@ std::string packed_arithmetic_mnemonic(machine::TargetOpcodeId opcode,
         const auto root = opcode == Opcode::PackedAdd ? "add"
                         : opcode == Opcode::PackedSub ? "sub"
                         : opcode == Opcode::PackedMul ? "mul"
-                        : opcode == Opcode::PackedDiv ? "div" : "vfmadd132";
+                        : opcode == Opcode::PackedDiv ? "div"
+                        : opcode == Opcode::PackedFma231 ? "vfmadd231"
+                        : opcode == Opcode::PackedFma213 ? "vfmadd213" : "vfmadd132";
         return std::string(root) + (shape.element_bits == 32 ? "ps" : "pd");
     }
     if (opcode == Opcode::PackedAdd || opcode == Opcode::PackedSub)
@@ -1699,6 +1702,23 @@ machine::Instruction layout_branch(const machine::Instruction& source, machine::
 
 machine::LiteralPoolOperand scalar_literal(machine::ImmediateOperand value) {
     return {value, {}, 0, machine::LiteralPoolKind::Floating};
+}
+
+machine::LiteralPoolOperand vector_pool_entry(const machine::Instruction& instruction) {
+    machine::LiteralPoolOperand literal{{}, {}, 0, machine::LiteralPoolKind::Vector};
+    std::vector<std::uint64_t> words;
+    unsigned offset = 0;
+    for (std::size_t i = 0; i + 1 < instruction.operands.size(); ++i) {
+        const auto& lane = std::get<machine::ImmediateOperand>(instruction.operands[i]);
+        for (unsigned byte = 0; byte < lane.mode.bits / 8U; ++byte, ++offset) {
+            if (offset % 8U == 0) words.push_back(0);
+            words.back() |= ((lane.value >> (8U * byte)) & 255U) << (8U * (offset % 8U));
+        }
+    }
+    literal.value = {words.front(), words.size() > 1 ? words[1] : 0,
+                     {static_cast<std::uint16_t>(offset * 8U)}};
+    if (words.size() > 2) literal.trailing_words.assign(words.begin() + 2, words.end());
+    return literal;
 }
 
 machine::LiteralPoolOperand swap16_literal(std::uint16_t bits) {
@@ -2123,19 +2143,7 @@ public:
         const auto width = color(target) ? bits : std::min(bits, memory_vector_width(subtarget_, target));
         const auto op = width == 512 ? Op::VectorLiteralVmovdqu64 :
             width == 256 || avx() ? Op::VectorLiteralVmovdqu : Op::VectorLiteralMovdqu;
-        machine::LiteralPoolOperand literal{{}, {}, 0, machine::LiteralPoolKind::Vector};
-        std::vector<std::uint64_t> words;
-        unsigned offset = 0;
-        for (std::size_t i = 0; i + 1 < value_.operands.size(); ++i) {
-            const auto& lane = std::get<machine::ImmediateOperand>(value_.operands[i]);
-            for (unsigned byte = 0; byte < lane.mode.bits / 8U; ++byte, ++offset) {
-                if (offset % 8U == 0) words.push_back(0);
-                words.back() |= ((lane.value >> (8U * byte)) & 255U) << (8U * (offset % 8U));
-            }
-        }
-        literal.value = {words.front(), words.size() > 1 ? words[1] : 0,
-                         {static_cast<std::uint16_t>(offset * 8U)}};
-        if (words.size() > 2) literal.trailing_words.assign(words.begin() + 2, words.end());
+        auto literal = vector_pool_entry(value_);
         const auto start = code_.size();
         for (unsigned chunk = 0; chunk < bits / width; ++chunk) {
             const auto work = resident(target, width).value_or(xmm(0, width));
@@ -24398,6 +24406,61 @@ private:
         }
     }
 
+    // Once the scratches are chosen, a whole-register reload of a
+    // constant can read its pool entry directly. Keep a home for any
+    // use that needs a subrange, PHI transfer or an addressable slot.
+    void reload_vector_literals(const std::vector<std::optional<machine::StackSlotId>>& homes) {
+        if (!options_.rematerialize) return;
+        std::unordered_map<std::uint32_t, machine::LiteralPoolOperand> literals;
+        for (const auto& block : current_.blocks) for (const auto& i : block.instructions) {
+            if (i.opcode != Opcode::Vconstant || i.defs.size() != 1 || i.patch) continue;
+            const auto reg = i.defs.front();
+            if (assigned(reg) || !homes[reg.id] || memory_vector_width(subtarget_, reg) != reg.mode.bits) continue;
+            literals.emplace(reg.id, vector_pool_entry(i));
+        }
+        if (literals.empty()) return;
+        const auto required = native::required_allocation_homes(current_);
+        std::erase_if(literals, [&](const auto& pair) { return required.contains(pair.first); });
+        const auto reload = [&](const machine::Instruction& i, std::uint32_t id) {
+            if ((i.opcode != Opcode::PackedMove && i.opcode != Opcode::PackedReload) ||
+                i.patch || !i.may_load || i.may_store || i.uses.size() != 1 ||
+                i.uses.front().kind != machine::RegisterKind::Virtual || i.uses.front().id != id ||
+                i.defs.empty() || i.defs.front().kind != machine::RegisterKind::Physical ||
+                i.operands.empty()) return false;
+            const auto* slot = std::get_if<machine::StackSlotOperand>(&i.operands.front());
+            return slot && slot->slot == homes[id] && slot->offset == 0 &&
+                   slot->mode == i.uses.front().mode && slot->mode == i.defs.front().mode;
+        };
+        for (const auto& block : current_.blocks) for (const auto& i : block.instructions) {
+            for (auto reg : i.uses)
+                if (reg.kind == machine::RegisterKind::Virtual && literals.contains(reg.id) && !reload(i, reg.id))
+                    literals.erase(reg.id);
+            for (const auto& operand : i.operands) {
+                const auto* slot = std::get_if<machine::StackSlotOperand>(&operand);
+                if (!slot) continue;
+                const auto owner = current_.stack_slots[slot->slot.value].spill_for;
+                if (owner && literals.contains(owner->value) && !reload(i, owner->value)) literals.erase(owner->value);
+            }
+        }
+        if (literals.empty()) return;
+        for (auto& block : current_.blocks) {
+            erase_if(block.instructions, [&](const machine::Instruction& i) {
+                return i.opcode == Opcode::Vconstant && literals.contains(i.defs.front().id);
+            });
+            for (auto& i : block.instructions) {
+                if (i.uses.size() != 1 || i.uses.front().kind != machine::RegisterKind::Virtual) continue;
+                const auto entry = literals.find(i.uses.front().id);
+                if (entry == literals.end()) continue;
+                const auto to = i.defs.front();
+                i.opcode = to.mode.bits == 512 ? Opcode::VectorLiteralVmovdqu64 :
+                    to.mode.bits == 256 || subtarget_.has_feature(Feature::Avx) ?
+                    Opcode::VectorLiteralVmovdqu : Opcode::VectorLiteralMovdqu;
+                i.operands = {entry->second, register_operand(to)};
+                i.uses.clear();
+            }
+        }
+    }
+
     void materialize_simd_operands() {
         annotate_qword_multiply_scales();
         const auto homes = spill_homes();
@@ -24576,12 +24639,20 @@ private:
                     }
                     if (product) {
                         const auto factor = load_vector(product->uses.back(), 2);
-                        // FMA132 overwrites its first factor. Use it in place
-                        // only when it is already the result or a scratch.
-                        destination = resident(first) && left != destination
-                            ? vector_scratch(0, width) : left;
-                        move(left, destination);
-                        arithmetic.uses = {destination, right, factor};
+                        // FMA3 can overwrite either factor or the addend.
+                        // Preserve the order of the factors, including
+                        // when the destination aliases several inputs.
+                        if (!resident(target)) destination = vector_scratch(0, width);
+                        if (destination == right) {
+                            arithmetic.opcode = Opcode::PackedFma231;
+                            arithmetic.uses = {right, left, factor};
+                        } else if (destination == factor) {
+                            arithmetic.opcode = Opcode::PackedFma213;
+                            arithmetic.uses = {factor, left, right};
+                        } else {
+                            move(left, destination);
+                            arithmetic.uses = {destination, right, factor};
+                        }
                     } else {
                         if (!vex) {
                             if (!immediate && !indexed && destination == right && destination != left) {
@@ -24617,6 +24688,7 @@ private:
             audit.step(code);
             block.instructions = std::move(code);
         }
+        reload_vector_literals(homes);
     }
 
     void forward_scalar_spills(std::vector<machine::Instruction>& code,
@@ -31840,7 +31912,8 @@ private:
                                       "blsmsk", "bzhi"});
             const bool known = flags || sized({"mov", "lea", "not", "bswap", "sarx", "shrx", "shlx", "rorx"}) ||
                 mnemonic.starts_with("mov") || mnemonic.starts_with("cmov") || mnemonic.starts_with("set") ||
-                is({"vfmadd132ps", "vfmadd132pd", "vpshuflw",
+                is({"vfmadd132ps", "vfmadd132pd", "vfmadd213ps", "vfmadd213pd",
+                    "vfmadd231ps", "vfmadd231pd", "vpshuflw",
                     "vpsllvw", "vpsllvd", "vpsllvq", "vpsrlvw", "vpsrlvd", "vpsrlvq",
                     "vpsravw", "vpsravd", "vpsravq"}) ||
                 audited_mnemonics_.contains(mnemonic) || audited_mnemonics_.contains(legacy_opcode);
@@ -34332,7 +34405,8 @@ private:
             const bool immediate = value.operands.size() == 2;
             const auto mnemonic = packed_arithmetic_mnemonic(value.opcode, vector_shape(value),
                                                                value.defs.front().mode.bits, immediate);
-            if (value.opcode == Opcode::PackedFma) {
+            if (value.opcode == Opcode::PackedFma || value.opcode == Opcode::PackedFma213 ||
+                value.opcode == Opcode::PackedFma231) {
                 instruction(mnemonic,
                     reg(value.uses[2]) + ", " + reg(value.uses[1]) + ", " + target);
                 return;

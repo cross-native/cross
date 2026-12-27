@@ -390,6 +390,9 @@ protected:
         };
         policy.destructive = [](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
             if (instruction.opcode == Opcode::VectorLoadThree) return {{1, 0}};
+            // BSL, BIT and BIF overwrite the mask, false or true input.
+            // Any one sharing the result avoids an extra vector copy.
+            if (instruction.opcode == Opcode::VectorSelect) return {{0, 0}, {0, 2}, {0, 1}};
             return {};
         };
         policy.preferred_uses = [](const machine::Instruction& instruction) -> std::vector<std::size_t> {
@@ -408,8 +411,6 @@ protected:
             case Opcode::VectorMls:
             case Opcode::VectorFmlaElement:
             case Opcode::VectorFmlsElement: return {0};
-            // VectorSelect can overwrite any input. Preserve their own
-            // copy affinities when assigning the destination.
             default: return {};
             }
         };

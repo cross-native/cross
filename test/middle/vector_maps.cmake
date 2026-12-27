@@ -253,12 +253,17 @@ check_map(checked_group OFF "(mov[lq][ \t]+[$]16,|mov[z]?[ \t]+[wx][0-9]+, #0x10
 execute_process(COMMAND "${CC}" ${target} -O2 -emit-llvm "${SOURCE}"
                 -o "${root}/maps.ll" COMMAND_ERROR_IS_FATAL ANY)
 
-execute_process(COMMAND "${CC}" ${target} -O3 -ffast-math -fno-tree-slp-vectorize
+execute_process(COMMAND "${CC}" ${target} -O3 -ffast-math -ffp-contract=fast -fcheck-machine-writes -fno-tree-slp-vectorize
                 -S "${SOURCE}" -o "${root}/fast.s" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${root}/fast.s" asm)
 check_map(largest ON "(maxps|fmax[a-z]* v|fcmgt v)")
 if(ARCH STREQUAL "x86-64-v3")
     check_map(largest ON "vmovshdup")
+    check_map(fold_products ON "vfmadd231pd")
+    # A literal without a color can reload from the pool directly.
+    check_map(squared_length OFF "vmov[a-z]+[^\n]*[(]%r[bs]p[)]")
+elseif(ARCH STREQUAL "aarch64")
+    check_map(condition OFF "mov v[^\n]*\n[ \t]+bsl v")
 endif()
 check_map(accumulate ON "(addps|fadd v)")
 check_map(fold_products ON "(mulpd|fmul v|fm[al]+ v|fmadd[0-9]*pd)")

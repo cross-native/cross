@@ -691,6 +691,7 @@ public:
                         opcode == Opcode::PackedMul || opcode == Opcode::PackedDiv ||
                         opcode == Opcode::PackedAnd || opcode == Opcode::PackedOr ||
                         opcode == Opcode::PackedXor || opcode == Opcode::PackedFma ||
+                        opcode == Opcode::PackedFma213 || opcode == Opcode::PackedFma231 ||
                         opcode == Opcode::PackedShl || opcode == Opcode::PackedShrU ||
                         opcode == Opcode::PackedShrS;
                     const bool packed_load = opcode == Opcode::PackedReload;
@@ -718,7 +719,8 @@ public:
                                 instruction.may_load != packed_load || instruction.may_store != packed_store)
                                 bad_operands();
                         } else if (packed_alu || packed_copy || opcode == Opcode::PackedZero) {
-                            const bool fma = opcode == Opcode::PackedFma;
+                            const bool fma = opcode == Opcode::PackedFma ||
+                                opcode == Opcode::PackedFma213 || opcode == Opcode::PackedFma231;
                             const bool indexed = packed_alu && instruction.may_load;
                             const bool immediate = packed_alu && instruction.operands.size() == 2;
                             const auto inputs = packed_alu
