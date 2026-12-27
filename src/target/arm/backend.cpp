@@ -185,13 +185,14 @@ bool fold_offsets(machine::Function& f, bool updates) {
     return changed;
 }
 
-enum class Pass { Copies, Expressions, Products, Offsets, Dead, Tables, Flags };
+enum class Pass { Copies, Expressions, Products, Offsets, Operands, Dead, Tables, Flags };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
     {Pass::Expressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
     {Pass::Products, Stage::Canonicalization, "combine-products"},
     {Pass::Offsets, Stage::Canonicalization, "fold-address-offsets"},
+    {Pass::Operands, Stage::Canonicalization, "fold-shifter-operands"},
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::Tables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::Flags, Stage::ControlFlow, "reuse-branch-flags"},
@@ -256,9 +257,13 @@ void optimize(native::FunctionLowering& lowering) {
                fold_offsets(f, options.peephole2 && options.register_allocation);
     });
     manager.add(passes[4], [&](auto& f) {
-        return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
+        return options.machine_combine && options.register_allocation && !lowering.entity.naked &&
+               fold_operands(f, lowering.subtarget);
     });
     manager.add(passes[5], [&](auto& f) {
+        return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
+    });
+    manager.add(passes[6], [&](auto& f) {
         if (!options.jump_tables || lowering.entity.naked) return false;
         native::JumpTablePolicy policy;
         policy.goal = options.optimize_for;
@@ -276,7 +281,7 @@ void optimize(native::FunctionLowering& lowering) {
         }
         return true;
     });
-    manager.add(passes[6], [&](auto& f) {
+    manager.add(passes[7], [&](auto& f) {
         return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked && branch_flags(f);
     });
     (void)manager.run(lowering.selected.function, lowering.printer, lowering.diagnostics, phi);
@@ -289,6 +294,8 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses.front());
     if (i.opcode == Op::Atomic || i.opcode == Op::AtomicPair)
         for (auto d : i.defs) for (auto u : i.uses) result.distinct.emplace_back(d, u);
+    // The preparatory copy into Rd must preserve the field source.
+    if (i.opcode == Op::Bfi) result.distinct.emplace_back(i.defs[0], i.uses[1]);
     if (i.opcode == Op::Divide)
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses[1]);
     for (auto tie : i.ties)

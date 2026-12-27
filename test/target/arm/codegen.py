@@ -46,6 +46,27 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         if level in ("-O2", "-Os"):
             check(target, cpu, source.parents[1] / "backend/native/join_words.x", level)
             assert "orr " not in (work / "plain.s").read_text().split("combine:")[0]
+            check(target, cpu, source / "operands.x", level)
+            text = (work / "plain.s").read_text()
+
+            def body_of(name):
+                return text.split("\n" + name + ":")[1].split(".size")[0]
+
+            for name, op, shift in (("scaled", "add", "lsl #3"), ("reverse", "rsb", "lsr #4"),
+                                    ("shifted", "orr", "lsl r"), ("invert", "mvn", "lsl #5"),
+                                    ("clear", "bic", "lsr #11")):
+                assert any("\t" + op + " " in row and "," + shift in row for row in body_of(name).splitlines()), name
+            assert "\tcmn " in body_of("negative") and "\tteq " in body_of("different")
+            assert "\tmov " in body_of("small") and "\tmvn " in body_of("minus")
+            assert "\tldr " in body_of("repeated") and "\tmovt " not in body_of("repeated")
+            for name, op in (("wide", "movt"), ("half", "movw"), ("extract", "ubfx"),
+                             ("signed_field", "sbfx"), ("insert", "bfi")):
+                assert ("\t" + op + " " in body_of(name)) == (target == "armv7"), (name, target)
+            if target in ("armv6k", "armv7"):
+                assert "uxtb " in body_of("byte") and ",ror #8" in body_of("byte")
+                assert "uxtah " in body_of("add_half")
+            else:
+                assert "uxtah " not in text and "uxtb " not in text
             check(target, cpu, source / "predication.x", level)
             text = (work / "plain.s").read_text()
             assert "\tmovlt " in text and "\tmovgt " in text
@@ -88,6 +109,11 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         else:
             check(target, cpu, fp, level)
             assert "vldr" not in (work / "plain.s").read_text()
+
+check("armv7", "cortex-a9", source / "operands.x", "-O2", ("-fno-machine-combine",))
+text = (work / "plain.s").read_text()
+assert "\tlsl " in text.split("scaled:")[1].split(".size")[0]
+assert "\tbfi " not in text and "\tmovt " not in text
 
 for flag, guarded in (("-fno-if-conversion", False), ("-fif-conversion-limit=1", False),
                       ("-mtune=arm7tdmi", False), ("-mtune=cortex-a9", True)):

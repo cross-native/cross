@@ -25,7 +25,7 @@ unsigned condition(const Instruction& i) {
 }
 
 bool plain(Op op) {
-    return (op >= Op::Mov && op <= Op::Sxth) || op == Op::AddLsl || op == Op::Literal ||
+    return (op >= Op::Mov && op <= Op::Bfi) || op == Op::AddLsl || op == Op::Literal ||
            (op >= Op::Ldr && op <= Op::Strh) || op == Op::Ldm || op == Op::Stm ||
            op == Op::Ldrd || op == Op::Strd;
 }
@@ -40,7 +40,7 @@ std::optional<unsigned> cost(const Block& arm, bool compare) {
         if (tested || i.kind != Kind::Target || i.frame_effect || i.patch || i.condition_predicate.valid() ||
             !i.clobbers.empty() || i.is_volatile_access || i.has_side_effects ||
             std::ranges::find(i.uses, hard(apsr)) != i.uses.end()) return {};
-        tested = i.opcode == Op::Cmp || i.opcode == Op::Tst;
+        tested = i.opcode == Op::Cmp || i.opcode == Op::Tst || i.opcode == Op::Cmn || i.opcode == Op::Teq;
         if (!tested && (!plain(opcode(i.opcode)) || std::ranges::find(i.defs, hard(apsr)) != i.defs.end())) return {};
         ++words;
     }

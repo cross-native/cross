@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
 
+#include "backend/native/machine_transform.hpp"
 #include "backend/native/word_selection.hpp"
 #include "backend/native/variable_locations.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <map>
 
 namespace cross::arm {
 namespace {
@@ -325,6 +328,14 @@ private:
         case Op::SignalFence: keep_ = false; return;
         case Op::AtomicPair: debug_anchor(); atomic_pair(i); keep_ = false; return;
         case Op::Atomic: debug_anchor(); atomic(i); keep_ = false; return;
+        case Op::Bfi:
+            if (i.defs[0] != i.uses[0]) {
+                debug_anchor();
+                word(Op::Mov, {i.defs[0]}, {i.uses[0]}, {register_operand(i.uses[0])});
+                i.uses[0] = i.defs[0];
+                i.debug_continuation = true;
+            }
+            return;
         case Op::Builtin:
             for (auto tie : i.ties) {
                 const auto dst = i.defs[tie.definition], src = i.uses[tie.use];
@@ -336,6 +347,46 @@ private:
         }
     }
 };
+
+// A lone pool entry and its load occupy the same space as a wide
+// immediate pair. Retain a shared entry when it saves space.
+void constants(machine::Function& f) {
+    std::map<unsigned, unsigned> counts;
+    const auto literal = [](const Instruction& i) -> std::optional<unsigned> {
+        if (i.opcode != Op::Literal) return {};
+        if (const auto* n = std::get_if<machine::ImmediateOperand>(&i.operands[0]))
+            return static_cast<unsigned>(n->value);
+        return {};
+    };
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions)
+        if (auto n = literal(i)) ++counts[*n];
+    if (counts.empty()) return;
+    // A literal keeps the loop body one word shorter on every trip.
+    const auto depths = native::loop_depths(f);
+    for (auto& block : f.blocks) {
+        std::vector<Instruction> words;
+        for (auto& i : block.instructions) {
+            const auto n = literal(i);
+            if (n && (*n <= 65535 || (!depths[block.id.value] && counts[*n] == 1))) {
+                i.opcode = Op::Movw;
+                i.operands = {imm(*n & 65535)};
+                if (*n > 65535) {
+                    if (words.empty()) {
+                        words.reserve(block.instructions.size() + 1);
+                        std::move(block.instructions.data(), &i, std::back_inserter(words));
+                    }
+                    words.push_back(i);
+                    i.opcode = Op::Movt;
+                    i.uses = i.defs;
+                    i.operands = {imm(*n >> 16)};
+                    i.debug_continuation = true;
+                }
+            }
+            if (!words.empty()) words.push_back(std::move(i));
+        }
+        if (!words.empty()) block.instructions.swap(words);
+    }
+}
 
 // The address update and the access must agree on the physical base.
 // A trailing update with the same displacement as the access can also
@@ -499,6 +550,7 @@ void place_literals(machine::Function& f, unsigned label, bool blx) {
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
     Words words(f, options.debug_info.has_value(), diagnostics);
     words.run();
+    if (cpu.has_feature("v7-a") && options.machine_combine) constants(f);
     if (options.peephole2 && options.register_allocation) {
         fold_updates(f);
         pair_words(f, cpu.has_feature("v5te"));

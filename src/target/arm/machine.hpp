@@ -38,6 +38,7 @@ native::RegisterFile register_file(const Subtarget&, const CompilerOptions&, con
 std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, const hir::Module&, const Subtarget&,
                                              const CompilerOptions&, Diagnostics&);
 bool frame(native::FunctionLowering& lowering);
+bool fold_operands(machine::Function&, const Subtarget&);
 void predicate_arms(machine::Function&, const Subtarget&, const CompilerOptions&);
 void final_words(machine::Function&, const Subtarget&, const CompilerOptions&, Diagnostics&);
 mir::ManagedAssembly emit(const machine::Module&, const hir::Module&, const Subtarget&, const CompilerOptions&,

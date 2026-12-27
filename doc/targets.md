@@ -87,6 +87,13 @@ skipped path against the tuned CPU's `branch-penalty` and gives additional
 weight to instructions saved when optimizing for size. An explicit
 `-fif-conversion-limit` also caps the number of guarded instructions.
 
+With `-fmachine-combine`, arithmetic, logical and comparison instructions
+can take a shifted register directly. ARMv6 also supports extending a byte
+or halfword while adding it. ARMv7-A adds bit-field extraction and
+insertion. On ARMv7-A the compiler can load an integer with `movw` and
+`movt`. It keeps a literal load when two instructions would be needed
+inside a loop or when several loads can share the same pool entry.
+
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
 to inspect an [A32 encoding](models.md#arm-instructions). The architecture
 levels `armv4t`, `armv5te`, `armv6`, `armv6k` and `armv7-a` are also CPU

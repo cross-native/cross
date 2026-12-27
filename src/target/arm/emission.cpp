@@ -39,14 +39,14 @@ private:
             if (args.find('!') != args.npos) writes.insert(sp);
             args.remove_prefix(args.find('{') + 1);
             if (op.ends_with("ldmia")) while (!args.empty()) take();
-        } else if (op.starts_with("cmp") || op == "tst") writes.insert(apsr);
-        else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic") &&
+        } else if (op.starts_with("cmp") || op == "tst" || op == "cmn" || op == "teq") writes.insert(apsr);
+        else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic" && op != "bfi") &&
                  (!op.starts_with("str") || op.starts_with("strex")) && op != "vstr" && op != ".inst") {
             if (op == "ldrd")
                 if (auto id = unit(args.substr(0, args.find(',')))) writes.insert(*id + 1);
             take();
             if (op == "umull" || op == "smull" || op == "ldrexd" || (op == "vmov" && args.starts_with("r") && args.find(",d") != args.npos)) take();
-            if (op == "adds" || op == "subs" || op == "ands" || op == "orrs" || op == "eors" || op == "movs")
+            if (op == "adds" || op == "subs" || op == "rsbs" || op == "ands" || op == "orrs" || op == "eors" || op == "movs")
                 writes.insert(apsr);
         }
         return writes;
@@ -157,9 +157,21 @@ private:
             text += (first ? " " : ",") + name(r);
             first = false;
         }
-        for (const auto& value : i.operands) {
-            text += (first ? " " : ",") + operand(value);
+        const bool rotate = (op >= Op::Uxtb && op <= Op::Sxth && i.operands.size() == 2) ||
+                            ((op == Op::Uxtab || op == Op::Uxtah) && i.operands.size() == 3);
+        const bool unary = op == Op::Mov || op == Op::Mvn || op == Op::Movs;
+        const bool data = (op >= Op::Add && op <= Op::Bic) || (op >= Op::Cmn && op <= Op::CmpEq);
+        const bool shift = unary ? i.operands.size() == 3 : data && i.operands.size() == 4;
+        const auto count = i.operands.size() - (rotate ? 1 : shift ? 2 : 0);
+        for (std::size_t n = 0; n < count; ++n) {
+            text += (first ? " " : ",") + operand(i.operands[n]);
             first = false;
+        }
+        if (rotate) text += ",ror " + operand(i.operands.back());
+        if (shift) {
+            text += ',';
+            text += mnemonic(machine::TargetOpcodeId{static_cast<unsigned>(immediate_at(i, count))});
+            text += " " + operand(i.operands.back());
         }
         line(text);
     }

@@ -394,6 +394,8 @@ private:
         const auto n = constant_of(right);
         if (n && modified(static_cast<unsigned>(*n)) && bits_of(right) == 32)
             define(Op::Cmp, hard(apsr), {a}, {static_cast<unsigned>(*n)});
+        else if (n && bits_of(right) == 32 && modified(-static_cast<unsigned>(*n)))
+            define(Op::Cmn, hard(apsr), {a}, {static_cast<std::uint64_t>(-static_cast<unsigned>(*n))});
         else {
             const auto b = promoted(right, sign);
             define(Op::Cmp, hard(apsr), {a, b});
