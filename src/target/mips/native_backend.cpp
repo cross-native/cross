@@ -1724,7 +1724,25 @@ const AbiEntry* managed_abi_model(const hir::Module& module,
             // later must not change which base ABI a direct call uses.
             const auto layout = base_interface(module, function, subtarget, abi);
             if (!layout) break;
-            const auto used = [&](const auto& name) { return layout_uses_register(*layout, name); };
+            const auto used = [&](std::string_view name) {
+                if (layout_uses_register(*layout, name)) return true;
+                // FR=0 names a double by its even register alone.
+                if (!paired_fprs(subtarget)) return false;
+                const auto id = fpr_id(name);
+                if (!id || id->value % 2U == 0) return false;
+                const auto even = fpr_name({id->value - 1U});
+                const auto paired = [&](const ValuePiece& piece) {
+                    return piece.location.kind == LocationKind::Register &&
+                           piece.location.reg == even && piece.carrier_bits == 64;
+                };
+                for (const auto& arg : layout->call.arguments) {
+                    if (std::ranges::any_of(arg.pieces, paired) ||
+                        std::ranges::any_of(arg.shadows, paired)) return true;
+                }
+                return std::ranges::any_of(layout->results, [&](const auto& result) {
+                    return std::ranges::any_of(result.pieces, paired);
+                });
+            };
             if (std::ranges::any_of(options.fixed_registers, used) ||
                 std::ranges::any_of(options.reserved_registers, used) ||
                 std::ranges::any_of(compilation.reserved_registers, used) ||

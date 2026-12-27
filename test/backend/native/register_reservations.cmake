@@ -194,18 +194,21 @@ elseif(TEST_ARCH STREQUAL "mips")
     endif()
 
     # A fifth word needs t0 under the private ABI and a stack slot under o32.
+    # After an integer, a double uses f12/f13 privately and a2/a3 under o32.
     file(WRITE "${OUTPUT}/fixed_private.x" [=[
 [[noinline]] static u32 fifth(u32 a, u32 b, u32 c, u32 d, u32 e) {
     return a + b * c + d * e;
 }
 global u32 wrapper(u32 x) { return fifth(x, x+1, x+2, x+3, x+4) + 11; }
+[[noinline]] static u32 second(u32 x, f64 y) { return x + (u32)y; }
+global u32 from_pair(u32 x) { return second(x, (f64)x + 3.0) + 11; }
 ]=])
     execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=mips32r2 -mabi=o32
-                    -O2 -fprivate-abi -ffixed-t0 -fcheck-machine-writes
+                    -O2 -fprivate-abi -mfp32 -ffixed-t0 -ffixed-f13 -fcheck-machine-writes
                     -S "${OUTPUT}/fixed_private.x" -o -
                     RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
-    if(NOT status EQUAL 0 OR assembly MATCHES "[$]t0")
-        message(FATAL_ERROR "private arguments used reserved t0: ${errors}")
+    if(NOT status EQUAL 0 OR assembly MATCHES "[$]t0|[$]f1[23]([^0-9]|$)")
+        message(FATAL_ERROR "private arguments used reserved t0 or the f12/f13 pair: ${errors}")
     endif()
 
     # A reserved FR=0 register still names its pair in a save: an o32 entry that

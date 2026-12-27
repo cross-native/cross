@@ -293,7 +293,8 @@ profile "board" { inherits = "n64"; abi = "board-calls"; }
 add to `reserved_registers` in the profile and function ABI. Fixed ABI
 locations and explicit register operands still apply. On x86-64, private
 argument and result register selection skips reserved storage. MIPS keeps
-the registered ABI when a private layout would use a reserved register.
+the registered ABI when a private layout would use a reserved register,
+including either half of a double in paired floating-point registers.
 An unknown register or an instruction needing a reserved temporary with no
 alternative is an error. MIPS can use other general registers for expansion.
 
