@@ -22,7 +22,7 @@ foreach(name join_fields packed_arithmetic record_frame)
         endif()
     endif()
     if(name STREQUAL packed_arithmetic)
-        foreach(op "fcvtzs v[0-9]+[.]2s" "fcvtzu v[0-9]+[.]2s" "ext v" "trn2 v" "zip2 v" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
+        foreach(op "fcvtzs v[0-9]+[.]2s" "ext v" "trn2 v" "zip2 v" "ld2 [{]v" "ld3 [{]v" "ld4 [{]v"
                    "scvtf s[0-9]+, w[0-9]+, #16" "ucvtf d[0-9]+, x[0-9]+, #4")
             if(NOT assembly MATCHES "\t${op}")
                 message(FATAL_ERROR "missing ${op} in packed arithmetic")
@@ -208,7 +208,22 @@ foreach(name points bins)
 endforeach()
 
 
+# The fold converts four iterations at once. Without the loop
+# vectorizer SLP can still convert both coordinates of one point.
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-eval-calls -ffp-contract=off
+                -fno-tree-loop-vectorize -fcheck-machine-writes -S "${CMAKE_CURRENT_LIST_DIR}/packed_arithmetic.x"
+                -o "${OUTPUT}/packed-slp.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${OUTPUT}/packed-slp.s" assembly)
+function_body(bins body)
+if(NOT body MATCHES "\tfcvtzu v[0-9]+[.]2s")
+    message(FATAL_ERROR "expected packed unsigned coordinate conversion")
+endif()
+
 file(READ "${OUTPUT}/packed_arithmetic.s" assembly)
+function_body(bins body)
+if(NOT body MATCHES "\tfcvtzu v[0-9]+[.]4s")
+    message(FATAL_ERROR "expected packed unsigned conversion across iterations")
+endif()
 function_body(cyclic body)
 if(NOT body MATCHES "\tldur d[0-9]+, \\[x[0-9]+, #4\\]" OR
    NOT body MATCHES "\tld1 [{]v[0-9]+[.]d[}]\\[1\\]" OR body MATCHES "\tins " OR

@@ -39,6 +39,12 @@
     for (uptr i = 0; i < n; ++i) d[i] = (i32)a[i];
 }
 
+[[noinline]] global u32 sum_unsigned_casts(const f32 *a, uptr n) {
+    u32 total = 0;
+    for (uptr i = 0; i < n; ++i) total += (u32)a[i];
+    return total;
+}
+
 [[noinline, fp_exceptions(strict)]] global void strict_words(f32 *d, const i32 *a, uptr n) {
     for (uptr i = 0; i < n; ++i) d[i] = (f32)a[i];
 }
@@ -75,6 +81,9 @@ static i32 check_conversions() {
         if (y[i] != (f32)u[i >= 9 && i < 16 ? i - 6 : i]) return 114;
     for (uptr n = 0; n <= 130; ++n) {
         byte_scale(y, u, n);
+        u32 total = 0;
+        for (uptr i = 0; i < n; ++i) total += u[i] / 16;
+        if (sum_unsigned_casts(y, n) != total) return 116;
         signed_half_scale(b, h, n);
         truncate_clipped(rounded, x, n);
         signed_clipped(t, a, n);
