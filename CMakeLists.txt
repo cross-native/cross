@@ -19419,6 +19419,18 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.abi;opt.${vector_level}")
         endforeach()
     endforeach()
+    add_test(NAME cross_x86_64_wide_integer_unallocated
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            "-DCC_FLAGS=-O0;-ftree-copy-prop;-fcheck-machine-writes"
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/vector/wide_integer_runtime.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/wide-integer-unallocated
+            -DENTRY=test_main -DEXPECTED=0
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_x86_64_wide_integer_unallocated PROPERTIES
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.register-allocation;opt.O0")
     add_test(NAME cross_runtime_native_vectors
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>

@@ -22108,6 +22108,15 @@ private:
 
     void allocate_registers() {
         place_fixed_constants();
+        if (!allocates_registers()) {
+            // Stack expansion reads undefined inputs like any other home.
+            // Let them participate in slot coloring before dropping their
+            // implicit defs. A fixed scratch could not hold a wide input
+            // and would appear live before the instruction that uses it.
+            if (!options_.register_allocation) share_temporary_homes();
+            native::erase_implicit_defs(current_);
+            return;
+        }
         const auto implicit = native::place_implicit_defs(current_, phi_instruction);
         allocate_values();
         if (implicit) native::erase_implicit_defs(current_);
@@ -22200,20 +22209,6 @@ private:
     }
 
     void allocate_values() {
-        if (!allocates_registers()) {
-            // An implicit input has no slot to stage from. Its scratch
-            // register already holds an admissible bit pattern.
-            machine::for_each_instruction(current_, [&](const auto& op) {
-                if (op.kind != machine::InstructionKind::ImplicitDef) return;
-                const auto id = op.defs.front().id;
-                const bool integer = current_.virtual_register_classes[id] ==
-                    machine::VirtualRegisterClass::Integer;
-                const auto* view = find_register_view(integer ? "rax" : "xmm0");
-                current_.virtual_register_assignments[id] = machine::PhysicalRegisterId{view->storage_id};
-            });
-            if (!options_.register_allocation) share_temporary_homes();
-            return;
-        }
         if (options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed &&
             current_.labels.empty()) sink_test_extensions();
         auto candidates = loop_address_candidates();
