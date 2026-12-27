@@ -37187,33 +37187,44 @@ bool equivalent_slp_leaf(const ManagedValue& left,
            left.integer_high == right.integer_high;
 }
 
-std::string slp_shape(
-    const ManagedFunction& function, const hir::Module& hir_module,
-    const std::vector<std::optional<BlockId>>& definitions,
-    BlockId block, ValueId id,
-    const std::unordered_set<std::uint32_t>& claimed,
-    unsigned depth = 0) {
-    if (depth >= 32 || id.value >= definitions.size() ||
-        claimed.contains(id.value) || !definitions[id.value] ||
-        *definitions[id.value] != block ||
-        !slp_operation(function.values[id.value], hir_module)) {
-        return "L";
+constexpr unsigned slp_search_depth = 32;
+
+// Names the tree of packable operations below a value. Equal trees have
+// equal names, a leaf is 0. Shared operands are visited once per depth.
+class SlpShapes {
+public:
+    SlpShapes(const ManagedFunction& function, const hir::Module& module,
+              const std::vector<std::optional<BlockId>>& definitions, BlockId block,
+              const std::unordered_set<std::uint32_t>& claimed)
+        : function_(function), module_(module), definitions_(definitions), block_(block), claimed_(claimed) {}
+
+    unsigned name(ValueId id, unsigned depth = 0) {
+        if (depth == slp_search_depth || id.value >= definitions_.size() || definitions_[id.value] != block_ ||
+            claimed_.contains(id.value) || !slp_operation(function_.values[id.value], module_)) return 0;
+        const std::pair at{id.value, depth};
+        if (const auto found = known_.find(at); found != known_.end()) return found->second;
+        const auto& value = function_.values[id.value];
+        const bool unary = value.kind == ValueKind::Unary;
+        std::array<unsigned, 4> shape{
+            unary, unary ? static_cast<unsigned>(value.unary) : static_cast<unsigned>(value.binary)};
+        for (std::size_t operand = 0; operand < value.operands.size(); ++operand)
+            shape[2 + operand] = name(value.operands[operand], depth + 1U);
+        const auto next = static_cast<unsigned>(names_.size() + 1U);
+        return known_[at] = names_.try_emplace(shape, next).first->second;
     }
-    const auto& value = function.values[id.value];
-    std::string result = value.kind == ValueKind::Unary ? "U" : "B";
-    result += std::to_string(
-        value.kind == ValueKind::Unary
-            ? static_cast<unsigned>(value.unary)
-            : static_cast<unsigned>(value.binary));
-    result.push_back('(');
-    for (const auto operand : value.operands) {
-        result += slp_shape(function, hir_module, definitions, block,
-                            operand, claimed, depth + 1U);
-        result.push_back(';');
-    }
-    result.push_back(')');
-    return result;
-}
+
+    // A packed group claims operations and replaces operands.
+    void changed() { known_.clear(); }
+
+private:
+    const ManagedFunction& function_;
+    const hir::Module& module_;
+    const std::vector<std::optional<BlockId>>& definitions_;
+    BlockId block_;
+    const std::unordered_set<std::uint32_t>& claimed_;
+    std::map<std::array<unsigned, 4>, unsigned> names_;
+    std::map<std::pair<std::uint32_t, unsigned>, unsigned> known_;
+};
 
 // A root can be grouped by its divide when it reaches one distinct
 // divide through the arithmetic the SLP tree can pack.
@@ -37222,9 +37233,10 @@ std::optional<ValueId> slp_divide(const ManagedFunction& function, const hir::Mo
                                   BlockId block, ValueId root,
                                   const std::unordered_set<std::uint32_t>& claimed) {
     std::optional<ValueId> found;
+    std::set<std::pair<std::uint32_t, unsigned>> visited;
     const auto search = [&](const auto& self, ValueId id, unsigned depth) -> bool {
-        if (depth == 32 || id.value >= definitions.size() || definitions[id.value] != block ||
-            claimed.contains(id.value)) return true;
+        if (depth == slp_search_depth || id.value >= definitions.size() || definitions[id.value] != block ||
+            claimed.contains(id.value) || !visited.emplace(id.value, depth).second) return true;
         const auto& value = function.values[id.value];
         if (!slp_operation(value, module)) return true;
         if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::SignedDivide) {
@@ -37330,38 +37342,40 @@ SlpTree build_slp_tree(
     for (const auto id : result.lanes) {
         if (operation_nodes.insert(id.value).second) ++replaced;
     }
-    if (cost.accounted_operations.insert(key).second) {
-        const auto weight = slp_operation_cost(first);
-        auto scalar_cost = weight;
-        auto packed_cost = weight;
-        if (vector_bits && first.kind == ValueKind::Binary) {
-            using O = CostedVectorOperation;
-            const auto op = first.binary == BinaryOperation::Add ? O::Add :
-                first.binary == BinaryOperation::Subtract ? O::Subtract :
-                first.binary == BinaryOperation::Multiply ? O::Multiply : O::Divide;
-            const auto bits = type_bits(hir_module, first.type);
-            const auto scalar = subtarget.vector_operation({op, bits, bits, true});
-            const auto packed = subtarget.vector_operation({op, bits, vector_bits, true});
-            if (scalar && !scalar->empty() && packed && !packed->empty()) {
-                // Independent lanes share execution resources. Amortize
-                // latency over the instructions the tuned CPU can issue.
-                const auto cost_of = [&](const auto& instructions) {
-                    unsigned total = 0;
-                    const auto width = std::max(subtarget.issue_width(), 1U);
-                    for (const auto insn : instructions) {
-                        const auto& entry = subtarget.instruction_cost(insn);
-                        total += std::max(entry.issue, (entry.latency + width - 1) / width);
-                    }
-                    return total;
-                };
-                scalar_cost = cost_of(*scalar);
-                packed_cost = cost_of(*packed);
-            }
+    // The tree holds these lanes already, and emission finds the packed
+    // operation by them. Visiting shared operands again takes time and
+    // memory exponential in the depth.
+    if (!cost.accounted_operations.insert(key).second) return result;
+    const auto weight = slp_operation_cost(first);
+    auto scalar_cost = weight;
+    auto packed_cost = weight;
+    if (vector_bits && first.kind == ValueKind::Binary) {
+        using O = CostedVectorOperation;
+        const auto op = first.binary == BinaryOperation::Add ? O::Add :
+            first.binary == BinaryOperation::Subtract ? O::Subtract :
+            first.binary == BinaryOperation::Multiply ? O::Multiply : O::Divide;
+        const auto bits = type_bits(hir_module, first.type);
+        const auto scalar = subtarget.vector_operation({op, bits, bits, true});
+        const auto packed = subtarget.vector_operation({op, bits, vector_bits, true});
+        if (scalar && !scalar->empty() && packed && !packed->empty()) {
+            // Independent lanes share execution resources. Amortize
+            // latency over the instructions the tuned CPU can issue.
+            const auto cost_of = [&](const auto& instructions) {
+                unsigned total = 0;
+                const auto width = std::max(subtarget.issue_width(), 1U);
+                for (const auto insn : instructions) {
+                    const auto& entry = subtarget.instruction_cost(insn);
+                    total += std::max(entry.issue, (entry.latency + width - 1) / width);
+                }
+                return total;
+            };
+            scalar_cost = cost_of(*scalar);
+            packed_cost = cost_of(*packed);
         }
-        cost.scalar += scalar_cost * replaced;
-        cost.vector += packed_cost;
-        ++cost.operations;
     }
+    cost.scalar += scalar_cost * replaced;
+    cost.vector += packed_cost;
+    ++cost.operations;
     for (std::size_t operand = 0; operand < first.operands.size(); ++operand) {
         std::vector<ValueId> child_lanes;
         child_lanes.reserve(result.lanes.size());
@@ -37758,6 +37772,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
         std::unordered_map<std::string, ValueId> divides;
         const auto original_values = block.values;
         std::optional<UseLists> users;
+        SlpShapes shapes(function, hir_module, definitions, block.id, claimed);
         // A partial tree can claim a wider common subtree before its other
         // consumers are visited. In loops with cheap lane extraction, try
         // the groups that fill more than half a register first.
@@ -37775,9 +37790,8 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             }
             const auto lanes = vector_bits / element_bits;
             if (lanes < 2 || lanes > 8) return;
-            const auto shape = slp_shape(
-                function, hir_module, definitions, block.id, root, claimed);
-            if (shape == "L") return;
+            const auto shape = shapes.name(root);
+            if (!shape) return;
 
             const auto collect = [&](bool distinct, std::vector<ValueId>& roots) {
                 std::vector<ValueId> divisors;
@@ -37792,7 +37806,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                      roots.size() < lanes && (!distinct || matches < 2U * lanes); ++candidate) {
                     if (claimed.contains(candidate->value) ||
                         function.values[candidate->value].type != function.values[root.value].type ||
-                        slp_shape(function, hir_module, definitions, block.id, *candidate, claimed) != shape)
+                        shapes.name(*candidate) != shape)
                         continue;
                     const bool dependent = std::ranges::any_of(roots, [&](ValueId prior) {
                         return depends_on(prior, *candidate) || depends_on(*candidate, prior);
@@ -37888,6 +37902,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                 return;
             }
             claimed.insert(nodes.begin(), nodes.end());
+            shapes.changed();
             users.reset();
             changed = true;
         };

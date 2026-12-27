@@ -62,6 +62,16 @@ struct rows { f32 a, b, c, d, e, f, g, h; };
                         r.e * k, r.f * k, r.g * k, r.h * k };
 }
 
+// Each step reads the previous one twice, so the values form a graph with
+// 2^64 paths.
+static inline f32 step(f32 a, f32 b) { return (a * b + a) * b + b; }
+static inline f32 step8(f32 a, f32 b) {
+    return step(step(step(step(step(step(step(step(a, b), b), b), b), b), b), b), b);
+}
+[[noinline]] global f32 chain(f32 a, f32 b) {
+    return step8(step8(step8(step8(step8(step8(step8(step8(a, b), b), b), b), b), b), b), b);
+}
+
 global i32 test_entry() {
     struct row a = { 1, 2, 3, 4 }, b = { 4, 5, 6, 7 };
     product(&a, &a, &b);
@@ -86,6 +96,7 @@ global i32 test_entry() {
     scale_rows(&wide, &wide, -2);
     if (wide.a != -2 || wide.d != -8 || wide.e != -10 || wide.h != -16) return 9;
     if (squared_length(t) != 509) return 10;
+    if (chain(5, -1) != -1) return 11;
     return 0;
 }
 
