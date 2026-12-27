@@ -58,6 +58,14 @@
     for (uptr i = 0; i < n; ++i) d[i] = (u32)(u8)(a[i] >> 7);
 }
 
+// The same definition feeds a low-byte sum and a shifted halfword.
+[[noinline]] global void two_widths(u8 *d, const u16 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        u32 x = (u32)a[i] + 13u32;
+        d[i] = (u8)(x ^ (x >> 5));
+    }
+}
+
 static i32 check_widths() {
     i32 a[132], expanded[132];
     i16 h[132], diff[132];
@@ -101,6 +109,11 @@ static i32 check_widths() {
         for (uptr i = 0; i < n; ++i) if (diff[i] != (i32)small[i] - (i32)(i8)rgb[i]) return 72;
         middle_byte(dst, src, n);
         for (uptr i = 0; i < n; ++i) if (dst[i] != ((src[i] >> 7) & 255u32)) return 73;
+        two_widths(d, w, n);
+        for (uptr i = 0; i < n; ++i) {
+            u32 x = (u32)w[i] + 13u32;
+            if (d[i] != (u8)(x ^ (x >> 5))) return 74;
+        }
         truncate_words(d, a, n);
         for (uptr i = 0; i < n; ++i) if (d[i] != (u8)a[i]) return 68;
         mix_three(d, rgb, n);
