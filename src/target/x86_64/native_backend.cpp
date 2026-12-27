@@ -14340,8 +14340,9 @@ private:
                      element_bits == 32 || element_bits == 64) &&
                     (!floating || element_bits == 64 ||
                      subtarget_.has_feature(Feature::Avx)) &&
+                    // Only the ordered expansion visits multiple vector registers.
                     (!floating || !floating_reassociation(options_) ||
-                     first_extract.uses.front().mode.bits <= 256);
+                     first_extract.uses.front().mode.bits <= (subtarget_.has_feature(Feature::Avx) ? 256U : 128U));
                 if (first_extract.opcode != Opcode::Vextract ||
                     !supported_shape || !first_lane ||
                     first_lane->high != 0 || first_lane->value != 0 ||

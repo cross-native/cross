@@ -20096,6 +20096,18 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_native_vector_loop_${sse_variant} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;isa.sse2;opt.${sse_level}")
     endforeach()
+    add_test(NAME cross_x86_64_split_reductions
+        COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/split_reductions.x
+                -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-split-reductions
+                -DENTRY=test_entry -DEXPECTED=0
+                "-DCC_FLAGS=-O2;-ffast-math;-mno-avx;-fcheck-machine-writes"
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+    set_tests_properties(cross_x86_64_split_reductions PROPERTIES
+        LABELS "check.runtime;arch.x86_64;backend.native;feature.vector;feature.optimization;isa.sse2;opt.O2")
     foreach(variant IN ITEMS "default;-O3" "sse41;-O2;-march=x86-64-v2"
                              "O0;-O0" "O2;-O2" "Os;-Os" "avx2;-O3;-march=x86-64-v3")
         list(GET variant 0 variant_name)
