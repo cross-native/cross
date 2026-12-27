@@ -1361,6 +1361,20 @@ private:
             case mir::IntrinsicOperation::ByteDistanceSum:
             case mir::IntrinsicOperation::EqualByteCount:
             case mir::IntrinsicOperation::SignedPairProducts:
+            case mir::IntrinsicOperation::SignExtendLow:
+            case mir::IntrinsicOperation::SignExtendHigh:
+            case mir::IntrinsicOperation::ZeroExtendLow:
+            case mir::IntrinsicOperation::ZeroExtendHigh:
+            case mir::IntrinsicOperation::TruncateLanes:
+            case mir::IntrinsicOperation::SaturateSigned:
+            case mir::IntrinsicOperation::SaturateSignedToUnsigned:
+            case mir::IntrinsicOperation::SaturateUnsigned:
+            case mir::IntrinsicOperation::ShiftNarrow:
+            case mir::IntrinsicOperation::RoundShiftNarrow:
+            case mir::IntrinsicOperation::SignedMultiplyHigh:
+            case mir::IntrinsicOperation::UnsignedMultiplyHigh:
+            case mir::IntrinsicOperation::SignedPairSum:
+            case mir::IntrinsicOperation::UnsignedPairSum:
             case mir::IntrinsicOperation::MaskedStore:
             case mir::IntrinsicOperation::PermuteLanes:
             case mir::IntrinsicOperation::SignedAbsoluteDifference:

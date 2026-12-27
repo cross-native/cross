@@ -19,6 +19,7 @@
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_pass.hpp"
 #include "middle/mir_permutation.hpp"
+#include "middle/mir_lane_width.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_slot_liveness.hpp"
 #include "middle/patch_sink.hpp"
@@ -10687,6 +10688,9 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                            type_bits(hir_module, *data.element) == type_bits(hir_module, *mask.element);
                 };
                 if (!valid_store()) fail(value.location, "invalid masked store");
+            } else if (value.kind == ValueKind::Intrinsic && lane_width_intrinsic(value.intrinsic)) {
+                if (!valid_lane_width(function, hir_module, value))
+                    fail(value.location, "invalid packed lane widths");
             } else if (value.kind == ValueKind::Intrinsic &&
                 packed_integer_intrinsic(value.intrinsic)) {
                 const auto& type = hir_module.type(value.type);
@@ -19288,6 +19292,17 @@ Reciprocal choose_reciprocal(UInt128 divisor, unsigned bits,
     }
     return {high, shift};
 }
+
+} // namespace
+
+std::optional<LaneReciprocal> lane_reciprocal(std::uint64_t divisor, unsigned bits) {
+    if (divisor <= 1 || bits > 32) return {};
+    const auto r = choose_reciprocal(UInt128{divisor}, bits, bits);
+    if (bit_width(r.multiplier) > bits) return {};
+    return LaneReciprocal{r.multiplier.low, r.shift};
+}
+
+namespace {
 
 struct ConstantDivision {
     ValueId dividend;

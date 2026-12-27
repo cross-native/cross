@@ -471,6 +471,15 @@ private:
         case Opcode::VectorInsertLane:
         case Opcode::VectorFmla:
         case Opcode::VectorFmls:
+        case Opcode::VectorSadalp:
+        case Opcode::VectorUadalp:
+        case Opcode::VectorSqxtn2:
+        case Opcode::VectorSqxtun2:
+        case Opcode::VectorUqxtn2:
+        case Opcode::VectorShrn2:
+        case Opcode::VectorRshrn2:
+        case Opcode::VectorSmlal2:
+        case Opcode::VectorUmlal2:
         case Opcode::VectorSmlal:
         case Opcode::VectorUmlal:
         case Opcode::VectorSmlsl:

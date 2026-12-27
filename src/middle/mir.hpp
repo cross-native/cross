@@ -217,14 +217,25 @@ enum class IntrinsicOperation : std::uint8_t {
     // Partial reductions. Only the sum of all result lanes modulo
     // 2^32 is defined. A target may partition the inputs differently.
     ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,
+    // Extend one half of a register, or join two registers in order.
+    SignExtendLow, SignExtendHigh, ZeroExtendLow, ZeroExtendHigh,
+    TruncateLanes, SaturateSigned, SaturateSignedToUnsigned, SaturateUnsigned,
+    // The low bits after a logical right shift by integer (1..result bits).
+    // Rounding adds half a unit before the shift.
+    ShiftNarrow, RoundShiftNarrow,
+    SignedMultiplyHigh, UnsignedMultiplyHigh,
+    SignedPairSum, UnsignedPairSum,
     MaskedStore,
     // One or two vectors of the result type. Byte i of integer:integer_high
     // followed by rare->lanes16/24 (low bytes first) selects lane i from the concatenated operands.
     PermuteLanes,
 };
+[[nodiscard]] inline bool lane_width_intrinsic(IntrinsicOperation op) {
+    return op >= IntrinsicOperation::SignExtendLow && op <= IntrinsicOperation::UnsignedPairSum;
+}
 [[nodiscard]] inline bool packed_integer_intrinsic(IntrinsicOperation operation) {
     return operation >= IntrinsicOperation::UnsignedRoundedAverage &&
-           operation <= IntrinsicOperation::SignedPairProducts;
+           operation <= IntrinsicOperation::UnsignedPairSum;
 }
 [[nodiscard]] inline bool floating_intrinsic_operation(IntrinsicOperation operation) {
     return operation == IntrinsicOperation::Sqrt ||

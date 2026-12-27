@@ -6,6 +6,13 @@
 
 namespace cross::mir {
 
+struct LaneReciprocal {
+    std::uint64_t multiplier;
+    unsigned shift;
+};
+
+[[nodiscard]] std::optional<LaneReciprocal> lane_reciprocal(std::uint64_t divisor, unsigned bits);
+
 struct LoopInstructionBudget {
     unsigned growth;
     unsigned fetch;

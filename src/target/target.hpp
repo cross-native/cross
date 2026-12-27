@@ -906,6 +906,14 @@ enum class CostedVectorOperation {
     // Partial reductions. Only the sum of all result lanes modulo
     // 2^32 is defined. A target may partition the inputs differently.
     ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,
+    // Extend one half of a register, or join two registers in order.
+    SignExtendLow, SignExtendHigh, ZeroExtendLow, ZeroExtendHigh,
+    TruncateLanes, SaturateSigned, SaturateSignedToUnsigned, SaturateUnsigned,
+    // The low bits after a logical right shift by an immediate (1..result bits).
+    // Rounding adds half a unit before the shift.
+    ShiftNarrow, RoundShiftNarrow,
+    SignedMultiplyHigh, UnsignedMultiplyHigh,
+    SignedPairSum, UnsignedPairSum,
     MaskedStore,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
@@ -969,6 +977,7 @@ struct VectorOperationCostQuery {
     // remain in the graph and are priced separately.
     enum class Extension { None, Zero, Sign };
     Extension factors{Extension::None};
+    unsigned narrow_shift{};
 };
 
 // Function facts that affect the target's allocation palette before selection.

@@ -35,6 +35,8 @@
 #include "target/x86_64/target.hpp"
 #include "target/x86_64/vector_operations.hpp"
 #include "target/permutation.hpp"
+#include "target/x86_64/lane_width.hpp"
+#include "middle/mir_lane_width.hpp"
 #include "middle/mir_permutation.hpp"
 
 #include "model/model.hpp"
@@ -7582,7 +7584,7 @@ private:
         return source_ && is_floating(hir_, source_->values[value.value].type);
     }
 
-    machine::Operand vector_metadata(hir::TypeId type) const {
+    machine::Operand vector_metadata(hir::TypeId type, std::optional<bool> sign = {}) const {
         const auto& vector = hir_.type(type);
         const auto element = vector.element.value_or(type);
         const auto lane = hir_.type(element).builtin;
@@ -7593,7 +7595,7 @@ private:
                                                            : 0ULL);
         return immediate_operand(
             wide_integer ? 64U : type_bits(hir_, element), flags, machine::i128,
-            !wide_integer && is_signed_integer(hir_, element));
+            !wide_integer && sign.value_or(is_signed_integer(hir_, element)));
     }
 
     // The lanes of a vector each lane of which is a constant: a splat or a
@@ -10957,7 +10959,15 @@ private:
                 return inst;
             }
         }
-        const auto plan = subtarget_.lane_permutation(query);
+        return lower_lane_steps(value, before, query, subtarget_.lane_permutation(query));
+    }
+
+    machine::Instruction lower_lane_steps(const mir::ManagedValue& value,
+                                          std::vector<machine::Instruction>& before,
+                                          const LanePermutation& query,
+                                          const std::optional<PermutationRecipe>& plan) {
+        using I = x86_64::Instruction;
+        const auto out = reg(value.id);
         if (!plan) {
             diagnostics_.error(value.location, "unsupported x86-64 vector permutation");
             return machine::implicit_def(out, value.location);
@@ -10974,12 +10984,15 @@ private:
             const auto result = last ? out : temp();
             inst.defs = {result};
             inst.uses = {regs[step.left]};
-            const bool low_bytes = op == I::Pand || op == I::Vpand;
-            if (byte_mask || low_bytes || op == I::Vpermd) {
-                auto bytes = permutation_bytes<32>(query, step.left);
-                if (low_bytes) {
-                    for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = i % 2 ? 0 : 255;
-                } else if (!byte_mask) {
+            const bool literal_mask = op == I::Pand || op == I::Vpand || step.right == literal_operand;
+            if (byte_mask || literal_mask || op == I::Vpermd) {
+                std::array<std::uint8_t, 32> bytes{};
+                if (literal_mask) {
+                    const auto n = op == I::Pand || op == I::Vpand ? 1U : step.element_bits / 8;
+                    if (n) for (unsigned i = 0; i < bytes.size(); ++i)
+                        bytes[i] = i % (2 * n) < n ? 255 : 0;
+                } else bytes = permutation_bytes<32>(query, step.left);
+                if (op == I::Vpermd) {
                     // VPERMD takes one little-endian dword per lane.
                     for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = i % 4 ? 0 : bytes[i] / 4;
@@ -10996,7 +11009,7 @@ private:
                     before.push_back(std::move(literal));
                 }
                 const auto indices = found->second;
-                if (byte_mask || low_bytes) {
+                if (byte_mask || literal_mask) {
                     inst.uses.push_back(indices);
                     if (byte_mask && !subtarget_.has_feature(Feature::Avx))
                         append_fixed_clobber(inst, "xmm2", machine::i128);
@@ -11770,6 +11783,16 @@ private:
             return instruction;
         }
         if (mir::is_permutation(value)) return lower_permutation(value, before);
+        if (value.kind == ValueKind::Intrinsic && mir::lane_width_intrinsic(value.intrinsic)) {
+            const auto& type = hir_.type(value.type);
+            const auto bits = type_bits(hir_, *type.element);
+            const auto width = type_bits(hir_, value.type);
+            const auto plan = lane_width_steps(subtarget_, {mir::lane_cost(value.intrinsic), bits, width,
+                                                          false, false, false, {}, false, {},
+                                                          static_cast<unsigned>(value.integer)});
+            const mir::LaneMask unused{};
+            return lower_lane_steps(value, before, {bits, false, {unused.data(), static_cast<unsigned>(type.lanes)}}, plan);
+        }
         if (value.kind == ValueKind::Intrinsic && value.intrinsic == mir::IntrinsicOperation::MaskedStore) {
             auto instruction = target_instruction(Opcode::VmaskedStore, value.location);
             for (auto id : value.operands) {
@@ -11990,7 +12013,12 @@ private:
                 // Give Vcast one shape for both sides of that transfer.
                 const bool raw = value.cast == mir::CastOperation::Reinterpret &&
                     is_vector(hir_, value.type) && source.mode == reg(value.id).mode;
-                instruction.operands.push_back(vector_metadata(raw ? value.type : source_type));
+                // A lane may be a bit view. The extension itself carries
+                // the signedness, independently of the input register.
+                std::optional<bool> sign;
+                if (value.cast == mir::CastOperation::SignExtend) sign = true;
+                if (value.cast == mir::CastOperation::ZeroExtend) sign = false;
+                instruction.operands.push_back(vector_metadata(raw ? value.type : source_type, sign));
             }
             if (is_vector(hir_, value.type)) {
                 instruction.operands.push_back(vector_metadata(value.type));

@@ -5,6 +5,7 @@
 #include "target/subtarget.hpp"
 #include "target/x86_64/features.hpp"
 #include "target/x86_64/instructions.hpp"
+#include "target/x86_64/lane_width.hpp"
 
 #include <vector>
 
@@ -97,6 +98,12 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.operation >= O::SignExtendLow && query.operation <= O::UnsignedPairSum) {
+        std::vector<InstructionCostId> result;
+        if (const auto plan = lane_width_steps(subtarget, query))
+            for (const auto& step : plan->steps) result.push_back(step.instruction);
+        return result;
+    }
     if (query.operation == O::InsertFloatLoad) {
         if (query.floating && query.element_bits == 32 && query.vector_bits == 128 &&
             subtarget.has_feature(Feature::Avx)) return {I::Vinsertps};

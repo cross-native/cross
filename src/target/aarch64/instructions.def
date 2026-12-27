@@ -726,7 +726,8 @@ X(VectorUshr, "ushr",
   "rd:v2d, rn:v2d, amount:1..64 | reads=rn writes=rd")
 X(VectorUaddlp, "uaddlp",
   "rd:v8h, rn:v16b | reads=rn writes=rd",
-  "rd:v4s, rn:v8h | reads=rn writes=rd")
+  "rd:v4s, rn:v8h | reads=rn writes=rd",
+  "rd:v2d, rn:v4s | reads=rn writes=rd")
 X(VectorAddp, "addp",
   "rd:v8b, rn:v8b, rm:v8b | reads=rn,rm writes=rd",
   "rd:v16b, rn:v16b, rm:v16b | reads=rn,rm writes=rd",
@@ -975,7 +976,9 @@ X(VectorCmtst, "cmtst",
   "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd",
   "rd:v2d, rn:v2d, rm:v2d | reads=rn,rm writes=rd")
 X(VectorSmull2, "smull2",
-  "rd:v4s, rn:v8h, rm:v8h | reads=rn,rm writes=rd")
+  "rd:v8h, rn:v16b, rm:v16b | reads=rn,rm writes=rd",
+  "rd:v4s, rn:v8h, rm:v8h | reads=rn,rm writes=rd",
+  "rd:v2d, rn:v4s, rm:v4s | reads=rn,rm writes=rd")
 X(VectorSmull, "smull",
   "rd:v8h, rn:v8b, rm:v8b | reads=rn,rm writes=rd",
   "rd:v4s, rn:v4h, rm:v4h | reads=rn,rm writes=rd",
@@ -1094,3 +1097,75 @@ X(VectorRev64, "rev64",
 X(VectorExt, "ext",
   "rd:v8b, rn:v8b, rm:v8b, index:0..7 | reads=rn,rm writes=rd",
   "rd:v16b, rn:v16b, rm:v16b, index:0..15 | reads=rn,rm writes=rd")
+X(VectorSxtl2, "sxtl2",
+  "rd:v8h, rn:v16b | reads=rn writes=rd",
+  "rd:v4s, rn:v8h | reads=rn writes=rd",
+  "rd:v2d, rn:v4s | reads=rn writes=rd")
+X(VectorSaddlp, "saddlp",
+  "rd:v8h, rn:v16b | reads=rn writes=rd",
+  "rd:v4s, rn:v8h | reads=rn writes=rd",
+  "rd:v2d, rn:v4s | reads=rn writes=rd")
+X(VectorSadalp, "sadalp",
+  "rd:v8h, rn:v16b | reads=rd,rn writes=rd",
+  "rd:v4s, rn:v8h | reads=rd,rn writes=rd",
+  "rd:v2d, rn:v4s | reads=rd,rn writes=rd")
+X(VectorSmlal2, "smlal2",
+  "rd:v8h, rn:v16b, rm:v16b | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v8h, rm:v8h | reads=rd,rn,rm writes=rd",
+  "rd:v2d, rn:v4s, rm:v4s | reads=rd,rn,rm writes=rd")
+X(VectorUxtl2, "uxtl2",
+  "rd:v8h, rn:v16b | reads=rn writes=rd",
+  "rd:v4s, rn:v8h | reads=rn writes=rd",
+  "rd:v2d, rn:v4s | reads=rn writes=rd")
+X(VectorUmull2, "umull2",
+  "rd:v8h, rn:v16b, rm:v16b | reads=rn,rm writes=rd",
+  "rd:v4s, rn:v8h, rm:v8h | reads=rn,rm writes=rd",
+  "rd:v2d, rn:v4s, rm:v4s | reads=rn,rm writes=rd")
+X(VectorUadalp, "uadalp",
+  "rd:v8h, rn:v16b | reads=rd,rn writes=rd",
+  "rd:v4s, rn:v8h | reads=rd,rn writes=rd",
+  "rd:v2d, rn:v4s | reads=rd,rn writes=rd")
+X(VectorUmlal2, "umlal2",
+  "rd:v8h, rn:v16b, rm:v16b | reads=rd,rn,rm writes=rd",
+  "rd:v4s, rn:v8h, rm:v8h | reads=rd,rn,rm writes=rd",
+  "rd:v2d, rn:v4s, rm:v4s | reads=rd,rn,rm writes=rd")
+X(VectorSqxtn, "sqxtn",
+  "rd:v8b, rn:v8h | reads=rn writes=rd,fpsr",
+  "rd:v4h, rn:v4s | reads=rn writes=rd,fpsr",
+  "rd:v2s, rn:v2d | reads=rn writes=rd,fpsr")
+X(VectorSqxtun, "sqxtun",
+  "rd:v8b, rn:v8h | reads=rn writes=rd,fpsr",
+  "rd:v4h, rn:v4s | reads=rn writes=rd,fpsr",
+  "rd:v2s, rn:v2d | reads=rn writes=rd,fpsr")
+X(VectorUqxtn, "uqxtn",
+  "rd:v8b, rn:v8h | reads=rn writes=rd,fpsr",
+  "rd:v4h, rn:v4s | reads=rn writes=rd,fpsr",
+  "rd:v2s, rn:v2d | reads=rn writes=rd,fpsr")
+X(VectorShrn, "shrn",
+  "rd:v8b, rn:v8h, amount:1..8 | reads=rn writes=rd",
+  "rd:v4h, rn:v4s, amount:1..16 | reads=rn writes=rd",
+  "rd:v2s, rn:v2d, amount:1..32 | reads=rn writes=rd")
+X(VectorRshrn, "rshrn",
+  "rd:v8b, rn:v8h, amount:1..8 | reads=rn writes=rd",
+  "rd:v4h, rn:v4s, amount:1..16 | reads=rn writes=rd",
+  "rd:v2s, rn:v2d, amount:1..32 | reads=rn writes=rd")
+X(VectorSqxtn2, "sqxtn2",
+  "rd:v16b, rn:v8h | reads=rd,rn writes=rd,fpsr",
+  "rd:v8h, rn:v4s | reads=rd,rn writes=rd,fpsr",
+  "rd:v4s, rn:v2d | reads=rd,rn writes=rd,fpsr")
+X(VectorSqxtun2, "sqxtun2",
+  "rd:v16b, rn:v8h | reads=rd,rn writes=rd,fpsr",
+  "rd:v8h, rn:v4s | reads=rd,rn writes=rd,fpsr",
+  "rd:v4s, rn:v2d | reads=rd,rn writes=rd,fpsr")
+X(VectorUqxtn2, "uqxtn2",
+  "rd:v16b, rn:v8h | reads=rd,rn writes=rd,fpsr",
+  "rd:v8h, rn:v4s | reads=rd,rn writes=rd,fpsr",
+  "rd:v4s, rn:v2d | reads=rd,rn writes=rd,fpsr")
+X(VectorShrn2, "shrn2",
+  "rd:v16b, rn:v8h, amount:1..8 | reads=rd,rn writes=rd",
+  "rd:v8h, rn:v4s, amount:1..16 | reads=rd,rn writes=rd",
+  "rd:v4s, rn:v2d, amount:1..32 | reads=rd,rn writes=rd")
+X(VectorRshrn2, "rshrn2",
+  "rd:v16b, rn:v8h, amount:1..8 | reads=rd,rn writes=rd",
+  "rd:v8h, rn:v4s, amount:1..16 | reads=rd,rn writes=rd",
+  "rd:v4s, rn:v2d, amount:1..32 | reads=rd,rn writes=rd")

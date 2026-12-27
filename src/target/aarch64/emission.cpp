@@ -114,8 +114,9 @@ private:
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
             "fmla", "fmls", "ld1", "ld1r", "cmtst", "mla", "mls",
             "smull", "umull", "smlal", "umlal", "smlsl", "umlsl", "uminv", "umaxv", "sminv", "smaxv",
-            "smull2",
-            "uaddlp",
+            "smull2", "umull2", "smlal2", "umlal2", "uxtl2", "sxtl2",
+            "uaddlp", "saddlp", "sadalp", "uadalp", "shrn", "shrn2", "rshrn", "rshrn2",
+            "sqxtn", "sqxtn2", "sqxtun", "sqxtun2", "uqxtn", "uqxtn2",
             "urhadd", "uqadd", "sabd", "uabd",
             "uminp", "sminp", "smaxp", "umin", "umax", "smin", "smax"};
         if (std::find(std::begin(vector_first_def), std::end(vector_first_def), mnemonic) !=
@@ -915,21 +916,41 @@ private:
                   ", #" + std::to_string(immediate_at(instruction, 1)));
             return;
         case Opcode::VectorUxtl: resize("uxtl", -3); return;
-        case Opcode::VectorSmull2:
-            line("smull2 " + vector(instruction.defs.front(), 5) + ", " +
-                 vector(register_at(instruction, 0), 3) + ", " + vector(register_at(instruction, 1), 3));
-            return;
-        case Opcode::VectorSmull: case Opcode::VectorUmull:
-        case Opcode::VectorSmlal: case Opcode::VectorUmlal:
-        case Opcode::VectorSmlsl: case Opcode::VectorUmlsl: {
-            const bool product = opcode == Opcode::VectorSmull || opcode == Opcode::VectorUmull;
-            const unsigned first = product ? 0 : 1;
-            const auto arrangement = immediate_at(instruction, first + 2);
+        case Opcode::VectorSxtl2: resize("sxtl2", -2); return;
+        case Opcode::VectorUxtl2: resize("uxtl2", -2); return;
+        case Opcode::VectorSaddlp: resize("saddlp", -2); return;
+        case Opcode::VectorSadalp: case Opcode::VectorUadalp:
+        case Opcode::VectorSqxtn: case Opcode::VectorSqxtn2:
+        case Opcode::VectorSqxtun: case Opcode::VectorSqxtun2:
+        case Opcode::VectorUqxtn: case Opcode::VectorUqxtn2:
+        case Opcode::VectorShrn: case Opcode::VectorShrn2:
+        case Opcode::VectorRshrn: case Opcode::VectorRshrn2: {
             const auto name = opcode_name(instruction.opcode);
+            const bool add = opcode == Opcode::VectorSadalp || opcode == Opcode::VectorUadalp;
+            const bool upper = name.ends_with('2');
+            const auto from = add || upper ? 1U : 0U;
+            const auto layout = immediate_at(instruction, from + 1);
+            auto text = std::string(name.substr(name.rfind('.') + 1)) + ' ' +
+                        vector(instruction.defs.front(), layout - (!add && !upper)) + ", " +
+                        vector(register_at(instruction, from), add ? layout - 2 : layout + 2);
+            if (instruction.operands.size() > from + 2)
+                text += ", #" + std::to_string(immediate_at(instruction, from + 2));
+            line(text);
+            return;
+        }
+        case Opcode::VectorSmull: case Opcode::VectorUmull:
+        case Opcode::VectorSmull2: case Opcode::VectorUmull2:
+        case Opcode::VectorSmlal: case Opcode::VectorUmlal:
+        case Opcode::VectorSmlal2: case Opcode::VectorUmlal2:
+        case Opcode::VectorSmlsl: case Opcode::VectorUmlsl: {
+            const auto name = opcode_name(instruction.opcode);
+            const auto first = instruction.operands.size() - 3;
+            const auto arrangement = immediate_at(instruction, first + 2);
+            const auto source = arrangement - (name.ends_with('2') ? 2 : 3);
             line(std::string(name.substr(name.rfind('.') + 1)) + ' ' +
                  vector(instruction.defs.front(), arrangement) + ", " +
-                 vector(register_at(instruction, first), arrangement - 3) + ", " +
-                 vector(register_at(instruction, first + 1), arrangement - 3));
+                 vector(register_at(instruction, first), source) + ", " +
+                 vector(register_at(instruction, first + 1), source));
             return;
         }
         case Opcode::VectorSxtl: resize("sxtl", -3); return;

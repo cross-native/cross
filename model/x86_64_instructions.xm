@@ -11514,6 +11514,84 @@ instruction "vpmuldq.4" {
     writes = ["dst"];
 }
 
+instruction "vpmuludq" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vpmuludq.2" {
+    architecture = "x86-64";
+    mnemonic = "vpmuludq";
+    operands = ["dst:ymm", "op1:ymm", "op2:ymm"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vpmuludq.3" {
+    architecture = "x86-64";
+    mnemonic = "vpmuludq";
+    operands = ["dst:xmm", "op1:xmm", "op2:mem128"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["op1", "memory"];
+    writes = ["dst"];
+}
+
+instruction "vpmuludq.4" {
+    architecture = "x86-64";
+    mnemonic = "vpmuludq";
+    operands = ["dst:ymm", "op1:ymm", "op2:mem256"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["op1", "memory"];
+    writes = ["dst"];
+}
+
+instruction "vpminud" {
+    architecture = "x86-64";
+    operands = ["dst:xmm", "op1:xmm", "op2:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vpminud.2" {
+    architecture = "x86-64";
+    mnemonic = "vpminud";
+    operands = ["dst:ymm", "op1:ymm", "op2:ymm"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
+instruction "vpminud.3" {
+    architecture = "x86-64";
+    mnemonic = "vpminud";
+    operands = ["dst:xmm", "op1:xmm", "op2:mem128"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["op1", "memory"];
+    writes = ["dst"];
+}
+
+instruction "vpminud.4" {
+    architecture = "x86-64";
+    mnemonic = "vpminud";
+    operands = ["dst:ymm", "op1:ymm", "op2:mem256"];
+    encoding = "forms";
+    features = ["avx2"];
+    reads = ["op1", "memory"];
+    writes = ["dst"];
+}
+
 instruction "vsubps.3" {
     architecture = "x86-64";
     mnemonic = "vsubps";

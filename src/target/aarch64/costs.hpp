@@ -276,6 +276,29 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         if (query.operation == O::PackSignedToFloat && query.vector_bits == 128)
             return {I::VectorDup, I::VectorIns, I::VectorIns, I::VectorIns, I::VectorScvtf};
     }
+    if (!query.floating && query.vector_bits == 128) {
+        switch (query.operation) {
+        case O::SignExtendLow: return {I::VectorSxtl};
+        case O::SignExtendHigh: return {I::VectorSxtl2};
+        case O::ZeroExtendLow: return {I::VectorUxtl};
+        case O::ZeroExtendHigh: return {I::VectorUxtl2};
+        case O::TruncateLanes: return {I::VectorUzp1};
+        case O::SaturateSigned: return {I::VectorSqxtn, I::VectorSqxtn2};
+        case O::SaturateSignedToUnsigned: return {I::VectorSqxtun, I::VectorSqxtun2};
+        case O::SaturateUnsigned: return {I::VectorUqxtn, I::VectorUqxtn2};
+        case O::ShiftNarrow: return {I::VectorShrn, I::VectorShrn2};
+        case O::RoundShiftNarrow: return {I::VectorRshrn, I::VectorRshrn2};
+        case O::SignedPairSum: return {I::VectorSaddlp};
+        case O::UnsignedPairSum: return {I::VectorUaddlp};
+        case O::SignedMultiplyHigh:
+            if (query.element_bits <= 32) return {I::VectorSmull, I::VectorSmull2, I::VectorUzp2};
+            return {};
+        case O::UnsignedMultiplyHigh:
+            if (query.element_bits <= 32) return {I::VectorUmull, I::VectorUmull2, I::VectorUzp2};
+            return {};
+        default: break;
+        }
+    }
     if (query.operation == O::WideningMultiply || query.operation == O::WideningMultiplyAdd ||
         query.operation == O::WideningMultiplySubtract) {
         if (query.vector_bits != 128 || query.floating || query.element_bits < 16) return {};

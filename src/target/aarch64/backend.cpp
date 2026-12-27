@@ -434,6 +434,15 @@ protected:
             case Opcode::VectorInsertLane:
             case Opcode::VectorFmla:
             case Opcode::VectorFmls:
+            case Opcode::VectorSadalp:
+            case Opcode::VectorUadalp:
+            case Opcode::VectorSqxtn2:
+            case Opcode::VectorSqxtun2:
+            case Opcode::VectorUqxtn2:
+            case Opcode::VectorShrn2:
+            case Opcode::VectorRshrn2:
+            case Opcode::VectorSmlal2:
+            case Opcode::VectorUmlal2:
             case Opcode::VectorSmlal:
             case Opcode::VectorUmlal:
             case Opcode::VectorSmlsl:
@@ -578,11 +587,15 @@ private:
             for (unsigned j = 1; j < instruction.defs.size(); ++j)
                 for (unsigned k = 0; k < j; ++k)
                     result.distinct.emplace_back(instruction.defs[j], instruction.defs[k]);
-        } else if (opcode == Opcode::VectorInsertLane || opcode == Opcode::Bfi) {
+        } else if (opcode == Opcode::VectorInsertLane || opcode == Opcode::Bfi ||
+                   opcode == Opcode::VectorSadalp || opcode == Opcode::VectorUadalp ||
+                   opcode == Opcode::VectorSqxtn2 || opcode == Opcode::VectorSqxtun2 ||
+                   opcode == Opcode::VectorUqxtn2 || opcode == Opcode::VectorShrn2 || opcode == Opcode::VectorRshrn2) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);
         } else if (opcode == Opcode::VectorFmla || opcode == Opcode::VectorFmls ||
                    opcode == Opcode::VectorMla || opcode == Opcode::VectorMls ||
                    opcode == Opcode::VectorSmlal || opcode == Opcode::VectorUmlal ||
+                   opcode == Opcode::VectorSmlal2 || opcode == Opcode::VectorUmlal2 ||
                    opcode == Opcode::VectorSmlsl || opcode == Opcode::VectorUmlsl ||
                    opcode == Opcode::VectorFmlaElement || opcode == Opcode::VectorFmlsElement) {
             result.distinct.emplace_back(instruction.defs.front(), instruction.uses[1]);

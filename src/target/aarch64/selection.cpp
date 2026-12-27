@@ -735,6 +735,7 @@ private:
     struct WideningProduct {
         mir::ValueId left, right;
         bool sign;
+        bool high{};
     };
 
     std::optional<WideningProduct> widening_product(const mir::ManagedValue& item) const {
@@ -745,6 +746,15 @@ private:
         if (!shape || shape->floating || shape->bits != 128) return {};
         const auto& left = value(item.operands[0]);
         const auto& right = value(item.operands[1]);
+        using I = mir::IntrinsicOperation;
+        if (left.kind == mir::ValueKind::Intrinsic && right.kind == mir::ValueKind::Intrinsic &&
+            left.intrinsic == right.intrinsic && left.intrinsic >= I::SignExtendLow &&
+            left.intrinsic <= I::ZeroExtendHigh) {
+            const auto op = left.intrinsic;
+            return WideningProduct{left.operands[0], right.operands[0],
+                                    op == I::SignExtendLow || op == I::SignExtendHigh,
+                                    op == I::SignExtendHigh || op == I::ZeroExtendHigh};
+        }
         if (left.kind != mir::ValueKind::Cast || right.kind != mir::ValueKind::Cast ||
             left.cast != right.cast || (left.cast != mir::CastOperation::SignExtend &&
             left.cast != mir::CastOperation::ZeroExtend)) return {};
@@ -1033,7 +1043,8 @@ private:
         return options_.machine_combine && !carry_steps_.steps.contains(id.value) &&
                !carry_steps_.suppressed.contains(id.value) &&
                (item.kind == mir::ValueKind::Binary || item.kind == mir::ValueKind::Unary ||
-                item.kind == mir::ValueKind::Cast || low_floating_lane(id)) &&
+                item.kind == mir::ValueKind::Cast || low_floating_lane(id) ||
+                (item.kind == mir::ValueKind::Intrinsic && mir::lane_width_intrinsic(item.intrinsic))) &&
                read_only_here(id, user) &&
                !mir::traps_in_place(item, *source_, hir_, options_.floating_environment);
     }
@@ -1456,8 +1467,13 @@ private:
             }
             for (const auto side : {item.operands[1], item.operands[0]}) {
                 if (side == item.operands[0] && item.binary == BinaryOperation::Subtract) break;
-                if (binary_is(side, BinaryOperation::Multiply) && foldable(side, item) &&
-                    (shape->floating || shape->element_bits <= 32 || widening_product(value(side)))) return side;
+                if (!foldable(side, item)) continue;
+                const auto& term = value(side);
+                if (item.binary == BinaryOperation::Add && term.kind == mir::ValueKind::Intrinsic &&
+                    (term.intrinsic == mir::IntrinsicOperation::SignedPairSum ||
+                     term.intrinsic == mir::IntrinsicOperation::UnsignedPairSum)) return side;
+                if (binary_is(side, BinaryOperation::Multiply) &&
+                    (shape->floating || shape->element_bits <= 32 || widening_product(term))) return side;
             }
             return std::nullopt;
         }
@@ -3376,6 +3392,46 @@ private:
         define(Opcode::VectorDup, to, {constant(bits, bits_value)}, {shape.arrangement()});
     }
 
+    void lower_lane_width(const mir::ManagedValue& item) {
+        using I = mir::IntrinsicOperation;
+        const auto op = item.intrinsic;
+        const auto shape = *shape_of(item.id);
+        const auto layout = shape.arrangement();
+        const auto to = reg(item.id), a = reg(item.operands.front()), b = reg(item.operands.back());
+        Opcode low, high;
+        switch (op) {
+        case I::SignExtendLow: define(Opcode::VectorSxtl, to, {a}, {layout}); return;
+        case I::SignExtendHigh: define(Opcode::VectorSxtl2, to, {a}, {layout}); return;
+        case I::ZeroExtendLow: define(Opcode::VectorUxtl, to, {a}, {layout}); return;
+        case I::ZeroExtendHigh: define(Opcode::VectorUxtl2, to, {a}, {layout}); return;
+        case I::TruncateLanes: define(Opcode::VectorUzp1, to, {a, b}, {layout}); return;
+        case I::SignedPairSum: define(Opcode::VectorSaddlp, to, {a}, {layout}); return;
+        case I::UnsignedPairSum: define(Opcode::VectorUaddlp, to, {a}, {layout}); return;
+        case I::SignedMultiplyHigh: case I::UnsignedMultiplyHigh: {
+            const bool sign = op == I::SignedMultiplyHigh;
+            const auto x = compute_floating(sign ? Opcode::VectorSmull : Opcode::VectorUmull,
+                                            128, {a, b}, {layout + 2});
+            const auto y = compute_floating(sign ? Opcode::VectorSmull2 : Opcode::VectorUmull2,
+                                            128, {a, b}, {layout + 2});
+            define(Opcode::VectorUzp2, to, {x, y}, {layout});
+            return;
+        }
+        case I::SaturateSigned: low = Opcode::VectorSqxtn; high = Opcode::VectorSqxtn2; break;
+        case I::SaturateUnsigned: low = Opcode::VectorUqxtn; high = Opcode::VectorUqxtn2; break;
+        case I::SaturateSignedToUnsigned: low = Opcode::VectorSqxtun; high = Opcode::VectorSqxtun2; break;
+        case I::ShiftNarrow: low = Opcode::VectorShrn; high = Opcode::VectorShrn2; break;
+        case I::RoundShiftNarrow: low = Opcode::VectorRshrn; high = Opcode::VectorRshrn2; break;
+        default: std::abort();
+        }
+        if (item.integer) {
+            const auto first = compute_floating(low, 128, {a}, {layout, item.integer});
+            define(high, to, {first, b}, {layout, item.integer});
+        } else {
+            const auto first = compute_floating(low, 128, {a}, {layout});
+            define(high, to, {first, b}, {layout});
+        }
+    }
+
     void lower_vector(const mir::ManagedValue& item) {
         using mir::ValueKind;
         switch (item.kind) {
@@ -3388,6 +3444,7 @@ private:
         case ValueKind::Select: lower_vector_select(item); return;
         case ValueKind::Intrinsic:
             if (mir::is_permutation(item)) return lower_permutation(item);
+            if (mir::lane_width_intrinsic(item.intrinsic)) return lower_lane_width(item);
             if (mir::packed_integer_intrinsic(item.intrinsic)) {
                 using I = mir::IntrinsicOperation;
                 if (item.intrinsic == I::ByteSum || item.intrinsic == I::ByteDistanceSum ||
@@ -3411,7 +3468,7 @@ private:
                     const auto x = reg(item.operands[0]), y = reg(item.operands[1]);
                     const auto words = VectorShape{128, 32, 4}.arrangement();
                     const auto low = compute_floating(Opcode::VectorSmull, 128, {x, y}, {words});
-                    const auto high = compute_floating(Opcode::VectorSmull2, 128, {x, y}, {});
+                    const auto high = compute_floating(Opcode::VectorSmull2, 128, {x, y}, {words});
                     if (item.intrinsic == I::SignedPairProducts) {
                         define(Opcode::VectorAddp, reg(item.id), {low, high}, {words});
                         return;
@@ -4198,7 +4255,9 @@ private:
             }
         }
         if (const auto wide = widening_product(item)) {
-            define(wide->sign ? Opcode::VectorSmull : Opcode::VectorUmull, to,
+            const auto op = wide->high ? (wide->sign ? Opcode::VectorSmull2 : Opcode::VectorUmull2)
+                                       : (wide->sign ? Opcode::VectorSmull : Opcode::VectorUmull);
+            define(op, to,
                    {reg(wide->left), reg(wide->right)}, {arrangement});
             return;
         }
@@ -4206,8 +4265,23 @@ private:
             if (!folded_.contains(side.value)) continue;
             const auto& product = value(side);
             const auto other = side == right ? left : right;
+            if (product.kind == mir::ValueKind::Intrinsic &&
+                (product.intrinsic == mir::IntrinsicOperation::SignedPairSum ||
+                 product.intrinsic == mir::IntrinsicOperation::UnsignedPairSum)) {
+                define(product.intrinsic == mir::IntrinsicOperation::SignedPairSum
+                           ? Opcode::VectorSadalp : Opcode::VectorUadalp,
+                       to, {reg(other), reg(product.operands[0])}, {arrangement});
+                return;
+            }
             if (const auto wide = widening_product(product)) {
-                const auto opcode = item.binary == BinaryOperation::Add
+                if (wide->high && item.binary == BinaryOperation::Subtract) {
+                    const auto term = compute_floating(wide->sign ? Opcode::VectorSmull2 : Opcode::VectorUmull2,
+                                                       128, {reg(wide->left), reg(wide->right)}, {arrangement});
+                    define(Opcode::VectorSub, to, {reg(other), term}, {arrangement});
+                    return;
+                }
+                const auto opcode = wide->high ? (wide->sign ? Opcode::VectorSmlal2 : Opcode::VectorUmlal2)
+                    : item.binary == BinaryOperation::Add
                     ? (wide->sign ? Opcode::VectorSmlal : Opcode::VectorUmlal)
                     : (wide->sign ? Opcode::VectorSmlsl : Opcode::VectorUmlsl);
                 define(opcode, to, {reg(other), reg(wide->left), reg(wide->right)}, {arrangement});
