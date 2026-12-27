@@ -292,9 +292,10 @@ profile "board" { inherits = "n64"; abi = "board-calls"; }
 `-ffixed-x18` reserves both `x18` and `w18` on AArch64. Reservations
 add to `reserved_registers` in the profile and function ABI. Fixed ABI
 locations and explicit register operands still apply. On x86-64, private
-argument and result register selection skips reserved storage. An unknown register
-or an instruction needing a reserved temporary with no alternative is
-an error. MIPS can use other general registers for expansion.
+argument and result register selection skips reserved storage. MIPS keeps
+the registered ABI when a private layout would use a reserved register.
+An unknown register or an instruction needing a reserved temporary with no
+alternative is an error. MIPS can use other general registers for expansion.
 
 | Option | Default | Effect |
 | --- | --- | --- |

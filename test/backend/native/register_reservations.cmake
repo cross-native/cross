@@ -193,6 +193,21 @@ elseif(TEST_ARCH STREQUAL "mips")
         message(FATAL_ERROR "MIPS could not replace a reserved staging register: ${errors}")
     endif()
 
+    # A fifth word needs t0 under the private ABI and a stack slot under o32.
+    file(WRITE "${OUTPUT}/fixed_private.x" [=[
+[[noinline]] static u32 fifth(u32 a, u32 b, u32 c, u32 d, u32 e) {
+    return a + b * c + d * e;
+}
+global u32 wrapper(u32 x) { return fifth(x, x+1, x+2, x+3, x+4) + 11; }
+]=])
+    execute_process(COMMAND "${CC}" -target mips-unknown-elf -march=mips32r2 -mabi=o32
+                    -O2 -fprivate-abi -ffixed-t0 -fcheck-machine-writes
+                    -S "${OUTPUT}/fixed_private.x" -o -
+                    RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE errors)
+    if(NOT status EQUAL 0 OR assembly MATCHES "[$]t0")
+        message(FATAL_ERROR "private arguments used reserved t0: ${errors}")
+    endif()
+
     # A reserved FR=0 register still names its pair in a save: an o32 entry that
     # calls a function preserving no FPR saves each even/odd pair as a doubleword,
     # also the pair whose even register is outside the palette.

@@ -1653,7 +1653,7 @@ void unpreserve_planned(const hir::Function& entity, const native::RegisterFile&
     }
 }
 
-std::optional<ManagedSignatureLayout> classify_managed_interface(
+static std::optional<ManagedSignatureLayout> base_interface(
     const hir::Module& module, const hir::Function& entity,
     const Subtarget& subtarget, const AbiEntry& abi) {
     if (!entity.naked && hir::manual_interface(entity)) {
@@ -1680,8 +1680,15 @@ std::optional<ManagedSignatureLayout> classify_managed_interface(
                                       subtarget.enabled_features())
         : classify_signature(abi, arguments, results, subtarget.enabled_features());
     if (!classified) return std::nullopt;
-    apply_dynamic_plan(module, entity, classified.layout);
     return ManagedSignatureLayout{std::move(classified.layout), {}};
+}
+
+std::optional<ManagedSignatureLayout> classify_managed_interface(
+    const hir::Module& module, const hir::Function& entity,
+    const Subtarget& subtarget, const AbiEntry& abi) {
+    auto layout = base_interface(module, entity, subtarget, abi);
+    if (layout) apply_dynamic_plan(module, entity, *layout);
+    return layout;
 }
 
 bool managed_fully_custom(const hir::Module& module, const hir::Function& entity) {
@@ -1713,9 +1720,16 @@ const AbiEntry* managed_abi_model(const hir::Module& module,
             // channels) before committing, using the same model and
             // resolved ISA facts at caller and callee. An abicalls call
             // needs $t9 for the callee's address.
-            const auto layout = classify_managed_interface(module, function, subtarget, abi);
-            if (layout && (pic_model(subtarget, options) == PicModel::None ||
-                           !layout_uses_register(*layout, "t9"))) {
+            // Always test the unmodified layout. Reassigning its arguments
+            // later must not change which base ABI a direct call uses.
+            const auto layout = base_interface(module, function, subtarget, abi);
+            if (!layout) break;
+            const auto used = [&](const auto& name) { return layout_uses_register(*layout, name); };
+            if (std::ranges::any_of(options.fixed_registers, used) ||
+                std::ranges::any_of(options.reserved_registers, used) ||
+                std::ranges::any_of(compilation.reserved_registers, used) ||
+                std::ranges::any_of(abi.reserved_registers, used)) break;
+            if (pic_model(subtarget, options) == PicModel::None || !used("t9")) {
                 return &abi;
             }
             break;
