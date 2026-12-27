@@ -23265,6 +23265,15 @@ private:
             pic_ != PicModel::None, physical_register_id);
         unpreserve_planned(entity, state.file, function, own,
                            hir_.address_bits == 32);
+        // Custom saves have already been selected. Even caller-saved
+        // registers need a save unless the contract permits writing them.
+        if (managed_fully_custom(hir_, entity)) {
+            const auto writable = manual_writes(subtarget_, hir_, entity);
+            for (const auto& unit : state.file.units) {
+                const auto id = unit.id.value;
+                if (id < writable.size() && !writable.test(id)) own.preserved_bits[id] = unit.bits;
+            }
+        }
         const auto units = state.file.units.size();
         native::DenseSet assigned(units);
         native::DenseSet saved(units);
@@ -23303,15 +23312,18 @@ private:
                 });
             }
             for (const auto candidate : order) {
-                const bool preserves =
-                    own.preserved_bits[candidate.first] != 0;
-                if ((preserves &&
-                     !saved.contains(save_register_identity(
-                         {candidate.first}).value)) ||
-                    (exact && !preserves &&
-                     !changed.contains(candidate.first))) {
-                    continue;
+                bool preserves = false;
+                bool allowed = true;
+                for (unsigned i = 0; i < candidate.count; ++i) {
+                    const auto unit = static_cast<std::uint32_t>(candidate.first + i);
+                    if (own.preserved_bits[unit]) {
+                        preserves = true;
+                        if (!saved.contains(save_register_identity({unit}).value)) allowed = false;
+                    } else if (exact && !changed.contains(unit)) {
+                        allowed = false;
+                    }
                 }
+                if (!allowed) continue;
                 if (preserves) {
                     state.file.insert_units(state.preserved, candidate);
                 }
