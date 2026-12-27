@@ -56,15 +56,30 @@ Position-independent code and thread-local storage are unavailable.
 
 `aapcs` describes core argument registers r0–r3 and results in r0 or
 r0–r1. `aapcs_vfp` adds overlapping single and double register banks for
-nonvariadic functions. The model cannot express filling holes left by
-double-register alignment. The `x` model keeps core arguments and allows
-record results of up to four words. All three preserve r9 and allow calls
-to clobber r12.
+nonvariadic functions. Up to four homogeneous floating members can
+travel in these registers. The sequence `f32, f64, f32` uses s0, d1 and
+s1, in that order. An argument that does not fit goes entirely on the
+stack and closes the floating register bank. Variadic functions use the
+base convention for fixed arguments, unnamed arguments and results.
+A record may occupy both core registers and the stack if no earlier
+argument needed stack space.
+
+The `x` ABI keeps core arguments across all four CPUs and returns
+records of up to four words in r0–r3. All three conventions preserve
+r9 and allow calls to clobber r12. As a Cross extension, 128-bit
+integers can travel in four words, with results in r0–r3.
 
 The compiler uses scalar VFP instructions for `f32` and `f64` when the CPU
 has VFPv2 or VFPv3-D16. With `aapcs`, the arguments and results still
 travel in core registers or on the stack. Without VFP the compiler
 expands floating-point operations into integer code without helper calls.
+
+ARMv6K and ARMv7-A provide atomic operations on 8-, 16-, 32- and 64-bit
+objects. An atomic update uses an exclusive load and store. Ordered
+accesses use the ARMv6 CP15 barrier or ARMv7 `dmb`. Earlier CPUs reject
+atomic operations except for signal fences. Use `-g` for DWARF
+debugging information and `-fasynchronous-unwind-tables` for call-frame
+information.
 
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
 to inspect an [A32 encoding](models.md#arm-instructions). The architecture

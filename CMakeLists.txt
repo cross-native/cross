@@ -10147,6 +10147,15 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/interop")
     set_tests_properties(cross_arm_interop PROPERTIES SKIP_RETURN_CODE 77
         LABELS "arch.arm;isa.a32;abi.aapcs;abi.aapcs_vfp;feature.abi;feature.records;check.runtime")
+    foreach(case armv6k-O0 armv7-O2 armv7-Os)
+        string(REGEX MATCH "^(.*)-(O.)$" match "${case}")
+        add_test(NAME cross_arm_programs_${case}
+            COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    ${CMAKE_MATCH_1} x ${CMAKE_MATCH_2} "${CMAKE_CURRENT_BINARY_DIR}/arm/programs/${case}")
+        set_tests_properties(cross_arm_programs_${case} PROPERTIES SKIP_RETURN_CODE 77 PROCESSORS 4
+            LABELS "arch.arm;isa.a32;check.runtime;endian.little;backend.native;feature.optimization;feature.codegen")
+    endforeach()
     add_test(NAME cross_arm_encodings
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/arm_forms.py" $<TARGET_FILE:cross_as>
                 "${CMAKE_SOURCE_DIR}/model/arm_instructions.xm"

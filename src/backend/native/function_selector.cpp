@@ -743,7 +743,14 @@ void FunctionSelector::lower_builtin(const mir::ManagedValue& item) {
         if (const auto unit = facts_.unit(name)) instruction.uses.push_back(hard_register(*unit, word_bits_));
     }
     for (const auto name : form.implicit_writes) {
-        if (const auto unit = facts_.unit(name)) instruction.clobbers.push_back(hard_register(*unit, word_bits_));
+        if (const auto unit = facts_.unit(name)) {
+            const auto effect = hard_register(*unit, word_bits_);
+            // A status register that the instruction reads and updates
+            // is a fixed result. A clobber must be disjoint from inputs.
+            if (std::ranges::find(instruction.uses, effect) != instruction.uses.end())
+                instruction.defs.push_back(effect);
+            else instruction.clobbers.push_back(effect);
+        }
     }
     if (form.control == InstructionControlEffect::RawReturn) {
         const auto& entity = hir_.function(source_->source);
@@ -1656,12 +1663,28 @@ void FunctionSelector::lower_variadic_state(const mir::ManagedValue& item) {
     machine::StackSlotId slot;
     auto offset = resolved.offset;
     if (resolved.base == VariadicStateBase::IncomingArguments) {
+        // Exhausting a register bank closes its cursor. Later named
+        // arguments can still extend the stack beyond that position.
+        if (abi_->variadic_home_base < 0 && offset >= 0 &&
+            abi_->variadic_states[item.variadic_state.value].kind == AbiVariadicStateKind::CursorAddress)
+            offset = std::max(offset, static_cast<std::int64_t>(layout_->call.variadic_stack_offset));
         if (offset < 0) {
-            unsupported(item.location, "variadic home areas below the incoming arguments");
-            return;
+            if (offset < abi_->variadic_home_base || abi_->variadic_home_bank.empty() ||
+                !abi_->variadic_save_banks.empty()) {
+                unsupported(item.location, "this variadic home area below the incoming arguments");
+                return;
+            }
+            if (!variadic_save_) {
+                variadic_save_ = temporary_slot(static_cast<unsigned>(-abi_->variadic_home_base),
+                    abi_->stack_alignment, "$variadic.home", item.location);
+                result_.function.stack_slots[variadic_save_->value].kind = machine::StackSlotKind::IncomingArgument;
+            }
+            slot = *variadic_save_;
+            offset -= abi_->variadic_home_base;
+        } else {
+            slot = incoming_slot(static_cast<std::uint32_t>(offset), word_bits_ / 8U, item.location);
+            offset = 0;
         }
-        slot = incoming_slot(static_cast<std::uint32_t>(offset), word_bits_ / 8U, item.location);
-        offset = 0;
     } else {
         if (!variadic_save_) {
             variadic_save_ = temporary_slot(
@@ -1679,12 +1702,16 @@ void FunctionSelector::lower_variadic_state(const mir::ManagedValue& item) {
 void FunctionSelector::save_variadic_registers(const hir::Function& entity) {
     if (!variadic_save_) return;
     std::vector<Instruction> saves;
-    for (const auto& name : abi_->variadic_save_banks) {
+    const auto home = result_.function.stack_slots[variadic_save_->value].kind ==
+                      machine::StackSlotKind::IncomingArgument;
+    const auto banks = home ? std::span<const std::string>(&abi_->variadic_home_bank, 1) :
+                              std::span<const std::string>(abi_->variadic_save_banks);
+    for (const auto& name : banks) {
         const auto bank = std::find_if(abi_->banks.begin(), abi_->banks.end(),
             [&](const AbiRegisterBank& candidate) { return candidate.canonical_name == name; });
         if (bank == abi_->banks.end()) continue;
         const auto bytes = bank->register_bits / 8U;
-        const auto base = variadic_save_bank_offset(*abi_, name);
+        const auto base = home ? 0 : variadic_save_bank_offset(*abi_, name);
         for (std::size_t index = 0; index < bank->arguments.size(); ++index) {
             const auto physical = facts_.unit(bank->arguments[index]);
             if (!physical) {

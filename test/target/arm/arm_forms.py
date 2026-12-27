@@ -43,6 +43,8 @@ def forms(table):
 
 
 def example(rng, name, types):
+    if name == "ret":
+        return "bx lr"
     mnemonic = name.split("/")[0]
     op, dot, suffix = mnemonic.partition(".")
     cond = (

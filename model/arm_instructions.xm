@@ -11,7 +11,6 @@ instruction "and/reg" {
     encoding = "cc:4 000 0000 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "and/imm" {
@@ -51,7 +50,6 @@ instruction "eor/reg" {
     encoding = "cc:4 000 0001 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "eor/imm" {
@@ -91,7 +89,6 @@ instruction "sub/reg" {
     encoding = "cc:4 000 0010 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "sub/imm" {
@@ -131,7 +128,6 @@ instruction "rsb/reg" {
     encoding = "cc:4 000 0011 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "rsb/imm" {
@@ -171,7 +167,6 @@ instruction "add/reg" {
     encoding = "cc:4 000 0100 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "add/imm" {
@@ -411,7 +406,6 @@ instruction "orr/reg" {
     encoding = "cc:4 000 1100 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "orr/imm" {
@@ -451,7 +445,6 @@ instruction "mov/reg" {
     encoding = "cc:4 000 1101 0 0000 rd:4 sh:8 rm:4";
     reads = ["apsr", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "mov/imm" {
@@ -491,7 +484,6 @@ instruction "bic/reg" {
     encoding = "cc:4 000 1110 0 rn:4 rd:4 sh:8 rm:4";
     reads = ["apsr", "rn", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "bic/imm" {
@@ -531,7 +523,6 @@ instruction "mvn/reg" {
     encoding = "cc:4 000 1111 0 0000 rd:4 sh:8 rm:4";
     reads = ["apsr", "rm", "shift_register"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "mvn/imm" {
@@ -748,7 +739,6 @@ instruction "qadd" {
     features = ["v5te"];
     reads = ["apsr", "rm", "rn"];
     writes = ["rd", "apsr"];
-    builtin = false;
 }
 
 instruction "qsub" {
@@ -758,7 +748,6 @@ instruction "qsub" {
     features = ["v5te"];
     reads = ["apsr", "rm", "rn"];
     writes = ["rd", "apsr"];
-    builtin = false;
 }
 
 instruction "qdadd" {
@@ -1210,7 +1199,6 @@ instruction "qadd16" {
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "qasx" {
@@ -1240,7 +1228,6 @@ instruction "qsub16" {
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "qadd8" {
@@ -1250,7 +1237,6 @@ instruction "qadd8" {
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "qsub8" {
@@ -1260,7 +1246,6 @@ instruction "qsub8" {
     features = ["v6"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "shadd16" {
@@ -1550,7 +1535,6 @@ instruction "sxtb16" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "sxtab16" {
@@ -1570,7 +1554,6 @@ instruction "sxtb" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "sxtab" {
@@ -1590,7 +1573,6 @@ instruction "sxth" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "sxtah" {
@@ -1640,7 +1622,6 @@ instruction "uxtb16" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "uxtab16" {
@@ -1660,7 +1641,6 @@ instruction "uxtb" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "uxtab" {
@@ -1680,7 +1660,6 @@ instruction "uxth" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "uxtah" {
@@ -1700,7 +1679,6 @@ instruction "rev" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "rev16" {
@@ -1710,7 +1688,6 @@ instruction "rev16" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "rbit" {
@@ -1720,7 +1697,6 @@ instruction "rbit" {
     features = ["v7-a"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "revsh" {
@@ -1730,7 +1706,6 @@ instruction "revsh" {
     features = ["v6"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "clz" {
@@ -1740,7 +1715,6 @@ instruction "clz" {
     features = ["v5te"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
-    builtin = false;
 }
 
 instruction "sbfx" {
@@ -2271,7 +2245,6 @@ instruction "yield" {
     features = ["v6k"];
     reads = ["apsr"];
     writes = ["system"];
-    builtin = false;
 }
 
 instruction "wfe" {
@@ -2281,7 +2254,6 @@ instruction "wfe" {
     features = ["v6k"];
     reads = ["apsr"];
     writes = ["system"];
-    builtin = false;
 }
 
 instruction "wfi" {
@@ -2291,7 +2263,6 @@ instruction "wfi" {
     features = ["v6k"];
     reads = ["apsr"];
     writes = ["system"];
-    builtin = false;
 }
 
 instruction "sev" {
@@ -2301,7 +2272,6 @@ instruction "sev" {
     features = ["v6k"];
     reads = ["apsr"];
     writes = ["system"];
-    builtin = false;
 }
 
 instruction "dbg" {
@@ -2320,7 +2290,6 @@ instruction "clrex" {
     encoding = "cc:4 0101011111111111000000011111";
     features = ["v6k"];
     writes = ["exclusive"];
-    builtin = false;
 }
 
 instruction "dsb" {
@@ -2715,7 +2684,6 @@ instruction "vmul.f32" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vnmul.f32" {
@@ -2735,7 +2703,6 @@ instruction "vadd.f32" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vsub.f32" {
@@ -2745,7 +2712,6 @@ instruction "vsub.f32" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vdiv.f32" {
@@ -2755,7 +2721,6 @@ instruction "vdiv.f32" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vmov.f32/reg" {
@@ -2776,7 +2741,6 @@ instruction "vabs.f32" {
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vneg.f32" {
@@ -2786,7 +2750,6 @@ instruction "vneg.f32" {
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vsqrt.f32" {
@@ -2796,7 +2759,6 @@ instruction "vsqrt.f32" {
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vcmp.f32/reg" {
@@ -3153,7 +3115,6 @@ instruction "vmul.f64" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vnmul.f64" {
@@ -3173,7 +3134,6 @@ instruction "vadd.f64" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vsub.f64" {
@@ -3183,7 +3143,6 @@ instruction "vsub.f64" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vdiv.f64" {
@@ -3193,7 +3152,6 @@ instruction "vdiv.f64" {
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vmov.f64/reg" {
@@ -3214,7 +3172,6 @@ instruction "vabs.f64" {
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vneg.f64" {
@@ -3224,7 +3181,6 @@ instruction "vneg.f64" {
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vsqrt.f64" {
@@ -3234,7 +3190,6 @@ instruction "vsqrt.f64" {
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
-    builtin = false;
 }
 
 instruction "vcmp.f64/reg" {
@@ -3678,4 +3633,22 @@ instruction "msr/banked" {
     reads = ["apsr", "rn"];
     writes = ["system"];
     builtin = false;
+}
+
+# Unconditional spellings for built-ins. The assembler accepts nop on
+# every CPU and uses mov r0,r0 on cores without hints.
+instruction "nop/al" {
+    architecture = "arm";
+    mnemonic = "nop";
+    operands = ["cc:al"];
+    encoding = "cc:4 0001101000000000000000000000";
+    writes = ["system"];
+}
+
+instruction "ret" {
+    architecture = "arm";
+    operands = ["cc:al"];
+    encoding = "cc:4 0001001011111111111100011110";
+    reads = ["r14"];
+    control = "exit";
 }

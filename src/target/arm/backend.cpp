@@ -88,6 +88,12 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
     block->instructions.push_back(std::move(jump));
 }
 
+bool floating_arguments(const AbiEntry& abi) {
+    return std::ranges::any_of(abi.banks, [](const auto& bank) {
+        return bank.register_class == "floating" && !bank.arguments.empty();
+    });
+}
+
 enum class Pass { Copies, Expressions, Dead, Tables };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
@@ -139,6 +145,8 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
     // Before ARMv6, Rm must differ from the destination(s) of a multiply.
     if (i.opcode == Op::Mul || i.opcode == Op::Smull || i.opcode == Op::Umull)
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses.front());
+    if (i.opcode == Op::Atomic || i.opcode == Op::AtomicPair)
+        for (auto d : i.defs) for (auto u : i.uses) result.distinct.emplace_back(d, u);
     if (i.opcode == Op::Divide)
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses[1]);
     for (auto tie : i.ties)
@@ -175,7 +183,7 @@ public:
         }
         std::string prefix = ".syntax unified\n.arm\n";
         if (cpu.has_feature("vfpv2")) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
-        if (cpu.abi() == "aapcs_vfp") prefix += ".eabi_attribute 28,1\n";
+        if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
     }
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
@@ -184,6 +192,15 @@ public:
         if (options.position_independent) diagnostics.command_error("ARM position-independent code is unsupported");
         for (const auto& object : module.objects)
             if (object.is_thread_local) diagnostics.error(object.location, "ARM thread-local storage is unsupported");
+        if (!cpu.has_feature("vfpv2")) {
+            if (floating_arguments(cpu.abi_info()))
+                diagnostics.command_error("ARM floating argument registers require VFP");
+            else for (const auto& entity : module.functions) {
+                const auto* abi = native::interfaces::abi_model(entity.abi, cpu.target());
+                if (abi && floating_arguments(*abi))
+                    diagnostics.error(entity.location, "ARM floating argument registers require VFP");
+            }
+        }
         validate_interfaces(module, cpu, diagnostics);
         return !diagnostics.errors();
     }
@@ -220,6 +237,7 @@ private:
         native::place_implicit_defs(f, phi);
         if (!native::allocate_registers(f, lowering.file, lowering.own, policy, lowering.diagnostics).valid) return {};
         lowering.printer.print(native::MachinePoint::Allocation, f);
+        reserve_exchange_slot(f, lowering.file, lowering.own);
         if (!arm::frame(lowering)) return {};
         return 32;
     }

@@ -38,6 +38,8 @@ protected:
     virtual void select_target(Instruction& instruction) = 0;
     virtual void copy(Instruction& instruction) = 0;
     virtual void trap(Instruction& instruction) = 0;
+    // Move an indirect destination out of the registers the epilogue restores.
+    virtual void protect_tail_target(Instruction&) {}
     // Makes a conditional branch a word, whose destination follows its
     // operands; an inverted one goes there where its condition fails.
     virtual void branch(Instruction& instruction, bool inverted) = 0;

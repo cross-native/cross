@@ -145,29 +145,6 @@ protected:
     }
 
 private:
-    // An exchange of floating registers on an edge needs a third one. If every
-    // register that this function may write is in use, it goes through memory.
-    static void reserve_exchange_slot(machine::Function& function, const native::RegisterFile& file,
-                                      const native::CallPreservation& own) {
-        bool exchanges = false;
-        machine::for_each_instruction(function, [&](const auto& i) {
-            exchanges |= i.opcode == Opcode::Phi &&
-                function.virtual_register_classes[i.defs[0].id] == machine::VirtualRegisterClass::Floating;
-        });
-        native::DenseSet used(file.units.size());
-        for (const auto assignment : function.virtual_register_assignments) if (assignment) used.insert(assignment->value);
-        for (unsigned unit = 32; unit < 64; ++unit)
-            if (!used.contains(unit) && !file.reserved.contains(unit) && !own.preserved_bits[unit]) exchanges = false;
-        if (!exchanges || std::ranges::any_of(function.stack_slots, [](const auto& s) { return s.name == "$phi.cycle"; }))
-            return;
-        machine::StackSlot slot;
-        slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
-        slot.kind = machine::StackSlotKind::Spill;
-        slot.name = "$phi.cycle";
-        slot.size = slot.alignment = 8;
-        function.stack_slots.push_back(std::move(slot));
-    }
-
     static native::InstructionConstraints allocation_constraints(const machine::Function& body,
                                                                 const machine::Instruction& instruction) {
         native::InstructionConstraints result;

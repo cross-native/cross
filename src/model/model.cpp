@@ -2097,7 +2097,7 @@ private:
             if (!known_properties(
                     block.properties,
                     {"class", "cursor", "arguments", "results",
-                     "register_bits"})) {
+                     "register_bits", "backfill_units"})) {
                 return std::nullopt;
             }
             AbiRegisterBank bank;
@@ -2121,6 +2121,7 @@ private:
             }
             bank.register_class = *register_class;
             bank.register_bits = *register_bits;
+            bank.backfill_units = unsigned_property(block.properties, "backfill_units").value_or(0);
             bank.cursor =
                 text_property(block.properties, "cursor")
                     .value_or(bank.canonical_name);
@@ -2135,6 +2136,21 @@ private:
             if (const auto value =
                     list_property(block.properties, "results")) {
                 bank.results = *value;
+            }
+            if (bank.backfill_units > 0) {
+                if (bank.backfill_units > 64 || bank.register_bits % bank.backfill_units) {
+                    fail(block.line, "backfill_units must divide register_bits and be at most 64");
+                    return std::nullopt;
+                }
+            }
+            for (const auto& peer : result.banks) {
+                if (peer.cursor != bank.cursor || (!bank.backfill_units && !peer.backfill_units)) continue;
+                if (!bank.backfill_units || !peer.backfill_units ||
+                    bank.register_bits / bank.backfill_units != peer.register_bits / peer.backfill_units ||
+                    bank.arguments.size() * bank.backfill_units != peer.arguments.size() * peer.backfill_units) {
+                    fail(block.line, "backfilling banks must share a unit width and argument capacity");
+                    return std::nullopt;
+                }
             }
             result.banks.push_back(std::move(bank));
         }
@@ -2161,6 +2177,7 @@ private:
                      "member_banks",
                      "members", "padding_bank",
                      "require_natural_alignment", "require_result_bank_capacity", "uniform_members",
+                     "partial_before_stack",
                      "max_members", "copy", "variadic_functions"})) {
                 return std::nullopt;
             }
@@ -2304,6 +2321,9 @@ private:
             if (const auto value = bool_property(
                     block.properties, "uniform_members")) {
                 rule.uniform_members = *value;
+            }
+            if (const auto value = bool_property(block.properties, "partial_before_stack")) {
+                rule.partial_before_stack = *value;
             }
             if (const auto value = bool_property(
                     block.properties, "variadic_functions")) {

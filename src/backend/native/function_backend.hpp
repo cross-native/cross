@@ -79,6 +79,9 @@ protected:
     void validate_interfaces(const hir::Module& hir_module, const Subtarget& subtarget,
                              Diagnostics& diagnostics) const;
 
+    // A parallel copy cycle without a free floating register needs a home.
+    void reserve_exchange_slot(machine::Function&, const RegisterFile&, const CallPreservation&) const;
+
     // Verify colors, resolve variable locations and lower parallel copies.
     bool finish_allocation(machine::Function& function, RegisterFile& file,
         const hir::Function& entity, const AbiEntry& abi, const hir::Module& hir_module, const Subtarget& subtarget,

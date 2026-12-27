@@ -702,6 +702,40 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
     return result;
 }
 
+void FunctionBackend::reserve_exchange_slot(machine::Function& function, const RegisterFile& file,
+                                              const CallPreservation& own) const {
+    bool exchanges = false;
+    machine::for_each_instruction(function, [&](const auto& i) {
+        exchanges |= i.opcode == facts_.phi &&
+            function.virtual_register_classes[i.defs[0].id] == machine::VirtualRegisterClass::Floating;
+    });
+    if (!exchanges || std::ranges::any_of(function.stack_slots, [](const auto& s) { return s.name == "$phi.cycle"; }))
+        return;
+    DenseSet used(file.units.size());
+    for (std::size_t id = 0; id < function.virtual_register_assignments.size(); ++id) {
+        if (const auto reg = function.virtual_register_assignments[id])
+            file.insert_units(used, file.view(reg->value, function.virtual_registers[id].bits));
+    }
+    for (unsigned unit = 0; unit < file.units.size(); ++unit) {
+        if (!facts_.floating(unit) || file.reserved.contains(unit) || own.preserved_bits[unit]) continue;
+        if (used.contains(unit)) continue;
+        // The scratch search protects every part of a live view, even
+        // if that register currently holds only a narrower value.
+        if (file.part_bits && std::ranges::any_of(file.classes, [&](const auto& cls) {
+            return std::ranges::any_of(cls.order, [&](auto color) {
+                return color.first < unit && unit < color.first + color.count && used.contains(color.first);
+            });
+        })) continue;
+        return;
+    }
+    machine::StackSlot slot;
+    slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
+    slot.kind = machine::StackSlotKind::Spill;
+    slot.name = "$phi.cycle";
+    slot.size = slot.alignment = 8;
+    function.stack_slots.push_back(std::move(slot));
+}
+
 bool FunctionBackend::finish_allocation(machine::Function& function, RegisterFile& file,
     const hir::Function& entity, const AbiEntry& abi, const hir::Module& hir_module, const Subtarget& subtarget,
     const CompilerOptions& options, Diagnostics& diagnostics, unsigned frame_base,

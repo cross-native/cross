@@ -72,7 +72,7 @@ native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& 
         file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 64, 64, 2});
     }
     native::DenseSet tails(file.units.size());
-    for (unsigned i = 0; i < 4; ++i) tails.insert(i);
+    for (unsigned i = 0; i < ip; ++i) tails.insert(i);
     file.subsets.push_back(std::move(tails));
     return file;
 }

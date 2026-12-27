@@ -44,7 +44,7 @@ abi "aapcs" {
         cursor = "integer";
         register_bits = 32;
         arguments = ["r0", "r1", "r2", "r3"];
-        results = ["r0", "r1"];
+        results = ["r0", "r1", "r2", "r3"];
     }
     variadic_state "arg_area" {
         type = "void*";
@@ -53,6 +53,19 @@ abi "aapcs" {
         base = -16;
         stride = 4;
         llvm_va_list_offset = 0;
+    }
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "cursor_address";
+        cursor = "integer";
+        base = -16;
+        stride = 4;
+        llvm_va_list_offset = 0;
+    }
+    variadic_state "overflow_arg_area" {
+        alignment = 8;
+        type = "void*";
+        kind = "stack_address";
     }
     rule "zero" { match = ["zero"]; action = "ignore"; }
     rule "word" {
@@ -80,6 +93,16 @@ abi "aapcs" {
         max_bits = 64;
         cursor_alignment = "value";
     }
+    rule "wide" {
+        match = ["integer"];
+        action = "split";
+        bank = "integer";
+        min_bits = 65;
+        stack_alignment = 8;
+        max_bits = 128;
+        unit_bits = 32;
+        cursor_alignment = "value";
+    }
     rule "record-result" {
         applies_to = ["results"];
         match = ["aggregate", "array"];
@@ -96,6 +119,8 @@ abi "aapcs" {
     }
     rule "record" {
         register_failure = "partial";
+        partial_before_stack = true;
+        max_stack_alignment = 8;
         match = ["aggregate", "array", "vector"];
         applies_to = ["arguments"];
         action = "coerce";
@@ -111,6 +136,7 @@ abi "aapcs_vfp" {
     llvm_calling_convention = "arm_aapcs_vfpcc";
     argument_register_failure = "exhaust";
     bank "single" {
+        backfill_units = 1;
         class = "floating";
         cursor = "vfp";
         register_bits = 32;
@@ -122,9 +148,9 @@ abi "aapcs_vfp" {
         class = "floating";
         cursor = "vfp";
         register_bits = 64;
-        arguments = ["d0", "d0", "d1", "d1", "d2", "d2", "d3", "d3",
-                     "d4", "d4", "d5", "d5", "d6", "d6", "d7", "d7"];
-        results = ["d0", "d0", "d1", "d1", "d2", "d2", "d3", "d3"];
+        backfill_units = 2;
+        arguments = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+        results = ["d0", "d1", "d2", "d3"];
     }
     rule "single" {
         match = ["floating"];
@@ -143,8 +169,6 @@ abi "aapcs_vfp" {
         action = "direct";
         variadic_functions = false;
         requires_features = ["v6k", "vfpv2"];
-        cursor_alignment = 2;
-        cursor_advance = 2;
     }
     rule "homogeneous" {
         match = ["aggregate", "array"];
@@ -161,23 +185,6 @@ abi "x" {
     architecture = "arm";
     inherits = "aapcs";
     llvm_calling_convention = "";
-    bank "integer" {
-        class = "integer";
-        cursor = "integer";
-        register_bits = 32;
-        arguments = ["r0", "r1", "r2", "r3"];
-        results = ["r0", "r1", "r2", "r3"];
-    }
-    rule "wide" {
-        match = ["integer"];
-        action = "split";
-        bank = "integer";
-        min_bits = 65;
-        stack_alignment = 8;
-        max_bits = 128;
-        unit_bits = 32;
-        cursor_alignment = "value";
-    }
     rule "record-result" {
         applies_to = ["results"];
         match = ["aggregate", "array", "vector"];

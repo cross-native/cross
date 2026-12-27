@@ -29,8 +29,9 @@ def check(target, cpu, path, level, extra=()):
             "-save-temps", "-c", path, "-o", stem.with_suffix(".o"))
         run(ld, work / "start.o", stem.with_suffix(".o"), "-o", stem)
         run(qemu, "-cpu", cpu, stem)
-        if not debug and target == "arm" and shutil.which("arm-none-eabi-as"):
-            run("arm-none-eabi-as", "-march=armv4t", stem.with_suffix(".s"), "-o", work / "gnu.o")
+        if not debug and shutil.which("arm-none-eabi-as"):
+            arch = {"arm": "armv4t", "armv7": "armv7-a"}.get(target, target)
+            run("arm-none-eabi-as", "-march=" + arch, stem.with_suffix(".s"), "-o", work / "gnu.o")
     if shutil.which("llvm-objcopy"):
         for stem in ("debug", "plain"):
             run("llvm-objcopy", "--only-section=.text", "-O", "binary", work / (stem + ".o"), work / (stem + ".bin"))
@@ -43,9 +44,25 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         if level == "-O2":
             assert ".jump.table." in (work / "plain.s").read_text()
         fp = source.parents[1] / "middle/floating_pressure.x"
-        check(target, cpu, fp, level)
         if target in ("armv6k", "armv7"):
+            check(target, cpu, fp, level)
             check(target, cpu, fp, level, ("-mabi=aapcs_vfp",))
+            check(target, cpu, source / "machine.x", level)
+        else:
+            check(target, cpu, fp, level)
+            assert "vldr" not in (work / "plain.s").read_text()
+
+old = subprocess.run([cc, "-target", "armv5te-none-eabi", "-S", source.parents[1] / "middle/loaded_loop_bounds.x",
+                      "-o", work / "old.s"], capture_output=True, text=True)
+assert old.returncode and "atomic" in old.stderr, old.stderr
+
+if shutil.which("arm-none-eabi-readelf"):
+    obj = work / "frame.o"
+    run(cc, "-target", "armv7-none-eabi", "-g", "-fasynchronous-unwind-tables", "-O2",
+        "-fcheck-machine-writes", "-c", source / "integer.x", "-o", obj)
+    frames = subprocess.check_output(["arm-none-eabi-readelf", "--debug-dump=frames", obj], text=True)
+    assert ".debug_frame" in frames and ".eh_frame" in frames
+    assert "Return address column: 14" in frames and "DW_CFA_def_cfa: r13" in frames
 
 # A single straight-line block, no natural gap within reach of its first load.
 rng = random.Random(15)

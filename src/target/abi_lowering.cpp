@@ -65,7 +65,7 @@ struct AllocationState {
 
 // NamedArgument: a named argument of a variadic function, which
 // fixed_arguments rules place unless they exclude variadic functions.
-enum class RuleUse { FixedArgument, NamedArgument, VariadicArgument, Result };
+enum class RuleUse { FixedArgument, NamedArgument, VariadicArgument, Result, VariadicResult };
 
 constexpr AbiValueKind model_kind(ScalarKind kind) {
     switch (kind) {
@@ -158,10 +158,11 @@ bool rule_matches(const AbiEntry& abi, const AbiRule& rule,
          (!rule.fixed_arguments || !rule.variadic_functions)) ||
         (use == RuleUse::VariadicArgument &&
          (!rule.variadic_arguments || !rule.variadic_functions)) ||
+        (use == RuleUse::VariadicResult && (!rule.results || !rule.variadic_functions)) ||
         (use == RuleUse::Result && !rule.results)) {
         return false;
     }
-    if (use != RuleUse::Result) {
+    if (use != RuleUse::Result && use != RuleUse::VariadicResult) {
         if (rule.argument_limit != 0 &&
             argument_index >= rule.argument_limit) {
             return false;
@@ -521,7 +522,7 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                 result.pieces = std::move(merged);
             }
         }
-        if (depth == 0 && use == RuleUse::Result && rule->require_result_bank_capacity) {
+        if (depth == 0 && (use == RuleUse::Result || use == RuleUse::VariadicResult) && rule->require_result_bank_capacity) {
             // Test the result's shape against empty banks. Placement may
             // still fail later if other results have used the shared cursor.
             std::unordered_map<std::string_view, std::size_t> cursors;
@@ -777,6 +778,47 @@ struct ResultWork {
 
 using CursorMap = std::unordered_map<std::string, std::size_t>;
 
+// Some banks share addressable units. A whole homogeneous value
+// takes the first aligned run left by earlier allocations, including
+// holes below the high water mark. Failed runs consume no units.
+struct Backfill {
+    std::unordered_map<std::string, std::vector<bool>> used;
+
+    std::optional<bool> assign(const LoweredValue& value, bool arguments,
+                               CursorMap& cursors, std::vector<ValuePiece>& pieces) {
+        if (value.pieces.empty()) return {};
+        const auto* bank = value.pieces.front().bank;
+        if (!bank || !bank->backfill_units) return {};
+        const auto& names = arguments ? bank->arguments : bank->results;
+        const auto stride = bank->backfill_units;
+        auto& occupied = used[bank->cursor];
+        if (occupied.empty()) occupied.resize(names.size() * stride);
+        if (std::ranges::any_of(value.pieces, [&](const auto& r) { return r.bank != bank; })) return false;
+        const auto width = value.pieces.size() * stride;
+        for (std::size_t start = 0; start + width <= occupied.size() &&
+             start / stride + value.pieces.size() <= names.size(); start += stride) {
+            const auto first = occupied.begin() + static_cast<std::ptrdiff_t>(start);
+            const auto last = first + static_cast<std::ptrdiff_t>(width);
+            if (std::find(first, last, true) != last) continue;
+            std::fill(first, last, true);
+            for (std::size_t n = 0; n < value.pieces.size(); ++n)
+                pieces.push_back(register_piece(names[start / stride + n], value.pieces[n]));
+            auto& cursor = cursors[bank->cursor];
+            cursor = std::max(cursor, start + width);
+            return true;
+        }
+        return false;
+    }
+
+    void close(const LoweredValue& value, CursorMap& cursors) {
+        for (const auto& piece : value.pieces) if (piece.bank && piece.bank->backfill_units) {
+            auto& occupied = used[piece.bank->cursor];
+            std::fill(occupied.begin(), occupied.end(), true);
+            cursors[piece.bank->cursor] = occupied.size();
+        }
+    }
+};
+
 bool prepare_rule_cursors(const LoweredValue& lowered, CursorMap& cursors,
                           CursorMap& starts) {
     const auto alignment = lowered.cursor_alignment;
@@ -871,7 +913,7 @@ SignatureClassificationResult classify_signature_values(
     std::vector<ResultWork> result_work(results.size());
     for (std::size_t index = 0; index < results.size(); ++index) {
         auto lowered = lower_value(
-            abi, results[index], RuleUse::Result, features);
+            abi, results[index], fixed_argument_count ? RuleUse::VariadicResult : RuleUse::Result, features);
         if (!lowered) {
             return signature_fail(
                 std::move(layout),
@@ -934,6 +976,8 @@ SignatureClassificationResult classify_signature_values(
 
     // Snapshot after hidden channels and before the first unnamed value,
     // even when there are no named parameters or the last one used no bank.
+    Backfill argument_runs, result_runs;
+    bool stack_started = false;
     CursorMap named_register_cursors;
     const bool reserve_argument_spills =
         has_stack_region(abi, AbiStackRegion::ArgumentSpills);
@@ -966,10 +1010,24 @@ SignatureClassificationResult classify_signature_values(
         }
         if (work.lowered.force_stack) {
             work.whole_stack = true;
+            stack_started = true;
             layout.call.arguments.push_back(std::move(assignment));
             continue;
         }
 
+        if (auto run = argument_runs.assign(work.lowered, true, argument_registers.cursors, assignment.pieces)) {
+            if (!*run) {
+                const auto failure = failure_policy(abi, work.lowered, true);
+                if (failure == AbiRegisterFailure::Error)
+                    return signature_fail(std::move(layout), ClassificationError::InvalidScalarMode, index, false);
+                if (failure == AbiRegisterFailure::Exhaust)
+                    argument_runs.close(work.lowered, argument_registers.cursors);
+                stack_started = work.whole_stack = true;
+            } else work.spill = reserve_argument_spills;
+            record_rule_banks(work.lowered, argument_registers);
+            layout.call.arguments.push_back(std::move(assignment));
+            continue;
+        }
         const auto saved_cursors = argument_registers.cursors;
         CursorMap starts;
         if (!prepare_rule_cursors(
@@ -1003,8 +1061,11 @@ SignatureClassificationResult classify_signature_values(
                 index, false);
         }
         if (exhausted) {
-            const auto failure =
-                failure_policy(abi, work.lowered, true);
+            auto failure = failure_policy(abi, work.lowered, true);
+            if (failure == AbiRegisterFailure::Partial && work.lowered.rule &&
+                work.lowered.rule->partial_before_stack && (stack_started || assignment.pieces.empty()))
+                failure = AbiRegisterFailure::Exhaust;
+            stack_started = true;
             if (failure == AbiRegisterFailure::Error) {
                 return signature_fail(
                     std::move(layout),
@@ -1035,6 +1096,16 @@ SignatureClassificationResult classify_signature_values(
         if (work.lowered.ignored || work.lowered.indirect) continue;
         if (work.lowered.force_stack) {
             work.whole_stack = true;
+            continue;
+        }
+        if (auto run = result_runs.assign(work.lowered, false, result_cursors, assignment.pieces)) {
+            if (!*run) {
+                const auto failure = failure_policy(abi, work.lowered, false);
+                if (failure == AbiRegisterFailure::Error)
+                    return signature_fail(std::move(layout), ClassificationError::InvalidScalarMode, index, true);
+                if (failure == AbiRegisterFailure::Exhaust) result_runs.close(work.lowered, result_cursors);
+                work.whole_stack = true;
+            }
             continue;
         }
         const auto saved_cursors = result_cursors;

@@ -37,8 +37,8 @@ int test_main(void) {
     struct Triple t = {4, 5, 6};
     struct Pair p = from_x(2, 3, t, 0x500000006ULL, -3);
     if (p.a != 9 || p.b != 19) return 1;
-    union { double d; u64 u; } f = {scale_x(1.5f, 4.0, 6, -0.5)};
-    if (f.u != 0x4027000000000000ULL) return 2;
+    union { double d; u64 u; } scaled = {scale_x(1.5f, 4.0, 6, -0.5)};
+    if (scaled.u != 0x4027000000000000ULL) return 2;
     return check_x();
 }
 """
@@ -58,15 +58,95 @@ global i32 check_x() {
     return p.a != 7 || p.b != 13;
 }
 """
-(work / "peer.c").write_text("typedef unsigned u32; typedef unsigned long long u64;\n" + c)
-(work / "peer.x").write_text(x)
+# A double leaves s1 free. Both pairs of doubles must have separate
+# consecutive registers. Once all eight doubles are taken, the ninth
+# goes on the stack and the record cannot straddle r3 and the stack.
+mixed = """
+struct Doubles { f64 p, q; };
+struct Singles { f32 p, q, r, s; };
+struct Row { f32 v[3]; };
+"""
+parameters = """f32 a, f64 b, f32 c, struct Doubles d, struct Doubles e, struct Singles f"""
+overflow = """u32 a, u32 b, u32 c, f64 d0, f64 d1, f64 d2, f64 d3, f64 d4, f64 d5,
+              f64 d6, f64 d7, f64 d8, struct Triple t, u32 last"""
+# s1 is the only free single after the seven doubles. The row closes
+# the VFP bank, so the trailing single must also travel on the stack.
+holes = """f32 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, struct Row row, f32 last"""
+row_body = """
+    row.v[0] += last;
+    row.v[1] += a;
+    row.v[2] += (f32)h;
+    return row;
+"""
+body = """
+    struct Doubles x = {a + b + c + d.p + d.q, e.p + e.q + f.p + f.q + f.r + f.s};
+    return x;
+"""
+overflow_body = "return t.a + t.b + t.c + last + (u32)d8 + a + b + c;"
+calls = """
+    struct Doubles d = {4, 5}, e = {6, 7};
+    struct Singles f = {8, 9, 10, 11};
+    struct Doubles r = mixed_PEER(1, 2, 3, d, e, f);
+    if (r.p != 15 || r.q != 51) return 4;
+    if (overflow_PEER(2, 3, 4, 0, 1, 2, 3, 4, 5, 6, 7, 8, t, 13) != 30 + t.a + t.b + t.c) return 5;
+    if (variadic_PEER(1.25, 42, 2.5, 45) != 90.75) return 6;
+    struct Row row = {{1, 2, 3}};
+    struct Row result = row_PEER(4, 5, 6, 7, 8, 9, 10, 11, row, 12);
+    if (result.v[0] != 13 || result.v[1] != 6 || result.v[2] != 14) return 7;
+"""
+c_extra = mixed + f"""
+#include <stdarg.h>
+extern struct Doubles mixed_x({parameters});
+extern u32 overflow_x({overflow});
+extern f64 variadic_x(f64 n, ...);
+extern struct Row row_x({holes});
+struct Row row_c({holes}) {{ {row_body} }}
+struct Doubles mixed_c({parameters}) {{ {body} }}
+u32 overflow_c({overflow}) {{ {overflow_body} }}
+f64 variadic_c(f64 n, ...) {{
+    va_list ap;
+    va_start(ap, n);
+    n += va_arg(ap, int);
+    n += va_arg(ap, double);
+    n += va_arg(ap, int);
+    va_end(ap);
+    return n;
+}}
+"""
+x_extra = mixed + f"""
+global struct Doubles mixed_c({parameters});
+global u32 overflow_c({overflow});
+global f64 variadic_c(f64 n, ...);
+global struct Row row_c({holes});
+global struct Row row_x({holes}) {{ {row_body} }}
+global struct Doubles mixed_x({parameters}) {{ {body} }}
+global u32 overflow_x({overflow}) {{ {overflow_body} }}
+[[variadic(void *ap "va_list")]]
+global f64 variadic_x(f64 n, ...) {{
+    n += $::variadic_next(ap, i32);
+    n += $::variadic_next(ap, f64);
+    n += $::variadic_next(ap, i32);
+    return n;
+}}
+"""
 for target, cpu, arch, abi, fp in [
     ("arm", "arm926", "armv4t", "aapcs", ["-mfloat-abi=soft"]),
+    ("armv5te", "arm926", "armv5te", "aapcs", ["-mfloat-abi=soft"]),
     ("armv6k", "arm11mpcore", "armv6k", "aapcs", ["-mfloat-abi=softfp", "-mfpu=vfpv2"]),
     ("armv6k", "arm11mpcore", "armv6k", "aapcs_vfp", ["-mfloat-abi=hard", "-mfpu=vfpv2"]),
+    ("armv7", "cortex-a9", "armv7-a", "aapcs", ["-mfloat-abi=softfp", "-mfpu=vfpv3-d16"]),
     ("armv7", "cortex-a9", "armv7-a", "aapcs_vfp", ["-mfloat-abi=hard", "-mfpu=vfpv3-d16"]),
 ]:
     opts = ["-target", target + "-none-eabi"]
+    peer_c, peer_x = c, x
+    if target in ("armv6k", "armv7"):
+        peer_c = c.replace(records, records + c_extra).replace(
+            "    return check_x();", calls.replace("PEER", "x") + "    return check_x();")
+        peer_x = x.replace(records, records + x_extra).replace(
+            "    return p.a", calls.replace("PEER", "c") + "    return p.a")
+    (work / "peer.c").write_text("typedef unsigned u32; typedef unsigned long long u64;\n"
+                                 "typedef float f32; typedef double f64;\n" + peer_c)
+    (work / "peer.x").write_text(peer_x)
     run(assembler, *opts, Path(__file__).with_name("start.s"), "-o", work / "start.o")
     for compiler in compilers:
         clang = ["--target=arm-none-eabi"] if compiler == "clang" else []

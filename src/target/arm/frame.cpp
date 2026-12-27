@@ -39,9 +39,14 @@ bool frame(native::FunctionLowering& lowering) {
     if (frame.has_frame_pointer) save(fp);
     std::vector<machine::StackSlotId> locals;
     std::vector<machine::StackSlot*> saves;
+    machine::StackSlot* home = nullptr;
     unsigned outgoing = 0;
     for (auto& s : f.stack_slots) {
-        if (s.elided || s.kind == Kind::IncomingArgument) continue;
+        if (s.elided) continue;
+        if (s.kind == Kind::IncomingArgument) {
+            if (s.name == "$variadic.home") home = &s;
+            continue;
+        }
         if (s.kind == Kind::CalleeSave) {
             if (s.saved_register->id >= pc && !floating(s.saved_register->id)) return error("unsupported ARM callee save");
             saves.push_back(&s);
@@ -56,7 +61,8 @@ bool frame(native::FunctionLowering& lowering) {
     frame.local_size = machine::place_frame_slots(f, locals, outgoing);
     const auto padding = program.body_alignment - program.entry_alignment;
     program.target_stack_effects = padding != 0;
-    const auto total = static_cast<std::uint64_t>(frame.local_size) + padding + 4 * saves.size();
+    const auto total = static_cast<std::uint64_t>(frame.local_size) + padding + 4 * saves.size() +
+                       (home ? home->size : 0);
     const auto size = (total + program.entry_alignment - 1) & ~std::uint64_t(program.entry_alignment - 1);
     if (size > INT32_MAX) return error("ARM frame exceeds the signed offset range");
     program.stack_size = static_cast<unsigned>(size);
@@ -67,6 +73,19 @@ bool frame(native::FunctionLowering& lowering) {
         program.prologue.push_back(machine::frame_instruction(Op::Frame, std::move(enter), f.location));
         program.epilogue.push_back(machine::frame_instruction(Op::Frame, std::move(leave), f.location));
     };
+    // The saved argument registers immediately precede the first
+    // stacked argument, above the return address and all callee saves.
+    if (home) {
+        below -= home->size;
+        home->frame_offset = static_cast<int>(below);
+        machine::FrameEffect reserve;
+        reserve.base = hard(sp);
+        reserve.operation = F::AdjustStack;
+        reserve.stack_delta = -static_cast<int>(home->size);
+        auto release = reserve;
+        release.stack_delta = -reserve.stack_delta;
+        pair(reserve, release);
+    }
     std::ranges::sort(saves, {}, [](auto* slot) { return slot->saved_register->id; });
     for (std::size_t begin = 0, end; begin < saves.size(); begin = end) {
         // Core lists use a mask. VFP pushes a consecutive range.

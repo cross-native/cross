@@ -167,6 +167,7 @@ void WordSelector::select(Instruction& instruction, machine::Block& block, std::
     case InstructionKind::Call: {
         const bool direct = std::holds_alternative<machine::SymbolOperand>(instruction.operands.front());
         if (instruction.must_tail || instruction.tail_transfer) {
+            if (!direct) protect_tail_target(instruction);
             epilogue(instruction);
             instruction.opcode = direct ? facts_.jump : facts_.jump_register;
             tail_transfer_ = true;

@@ -568,6 +568,7 @@ A `bank` block names registers of one class:
 | --- | --- | --- | --- |
 | `class` | text | | yes |
 | `register_bits` | integer | | yes |
+| `backfill_units` | integer | `0` | no |
 | `cursor` | text | the bank's name | no |
 | `arguments` | list | `[]` | no |
 | `results` | list | `[]` | no |
@@ -585,7 +586,20 @@ order. An empty or omitted list leaves the bank unused in that direction,
 and no rule may use the bank there: the shipped x86-64 entries give their
 `x87` bank `arguments = []`, because `f80` arguments travel on the stack.
 
-A cursor counts argument positions. `cursor` names the bank's cursor and
+For overlapping register banks, give each bank the same cursor and
+set `backfill_units` to the number of units occupied by one register.
+For example, the ARM `aapcs_vfp` banks count a single register as one
+unit and a double as two. Each bank lists a register once. The
+classifier chooses the first unused, aligned run that holds the entire
+value, including holes below the cursor. The unit count must divide
+`register_bits` and be at most 64. Banks on that cursor must agree on
+unit width and total argument capacity. A value using this convention
+must take all its pieces from the same bank. Use
+`register_failure = "exhaust"` to close all views of the bank if a value
+does not fit.
+
+With the default `backfill_units = 0`, a cursor counts argument
+positions. `cursor` names the bank's cursor and
 defaults to the bank's name. An argument at position `n` of a cursor uses
 the register at index `n` of its bank's `arguments`, so a register may
 appear more than once: the shipped `o32` entry lists `["f12", "f14", "f14"]`
@@ -652,6 +666,7 @@ A `rule` block places values:
 | `require_natural_alignment` | boolean | `false` | no |
 | `require_result_bank_capacity` | boolean | `false` | no |
 | `uniform_members` | boolean | `false` | no |
+| `partial_before_stack` | boolean | `false` | no |
 | `max_members` | integer | no limit | no |
 
 Rules are tried in order. The first rule whose filters all match and whose
@@ -762,6 +777,12 @@ the whole value on the stack as `"stack"` does and moves each cursor that
 the value would have used past the last register of its banks, so no later
 value takes a register of them, as AAPCS64 does, and `"error"` rejects the
 function's signature. A `"flatten"` value counts as one value.
+
+With `partial_before_stack = true`, a rule using `"partial"` can split
+an argument between registers and the stack only if the stack argument
+area is still empty. If a previous argument used stack space or no piece
+fits in registers, the rule uses `"exhaust"` and aligns the whole value
+on the stack.
 
 A result's `"flatten"` rule can set `require_result_bank_capacity = true`.
 After flattening and merging, the rule applies only if every piece fits
@@ -2296,7 +2317,13 @@ An A32 encoding is a 32-bit word. The first operand supplies bits 31 to 28.
 A `cond` operand is the unified-syntax condition suffix before any type
 suffix, with values 0 through 14 in ARM condition order. An omitted suffix
 means AL (14). The types `al` and `uncond` accept no other condition and
-encode 14 and 15 respectively. ARM forms are assembler forms only.
+encode 14 and 15 respectively. Machine instruction built-ins use the
+unconditional spelling and omit the condition and optional shift or
+rotation. Register forms include integer arithmetic and bit operations,
+extensions, byte reversals and scalar VFP arithmetic. For example,
+`$::_rev(result, value)` reverses four bytes on ARMv6 and later.
+`$::_ret()` in a naked function returns with `bx r14`. Query the selected
+CPU with `cc --print-instructions` for the available built-ins.
 
 | Type | Encoded value |
 | --- | --- |

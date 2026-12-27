@@ -85,6 +85,14 @@ private:
         i.opcode = Op::Bcc;
         if (inverted) std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 1;
     }
+    void protect_tail_target(Instruction& i) override {
+        auto& dest = std::get<machine::RegisterOperand>(i.operands.front()).value;
+        if (dest.id < 4) return;
+        // All four argument registers may be occupied. IP survives
+        // the epilogue and no frame reference remains to need it.
+        word(Op::Mov, {hard(ip)}, {dest}, {register_operand(dest)});
+        dest = i.uses[0] = hard(ip);
+    }
     void trap(Instruction& i) override { i.opcode = Op::Trap; }
     void reclaim_arguments(std::uint64_t n) override { add(hard(sp), hard(sp), -static_cast<std::int64_t>(n)); }
     void release_arguments(std::uint64_t n) override { add(hard(sp), hard(sp), static_cast<std::int64_t>(n)); }
@@ -106,6 +114,186 @@ private:
         word(Op::Adc, {q}, {q, flags}, {reg(q), imm(0)});
         word(Op::Subs, {count, flags}, {count}, {reg(count), imm(1)});
         word(Op::Bcc, {}, {flags}, {imm(Ne), label});
+    }
+    void compare(Register a, Register b) {
+        word(Op::Cmp, {hard(apsr)}, {a, b}, {register_operand(a), register_operand(b)});
+    }
+    void guard(unsigned condition) {
+        const auto valid = imm(next_label++);
+        word(Op::Bcc, {}, {hard(apsr)}, {imm(condition), valid});
+        word(Op::Trap, {}, {}, {});
+        word(Op::Label, {}, {}, {valid});
+    }
+    void materialize(Register to, unsigned n) {
+        word(modified(n) ? Op::Mov : Op::Literal, {to}, {}, {imm(n)});
+    }
+    void allocate(const Instruction& i) {
+        const auto get = [&](unsigned n) { return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[n]).value); };
+        const auto bytes = get(1);
+        const auto mask = std::max(8U, get(2)) - 1;
+        const auto a = i.clobbers[1], b = i.clobbers[2], bound = i.uses[0], stack = hard(sp);
+        const auto reg = register_operand;
+        word(Op::Mov, {a}, {bound}, {reg(bound)});
+        word(Op::Cmp, {hard(apsr)}, {a}, {reg(a), imm(0)});
+        guard(get(3) ? Gt : Ne);
+        if (bytes > 1) {
+            materialize(b, UINT32_MAX / bytes);
+            compare(a, b);
+            guard(Ls);
+            materialize(b, bytes);
+            word(Op::Mul, {a}, {b, a}, {reg(b), reg(a)});
+        }
+        compare(stack, a);
+        guard(Cs);
+        word(Op::Sub, {a}, {stack, a}, {reg(stack), reg(a)});
+        for (unsigned shift = 0; shift < 32; shift += 8)
+            if (auto part = mask & (255U << shift)) word(Op::Bic, {a}, {a}, {reg(a), imm(part)});
+        const auto area = (function_.frame.outgoing_argument_size + 7U) & ~7U;
+        if (area) {
+            materialize(b, area);
+            compare(a, b);
+            guard(Cs);
+            word(Op::Sub, {stack}, {a, b}, {reg(a), reg(b)});
+        } else word(Op::Mov, {stack}, {a}, {reg(a)});
+        word(Op::Mov, {i.defs[0]}, {a}, {reg(a)});
+    }
+
+    // Expand only after allocation. The retry loop must never contain
+    // reloads or spill stores that can disturb the exclusive monitor.
+    void atomic(const Instruction& i) {
+        using A = mir::AtomicOperation;
+        using B = mir::BinaryOperation;
+        const auto get = [&](unsigned n) { return std::get<machine::ImmediateOperand>(i.operands[n]).value; };
+        const auto op = static_cast<A>(get(0));
+        const auto bits = static_cast<unsigned>(get(1));
+        const auto binary = static_cast<B>(get(2));
+        const auto old = i.defs[0], next = i.defs[1], address = i.uses[0], rhs = i.uses.back();
+        const auto tmp = hard(ip), flags = hard(apsr);
+        const auto reg = register_operand;
+        const auto retry = imm(next_label++), fail = imm(next_label++), done = imm(next_label++);
+        const auto compute = [&](Op code, Register dest, Register x, Register y) {
+            word(code, {dest}, {x, y}, {reg(x), reg(y)});
+        };
+        if (op == A::CompareExchange)
+            word(access(true, bits / 8), {next}, {i.uses[1]}, {reg(i.uses[1]), imm(0)}).may_load = true;
+        word(Op::Label, {}, {}, {retry});
+        const auto read = bits == 8 ? Op::Ldrexb : bits == 16 ? Op::Ldrexh : Op::Ldrex;
+        word(read, {old}, {address}, {reg(address)}).may_load = true;
+        auto data = next;
+        switch (op) {
+        case A::CompareExchange:
+            compare(old, next);
+            word(Op::Bcc, {}, {flags}, {imm(Ne), fail});
+            [[fallthrough]];
+        case A::Exchange: data = rhs; break;
+        case A::FetchAdd: compute(Op::Add, next, old, rhs); break;
+        case A::FetchSub: compute(Op::Sub, next, old, rhs); break;
+        case A::FetchAnd: compute(Op::And, next, old, rhs); break;
+        case A::FetchOr: compute(Op::Orr, next, old, rhs); break;
+        case A::FetchXor: compute(Op::Eor, next, old, rhs); break;
+        case A::FetchUpdate: {
+            const bool sign = binary == B::SignedDivide || binary == B::SignedRemainder;
+            auto x = old;
+            if (bits < 32 && (sign || binary == B::ShiftRightArithmetic)) {
+                word(bits == 8 ? Op::Sxtb : Op::Sxth, {next}, {old}, {reg(old)});
+                x = next;
+            }
+            if (binary == B::Multiply) compute(Op::Mul, next, old, rhs);
+            else if (binary == B::ShiftLeft) compute(Op::Lsl, next, old, rhs);
+            else if (binary == B::ShiftRightLogical) compute(Op::Lsr, next, old, rhs);
+            else if (binary == B::ShiftRightArithmetic) compute(Op::Asr, next, x, rhs);
+            else if (i.defs.size() >= 4) {
+                const bool rem = binary == B::SignedRemainder || binary == B::UnsignedRemainder;
+                auto y = rhs;
+                if (sign) {
+                    y = i.defs[4];
+                    word(Op::Asr, {tmp}, {x}, {reg(x), imm(31)});
+                    compute(Op::Eor, next, x, tmp);
+                    compute(Op::Sub, next, next, tmp);
+                    x = next;
+                    word(Op::Asr, {tmp}, {rhs}, {reg(rhs), imm(31)});
+                    compute(Op::Eor, y, rhs, tmp);
+                    compute(Op::Sub, y, y, tmp);
+                }
+                Instruction div;
+                div.uses = {x, y};
+                div.operands = {reg(x), reg(y)};
+                div.defs = {next, i.defs[2], i.defs[3]};
+                divide(div);
+                data = rem ? i.defs[2] : next;
+                if (sign) {
+                    word(Op::Asr, {tmp}, {old}, {reg(old), imm(bits - 1)});
+                    if (!rem) {
+                        word(Op::Asr, {y}, {rhs}, {reg(rhs), imm(31)});
+                        compute(Op::Eor, tmp, tmp, y);
+                    }
+                    compute(Op::Eor, data, data, tmp);
+                    compute(Op::Sub, data, data, tmp);
+                }
+            } else diagnostics_.error(i.location, "unsupported ARM atomic update");
+            break;
+        }
+        default: diagnostics_.error(i.location, "unsupported ARM atomic operation"); return;
+        }
+        const auto write = bits == 8 ? Op::Strexb : bits == 16 ? Op::Strexh : Op::Strex;
+        word(write, {tmp}, {data, address}, {reg(data), reg(address)}).may_store = true;
+        word(Op::Cmp, {flags}, {tmp}, {reg(tmp), imm(0)});
+        word(Op::Bcc, {}, {flags}, {imm(Ne), retry});
+        if (op == A::CompareExchange) {
+            materialize(old, 1);
+            word(Op::B, {}, {}, {done});
+            word(Op::Label, {}, {}, {fail});
+            word(Op::Clrex, {}, {}, {});
+            word(access(false, bits / 8), {}, {old, i.uses[1]}, {reg(old), reg(i.uses[1]), imm(0)}).may_store = true;
+            materialize(old, 0);
+            word(Op::Label, {}, {}, {done});
+        }
+    }
+    void atomic_pair(const Instruction& i) {
+        using A = mir::AtomicOperation;
+        const auto op = static_cast<A>(std::get<machine::ImmediateOperand>(i.operands[0]).value);
+        const auto old = i.defs[0], high = i.defs[1], base = i.uses[0], tmp = hard(ip), flags = hard(apsr);
+        const auto reg = register_operand;
+        const auto retry = imm(next_label++), fail = imm(next_label++), done = imm(next_label++);
+        word(Op::Label, {}, {}, {retry});
+        word(Op::Ldrexd, {old, high}, {base}, {reg(base)}).may_load = true;
+        if (op == A::Load) {
+            word(Op::Clrex, {}, {}, {});
+            return;
+        }
+        auto lo = i.uses[i.uses.size() - 2], hi = i.uses.back();
+        if (op == A::CompareExchange) {
+            for (unsigned n = 0; n < 2; ++n) {
+                word(Op::Ldr, {tmp}, {i.uses[1]}, {reg(i.uses[1]), imm(n * 4)}).may_load = true;
+                compare(i.defs[n], tmp);
+                word(Op::Bcc, {}, {flags}, {imm(Ne), fail});
+            }
+        } else if (i.defs.size() > 2) {
+            if (op == A::FetchAdd || op == A::FetchSub) {
+                const bool add = op == A::FetchAdd;
+                word(add ? Op::Adds : Op::Subs, {i.defs[2], flags}, {old, lo}, {reg(old), reg(lo)});
+                word(add ? Op::Adc : Op::Sbc, {i.defs[3]}, {high, hi, flags}, {reg(high), reg(hi)});
+            } else {
+                const auto code = op == A::FetchAnd ? Op::And : op == A::FetchOr ? Op::Orr : Op::Eor;
+                word(code, {i.defs[2]}, {old, lo}, {reg(old), reg(lo)});
+                word(code, {i.defs[3]}, {high, hi}, {reg(high), reg(hi)});
+            }
+            lo = i.defs[2];
+            hi = i.defs[3];
+        }
+        word(Op::Strexd, {tmp}, {lo, hi, base}, {reg(lo), reg(hi), reg(base)}).may_store = true;
+        word(Op::Cmp, {flags}, {tmp}, {reg(tmp), imm(0)});
+        word(Op::Bcc, {}, {flags}, {imm(Ne), retry});
+        if (op == A::CompareExchange) {
+            materialize(old, 1);
+            word(Op::B, {}, {}, {done});
+            word(Op::Label, {}, {}, {fail});
+            word(Op::Clrex, {}, {}, {});
+            for (unsigned n = 0; n < 2; ++n)
+                word(Op::Str, {}, {i.defs[n], i.uses[1]}, {reg(i.defs[n]), reg(i.uses[1]), imm(n * 4)}).may_store = true;
+            materialize(old, 0);
+            word(Op::Label, {}, {}, {done});
+        }
     }
     void select_target(Instruction& i) override {
         switch (opcode(i.opcode)) {
@@ -132,7 +320,10 @@ private:
             i.opcode = Op::Mov;
             i.defs = {hard(sp)};
             return;
-        case Op::Allocate: diagnostics_.error(i.location, "ARM dynamic stack space is unsupported"); return;
+        case Op::Allocate: debug_anchor(); allocate(i); keep_ = false; return;
+        case Op::SignalFence: keep_ = false; return;
+        case Op::AtomicPair: debug_anchor(); atomic_pair(i); keep_ = false; return;
+        case Op::Atomic: debug_anchor(); atomic(i); keep_ = false; return;
         case Op::Builtin:
             for (auto tie : i.ties) {
                 const auto dst = i.defs[tie.definition], src = i.uses[tie.use];

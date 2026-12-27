@@ -59,3 +59,22 @@ assert opts["arch"] == "cortex-a9" and opts["tune"] == "arm946e-s"
 source = out / "one.x"
 source.write_text("global i32 one() { return 1; }\n")
 assert "bx r14" in query("-target", "arm-none-eabi", "-S", source, "-o", "-")
+
+broken = out / "banks.xm"
+broken.write_text("""
+abi "inconsistent" {
+    architecture = "arm";
+    inherits = "aapcs_vfp";
+    bank "single" {
+        class = "floating";
+        register_bits = 32;
+        cursor = "vfp";
+        backfill_units = 1;
+        arguments = ["s0"];
+        results = ["s0"];
+    }
+}
+""")
+result = subprocess.run([cc, "-target", "armv7-none-eabi", "--model=" + str(broken), "--print-abis"],
+                        capture_output=True, text=True)
+assert result.returncode and "argument capacity" in result.stderr, result.stderr

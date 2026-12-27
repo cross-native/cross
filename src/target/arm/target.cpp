@@ -72,6 +72,12 @@ TargetInfo make_target() {
     result.subtargets = &subtargets;
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.instruction_model = &instructions;
+    result.naked_lowering = NakedLowering::Constrained;
+    result.places_naked_endpoints = true;
+    result.supports_manual_variadic_parameters = true;
+    result.supports_manual_tail_outputs = true;
+    result.language_features = {{"integer128", {}}, {"variadics", {}}, {"atomics", "m.v6k"}};
+    result.lock_free_atomic_widths = {{8, {"v6k"}}, {16, {"v6k"}}, {32, {"v6k"}}, {64, {"v6k"}, false, 8}};
     result.software_float_expansion = [](const Subtarget& cpu, bool native) {
         return native && !cpu.has_feature("vfpv2") ? SoftwareFloatExpansion::Binary32_64_128
                                                   : SoftwareFloatExpansion::None;

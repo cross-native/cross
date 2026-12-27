@@ -88,7 +88,131 @@ private:
         else unsupported(location_, "vector arguments");
     }
     void vector_memory(mir::ValueId, Address, bool, unsigned, bool) override { unsupported(location_, "vectors"); }
-    void lower_atomic(const V& item) override { unsupported(item.location, "atomics on this CPU"); }
+    void atomic_pair(const V& item) {
+        using A = mir::AtomicOperation;
+        const auto op = item.atomic;
+        const bool cas = op == A::CompareExchange;
+        const bool load = op == A::Load;
+        const bool replace = op == A::Store || op == A::Exchange || cas;
+        if (op == A::FetchUpdate) return unsupported(item.location, "this compound doubleword atomic update");
+        const auto file = register_file(*abi_);
+        std::vector<Register> pairs;
+        for (unsigned r = 0; r < ip && pairs.size() < 4; r += 2) {
+            if (!file.available({static_cast<std::uint16_t>(r), 2}) ||
+                (result_.function.frame.dynamic_stack && r + 1 == fp)) continue;
+            pairs.push_back(hard(r));
+            pairs.push_back(hard(r + 1));
+        }
+        if (pairs.size() < (load ? 2U : 4U))
+            return unsupported(item.location, "doubleword atomics without free core register pairs");
+        auto i = target(Op::AtomicPair);
+        i.defs = {pairs[0], pairs[1]};
+        i.uses = {reg(item.operands[0])};
+        if (cas) i.uses.push_back(reg(item.operands[1]));
+        if (!load) {
+            const auto id = item.operands.back();
+            Register lo, hi;
+            if (wide_.contains(id.value)) {
+                lo = wide_.at(id.value).first;
+                hi = wide_.at(id.value).second;
+            } else {
+                lo = new_register(32);
+                hi = new_register(32);
+                split_pair(lo, hi, reg(id));
+            }
+            if (replace) {
+                copy(pairs[2], lo);
+                copy(pairs[3], hi);
+                i.uses.push_back(pairs[2]);
+                i.uses.push_back(pairs[3]);
+            } else {
+                i.defs.push_back(pairs[2]);
+                i.defs.push_back(pairs[3]);
+                i.uses.push_back(lo);
+                i.uses.push_back(hi);
+            }
+        }
+        i.clobbers = {hard(ip), hard(apsr)};
+        i.operands = {immediate_operand(static_cast<unsigned>(op))};
+        i.has_side_effects = i.may_load = true;
+        i.may_store = !load;
+        emit(std::move(i));
+        if (op == A::Store) return;
+        if (cas) copy(reg(item.id), pairs[0]);
+        else if (wide_.contains(item.id.value)) {
+            const auto [lo, hi] = wide_.at(item.id.value);
+            copy(lo, pairs[0]);
+            copy(hi, pairs[1]);
+        } else join_pair(reg(item.id), pairs[0], pairs[1]);
+    }
+    void lower_atomic(const V& item) override {
+        using A = mir::AtomicOperation;
+        if (item.atomic == A::SignalFence) {
+            // A signal handler observes this thread. Keep the compiler
+            // barrier through allocation, without requiring a CPU fence.
+            auto i = target(Op::SignalFence);
+            i.has_side_effects = i.may_load = i.may_store = true;
+            emit(std::move(i));
+            return;
+        }
+        if (!subtarget_.has_feature("v6k")) return unsupported(item.location, "atomics before ARMv6K");
+        const auto barrier = [&] {
+            if (item.memory_order == MemoryOrder::Relaxed) return;
+            auto i = target(Op::Barrier);
+            i.has_side_effects = i.may_load = i.may_store = true;
+            emit(std::move(i));
+        };
+        barrier();
+        if (item.atomic == A::ThreadFence) return;
+        const auto type = *hir_.type(value(item.operands[0]).type).pointee;
+        const auto bits = std::max(8U, type_bits(hir_, type));
+        const auto address = reg(item.operands[0]);
+        if (bits == 64) {
+            atomic_pair(item);
+            barrier();
+            return;
+        }
+        if (bits > 32) return unsupported(item.location, "this atomic width");
+        if (item.atomic == A::Load) {
+            const auto to = reg(item.id);
+            if (floating_register(to)) {
+                const auto raw = new_register(32);
+                load_bytes(raw, Address::at(address), 4, false, true);
+                move(to, raw);
+            } else load_bytes(to, Address::at(address), bits / 8, false, true);
+        } else if (item.atomic == A::Store) {
+            store(general(reg(item.operands[1])), Address::at(address), bits / 8, bits / 8, true);
+        } else {
+            auto i = target(Op::Atomic);
+            const auto result = reg(item.id);
+            const auto old = floating_register(result) ? new_register(32) : result;
+            const auto next = new_register(32);
+            i.defs = {old, next};
+            i.uses = {address};
+            const auto op = item.binary;
+            for (std::size_t n = 1; n < item.operands.size(); ++n) {
+                auto x = general(reg(item.operands[n]));
+                if (item.atomic == A::FetchUpdate && bits < 32)
+                    x = extend(x, bits, op == B::SignedDivide || op == B::SignedRemainder);
+                i.uses.push_back(x);
+            }
+            if (item.atomic == A::FetchUpdate &&
+                (op == B::SignedDivide || op == B::SignedRemainder ||
+                 op == B::UnsignedDivide || op == B::UnsignedRemainder)) {
+                i.defs.push_back(new_register(32));
+                i.defs.push_back(new_register(32));
+                if (op == B::SignedDivide || op == B::SignedRemainder)
+                    i.defs.push_back(new_register(32));
+            }
+            i.operands = {immediate_operand(static_cast<unsigned>(item.atomic)), immediate_operand(bits),
+                          immediate_operand(static_cast<unsigned>(op))};
+            i.clobbers = {hard(ip), hard(apsr)};
+            i.may_load = i.may_store = i.has_side_effects = true;
+            emit(std::move(i));
+            if (old != result) move(result, old);
+        }
+        barrier();
+    }
 
     Register extend(Register from, unsigned bits, bool sign, unsigned = 32) override {
         if (bits >= 32) return from;

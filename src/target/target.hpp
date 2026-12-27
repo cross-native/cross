@@ -183,6 +183,8 @@ struct AbiRegisterBank {
     std::vector<std::string> arguments;
     std::vector<std::string> results;
     unsigned register_bits{};
+    // Nonzero for banks which share an allocation bitmap with their cursor.
+    unsigned backfill_units{};
 };
 
 struct AbiRule {
@@ -205,6 +207,7 @@ struct AbiRule {
     // Align instead to the placed value's alignment, at most the entry's
     // stack alignment, counted in `stack_slot_bytes` positions.
     bool cursor_alignment_value{};
+    bool partial_before_stack{};
     unsigned cursor_advance{};
     // Zero means unlimited.  This makes leading-argument conventions model
     // data without giving the common interpreter an architecture name.
@@ -1183,6 +1186,8 @@ struct OperandType {
     std::uint16_t id{};
     // Where the word holds a relocated value, from its low bits up.
     std::vector<RelocatedSlice> relocated_slices{};
+    // Encoded by the mnemonic or omitted in built-in assembly syntax.
+    bool implicit_builtin{};
 };
 
 // A macro of the target's assembler that an entry's `macro` names, the

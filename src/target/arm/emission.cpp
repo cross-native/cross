@@ -35,9 +35,9 @@ private:
             if (op.ends_with("ldmia")) while (!args.empty()) take();
         } else if (op.starts_with("cmp") || op == "tst") writes.insert(apsr);
         else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic") &&
-                 !op.starts_with("str") && op != "vstr" && op != ".inst") {
+                 (!op.starts_with("str") || op.starts_with("strex")) && op != "vstr" && op != ".inst") {
             take();
-            if (op == "umull" || op == "smull" || (op == "vmov" && args.starts_with("r") && args.find(",d") != args.npos)) take();
+            if (op == "umull" || op == "smull" || op == "ldrexd" || (op == "vmov" && args.starts_with("r") && args.find(",d") != args.npos)) take();
             if (op == "adds" || op == "subs") writes.insert(apsr);
         }
         return writes;
@@ -50,10 +50,11 @@ private:
     }
     void builtin(const Instruction& i) {
         const auto& form = instruction_form(subtarget_.target(), {static_cast<unsigned>(immediate_at(i, 0))});
+        if (form.control == InstructionControlEffect::RawReturn) return line("bx r14");
         std::string text(form.assembly_mnemonic);
         for (std::size_t n = 1; n < i.operands.size(); ++n)
             text += (n == 1 ? " " : ",") + operand(i.operands[n]);
-        line(text, false);
+        line(text);
     }
     void emit_target(const Instruction& i) override {
         const auto op = opcode(i.opcode);
@@ -92,6 +93,22 @@ private:
             break;
         case Op::MovCc: line(text + conditions[immediate_at(i, 1)] + " " + name(i.defs[0]) + "," + arg(0)); return;
         case Op::AddLsl: line("add " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
+        case Op::Barrier:
+            line(subtarget_.has_feature("v7-a") ? "dmb ish" : "mcr p15,0,r12,c7,c10,5", false);
+            return;
+        case Op::Clrex: line(text, false); return;
+        case Op::Ldrexd:
+            line(text + " " + name(i.defs[0]) + "," + name(i.defs[1]) + ",[" + arg(0) + "]");
+            return;
+        case Op::Strexd:
+            line(text + " " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",[" + arg(2) + "]");
+            return;
+        case Op::Ldrex: case Op::Ldrexb: case Op::Ldrexh:
+            line(text + " " + name(i.defs[0]) + ",[" + arg(0) + "]");
+            return;
+        case Op::Strex: case Op::Strexb: case Op::Strexh:
+            line(text + " " + name(i.defs[0]) + "," + arg(0) + ",[" + arg(1) + "]");
+            return;
         case Op::Trap: line(".inst 0xe7f000f0"); return;
         case Op::Nop: line("mov r0,r0", false); return;
         case Op::Builtin: builtin(i); return;

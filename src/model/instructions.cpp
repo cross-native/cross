@@ -1460,7 +1460,7 @@ std::string builtin_unavailability(const TargetInfo& target, const ModelInstruct
     bool label = false;
     for (const auto& operand : entry.operands) {
         if (operand.name.empty()) continue;
-        if (!operand.type.exposable) {
+        if (!operand.type.exposable && !operand.type.implicit_builtin) {
             return "its operand '" + operand.spelling + "' cannot be a built-in operand";
         }
         if (operand.type.kind == OperandKind::Label && !operand.type.pc_relative_label) {
@@ -1548,6 +1548,8 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
         if (!operand.default_value && !operand.default_operand) ++required;
         widths = std::max(widths, operand.type.widths.size());
     }
+    auto maximum = entry.operands.size();
+    while (maximum > required && entry.operands[maximum - 1].type.implicit_builtin) --maximum;
     // Equal-number register fields encode one register. Expose it once.
     std::vector<unsigned> register_source(entry.operands.size());
     for (unsigned slot = 0; slot < register_source.size(); ++slot)
@@ -1572,7 +1574,7 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
     }
     for (const auto alternative : alternatives) {
         for (std::size_t width = 0; width < widths; ++width) {
-            for (auto count = required; count <= entry.operands.size(); ++count) {
+            for (auto count = required; count <= maximum; ++count) {
                 InstructionEntry form;
                 form.name = name;
                 form.assembly_mnemonic = entry.x86
@@ -1587,6 +1589,7 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                 for (std::size_t slot = 0; slot < count; ++slot) {
                     const auto& operand = entry.operands[slot];
                     const auto& type = operand.type;
+                    if (type.implicit_builtin) continue;
                     if (operand.name.empty()) {
                         form.assembly_literals.push_back(
                             {static_cast<unsigned>(form.operands.size()), operand.spelling});

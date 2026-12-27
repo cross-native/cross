@@ -27,7 +27,20 @@ global u32 (*volatile entry)(u32) = dispatch;
     return (n + local[0] - local[17999]) / d + entry(7) + (a % d);
 }
 
+typedef u32 (*Four)(u32, u32, u32, u32);
+
+[[noinline]] global u32 add_four(u32 a, u32 b, u32 c, u32 d) {
+    return a + 2 * b + 4 * c + 8 * d;
+}
+
+// The indirect destination must survive the restoration of the saved
+// registers while the arguments occupy all four volatile core registers.
+[[noinline]] global u32 forward(Four f, u32 x) {
+    [[musttail]] return f(x + 1, x + 2, x + 3, x + 4);
+}
+
 global i32 test_main() {
+    if (forward(add_four, 2) != 79) return 3;
     struct Triple t = { 1, 3, 5 };
     if (calculate(9, 6, 3, t, 0x1fffffffeu64, 7) != (0x200000007u64 / 7 + 10)) return 1;
     if (entry(3) != 0x3fb72ea6u32 || entry(0) != 0 || entry(9) != 0) return 2;

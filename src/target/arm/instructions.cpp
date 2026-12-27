@@ -20,6 +20,13 @@ std::optional<OperandType> operand_type(std::string_view name) {
     using Kind = OperandKind;
     const auto type = [](Operand id, OperandType value) {
         value.id = static_cast<std::uint16_t>(id);
+        value.implicit_builtin = id == Condition || id == Always || id == Unconditional ||
+                                 id == Shift || id == Rotation;
+        if (id == Core || id == Single || id == Double) {
+            value.exposable = true;
+            value.widths = {{id == Double ? 64U : 32U}};
+            if (id != Core) value.required_features = {"vfpv2"};
+        }
         return value;
     };
     if (name == "gpr" || name == "pair")
