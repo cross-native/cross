@@ -11826,8 +11826,14 @@ private:
             const auto& type = hir_.type(value.type);
             const auto bits = type_bits(hir_, *type.element);
             const auto width = type_bits(hir_, value.type);
+            const auto& rhs = source_->values[value.operands.back().value];
+            std::optional<std::uint64_t> factor;
+            if (rhs.kind == ValueKind::Splat) {
+                const auto& lane = source_->values[rhs.operands.front().value];
+                if (lane.kind == ValueKind::ConstantInteger) factor = lane.integer;
+            }
             const auto plan = lane_width_steps(subtarget_, {mir::lane_cost(value.intrinsic), bits, width,
-                                                          false, false, false, {}, false, {},
+                                                          false, false, false, factor, false, {},
                                                           static_cast<unsigned>(value.integer)},
                                                local_packs_.contains(value.id.value));
             return lower_lane_steps(value, before, plan);

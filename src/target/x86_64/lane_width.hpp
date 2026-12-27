@@ -55,10 +55,18 @@ inline std::optional<PermutationRecipe> lane_width_steps(const Subtarget& target
         } else if (bits == 32 && (!sign || target.has_feature(Feature::Sse41))) {
             const auto mul = sign ? (vex ? I::Vpmuldq : I::Pmuldq) : (vex ? I::Vpmuludq : I::Pmuludq);
             const auto swap = vex ? I::Vpermilps : I::Pshufd;
-            const auto a = emit(swap, 0, 0, 0xf5), b = emit(swap, 1, 1, 0xf5);
-            const auto even = emit(mul, 0, 1), odd = emit(mul, a, b);
-            const auto joined = emit(shuffle, even, odd, 0xdd);
-            emit(swap, joined, joined, 0xd8);
+            const auto a = emit(swap, 0, 0, 0xf5);
+            const auto b = q.constant_multiplier ? 1U : emit(swap, 1, 1, 0xf5);
+            const auto even = emit(mul, 0, 1);
+            const auto odd = emit(mul, a, b);
+            if (vex) {
+                // The odd high words are already in their final slots.
+                const auto low = emit(I::Vpsrlq, even, even, 32);
+                emit(I::Vblendps, low, odd, 0xaa);
+            } else {
+                const auto joined = emit(shuffle, even, odd, 0xdd);
+                emit(swap, joined, joined, 0xd8);
+            }
         } else return {};
     } else {
         unsigned a = 0, b = 1;

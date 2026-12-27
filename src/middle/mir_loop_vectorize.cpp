@@ -1756,8 +1756,9 @@ struct Prices {
         }
         for (auto seq : map.sequences)
             s.setup += map.starts(seq, s.vf).instructions;
-        const auto charge_lanes = [&](O op, unsigned bits, unsigned copies, unsigned shift = 0) {
-            const auto code = target.vector_operation({op, bits, width, false, shift != 0, false, {}, false, {}, shift});
+        const auto charge_lanes = [&](O op, unsigned bits, unsigned copies, unsigned shift = 0,
+                                      std::optional<std::uint64_t> factor = {}) {
+            const auto code = target.vector_operation({op, bits, width, false, shift != 0, false, factor, false, {}, shift});
             if (!code || code->empty()) return false;
             for (auto id : *code) {
                 s.work += copies * ic * std::max(1U, target.instruction_cost(id).issue);
@@ -1793,7 +1794,7 @@ struct Prices {
                 continue;
             }
             if (r.kind == RecipeKind::Quotient) {
-                if (!charge_lanes(r.operation, bits, copies) ||
+                if (!charge_lanes(r.operation, bits, copies, 0, r.multiplier) ||
                     (r.shift && !charge_lanes(O::ShiftRightLogical, bits, copies, r.shift))) return {};
                 continue;
             }
