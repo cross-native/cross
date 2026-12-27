@@ -1,0 +1,26 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+[[abi(C_ABI)]] global f64 external_value(f32 x, i32 tag, f64 y, f32 z, f64 a, f64 b,
+                                          i32 u, i32 v, f32 t, f64 d);
+[[abi(C_ABI)]] global f32 external_single(f64 x, f32 y);
+global i32 test_main();
+
+global volatile f64 saved;
+[[abi(C_ABI)]] global f64 cross_value(f32 x, i32 tag, f64 y, f32 z, f64 a, f64 b,
+                                          i32 u, i32 v, f32 t, f64 d) {
+    saved = tag == 19 ? y + x : a;
+    return external_value(z, tag, saved, x, b, a, v, u, t, d) * 0.5;
+}
+[[abi(C_ABI)]] global f32 cross_single(f64 x, f32 y) {
+    return external_single(x, y) + 0.5f32;
+}
+[[abi(C_ABI)]] global i32 cross_check() { return test_main(); }
+
+#if defined(C_QUAD)
+global volatile f128 quad_storage;
+[[abi(C_ABI)]] global f128 cross_quad(i32 tag, f128 a, f128 b) {
+    quad_storage = tag == 9 ? a : b;
+    return quad_storage * b;
+}
+#endif

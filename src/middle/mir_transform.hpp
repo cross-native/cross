@@ -288,7 +288,8 @@ bool expand_software_floating(ManagedFunction& function, const hir::Module& modu
 // joined before their uses, so only those boundary forms stay wide.
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics,
-                          const CompilerOptions& options, bool software_float = false);
+                          const CompilerOptions& options, bool software_float = false,
+                          bool split_floating = false);
 
 // The widest native vector that the subtarget and -mprefer-vector-width
 // allow for at least two lanes of `element_bits`, lanes it implements, or

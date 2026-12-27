@@ -51,9 +51,12 @@ private:
     native::RegisterFile register_file(const AbiEntry& abi) const override {
         return allocation_register_file(subtarget_, options_, abi);
     }
-    bool lives_in_floating(hir::TypeId type) const override { return hir::is_floating(hir_, type); }
+    bool lives_in_floating(hir::TypeId type) const override {
+        return subtarget_.has_feature("hard-float") && hir::is_floating(hir_, type);
+    }
     bool lives_in_pair(hir::TypeId type) const override {
-        return native::interfaces::is_general_scalar(hir_, type) && type_bits(hir_, type) == 64;
+        return type_bits(hir_, type) == 64 && (native::interfaces::is_general_scalar(hir_, type) ||
+               (is_floating(hir_, type) && !lives_in_floating(type)));
     }
     std::string_view unsupported_type(hir::TypeId type) const override {
         if (native::interfaces::is_vector(hir_, type)) {
@@ -64,8 +67,7 @@ private:
             if (!gqr_) return "f32 vectors without a known GQR for f32 loads and stores";
             return {};
         }
-        if (lives_in_floating(type)) {
-            if (!subtarget_.has_feature("hard-float")) return "floating point without hard-float";
+        if (is_floating(hir_, type)) {
             if (type_bits(hir_, type) == 32 || type_bits(hir_, type) == 64) return {};
         }
         if (is_void(hir_, type) || native::interfaces::is_aggregate(hir_, type) ||

@@ -138,16 +138,11 @@ if(NOT abi_status EQUAL 0 OR
         "VR4300 object has incorrect MIPS ABI flags\n${abi_flags}\n${abi_error}")
 endif()
 
-execute_process(
-    COMMAND "${CC}" -S -O0 -target mips-unknown-elf -mabi=o32
-            -march=vr4300 -msoft-float "${SOURCE}"
-            -o "${OUTPUT}.soft-float.s"
-    RESULT_VARIABLE soft_status OUTPUT_VARIABLE soft_stdout
-    ERROR_VARIABLE soft_stderr)
-if(soft_status EQUAL 0 OR
-   NOT soft_stderr MATCHES "standalone Cross will not insert a software-float runtime call")
-    message(FATAL_ERROR
-        "MIPS soft-float diagnostics are missing\n${soft_stdout}\n${soft_stderr}")
+run_cc(soft-float -S -O0 -target mips-unknown-elf -mabi=o32 -march=vr4300 -msoft-float
+       "${SOURCE}" -o "${OUTPUT}.soft-float.s")
+file(READ "${OUTPUT}.soft-float.s" soft_arithmetic)
+if(soft_arithmetic MATCHES "[$]f[0-9]|[sl][wd]c1")
+    message(FATAL_ERROR "software floating arithmetic used the FPU")
 endif()
 
 # Soft-float code has no FPRs: an o32 function that calls a function of

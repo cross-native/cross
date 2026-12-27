@@ -533,6 +533,13 @@ if(BUILD_TESTING)
                 feature.pointer feature.evaluation feature.resources)
         endif()
     endfunction()
+    if(Python3_Interpreter_FOUND AND CROSS_TEST_CLANG)
+        cross_target_tests(cross_soft_transport "${CMAKE_SOURCE_DIR}/test/backend/native/soft_transport.py"
+            ARCHS arm powerpc mips
+            LABELS feature.floating feature.abi check.runtime
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
+    endif()
     cross_target_tests(cross_declaration_attributes "${CMAKE_SOURCE_DIR}/test/language/declaration_attributes.cmake"
         ARCHS x86_64 aarch64 mips powerpc
         LABELS feature.attributes feature.declarations check.compile check.diagnostic

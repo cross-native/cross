@@ -253,11 +253,11 @@ class WideIntegerExpansion {
 public:
     WideIntegerExpansion(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, Diagnostics& diagnostics,
-                         unsigned half_bits, const CompilerOptions& options)
+                         unsigned half_bits, const CompilerOptions& options, bool split_floating = false)
         : function_(function), module_(module), subtarget_(subtarget),
           diagnostics_(diagnostics),
           options_(options),
-          half_bits_(half_bits),
+          half_bits_(half_bits), split_floating_(split_floating),
           half_(*module.builtin(half_bits == 64 ? BuiltinType::U64 : BuiltinType::U32)),
           bool_(*module.builtin(BuiltinType::Bool)),
           u32_(*module.builtin(BuiltinType::U32)),
@@ -315,6 +315,7 @@ private:
     unsigned integer_bits(hir::TypeId id) const {
         const auto& type = module_.type(id);
         if (type.kind == hir::Type::Kind::Pointer) return hir::pointer_bits(module_, type.address_space);
+        if (split_floating_ && hir::is_floating(module_, id)) return floating_bits(id);
         if (type.kind != hir::Type::Kind::Builtin) return 0;
         switch (type.builtin) {
         case BuiltinType::Bool: case BuiltinType::I8: case BuiltinType::U8: return 8;
@@ -418,6 +419,7 @@ private:
                 case ValueKind::Parameter:
                 case ValueKind::Undefined:
                 case ValueKind::ConstantInteger:
+                case ValueKind::ConstantFloating:
                 case ValueKind::Unary:
                 case ValueKind::Select:
                 case ValueKind::Phi:
@@ -646,7 +648,7 @@ private:
     ValueId cast(CastOperation operation, hir::TypeId type, ValueId operand) {
         const auto source = function_.values[operand.value].type;
         if (source == type) return operand;
-        if (const auto known = constant_of(operand)) {
+        if (const auto known = constant_of(operand); known && !hir::is_floating(module_, type)) {
             if (const auto folded = fold_integer_cast(
                     operation, *known, integer_bits(source), integer_bits(type)))
                 return constant(type, *folded);
@@ -711,27 +713,36 @@ private:
     // otherwise the halves joined.
     ValueId join(ValueId id) {
         if (kept_.contains(id.value)) return id;
-        const auto type = function_.values[id.value].type;
+        const auto original = function_.values[id.value].type;
+        const auto type = representation(original);
         const auto pair = halves(id);
         const auto low = constant_of(pair.low);
         const auto high = constant_of(pair.high);
         if (low && high)
-            return constant(type, bit_or(*low, shift_left(*high, half_bits_)));
+            return cast(CastOperation::Reinterpret, original,
+                        constant(type, bit_or(*low, shift_left(*high, half_bits_))));
         const auto low_value = cast(CastOperation::ZeroExtend, type, pair.low);
         const auto high_value = cast(CastOperation::ZeroExtend, type, pair.high);
         const auto shift = constant(type, UInt128{half_bits_});
         const auto upper = binary(BinaryOperation::ShiftLeft, type, high_value, shift);
-        return binary(BinaryOperation::BitOr, type, low_value, upper);
+        const auto bits = binary(BinaryOperation::BitOr, type, low_value, upper);
+        return cast(CastOperation::Reinterpret, original, bits);
+    }
+
+    hir::TypeId representation(hir::TypeId type) const {
+        if (!split_floating_ || !hir::is_floating(module_, type)) return type;
+        return *module_.builtin(half_bits_ == 64 ? BuiltinType::U128 : BuiltinType::U64);
     }
 
     // Splits a kept boundary value after its definition.
     void split(ValueId id) {
         kept_.insert(id.value);
-        const auto type = function_.values[id.value].type;
-        const auto low = cast(CastOperation::Truncate, half_, id);
+        const auto type = representation(function_.values[id.value].type);
+        const auto bits = cast(CastOperation::Reinterpret, type, id);
+        const auto low = cast(CastOperation::Truncate, half_, bits);
         const auto high = cast(
             CastOperation::Truncate, half_,
-            binary(BinaryOperation::ShiftRightLogical, type, id,
+            binary(BinaryOperation::ShiftRightLogical, type, bits,
                    constant(type, UInt128{half_bits_})));
         halves_[id.value] = {low, high};
     }
@@ -2025,7 +2036,7 @@ private:
         if (pair_arithmetic || value.kind == ValueKind::Atomic || native_wide_float_cast(value) || larger(value.type) ||
             std::any_of(value.operands.begin(), value.operands.end(),
                         [&](ValueId source) { return larger(function_.values[source.value].type); }) ||
-            (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+            (!split_floating_ && value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
              (floating_bits(value.type) == 2 * half_bits_ ||
               floating_bits(function_.values[value.operands[0].value].type) == 2 * half_bits_))) {
             auto operands = value.operands;
@@ -2078,6 +2089,7 @@ private:
             result(id, Pair{low, high});
             return;
         }
+        case ValueKind::ConstantFloating:
         case ValueKind::ConstantInteger:
             result(id, constant_pair(UInt128{value.integer, value.integer_high}));
             return;
@@ -2271,6 +2283,7 @@ private:
     Diagnostics& diagnostics_;
     const CompilerOptions& options_;
     unsigned half_bits_;
+    bool split_floating_;
     hir::TypeId half_;
     hir::TypeId bool_;
     hir::TypeId u32_;
@@ -2308,14 +2321,14 @@ void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
 
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics,
-                          const CompilerOptions& options, bool software_float) {
+                          const CompilerOptions& options, bool software_float, bool split_floating) {
     bool changed = false;
     if (subtarget.selected_integer_bits() > 64)
         changed = WideIntegerExpansion(function, hir_module, subtarget, diagnostics, 64, options)
                       .expand_native_casts();
     const auto selected = software_float ? std::min(64U, subtarget.selected_integer_bits()) : subtarget.selected_integer_bits();
     for (unsigned half = 64; half >= selected; half /= 2)
-        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options).run();
+        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options, split_floating).run();
     return changed;
 }
 

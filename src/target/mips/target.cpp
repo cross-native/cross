@@ -861,6 +861,12 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     // 64-bit integers are native from MIPS III and word pairs before it.
     result.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
     result.selected_integer_bits = integer_register_bits;
+    result.software_float_expansion = [](const Subtarget& cpu, bool native) {
+        if (!native) return SoftwareFloatExpansion::None;
+        if (!cpu.has_feature(mips::Feature::HardFloat)) return SoftwareFloatExpansion::Binary32_64_128;
+        return cpu.selected_integer_bits() == 64 ? SoftwareFloatExpansion::Binary128
+                                                 : SoftwareFloatExpansion::None;
+    };
     // Native aggregate classification stores bit widths in 16 bits.
     result.record_transfer_limit_bytes = std::numeric_limits<std::uint16_t>::max() / 8U;
     result.reusable_native_fit_results = true;

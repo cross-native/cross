@@ -134,6 +134,10 @@ TargetInfo make_target() {
     result.naked_lowering = NakedLowering::Constrained;
     result.places_naked_endpoints = true;
     result.supports_manual_variadic_parameters = true;
+    result.software_float_expansion = [](const Subtarget& cpu, bool native) {
+        return native && !cpu.has_feature("hard-float") ? SoftwareFloatExpansion::Binary32_64_128
+                                                       : SoftwareFloatExpansion::None;
+    };
     result.saves_f32_as_f64 = true;
     result.supports_manual_tail_outputs = true;
     result.language_features = {{"fixed_vectors", {}}, {"variadics", {}}, {"atomics", {}}, {"thread_local", {}}};

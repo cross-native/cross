@@ -689,6 +689,14 @@ abi "n64" {
         "memory"
     ];
 
+    # Soft-float long double returns in the general registers numbered
+    # like the two floating result registers, with a base of v0.
+    bank "quad-result" {
+        class = "integer";
+        register_bits = 64;
+        results = ["v0", "a0"];
+    }
+
     # t0-t3 are the architectural registers 8-11, which n64 names a4-a7.
     bank "integer" {
         class = "integer";
@@ -839,15 +847,42 @@ abi "n64" {
         forbids_features = ["single-float"];
     }
 
+    # A stack slot is eight bytes, but a single occupies its first
+    # four bytes even on a big-endian target.
     rule "floating-soft" {
         match = ["floating"];
-        action = "split";
+        action = "direct";
         bank = "integer";
         min_bits = 32;
         max_bits = 64;
+        requires_features = ["mips3"];
+    }
+
+    rule "floating-soft-quad-result" {
+        match = ["floating"];
+        action = "split";
+        bank = "quad-result";
+        min_bits = 128;
+        max_bits = 128;
+        unit_bits = 64;
+        applies_to = ["results"];
+        requires_features = ["mips3"];
+        forbids_features = ["hard-float"];
+    }
+
+    rule "floating-soft-quad-argument" {
+        match = ["floating"];
+        applies_to = ["arguments"];
+        action = "split";
+        bank = "integer";
+        min_bits = 128;
+        max_bits = 128;
         unit_bits = 64;
         carrier_bits = 64;
+        cursor_alignment = 2;
+        stack_alignment = 16;
         requires_features = ["mips3"];
+        forbids_features = ["hard-float"];
     }
 
     # As GCC passes them, a named structure argument of any size travels in

@@ -165,7 +165,7 @@ void check_private_abi(const Subtarget& subtarget, const CompilerOptions& option
     }
 }
 
-bool unsupported_interface_type(const hir::Module& module, hir::TypeId id) {
+bool unsupported_interface_type(const hir::Module& module, hir::TypeId id, const Subtarget& subtarget) {
     const auto& type = module.type(id);
     if (type.kind == hir::Type::Kind::Record) {
         return !type.record || !module.record(*type.record).complete ||
@@ -175,6 +175,8 @@ bool unsupported_interface_type(const hir::Module& module, hir::TypeId id) {
         return type.scalable || !type.element || !type.lanes ||
                type_bits(module, *type.element) > 8191U * 8U / type.lanes;
     }
+    if (type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::F128 &&
+        subtarget.selected_integer_bits() == 64) return false;
     const bool integer128 = type.kind == hir::Type::Kind::Builtin &&
                             (type.builtin == BuiltinType::I128 ||
                              type.builtin == BuiltinType::U128);
@@ -314,7 +316,12 @@ public:
                         "compilation ABI; mixed address models are not "
                         "supported");
             }
-            if (!function.naked && hir::manual_interface(function)) {
+            const auto quad = [&](hir::TypeId type) {
+                return hir_module.type(type).builtin == BuiltinType::F128;
+            };
+            const bool quad_interface = quad(function.result_type) ||
+                std::ranges::any_of(function.parameters, [&](const auto& p) { return quad(p.type); });
+            if (!function.naked && (hir::manual_interface(function) || quad_interface)) {
                 const auto signature = hir::call_signature(hir_module, function.id, std::nullopt);
                 if (const auto* abi = find_abi(subtarget.target(), function.abi)) {
                     (void)detail::classify_signature_layout(hir_module, subtarget, *signature,
@@ -344,7 +351,7 @@ public:
                 }
             }
             if (unsupported_interface_type(hir_module,
-                                           function.result_type)) {
+                                           function.result_type, subtarget)) {
                 diagnostics.error(
                     function.location,
                     "MIPS native function results require integers through 128 "
@@ -352,7 +359,7 @@ public:
                     "through 8191 bytes");
             }
             for (const auto& parameter : function.parameters) {
-                if (unsupported_interface_type(hir_module, parameter.type)) {
+                if (unsupported_interface_type(hir_module, parameter.type, subtarget)) {
                     diagnostics.error(
                         parameter.location,
                         "MIPS native parameters require integers through 128 "
@@ -493,6 +500,16 @@ public:
             // Settle mandatory transfers before splitting records for a layout.
             adopt_tail_contracts(managed_module, hir_module, subtarget, options);
             for (auto& function : managed_module.functions) {
+                // Split memory, PHIs and constants of software formats just like
+                // integers. Keep the floating type at declared ABI boundaries.
+                const auto word = subtarget.selected_integer_bits();
+                if (std::ranges::any_of(function.values, [&](const auto& v) {
+                        return hir::is_floating(hir_module, v.type) && type_bits(hir_module, v.type) > word &&
+                               (!subtarget.has_feature(Feature::HardFloat) || word == 64);
+                    })) {
+                    boundaries |= mir::expand_wide_integers(function, hir_module, subtarget, diagnostics,
+                                                            options, false, true);
+                }
                 if (expand_scalar_conversions(function, hir_module, subtarget)) {
                     boundaries = true;
                     if (!subtarget.has_feature(Feature::Mips2))

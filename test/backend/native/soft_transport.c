@@ -1,0 +1,54 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+typedef union { float f; unsigned u; } Single;
+typedef union { double f; unsigned long long u; } Double;
+
+double cross_value(float, int, double, float, double, double, int, int, float, double);
+float cross_single(double, float);
+int cross_check(void);
+
+double external_value(float x, int tag, double y, float z, double a, double b,
+                      int u, int v, float t, double d) {
+    if (((Single){x}).u != 0xc0000000 || tag != 19 ||
+        ((Double){y}).u != 0x4012000000000000ULL || ((Single){z}).u != 0x3fc00000 ||
+        ((Double){a}).u != 0xbff0000000000001ULL || ((Double){b}).u != 0x4000000000000000ULL ||
+        u != 99 || v != 11 || ((Single){t}).u != 0x3f000000 || ((Double){d}).u != 0x4010000000000000ULL)
+        return 0;
+    return a;
+}
+
+float external_single(double x, float y) {
+    return ((Double){x}).u == 0xbff0000000000001ULL ? y : 0;
+}
+
+#if defined(C_QUAD)
+long double cross_quad(int, long double, long double);
+#endif
+
+int run(void) {
+#if defined(C_QUAD)
+    union { long double value; unsigned long long words[2]; } quad;
+    quad.value = cross_quad(9, 1.5L, -0x1.0000000000000000000000000002p0L);
+    int high = __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__;
+    if (quad.words[high] != 0xbfff800000000000ULL || quad.words[1 - high] != 3) return 33;
+#endif
+    double d = cross_value(1.5f, 19, 3.0, -2.0f, 2.0, -0x1.0000000000001p0, 11, 99, 0.5f, 4.0);
+    if (((Double){d}).u != 0xbfe0000000000001ULL) return 31;
+    float s = cross_single(-0x1.0000000000001p0, 1.25f);
+    if (((Single){s}).u != 0x3fe00000) return 32;
+    return cross_check();
+}
+
+#if defined(__powerpc__)
+__asm__(".globl _start\n_start:\n stwu 1,-32(1)\n bl run\n li 0,1\n sc\n");
+#elif defined(__mips__)
+#if defined(__mips64)
+#define EXIT "5058"
+#else
+#define EXIT "4001"
+#endif
+__asm__(".globl _start\n_start:\n .set noreorder\n jal run\n nop\n move $4,$2\n li $2," EXIT "\n syscall\n");
+#else
+__asm__(".globl _start\n_start:\n bl run\n mov r7,#1\n svc #0\n");
+#endif

@@ -3330,6 +3330,11 @@ private:
                                std::string(feature));
     }
 
+    bool in_fpr(hir::TypeId type) const {
+        return is_floating(hir_, type) && subtarget_.has_feature(Feature::HardFloat) &&
+               type_bits(hir_, type) <= 64;
+    }
+
     void create_registers(const mir::ManagedFunction& source) {
         value_registers_.assign(source.values.size(), std::nullopt);
         wide_registers_.clear();
@@ -3366,12 +3371,6 @@ private:
                                    "managed value has no fixed MIPS machine mode");
                 continue;
             }
-            if (is_floating(hir_, value.type) &&
-                !subtarget_.has_feature(Feature::HardFloat)) {
-                diagnostics_.error(
-                    value.location,
-                    "-msoft-float forbids FPU instructions; standalone Cross will not insert a software-float runtime call");
-            }
             if (is_floating(hir_, value.type) && mode.bits > 32 &&
                 subtarget_.has_feature(Feature::SingleFloat)) {
                 diagnostics_.error(
@@ -3392,7 +3391,7 @@ private:
             current_.virtual_register_classes.push_back(
                 is_aggregate(hir_, value.type)
                     ? machine::VirtualRegisterClass::Memory
-                : is_floating(hir_, value.type)
+                : in_fpr(value.type)
                     ? machine::VirtualRegisterClass::Floating
                     : machine::VirtualRegisterClass::Integer);
             value_registers_[value.id.value] = id;
@@ -3558,7 +3557,7 @@ private:
         if (!unaligned_pointer_access(value)) return false;
         const bool load = value.kind == mir::ValueKind::PointerLoad;
         const auto type = load ? value.type : source_->values[value.operands.back().value].type;
-        if (is_floating(hir_, type))
+        if (in_fpr(type))
             return floating_merge_width(type_bits(hir_, type), load) == 0;
         return hir_.type(type).kind == hir::Type::Kind::Vector ||
                type_bits(hir_, type) > 64 || release6(subtarget_);
@@ -3807,7 +3806,7 @@ private:
 
     Opcode load_opcode(hir::TypeId type, Opcode signed_opcode,
                        Opcode unsigned_opcode, Opcode floating_opcode) const {
-        return is_floating(hir_, type)
+        return in_fpr(type)
                    ? floating_opcode
                    : is_signed_integer(hir_, type) ? signed_opcode
                                                    : unsigned_opcode;
@@ -3816,7 +3815,7 @@ private:
     bool wide_integer(hir::TypeId id) const {
         const auto& type = hir_.type(id);
         return type.kind == hir::Type::Kind::Builtin &&
-               !is_floating(hir_, id) &&
+               !in_fpr(id) &&
                type_bits(hir_, id) > subtarget_.selected_integer_bits();
     }
 
@@ -5744,6 +5743,7 @@ private:
             patch.has_side_effects = true;
             return patch;
         }
+        case ValueKind::ConstantFloating:
         case ValueKind::ConstantInteger:
             for (unsigned i = 0; i < words(value.id).size(); ++i)
                 code.push_back(constant_instruction(words(value.id)[i],
@@ -5755,7 +5755,7 @@ private:
             const auto source_type = source_->values[source_id.value].type;
             const bool from_wide = wide_integer(source_type);
             const bool to_wide = wide_integer(value.type);
-            if (value.cast == mir::CastOperation::Reinterpret && is_floating(hir_, source_type)) {
+            if (value.cast == mir::CastOperation::Reinterpret && in_fpr(source_type)) {
                 const auto source = reg(source_id);
                 for (unsigned i = 0; i < words(value.id).size(); ++i) {
                     auto extract = register_instruction(Opcode::Freinterpret, words(value.id)[i],
@@ -5764,7 +5764,7 @@ private:
                         static_cast<std::uint16_t>(i * 32), 32};
                     code.push_back(std::move(extract));
                 }
-            } else if (value.cast == mir::CastOperation::Reinterpret && is_floating(hir_, value.type)) {
+            } else if (value.cast == mir::CastOperation::Reinterpret && in_fpr(value.type)) {
                 const auto& parts = words(source_id);
                 code.push_back(register_instruction(Opcode::Freinterpret, reg(value.id),
                                                      {parts[0], parts[1]}, location));
@@ -5874,6 +5874,7 @@ private:
         switch (value.kind) {
         case ValueKind::Parameter:
             return lower_word_boundary(value);
+        case ValueKind::ConstantFloating:
         case ValueKind::ConstantInteger: {
             const auto [low, high] = halves(value.id);
             code.push_back(constant_instruction(low, value.integer, location));
@@ -6170,7 +6171,7 @@ private:
         }
         if (value.kind == ValueKind::Parameter) {
             auto result = target_instruction(
-                is_floating(hir_, value.type) ? Opcode::Fparameter
+                in_fpr(value.type) ? Opcode::Fparameter
                                               : Opcode::Parameter,
                 value.location);
             result.operands.push_back(immediate_operand(
@@ -6192,7 +6193,7 @@ private:
         if (value.kind == ValueKind::ConstantInteger ||
             value.kind == ValueKind::ConstantFloating) {
             auto result = target_instruction(
-                value.kind == ValueKind::ConstantFloating
+                value.kind == ValueKind::ConstantFloating && in_fpr(value.type)
                     ? Opcode::Fconstant
                     : Opcode::Constant,
                 value.location);
@@ -6431,7 +6432,7 @@ private:
         if (value.kind == ValueKind::Store) {
             const auto source = reg(value.operands.front());
             auto result = target_instruction(
-                is_floating(hir_, source_->values[value.operands.front().value].type)
+                in_fpr(source_->values[value.operands.front().value].type)
                     ? Opcode::Fstore
                     : Opcode::Store,
                 value.location);
@@ -6461,7 +6462,7 @@ private:
             const auto source = reg(value.operands[1]);
             const auto source_type = source_->values[value.operands[1].value].type;
             auto result = target_instruction(
-                is_floating(hir_, source_type) ? Opcode::FpointerStore
+                in_fpr(source_type) ? Opcode::FpointerStore
                                                : Opcode::PointerStore,
                 value.location);
             result.operands.push_back(register_operand(address));
@@ -6505,7 +6506,7 @@ private:
             const auto source = reg(value.operands.front());
             const auto source_type = source_->values[value.operands.front().value].type;
             auto result = target_instruction(
-                is_floating(hir_, source_type) ? Opcode::FglobalStore
+                in_fpr(source_type) ? Opcode::FglobalStore
                                                : Opcode::GlobalStore,
                 value.location);
             result.operands.push_back(object_symbol(*value.object));
@@ -6694,7 +6695,7 @@ private:
                     cell_temporary(type, value.location);
                 const auto slot = *value.call_arguments[index].cell;
                 if (!vanishing_slots_.contains(slot.value)) {
-                    auto write = target_instruction(is_floating(hir_, type) ? Opcode::Fstore : Opcode::Store,
+                    auto write = target_instruction(in_fpr(type) ? Opcode::Fstore : Opcode::Store,
                                                     value.location);
                     write.operands = {stack_operand({slot.value}, cell.mode), register_operand(cell)};
                     write.uses = {cell};
@@ -7013,8 +7014,8 @@ private:
             const auto source_type = source_->values[value.operands.front().value].type;
             const bool representation_float =
                 value.cast == mir::CastOperation::Reinterpret &&
-                (is_floating(hir_, source_type) ||
-                 is_floating(hir_, value.type));
+                (in_fpr(source_type) ||
+                 in_fpr(value.type));
             auto opcode = cast_opcode(value.cast, representation_float);
             // A byte or halfword converts as the word its signedness
             // extends it to, an extension that folds away where the source
@@ -7047,7 +7048,7 @@ private:
         }
         if (value.kind == ValueKind::Select) {
             auto result = target_instruction(
-                is_floating(hir_, value.type) ? Opcode::Fselect
+                in_fpr(value.type) ? Opcode::Fselect
                                               : Opcode::Select,
                 value.location);
             for (const auto operand : value.operands) {

@@ -784,7 +784,7 @@ cc -c -O2 -target mips-unknown-elf -march=vr4300 -mabi=o32 input.x -o input.o
 | `-modd-spreg` | off | Permit single-precision values in odd FPU registers. See the ABI restrictions below. |
 | `-mshared` | on | In 32-bit abicalls code, allow shared use. Disable for an executable to reach group definitions without the GOT. |
 | `-msingle-float` | off | Restrict the FPU to single precision. |
-| `-msoft-float` | off | Select the software floating-point convention. Code needing floating operations is rejected. |
+| `-msoft-float` | off | Use integer registers and inline arithmetic for software floating point. |
 | `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
 | `-mvfpu` | off | Select the Allegrex vector unit. Native compilation diagnoses this option. |
 
@@ -1045,9 +1045,13 @@ Allegrex has a single-precision FPU: `f64` arithmetic is an error. Because
 its code uses odd single-precision registers, which MIPS II lacks, Allegrex
 assembly declares no ISA level; assemble it with `as -mprofile=psp-allegrex`
 or GNU as `-march=allegrex`.
-With `-mno-odd-spreg` it uses even registers only and declares MIPS II. Code that
-needs floating point under `-msoft-float` is an error, because Cross does not
-call a software floating-point library.
+With `-mno-odd-spreg` it uses even registers only and declares MIPS II.
+
+Under `-msoft-float`, `f32` and `f64` travel in general registers and on the
+stack according to the selected ABI. Arithmetic, comparisons, conversions
+and square root use inline integer instructions. On MIPS64, the `x64` and
+soft-float `n64` conventions also carry `f128` in two 64-bit words.
+Software arithmetic leaves the floating-point status flags unchanged.
 
 `$::trap()`, like a failed `-fbounds-trap` check, executes `break 7`.
 
@@ -1844,7 +1848,7 @@ cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-mhard-float` | on | Use floating registers and instructions. Software floating point is unsupported. |
+| `-mhard-float` | on | Use floating registers and instructions. Disable with `-mno-hard-float` for inline software floating point. |
 | `-mfp-graphics` | on | Allow `fres`, `frsqrte`, `fsel` and `stfiwx`. On the default 750, disabling this also turns off `hard-float`. |
 | `-mpaired` | off | Allow [paired singles](#paired-singles), quantized transfers and `dcbz_l` on supported CPUs. |
 
@@ -1910,8 +1914,11 @@ the stack pointer. Without `paired`, a fully custom function saves
 a floating register as a 64-bit double. With `paired`, a function that
 must save both the double and the second lane is an error.
 
-The generator supports integers through 128 bits, `f32` and `f64` with
-`hard-float`, records and arrays, static data, switch tables, direct and
+With `-mno-hard-float`, `f32` and `f64` use general registers and stack slots
+under the selected calling convention. Arithmetic, conversions, comparisons
+and square root use integer instructions and leave FPSCR unchanged.
+
+The generator supports integers through 128 bits, `f32` and `f64`, records and arrays, static data, switch tables, direct and
 indirect calls, sibling calls and `[[musttail]]`, variable-length arrays,
 machine instruction built-ins, constrained `[[naked]]` functions, debug
 information and call-frame directives. A 64-bit integer occupies two
