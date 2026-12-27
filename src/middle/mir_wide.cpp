@@ -827,8 +827,23 @@ private:
         return binary(BinaryOperation::Add, half_, upper, carry);
     }
 
+    bool sign_extended(Pair x) const {
+        const auto& high = function_.values[x.high.value];
+        if (const auto bits = constant_of(x.low)) {
+            const auto sign = bits->low >> (half_bits_ - 1);
+            return is_constant(x.high, mask_to(negate(UInt128{sign}), half_bits_));
+        }
+        return high.kind == ValueKind::Binary && high.binary == BinaryOperation::ShiftRightArithmetic &&
+               high.operands[0] == x.low && is_constant(high.operands[1], UInt128{half_bits_ - 1});
+    }
+
     Pair product(Pair a, Pair b) {
         const auto low = binary(BinaryOperation::Multiply, half_, a.low, b.low);
+        // If both high words only repeat the sign, the signed high product
+        // includes both cross terms. Keep the low product unsigned.
+        if (sign_extended(a) && sign_extended(b) &&
+            subtarget_.integer_operation_cost(CostedIntegerOperation::MultiplyHigh, {half_bits_, true, {}, true}))
+            return {low, binary(BinaryOperation::SignedMultiplyHigh, half_, a.low, b.low)};
         const auto carry = multiply_high(a.low, b.low);
         const auto low_high = binary(BinaryOperation::Multiply, half_, a.low, b.high);
         const auto partial = binary(BinaryOperation::Add, half_, carry, low_high);
@@ -1077,7 +1092,10 @@ private:
         const bool narrow = options_.optimize_for == OptimizationGoal::Size &&
             subtarget_.target().select_pair_arithmetic && half_bits_ == subtarget_.selected_integer_bits() &&
             subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, half_divide);
-        if (digits || narrow) {
+        // The restoring loop produces both results too. Reuse them before
+        // its control flow separates a quotient from a following remainder.
+        const bool share = digits || narrow || options_.tree_fre;
+        if (share) {
             for (const auto& result : divisions_)
                 if (result.dividend == value.operands[0] &&
                     result.divisor == value.operands[1] && result.is_signed == is_signed)
@@ -1100,7 +1118,7 @@ private:
             quotient = choose(quotient_negative, negated(quotient), quotient);
             rest = choose(*dividend_negative, negated(rest), rest);
         }
-        if (digits || narrow)
+        if (share)
             divisions_.push_back({value.operands[0], value.operands[1], is_signed,
                                   quotient, rest});
         return remainder ? rest : quotient;

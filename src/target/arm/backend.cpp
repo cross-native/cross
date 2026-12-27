@@ -8,6 +8,7 @@
 #include "target/arm/machine.hpp"
 
 #include <algorithm>
+#include <map>
 
 namespace cross::arm {
 namespace {
@@ -94,11 +95,67 @@ bool floating_arguments(const AbiEntry& abi) {
     });
 }
 
-enum class Pass { Copies, Expressions, Dead, Tables };
+// Match both results before folding a low product into an accumulator.
+// An ordinary multiply has the same low bits for either signedness.
+bool combine_products(machine::Function& f) {
+    bool changed = false;
+    std::vector<unsigned> uses(f.virtual_registers.size());
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions)
+        for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+    std::vector<const machine::Instruction*> low_products(f.virtual_registers.size());
+    for (auto& block : f.blocks) {
+        std::map<std::pair<unsigned, unsigned>, machine::Instruction*> products;
+        for (auto& i : block.instructions) {
+            if (i.opcode != Op::Mul && i.opcode != Op::Umull && i.opcode != Op::Smull) continue;
+            if (i.uses[0].kind != machine::RegisterKind::Virtual || i.uses[1].kind != machine::RegisterKind::Virtual ||
+                i.uses[0].mode.bits != 32 || i.uses[1].mode.bits != 32) continue;
+            auto& prior = products[std::minmax(i.uses[0].id, i.uses[1].id)];
+            if (!prior) {
+                prior = &i;
+                continue;
+            }
+            if ((prior->opcode == Op::Mul) == (i.opcode == Op::Mul)) continue;
+            auto& full = prior->opcode == Op::Mul ? i : *prior;
+            if (uses[full.defs[0].id]) continue;
+            const auto low = prior->opcode == Op::Mul ? prior->defs[0] : i.defs[0];
+            prior->opcode = full.opcode;
+            prior->defs = {low, full.defs[1]};
+            prior = nullptr;
+            i = {};
+            changed = true;
+        }
+        for (auto& i : block.instructions) {
+            if (i.opcode == Op::Mul && i.defs[0].kind == machine::RegisterKind::Virtual)
+                low_products[i.defs[0].id] = &i;
+            if (i.opcode != Op::Add || i.uses.size() != 2) continue;
+            for (unsigned n : {0U, 1U}) {
+                const auto x = i.uses[n];
+                if (x.kind != machine::RegisterKind::Virtual || uses[x.id] != 1 || !low_products[x.id]) continue;
+                const auto& mul = *low_products[x.id];
+                const auto acc = i.uses[1 - n];
+                i.opcode = Op::Mla;
+                i.uses = {mul.uses[0], mul.uses[1], acc};
+                i.operands = {mul.operands[0], mul.operands[1], register_operand(acc)};
+                changed = true;
+                break;
+            }
+        }
+        for (const auto& i : block.instructions)
+            if (i.opcode == Op::Mul && i.defs[0].kind == machine::RegisterKind::Virtual)
+                low_products[i.defs[0].id] = nullptr;
+        std::erase_if(block.instructions, [](const auto& i) {
+            return i.kind == InstructionKind::Target && i.opcode.empty();
+        });
+    }
+    return changed;
+}
+
+enum class Pass { Copies, Expressions, Products, Dead, Tables };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
     {Pass::Expressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
+    {Pass::Products, Stage::Canonicalization, "combine-products"},
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::Tables, Stage::ControlFlow, "form-jump-tables"},
 };
@@ -116,10 +173,11 @@ void optimize(native::FunctionLowering& lowering) {
                    std::ranges::all_of(i.uses, virt);
         });
     });
-    manager.add(passes[2], [&](auto& f) {
+    manager.add(passes[2], [&](auto& f) { return options.machine_combine && options.register_allocation && !lowering.entity.naked && combine_products(f); });
+    manager.add(passes[3], [&](auto& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
     });
-    manager.add(passes[3], [&](auto& f) {
+    manager.add(passes[4], [&](auto& f) {
         if (!options.jump_tables || lowering.entity.naked) return false;
         native::JumpTablePolicy policy;
         policy.goal = options.optimize_for;
@@ -143,7 +201,7 @@ void optimize(native::FunctionLowering& lowering) {
 native::InstructionConstraints constraints(const machine::Instruction& i) {
     native::InstructionConstraints result;
     // Before ARMv6, Rm must differ from the destination(s) of a multiply.
-    if (i.opcode == Op::Mul || i.opcode == Op::Smull || i.opcode == Op::Umull)
+    if (i.opcode == Op::Mul || i.opcode == Op::Mla || i.opcode == Op::Smull || i.opcode == Op::Umull)
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses.front());
     if (i.opcode == Op::Atomic || i.opcode == Op::AtomicPair)
         for (auto d : i.defs) for (auto u : i.uses) result.distinct.emplace_back(d, u);

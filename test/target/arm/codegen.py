@@ -50,6 +50,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             text = (work / "plain.s").read_text()
             assert "\tumull " in text and "\tsmull " in text
             assert "subcs " not in text.split("large:")[0]
+            for name, op in (("full_product", "umull"), ("signed_product", "smull"), ("scaled", "mla")):
+                body = text.split(name + ":")[1].split(".size")[0]
+                assert "\t" + op + " " in body and "\tmul " not in body
             check(target, cpu, source / "products.x", level, ("-fno-div-by-constant",))
             assert "subcs " in (work / "plain.s").read_text()
         fp = source.parents[1] / "middle/floating_pressure.x"
