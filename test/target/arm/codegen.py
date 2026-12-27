@@ -43,6 +43,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         check(target, cpu, source / "integer.x", level)
         if level == "-O2":
             assert ".jump.table." in (work / "plain.s").read_text()
+            # Trial assemblies use ARM directive syntax too.
+            check(target, cpu, source / "integer.x", level,
+                  ("-finline-group-growth=64", "-finline-group-seed=0"))
         if level in ("-O2", "-Os"):
             check(target, cpu, source.parents[1] / "backend/native/join_words.x", level)
             assert "orr " not in (work / "plain.s").read_text().split("combine:")[0]

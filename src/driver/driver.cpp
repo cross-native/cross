@@ -2650,6 +2650,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 text += group_preamble(*sections);
             text += observation.assembly.body;
             SourceManager probe_sources;
+            target_backend_for(*target)->format_directives(text, *subtarget);
             const auto* listing = probe_sources.add("<store-pack-size>", std::move(text));
             assembler::CodeAndReadOnlySize result;
             assembler::Options as;
@@ -2754,6 +2755,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         const auto assembled_bytes = [&](std::string text, std::span<assembler::SymbolExtent> sizes)
             -> std::optional<std::uint64_t> {
             SourceManager listings;
+            target_backend_for(*target)->format_directives(text, *subtarget);
             const auto* listing = listings.add("<inline-size>", std::move(text));
             assembler::Options as;
             as.compiler_output = true;
