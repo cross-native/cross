@@ -1827,10 +1827,11 @@ Select it with `-march=espresso`; `-mtune` alone affects scheduling and costs.
 `740`, `750`, and the CPUs after them in the list above supply
 [`schedule` costs](models.md#cpu-entries), which `-fschedule-insns` and
 `-fschedule-insns2` use at speed goals; the other CPUs supply none, and their
-instructions keep the order of selection. A function saves four or more
-registers up to `r31` with `stmw`, and three at `-Os` and `-Oz`. These two
-presets share one return, which restores them with `lmw`; the others restore
-them with separate loads at each return.
+instructions keep the order of selection. At speed goals the compiler
+saves and restores registers with separate stores and loads when all
+offsets fit signed 16-bit displacements. At `-Os` and `-Oz` it uses
+`stmw` and `lmw` for runs of at least three registers ending at `r31`
+and can share the return sequence between functions.
 
 For `sysv_ppc`, a variadic call sets `cr1eq` if it uses floating argument
 registers and clears it otherwise. Under both C ABIs, `va_list` binds a

@@ -275,16 +275,20 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             if (!fits(offset)) i.clobbers.push_back(hard(address));
             return i;
         };
-        program.prologue.push_back(transfer(FrameOperation::Save));
-        // Individual loads can overlap the link restore and the caller's
-        // first instructions. Keep lmw if splitting needs a new high half.
+        // Both multiple transfers serialize execution on the 750. Scalar
+        // saves let the first instructions issue while stores complete.
+        // Keep the multiple form if splitting needs a new high half.
         if (goal == OptimizationGoal::Speed && count > 1 && fits(offset + 4 * (count - 1))) {
             const auto registers = std::move(effect.transfers);
             for (const auto& item : registers) {
                 effect.transfers = {item};
+                program.prologue.push_back(transfer(FrameOperation::Save));
                 program.epilogue.push_back(transfer(FrameOperation::Restore));
             }
-        } else program.epilogue.push_back(transfer(FrameOperation::Restore));
+        } else {
+            program.prologue.push_back(transfer(FrameOperation::Save));
+            program.epilogue.push_back(transfer(FrameOperation::Restore));
+        }
     };
     for (const auto& [reg, offset] : early) save(reg, offset);
     if (link) save(hard(link_register), abi.link_word ? size + *abi.link_word : size - 4);

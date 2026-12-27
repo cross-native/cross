@@ -56,6 +56,17 @@ for name, used in {"load_word": "lwbrx", "half_at": "lhbrx", "store_at": "stwbrx
 # The bytes of a value with two readers are exchanged in registers.
 assert "brx" not in bodies["both"] and "cmplw" not in bodies["clamp"], (bodies["both"], bodies["clamp"])
 
+# The live-across-call cases below execute both return paths with up
+# to 18 saved registers. Check how a run of seven is transferred.
+for level in ("-O2", "-Os"):
+    text = subprocess.check_output([cc, *target, f"-mabi={abi}", level, "-S", root / "frames.x",
+                                    "-o", "-"], text=True)
+    saves = text.split("\nsave7:\n")[1].split(".size")[0]
+    assert ("\tstmw " in saves) == (level == "-Os")
+    assert ("\tlmw " in saves) == (level == "-Os")
+    if level == "-O2":
+        assert saves.count("\tstw ") >= 7
+
 model = root.parents[2] / "middle/floating_environment/environments.xm"
 text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", f"--model={model}", "-mprofile=trapping-fp",
                                 "-ffp-exception-behavior=strict", "-S", root / "floating.x", "-o", "-"], text=True)
