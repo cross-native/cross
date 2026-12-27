@@ -80,6 +80,19 @@ global u32 roll(in u32 seed, in u32 n) {
     return state;
 }
 
+global u32 increment(in u32 x) { return x + 1u32; }
+global u32 triple(in u32 x) { return x * 3u32; }
+
+typedef u32 (*Transform)(in u32);
+[[always_inline]] static u32 decide(in u32 x, in u32 kind) {
+    if (kind == 0u32) return increment(x);
+    Transform f = kind == 1u32 ? triple : increment;
+    return f(x);
+}
+
+[[noinline]] global u32 chosen(in u32 x) { return decide(x, (u32)1); }
+[[noinline]] global u32 varied(in u32 x, in u32 kind) { return decide(x, kind); }
+
 global u32 test_entry() {
     if (loop_entry($::runtime(21u32), $::runtime(9u32)) != 2284032787u32) return 1u32;
     if (straight_entry($::runtime(21u32), $::runtime(10u32)) != 75031488u32) return 2u32;
@@ -87,6 +100,10 @@ global u32 test_entry() {
     if (recur_entry($::runtime(5u32)) != 97u32) return 4u32;
     if (roll($::runtime(2u32), $::runtime(0u32)) != 2u32) return 5u32;
     if (roll($::runtime(2u32), $::runtime(4u32)) != 1288u32) return 6u32;
+    if (chosen($::runtime(7u32)) != 21u32) return 7u32;
+    if (varied(7u32, $::runtime(0u32)) != 8u32 ||
+        varied(7u32, $::runtime(1u32)) != 21u32 ||
+        varied(7u32, $::runtime(2u32)) != 8u32) return 8u32;
     return 0u32;
 }
 

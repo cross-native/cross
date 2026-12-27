@@ -13437,6 +13437,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         bool indirect{};
         bool bound{};
         bool priced{};
+        bool constant_control{};
         InlineCleanup cleanup;
 
         Caller(ManagedFunction& function, std::ptrdiff_t estimate) : body(function), size(estimate) {}
@@ -13908,6 +13909,12 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto call_id = caller.blocks[block_index].values[position];
         if (reporting && !mandatory) decision(caller, caller.values[call_id.value], &candidate, "taken");
         const auto* callee = find_body(*caller.values[call_id.value].callee);
+        if (mandatory && rank_time && options.tree_ccp && options.tree_copy_prop &&
+            !state.constant_control && callee->blocks.size() > 1) {
+            IntegerFolder fold(caller, hir_module);
+            state.constant_control = std::ranges::any_of(caller.values[call_id.value].call_arguments,
+                [&](const auto& argument) { return argument.value && fold(*argument.value); });
+        }
         const auto added = inline_call(caller, {block_index}, position,
                                        *callee, hir_module, state.cleanup.removed);
         std::vector<hir::FunctionId> bound;
@@ -14010,6 +14017,16 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
         }
         compact(state);
+        // When ranking by estimated run time, remove dead arms of a
+        // required expansion before estimating frequencies and spending
+        // the allowance. A surviving pointer may now name just one body.
+        if (state.constant_control && !naked) {
+            promote_scalar_slots(caller, hir_module);
+            (void)fold_constants(caller, hir_module, options.floating_environment, subtarget.nan_encoding());
+            if (fold_constant_branches(caller) && state.indirect && !binder(caller).empty())
+                binder.clean(caller);
+            state.size = static_cast<std::ptrdiff_t>(body_cost(caller));
+        }
     };
 
     if (!budget) {

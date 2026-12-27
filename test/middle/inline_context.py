@@ -60,6 +60,21 @@ check("positive allowance", [*RULES, "-finline-group-allowance=4096"], leaf, bot
 check("profile", [*RULES, "-finline-hot-limit=0", "-fno-reorder-blocks-and-partition", profile], both, both, {"mix"}, "cold")
 
 
+# Only reachable arms of a required expansion spend the ranked budget.
+def choices(*flags):
+    result = subprocess.run(
+        [cc, "-target", target, "-O2", "-fno-eval-calls", "--print-inlining",
+         *flags, "-S", source, "-o", output],
+        check=True, capture_output=True, text=True,
+    )
+    return {row[2] for line in result.stderr.splitlines()
+            if (row := line.split("\t"))[:2] == ["inline-call", "chosen"] and row[6] == "taken"}
+
+
+assert choices() == {"triple"}
+assert choices("-fno-tree-ccp") == {"increment"}
+
+
 def check_state(flags, call, memory):
     subprocess.run([cc, "-target", target, "-O2", "-fno-eval-calls", *flags,
                     "-S", source, "-o", output], check=True)
