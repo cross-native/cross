@@ -1027,7 +1027,9 @@ VFPU are diagnosed. A `[[musttail]]` call may pass arguments in registers and re
 caller’s incoming area for stack arguments. Its result pieces, including
 those of 128-bit integers, must agree at both boundaries. The callee is
 nonvariadic, the caller leaves variadic state unbound, and both functions
-use only `in` parameters.
+use only `in` parameters. If placing private arguments would overwrite a
+register the caller must preserve, the compiler falls back to the callee's
+registered ABI.
 
 A variadic interface uses the same manual register, stack and addressed
 endpoints on fixed parameters and the result. The fixed prefix consumes its

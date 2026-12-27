@@ -28751,10 +28751,29 @@ void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module
                 auto& callee = module.function(*value.callee);
                 const auto* theirs = managed_abi_model(module, callee, subtarget, options);
                 const bool fixed = own == abi_model(entity.abi);
-                if (callee.naked || !theirs || fixed == (theirs == abi_model(callee.abi))) continue;
+                if (callee.naked || !theirs) continue;
+                const bool fixed_callee = theirs == abi_model(callee.abi);
+                if (fixed && fixed_callee) continue;
                 const auto mine = classify_managed_interface(module, entity, subtarget, *own);
                 const auto other = classify_managed_interface(module, callee, subtarget, *theirs);
                 if (!mine || !other) continue;
+                // A private bank can extend into saved registers. Placing
+                // arguments there changes the caller's incoming values even
+                // if the callee itself never writes those registers.
+                const auto saved = [&](const ValuePiece& piece) {
+                    return piece.location.kind == LocationKind::Register &&
+                           !abi_clobbers(*own, piece.location.reg, false);
+                };
+                if (!fixed_callee && !callee.noreturn() &&
+                    std::ranges::any_of(other->call.arguments, [&](const auto& argument) {
+                        return std::ranges::any_of(argument.pieces, saved) ||
+                               std::ranges::any_of(argument.shadows, saved);
+                    })) {
+                    callee.dynamic_registered_abi = true;
+                    changed = true;
+                    break;
+                }
+                if (!fixed && !fixed_callee) continue;
                 const auto preserves = [&] {
                     return callee.noreturn() ||
                         (preserved_integer_bits(*theirs, register_bits) >= preserved_integer_bits(*own, register_bits) &&

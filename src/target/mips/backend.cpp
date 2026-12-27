@@ -490,6 +490,8 @@ public:
         if (options.emit != EmitKind::LlvmTextDebug &&
             options.emit != EmitKind::GimpleTextDebug &&
             options.emit != EmitKind::GimpleRtlTextDebug) {
+            // Settle mandatory transfers before splitting records for a layout.
+            adopt_tail_contracts(managed_module, hir_module, subtarget, options);
             for (auto& function : managed_module.functions) {
                 if (expand_scalar_conversions(function, hir_module, subtarget)) {
                     boundaries = true;
@@ -508,7 +510,6 @@ public:
                 boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
                                                              options) || boundaries;
             }
-            adopt_tail_contracts(managed_module, hir_module, subtarget, options);
             if (plan_dynamic_interfaces(managed_module, hir_module, subtarget, options)) {
                 for (auto& function : managed_module.functions) {
                     const auto& entity = hir_module.function(function.source);
