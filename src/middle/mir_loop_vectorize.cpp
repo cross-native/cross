@@ -1147,7 +1147,7 @@ struct Map {
         return it == recipes.end() ? nullptr : &*it;
     }
 
-    bool analyze() {
+    bool analyze(std::optional<AccessAnalysis>& analysis) {
         if (!shape()) return false;
         if (store && !value(result)) return false;
         for (auto id : writes)
@@ -1200,7 +1200,12 @@ struct Map {
         // Only flow dependences can be reversed by issuing all reads
         // before the store. Forget loop-varying offsets before asking
         // about storage identity or effective types.
-        const AccessAnalysis access(f, m, target.target());
+        if (lower > safe_trips || (trips && *trips > safe_trips)) return false;
+        if (upper <= safe_trips) safe_trips = UINT64_MAX;
+        upper = std::min(upper, safe_trips);
+        if (!store) return !streams.empty() || !sequences.empty();
+        if (!analysis) analysis.emplace(f, m, target.target());
+        const auto& access = *analysis;
         const auto memory = [&](Stream s) {
             auto a = access.access(get(s.access)).value_or(MemoryAccess{});
             a.address = access.decompose(s.base);
@@ -1215,17 +1220,13 @@ struct Map {
             }
             return a;
         };
-        if (lower > safe_trips || (trips && *trips > safe_trips)) return false;
-        if (upper <= safe_trips) safe_trips = UINT64_MAX;
-        upper = std::min(upper, safe_trips);
-        if (!store) return !streams.empty() || !sequences.empty();
-        const auto out = streams.front();
+        const auto& out = streams.front();
         const auto dst = memory(out);
         const auto to = access.decompose(out.base);
         const auto root = parameter(out.base);
         const bool restricted = root && m.type(m.function(f.source).parameters[*root].type).is_restrict;
         for (unsigned i = 1; i < streams.size(); ++i) {
-            const auto read = streams[i];
+            const auto& read = streams[i];
             const auto from = access.decompose(read.base);
             if (!records && out.bytes == read.bytes && to.base == from.base && to.id == from.id &&
                 to.index == from.index && to.scale == from.scale && out.offset == read.offset) {
@@ -2461,7 +2462,8 @@ unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const
     if (m.function(f.source).temperature == hir::FunctionTemperature::Cold) return 0;
     const UseLists uses(f);
     Map map{f, m, target, options, loop, uses};
-    if (!map.analyze() || cold_preheader(map, managed)) return 0;
+    std::optional<AccessAnalysis> access;
+    if (!map.analyze(access) || cold_preheader(map, managed)) return 0;
     const auto plan = Prices{map}.choose(managed);
     return plan ? plan->main.lanes() : 0;
 }
@@ -2471,15 +2473,26 @@ bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& ta
                          const UseLists& uses, const ManagedModule& managed) {
     if (loops.empty() || m.function(f.source).temperature == hir::FunctionTemperature::Cold)
         return false;
+    // Plan sibling loops against one set of definitions and aliases.
+    // Emission appends blocks and changes the entry and header edges.
+    // Defer a loop that would edit one of those same blocks until the
+    // caller refreshes the CFG. Original value IDs remain stable.
+    std::optional<AccessAnalysis> access;
+    std::unordered_set<std::uint32_t> reserved;
+    std::vector<std::pair<Map, Plan>> plans;
     for (const auto& loop : loops) {
+        if (reserved.contains(loop.preheader.value) || std::ranges::any_of(loop.blocks,
+                [&](auto block) { return reserved.contains(block); })) continue;
         Map map{f, m, target, options, loop, uses};
-        if (!map.analyze() || cold_preheader(map, managed)) continue;
+        if (!map.analyze(access) || cold_preheader(map, managed)) continue;
         const auto plan = Prices{map}.choose(managed);
         if (!plan) continue;
-        Emit{f, m, map, *plan}.run();
-        return true;
+        reserved.insert(loop.preheader.value);
+        reserved.insert(loop.blocks.begin(), loop.blocks.end());
+        plans.emplace_back(std::move(map), *plan);
     }
-    return false;
+    for (const auto& [map, plan] : plans) Emit{f, m, map, plan}.run();
+    return !plans.empty();
 }
 
 } // namespace cross::mir

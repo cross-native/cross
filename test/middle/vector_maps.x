@@ -313,7 +313,28 @@ static i32 check_records() {
     return 0;
 }
 
+// Sibling loops share the analysis, even when the next preheader
+// receives an extra incoming edge or reads a previous scalar exit.
+[[noinline]] global u32 siblings(u32 *d, u32 *a, const u32 *b, uptr n) {
+    for (uptr i = 0; i < 128; ++i) a[i] = b[i] ^ 17;
+    u32 sum = 41;
+    for (uptr i = 0; i < n; ++i) sum += a[i];
+    for (uptr i = 0; i < n; ++i) d[i] = b[i] ^ sum;
+    u32 x = 0;
+    for (uptr i = 0; i < n; ++i) x ^= d[i];
+    return x;
+}
+
 static i32 check_guarded() {
+    u32 src[128], dst[128], tmp[128];
+    for (uptr i = 0; i < 128; ++i) src[i] = (u32)i * 817;
+    for (uptr n = 0; n <= 128; ++n) {
+        u32 sum = 41, x = 0;
+        for (uptr i = 0; i < n; ++i) sum += src[i] ^ 17;
+        for (uptr i = 0; i < n; ++i) x ^= src[i] ^ sum;
+        if (siblings(dst, tmp, src, n) != x) return 122;
+        for (uptr i = 0; i < n; ++i) if (dst[i] != (src[i] ^ sum)) return 123;
+    }
     i32 a[201], b[201], d[201];
     f64 input[201], output[201];
     for (uptr i = 0; i <= 200; ++i) {
