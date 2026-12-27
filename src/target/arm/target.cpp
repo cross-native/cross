@@ -50,6 +50,30 @@ const SubtargetTable subtargets{
 
 const InstructionModel instructions{32, arm::operand_type, arm::register_number, {}, {}, {}, {}};
 
+std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedIntegerOperation op,
+                                                 const IntegerOperationCostQuery& query) {
+    using O = CostedIntegerOperation;
+    const auto cost = [&](std::string_view name) { return *find_instruction_cost(cpu.target(), name); };
+    // Wide legalization builds the upper doubleword from four full products.
+    if (query.bits == 64 && !query.native_only && op == O::MultiplyHigh)
+        return std::vector<InstructionCostId>(4, cost("umull"));
+    if (query.bits != 32) return {};
+    switch (op) {
+    case O::Multiply: return {cost("mul")};
+    case O::MultiplyHigh: return {cost(query.is_signed ? "smull" : "umull")};
+    case O::Add: return {cost("add")};
+    case O::Subtract: return {cost("sub")};
+    case O::ShiftLeft: return {cost("mov")};
+    case O::Negate: return {cost("rsb")};
+    case O::Divide:
+        if (query.native_only) return {};
+        // The two initializations and the restoring loop, excluding sign handling.
+        return {cost("mov"), cost("mov"), cost("adds"), cost("adc"), cost("cmp"),
+                cost("sub"), cost("adc"), cost("subs"), cost("b")};
+    default: return {};
+    }
+}
+
 TargetInfo make_target() {
     TargetInfo result;
     result.architecture = "arm";
@@ -83,6 +107,7 @@ TargetInfo make_target() {
                                                   : SoftwareFloatExpansion::None;
     };
     result.select_pair_arithmetic = true;
+    result.cost_model.integer_operation = integer_operation;
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.floating_copy_access = [](const Subtarget& cpu, unsigned bytes, unsigned alignment) {

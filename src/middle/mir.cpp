@@ -19706,8 +19706,8 @@ bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
     return true;
 }
 
-// A size objective admits at most one simple operation, which no divide
-// sequence undercuts. A speed objective compares the target's latencies,
+// At size, compare with the static footprint of an inline division loop
+// where the target supplies one. At speed compare the target's latencies,
 // charging materialized constants by the RISC weight of the cost blend.
 bool profitable_division_sequence(const DivisionSequence& sequence,
                                   const ConstantDivision& division,
@@ -19715,7 +19715,15 @@ bool profitable_division_sequence(const DivisionSequence& sequence,
                                   const CompilerOptions& options) {
     if (options.optimize_for == OptimizationGoal::Size ||
         options.optimize_for == OptimizationGoal::MinimumSize) {
-        return sequence.multiplies == 0 && sequence.operations <= 1;
+        if (sequence.multiplies == 0 && sequence.operations <= 1) return true;
+        const IntegerOperationCostQuery query{division.bits, division.is_signed};
+        if (division.bits != subtarget.selected_integer_bits() ||
+            subtarget.integer_operation_cost(CostedIntegerOperation::Divide,
+                                             {division.bits, division.is_signed, {}, true})) return false;
+        const auto size = subtarget.integer_operation_instructions(CostedIntegerOperation::Divide, query);
+        const auto product = subtarget.integer_operation_instructions(CostedIntegerOperation::MultiplyHigh, query);
+        return size && product &&
+               sequence.multiplies * *product + sequence.operations + sequence.constant_cost <= *size;
     }
     const IntegerOperationCostQuery query{division.bits, division.is_signed};
     // A width without a divide instruction is a software loop.
