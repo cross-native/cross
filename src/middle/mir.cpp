@@ -14797,6 +14797,26 @@ private:
         }
         const auto count = region.size();
 
+        // A block's incoming value matters only where a load can read it.
+        std::vector<bool> read(count);
+        std::vector<std::size_t> reading;
+        const auto reads = [&](std::size_t index) {
+            if (read[index]) return;
+            read[index] = true;
+            reading.push_back(index);
+        };
+        for (std::size_t index = 0; index < count; ++index)
+            if (by_block[index] && function_.values[by_block[index]->second.front().value].kind == ValueKind::Load)
+                reads(index);
+        while (!reading.empty()) {
+            const auto block = region[reading.back()];
+            reading.pop_back();
+            for (const auto pred : function_.blocks[block.value].predecessors) {
+                const auto index = region_index_[pred.value];
+                if (index < count && region[index] == pred && !by_block[index]) reads(index);
+            }
+        }
+
         struct ReachingValue {
             bool resolved{};
             std::optional<ValueId> value;
@@ -14805,6 +14825,7 @@ private:
         std::vector<ReachingValue> outgoing(count);
 
         std::vector<std::pair<BlockId, ValueId>> phi_blocks;
+        std::vector<BlockId> unread_joins;
         const auto first_phi = function_.values.size();
         for (std::size_t index = 0; index < count; ++index) {
             const auto& block = function_.blocks[region[index].value];
@@ -14814,6 +14835,11 @@ private:
                 continue;
             }
             if (block.predecessors.size() <= 1) continue;
+            if (!read[index]) {
+                entry[index].resolved = true;
+                unread_joins.push_back(block.id);
+                continue;
+            }
             ManagedValue phi;
             phi.id = {static_cast<std::uint32_t>(function_.values.size())};
             phi.location = block.location;
@@ -14892,6 +14918,8 @@ private:
         if (variable) {
             for (const auto& [block, id] : phi_blocks)
                 bindings.push_back({*variable, id, block, {}});
+            for (const auto block : unread_joins)
+                bindings.push_back({*variable, {}, block, {}});
         }
         for (const auto& [block, values] : groups) {
             auto current = entry[region_index_[block]].value;

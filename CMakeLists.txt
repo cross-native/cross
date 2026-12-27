@@ -8893,6 +8893,13 @@ if(BUILD_TESTING)
                 -o "${CMAKE_CURRENT_BINARY_DIR}/atomics-unread.s")
     set_tests_properties(cross_aarch64_atomics_unread PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.atomic;endian.little;opt.O2")
+    # A record of nine thousand members takes no phi per member and join.
+    add_test(NAME cross_aarch64_unread_members
+        COMMAND $<TARGET_FILE:cross_cc> -target aarch64-unknown-linux-gnu -S -O2
+                -fno-tree-dce -fno-tree-copy-prop "${aarch64_codegen}/memory.x"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/unread-members.s")
+    set_tests_properties(cross_aarch64_unread_members PROPERTIES TIMEOUT 10
+        LABELS "check.compile;arch.aarch64;backend.native;middle;feature.compile_time;feature.records;endian.little;opt.O2")
     foreach(level O0 O2)
         foreach(lse 0 1)
             add_test(NAME cross_aarch64_codegen_atomic_wide_${level}_lse${lse}
