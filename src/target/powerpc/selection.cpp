@@ -1976,13 +1976,15 @@ private:
                 if (options_.position_independent && code[i].kind == Kind::Call) prepare_plt(code, i);
                 auto& insn = code[i];
                 if (insn.kind != Kind::Call && insn.kind != Kind::IndirectBranch) continue;
-                if (!std::holds_alternative<machine::RegisterOperand>(insn.operands.front())) continue;
+                const auto* address = std::get_if<machine::RegisterOperand>(&insn.operands.front());
+                if (!address) continue;
                 auto set = target(Opcode::Mtctr);
                 set.location = insn.location;
                 set.defs = {hard(ctr)};
-                set.uses = {insn.uses[0]};
+                set.uses = {address->value};
                 set.operands = {insn.operands[0]};
-                insn.uses[0] = hard(ctr);
+                // The condition bit of a variadic call may precede it.
+                *std::ranges::find(insn.uses, address->value) = hard(ctr);
                 insn.operands[0] = register_operand(hard(ctr));
                 insn.constraints.clear();
                 code.insert(code.begin() + static_cast<std::ptrdiff_t>(i), std::move(set));

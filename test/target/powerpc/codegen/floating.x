@@ -36,6 +36,14 @@ global i32 cross_args(i32 a, ...) {
     return (i32)*g + (i32)*f + a;
 }
 
+static struct { i32 pad; i32 (*call)(i32) [[abi("sysv_ppc")]]; } table;
+
+// The call reads the condition bit before the address of its callee.
+[[noinline]] global i32 through_pointer(i32 a) {
+    f64 real = 19.5f64;
+    return ((i32 (*)(i32, ...) [[abi("sysv_ppc")]])table.call)(a, 23, real);
+}
+
 global i32 test() {
     if (signed_double(-1i64) != -1.0f64 || signed_double(-4294967297i64) != -4294967297.0f64) return 10;
     if (signed_double(-9007199254740993i64) != -9007199254740992.0f64) return 11;
@@ -52,6 +60,8 @@ global i32 test() {
     if (compare(4.0f64, 4.0f64) != 1 || compare(6.0f64, -8.0f64) != 2) return 6;
     if (le(n, 0.0f64) || le(0.0f64, n) || !le(3.5f64, 4.0f64)) return 7;
     if (sysv(5, 23, 19.5f64) != 47 || cross_args(4, 23u32, 19.5f64) != 46) return 8;
+    table.call = (i32 (*)(i32) [[abi("sysv_ppc")]])sysv;
+    if (through_pointer(5) != 47) return 14;
     if (root(2.0f64) != 1.4142135623730951f64) return 9;
     if (unread(2.5f64, 6u32) + unread(1.0f64, 7u32) != 15u32) return 10;
     return 0;
