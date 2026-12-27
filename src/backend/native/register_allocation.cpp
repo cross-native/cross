@@ -2821,9 +2821,12 @@ void Allocator::keep_region_reloads(bool across_blocks) {
 
 void Allocator::add_phi_scratches() {
     std::vector<std::pair<machine::BlockId, Register>> requests;
+    unsigned widest = 0;
     for (const auto& block : function_.blocks) {
         for (const auto& phi : block.instructions) {
             if (!is_phi(phi)) continue;
+            // A register-only cycle can share an edge with a spilled PHI.
+            widest = std::max(widest, static_cast<unsigned>(phi.defs.front().mode.bits));
             const bool memory = std::any_of(phi.defs.begin(), phi.defs.end(), [&](auto reg) { return spilled_[reg.id]; }) ||
                 std::any_of(phi.uses.begin(), phi.uses.end(), [&](auto reg) { return virtual_reg(reg) && spilled_[reg.id]; });
             if (!memory) continue;
@@ -2849,7 +2852,10 @@ void Allocator::add_phi_scratches() {
         slot.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
         slot.kind = machine::StackSlotKind::Spill;
         slot.name = "$phi.cycle";
-        slot.size = 16; slot.alignment = 16;
+        // PHI elimination moves overlapping registers one part at a time.
+        if (file_.part_bits) widest = std::min<unsigned>(widest, file_.part_bits);
+        slot.size = std::max(std::min(16U, function_.frame.stack_alignment), std::bit_ceil((widest + 7) / 8));
+        slot.alignment = std::min(slot.size, 16U);
         function_.stack_slots.push_back(std::move(slot));
     }
 }

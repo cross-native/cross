@@ -61,6 +61,11 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             check(target, cpu, fp, level)
             assert "vldr" not in (work / "plain.s").read_text()
 
+check("armv7", "cortex-a9", source / "cursors.x", "-O2",
+      tuple(f"-ffixed-r{r}" for r in range(7, 12)))
+cycle = (work / "plain.s").read_text().split("cycle:")[1].split(".size")[0]
+assert "str " in cycle and "bic " not in cycle
+
 old = subprocess.run([cc, "-target", "armv5te-none-eabi", "-S", source.parents[1] / "middle/loaded_loop_bounds.x",
                       "-o", work / "old.s"], capture_output=True, text=True)
 assert old.returncode and "atomic" in old.stderr, old.stderr
