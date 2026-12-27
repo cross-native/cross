@@ -14,6 +14,10 @@ struct box { struct pair low, high; };
 union word { u64 w; struct halves h; };
 struct mixed { union word u; u32 k; };
 struct many { u8 m[72]; struct half last; };
+struct cell { i8 v; };
+struct cells { struct cell a, b; };
+struct rows { struct cell lead[2]; struct cells one, first[4], second[4]; u8 rest[3]; };
+struct table { u8 lead[3]; struct rows used, more; u64 end; };
 
 static struct holder holder = { { 1 }, { { 5 } } };
 static struct halves halves = { { 1, 2 }, { 3, 4 } };
@@ -22,6 +26,8 @@ static struct box box = { { 1, 2 }, { 3, 4 } };
 static struct mixed mixed, other;
 static struct many many;
 static struct half half = { 9, 11 };
+static struct table table;
+static struct rows spare;
 
 [[noinline]] global u32 first_from_second() {
     struct holder x = holder;
@@ -70,6 +76,18 @@ static struct half half = { 9, 11 };
     return n.u.w + (u64)n.u.h.a.lo;
 }
 
+// Two arrays of one record are indexed from addresses that build on each
+// other. The last byte belongs to neither store.
+[[noinline]] global i32 columns(u32 a, u32 b, u32 c) {
+    struct table t = table;
+    t.used.first[0].b.v = t.used.second[3].a.v;
+    struct rows r = spare;
+    r.first[2].a.v = (i8)(c * 61);
+    struct cell keep = r.first[0].a; r.first[0].a = t.used.first[a & 3].a; t.used.first[a & 3].a = keep;
+    t.used.second[b & 3].b = t.used.first[0].a;
+    return t.used.second[2].a.v;
+}
+
 #define FOUR(x, i) r = r * 3 + x.m[i]; r = r * 3 + x.m[i + 1]; r = r * 3 + x.m[i + 2]; r = r * 3 + x.m[i + 3];
 #define HALF(x, i) FOUR(x, i) FOUR(x, i + 4) FOUR(x, i + 8) FOUR(x, i + 12) FOUR(x, i + 16) \
                    FOUR(x, i + 20) FOUR(x, i + 24) FOUR(x, i + 28) FOUR(x, i + 32)
@@ -104,6 +122,10 @@ global i32 test_entry() {
         sum = sum * 3 + many.m[i];
     }
     if (spread() != sum * 3 + 11) return 7;
+    table.used.second[2].a.v = 77;
+    spare.first[0].a.v = 50;
+    for (u32 i = 0; i < 16; ++i)
+        if (columns(i & 3, i >> 2, 7) != 77) return 8;
     return 0;
 }
 

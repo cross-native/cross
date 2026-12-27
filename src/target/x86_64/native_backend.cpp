@@ -30952,11 +30952,18 @@ private:
         op.clobbers.push_back(machine::Register::physical_register({src->storage_id}, machine::i64));
     }
 
+    // An instruction at TO that reads REG in place of what FROM made of it
+    // keeps the register live in between, which the next fold must know.
+    static void extend_life(std::vector<native::LiveSet>& after, std::size_t from, std::size_t to,
+                            machine::Register reg) {
+        for (; from < to; ++from) after[from].insert(reg.id);
+    }
+
     // Selection may have reduced two displacements to one by turning a
     // load and store into an update. Reconsider a single remaining use.
     static bool fold_address_sum(const machine::Function& function, std::span<machine::Instruction> code,
                                  std::size_t i, const std::vector<bool>& removed,
-                                 const std::vector<native::LiveSet>& after) {
+                                 std::vector<native::LiveSet>& after) {
         using O = Opcode;
         const auto& sum = code[i];
         if (sum.defs.empty() || sum.patch || sum.frame_effect || sum.has_side_effects ||
@@ -31027,6 +31034,8 @@ private:
                     op.operands.push_back(immediate_operand(scale, 0, machine::i64));
                 }
                 op.operands.push_back(immediate_operand(static_cast<std::uint64_t>(offset), 0, machine::i64, true));
+                extend_life(after, i, k, base);
+                if (index) extend_life(after, i, k, *index);
                 return true;
             }
             if (index && (op.operands.size() != 2 || !op.may_load || op.may_store ||
@@ -31043,6 +31052,8 @@ private:
                     op.operands.insert(op.operands.begin() + 1,
                                        {register_operand(*index), immediate_operand(scale, 0, machine::i64)});
                 }
+                extend_life(after, i, k, base);
+                if (index) extend_life(after, i, k, *index);
                 return true;
             }
             return false;
@@ -31143,7 +31154,7 @@ private:
 
     bool fold_integer_copy(const machine::Function& function, std::span<machine::Instruction> code,
                            std::size_t i, const std::vector<bool>& removed,
-                           const std::vector<native::LiveSet>& after) const {
+                           std::vector<native::LiveSet>& after) const {
         const auto& copy = code[i];
         if ((!integer_move_form(copy.opcode) && !extension_form(copy.opcode)) ||
             copy.uses.size() != 1 || copy.defs.empty() || copy.operands.size() != 2 ||
@@ -31162,8 +31173,10 @@ private:
             auto& op = code[j];
             if (op.kind != machine::InstructionKind::Target || op.patch || op.frame_effect) return false;
             if (reads_unit(function, op, dst.id)) {
-                if (!after[j].contains(flags_storage.value) && copy_to_lea(op, src, dst)) return true;
-                return options_.cprop_registers && forward_low_copy(function, op, src, dst, after[j]);
+                if ((after[j].contains(flags_storage.value) || !copy_to_lea(op, src, dst)) &&
+                    (!options_.cprop_registers || !forward_low_copy(function, op, src, dst, after[j]))) return false;
+                extend_life(after, i, j, src);
+                return true;
             }
             for (const auto* writes : {&op.defs, &op.clobbers})
                 for (const auto reg : *writes)
