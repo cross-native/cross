@@ -19775,7 +19775,7 @@ private:
     }
 
     bool select_value_banks(machine::Function& function) {
-        if (!options_.machine_combine) return false;
+        if (!options_.machine_combine && !naked_) return false;
         bool changed = !naked_ && select_floating_banks(function);
 
         // An integer store of zero reads $zero, even with a constrained

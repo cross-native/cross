@@ -35,6 +35,21 @@ done:
     $::_eret();
 }
 
+// No register is left for the stored zero, at -O0 either.
+u32 clear_start[], clear_end[];
+[[naked, clobber("t0", "t1")]]
+global void clear_words() {
+    register u32 *at "t0";
+    register u32 *end "t1";
+    at = clear_start;
+    end = clear_end;
+    do {
+        at = at + 1;
+        at[-1] = 0u32;
+    } while (at != end);
+    $::_eret();
+}
+
 // The exception instructions also run in managed code.
 global void request(in u32 value) {
     if (value != 0u32) $::_syscall(5);
