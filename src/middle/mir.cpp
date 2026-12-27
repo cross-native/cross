@@ -26026,6 +26026,10 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 if (blocked) break;
             }
             if (blocked || exits.empty()) continue;
+            // Every candidate sees the same loop until a promotion
+            // succeeds. Then we leave both loops and rebuild the forest.
+            std::optional<LoopPressure> pressure;
+            std::array<unsigned, 2> capacity{}, preserved{};
             for (const auto& candidate : sites) {
                 const auto& access = candidate.access;
                 const auto& address = access.address;
@@ -26414,18 +26418,20 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
 
                 if (!budget) budget.emplace(function, hir_module, subtarget, options);
                 if (budget->modeled()) {
-                    if (!liveness) liveness = block_liveness(function);
-                    const auto pressure = loop_pressure(function, *budget, *liveness, loop.blocks);
-                    const auto capacity = budget->capacity();
-                    const auto interfaces = loop_call_abis(function, hir_module, target, loop.blocks);
-                    const auto preserved = budget->capacity(interfaces);
+                    if (!pressure) {
+                        if (!liveness) liveness = block_liveness(function);
+                        pressure = loop_pressure(function, *budget, *liveness, loop.blocks);
+                        capacity = budget->capacity();
+                        const auto interfaces = loop_call_abis(function, hir_module, target, loop.blocks);
+                        preserved = budget->capacity(interfaces);
+                    }
                     auto extra = budget->weight(stored);
                     extra[0] += guards != 0;
                     bool fits = true;
                     for (unsigned bank = 0; bank < extra.size(); ++bank) {
                         if (extra[bank] == 0) continue;
-                        fits &= pressure.peak[bank] + extra[bank] <= capacity[bank] &&
-                            (calls.empty() || pressure.across[bank] + extra[bank] <= preserved[bank]);
+                        fits &= pressure->peak[bank] + extra[bank] <= capacity[bank] &&
+                            (calls.empty() || pressure->across[bank] + extra[bank] <= preserved[bank]);
                     }
                     if (!fits) continue;
                 }
