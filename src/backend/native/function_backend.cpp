@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/function_backend.hpp"
+#include "middle/mir_slp.hpp"
 
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/function_jobs.hpp"
@@ -422,6 +423,7 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
         }
         changed = mir::lower_record_parameter_storage(function, module, subtarget, options,
                                                       classify, bank) || changed;
+        changed = mir::pack_records(function, module, subtarget, options) || changed;
     }
     if (changed && !mir::verify(managed, module, diagnostics)) return false;
     (void)plan_dynamic_interfaces(managed, module, subtarget, options);

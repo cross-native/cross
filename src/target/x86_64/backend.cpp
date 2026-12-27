@@ -9,6 +9,7 @@
 #include "middle/data_ir.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/mir_slp.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
 #include "target/subtarget.hpp"
@@ -428,6 +429,7 @@ public:
                                                              options, diagnostics) || boundaries;
                 boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
                                                              options) || boundaries;
+                boundaries = mir::pack_records(function, hir_module, subtarget, options) || boundaries;
             }
         }
         if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;

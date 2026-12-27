@@ -280,6 +280,7 @@ add_library(cross_middle
     src/middle/mir_access_merge.cpp
     src/middle/mir_byte_map.cpp
     src/middle/mir_loop_vectorize.cpp
+    src/middle/mir_slp.cpp
     src/middle/mir_interleaved.cpp
     src/middle/mir_output_vectorize.cpp
     src/middle/mir_pass.cpp
@@ -18653,6 +18654,7 @@ if(BUILD_TESTING)
     endfunction()
     native_choice_tests(record_joins record-joins -fno-tree-sra feature.sra feature.records)
     native_choice_tests(record_fields record-fields -fno-tree-sra feature.sra feature.records)
+    native_choice_tests(slp_records slp-records -fno-tree-slp-vectorize feature.vector feature.records)
     native_choice_tests(stack_records stack-records -fno-tree-sra feature.sra feature.records feature.abi)
     native_choice_tests(load_choices load-choices -fno-tree-sink feature.branch)
     add_native_matrix_runtime(callback_types callback-types middle "middle;feature.abi;feature.optimization")

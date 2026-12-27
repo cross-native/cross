@@ -37339,6 +37339,48 @@ bool vectorize_slp_group(
         });
     };
     if (!compatible(compatible, tree)) return false;
+    // PHIs take effect on incoming edges. Keep even an independent pack
+    // after them so allocation sees each incoming value live across it.
+    const auto last_phi = std::find_if(block.values.rbegin(), block.values.rend(), [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::Phi;
+    });
+    std::size_t insertion = static_cast<std::size_t>(last_phi.base() - block.values.begin());
+    const auto after = [&](ValueId id) {
+        const auto at = std::ranges::find(block.values, id);
+        if (at != block.values.end())
+            insertion = std::max(insertion, static_cast<std::size_t>(at - block.values.begin()) + 1U);
+    };
+    std::function<void(const SlpTree&)> leaves = [&](const SlpTree& node) {
+        if (node.reused) {
+            after(*node.reused);
+            return;
+        }
+        if (node.operation) {
+            for (const auto& operand : node.operands) leaves(operand);
+            return;
+        }
+        for (const auto id : node.lanes) {
+            const auto kind = function.values[id.value].kind;
+            if (kind == ValueKind::ConstantInteger ||
+                kind == ValueKind::ConstantFloating) {
+                continue;
+            }
+            after(id);
+        }
+    };
+    leaves(tree);
+    for (std::size_t position = 0; position < insertion; ++position) {
+        const auto& user = function.values[block.values[position].value];
+        if (std::any_of(user.operands.begin(), user.operands.end(),
+                        [&](ValueId operand) {
+                            return std::find(tree.lanes.begin(),
+                                             tree.lanes.end(), operand) !=
+                                   tree.lanes.end();
+                        })) {
+            return false;
+        }
+    }
+
     const auto vector_type = hir_module.vector_of(scalar_type, lanes);
     const auto index_type = *hir_module.builtin(BuiltinType::Uptr);
     std::vector<ValueId> inserted;
@@ -37449,47 +37491,6 @@ bool vectorize_slp_group(
         extracts.push_back(append(std::move(extract)));
     }
 
-    // PHIs take effect on incoming edges. Keep even an independent pack
-    // after them so allocation sees each incoming value live across it.
-    const auto last_phi = std::find_if(block.values.rbegin(), block.values.rend(), [&](ValueId id) {
-        return function.values[id.value].kind == ValueKind::Phi;
-    });
-    std::size_t insertion = static_cast<std::size_t>(last_phi.base() - block.values.begin());
-    const auto after = [&](ValueId id) {
-        const auto at = std::ranges::find(block.values, id);
-        if (at != block.values.end())
-            insertion = std::max(insertion, static_cast<std::size_t>(at - block.values.begin()) + 1U);
-    };
-    std::function<void(const SlpTree&)> leaves = [&](const SlpTree& node) {
-        if (node.reused) {
-            after(*node.reused);
-            return;
-        }
-        if (node.operation) {
-            for (const auto& operand : node.operands) leaves(operand);
-            return;
-        }
-        for (const auto id : node.lanes) {
-            const auto kind = function.values[id.value].kind;
-            if (kind == ValueKind::ConstantInteger ||
-                kind == ValueKind::ConstantFloating) {
-                continue;
-            }
-            after(id);
-        }
-    };
-    leaves(tree);
-    for (std::size_t position = 0; position < insertion; ++position) {
-        const auto& user = function.values[block.values[position].value];
-        if (std::any_of(user.operands.begin(), user.operands.end(),
-                        [&](ValueId operand) {
-                            return std::find(tree.lanes.begin(),
-                                             tree.lanes.end(), operand) !=
-                                   tree.lanes.end();
-                        })) {
-            return false;
-        }
-    }
     block.values.insert(
         block.values.begin() + static_cast<std::ptrdiff_t>(insertion),
         inserted.begin(), inserted.end());

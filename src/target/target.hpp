@@ -923,6 +923,10 @@ enum class CostedVectorOperation {
     ClampWordToByte,
     PackFourBytes,
     ExtractWordPairs,
+    BroadcastFloat,
+    InsertFloat,
+    ExtractFloat,
+    JoinFloatPair,
 };
 
 struct VectorOperationCostQuery {

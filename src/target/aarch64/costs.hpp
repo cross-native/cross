@@ -277,6 +277,9 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         case O::Add:
         case O::Subtract: return {I::VectorFadd};
         case O::Multiply: return {I::VectorFmul};
+        case O::BroadcastFloat:
+        case O::ExtractFloat: return {I::VectorDup};
+        case O::InsertFloat: return {I::VectorIns};
         case O::Divide: return {I::VectorFdiv};
         case O::FloatToSignedInteger: return {I::VectorFcvtzs};
         case O::FloatToUnsignedInteger: return {I::VectorFcvtzu};

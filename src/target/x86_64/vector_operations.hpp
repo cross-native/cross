@@ -240,7 +240,11 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         switch (query.operation) {
         case O::Add:
         case O::Subtract: return {I::Addps};
-        case O::Multiply: return {I::Mulps};
+        case O::Multiply: return {query.vector_bits == 32 ? I::Mulss : I::Mulps};
+        case O::BroadcastFloat:
+        case O::ExtractFloat: return {I::Shufps};
+        case O::JoinFloatPair: return {I::Punpckldq};
+        case O::InsertFloat: return {I::Shufps, I::Shufps};
         case O::Divide: return {I::Divps};
         case O::Compare: return {I::Cmpps};
         case O::BitAnd:
