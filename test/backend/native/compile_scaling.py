@@ -34,13 +34,13 @@ def main(cc, arch):
     if not plugin.is_file():
         return 77
 
-    target, generate, first = {
-        "mips": (["mips-unknown-elf", "-march=vr4300", "-mabi=x32"], statements, 1024),
-        "aarch64": (["aarch64-unknown-linux-gnu"], copies, 1024),
-        "x86_64": (["x86_64-unknown-linux-gnu"], locals_taken, 1024),
+    target, generate, limit = {
+        "mips": (["mips-unknown-elf", "-march=vr4300", "-mabi=x32"], statements, 2.15),
+        "aarch64": (["aarch64-unknown-linux-gnu"], copies, 2.3),
+        "x86_64": (["x86_64-unknown-linux-gnu"], locals_taken, 2.8),
     }[arch]
     counts = []
-    for n in (first, first * 2):
+    for n in (512, 1024, 2048):
         source = Path(f"{generate.__name__}-{n}.x")
         source.write_text(generate(n))
         run = subprocess.run([qemu, "-plugin", str(plugin) + ",inline=true", "-d", "plugin",
@@ -51,11 +51,12 @@ def main(cc, arch):
             sys.exit(run.stderr)
         counts.append(int(match[1]))
         print(source, counts[-1], flush=True)
-    # Doubling the size costs about 1.85 times the work on statements,
-    # 1.80 on copies and 2.35 on address-taken locals with GCC and Clang.
-    limit = {"mips": 1.88, "aarch64": 1.83, "x86_64": 2.38}[arch]
-    if counts[1] > limit * counts[0]:
-        sys.exit(f"doubling the input exceeded {limit:g} times the compiler instructions")
+    # Compare increments, so that the fixed cost of a compilation does not
+    # count. Twice as many added statements cost twice as much when linear.
+    growth = (counts[2] - counts[1]) / (counts[1] - counts[0])
+    print(f"growth {growth:.3f}, limit {limit:g}")
+    if growth > limit:
+        sys.exit("the cost of a statement grows with the size of the input")
     return 0
 
 
