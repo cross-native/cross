@@ -3349,6 +3349,17 @@ if(BUILD_TESTING)
         set_tests_properties(${name} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.allocation;profile.o32;isa.mips32r2;endian.big;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        set(name cross_mips_unread_widenings_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/unread_widenings.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DMIPS_CPUS=vr4300 -DEXPECTED=P
+            "-DCC_FLAGS=-${level};-fno-eval-calls;-fno-ipa-reference-addressable;-fno-tree-ccp;-fno-tree-bit-ccp;-fno-tree-dce;-fno-machine-dce"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;profile.o32;isa.vr4300;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
     add_test(NAME cross_mips_frame_offsets_codegen COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DCASE=codegen -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/frame-offsets

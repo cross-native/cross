@@ -17367,7 +17367,10 @@ private:
             }
         }
         // A widening that a return absorbed stays behind until dead-code
-        // elimination; it does not count as a use.
+        // elimination; it does not count as a use, and leaves with the
+        // value it reads.
+        std::vector<bool> folded(count);
+        std::unordered_set<const machine::Instruction*> unread;
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
                 const bool dead =
@@ -17384,6 +17387,7 @@ private:
                                         uses[definition.id] == 0;
                                 });
                 if (!dead) continue;
+                unread.insert(&instruction);
                 for (const auto use : instruction.uses) {
                     if (use.kind == machine::RegisterKind::Virtual &&
                         use.id < count && uses[use.id] != 0) {
@@ -17473,9 +17477,17 @@ private:
                 }
                 comparison.defs = {target};
                 definitions[target.id] = &comparison;
+                folded[source.id] = true;
                 removed.back()[index] = true;
                 changed = true;
             }
+        }
+        for (std::size_t block = 0; changed && block < function.blocks.size(); ++block) {
+            const auto& code = function.blocks[block].instructions;
+            for (std::size_t index = 0; index < code.size(); ++index)
+                if (unread.contains(&code[index]) && std::ranges::any_of(code[index].uses, [&](auto use) {
+                        return use.kind == machine::RegisterKind::Virtual && use.id < count && folded[use.id];
+                    })) removed[block][index] = true;
         }
         for (std::size_t block = 0; block < function.blocks.size(); ++block) {
             auto& instructions = function.blocks[block].instructions;

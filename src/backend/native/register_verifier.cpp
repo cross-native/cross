@@ -219,6 +219,10 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         return std::nullopt;
     };
     const auto live = verification_liveness(function, function.virtual_registers.size(), colored_id, is_phi);
+    if (const auto entry = live.block_indices.find(function.entry.value); entry != live.block_indices.end())
+        live.blocks[entry->second].in.each([&](std::size_t) {
+            fail(function.location, "a value is read on a path that does not define it");
+        });
     // Each value's first home slot, and the bits of its widest live home.
     std::vector<std::optional<std::size_t>> first_home(function.virtual_registers.size());
     std::vector<std::uint64_t> home_bits(function.virtual_registers.size());
