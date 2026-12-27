@@ -419,6 +419,7 @@ public:
         }
         std::string prefix = ".syntax unified\n";
         prefix += Encoding(cpu).thumb ? ".thumb\n" : ".arm\n";
+        if (cpu.has_feature("idiv")) prefix += ".arch_extension idiv\n";
         if (cpu.has_feature("vfpv2")) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
         if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);

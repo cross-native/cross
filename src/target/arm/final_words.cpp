@@ -214,7 +214,13 @@ private:
             else if (binary == B::ShiftLeft) compute(Op::Lsl, next, old, rhs);
             else if (binary == B::ShiftRightLogical) compute(Op::Lsr, next, old, rhs);
             else if (binary == B::ShiftRightArithmetic) compute(Op::Asr, next, x, rhs);
-            else if (i.defs.size() >= 4) {
+            else if (encoding.idiv && (sign || binary == B::UnsignedDivide || binary == B::UnsignedRemainder)) {
+                // IP is free until the exclusive store. Keep the signed
+                // narrow dividend in next until MLS has read it.
+                const bool rem = binary == B::SignedRemainder || binary == B::UnsignedRemainder;
+                compute(sign ? Op::Sdiv : Op::Udiv, rem ? tmp : next, x, rhs);
+                if (rem) word(Op::Mls, {next}, {tmp, rhs, x}, {reg(tmp), reg(rhs), reg(x)});
+            } else if (i.defs.size() >= 4) {
                 const bool rem = binary == B::SignedRemainder || binary == B::UnsignedRemainder;
                 auto y = rhs;
                 if (sign) {

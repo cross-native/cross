@@ -18,9 +18,10 @@ enum class Op : std::uint16_t {
 // The selector and all later rewrites must agree on Operand2 and on
 // each addressing mode, including accesses introduced after allocation.
 struct Encoding {
-    explicit Encoding(const Subtarget& cpu) : thumb(cpu.has_feature("thumb")) {}
+    explicit Encoding(const Subtarget& cpu) : thumb(cpu.has_feature("thumb")), idiv(cpu.has_feature("idiv")) {}
     explicit Encoding(bool t) : thumb(t) {}
     bool thumb;
+    bool idiv{};
 
     bool modified(std::uint32_t n) const;
     bool immediate(Op op, std::uint32_t n) const {

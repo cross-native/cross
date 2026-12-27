@@ -70,7 +70,7 @@ Position-independent code and thread-local storage are unavailable.
 | `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
 | `-mv7-a` | off | Select ARMv7-A, which includes both extensions. |
 | `-mvfpv2`, `-mvfpv3-d16` | off | Use hardware floating point with sixteen double registers. |
-| `-midiv` | off | Accept `sdiv` and `udiv` in assembly. Compiled code divides without them. |
+| `-midiv` | off | Use `sdiv` and `udiv` in A32 and T32 code and assembly. |
 | `-mmp`, `-msec`, `-mvirt` | off | Accept multiprocessing, security or virtualization instructions. |
 
 The defaults are those of the `arm7tdmi`. A CPU enables the features it has.
@@ -140,7 +140,14 @@ to inspect an [A32 encoding](models.md#arm-instructions), or
 for a narrow Thumb shift. The architecture levels `armv4t`, `armv5t`,
 `armv5te`, `armv6`, `armv6k`, `armv6t2` and `armv7-a` are also CPU entries.
 ARMv6K and ARMv6T2 extend ARMv6 separately. ARMv7-A includes both.
-`idiv` is optional on ARMv7-A and absent on Cortex-A9.
+
+The processor names include `arm926ej-s`, `arm1176jzf-s`, `mpcore` (an
+alias of `arm11mpcore`), `cortex-a5`, `cortex-a7`, `cortex-a8`, `cortex-a9`
+and `cortex-a15`. Cortex-A7 and Cortex-A15 enable integer division by
+default. The compiler shares the quotient of a division and a remainder
+in the same block and computes the remainder with `mls`. Without the
+extension, variable division uses a restoring loop. Constant divisors
+can still use shifts or multiply-high when cheaper.
 
 ## Object formats
 

@@ -713,6 +713,7 @@ instruction "smlals" {
 }
 
 instruction "sdiv" {
+    latency = 10;
     architecture = "arm";
     operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr"];
     encoding = "cc:4 01110001 rd:4 1111 rm:4 0001 rn:4";
@@ -723,6 +724,7 @@ instruction "sdiv" {
 }
 
 instruction "udiv" {
+    latency = 10;
     architecture = "arm";
     operands = ["cc:cond", "rd:gpr", "rn:gpr", "rm:gpr"];
     encoding = "cc:4 01110011 rd:4 1111 rm:4 0001 rn:4";

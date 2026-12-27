@@ -81,3 +81,17 @@ abi "inconsistent" {
 result = subprocess.run([cc, "-target", "armv7-none-eabi", "--model=" + str(broken), "--print-abis"],
                         capture_output=True, text=True)
 assert result.returncode and "argument capacity" in result.stderr, result.stderr
+
+for cpu, feature, divide in [
+    ("arm926ej-s", "v5te", "off"),
+    ("arm1176jzf-s", "v6k", "off"),
+    ("mpcore", "v6k", "off"),
+    ("cortex-a5", "v7-a", "off"),
+    ("cortex-a7", "v7-a", "on"),
+    ("cortex-a8", "v7-a", "off"),
+    ("cortex-a15", "v7-a", "on"),
+]:
+    opts = options("arm-none-eabi", "-march=" + cpu)
+    assert opts["arch"] == opts["tune"] == cpu
+    assert opts[feature] == "on" and opts["idiv"] == divide
+    assert options("arm-none-eabi", "-mtune=" + cpu)["idiv"] == "off"

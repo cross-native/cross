@@ -68,6 +68,7 @@ std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedInt
     case O::ShiftLeft: return {cost("mov")};
     case O::Negate: return {cost("rsb")};
     case O::Divide:
+        if (cpu.has_feature("idiv")) return {cost(query.is_signed ? "sdiv" : "udiv")};
         if (query.native_only) return {};
         // The two initializations and the restoring loop, excluding sign handling.
         return {cost("mov"), cost("mov"), cost("adds"), cost("adc"), cost("cmp"),

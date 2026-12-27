@@ -204,3 +204,22 @@ long.write_text("global volatile u32 sum; global i32 test_main() {\n" +
                 "".join(f"sum += {k}u32;\n" for k in numbers) +
                 f"return sum != {sum(numbers) % (1 << 32)}u32; }}\n")
 check("arm", "arm926", long, "-O2")
+
+
+# Hardware division is optional on v7-A. Use an implementation with
+# both states and check the quotient in either order of evaluation.
+for state in ("-marm", "-mthumb"):
+    for level in ("-O0", "-O2", "-Os"):
+        check("armv7", "cortex-a15", source / "idiv.x", level, (state, "-midiv"))
+        text = (work / "plain.s").read_text()
+        for name, op in (("quotient_first", "udiv"), ("remainder_first", "sdiv")):
+            body = text.split(name + ":\n", 1)[1].split(".size", 1)[0]
+            assert body.count("\t" + op + " ") == 1 and "\tmls " in body, (state, level, name)
+        body = text.split("constant_divisor:\n", 1)[1].split(".size", 1)[0]
+        if level == "-Os":
+            assert "\tudiv " in body
+        if level == "-O2":
+            assert "\tudiv " not in body
+    check("armv7", "cortex-a15", source / "division.x", "-O2", (state, "-march=cortex-a15"))
+    check("armv7", "cortex-a9", source / "idiv.x", "-Os", (state, "-march=cortex-a7", "-mno-idiv"))
+    assert "div " not in (work / "plain.s").read_text()

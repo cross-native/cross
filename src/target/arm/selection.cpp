@@ -197,7 +197,7 @@ private:
                     x = extend(x, bits, op == B::SignedDivide || op == B::SignedRemainder);
                 i.uses.push_back(x);
             }
-            if (item.atomic == A::FetchUpdate &&
+            if (!encoding.idiv && item.atomic == A::FetchUpdate &&
                 (op == B::SignedDivide || op == B::SignedRemainder ||
                  op == B::UnsignedDivide || op == B::UnsignedRemainder)) {
                 i.defs.push_back(new_register(32));
@@ -465,9 +465,39 @@ private:
         const auto bits = compute(Op::Eor, 32, {x, mask});
         return compute(Op::Sub, 32, {bits, mask});
     }
+    // Both / and % can be the first use. Share within the block so
+    // neither the quotient nor the promoted operands need new phis.
+    struct Division {
+        mir::ValueId left, right;
+        bool sign;
+        Register a, b, quotient;
+    };
+    std::vector<Division> divisions;
+    const machine::Block* division_block{};
+
     void divide(Register to, const V& item) {
         const bool sign = item.binary == B::SignedDivide || item.binary == B::SignedRemainder;
         const bool rem = item.binary == B::SignedRemainder || item.binary == B::UnsignedRemainder;
+        if (encoding.idiv) {
+            if (block_ != division_block) {
+                divisions.clear();
+                division_block = block_;
+            }
+            const auto left = item.operands[0], right = item.operands[1];
+            const auto match = std::ranges::find_if(divisions, [&](const Division& d) {
+                return d.left == left && d.right == right && d.sign == sign;
+            });
+            if (match == divisions.end()) {
+                const auto x = promoted(left, sign);
+                const auto y = promoted(right, sign);
+                const auto q = rem ? new_register(32) : to;
+                define(sign ? Op::Sdiv : Op::Udiv, q, {x, y});
+                divisions.push_back({left, right, sign, x, y, q});
+                if (rem) define(Op::Mls, to, {q, y, x});
+            } else if (rem) define(Op::Mls, to, {match->quotient, match->b, match->a});
+            else copy(to, match->quotient);
+            return;
+        }
         auto a = promoted(item.operands[0], sign);
         auto b = promoted(item.operands[1], sign);
         Register mask;
