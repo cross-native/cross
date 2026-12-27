@@ -3,6 +3,7 @@
 
 #include "middle/abi_value.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/mir_profile.hpp"
 
 #include "common/sample_profile.hpp"
 
@@ -3858,6 +3859,240 @@ std::vector<RecordRegisterPiece> record_register_pieces(
     const RecordPieceBankFor& bank_for) {
     if (assignment.indirect || !assignment.shadows.empty()) return {};
     return record_register_pieces(module, subtarget, assignment.pieces, assignment.value.mode.bits, bank_for);
+}
+
+// Split a local around its one call by address. A dominating field
+// definition makes the write-back unconditional and supplies an address
+// already valid at the call. The call may be the last user, or borrow the
+// home for a read or an update. Keep all other fields in the real record.
+bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed,
+                         const hir::Module& module, const Subtarget& subtarget,
+                         const GroupEffects* effects) {
+    using K = ValueKind;
+    if (!function.labels.empty() || module.function(function.source).naked ||
+        std::ranges::none_of(function.slots, &ManagedSlot::address_taken)) return false;
+    struct Object {
+        std::vector<ValueId> addresses;
+        std::vector<ValueId> direct;
+        std::optional<ValueId> call;
+        bool rejected{};
+    };
+    std::vector<Object> objects(function.slots.size());
+    bool any = false;
+    for (const auto& value : function.values) {
+        if (value.kind == K::DynamicAlloca) return false;
+        if (value.slot) {
+            auto& object = objects[value.slot->value];
+            if (value.kind == K::SlotAddress) object.addresses.push_back(value.id);
+            else if (value.kind == K::Load || value.kind == K::Store)
+                object.direct.push_back(value.id);
+            else if (value.kind != K::LifetimeStart && value.kind != K::LifetimeEnd)
+                object.rejected = true;
+        }
+        if (value.kind != K::Call) continue;
+        if (value.callee && module.function(*value.callee).returns_twice()) return false;
+        for (const auto& argument : value.call_arguments) {
+            if (argument.cell) objects[argument.cell->value].rejected = true;
+            if (!argument.value) continue;
+            auto id = *argument.value;
+            while (function.values[id.value].kind == K::Cast &&
+                   function.values[id.value].cast == CastOperation::Reinterpret &&
+                   module.type(function.values[id.value].type).kind == hir::Type::Kind::Pointer)
+                id = function.values[id.value].operands.front();
+            const auto& address = function.values[id.value];
+            if (address.kind != K::SlotAddress) continue;
+            auto& object = objects[address.slot->value];
+            if (object.call) object.rejected = true;
+            object.call = value.id;
+            any = true;
+        }
+    }
+    if (!any) return false;
+    const auto& target = subtarget.target();
+    // A promoted scalar can stay live across other calls and all
+    // their operands. With fewer registers, only split record fields
+    // on the way to a final observer.
+    const auto roomy = std::ranges::count_if(target.registers, [&](const RegisterEntry& entry) {
+        return entry.address_capable && entry.bits == module.address_bits && !entry.compiler_owned;
+    }) > 16;
+    std::optional<AccessAnalysis> analysis;
+    std::optional<UseLists> uses;
+    std::optional<DominatorTree> dom;
+    std::vector<std::uint64_t> visits;
+    struct Boundary {
+        ValueId call;
+        SlotId cell;
+        ManagedValue write;
+        bool reload;
+    };
+    std::vector<Boundary> plans;
+    for (std::uint32_t i = 0; i < objects.size(); ++i) {
+        auto& object = objects[i];
+        if (!object.call || object.rejected || (!roomy && !object.direct.empty())) continue;
+        const auto slot = function.slots[i];
+        if (slot.is_volatile || slot.result || slot.live_on_return ||
+            slot.source_parameter || slot.physical_location || slot.provides_storage ||
+            slot.variadic_binding || slot.rounded_alignment || module.type(slot.type).is_atomic) continue;
+        const auto& call = function.values[object.call->value];
+        if (!uses) uses.emplace(function);
+        if (!uses->definition_block(call.id)) continue;
+        // Every path from this slot's address must end in an exact access
+        // or the single call. A merge may carry the pointer beyond it.
+        auto& accesses = object.direct;
+        while (!object.addresses.empty() && !object.rejected) {
+            const auto address = object.addresses.back();
+            object.addresses.pop_back();
+            for (const auto& use : uses->uses(address)) {
+                if (use.user == call.id) continue;
+                if (use.user && use.kind == UseKind::Operand) {
+                    const auto& op = function.values[use.user->value];
+                    if (op.kind == K::Binary && is_comparison(op.binary)) continue;
+                    if (use.index == 0) {
+                        if (op.kind == K::PointerLoad || op.kind == K::PointerStore) {
+                            accesses.push_back(op.id);
+                            continue;
+                        }
+                        if ((op.kind == K::Cast && op.cast == CastOperation::Reinterpret &&
+                             module.type(op.type).kind == hir::Type::Kind::Pointer) ||
+                            (op.kind == K::IndexedAddress &&
+                             function.values[op.operands[1].value].kind == K::ConstantInteger)) {
+                            object.addresses.push_back(op.id);
+                            continue;
+                        }
+                    }
+                }
+                object.rejected = true;
+                break;
+            }
+        }
+        if (object.rejected || accesses.size() < 3 ||
+            std::ranges::count_if(accesses, [&](ValueId id) {
+                return store_kind(function.values[id.value].kind);
+            }) < 2) continue;
+        if (!analysis) analysis.emplace(function, module, target, effects);
+        struct Field {
+            hir::TypeId type;
+            std::uint64_t bytes{};
+            std::vector<ValueId> ops;
+            unsigned stores{};
+        };
+        std::map<std::int64_t, Field> fields;
+        for (auto id : accesses) {
+            const auto& op = function.values[id.value];
+            auto at = analysis->access(op);
+            if (!at || !uses->definition_block(id) || at->address.base != MemoryAddress::Base::Slot || at->address.id != i ||
+                at->address.index || at->address.offset < 0 ||
+                analysis->captured(slot.id, id) || op.partial_update_read || op.copy_out_read ||
+                op.bit_field_region || op.lane_access || op.rare->patch_sink) {
+                object.rejected = true;
+                break;
+            }
+            const auto store = store_kind(op.kind);
+            auto type = store ? function.values[op.operands.back().value].type : op.type;
+            auto& field = fields[at->address.offset];
+            if (!field.ops.empty() && (field.type != type || at->size != field.bytes)) {
+                object.rejected = true;
+                break;
+            }
+            field.type = type;
+            field.bytes = at->size;
+            field.ops.push_back(id);
+            field.stores += store;
+        }
+        if (object.rejected) continue;
+        const auto size = hir::layout_size(module, slot.type, target).value_or(0);
+        std::uint64_t end = 0;
+        for (const auto& [offset, field] : fields) {
+            const auto start = static_cast<std::uint64_t>(offset);
+            if (start < end || start > size || field.bytes > size - start) object.rejected = true;
+            end = start + field.bytes;
+        }
+        if (object.rejected) continue;
+        const auto at = *uses->definition_block(call.id);
+        const auto& block = function.blocks[at.value];
+        for (const auto& [offset, field] : fields) {
+            const auto& type = module.type(field.type);
+            if (field.stores < 2 || field.stores == field.ops.size() ||
+                (type.kind != hir::Type::Kind::Builtin && type.kind != hir::Type::Kind::Pointer) ||
+                type.is_atomic || type.is_volatile || field.bytes > subtarget.integer_register_bits() / 8) continue;
+            if (!dom) dom.emplace(function);
+            const auto before_call = [&](ValueId id) {
+                const auto b = *uses->definition_block(id);
+                if (b != at) return dom->dominates(b, at);
+                return std::ranges::find(block.values, id) < std::ranges::find(block.values, call.id);
+            };
+            const auto initial = std::ranges::find_if(field.ops, [&](ValueId id) {
+                return store_kind(function.values[id.value].kind) && before_call(id);
+            });
+            if (initial == field.ops.end()) continue;
+            const auto& write = function.values[initial->value];
+            const auto access = *analysis->access(write);
+            const bool reload = !analysis->captured(slot.id, call.id) && analysis->call_may_write(call, access);
+            if (reload && (!roomy || write.kind != K::Store || field.stores * 2 >= field.ops.size())) continue;
+            if (analysis->captured(slot.id, call.id) &&
+                block.terminator.kind != TerminatorKind::Return) continue;
+            // Require a use in a hotter region and leave room for an
+            // extra copy on entry and at the call.
+            if (visits.empty()) visits = block_frequencies(managed, function, module, 1U << 20);
+            const auto hot = std::ranges::count_if(field.ops, [&](ValueId id) {
+                return visits[uses->definition_block(id)->value] > visits[at.value] * 2;
+            });
+            if (hot < 2 && (write.kind != K::Store || field.ops.size() <= 3 * field.stores ||
+                            analysis->call_may_read(call, access))) continue;
+            ManagedSlot cell;
+            cell.id = {static_cast<std::uint32_t>(function.slots.size())};
+            cell.type = field.type;
+            cell.location = slot.location;
+            plans.push_back({call.id, cell.id, write, reload});
+            for (auto id : field.ops) {
+                auto& op = function.values[id.value];
+                const auto store = store_kind(op.kind);
+                ManagedValue scalar;
+                scalar.id = id;
+                scalar.kind = store ? K::Store : K::Load;
+                scalar.type = op.type;
+                scalar.location = op.location;
+                scalar.inline_site = op.inline_site;
+                scalar.slot = cell.id;
+                if (store) scalar.operands = {op.operands.back()};
+                scalar.effect_input = op.effect_input;
+                scalar.effect_output = op.effect_output;
+                op = std::move(scalar);
+            }
+            function.slots.push_back(std::move(cell));
+        }
+    }
+    if (plans.empty()) return false;
+    for (auto& plan : plans) {
+        auto& list = function.blocks[uses->definition_block(plan.call)->value].values;
+        auto pos = std::ranges::find(list, plan.call);
+        const auto append = [&](ManagedValue op) {
+            op.id = {static_cast<std::uint32_t>(function.values.size())};
+            op.location = function.values[plan.call.value].location;
+            op.inline_site = function.values[plan.call.value].inline_site;
+            op.effect_input.reset();
+            op.effect_output.reset();
+            pos = list.insert(pos, op.id) + 1;
+            function.values.push_back(std::move(op));
+            return function.values.back().id;
+        };
+        ManagedValue load;
+        load.kind = K::Load;
+        load.slot = plan.cell;
+        load.type = function.slots[plan.cell.value].type;
+        plan.write.operands.back() = append(load);
+        append(plan.write);
+        if (plan.reload) {
+            ++pos;
+            load.slot = plan.write.slot;
+            plan.write.slot = plan.cell;
+            plan.write.operands.back() = append(load);
+            append(plan.write);
+        }
+    }
+    chain_effects(function);
+    promote_scalar_slots(function, module);
+    return true;
 }
 
 bool scalarize_local_records(ManagedFunction& function, hir::Module& module,

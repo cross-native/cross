@@ -197,6 +197,40 @@ global u32 [[atomic]] atomic_cell;
     }
 }
 
+// Both words must be in the home when the helper reads the record.
+struct observed_pair { u32 sum; u32 salt; };
+
+[[noinline]] static u32 finish_pair(in const struct observed_pair *p) {
+    return p->sum ^ p->salt;
+}
+
+[[noinline]] global u32 final_record(in u32 n, in const u32 *p) {
+    struct observed_pair state;
+    state.salt = 7u32;
+    state.sum = 2u32;
+    for (u32 i = 0u32; i < n; ++i)
+        state.sum = state.sum * 3u32 + p[i];
+    return finish_pair(&state);
+}
+
+// The helper sometimes leaves the input unchanged. Both the write
+// before the call and the reload afterwards matter.
+[[noinline]] static void adjust(in u32 *v, in u32 mask) {
+    if (mask & 1u32) *v += mask;
+}
+
+[[noinline]] global u32 borrowed_word(in u32 n, in u32 mask) {
+    u32 word = 3u32;
+    u32 i = 0u32;
+    do {
+        if (word > 0x7fffffffu32) return word;
+        word = 3u32 * word + i;
+        if (i == 2u32) [[unlikely]] adjust(&word, mask);
+        ++i;
+    } while (i < n);
+    return word;
+}
+
 global u32 test_entry() {
     top_cell = 9u32;
     conditional_cell = 4u32;
@@ -288,6 +322,11 @@ global u32 test_entry() {
     shared.sum = 1u32;
     $::runtime(pointer_call(&shared, 3u32));
     if (shared.sum != 12u32) return 23u32;
+    u32 samples[3] = {1u32, 2u32, 3u32};
+    if ($::runtime(final_record(0u32, samples)) != 5u32 ||
+        $::runtime(final_record(3u32, samples)) != 79u32) return 25u32;
+    if ($::runtime(borrowed_word(4u32, 2u32)) != 261u32 ||
+        $::runtime(borrowed_word(4u32, 5u32)) != 276u32) return 26u32;
     return 0u32;
 }
 

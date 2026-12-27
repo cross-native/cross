@@ -41293,6 +41293,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     };
 
     FunctionPassManager pipeline(options);
+    if (options.tree_sra && group_effects && !size_goal && hir_module.address_bits == 64) {
+        pipeline.add(
+            PassId::PromoteScalarSlots,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                return promote_call_fields(function, module, hir_module, subtarget, group_effects)
+                    ? PassResult::changed_values() : PassResult::unchanged();
+            });
+    }
     if (options.tree_dse) {
         pipeline.add(
             PassId::DeadStoreElimination,

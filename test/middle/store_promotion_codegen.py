@@ -55,7 +55,7 @@ EXIT_TEST = {"mips": r"b(?:eq|ne)\w*", "aarch64": r"(?:b\.\w+|[ct]b(?:n?z))",
              "x86_64": r"j(?!mp)\w+"}
 
 
-def loop_lines(body, branch, delay_slot):
+def loop_lines(body, branch, delay_slot, skip_calls=False):
     labels, lines, edges = {}, [], []
     for line in body.splitlines():
         if line.startswith(".L") and line.endswith(":"):
@@ -80,6 +80,8 @@ def loop_lines(body, branch, delay_slot):
         opcode = line.split()[0]
         jump = re.match(rf"\s*{branch}\s+.*?(\.L[\w.]+)\s*$", line)
         returns = opcode in {"jr", "ret", "retq"}
+        if skip_calls and opcode in {"bl", "call", "callq"}:
+            returns = True
         unconditional = opcode in {"b", "j", "jmp", "jmpq"} or returns
         if delay_slot and (jump or returns):
             edges[i].append(i + 1)
@@ -140,6 +142,13 @@ def check(args):
             check=True,
         )
         asm = output.read_text()
+        # Even with loop motion disabled, splitting at the call should
+        # keep the local in a register on the path that skips the call.
+        if args.target == "aarch64" and mode == "off":
+            body = re.search(r"\nborrowed_word:\n(.*?)\n\.size\s+borrowed_word,", asm, re.S)[1]
+            loop = "\n".join(loop_lines(body, branch, False, skip_calls=True))
+            if "[sp" in loop or "[sp" not in body:
+                raise AssertionError(f"expected the home only outside the hot cycle\n{body}")
         if args.target == "mips":
             body = re.search(r"\nminimum_index:\n(.*?)\n\.size\s+minimum_index,", asm, re.S)[1]
             loop = "\n".join(loop_lines(body, branch, True))
