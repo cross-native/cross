@@ -681,6 +681,8 @@ call_signature(const Module& module, std::optional<FunctionId> direct,
 // a result's requested alignment.
 [[nodiscard]] bool same_interface(const Module& module, const FunctionSignature& left,
                                   const FunctionSignature& right);
+// Whether a call through the function type `type` has the function's interface.
+[[nodiscard]] bool callable_as(const Module& module, FunctionId function, TypeId type);
 [[nodiscard]] bool compatible_label_transfer(const Module& module, FunctionId source, const Label& target,
                                              std::string* reason = nullptr);
 // Whether two types are the same for callable identity: may_alias is ignored

@@ -3397,8 +3397,7 @@ bool fold_constant_object_reads(ManagedFunction& function,
                     bits = objects.read_scalar(hir_module, load.type, *object, address.offset, access->size);
                     if (type.kind == hir::Type::Kind::Pointer && type.pointee)
                         callee = objects.read_function(*object, address.offset, access->size);
-                    if (callee && hir_module.type(*type.pointee).function !=
-                                      hir::call_signature(hir_module, callee, {})) callee.reset();
+                    if (callee && !hir::callable_as(hir_module, *callee, *type.pointee)) callee.reset();
                 }
             }
             if (bits || callee) {

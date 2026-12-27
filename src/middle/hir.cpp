@@ -4341,6 +4341,12 @@ bool same_interface(const Module& module, const FunctionSignature& left,
     return left == normalized;
 }
 
+bool callable_as(const Module& module, FunctionId function, TypeId type) {
+    const auto actual = call_signature(module, function, {});
+    const auto& called = module.type(type).function;
+    return actual && called && same_interface(module, *called, *actual);
+}
+
 bool compatible_label_transfer(const Module& module, FunctionId source, const Label& target,
                                std::string* reason) {
     if (reason) *reason = "cross-function goto requires a global label in a naked function with a compatible interface";

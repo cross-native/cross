@@ -11161,15 +11161,13 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                     }
                 }
             } else if (value.kind == ValueKind::FunctionAddress) {
-                const auto signature =
-                    hir::call_signature(hir_module, value.callee, {});
                 const auto& pointer = hir_module.type(value.type);
-                if (!signature || value.slot || value.object ||
+                if (!value.callee || value.slot || value.object ||
                     value.rare->patch_sink || value.call_signature ||
                     !value.operands.empty() || !value.call_arguments.empty() ||
                     pointer.kind != hir::Type::Kind::Pointer ||
                     !pointer.pointee ||
-                    hir_module.type(*pointer.pointee).function != signature) {
+                    !hir::callable_as(hir_module, *value.callee, *pointer.pointee)) {
                     fail(value.location, "invalid typed function address");
                 }
             } else if (value.kind == ValueKind::Atomic) {
@@ -13488,8 +13486,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (!targets || call.kind != ValueKind::Call || !call.call_signature || call.bound) return std::nullopt;
         const auto usual = (*targets)(caller, call);
         if (!usual || usual->total < hot_count || usual->count < usual->total / 2 ||
-            hir_module.type(*call.call_signature).function !=
-                hir::call_signature(hir_module, usual->callee, {})) return std::nullopt;
+            !hir::callable_as(hir_module, usual->callee, *call.call_signature)) return std::nullopt;
         auto direct = call;
         direct.callee = usual->callee;
         direct.call_signature.reset();

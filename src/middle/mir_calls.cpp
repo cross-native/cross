@@ -193,7 +193,7 @@ std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const h
             const auto callee = addresses(call.operands.front());
             // A call through a pointer of another type keeps that type's
             // interface.
-            if (callee && module.type(*call.call_signature).function == hir::call_signature(module, callee, {}))
+            if (callee && hir::callable_as(module, *callee, *call.call_signature))
                 known.emplace_back(call.id, *callee);
         }
     }
