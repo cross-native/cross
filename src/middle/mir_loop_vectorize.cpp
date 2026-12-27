@@ -1136,6 +1136,16 @@ struct Map {
             if (extends(x) && extends(y) && x.cast == y.cast) {
                 product_inputs.insert(x.id.value);
                 product_inputs.insert(y.id.value);
+            } else if (need > bits && extends(x) && constant(rhs)) {
+                // A representable coefficient can be broadcast before
+                // extension, so both operands use the same half.
+                const auto lo = y.integer & mask(need / 2);
+                const auto pattern = x.cast == C::SignExtend && (lo >> (need / 2 - 1))
+                    ? lo | (mask(need) ^ mask(need / 2)) : lo;
+                const auto code = target.vector_operation({O::WideningMultiplyAdd, need, 128, false});
+                if (pattern == (y.integer & mask(need)) && code && !code->empty()) {
+                    product_inputs.insert(x.id.value);
+                }
             }
         }
         recipes.push_back({RecipeKind::Binary, id, op, shift && constant(rhs)});
@@ -2814,9 +2824,19 @@ struct Emit {
                     const auto& scalar = map.get(r.source);
                     auto x = values.at(part(scalar.operands[0], j));
                     if (r.kind == RecipeKind::Binary || r.kind == RecipeKind::Logic) {
-                        const auto y = values.at(part(scalar.operands[1], j));
+                        const auto op = scalar.binary;
+                        const auto rhs = scalar.operands[1];
+                        auto y = values.at(part(rhs, j));
+                        if (op == B::Multiply && map.constant(rhs) &&
+                            map.product_inputs.contains(scalar.operands[0].value)) {
+                            const auto ext = map.get(x).intrinsic;
+                            const auto half = map.lane_bits(r.source) / 2;
+                            const auto input = m.vector_of(integer_lane(half), s.vf * map.bits / half);
+                            const auto c = b.constant(entry, integer_lane(half), map.get(rhs).integer & mask(half));
+                            y = packed_op(body, result_type, ext, splat(input, c));
+                        }
                         const auto type = r.kind == RecipeKind::Logic ? mask_type(s.vf) : result_type;
-                        x = b.binary(body, type, scalar.binary, x, y);
+                        x = b.binary(body, type, op, x, y);
                     } else if (r.kind == RecipeKind::Unary) {
                         ManagedValue unary;
                         unary.kind = K::Unary;
