@@ -11,11 +11,30 @@ typedef u16 pair [[vector_size(4), aligned(1)]];
 
 typedef i64 quads [[vector_size(16)]];
 
+global i32 dot(const three *a, const three *b, u32 i) {
+    three product = *a * *b;
+    return product[i] + product[1];
+}
+
 [[noinline]] static i64 shift(i64 n, u32 i) {
     quads x = n;
     x[1] = n + 4;
     x = x >> 1;
     return x[i];
+}
+
+[[abi("x"), noinline]] static three advance(three x, i32 y, three z) {
+    x[0] = x[0] + y;
+    return x + z;
+}
+
+[[abi("x"), noinline]] static words rotate(words w, u32 k) {
+    w[k] = w[0] + 100;
+    return w + 1;
+}
+
+[[abi("x"), noinline]] static single plus(single x, single y) {
+    return x + y;
 }
 
 static bytes a, b, d;
@@ -62,6 +81,16 @@ global i32 test_entry() {
     for (u32 i = 0; i < 32; ++i)
         if (d[i] != (i == 13 ? 0xa5 : 0xff)) return 6;
     if (shift(-8, 1) != -2) return 7;
+    three v = 3;
+    v[2] = 1;
+    three result = advance(v, 7, v);
+    if (result[0] != 13 || result[1] != 6 || result[2] != 2) return 8;
+    words w = 5;
+    w = rotate(w, 31);
+    if (w[0] != 6 || w[31] != 106) return 9;
+    single value = 0x8000000000000001u64;
+    value = plus(value, value);
+    if (value[0] != 2) return 10;
     return compute(3, 2);
 }
 

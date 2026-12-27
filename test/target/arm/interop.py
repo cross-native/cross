@@ -24,6 +24,11 @@ struct Triple { u32 a, b, c; };
 struct Pair { u32 a, b; };
 """
 c = records + """
+typedef u32 v2 __attribute__((vector_size(8)));
+typedef u32 v4 __attribute__((vector_size(16)));
+extern v4 change_x(v2, v4, v2);
+v2 combine_c(v2 x, v2 y) { return x + y; }
+
 extern struct Pair from_x(u32, u32, struct Triple, u64, signed char);
 extern int check_x(void);
 extern double scale_x(float, double, unsigned, double);
@@ -39,10 +44,26 @@ int test_main(void) {
     if (p.a != 9 || p.b != 19) return 1;
     union { double d; u64 u; } scaled = {scale_x(1.5f, 4.0, 6, -0.5)};
     if (scaled.u != 0x4027000000000000ULL) return 2;
+#ifndef CORE_VECTOR_ABI
+    v2 a = {3, 4}, b = {8, 16};
+    v4 v = {10, 11, 12, 13};
+    v4 z = change_x(a, v, b);
+    if (z[0] != 21 || z[1] != 11 || z[2] != 12 || z[3] != 33) return 8;
+#endif
     return check_x();
 }
 """
 x = records + """
+typedef u32 v2 [[vector_size(8)]];
+typedef u32 v4 [[vector_size(16)]];
+global v2 combine_c(v2 x, v2 y);
+global v4 change_x(v2 a, v4 v, v2 b) {
+    v2 t = combine_c(a, b);
+    v[0] += t[0];
+    v[3] += t[1];
+    return v;
+}
+
 global f64 choose_c(f32 a, f64 b, u32 n, f64 c);
 global f64 scale_x(f32 a, f64 b, u32 n, f64 c) { return (f64)a * b + (f64)n + c; }
 global struct Pair from_c(u32 x, u32 y, struct Triple t, u64 z, i8 b);
@@ -150,7 +171,13 @@ for target, cpu, arch, abi, fp in [
     run(assembler, *opts, Path(__file__).with_name("start.s"), "-o", work / "start.o")
     for compiler in compilers:
         clang = ["--target=arm-none-eabi"] if compiler == "clang" else []
-        run(compiler, *clang, "-march=" + arch, *fp, "-marm", "-O2", "-ffreestanding",
+        # Clang uses the core-register convention for vector arguments
+        # without NEON even under the hard-float ABI. Test VFPv2 vectors
+        # with GCC and VFPv3 vectors with both compilers.
+        vector_flags = []
+        if clang and abi == "aapcs_vfp":
+            vector_flags = ["-mfpu=neon"] if target == "armv7" else ["-DCORE_VECTOR_ABI"]
+        run(compiler, *clang, "-march=" + arch, *fp, *vector_flags, "-marm", "-O2", "-ffreestanding",
             "-c", work / "peer.c", "-o", work / "c.o")
         modes = ("-marm", "-mthumb") if target == "armv7" or abi == "aapcs" else ("-marm",)
         for mode in modes:

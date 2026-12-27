@@ -1,6 +1,13 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+typedef u32 pair [[vector_size(8)]];
+global pair reverse_pair(pair x);
+
+global pair add_pair(pair x, pair y) {
+    return reverse_pair(x + y);
+}
+
 [[abi("high_bytes"), link_name("high_impl"), noinline]]
 global u8 high_impl(in u8 a, in u8 b) { return a ^ b; }
 

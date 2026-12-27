@@ -121,12 +121,13 @@ for profile in ("gamecube", "wii"):
     if dolphin:
         boot(image)
 
-for prop, message in [('m.arch = "750";', "paired feature"), ('known_registers = ["gqr0=4"];', "known GQR")]:
+# Without paired singles or a usable GQR the same source uses scalar lanes.
+for prop in ('m.arch = "750";', 'known_registers = ["gqr0=4"];'):
     model = work / "missing.xm"
     model.write_text('profile "missing" { inherits = "gamecube"; ' + prop + ' }\n')
-    bad = subprocess.run([cc, f"--model={model}", "-mprofile=missing", "-S", root / "paired.x", "-o", os.devnull],
-                         capture_output=True, text=True)
-    assert bad.returncode and message in bad.stderr, bad.stderr
+    fallback = subprocess.run([cc, f"--model={model}", "-mprofile=missing", "-S", "-fcheck-machine-writes",
+                               root / "paired.x", "-o", "-"], capture_output=True, text=True, check=True)
+    assert not any(op in fallback.stdout for op in ("psq_", "ps_add", "ps_mul", "ps_merge"))
 
 for abi in ("sysv_ppc", "eabi_ppc"):
     bad = subprocess.run([cc, target, "-mabi=" + abi, "-S", root / "paired.x", "-o", os.devnull],

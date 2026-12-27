@@ -175,6 +175,28 @@ abi "x" {
         requires_features = ["simd"];
     }
 
+    rule "vector-arguments" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 512;
+        unit_bits = 64;
+        applies_to = ["arguments"];
+        forbids_features = ["simd"];
+    }
+
+    rule "vector-results" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 256;
+        unit_bits = 64;
+        applies_to = ["results"];
+        forbids_features = ["simd"];
+    }
+
     rule "homogeneous" {
         match = ["aggregate", "array"];
         action = "flatten";

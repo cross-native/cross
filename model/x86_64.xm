@@ -506,8 +506,17 @@ abi "x" {
         match = ["vector"];
         action = "direct";
         bank = "floating";
-        min_bits = 64;
+        min_bits = 128;
         max_bits = 128;
+    }
+
+    rule "vector-words" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 256;
+        unit_bits = 64;
     }
 
     # Cross records use up to four independently classified 64-bit chunks.
@@ -523,14 +532,14 @@ abi "x" {
     }
 
     rule "aggregate-result-memory" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         applies_to = ["results"];
     }
 
     rule "aggregate-argument-memory" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "stack";
         applies_to = ["arguments"];
     }

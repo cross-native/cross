@@ -75,10 +75,11 @@ public:
         for (auto& block : f_.blocks) {
             auto original = std::exchange(block.values, {});
             current_ = &block.values;
+            effect_ = block.effect;
             for (auto id : original) {
                 const auto& value = f_.values[id.value];
                 if (!divided(id) && !std::ranges::any_of(value.operands, [&](ValueId v) { return divided(v); })) {
-                    current_->push_back(id);
+                    keep(id);
                     continue;
                 }
                 location_ = value.location;
@@ -87,7 +88,17 @@ public:
                 if (!f_.debug_bindings.empty() && !current_->empty())
                     positions_[id.value] = current_->back();
             }
+            auto& end = block.terminator;
+            if (end.value && divided(*end.value) && !f_.values[end.value->value].must_tail) {
+                location_ = end.location;
+                site_ = end.inline_site;
+                end.value = join(*end.value);
+            }
+            end.effect = effect_;
         }
+        for (auto& effect : f_.effects)
+            for (auto& edge : effect.incoming)
+                edge.effect = f_.blocks[edge.predecessor.value].terminator.effect;
         split_bindings();
         replacements_.apply(f_);
         compact_managed_values(f_);
@@ -176,6 +187,27 @@ private:
         return add(std::move(a));
     }
 
+    void chain(ValueId id) {
+        auto& v = f_.values[id.value];
+        v.effect_input = effect_;
+        if (!v.effect_output) {
+            ManagedEffect next;
+            next.id = {static_cast<std::uint32_t>(f_.effects.size())};
+            next.kind = EffectKind::Operation;
+            next.location = location_;
+            v.effect_output = next.id;
+            f_.effects.push_back(std::move(next));
+        }
+        auto& effect = f_.effects[v.effect_output->value];
+        effect.input = effect_;
+        effect.operation = id;
+        effect_ = effect.id;
+    }
+    void keep(ValueId id) {
+        current_->push_back(id);
+        if (f_.values[id.value].effect_output) chain(id);
+    }
+
     void transfer(const ManagedValue& v, ValueId vector, bool store) {
         const auto base = address(v);
         const auto space = m_.type(type(base)).address_space;
@@ -183,7 +215,6 @@ private:
         const auto alignment = v.memory_alignment ? v.memory_alignment :
             static_cast<unsigned>(hir::natural_alignment(m_, pointee, target_.target()).value_or(1));
         const auto stride = type_bits(m_, *m_.type(type(vector)).element) / 8;
-        auto effect = *v.effect_input;
         for (const auto& p : parts_[vector.value]) {
             const auto offset = p.first * stride;
             const auto t = m_.add_qualifiers(p.type, false, v.is_volatile_access, m_.type(pointee).may_alias);
@@ -205,21 +236,9 @@ private:
             access.access_end = v.access_end;
             if (v.access_offset) access.access_offset = *v.access_offset + offset;
             access.type_classes = v.type_classes;
-            access.effect_input = effect;
-            if (&p == &parts_[vector.value].back()) {
-                access.effect_output = v.effect_output;
-            } else {
-                ManagedEffect next;
-                next.id = {static_cast<std::uint32_t>(f_.effects.size())};
-                next.kind = EffectKind::Operation;
-                next.location = location_;
-                access.effect_output = next.id;
-                f_.effects.push_back(std::move(next));
-            }
-            effect = *access.effect_output;
+            if (&p == &parts_[vector.value].back()) access.effect_output = v.effect_output;
             const auto id = add(std::move(access));
-            f_.effects[effect.value].operation = id;
-            f_.effects[effect.value].input = f_.values[id.value].effect_input;
+            chain(id);
             if (!store) replacements_.add(p.value, cast(p.type, id));
         }
     }
@@ -376,8 +395,68 @@ private:
         return add(std::move(op));
     }
 
+    // Keep the declared type on both sides of an ABI boundary. The selector
+    // only transports a whole object to or from a private cell. Its users
+    // and producers in the function still see the ordinary SSA parts.
+    SlotId home(TypeId t) {
+        ManagedSlot slot;
+        slot.id = {static_cast<std::uint32_t>(f_.slots.size())};
+        slot.type = t;
+        slot.location = location_;
+        slot.address_taken = true;
+        f_.slots.push_back(std::move(slot));
+        return f_.slots.back().id;
+    }
+    void receive(ValueId id) {
+        ManagedValue store;
+        store.kind = K::Store;
+        store.type = *m_.builtin(BuiltinType::Void);
+        store.slot = home(type(id));
+        store.operands = {id};
+        ManagedValue load;
+        load.kind = K::Load;
+        load.slot = store.slot;
+        load.type = type(id);
+        chain(add(std::move(store)));
+        transfer(load, id, false);
+    }
+    ValueId join(ValueId id) {
+        ManagedValue store;
+        store.kind = K::Store;
+        store.type = *m_.builtin(BuiltinType::Void);
+        store.slot = home(type(id));
+        transfer(store, id, true);
+        ManagedValue load;
+        load.kind = K::Load;
+        load.slot = store.slot;
+        load.type = type(id);
+        const auto result = add(std::move(load));
+        chain(result);
+        return result;
+    }
     void lower(ManagedValue v) {
         switch (v.kind) {
+        case K::Call: {
+            unsigned operand = v.call_signature ? 1 : 0;
+            for (auto& arg : v.call_arguments) {
+                if (!arg.value) continue;
+                if (divided(*arg.value)) {
+                    arg.value = join(*arg.value);
+                    v.operands[operand] = *arg.value;
+                }
+                operand += std::max(1U, arg.native_piece_count);
+            }
+            const auto id = v.id;
+            const bool unpack = divided(id) && !v.must_tail;
+            f_.values[id.value] = std::move(v);
+            keep(id);
+            if (unpack) receive(id);
+            return;
+        }
+        case K::Parameter:
+            keep(v.id);
+            receive(v.id);
+            return;
         case K::GlobalLoad: case K::Load: case K::PointerLoad: case K::IndexedLoad:
             return transfer(v, v.id, false);
         case K::GlobalStore: case K::Store: case K::PointerStore:
@@ -427,6 +506,7 @@ private:
     TypeId index_, bool_;
     std::vector<Parts> parts_;
     std::vector<ValueId>* current_{};
+    EffectId effect_;
     SourceLocation location_;
     std::optional<InlineSiteId> site_;
     ValueReplacements replacements_;
@@ -450,9 +530,8 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
             function = std::move(*narrower);
         }
     }
-    if (split(module, subtarget, function.result_type)) return;
     for (const auto& v : function.values) {
-        if (v.kind != K::Parameter && v.kind != K::Call && v.kind != K::MachineInstruction) continue;
+        if (v.kind != K::MachineInstruction) continue;
         if (split(module, subtarget, v.type) || std::ranges::any_of(v.operands, [&](ValueId id) {
                 return split(module, subtarget, function.values[id.value].type);
             })) return;

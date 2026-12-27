@@ -151,6 +151,25 @@ abi "x32" {
         unit_bits = 32;
     }
 
+    rule "vector-words" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 128;
+        unit_bits = 32;
+    }
+
+    rule "vector-wide-input" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 256;
+        unit_bits = 32;
+        applies_to = ["arguments"];
+    }
+
     rule "aggregate-registers" {
         match = ["pair", "aggregate", "array"];
         action = "flatten";
@@ -163,7 +182,7 @@ abi "x32" {
     }
 
     rule "aggregate-result-memory" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         applies_to = ["results"];
@@ -232,6 +251,8 @@ abi "x64" {
     }
 
     remove rule "integer";
+    remove rule "vector-words";
+    remove rule "vector-wide-input";
     remove rule "aggregate-registers";
 
     rule "zero" {
@@ -293,6 +314,30 @@ abi "x64" {
         requires_features = ["mips3"];
     }
 
+    rule "vector-dwords" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 256;
+        unit_bits = 64;
+
+        before = "aggregate-result-memory";
+        requires_features = ["mips3"];
+    }
+
+    rule "vector-wide-input64" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 512;
+        unit_bits = 64;
+        before = "aggregate-result-memory";
+        applies_to = ["arguments"];
+        requires_features = ["mips3"];
+    }
+
     rule "aggregate-argument-registers" {
         before = "aggregate-result-memory";
         match = ["pair", "aggregate", "array"];
@@ -322,7 +367,7 @@ abi "x64" {
     }
 
     rule "aggregate-result-memory" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         applies_to = ["results"];

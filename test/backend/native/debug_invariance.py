@@ -85,6 +85,11 @@ def check_locations(cc, arch, flags, tests, directory):
             depth = rows[max(row for row in rows if row <= pc)]
             assert depth > rows[low] and -depth <= int(offset) < 0, (hex(pc), offset, rows)
 
+    if arch == "x86_64":
+        product = variables("middle/fixed_vectors.x", opts)["product"]
+        assert any(line.count("DW_OP_piece 0x4") == 3 and line.count("DW_OP_reg") == 3
+                   for line in product.splitlines()), product
+
     source = "backend/native/debug_invariance.x"
     if arch == "mips":
         # Two adjacent loops can be peeled in one batch. Keep the

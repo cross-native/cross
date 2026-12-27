@@ -63,7 +63,8 @@ lane_add.write_text('typedef u32 v2u [[vector_size(8)]];\n'
 result = subprocess.run([cc, '-S', '-O2', '-mprofile=vr4300-o32',
                          '--model=' + str(pathlib.Path(model).with_name('record_transport.y')),
                          lane_add, '-o', '-'], capture_output=True, text=True)
-assert result.returncode and 'vector operations' in result.stderr, result.stderr
+assert not result.returncode, result.stderr
+assert len(re.findall(r'\baddu\b', result.stdout)) >= 2, result.stdout
 
 
 fixtures = pathlib.Path(source).parent

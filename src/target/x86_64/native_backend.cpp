@@ -496,6 +496,8 @@ bool is_vector(const hir::Module& module, hir::TypeId id) {
 
 bool is_aggregate(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
+    if (type.kind == hir::Type::Kind::Vector && !type.scalable)
+        return !selected_vector_width(type_bits(module, id));
     return type.kind == hir::Type::Kind::Record && type.record &&
            module.record(*type.record).complete;
 }
@@ -10307,9 +10309,9 @@ private:
             current_.virtual_register_assignments.push_back(std::nullopt);
             current_.rematerialized_immediates.push_back(std::nullopt);
             current_.virtual_register_classes.push_back(
-                is_aggregate(hir_, value.type)
+                word_loads.contains(value.id.value) ? machine::VirtualRegisterClass::Floating
+                    : is_aggregate(hir_, value.type)
                     ? machine::VirtualRegisterClass::Memory
-                    : word_loads.contains(value.id.value) ? machine::VirtualRegisterClass::Floating
                     : is_vector(hir_, value.type)
                     ? machine::VirtualRegisterClass::Vector
                     : is_floating(hir_, value.type)
@@ -11437,9 +11439,10 @@ private:
             auto instruction = target_instruction(
                 slot.physical_location
                     ? Opcode::FixedLoad
+                    : scalar_vector_load(value) ? Opcode::Fload
                     : is_aggregate(hir_, value.type)
                           ? Opcode::AggregateLoad
-                    : scalar_vector_load(value) ? Opcode::Fload : is_vector(hir_, value.type)
+                    : is_vector(hir_, value.type)
                           ? Opcode::Vload
                     : is_floating(hir_, value.type)
                           ? Opcode::Fload : Opcode::Load,
@@ -11484,8 +11487,9 @@ private:
         }
         if (value.kind == ValueKind::PointerLoad) {
             auto instruction = target_instruction(
+                scalar_vector_load(value) ? Opcode::FpointerLoad :
                 is_aggregate(hir_, value.type) ? Opcode::AggregatePointerLoad :
-                scalar_vector_load(value) ? Opcode::FpointerLoad : is_vector(hir_, value.type) ? Opcode::VpointerLoad :
+                is_vector(hir_, value.type) ? Opcode::VpointerLoad :
                 is_floating(hir_, value.type) ? Opcode::FpointerLoad : Opcode::PointerLoad,
                 value.location);
             const auto address = reg(value.operands.front());
@@ -11578,9 +11582,10 @@ private:
         }
         if (value.kind == ValueKind::GlobalLoad) {
             auto instruction =
-                target_instruction(is_aggregate(hir_, value.type)
+                target_instruction(scalar_vector_load(value) ? Opcode::FglobalLoad
+                                   : is_aggregate(hir_, value.type)
                                        ? Opcode::AggregateGlobalLoad
-                                   : scalar_vector_load(value) ? Opcode::FglobalLoad : is_vector(hir_, value.type)
+                                   : is_vector(hir_, value.type)
                                        ? Opcode::VglobalLoad
                                    : is_floating(hir_, value.type)
                                        ? Opcode::FglobalLoad : Opcode::GlobalLoad,
@@ -26863,15 +26868,18 @@ private:
                     if (!word_uses) word_uses.emplace(source);
                     local_pack(value, *word_uses);
                 }
-                if (bits == 128 || bits == 256 || bits == 512) return false;
+                if (selected_vector_width(bits)) return false;
                 // A narrow input lives in the low half of an XMM
                 // register. Every user must consume it by widening.
                 using K = mir::ValueKind;
                 const auto lanes = hir_.type(value.type).lanes;
                 const bool load = value.kind == K::PointerLoad || value.kind == K::IndexedLoad ||
                                   value.kind == K::Load || value.kind == K::GlobalLoad;
+                // Non-register parameters, call results and their staging
+                // loads travel as records. Arithmetic was split in MIR.
+                const bool transfer = value.kind == K::Parameter || value.kind == K::Call || load;
                 if (options_.optimize_for != OptimizationGoal::Speed || bits != 64 ||
-                    (lanes != 2 && lanes != 4 && lanes != 8) || (!load && !word_half(value))) return true;
+                    (lanes != 2 && lanes != 4 && lanes != 8) || (!load && !word_half(value))) return !transfer;
                 if (!word_uses) word_uses.emplace(source);
                 const auto& users = word_uses->uses(value.id);
                 if (users.empty() || !std::ranges::all_of(users, [&](const mir::ValueUse& use) {
@@ -26884,7 +26892,7 @@ private:
                            (type_bits(hir_, *to.element) == 128 / lanes ||
                             (lanes == 8 && type_bits(hir_, *to.element) == 32 &&
                              subtarget_.has_feature(Feature::Avx2) && preferred_vector_width(options_) >= 256));
-                })) return true;
+                })) return !transfer;
                 word_loads.insert(value.id.value);
                 return false;
             });

@@ -795,8 +795,11 @@ struct Backfill {
         if (occupied.empty()) occupied.resize(names.size() * stride);
         if (std::ranges::any_of(value.pieces, [&](const auto& r) { return r.bank != bank; })) return false;
         const auto width = value.pieces.size() * stride;
+        // A register group can start less often than its individual
+        // registers (for example, a quad in a bank of doubles).
+        const auto step = std::max<std::size_t>(stride, value.cursor_alignment);
         for (std::size_t start = 0; start + width <= occupied.size() &&
-             start / stride + value.pieces.size() <= names.size(); start += stride) {
+             start / stride + value.pieces.size() <= names.size(); start += step) {
             const auto first = occupied.begin() + static_cast<std::ptrdiff_t>(start);
             const auto last = first + static_cast<std::ptrdiff_t>(width);
             if (std::find(first, last, true) != last) continue;

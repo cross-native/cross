@@ -53,7 +53,13 @@ asm(".text\n"
     "1: xor %eax, %eax\n"
     "ret\n");
 
+using Pair = unsigned __attribute__((vector_size(8)));
+extern "C" Pair add_pair(Pair, Pair);
+extern "C" Pair reverse_pair(Pair x) { return Pair{x[1], x[0]}; }
+
 int main() {
+    auto sum = add_pair(Pair{3, 9}, Pair{2, 6});
+    if (sum[0] != 15 || sum[1] != 5) return 11;
     if (call_high(0x9a, 0xc1) != 0x5b || high_from_cpp(0x12, 0x34) != 0x26)
         return 1;
     if (call_shared_bytes(1, 3) != 20) return 6;

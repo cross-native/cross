@@ -103,6 +103,26 @@ abi "aapcs" {
         unit_bits = 32;
         cursor_alignment = "value";
     }
+    rule "vector-64-core" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 64;
+        max_bits = 64;
+        unit_bits = 32;
+        cursor_alignment = "value";
+        applies_to = ["results"];
+    }
+    rule "vector-128-core" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 128;
+        max_bits = 128;
+        unit_bits = 32;
+        cursor_alignment = "value";
+        applies_to = ["results"];
+    }
     rule "record-result" {
         applies_to = ["results"];
         match = ["aggregate", "array"];
@@ -152,6 +172,30 @@ abi "aapcs_vfp" {
         arguments = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
         results = ["d0", "d1", "d2", "d3"];
     }
+    rule "vector-64" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "double";
+        min_bits = 64;
+        max_bits = 64;
+        unit_bits = 64;
+        cursor_alignment = "value";
+        before = "vector-64-core";
+        requires_features = ["v6k", "vfpv2"];
+        variadic_functions = false;
+    }
+    rule "vector-128" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "double";
+        min_bits = 128;
+        max_bits = 128;
+        unit_bits = 64;
+        cursor_alignment = 4;
+        before = "vector-64-core";
+        requires_features = ["v6k", "vfpv2"];
+        variadic_functions = false;
+    }
     rule "single" {
         match = ["floating"];
         min_bits = 32;
@@ -185,6 +229,8 @@ abi "x" {
     architecture = "arm";
     inherits = "aapcs";
     llvm_calling_convention = "";
+    remove rule "vector-64-core";
+    remove rule "vector-128-core";
     rule "record-result" {
         applies_to = ["results"];
         match = ["aggregate", "array", "vector"];

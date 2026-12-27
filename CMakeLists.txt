@@ -18605,15 +18605,19 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_fixed_vectors_${level}_powerpc PROPERTIES
             LABELS "middle;backend.native;arch.powerpc;endian.big;check.runtime;feature.vector;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping:")
-        foreach(mode a32 t32)
+        foreach(mode a32 t32 t16)
             set(flags "${level},-fno-eval-calls")
-            if(mode STREQUAL t32)
+            set(vector_cpu armv7)
+            if(mode STREQUAL t16)
+                set(vector_cpu armv5te)
+            endif()
+            if(NOT mode STREQUAL a32)
                 string(APPEND flags ",-mthumb")
             endif()
             add_test(NAME cross_runtime_fixed_vectors_${level}_${mode}
                 COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
                         $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
-                        armv7 x "${flags}" "${CMAKE_CURRENT_BINARY_DIR}/fixed-vectors-${level}-${mode}"
+                        ${vector_cpu} x "${flags}" "${CMAKE_CURRENT_BINARY_DIR}/fixed-vectors-${level}-${mode}"
                         middle/fixed_vectors.x)
             set_tests_properties(cross_runtime_fixed_vectors_${level}_${mode} PROPERTIES
                 LABELS "middle;backend.native;arch.arm;isa.${mode};check.runtime;feature.vector;opt.${level}"

@@ -11,6 +11,10 @@
 
 namespace cross::x86_64 {
 
+inline bool selected_vector_width(std::uint64_t bits) {
+    return bits == 128 || bits == 256 || bits == 512;
+}
+
 inline bool widening_dword_product(const Subtarget& subtarget, unsigned width, bool sign) {
     return (!sign || subtarget.has_feature(Feature::Sse41)) &&
            (width == 128 || (width == 256 && subtarget.has_feature(Feature::Avx2)));

@@ -1576,14 +1576,17 @@ typedef u32 scalable_u32 [[scalable_vector(4)]];
 `vector_size(B)` creates a fixed vector whose total size is `B` bytes;
 `ext_vector_type(N)` creates a fixed vector of `N` elements. The element type
 must be a non-atomic integer, floating, or target-supported scalar type, and
-the resulting size and lane count must be supported by the target. Fixed
-vectors have ordinary object size and alignment. A vector's lane type carries
+the resulting size must be representable on the target. A fixed vector
+can span multiple registers or use scalar lanes. It has ordinary object
+size and alignment. A vector's lane type carries
 no `aligned` request; a vector's alignment is its natural one unless the vector
 type itself is declared with `aligned`. Arithmetic, bitwise, shift,
 and comparison operators apply lane-wise when meaningful for the element
 type. A comparison lane contains all zero bits for false and all one bits for
 true. Scalar-to-vector conversion splats the scalar only when the conversion
-is otherwise permitted by the scalar rules.
+is otherwise permitted by the scalar rules. Assigning or casting one fixed
+vector to another converts corresponding lanes. The lane counts must match
+even when the two vectors occupy different numbers of bytes.
 
 `scalable_vector(N)` creates a target-scalable vector with at least `N` lanes.
 It has no compile-time `sizeof`, cannot be a structure or union member, cannot

@@ -1596,7 +1596,16 @@ void FunctionSelector::create_registers() {
     registers_.assign(source_->values.size(), std::nullopt);
     for (const auto& item : source_->values) {
         if (!has_result(item)) continue;
-        if (const auto why = unsupported_type(item.type); !why.empty()) {
+        const auto& type = hir_.type(item.type);
+        // A split vector only reaches selection whole for ABI transport.
+        const bool memory_vector = type.kind == hir::Type::Kind::Vector && !type.scalable &&
+            target_.select_vector && !target_.select_vector(subtarget_, type_bits(hir_, *type.element),
+                                                            type.lanes, is_floating(hir_, *type.element));
+        if (memory_vector || is_aggregate(hir_, item.type)) {
+            aggregates_.emplace(item.id.value,
+                                temporary_slot(aggregate_bytes(item.type), std::max(facts_.stack_alignment, aggregate_alignment(item.type)),
+                                               "$aggregate." + std::to_string(item.id.value), item.location));
+        } else if (const auto why = unsupported_type(item.type); !why.empty()) {
             unsupported(item.location, why);
         } else if (create_special_registers(item)) {
             continue;
@@ -1605,10 +1614,6 @@ void FunctionSelector::create_registers() {
         } else if (lives_in_pair(item.type)) {
             const auto low = new_register(word_bits_);
             wide_.emplace(item.id.value, std::pair{low, new_register(word_bits_)});
-        } else if (is_aggregate(hir_, item.type)) {
-            aggregates_.emplace(item.id.value,
-                                temporary_slot(aggregate_bytes(item.type), std::max(facts_.stack_alignment, aggregate_alignment(item.type)),
-                                               "$aggregate." + std::to_string(item.id.value), item.location));
         } else {
             registers_[item.id.value] = lives_in_floating(item.type) ? new_floating(type_bits(hir_, item.type))
                                                                      : new_register(type_bits(hir_, item.type));

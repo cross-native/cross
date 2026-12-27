@@ -33,6 +33,14 @@ can use one memory operation per register-sized part or scalar lane, split
 further where alignment requires it. This applies to volatile vectors too.
 A volatile access to one lane accesses only that lane.
 
+Fixed vectors do not require a hardware vector unit. The compiler splits
+an operation across the available vector registers or computes it a lane
+at a time. The `x` ABI uses the target's vector convention where one
+exists. Otherwise the vector travels like a record of its size and
+alignment, in integer chunks, on the stack or through a hidden result
+pointer. A C ABI can still reject a vector argument or result for which
+it defines no convention.
+
 Machine instruction calls return `void` and write results through output
 operands. Using a call as a number or comparing it is an error.
 
@@ -92,6 +100,12 @@ stack and closes the floating register bank. Variadic functions use the
 base convention for fixed arguments, unnamed arguments and results.
 A record may occupy both core registers and the stack if no earlier
 argument needed stack space.
+
+ARM computes fixed vectors with scalar instructions. The 64- and 128-bit
+containerized vectors of `aapcs` return in r0–r1 and r0–r3. For a
+nonvariadic `aapcs_vfp` call they use one double register or an aligned
+pair of double registers, subject to the same overflow rule as floating
+arguments.
 
 The `x` ABI keeps core arguments across all four CPUs and returns
 records of up to four words in r0–r3. All three conventions preserve
@@ -1160,8 +1174,8 @@ under every ABI, function pointers, variable-length arrays, computed goto,
 `$::patch` values, LL/SC atomics, variadic functions, `-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Register endpoints are available on naked functions and on
-managed scalar interfaces. Fixed vectors use scalar lanes. MIPS16, microMIPS, and the Allegrex
-VFPU are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
+managed scalar interfaces. Fixed vectors use scalar lanes. MIPS16,
+microMIPS, and the Allegrex VFPU are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
 caller’s incoming area for stack arguments. Its result pieces, including
 those of 128-bit integers, must agree at both boundaries. The callee is
 nonvariadic, the caller leaves variadic state unbound, and both functions
@@ -1636,7 +1650,7 @@ unnamed stack arguments.
 - With `simd`, fixed vectors use SIMD registers. Vectors wider than 128
   bits use successive pieces. Without `simd`, fixed vectors use scalar
   lanes. A partial last piece touches only its active
-  bytes. The Cross ABI splits 129–512 bits into 128-bit pieces. AAPCS64
+  bytes. With SIMD the Cross ABI splits 129–512 bits into 128-bit pieces. AAPCS64
   passes and returns them indirectly. The same carriers hold `i128` and
   `u128` lanes, with scalar arithmetic.
 - Automatic vectorization uses 128-bit operations. Some operations,
