@@ -10,7 +10,8 @@ namespace cross::x86_64 {
 inline constexpr unsigned literal_operand = ~0U;
 
 inline std::optional<PermutationRecipe> lane_width_steps(const Subtarget& target,
-                                                         const VectorOperationCostQuery& q) {
+                                                         const VectorOperationCostQuery& q,
+                                                         bool local = false) {
     using O = CostedVectorOperation;
     using I = Instruction;
     const auto op = q.operation;
@@ -19,7 +20,7 @@ inline std::optional<PermutationRecipe> lane_width_steps(const Subtarget& target
     if (q.floating || (q.vector_bits != 128 && !(wide && target.has_feature(Feature::Avx2)))) return {};
     PermutationChoice choice{target};
     if (op == O::TruncateLanes && bits <= 16) {
-        subword_pack(choice, wide, vex, bits, false, 0, 1);
+        subword_pack(choice, wide && !local, vex, bits, false, 0, 1);
         return choice.best;
     }
     std::vector<PermutationStep> steps;
@@ -32,7 +33,7 @@ inline std::optional<PermutationRecipe> lane_width_steps(const Subtarget& target
         const bool high = op == O::ZeroExtendHigh || op == O::SignExtendHigh;
         const bool sign = op == O::SignExtendLow || op == O::SignExtendHigh;
         // Unpacks operate on independent 128-bit lanes.
-        const auto x = wide ? emit(I::Vpermq, 0, 0, 0xd8) : 0U;
+        const auto x = wide && !local ? emit(I::Vpermq, 0, 0, 0xd8) : 0U;
         const auto unpack = bits == 16 ? (vex ? (high ? I::Vpunpckhbw : I::Vpunpcklbw)
                                                 : (high ? I::Punpckhbw : I::Punpcklbw)) :
                             bits == 32 ? (vex ? (high ? I::Vpunpckhwd : I::Vpunpcklwd)
@@ -87,7 +88,7 @@ inline std::optional<PermutationRecipe> lane_width_steps(const Subtarget& target
             else if (target.has_feature(Feature::Sse41)) emit(vex ? I::Vpackusdw : I::Packusdw, a, b);
             else return {};
         }
-        if (wide) emit(I::Vpermq, 1U + static_cast<unsigned>(steps.size()), 0, 0xd8);
+        if (wide && !local) emit(I::Vpermq, 1U + static_cast<unsigned>(steps.size()), 0, 0xd8);
     }
     choice.offer(steps);
     return choice.best;

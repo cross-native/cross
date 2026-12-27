@@ -10928,6 +10928,44 @@ private:
     // definition in the block so loop motion sees just one candidate.
     using LiteralKey = std::pair<unsigned, std::array<std::uint8_t, 32>>;
     std::map<LiteralKey, machine::Register> shuffle_literals_;
+    std::unordered_set<std::uint32_t> local_packs_;
+
+    // AVX2 packs and unpacks within each 128-bit half. A matched pair
+    // of single-use expressions between them needs no exchange of the
+    // middle quarters. Any other use would observe the changed order.
+    void local_pack(const mir::ManagedValue& pack, const mir::UseLists& uses) {
+        using I = mir::IntrinsicOperation;
+        using K = mir::ValueKind;
+        using B = mir::BinaryOperation;
+        std::vector<mir::ValueId> leaves;
+        const auto halves = [&](auto& self, mir::ValueId lo, mir::ValueId hi, unsigned depth) -> bool {
+            const auto& a = source_->values[lo.value];
+            const auto& b = source_->values[hi.value];
+            if (lo == hi && a.kind == K::Splat) return true;
+            if (depth > 32 || a.kind != b.kind || a.type != b.type ||
+                uses.uses(lo).size() != 1 || uses.uses(hi).size() != 1) return false;
+            if (a.kind == K::Intrinsic &&
+                ((a.intrinsic == I::ZeroExtendLow && b.intrinsic == I::ZeroExtendHigh) ||
+                 (a.intrinsic == I::SignExtendLow && b.intrinsic == I::SignExtendHigh)) &&
+                a.operands == b.operands) {
+                leaves.push_back(lo);
+                leaves.push_back(hi);
+                return true;
+            }
+            if (a.kind != K::Binary || a.binary != b.binary) return false;
+            switch (a.binary) {
+            case B::Add: case B::Subtract: case B::Multiply:
+            case B::BitAnd: case B::BitOr: case B::BitXor:
+            case B::ShiftLeft: case B::ShiftRightArithmetic: case B::ShiftRightLogical:
+                return self(self, a.operands[0], b.operands[0], depth + 1) &&
+                       self(self, a.operands[1], b.operands[1], depth + 1);
+            default: return false;
+            }
+        };
+        if (!halves(halves, pack.operands[0], pack.operands[1], 0)) return;
+        local_packs_.insert(pack.id.value);
+        for (auto id : leaves) local_packs_.insert(id.value);
+    }
 
     machine::Instruction lower_permutation(const mir::ManagedValue& value,
                                            std::vector<machine::Instruction>& before) {
@@ -10959,13 +10997,13 @@ private:
                 return inst;
             }
         }
-        return lower_lane_steps(value, before, query, subtarget_.lane_permutation(query));
+        return lower_lane_steps(value, before, subtarget_.lane_permutation(query), &query);
     }
 
     machine::Instruction lower_lane_steps(const mir::ManagedValue& value,
                                           std::vector<machine::Instruction>& before,
-                                          const LanePermutation& query,
-                                          const std::optional<PermutationRecipe>& plan) {
+                                          const std::optional<PermutationRecipe>& plan,
+                                          const LanePermutation* query = nullptr) {
         using I = x86_64::Instruction;
         const auto out = reg(value.id);
         if (!plan) {
@@ -10973,6 +11011,7 @@ private:
             return machine::implicit_def(out, value.location);
         }
         std::vector<machine::Register> regs{reg(value.operands.front()), reg(value.operands.back())};
+        const auto width = out.mode.bits;
         if (plan->steps.empty()) return boundary_copy(out, regs.front(), machine::implicit_def(out, value.location), false);
         const auto temp = [&] { return scalar_temporary(out.mode, value.location, machine::VirtualRegisterClass::Vector); };
         for (const auto& step : plan->steps) {
@@ -10991,20 +11030,20 @@ private:
                     const auto n = op == I::Pand || op == I::Vpand ? 1U : step.element_bits / 8;
                     if (n) for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = i % (2 * n) < n ? 255 : 0;
-                } else bytes = permutation_bytes<32>(query, step.left);
+                } else bytes = permutation_bytes<32>(*query, step.left);
                 if (op == I::Vpermd) {
                     // VPERMD takes one little-endian dword per lane.
                     for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = i % 4 ? 0 : bytes[i] / 4;
                 }
-                const LiteralKey key{query.bits(), bytes};
+                const LiteralKey key{width, bytes};
                 auto found = shuffle_literals_.find(key);
                 if (found == shuffle_literals_.end()) {
                     auto literal = target_instruction(Opcode::Vconstant, value.location);
                     literal.defs = {temp()};
-                    for (unsigned i = 0; i < query.bits() / 8; ++i)
+                    for (unsigned i = 0; i < width / 8; ++i)
                         literal.operands.push_back(immediate_operand(bytes[i], 0, machine::i8));
-                    literal.operands.push_back(immediate_operand(8, query.bits() / 8, machine::i128));
+                    literal.operands.push_back(immediate_operand(8, width / 8, machine::i128));
                     found = shuffle_literals_.emplace(key, literal.defs.front()).first;
                     before.push_back(std::move(literal));
                 }
@@ -11789,9 +11828,9 @@ private:
             const auto width = type_bits(hir_, value.type);
             const auto plan = lane_width_steps(subtarget_, {mir::lane_cost(value.intrinsic), bits, width,
                                                           false, false, false, {}, false, {},
-                                                          static_cast<unsigned>(value.integer)});
-            const mir::LaneMask unused{};
-            return lower_lane_steps(value, before, {bits, false, {unused.data(), static_cast<unsigned>(type.lanes)}}, plan);
+                                                          static_cast<unsigned>(value.integer)},
+                                               local_packs_.contains(value.id.value));
+            return lower_lane_steps(value, before, plan);
         }
         if (value.kind == ValueKind::Intrinsic && value.intrinsic == mir::IntrinsicOperation::MaskedStore) {
             auto instruction = target_instruction(Opcode::VmaskedStore, value.location);
@@ -26730,6 +26769,7 @@ private:
         }
         if (!interfaces_placeable(source)) return std::nullopt;
         const auto& entity = hir_.function(source.source);
+        local_packs_.clear();
         std::optional<mir::UseLists> word_uses;
         std::unordered_set<std::uint32_t> word_loads;
         const auto unsupported_vector = std::find_if(
@@ -26737,6 +26777,12 @@ private:
             [&](const mir::ManagedValue& value) {
                 if (!is_vector(hir_, value.type)) return false;
                 const auto bits = type_bits(hir_, value.type);
+                if (bits == 256 && value.kind == mir::ValueKind::Intrinsic && options_.machine_combine &&
+                    value.intrinsic >= mir::IntrinsicOperation::TruncateLanes &&
+                    value.intrinsic <= mir::IntrinsicOperation::RoundShiftNarrow) {
+                    if (!word_uses) word_uses.emplace(source);
+                    local_pack(value, *word_uses);
+                }
                 if (bits == 128 || bits == 256 || bits == 512) return false;
                 // A narrow input lives in the low half of an XMM
                 // register. Every user must consume it by widening.
