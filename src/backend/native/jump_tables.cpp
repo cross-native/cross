@@ -628,4 +628,27 @@ std::optional<std::size_t> jump_table_index(const machine::Instruction& instruct
     return static_cast<std::size_t>(index->value);
 }
 
+machine::Block& checked_dispatch(machine::Function& f, machine::Block& head,
+    const machine::JumpTable& table, const std::vector<machine::BlockId>& destinations,
+    machine::Instruction check) {
+    machine::Block body;
+    body.id = {static_cast<unsigned>(f.blocks.size())};
+    body.location = head.location;
+    body.reachable = true;
+    body.predecessors = {head.id};
+    body.successors = destinations;
+    for (auto id : destinations) {
+        auto& preds = f.blocks[id.value].predecessors;
+        if (id == table.fallback) preds.push_back(body.id);
+        else std::ranges::replace(preds, head.id, body.id);
+    }
+    check.kind = machine::InstructionKind::ConditionalBranch;
+    check.operands.emplace_back(machine::BlockOperand{table.fallback});
+    check.operands.emplace_back(machine::BlockOperand{body.id});
+    head.instructions.push_back(std::move(check));
+    head.successors = {table.fallback, body.id};
+    f.layout.insert(std::ranges::find(f.layout, head.id) + 1, body.id);
+    return f.blocks.emplace_back(std::move(body));
+}
+
 } // namespace cross::native

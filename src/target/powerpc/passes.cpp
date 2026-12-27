@@ -274,25 +274,11 @@ void expand_table(machine::Function& f, const hir::Module& module, std::size_t a
             make(Opcode::MovImmediate, bound, {}, {immediate_operand(table.entries.size())});
             make(Opcode::Cmplw, cr(), {key, bound}, {register_operand(key), register_operand(bound)});
         }
-        machine::Block body;
-        body.id = {static_cast<unsigned>(f.blocks.size())};
-        body.location = head.location;
-        body.reachable = true;
-        body.predecessors = {head.id};
-        body.successors = destinations;
-        for (auto id : destinations) {
-            auto& preds = f.blocks[id.value].predecessors;
-            if (id == table.fallback) preds.push_back(body.id);
-            else std::ranges::replace(preds, head.id, body.id);
-        }
-        auto& check = head.instructions.emplace_back();
-        check.kind = InstructionKind::ConditionalBranch;
+        machine::Instruction check;
         check.location = dispatch.location;
         check.uses = {cr()};
-        check.operands = {immediate_operand(4), block_operand(table.fallback.value), block_operand(body.id.value)};
-        head.successors = {table.fallback, body.id};
-        f.layout.insert(std::ranges::find(f.layout, head.id) + 1, body.id);
-        block = &f.blocks.emplace_back(std::move(body));
+        check.operands = {immediate_operand(4)};
+        block = &native::checked_dispatch(f, head, table, destinations, std::move(check));
     }
     machine::SymbolOperand symbol;
     symbol.name = table_label(module, f, index);

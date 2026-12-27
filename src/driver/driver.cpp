@@ -3131,6 +3131,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         assembly += ",\"e\",@progbits\n";
     }
     assembly += source_name_table(source_names, subtarget->abi_info().address_bits / 8);
+    target_backend_for(*target)->format_directives(assembly, *subtarget);
     if (diagnostics.errors() != 0) return 1;
     if (options.emit == EmitKind::Assembly && intervals.empty()) {
         std::string error;

@@ -195,73 +195,14 @@ private:
                           const Subtarget& subtarget, const CompilerOptions& options,
                           Diagnostics& diagnostics) const override {
         if (!machine::verify(module, diagnostics)) return false;
-        const auto is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
         for (auto& function : module.functions) {
             const auto* abi = native::interfaces::abi_model(function.abi, subtarget.target());
             auto file = allocation_register_file(subtarget, options, *abi);
             const auto& entity = hir_module.function(function.source);
-            if (entity.naked) {
-                const auto layout = native::interfaces::classify_function(hir_module, entity, subtarget, *abi);
-                std::vector<std::uint32_t> results;
-                for (const auto& result : layout->results) for (const auto& piece : result.pieces)
-                    if (const auto unit = physical_register(piece.location.reg)) results.push_back(*unit);
-                native::constrain_naked_registers(file, entity, results, target_facts());
-            }
-            if (function.frame.has_frame_pointer) file.reserved.insert(frame_base(function));
-            const auto own =
-                native::preserved_by_function(file, subtarget, options, hir_module, entity, target_facts());
-            native::AllocationVerification verification;
-            verification.constraints = [&](const machine::Instruction& instruction) {
-                return allocation_constraints(function, instruction);
-            };
-            if (!native::verify_allocation(function, file, own, is_phi, diagnostics, verification)) return false;
-            native::erase_implicit_defs(function);
-            // -g: where the variables are, from the liveness of the values
-            // before their phis become copies, in the registers they take.
-            if (!function.debug_states.empty()) {
-                native::VariableLocations::Target target;
-                target.is_phi = is_phi;
-                target.reg = [&function](machine::Register value) -> std::optional<unsigned> {
-                    if (value.kind == machine::RegisterKind::Physical) return dwarf_register(value.id);
-                    if (value.id >= function.virtual_register_assignments.size() ||
-                        !function.virtual_register_assignments[value.id])
-                        return std::nullopt;
-                    return dwarf_register(function.virtual_register_assignments[value.id]->value);
-                };
-                target.home = [](machine::Register) -> std::optional<native::DebugLocation> {
-                    return std::nullopt;
-                };
-                native::VariableLocations(function, std::move(target)).resolve(function);
-            }
-            // Callers may already keep live values in the registers this
-            // function's private clobber summary promised to preserve.
-            if (options.ipa_ra && options.register_allocation &&
-                native::summarized(entity, options.position_independent)) {
-                const auto written = native::written_registers(function, file, own, target_facts());
-                for (const auto& unit : file.units) {
-                    const auto id = unit.id.value;
-                    if (own.preserved_bits[id] < unit.bits &&
-                        !std::ranges::binary_search(written, id, {}, &machine::PhysicalRegisterId::value))
-                        file.reserved.insert(id);
-                }
-            }
-            // Three XORs exchange words when there is no free temporary.
-            if (!native::materialize_phi_copies(function, file, own, is_phi,
-                    [](machine::Register a, machine::Register b, const machine::Instruction& near) {
-                        std::vector<machine::Instruction> code;
-                        if (floating(a.id) || floating(b.id)) return code;
-                        a.mode = b.mode = machine::i32;
-                        for (int step = 0; step < 3; ++step) {
-                            machine::Instruction instruction;
-                            instruction.opcode = Opcode::Xor;
-                            instruction.location = near.location;
-                            instruction.defs = {step == 1 ? b : a};
-                            instruction.uses = {a, b};
-                            instruction.operands = {machine::RegisterOperand{a}, machine::RegisterOperand{b}};
-                            code.push_back(std::move(instruction));
-                        }
-                        return code;
-                    }, diagnostics)) return false;
+            if (!finish_allocation(function, file, entity, *abi, hir_module, subtarget, options, diagnostics,
+                                   frame_base(function), Opcode::Xor, [&](const auto& i) {
+                                       return allocation_constraints(function, i);
+                                   })) return false;
             optimize_allocated(function, options);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);

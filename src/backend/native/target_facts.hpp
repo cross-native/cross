@@ -21,6 +21,7 @@ struct TargetFacts {
     // register.
     unsigned word_bits{};
     unsigned vector_bits{};
+    unsigned stack_alignment{16};
     std::uint32_t stack_pointer{};
     std::uint32_t frame_pointer{};
     std::uint32_t link_register{};

@@ -351,6 +351,12 @@ add_library(cross_native_backend
     src/target/aarch64/relaxation.cpp
     src/target/aarch64/schedule.cpp
     src/target/aarch64/selection.cpp
+    src/target/arm/backend.cpp
+    src/target/arm/emission.cpp
+    src/target/arm/final_words.cpp
+    src/target/arm/frame.cpp
+    src/target/arm/machine.cpp
+    src/target/arm/selection.cpp
     src/target/powerpc/backend.cpp
     src/target/powerpc/emission.cpp
     src/target/powerpc/final_words.cpp
@@ -10131,6 +10137,16 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/models")
     set_tests_properties(cross_arm_models PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.model;feature.driver;diagnostics;check.compile")
+    add_test(NAME cross_arm_codegen
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/codegen.py" $<TARGET_FILE:cross_cc>
+                $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/codegen")
+    set_tests_properties(cross_arm_codegen PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "arch.arm;isa.a32;endian.little;feature.codegen;feature.debug;feature.frame;check.runtime")
+    add_test(NAME cross_arm_interop
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/interop.py" $<TARGET_FILE:cross_cc>
+                $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/interop")
+    set_tests_properties(cross_arm_interop PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "arch.arm;isa.a32;abi.aapcs;abi.aapcs_vfp;feature.abi;feature.records;check.runtime")
     add_test(NAME cross_arm_encodings
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/arm_forms.py" $<TARGET_FILE:cross_as>
                 "${CMAKE_SOURCE_DIR}/model/arm_instructions.xm"

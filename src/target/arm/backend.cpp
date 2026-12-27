@@ -1,0 +1,268 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/arm/backend.hpp"
+
+#include "backend/native/control_flow.hpp"
+#include "backend/native/jump_tables.hpp"
+#include "backend/native/register_allocation.hpp"
+#include "target/arm/machine.hpp"
+
+#include <algorithm>
+
+namespace cross::arm {
+namespace {
+
+using machine::InstructionKind;
+using native::register_operand;
+using native::immediate_operand;
+
+constexpr native::JumpTableCosts costs{{2, 8}, {9, 24}, {2, 8}, {1, 4}, {1, 4}, {5, 12}, {2, 8}, 4, 4};
+
+std::optional<native::EqualityBranch> equality_branch(const machine::Block& block) {
+    const auto& code = block.instructions;
+    if (code.size() < 2 || code.back().kind != InstructionKind::ConditionalBranch) return {};
+    const auto& cmp = code[code.size() - 2];
+    if (cmp.opcode != Op::Cmp || cmp.uses.size() != 1 ||
+        cmp.uses.front().kind != machine::RegisterKind::Virtual) return {};
+    const auto& args = code.back().operands;
+    const auto cond = std::get<machine::ImmediateOperand>(args.front()).value;
+    if (cond > Ne) return {};
+    const auto yes = std::get<machine::BlockOperand>(args[cond == Eq ? 1 : 2]).target;
+    const auto no = std::get<machine::BlockOperand>(args[cond == Eq ? 2 : 1]).target;
+    const auto key = std::get<machine::ImmediateOperand>(cmp.operands[1]).value;
+    return native::EqualityBranch{cmp.uses[0], key, yes, no, {code.size() - 2}, 32};
+}
+
+void dispatch(machine::Function& f, const hir::Module& module, machine::Block& head, std::size_t index) {
+    const auto& table = f.jump_tables[index];
+    auto jump = std::move(head.instructions.back());
+    head.instructions.pop_back();
+    auto* block = &head;
+    auto key = jump.uses.front();
+    const auto temp = [&] { return native::clone_register(f, key); };
+    const auto make = [&](Op op, machine::Register to, std::initializer_list<machine::Register> uses,
+                          std::initializer_list<machine::Operand> operands) -> machine::Instruction& {
+        auto& i = block->instructions.emplace_back();
+        i.opcode = op;
+        i.location = jump.location;
+        i.inline_site = jump.inline_site;
+        i.defs = {to};
+        i.uses = uses;
+        i.operands = operands;
+        return i;
+    };
+    const auto immediate = [&](Op op, machine::Register to, unsigned n) {
+        if (modified(n)) make(op, to, {key}, {register_operand(key), immediate_operand(n)});
+        else {
+            const auto value = temp();
+            make(Op::Literal, value, {}, {immediate_operand(n)});
+            make(op, to, {key, value}, {register_operand(key), register_operand(value)});
+        }
+    };
+    if (table.base) {
+        const auto result = temp();
+        immediate(Op::Sub, result, static_cast<unsigned>(table.base));
+        key = result;
+    }
+    std::vector<machine::BlockId> destinations;
+    for (auto entry : table.entries)
+        if (std::ranges::find(destinations, entry) == destinations.end()) destinations.push_back(entry);
+    if (table.bounded) {
+        immediate(Op::Cmp, hard(apsr), static_cast<unsigned>(table.entries.size()));
+        machine::Instruction check;
+        check.location = jump.location;
+        check.uses = {hard(apsr)};
+        check.operands = {immediate_operand(Cs)};
+        block = &native::checked_dispatch(f, head, table, destinations, std::move(check));
+    }
+    machine::SymbolOperand symbol;
+    symbol.name = table_name(module, f, index);
+    symbol.jump_table = static_cast<unsigned>(index);
+    const auto base = temp();
+    const auto dest = temp();
+    make(Op::Literal, base, {}, {symbol});
+    make(Op::Ldr, dest, {base, key}, {register_operand(base), register_operand(key), immediate_operand(2)}).may_load = true;
+    jump.uses = {dest};
+    jump.operands = {register_operand(dest)};
+    for (auto id : destinations) jump.operands.push_back(native::block_operand(id.value));
+    block->instructions.push_back(std::move(jump));
+}
+
+enum class Pass { Copies, Expressions, Dead, Tables };
+using Stage = native::MachineStage;
+constexpr native::MachinePassInfo passes[] = {
+    {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
+    {Pass::Expressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
+    {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
+    {Pass::Tables, Stage::ControlFlow, "form-jump-tables"},
+};
+bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
+
+void optimize(native::FunctionLowering& lowering) {
+    const auto& options = lowering.options;
+    native::MachineFunctionPassManager manager;
+    manager.add(passes[0], [&](auto& f) { return options.cprop_registers && native::propagate_word_copies(f, Op::Phi); });
+    manager.add(passes[1], [&](auto& f) {
+        return options.machine_cse && native::eliminate_redundant_expressions(f, [](const auto& i) {
+            const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+            return i.kind == InstructionKind::Target && !phi(i) && !i.has_side_effects && !i.may_load &&
+                   !i.may_store && i.defs.size() == 1 && virt(i.defs.front()) && i.clobbers.empty() &&
+                   std::ranges::all_of(i.uses, virt);
+        });
+    });
+    manager.add(passes[2], [&](auto& f) {
+        return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
+    });
+    manager.add(passes[3], [&](auto& f) {
+        if (!options.jump_tables || lowering.entity.naked) return false;
+        native::JumpTablePolicy policy;
+        policy.goal = options.optimize_for;
+        policy.costs = costs;
+        policy.equality_branch = equality_branch;
+        policy.is_phi = phi;
+        policy.is_addressable = [&](auto id) {
+            return std::ranges::any_of(f.labels, [&](const auto& label) { return label.block == id; });
+        };
+        if (!native::form_jump_tables(f, policy)) return false;
+        for (std::size_t n = 0; n < f.blocks.size(); ++n) {
+            auto& block = f.blocks[n];
+            if (block.instructions.empty()) continue;
+            if (auto index = native::jump_table_index(block.instructions.back())) dispatch(f, lowering.module, block, *index);
+        }
+        return true;
+    });
+    (void)manager.run(lowering.selected.function, lowering.printer);
+}
+
+native::InstructionConstraints constraints(const machine::Instruction& i) {
+    native::InstructionConstraints result;
+    // Before ARMv6, Rm must differ from the destination(s) of a multiply.
+    if (i.opcode == Op::Mul || i.opcode == Op::Smull || i.opcode == Op::Umull)
+        for (auto d : i.defs) result.distinct.emplace_back(d, i.uses.front());
+    if (i.opcode == Op::Divide)
+        for (auto d : i.defs) result.distinct.emplace_back(d, i.uses[1]);
+    for (auto tie : i.ties)
+        for (unsigned n = 0; n < i.uses.size(); ++n)
+            if (n != tie.use) result.distinct.emplace_back(i.defs[tie.definition], i.uses[n]);
+    return result;
+}
+
+class Backend final : public native::FunctionBackend {
+public:
+    Backend() : FunctionBackend(facts()) {}
+    std::string_view architecture() const override { return "arm"; }
+    native::MachineNames machine_names() const override {
+        return {mnemonic, [](machine::PhysicalRegisterId id, machine::IntegerMode mode) {
+            return name(hard(id.value, mode.bits));
+        }};
+    }
+    native::JumpTableCosts dispatch_costs(const Subtarget&, const CompilerOptions&, unsigned) const override {
+        return costs;
+    }
+    void format_directives(std::string& text, const Subtarget& cpu) const override {
+        // GNU ARM uses @ for comments and % for ELF directive arguments.
+        for (std::size_t start = 0; start < text.size();) {
+            const auto end = text.find('\n', start);
+            const auto line = std::string_view(text).substr(start, end - start);
+            const auto first = line.find_first_not_of(" \t");
+            if (first != line.npos && (line.substr(first).starts_with(".section ") ||
+                                       line.substr(first).starts_with(".type "))) {
+                const auto at = line.find(",@");
+                if (at != line.npos) text[start + at + 1] = '%';
+            }
+            if (end == text.npos) break;
+            start = end + 1;
+        }
+        std::string prefix = ".syntax unified\n.arm\n";
+        if (cpu.has_feature("vfpv2")) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
+        text.insert(0, prefix);
+    }
+    bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
+                      Diagnostics& diagnostics) const override {
+        if (cpu.object_format() != ObjectFormat::Elf) diagnostics.command_error("ARM code generation requires ELF");
+        if (options.position_independent) diagnostics.command_error("ARM position-independent code is unsupported");
+        for (const auto& object : module.objects)
+            if (object.is_thread_local) diagnostics.error(object.location, "ARM thread-local storage is unsupported");
+        validate_interfaces(module, cpu, diagnostics);
+        return !diagnostics.errors();
+    }
+
+private:
+    std::optional<native::SelectedFunction> select_function(const mir::ManagedFunction& f, const hir::Module& module,
+        const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) const override {
+        return arm::select(f, module, cpu, options, diagnostics);
+    }
+    native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& opts, const AbiEntry& abi) const override {
+        return arm::register_file(cpu, opts, abi);
+    }
+    std::span<const native::MachinePassInfo> selected_passes() const override { return passes; }
+    std::optional<unsigned> lower_function(native::FunctionLowering& lowering) const override {
+        auto& f = lowering.selected.function;
+        const auto& options = lowering.options;
+        optimize(lowering);
+        native::widen_integer_registers(f);
+        native::AllocationPolicy policy;
+        policy.enabled = options.register_allocation || lowering.entity.naked;
+        policy.track_fixed_operands = lowering.entity.naked;
+        policy.coalesce_colored_copies = options.register_allocation;
+        policy.is_phi = phi;
+        policy.constraints = constraints;
+        if (options.rematerialize) policy.is_rematerializable = [](const auto& i) {
+            return i.opcode == Op::Literal || (i.opcode == Op::Mov && i.uses.empty());
+        };
+        const bool speed = options.optimize_for == OptimizationGoal::Speed;
+        policy.keep_region_reloads = speed;
+        policy.call_split = [speed](const native::CallSplitCosts& c) {
+            return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
+        };
+        if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) lowering.file.reserved.insert(fp);
+        native::place_implicit_defs(f, phi);
+        if (!native::allocate_registers(f, lowering.file, lowering.own, policy, lowering.diagnostics).valid) return {};
+        lowering.printer.print(native::MachinePoint::Allocation, f);
+        if (!arm::frame(lowering)) return {};
+        return 32;
+    }
+    bool finalize_machine(machine::Module& module, const hir::Module& hir, const Subtarget& cpu,
+                          const CompilerOptions& options, Diagnostics& diagnostics) const override {
+        if (!machine::verify(module, diagnostics)) return false;
+        for (auto& f : module.functions) {
+            const auto& abi = *native::interfaces::abi_model(f.abi, cpu.target());
+            auto file = register_file(cpu, options, abi);
+            if (!finish_allocation(f, file, hir.function(f.source), abi, hir, cpu, options, diagnostics, fp,
+                                   Op::Eor, constraints)) return false;
+            if (options.register_allocation && options.reorder_blocks) {
+                (void)native::thread_jumps(f);
+                (void)native::schedule_block_layout(f, options.optimize_for);
+            }
+            native::settle_resolved_locations(f);
+            native::physicalize_registers(f);
+            final_words(f, cpu, options.debug_info.has_value(), diagnostics);
+        }
+        return !diagnostics.errors();
+    }
+    bool verify_machine(const machine::Module& module, const Subtarget&, const CompilerOptions&,
+                        Diagnostics& diagnostics) const override {
+        for (const auto& f : module.functions)
+            if (!f.frame.finalized || !f.frame.program || f.frame.program->stack_pointer != hard(sp))
+                diagnostics.error(f.location, "ARM frame must use r13");
+        return !diagnostics.errors();
+    }
+    mir::ManagedAssembly emit_machine_assembly(machine::Module& module, const mir::ManagedModule&,
+        const hir::Module& hir, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) const override {
+        return emit(module, hir, cpu, options, diagnostics, nullptr);
+    }
+    mir::ManagedAssembly emit_machine_assembly_with_debug(machine::Module& module, const mir::ManagedModule&,
+        const hir::Module& hir, const Subtarget& cpu, const CompilerOptions& options,
+        native::DebugInfo& debug, Diagnostics& diagnostics) const override {
+        return emit(module, hir, cpu, options, diagnostics, &debug);
+    }
+};
+
+} // namespace
+
+const TargetBackend& backend() {
+    static const Backend result;
+    return result;
+}
+
+} // namespace cross::arm

@@ -60,6 +60,7 @@ abi "aapcs" {
         bank = "integer";
         max_bits = 32;
         carrier_bits = 32;
+        promotion = "type";
     }
     rule "scalar" {
         match = ["integer", "floating"];
@@ -156,6 +157,15 @@ abi "x" {
         register_bits = 32;
         arguments = ["r0", "r1", "r2", "r3"];
         results = ["r0", "r1", "r2", "r3"];
+    }
+    rule "wide" {
+        match = ["integer"];
+        action = "split";
+        bank = "integer";
+        min_bits = 65;
+        max_bits = 128;
+        unit_bits = 32;
+        cursor_alignment = "value";
     }
     rule "record-result" {
         applies_to = ["results"];

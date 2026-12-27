@@ -8,6 +8,8 @@
 #include "backend/native/machine_pipeline.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/preservation.hpp"
+#include "backend/native/register_allocation.hpp"
+#include "backend/native/register_verifier.hpp"
 #include "backend/native/symbols.hpp"
 #include "common/options.hpp"
 #include "middle/mir_analysis.hpp"
@@ -697,6 +699,76 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         if (function) result.functions.push_back(std::move(*function));
     }
     return result;
+}
+
+bool FunctionBackend::finish_allocation(machine::Function& function, RegisterFile& file,
+    const hir::Function& entity, const AbiEntry& abi, const hir::Module& hir_module, const Subtarget& subtarget,
+    const CompilerOptions& options, Diagnostics& diagnostics, unsigned frame_base,
+    machine::TargetOpcodeId exchange_xor, const SelectConstraints& constraints) const {
+    const auto is_phi = [&](const machine::Instruction& i) { return i.opcode == facts_.phi; };
+    if (entity.naked) {
+        const auto layout = interfaces::classify_function(hir_module, entity, subtarget, abi);
+        std::vector<std::uint32_t> results;
+        for (const auto& result : layout->results) for (const auto& piece : result.pieces)
+            if (const auto unit = facts_.unit(piece.location.reg)) results.push_back(*unit);
+        constrain_naked_registers(file, entity, results, facts_);
+    }
+    if (function.frame.has_frame_pointer) file.reserved.insert(frame_base);
+    const auto own =
+        preserved_by_function(file, subtarget, options, hir_module, entity, facts_);
+    AllocationVerification verification;
+    verification.constraints = [&](const machine::Instruction& instruction) {
+        return constraints(instruction);
+    };
+    if (!verify_allocation(function, file, own, is_phi, diagnostics, verification)) return false;
+    erase_implicit_defs(function);
+    // -g: where the variables are, from the liveness of the values
+    // before their phis become copies, in the registers they take.
+    if (!function.debug_states.empty()) {
+        VariableLocations::Target target;
+        target.is_phi = is_phi;
+        target.reg = [this, &function](machine::Register value) -> std::optional<unsigned> {
+            if (value.kind == machine::RegisterKind::Physical) return facts_.dwarf_register(value.id);
+            if (value.id >= function.virtual_register_assignments.size() ||
+                !function.virtual_register_assignments[value.id])
+                return std::nullopt;
+            return facts_.dwarf_register(function.virtual_register_assignments[value.id]->value);
+        };
+        target.home = [](machine::Register) -> std::optional<DebugLocation> {
+            return std::nullopt;
+        };
+        VariableLocations(function, std::move(target)).resolve(function);
+    }
+    // Callers may already keep live values in the registers this
+    // function's private clobber summary promised to preserve.
+    if (options.ipa_ra && options.register_allocation &&
+        summarized(entity, options.position_independent)) {
+        const auto written = written_registers(function, file, own, facts_);
+        for (const auto& unit : file.units) {
+            const auto id = unit.id.value;
+            if (own.preserved_bits[id] < unit.bits &&
+                !std::ranges::binary_search(written, id, {}, &machine::PhysicalRegisterId::value))
+                file.reserved.insert(id);
+        }
+    }
+    // Three XORs exchange words when there is no free temporary.
+    if (!materialize_phi_copies(function, file, own, is_phi,
+            [&](machine::Register a, machine::Register b, const machine::Instruction& near) {
+                std::vector<machine::Instruction> code;
+                if (facts_.floating(a.id) || facts_.floating(b.id)) return code;
+                a.mode = b.mode = machine::i32;
+                for (int step = 0; step < 3; ++step) {
+                    machine::Instruction instruction;
+                    instruction.opcode = exchange_xor;
+                    instruction.location = near.location;
+                    instruction.defs = {step == 1 ? b : a};
+                    instruction.uses = {a, b};
+                    instruction.operands = {machine::RegisterOperand{a}, machine::RegisterOperand{b}};
+                    code.push_back(std::move(instruction));
+                }
+                return code;
+            }, diagnostics)) return false;
+    return true;
 }
 
 } // namespace cross::native

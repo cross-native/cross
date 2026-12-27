@@ -1094,22 +1094,7 @@ private:
     unsigned assumed_alignment(unsigned) const override { return 4; }
     void fill_copy_loop(const Instruction& item, machine::Block& before, machine::Block& loop,
                         machine::BlockId done) override {
-        const auto bytes = static_cast<unsigned>(std::get<machine::ImmediateOperand>(item.operands[0]).value);
-        const auto count = std::get<machine::ImmediateOperand>(item.operands[1]).value;
-        const auto current = new_register(32);
-        const auto next = new_register(32);
-        block_ = &before;
-        const auto first = constant(32, 0);
-        const auto end = constant(32, count * bytes);
-        jump(loop.id);
-        block_ = &loop;
-        phi(current, before.id, first, loop.id, next);
-        const auto data = new_register(32);
-        load_bytes(data, Address::indexed(item.uses[1], current, 0), bytes, false, false);
-        store(data, Address::indexed(item.uses[0], current, 0), bytes);
-        define(Opcode::Addi, next, {current}, {bytes});
-        define(Opcode::Cmpw, cr(), {next, end});
-        branch(Ne, loop.id, done);
+        indexed_copy_loop(item, before, loop, done, Opcode::Addi, Opcode::Cmpw, cr(), Ne);
     }
 
     std::optional<std::uint32_t> word_constant(mir::ValueId id, bool sign = false) const {

@@ -1,0 +1,94 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/arm/machine.hpp"
+#include "target/arm/instructions.hpp"
+#include "backend/native/preservation.hpp"
+
+#include <bit>
+
+namespace cross::arm {
+
+std::string_view mnemonic(machine::TargetOpcodeId id) noexcept {
+    constexpr std::string_view names[] = {
+        "",
+#define X(key, text) text,
+#include "target/arm/opcodes.def"
+#undef X
+    };
+    return id.value < std::size(names) ? names[id.value] : "";
+}
+
+bool modified(std::uint32_t n) {
+    for (int i = 0; i < 32; i += 2) if (std::rotl(n, i) < 256) return true;
+    return false;
+}
+
+std::optional<std::uint32_t> unit(std::string_view text) {
+    if (text == "apsr") return apsr;
+    if (text == "fpscr") return fpscr;
+    if (auto n = register_number(text)) return text[0] == 'r' ? *n : 16 + *n * (text[0] == 'd' ? 2U : 1U);
+    return {};
+}
+
+std::string name(machine::Register reg) {
+    if (reg.id < 16) return "r" + std::to_string(reg.id);
+    if (floating(reg.id)) return reg.mode.bits == 64 ? "d" + std::to_string((reg.id - 16) / 2)
+                                                    : "s" + std::to_string(reg.id - 16);
+    return reg.id == apsr ? "apsr" : "fpscr";
+}
+
+Op access(bool load, unsigned bytes, bool sign) {
+    if (!load) return bytes == 1 ? Op::Strb : bytes == 2 ? Op::Strh : Op::Str;
+    if (bytes == 1) return sign ? Op::Ldrsb : Op::Ldrb;
+    if (bytes == 2) return sign ? Op::Ldrsh : Op::Ldrh;
+    return Op::Ldr;
+}
+
+native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& options, const AbiEntry& abi) {
+    auto file = native::build_register_file(cpu.target(), options, abi,
+        [](std::string_view text) -> std::optional<machine::PhysicalRegisterId> {
+            if (auto id = unit(text)) return machine::PhysicalRegisterId{*id};
+            return {};
+        });
+    // IP belongs to veneers, frame addresses and indirect sibling calls.
+    file.reserved.insert(ip);
+    native::RegisterClass core;
+    for (unsigned id : {3U, 2U, 1U, 0U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U})
+        core.order.push_back({static_cast<std::uint16_t>(id)});
+    file.classes.push_back(std::move(core));
+    file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 32, 0});
+    native::DenseSet tails(file.units.size());
+    for (unsigned i = 0; i < 4; ++i) tails.insert(i);
+    file.subsets.push_back(std::move(tails));
+    return file;
+}
+
+const native::TargetFacts& facts() {
+    static const native::TargetFacts result{
+        .name = "ARM", .label_name = "arm", .word_bits = 32, .vector_bits = 64, .stack_alignment = 8,
+        .stack_pointer = sp, .frame_pointer = fp, .link_register = lr, .zero_register = {},
+        .branch_scratch = {ip, apsr}, .call_scratch = {ip, lr, apsr},
+        .allocation_scratch = {ip, 3, apsr}, .cell_registers = {"r0", "r1", "r2", "r3"},
+        .unit = unit, .floating = floating,
+        .transports = [](std::uint32_t id) { return id < ip || floating(id); },
+        .dwarf_register = [](std::uint32_t id) { return floating(id) ? 64 + id - 16 : id; },
+        .needs_symbol_quotes = [](std::string_view s) { return unit(s).has_value() || s.find('@') != s.npos; },
+        .data_directives = {".byte", ".short", ".long", ".quad"},
+        .phi = Op::Phi, .stack_address = Op::StackAddress, .copy_loop = Op::CopyLoop, .builtin = Op::Builtin,
+        .patch_load = Op::PatchLoad, .read_stack_pointer = Op::ReadSp, .stack_save = Op::StackSave,
+        .stack_allocate = Op::Allocate, .stack_restore = Op::StackRestore,
+        .jump = Op::B, .jump_register = Op::Bx, .call = Op::Bl, .call_register = Op::Blx, .leave = Op::Return,
+        .label = Op::Label, .debug_anchor = Op::DebugAnchor, .debug_exit = Op::DebugExit,
+        .emits_word = [](const machine::Instruction& i) {
+            return !i.opcode.empty() && i.opcode != Op::Label && i.opcode != Op::DebugAnchor &&
+                   i.opcode != Op::DebugExit;
+        },
+    };
+    return result;
+}
+
+std::string table_name(const hir::Module& module, const machine::Function& f, std::size_t index) {
+    return ".Lcross.arm." + hir::label_stem(module.function(f.source)) + ".jump.table." + std::to_string(index);
+}
+
+} // namespace cross::arm

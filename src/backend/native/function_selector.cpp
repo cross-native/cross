@@ -51,8 +51,8 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
     function.symbol = entity.link_symbol;
     function.abi = entity.abi;
     function.entry = {source.entry.value};
-    function.frame.stack_alignment = 16;
-    function.frame.outgoing_argument_alignment = 16;
+    function.frame.stack_alignment = facts_.stack_alignment;
+    function.frame.outgoing_argument_alignment = facts_.stack_alignment;
     function.frame.has_frame_pointer = true;
     result_.returns = mir::has_reachable_return(source);
     abi_ = abi_model(entity.abi, target_);
@@ -1138,6 +1138,39 @@ void FunctionSelector::expand_record_copy_loops() {
     block_ = nullptr;
 }
 
+void FunctionSelector::indexed_copy_loop(const Instruction& item, machine::Block& before, machine::Block& loop,
+                           machine::BlockId done, machine::TargetOpcodeId add, machine::TargetOpcodeId compare,
+                           Register flags, unsigned ne) {
+    const auto bytes = static_cast<unsigned>(std::get<machine::ImmediateOperand>(item.operands[0]).value);
+    const auto count = std::get<machine::ImmediateOperand>(item.operands[1]).value;
+    const auto current = new_register(32);
+    const auto next = new_register(32);
+    block_ = &before;
+    const auto first = constant(32, 0);
+    const auto end = constant(32, count * bytes);
+    Instruction jump;
+    jump.kind = machine::InstructionKind::Branch;
+    jump.operands = {block_operand(loop.id.value)};
+    emit(std::move(jump));
+    block_ = &loop;
+    auto phi = target(facts_.phi);
+    phi.defs = {current};
+    phi.uses = {first, next};
+    phi.operands = {block_operand(before.id.value), register_operand(first),
+                    block_operand(loop.id.value), register_operand(next)};
+    emit(std::move(phi));
+    const auto data = new_register(32);
+    load_bytes(data, Address::indexed(item.uses[1], current, 0), bytes, false, false);
+    store(data, Address::indexed(item.uses[0], current, 0), bytes);
+    define(add, next, {current}, {bytes});
+    define(compare, flags, {next, end});
+    Instruction branch;
+    branch.kind = machine::InstructionKind::ConditionalBranch;
+    branch.uses = {flags};
+    branch.operands = {immediate_operand(ne), block_operand(loop.id.value), block_operand(done.value)};
+    emit(std::move(branch));
+}
+
 Register FunctionSelector::load_piece(const Address& address, unsigned bits, unsigned alignment,
                                       bool is_volatile, unsigned carrier) {
     const auto total = (bits + 7U) / 8U;
@@ -1319,7 +1352,7 @@ void FunctionSelector::lower_aggregate(const mir::ManagedValue& item) {
         instruction.defs.push_back(chosen);
         emit(std::move(instruction));
         pending_phi_copies_.push_back(
-            {chosen, temporary_slot(size, 16, "$aggregate.phi", item.location),
+            {chosen, temporary_slot(size, facts_.stack_alignment, "$aggregate.phi", item.location),
              aggregates_.at(item.id.value), size});
         return;
     }
@@ -1534,7 +1567,7 @@ void FunctionSelector::create_registers() {
             wide_.emplace(item.id.value, std::pair{low, new_register(word_bits_)});
         } else if (is_aggregate(hir_, item.type)) {
             aggregates_.emplace(item.id.value,
-                                temporary_slot(aggregate_bytes(item.type), std::max(16U, aggregate_alignment(item.type)),
+                                temporary_slot(aggregate_bytes(item.type), std::max(facts_.stack_alignment, aggregate_alignment(item.type)),
                                                "$aggregate." + std::to_string(item.id.value), item.location));
         } else {
             registers_[item.id.value] = lives_in_floating(item.type) ? new_floating(type_bits(hir_, item.type))
@@ -1578,7 +1611,7 @@ machine::StackSlotId FunctionSelector::outgoing_slot(std::uint32_t size, unsigne
         slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
         slot.kind = machine::StackSlotKind::OutgoingArgument;
         slot.size = size;
-        slot.alignment = 16;
+        slot.alignment = facts_.stack_alignment;
         slot.location = function.location;
         slot.name = "$outgoing";
         result_.outgoing_arguments = slot.id;
@@ -1599,8 +1632,7 @@ machine::StackSlotId FunctionSelector::incoming_slot(std::uint32_t offset, std::
     slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
     slot.kind = machine::StackSlotKind::IncomingArgument;
     slot.size = size;
-    // The frame size is a multiple of 16, so the offset's alignment holds.
-    slot.alignment = std::min({std::bit_floor(size), 16U,
+    slot.alignment = std::min({std::bit_floor(size), facts_.stack_alignment,
                                offset == 0 ? 16U : (offset & (~offset + 1U))});
     slot.location = location;
     slot.name = "$incoming." + std::to_string(offset);
@@ -2395,7 +2427,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
     std::optional<machine::StackSlotId> argument_area;
     if (layout.call.outgoing_area_size != 0) {
         const auto size = static_cast<std::uint32_t>(layout.call.outgoing_area_size);
-        argument_area = tail ? incoming_slot(0, size, item.location) : outgoing_slot(size, manual ? static_cast<unsigned>(layout.call.outgoing_area_alignment) : 16U);
+        argument_area = tail ? incoming_slot(0, size, item.location) : outgoing_slot(size, manual ? static_cast<unsigned>(layout.call.outgoing_area_alignment) : facts_.stack_alignment);
     }
     // Each argument piece's register, then stack stores before any
     // register placement, which no later instruction may overwrite.
@@ -2871,7 +2903,7 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
     const auto alignment = argument.in_memory ? aggregate_alignment(argument.type) : 16U;
     std::optional<machine::StackSlotId> copy_slot;
     if (assignment.indirect && !call.must_tail) {
-        copy_slot = temporary_slot(size, std::max(16U, aggregate_alignment(argument.type)),
+        copy_slot = temporary_slot(size, std::max(facts_.stack_alignment, aggregate_alignment(argument.type)),
                                    "$argument.copy", call.location);
         copy_bytes(Address::in_slot(*copy_slot), source, size, alignment);
     }

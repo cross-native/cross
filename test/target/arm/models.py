@@ -56,15 +56,6 @@ for triple, cpu, features in [
 opts = options("armv7-none-eabi", "-mno-vfpv2", "-midiv", "-mtune=arm946e-s")
 assert opts["vfpv2"] == opts["vfpv3-d16"] == "off" and opts["idiv"] == "on"
 assert opts["arch"] == "cortex-a9" and opts["tune"] == "arm946e-s"
-source = out / "missing.x"
+source = out / "one.x"
 source.write_text("global i32 one() { return 1; }\n")
-result = subprocess.run(
-    [cc, "-target", "arm-none-eabi", "-S", source, "-o", "-"],
-    check=False,
-    capture_output=True,
-    text=True,
-)
-assert (
-    result.returncode > 0
-    and "code generation for arm is not implemented" in result.stderr
-), result
+assert "bx r14" in query("-target", "arm-none-eabi", "-S", source, "-o", "-")

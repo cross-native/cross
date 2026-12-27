@@ -72,6 +72,11 @@ struct JumpTablePolicy {
 [[nodiscard]] bool form_jump_tables(machine::Function& function,
                                     const JumpTablePolicy& policy);
 
+// Split a range check from its indirect branch, routing the case edges through the new block.
+machine::Block& checked_dispatch(machine::Function& f, machine::Block& head,
+    const machine::JumpTable& table, const std::vector<machine::BlockId>& destinations,
+    machine::Instruction check);
+
 // The index of the table that a branch form_jump_tables made dispatches
 // through, if `instruction` is one.
 [[nodiscard]] std::optional<std::size_t> jump_table_index(

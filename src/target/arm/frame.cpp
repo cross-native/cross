@@ -1,0 +1,117 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/arm/machine.hpp"
+
+#include "backend/native/register_allocation.hpp"
+
+#include <algorithm>
+
+namespace cross::arm {
+
+bool frame(native::FunctionLowering& lowering) {
+    using Kind = machine::StackSlotKind;
+    using F = machine::FrameOperation;
+    auto& f = lowering.selected.function;
+    auto& frame = f.frame;
+    frame.has_frame_pointer = frame.dynamic_stack || frame.cfa_anchor_register;
+    auto& program = frame.program.emplace();
+    program.stack_pointer = hard(sp);
+    program.entry_alignment = program.body_alignment = lowering.abi.stack_alignment;
+    const auto error = [&](std::string_view reason) {
+        lowering.diagnostics.error(f.location, std::string(reason));
+        return false;
+    };
+    if (lowering.entity.naked) {
+        if (frame.dynamic_stack || std::ranges::any_of(f.stack_slots, [](const auto& s) { return !s.elided; }))
+            return error("ARM naked function requires a stack slot or spill");
+        frame.finalized = true;
+        return true;
+    }
+    bool link = false;
+    machine::for_each_instruction(f, [&](const auto& i) {
+        if (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer) link = true;
+    });
+    const auto save = [&](unsigned id) {
+        if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == hard(id); }))
+            native::add_callee_save(f, hard(id), "$save." + name(hard(id)));
+    };
+    if (link) save(lr);
+    if (frame.has_frame_pointer) save(fp);
+    std::vector<machine::StackSlotId> locals;
+    std::vector<machine::StackSlot*> core;
+    unsigned outgoing = 0;
+    for (auto& s : f.stack_slots) {
+        if (s.elided || s.kind == Kind::IncomingArgument) continue;
+        if (s.kind == Kind::CalleeSave) {
+            if (s.saved_register->id >= pc) return error("unsupported ARM callee save");
+            core.push_back(&s);
+        } else if (s.kind == Kind::OutgoingArgument) {
+            outgoing = s.size;
+            s.frame_offset = 0;
+        } else {
+            locals.push_back(s.id);
+            program.body_alignment = std::max(program.body_alignment, s.alignment);
+        }
+    }
+    frame.local_size = machine::place_frame_slots(f, locals, outgoing);
+    const auto padding = program.body_alignment - program.entry_alignment;
+    program.target_stack_effects = padding != 0;
+    const auto total = static_cast<std::uint64_t>(frame.local_size) + padding + 4 * core.size();
+    const auto size = (total + program.entry_alignment - 1) & ~std::uint64_t(program.entry_alignment - 1);
+    if (size > INT32_MAX) return error("ARM frame exceeds the signed offset range");
+    program.stack_size = static_cast<unsigned>(size);
+    for (auto [id, offset] : lowering.selected.incoming_arguments)
+        f.stack_slots[id.value].frame_offset = static_cast<std::int32_t>(size + offset);
+    auto below = program.stack_size;
+    const auto pair = [&](machine::FrameEffect enter, machine::FrameEffect leave) {
+        program.prologue.push_back(machine::frame_instruction(Op::Frame, std::move(enter), f.location));
+        program.epilogue.push_back(machine::frame_instruction(Op::Frame, std::move(leave), f.location));
+    };
+    std::ranges::sort(core, {}, [](auto* slot) { return slot->saved_register->id; });
+    if (!core.empty()) {
+        machine::FrameEffect push;
+        push.base = hard(sp);
+        push.operation = F::Save;
+        push.update = machine::FrameUpdate::BeforeMemory;
+        push.stack_delta = -static_cast<int>(4 * core.size());
+        below -= static_cast<unsigned>(4 * core.size());
+        int offset = 0;
+        for (auto* slot : core) {
+            slot->frame_offset = static_cast<int>(below) + offset;
+            push.transfers.push_back({*slot->saved_register, offset, slot->id});
+            offset += 4;
+        }
+        auto pop = push;
+        pop.operation = F::Restore;
+        pop.update = machine::FrameUpdate::AfterMemory;
+        pop.stack_delta = -push.stack_delta;
+        pair(push, pop);
+    }
+    // Each update is one encodable instruction with its own CFA change.
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        const auto step = below & (255U << shift);
+        if (!step) continue;
+        machine::FrameEffect adjust;
+        adjust.base = hard(sp);
+        adjust.operation = F::AdjustStack;
+        adjust.stack_delta = -static_cast<int>(step);
+        auto release = adjust;
+        release.stack_delta = -adjust.stack_delta;
+        pair(adjust, release);
+    }
+    if (frame.has_frame_pointer) {
+        machine::FrameEffect set;
+        set.operation = F::CopyBase;
+        set.base = hard(sp);
+        set.destination = hard(fp);
+        auto restore = set;
+        restore.base = hard(fp);
+        restore.destination = hard(sp);
+        pair(set, restore);
+    }
+    std::ranges::reverse(program.epilogue);
+    frame.finalized = true;
+    return true;
+}
+
+} // namespace cross::arm

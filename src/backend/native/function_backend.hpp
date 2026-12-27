@@ -79,6 +79,12 @@ protected:
     void validate_interfaces(const hir::Module& hir_module, const Subtarget& subtarget,
                              Diagnostics& diagnostics) const;
 
+    // Verify colors, resolve variable locations and lower parallel copies.
+    bool finish_allocation(machine::Function& function, RegisterFile& file,
+        const hir::Function& entity, const AbiEntry& abi, const hir::Module& hir_module, const Subtarget& subtarget,
+        const CompilerOptions& options, Diagnostics& diagnostics, unsigned frame_base,
+        machine::TargetOpcodeId exchange_xor, const SelectConstraints& constraints) const;
+
     const TargetFacts& facts_;
 
 private:

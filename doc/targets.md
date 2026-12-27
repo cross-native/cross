@@ -38,9 +38,13 @@ only between matching ABIs.
 
 ## ARM
 
-The `arm` target has little-endian 32-bit addresses. Its models are available
-to `cc` through the target queries, preprocessing and scripts. ARM code
-generation with `cc -S` or `cc -c` is unavailable.
+The `arm` target has little-endian 32-bit addresses. Use
+`cc -target arm-none-eabi -S` for GNU unified A32 assembly or `-c` for
+an ELF32 EABI object. The compiler supports integer and pointer operations,
+records, direct and indirect calls and static data. Division uses integer
+instructions without a runtime library. A32 code returns through `bx` so
+that callers can also use Thumb. The compiler emits no Thumb code.
+Position-independent code and thread-local storage are unavailable.
 
 | Profile | Example triple | CPU | ABI |
 | --- | --- | --- | --- |
@@ -55,7 +59,7 @@ r0–r1. `aapcs_vfp` adds overlapping single and double register banks for
 nonvariadic functions. The model cannot express filling holes left by
 double-register alignment. The `x` model keeps core arguments and allows
 record results of up to four words. All three preserve r9 and allow calls
-to clobber r12. These entries do not enable compiled calls.
+to clobber r12. Floating-point transport is unavailable.
 
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
 to inspect an [A32 encoding](models.md#arm-instructions). The architecture

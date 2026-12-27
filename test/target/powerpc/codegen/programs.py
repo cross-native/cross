@@ -2,7 +2,6 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """programs.py CC AS LD ABI LEVEL[,OPTION...] WORK [SOURCE...]: the self-checking programs that all targets share, on PowerPC under qemu-ppc."""
-import re
 import shutil
 import subprocess
 import sys
@@ -14,18 +13,8 @@ work = Path(sys.argv[6])
 work.mkdir(parents=True, exist_ok=True)
 tests = Path(__file__).resolve().parents[3]
 target = ["-target", "powerpc-unknown-linux-gnu"]
-OTHERS = {
-    "vectors": """middle/packed_bytes middle/vector_identities middle/vector_limits middle/vector_loop_entry
-        backend/native/vector/wide_integer_runtime""",
-    "ABIs and models of other targets": """backend/abi/large_record_runtime backend/native/atomic/wide
-        backend/native/record_argument_models backend/native/variadic/two_banks frontend/address_taken_statics
-        language/address_space""",
-    "a second file or macros": """backend/native/aggregate/bit_field_rules backend/native/merge_constants
-        backend/native/merge_strings_second backend/native/range_designators/runtime backend/native/tail_returns/shared
-        backend/native/variadic/unnamed_caller middle/replaceable_calls""",
-    "identities that keep the bits of a NaN": "middle/floating_identities",
-}
-others = {name for names in OTHERS.values() for name in names.split()}
+sys.path.insert(0, str(tests / "backend/native"))
+from program_corpus import programs as corpus
 qemu = shutil.which("qemu-ppc") or shutil.which("qemu-ppc-static")
 if not qemu:
     print("skipping: qemu-ppc is not installed")
@@ -47,10 +36,7 @@ def check(source):
     return None
 
 
-programs = [tests / source for source in sys.argv[7:]] or [
-            path for area in ("middle", "backend", "frontend", "language") for path in sorted((tests / area).rglob("*.x"))
-            if str(path.relative_to(tests).with_suffix("")) not in others
-            and re.search(r"global\s+[iu]32\s+test_main\s*\(", path.read_text(errors="replace"))]
+programs = [tests / source for source in sys.argv[7:]] or corpus(tests)
 with ThreadPoolExecutor(4) as pool:
     failures = [failure for failure in pool.map(check, programs) if failure]
 print(f"{len(programs)} programs, {len(failures)} failed", *failures, sep="\n")

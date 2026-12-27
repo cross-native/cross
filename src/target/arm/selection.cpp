@@ -1,0 +1,434 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/arm/machine.hpp"
+
+#include <algorithm>
+#include <bit>
+
+namespace cross::arm {
+namespace {
+
+using native::Address;
+using native::immediate_operand;
+using native::register_operand;
+using machine::Register;
+using B = mir::BinaryOperation;
+using V = mir::ManagedValue;
+
+unsigned condition(B op) {
+    switch (op) {
+    case B::Equal: return Eq;
+    case B::NotEqual: return Ne;
+    case B::SignedLess: return Lt;
+    case B::SignedLessEqual: return Le;
+    case B::SignedGreater: return Gt;
+    case B::SignedGreaterEqual: return Ge;
+    case B::UnsignedLess: return Cc;
+    case B::UnsignedLessEqual: return Ls;
+    case B::UnsignedGreater: return Hi;
+    default: return Cs;
+    }
+}
+
+class Selector final : public native::FunctionSelector {
+public:
+    Selector(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics)
+        : FunctionSelector(module, cpu, options, diagnostics, facts()) {}
+
+private:
+    using FunctionSelector::constant;
+    native::RegisterFile register_file(const AbiEntry& abi) const override {
+        return arm::register_file(subtarget_, options_, abi);
+    }
+    bool lives_in_floating(hir::TypeId) const override { return false; }
+    bool lives_in_pair(hir::TypeId type) const override {
+        return native::interfaces::is_general_scalar(hir_, type) && type_bits(hir_, type) == 64;
+    }
+    std::string_view unsupported_type(hir::TypeId type) const override {
+        if (is_void(hir_, type) || native::interfaces::is_aggregate(hir_, type) ||
+            native::interfaces::is_general_scalar(hir_, type) || wide_integer(type)) return {};
+        return "this scalar or vector type";
+    }
+    void prepare(const hir::Function&) override {
+        count_uses();
+        find_fused_comparisons();
+    }
+    bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value); }
+    bool compared_type(hir::TypeId) const override { return true; }
+
+    void constant(Register to, std::uint64_t n) override {
+        const auto bits = static_cast<std::uint32_t>(n);
+        if (modified(bits)) define(Op::Mov, to, {}, {bits});
+        else if (modified(~bits)) define(Op::Mvn, to, {}, {~bits});
+        else define(Op::Literal, to, {}, {bits});
+    }
+    void move(Register to, Register from) override { copy(to, from); }
+    void floating_constant(Register, std::uint64_t) override { unsupported(location_, "floating constants"); }
+    void join_pair(Register, Register, Register) override { unsupported(location_, "joining floating words"); }
+    void split_pair(Register, Register, Register) override { unsupported(location_, "splitting floating words"); }
+    std::optional<Register> vector_piece(Register, const ValuePiece&) override { return {}; }
+    void compose_vector(Register, const std::vector<std::pair<Register, const ValuePiece*>>&) override {
+        unsupported(location_, "vector arguments");
+    }
+    void vector_memory(mir::ValueId, Address, bool, unsigned, bool) override { unsupported(location_, "vectors"); }
+    void lower_atomic(const V& item) override { unsupported(item.location, "atomics on this CPU"); }
+
+    Register extend(Register from, unsigned bits, bool sign, unsigned = 32) override {
+        if (bits >= 32) return from;
+        if (subtarget_.has_feature("v6") && (bits == 8 || bits == 16))
+            return compute(sign ? (bits == 8 ? Op::Sxtb : Op::Sxth) : (bits == 8 ? Op::Uxtb : Op::Uxth), 32, {from});
+        if (!sign && bits <= 8) return compute(Op::And, 32, {from}, {(1U << bits) - 1U});
+        const auto high = compute(Op::Lsl, 32, {from}, {32 - bits});
+        return compute(sign ? Op::Asr : Op::Lsr, 32, {high}, {32 - bits});
+    }
+    Register extend_field(Register from, unsigned bits, bool sign, unsigned width) override {
+        return extend(from, bits, sign, width);
+    }
+    Register low_bits(Register from, unsigned kept, unsigned bits) override { return extend(from, kept, false, bits); }
+    Register promoted(mir::ValueId id, bool sign) { return extend(reg(id), bits_of(id), sign); }
+    void bitwise(B op, Register to, Register a, Register b) override {
+        define(op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Orr : Op::Eor, to, {a, b});
+    }
+    static Op shift_op(B op) {
+        return op == B::ShiftLeft ? Op::Lsl : op == B::ShiftRightArithmetic ? Op::Asr : Op::Lsr;
+    }
+    void shift(B op, Register to, Register from, unsigned amount) override {
+        if (amount == 0) copy(to, from);
+        else define(shift_op(op), to, {from}, {amount});
+    }
+
+    void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
+        if (fixed) return constant(to, *fixed + static_cast<std::uint64_t>(symbol.addend));
+        define(Op::Literal, to, {}).operands.emplace_back(std::move(symbol));
+    }
+    void block_address(Register to, std::uint32_t block) override {
+        define(Op::Literal, to, {}).operands.push_back(native::block_operand(block));
+    }
+    bool calls_through_register(const hir::Function&) const override { return false; }
+    void thread_local_address(Register, hir::ObjectId) override { unsupported(location_, "thread-local storage"); }
+    Address object_address(hir::ObjectId id, std::int64_t offset, unsigned) override {
+        const auto& object = hir_.object(id);
+        const auto base = new_register(32);
+        symbol_address(base, {object.link_symbol, offset, false, id}, object.fixed_address);
+        return Address::at(base);
+    }
+    Address advanced(const Address& a, std::int64_t delta, unsigned) override {
+        if (!delta) return a;
+        if (a.kind == Address::Kind::Slot) return Address::in_slot(a.slot, a.offset + delta);
+        if (a.kind == Address::Kind::Base) return Address::at(a.base, a.offset + delta);
+        return Address::at(address_register(a), delta);
+    }
+    Register address_register(const Address& a) override {
+        if (a.kind == Address::Kind::Slot) return slot_address(a.slot, static_cast<std::int32_t>(a.offset));
+        if (a.kind == Address::Kind::Indexed) {
+            if (a.shift) return compute(Op::AddLsl, 32, {a.base, a.index}, {a.shift});
+            return compute(Op::Add, 32, {a.base, a.index});
+        }
+        if (!a.offset) return a.base;
+        const auto n = static_cast<std::uint32_t>(a.offset);
+        if (modified(n)) return compute(Op::Add, 32, {a.base}, {n});
+        if (modified(-n)) return compute(Op::Sub, 32, {a.base}, {static_cast<std::uint64_t>(-n)});
+        const auto off = constant(32, n);
+        return compute(Op::Add, 32, {a.base, off});
+    }
+    Address address_of(mir::ValueId id, unsigned bytes) override {
+        const auto& item = value(through_casts(id));
+        if (item.kind == mir::ValueKind::SlotAddress) return Address::in_slot({item.slot->value});
+        if (options_.combine_addresses && item.kind == mir::ValueKind::IndexedAddress)
+            return indexed_address(item.operands[0], item.operands[1], element_size(item), bytes);
+        return Address::at(reg(id));
+    }
+    Address indexed_address(mir::ValueId base, mir::ValueId index, std::uint64_t size, unsigned bytes) override {
+        if (const auto n = constant_of(index))
+            return advanced(Address::at(reg(base)), static_cast<std::int32_t>(*n * size), bytes);
+        auto offset = promoted(index, is_signed_integer(hir_, value(index).type));
+        if (std::has_single_bit(size))
+            return Address::indexed(reg(base), offset, static_cast<unsigned>(std::countr_zero(size)));
+        const auto scale = constant(32, size);
+        offset = compute(Op::Mul, 32, {offset, scale});
+        return Address::indexed(reg(base), offset, 0);
+    }
+    void address(Instruction& i, const Address& a) {
+        if (a.kind == Address::Kind::Slot) {
+            i.operands.emplace_back(machine::StackSlotOperand{a.slot, static_cast<std::int32_t>(a.offset), machine::i32});
+            return;
+        }
+        const auto op = opcode(i.opcode);
+        if (!fits(op, a.offset) || (a.shift && !fits(op, 256))) {
+            address(i, Address::at(address_register(a)));
+            return;
+        }
+        i.uses.push_back(a.base);
+        i.operands.push_back(register_operand(a.base));
+        if (a.kind == Address::Kind::Indexed) {
+            i.uses.push_back(a.index);
+            i.operands.push_back(register_operand(a.index));
+            if (a.shift) i.operands.push_back(immediate_operand(a.shift));
+        } else i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
+    }
+    void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol) override {
+        auto i = target(access(true, bytes, sign));
+        i.defs = {to};
+        i.may_load = true;
+        i.has_side_effects = vol;
+        address(i, a);
+        emit(std::move(i));
+    }
+    void store(Register from, const Address& a, unsigned bytes, unsigned, bool vol) override {
+        auto i = target(access(false, bytes));
+        i.uses = {from};
+        i.operands = {register_operand(from)};
+        i.may_store = true;
+        i.has_side_effects = vol;
+        address(i, a);
+        emit(std::move(i));
+    }
+    void load(const V& item, Register to, const Address& a, unsigned bytes) override {
+        const auto align = access_alignment(item, item.type);
+        if (align < bytes) copy(to, load_piece(a, bytes * 8, align, item.is_volatile_access));
+        else load_bytes(to, a, bytes, false, item.is_volatile_access);
+    }
+    void store_value(const V& item, mir::ValueId data, const Address& a) override {
+        const auto bytes = (bits_of(data) + 7) / 8;
+        const auto align = access_alignment(item, value(data).type);
+        if (align < bytes) store_piece(reg(data), a, bytes * 8, align, item.is_volatile_access);
+        else store(reg(data), a, bytes, align, item.is_volatile_access);
+    }
+    Instruction word_load(Register to, machine::StackSlotOperand from) const override {
+        auto i = target(Op::Ldr);
+        i.defs = {to};
+        i.operands = {from};
+        i.may_load = true;
+        return i;
+    }
+    std::optional<machine::TargetOpcodeId> variadic_save(std::uint32_t, unsigned bits, SourceLocation) override {
+        return access(false, bits / 8);
+    }
+    unsigned copy_unit() const override { return 4; }
+    unsigned assumed_alignment(unsigned a) const override { return a; }
+    void fill_copy_loop(const Instruction& i, machine::Block& before, machine::Block& loop, machine::BlockId done) override {
+        indexed_copy_loop(i, before, loop, done, Op::Add, Op::Cmp, hard(apsr), Ne);
+    }
+
+    unsigned compare(const V& item) {
+        const auto left = item.operands[0], right = item.operands[1];
+        auto test = condition(item.binary);
+        const bool sign = test >= Ge;
+        if (wide_.contains(left.value)) {
+            auto [lo, hi] = wide_.at(left.value);
+            auto [low, high] = wide_.at(right.value);
+            if (sign) {
+                hi = compute(Op::Eor, 32, {hi}, {1U << 31});
+                high = compute(Op::Eor, 32, {high}, {1U << 31});
+                test = test == Ge ? Cs : test == Lt ? Cc : test == Gt ? Hi : Ls;
+            }
+            define(Op::Cmp, hard(apsr), {hi, high});
+            define(Op::CmpEq, hard(apsr), {lo, low}).uses.push_back(hard(apsr));
+            return test;
+        }
+        const auto a = promoted(left, sign);
+        const auto n = constant_of(right);
+        if (n && modified(static_cast<unsigned>(*n)) && bits_of(right) == 32)
+            define(Op::Cmp, hard(apsr), {a}, {static_cast<unsigned>(*n)});
+        else {
+            const auto b = promoted(right, sign);
+            define(Op::Cmp, hard(apsr), {a, b});
+        }
+        return test;
+    }
+    unsigned flags(mir::ValueId id) {
+        if (fused_.contains(id.value)) return compare(value(id));
+        auto from = promoted(id, false);
+        define(Op::Tst, hard(apsr), {from, from});
+        return Ne;
+    }
+    void branch_on(mir::ValueId id, Instruction& i) override {
+        i.operands = {immediate_operand(flags(id))};
+        i.uses = {hard(apsr)};
+    }
+    void branch_on_label(Register dest, std::uint32_t block, Instruction& i) override {
+        const auto addr = new_register(32);
+        block_address(addr, block);
+        define(Op::Cmp, hard(apsr), {dest, addr});
+        i.operands = {immediate_operand(Eq)};
+        i.uses = {hard(apsr)};
+    }
+    void boolean(Register to, unsigned test) {
+        define(Op::Boolean, to, {}, {test}).uses.push_back(hard(apsr));
+    }
+    void choose(mir::ValueId id, std::initializer_list<Choice> choices) override {
+        const auto test = flags(id);
+        for (const auto& c : choices)
+            define(Op::Select, c.to, {c.truth, c.falsity}, {test}).uses.push_back(hard(apsr));
+    }
+    bool lower_pair_arithmetic(const V& item) override {
+        if (item.kind != mir::ValueKind::Binary) return false;
+        if (mir::is_comparison(item.binary)) {
+            boolean(reg(item.id), compare(item));
+            return true;
+        }
+        const bool add = item.binary == B::Add;
+        if (!add && item.binary != B::Subtract) return false;
+        const auto [x, xh] = wide_.at(item.operands[0].value);
+        const auto [y, yh] = wide_.at(item.operands[1].value);
+        const auto [lo, hi] = wide_.at(item.id.value);
+        define(add ? Op::Adds : Op::Subs, lo, {x, y}).defs.push_back(hard(apsr));
+        define(add ? Op::Adc : Op::Sbc, hi, {xh, yh}).uses.push_back(hard(apsr));
+        return true;
+    }
+
+    Register magnitude(Register x, Register mask) {
+        const auto bits = compute(Op::Eor, 32, {x, mask});
+        return compute(Op::Sub, 32, {bits, mask});
+    }
+    void divide(Register to, const V& item) {
+        const bool sign = item.binary == B::SignedDivide || item.binary == B::SignedRemainder;
+        const bool rem = item.binary == B::SignedRemainder || item.binary == B::UnsignedRemainder;
+        auto a = promoted(item.operands[0], sign);
+        auto b = promoted(item.operands[1], sign);
+        Register mask;
+        if (sign) {
+            const auto x = compute(Op::Asr, 32, {a}, {31});
+            const auto y = compute(Op::Asr, 32, {b}, {31});
+            a = magnitude(a, x);
+            b = magnitude(b, y);
+            mask = rem ? x : compute(Op::Eor, 32, {x, y});
+        }
+        const auto q = new_register(32);
+        const auto r = new_register(32);
+        const auto count = new_register(32);
+        auto& div = define(Op::Divide, q, {a, b});
+        div.defs.push_back(r);
+        div.defs.push_back(count);
+        div.clobbers.push_back(hard(apsr));
+        const auto result = rem ? r : q;
+        copy(to, sign ? magnitude(result, mask) : result);
+    }
+    void binary(const V& item) {
+        const auto op = item.binary;
+        const auto to = reg(item.id);
+        if (mir::is_comparison(op)) return boolean(to, compare(item));
+        const auto [left, right] = ordered_operands(item);
+        auto a = reg(left);
+        auto b = reg(right);
+        const auto imm = constant_of(right);
+        const auto n = static_cast<unsigned>(imm.value_or(0));
+        switch (op) {
+        case B::Add: case B::Subtract: case B::BitAnd: case B::BitOr: case B::BitXor: {
+            const auto code = op == B::Add ? Op::Add : op == B::Subtract ? Op::Sub :
+                              op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Orr : Op::Eor;
+            if (imm && modified(n)) define(code, to, {a}, {n});
+            else if (imm && op == B::BitAnd && modified(~n)) define(Op::Bic, to, {a}, {~n});
+            else if (imm && (op == B::Add || op == B::Subtract) && modified(-n))
+                define(op == B::Add ? Op::Sub : Op::Add, to, {a}, {static_cast<std::uint64_t>(-n)});
+            else define(code, to, {a, b});
+            return;
+        }
+        case B::Multiply: define(Op::Mul, to, {a, b}); return;
+        case B::SignedMultiplyHigh: case B::UnsignedMultiplyHigh: {
+            const auto low = new_register(32);
+            define(op == B::SignedMultiplyHigh ? Op::Smull : Op::Umull, low, {a, b}).defs.push_back(to);
+            return;
+        }
+        case B::SignedDivide: case B::UnsignedDivide: case B::SignedRemainder: case B::UnsignedRemainder:
+            divide(to, item);
+            return;
+        case B::ShiftLeft: case B::ShiftRightLogical: case B::ShiftRightArithmetic:
+            if (op != B::ShiftLeft) a = promoted(left, op == B::ShiftRightArithmetic);
+            if (imm) shift(op, to, a, n);
+            else define(shift_op(op), to, {a, b});
+            return;
+        case B::RotateLeft: case B::RotateRight:
+            if (op == B::RotateLeft) b = compute(Op::Rsb, 32, {b}, {0});
+            define(Op::Ror, to, {a, b});
+            return;
+        default: unsupported(item.location, "this binary operation");
+        }
+    }
+    void clz(Register to, Register x) {
+        if (subtarget_.has_feature("v5te")) return void(define(Op::Clz, to, {x}));
+        auto result = constant(32, 0);
+        for (unsigned step : {16U, 8U, 4U, 2U, 1U}) {
+            const auto high = compute(Op::Lsr, 32, {x}, {32 - step});
+            const auto shifted = compute(Op::Lsl, 32, {x}, {step});
+            const auto sum = compute(Op::Add, 32, {result}, {step});
+            define(Op::Cmp, hard(apsr), {high}, {0});
+            x = compute(Op::Select, 32, {shifted, x}, {Eq});
+            block_->instructions.back().uses.push_back(hard(apsr));
+            result = compute(Op::Select, 32, {sum, result}, {Eq});
+            block_->instructions.back().uses.push_back(hard(apsr));
+        }
+        define(Op::Cmp, hard(apsr), {x}, {0});
+        const auto zero = new_register(32);
+        boolean(zero, Eq);
+        define(Op::Add, to, {result, zero});
+    }
+    void swap_bytes(Register to, Register from, unsigned bits) {
+        if (subtarget_.has_feature("v6")) {
+            define(bits == 16 ? Op::Rev16 : Op::Rev, to, {from});
+            return;
+        }
+        auto result = compute(Op::And, 32, {from}, {255});
+        for (unsigned n = 8; n < bits; n += 8) {
+            const auto shifted = compute(Op::Lsr, 32, {from}, {n});
+            const auto byte = compute(Op::And, 32, {shifted}, {255});
+            const auto high = compute(Op::Lsl, 32, {result}, {8});
+            result = compute(Op::Orr, 32, {high, byte});
+        }
+        copy(to, result);
+    }
+    void lower_operation(const V& item) override {
+        using K = mir::ValueKind;
+        using I = mir::IntrinsicOperation;
+        using C = mir::CastOperation;
+        const auto to = has_result(item) ? reg(item.id) : Register{};
+        switch (item.kind) {
+        case K::IndexedAddress: {
+            const auto a = indexed_address(item.operands[0], item.operands[1], element_size(item), 1);
+            copy(to, address_register(a));
+            return;
+        }
+        case K::Unary: {
+            const auto arg = item.operands[0];
+            if (item.unary == mir::UnaryOperation::IsZero) {
+                const auto x = promoted(arg, false);
+                define(Op::Tst, hard(apsr), {x, x});
+                boolean(to, Eq);
+            } else if (item.unary == mir::UnaryOperation::Negate) define(Op::Rsb, to, {reg(arg)}, {0});
+            else define(Op::Mvn, to, {reg(arg)});
+            return;
+        }
+        case K::Binary: binary(item); return;
+        case K::Cast:
+            if (item.cast == C::SignExtend || item.cast == C::ZeroExtend)
+                copy(to, promoted(item.operands[0], item.cast == C::SignExtend));
+            else move(to, reg(item.operands[0]));
+            return;
+        case K::Select: choose(item.operands[0], {{to, reg(item.operands[1]), reg(item.operands[2])}}); return;
+        case K::Intrinsic:
+            switch (item.intrinsic) {
+            case I::Assume: case I::Unreachable: return;
+            case I::Expect: copy(to, reg(item.operands[0])); return;
+            case I::Clz: clz(to, reg(item.operands[0])); return;
+            case I::Bswap: swap_bytes(to, reg(item.operands[0]), bits_of(item.operands[0])); return;
+            case I::MachineNop: case I::Trap: {
+                auto i = target(item.intrinsic == I::Trap ? Op::Trap : Op::Nop);
+                i.has_side_effects = true;
+                emit(std::move(i));
+                return;
+            }
+            default: unsupported(item.location, "this intrinsic"); return;
+            }
+        default: unsupported(item.location, "this operation");
+        }
+    }
+};
+
+} // namespace
+
+std::optional<native::SelectedFunction> select(const mir::ManagedFunction& function, const hir::Module& module,
+                                              const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
+    return Selector(module, cpu, options, diagnostics).select(function);
+}
+
+} // namespace cross::arm

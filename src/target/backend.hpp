@@ -129,6 +129,9 @@ public:
         return false;
     }
 
+    // Final spelling of assembler directives shared with data and debug output.
+    virtual void format_directives(std::string&, const Subtarget&) const {}
+
     // Targets that plan layout with their assembly lowering print the final
     // dump after that plan has been selected.
     [[nodiscard]] virtual bool prints_final_machine_layout() const { return false; }

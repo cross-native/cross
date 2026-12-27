@@ -72,6 +72,7 @@ TargetInfo make_target() {
     result.subtargets = &subtargets;
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.instruction_model = &instructions;
+    result.select_pair_arithmetic = true;
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.elf_machine = arm::em_arm;

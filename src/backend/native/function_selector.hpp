@@ -227,6 +227,9 @@ protected:
     [[nodiscard]] virtual unsigned assumed_alignment(unsigned alignment) const = 0;
     // Fills the loop that copies a large record: the instructions of
     // `item`'s block before it, and the loop, which leaves for `done`.
+    void indexed_copy_loop(const Instruction& item, machine::Block& before, machine::Block& loop,
+                           machine::BlockId done, machine::TargetOpcodeId add, machine::TargetOpcodeId compare,
+                           Register flags, unsigned ne);
     virtual void fill_copy_loop(const Instruction& item, machine::Block& before, machine::Block& loop,
                                 machine::BlockId done) = 0;
     // `address` plus `delta`, in a form that reaches an access of `bytes`.

@@ -1,0 +1,146 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/arm/machine.hpp"
+
+#include "backend/native/function_emitter.hpp"
+
+namespace cross::arm {
+namespace {
+
+constexpr const char* conditions[] = {"eq","ne","cs","cc","mi","pl","vs","vc","hi","ls","ge","lt","gt","le",""};
+
+class Emitter final : public native::FunctionEmitter {
+public:
+    using FunctionEmitter::FunctionEmitter;
+private:
+    native::DenseSet reserved_units(const machine::Function& f) const override {
+        return register_file(subtarget_, options_, *native::interfaces::abi_model(f.abi, subtarget_.target())).reserved;
+    }
+    native::DenseSet written_units(std::string_view text) override {
+        native::DenseSet writes(fpscr + 1);
+        const auto space = text.find(' ');
+        const auto op = text.substr(0, space);
+        auto args = text.substr(space + 1);
+        const auto take = [&] {
+            const auto end = args.find_first_of(",}");
+            if (auto id = unit(args.substr(0, end))) writes.insert(*id);
+            args = end == args.npos ? std::string_view{} : args.substr(end + 1);
+        };
+        if (op == "bl" || op == "blx") writes.insert(lr);
+        else if (op == "stmdb" || op == "ldmia") {
+            writes.insert(sp);
+            args.remove_prefix(args.find('{') + 1);
+            if (op == "ldmia") while (!args.empty()) take();
+        } else if (op.starts_with("cmp") || op == "tst") writes.insert(apsr);
+        else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic") &&
+                 !op.starts_with("str") && op != ".inst") {
+            take();
+            if (op == "umull" || op == "smull") take();
+            if (op == "adds" || op == "subs") writes.insert(apsr);
+        }
+        return writes;
+    }
+    std::string operand(const machine::Operand& arg) const {
+        if (auto* r = std::get_if<machine::RegisterOperand>(&arg)) return name(r->value);
+        if (auto* n = std::get_if<machine::ImmediateOperand>(&arg))
+            return "#" + std::to_string(static_cast<std::int64_t>(n->value));
+        return branch_target(arg);
+    }
+    void builtin(const Instruction& i) {
+        const auto& form = instruction_form(subtarget_.target(), {static_cast<unsigned>(immediate_at(i, 0))});
+        std::string text(form.assembly_mnemonic);
+        for (std::size_t n = 1; n < i.operands.size(); ++n)
+            text += (n == 1 ? " " : ",") + operand(i.operands[n]);
+        line(text, false);
+    }
+    void emit_target(const Instruction& i) override {
+        const auto op = opcode(i.opcode);
+        std::string text(mnemonic(i.opcode));
+        const auto arg = [&](unsigned n) { return operand(i.operands[n]); };
+        switch (op) {
+        case Op::None: case Op::DebugAnchor: case Op::DebugExit: return;
+        case Op::Label: out_ << branch_target(i.operands[0]) << ":\n"; return;
+        case Op::PoolWord: {
+            out_ << branch_target(i.operands[0]) << ":\n\t.long ";
+            if (auto* n = std::get_if<machine::ImmediateOperand>(&i.operands[1])) out_ << n->value;
+            else out_ << branch_target(i.operands[1]);
+            out_ << '\n';
+            return;
+        }
+        case Op::Literal: line("ldr " + name(i.defs[0]) + "," + branch_target(i.operands[0])); return;
+        case Op::B: case Op::Bl: line(text + " " + branch_target(i.operands[0])); return;
+        case Op::Bx: case Op::Blx:
+            line(std::string(op == Op::Bx || !subtarget_.has_feature("v5te") ? "bx " : "blx ") + arg(0));
+            return;
+        case Op::Bcc: line(std::string("b") + conditions[immediate_at(i, 0)] + " " + branch_target(i.operands[1])); return;
+        case Op::Return: line("bx r14"); return;
+        case Op::MovCc: line(text + conditions[immediate_at(i, 1)] + " " + name(i.defs[0]) + "," + arg(0)); return;
+        case Op::AddLsl: line("add " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
+        case Op::Trap: line(".inst 0xe7f000f0"); return;
+        case Op::Nop: line("mov r0,r0", false); return;
+        case Op::Builtin: builtin(i); return;
+        case Op::PatchLoad:
+            line("ldr " + name(i.defs[0]) + ",[" + arg(0) + "]");
+            patch_cells_.try_emplace(i.patch->identity, &i);
+            return;
+        default: break;
+        }
+        if (memory(op)) {
+            const auto n = i.may_store ? 1U : 0U;
+            const auto data = n ? arg(0) : name(i.defs[0]);
+            text += " " + data + ",[" + arg(n) + "," + arg(n + 1);
+            if (i.operands.size() > n + 2) text += ",lsl " + arg(n + 2);
+            line(text + "]");
+            return;
+        }
+        bool first = true;
+        for (const auto r : i.defs) {
+            if (r.id == apsr) continue;
+            text += (first ? " " : ",") + name(r);
+            first = false;
+        }
+        for (const auto& value : i.operands) {
+            text += (first ? " " : ",") + operand(value);
+            first = false;
+        }
+        line(text);
+    }
+    void emit_frame_words(const Instruction& i) override {
+        const auto& e = *i.frame_effect;
+        using F = machine::FrameOperation;
+        if (e.operation == F::AdjustStack) {
+            line(std::string(e.stack_delta < 0 ? "sub" : "add") + " r13,r13,#" + std::to_string(std::abs(e.stack_delta)));
+        } else if (e.operation == F::CopyBase) {
+            line("mov " + name(*e.destination) + "," + name(e.base));
+        } else {
+            std::string text = e.operation == F::Save ? "stmdb r13!,{" : "ldmia r13!,{";
+            for (const auto& t : e.transfers) {
+                if (text.back() != '{') text += ',';
+                text += name(t.reg);
+            }
+            line(text + "}");
+        }
+    }
+    std::optional<Place> slot_place(const machine::Function& f, const machine::StackSlot& s) const override {
+        if (!s.frame_offset || (f.frame.program->target_stack_effects && s.kind != machine::StackSlotKind::IncomingArgument))
+            return {};
+        return Place{f.frame.has_frame_pointer ? fp : sp, *s.frame_offset};
+    }
+    Place frame_base(const machine::Function& f) const override {
+        return {f.frame.has_frame_pointer ? fp : sp, f.frame.program->stack_size};
+    }
+    std::string local_label(std::uint64_t id) const override { return own_label("local." + std::to_string(id)); }
+    void emit_jump_table(const machine::Function& f, std::size_t index) override {
+        out_ << ".p2align 2\n" << table_name(hir_, f, index) << ":\n";
+        for (const auto entry : f.jump_tables[index].entries) out_ << "\t.long " << block_label(entry) << '\n';
+    }
+};
+
+} // namespace
+
+mir::ManagedAssembly emit(const machine::Module& module, const hir::Module& hir, const Subtarget& cpu,
+                          const CompilerOptions& options, Diagnostics& diagnostics, native::DebugInfo* debug) {
+    return Emitter(hir, cpu, options, diagnostics, debug, facts()).run(module);
+}
+
+} // namespace cross::arm
