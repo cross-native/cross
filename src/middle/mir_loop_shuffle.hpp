@@ -16,7 +16,7 @@ struct Transpose {
     };
     std::vector<Step> steps{};
     std::array<unsigned, 4> outputs{0, 1, 2, 3};
-    unsigned issue{};
+    unsigned issue{}, instructions{};
     bool structure{};
 
     bool plan(const Subtarget& target, unsigned bits, bool fp, unsigned n, unsigned fields,
@@ -28,7 +28,10 @@ struct Transpose {
             for (unsigned i = 0; i < n; ++i) step.mask[i] = static_cast<std::uint8_t>(lane(i));
             const auto recipe = target.lane_permutation({bits, fp, {step.mask.data(), n}});
             if (!recipe) valid = false;
-            else issue += recipe->issue;
+            else {
+                issue += recipe->issue;
+                instructions += static_cast<unsigned>(recipe->steps.size());
+            }
             const auto result = fields + static_cast<unsigned>(steps.size());
             steps.push_back(step);
             return result;
@@ -107,11 +110,59 @@ struct Transpose {
                 outputs[row] = x;
             }
         }
+        if (!valid && order.empty() && !store && fields == 3 && bits == 8 && std::has_single_bit(n)) {
+            steps.clear();
+            outputs = {0, 1, 2, 3};
+            issue = instructions = 0;
+            valid = true;
+            if (n == 32) {
+                // Form two independent rows of three half registers.
+                // Every following permutation stays in its own half.
+                const auto half = n / 2;
+                const auto slices = [&](unsigned k) {
+                    return shuffle(k / 2, (k + 3) / 2, [&](unsigned i) {
+                        return i < half ? k % 2 * half + i : n + (k + 3) % 2 * half + i % half;
+                    });
+                };
+                const auto a = slices(0);
+                const auto b = slices(1);
+                const auto c = slices(2);
+                for (unsigned k = 0; k < fields; ++k) {
+                    const auto from = [&](unsigned i) { return i % half * fields + k; };
+                    const auto ab = shuffle(a, b, [&](unsigned i) {
+                        return i / half * half + from(i) % half + (from(i) < half ? 0 : n);
+                    });
+                    outputs[k] = shuffle(ab, c, [&](unsigned i) {
+                        return from(i) < 2 * half ? i : n + i / half * half + from(i) % half;
+                    });
+                }
+            } else {
+                // Interleave the two halves of the whole row. Each
+                // pass moves one bit of the record index into place.
+                // After log2(n) passes output i reads input 3*i
+                // modulo 3*n-1, with the last lane fixed.
+                const auto half = n / 2;
+                for (unsigned span = 1; span < n; span *= 2) {
+                    const auto a = outputs[0], b = outputs[1], c = outputs[2];
+                    const auto swap = [&](unsigned x) {
+                        return shuffle(x, x, [&](unsigned i) { return i ^ half; });
+                    };
+                    const auto zip = [&](unsigned x, unsigned y, unsigned start) {
+                        return shuffle(x, y, [&](unsigned i) { return i % 2 * n + start + i / 2; });
+                    };
+                    const auto right = swap(b);
+                    const auto last = swap(c);
+                    outputs[0] = zip(a, right, 0);
+                    outputs[1] = zip(a, last, half);
+                    outputs[2] = zip(b, last, 0);
+                }
+            }
+        }
         if (!valid && order.empty() && fields == 2 && store && n >= 4) {
             // Some widths only interleave within each half. Concatenate
             // matching halves of both results to restore memory order.
             steps.clear();
-            issue = 0;
+            issue = instructions = 0;
             valid = true;
             const auto half = n / 2;
             const auto unpack = [&](unsigned h) {

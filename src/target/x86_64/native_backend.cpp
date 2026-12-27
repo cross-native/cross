@@ -11026,7 +11026,10 @@ private:
             const bool literal_mask = op == I::Pand || op == I::Vpand || step.right == literal_operand;
             if (byte_mask || literal_mask || op == I::Vpermd) {
                 std::array<std::uint8_t, 32> bytes{};
-                if (literal_mask) {
+                if (byte_mask && step.element_bits) {
+                    for (unsigned i = 0; i < bytes.size(); ++i)
+                        bytes[i] = static_cast<std::uint8_t>(2 * (i % 8) + step.immediate);
+                } else if (literal_mask) {
                     const auto n = op == I::Pand || op == I::Vpand ? 1U : step.element_bits / 8;
                     if (n) for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = i % (2 * n) < n ? 255 : 0;

@@ -230,8 +230,10 @@ int main(int argc, char** argv) {
         for (const auto* arch : {"x86-64", "x86-64-v2", "x86-64-v3"}) {
             const auto t = select({"cc", "-target", "x86_64-unknown-linux-gnu", std::string("-march=") + arch});
             if (!t || !dwords(*t) || !folds(*t) || !transpose(*t, 4, 32, 3, false) ||
+                !transpose(*t, 16, 8, 3, false) ||
                 !transpose(*t, 8, 16, 2, false) || !transpose(*t, 16, 8, 2, true) ||
                 (std::string_view(arch) == "x86-64-v3" && (!wide(*t) || !wide_bytes(*t) ||
+                 !transpose(*t, 32, 8, 3, false) ||
                  !transpose(*t, 8, 32, 3, false) || !transpose(*t, 32, 8, 2, true) ||
                  !transpose(*t, 32, 8, 2, false)))) {
                 std::cerr << "permutation or fold failed on " << arch << '\n';

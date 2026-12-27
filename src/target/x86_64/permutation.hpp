@@ -175,9 +175,18 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
     }
     if ((!wide || avx2) && bytes <= 2 && !single) {
         const unsigned odd = q.lanes[0] % 2;
-        if (matches([&](unsigned i) { return (i < n / 2 ? first : last) * n + (2 * i + odd) % n; }))
-            subword_pack(choice, wide, vex, bytes * 8, odd, first, last);
+        if (matches([&](unsigned i) { return (i < n / 2 ? first : last) * n + (2 * i + odd) % n; })) {
+            if (wide && bytes == 1) {
+                // A repeated even/odd table compacts both sources.
+                // Blend their qwords before exchanging the middle two.
+                choice.offer({{I::Vpshufb, first, 0, odd, 8}, {I::Vpshufb, last, 0, odd, 8},
+                              {I::Vblendps, 2, 3, 0xcc}, {I::Vpermq, 4, 4, 0xd8}}, 1);
+            } else subword_pack(choice, wide, vex, bytes * 8, odd, first, last);
+        }
     }
+    if (wide && avx2 && !single && bytes == 1 &&
+        matches([&](unsigned i) { return q.lanes[i] / n * n + i / half * half + q.lanes[i] % half; }))
+        choice.offer({{I::Vpshufb, 0}, {I::Vpshufb, 1}, {I::Por, 2, 3}}, 2);
     if (wide && avx2 && single) {
         const auto flip = (q.lanes.front() % n) / half;
         if (matches([&](unsigned i) {

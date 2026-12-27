@@ -1730,12 +1730,20 @@ struct Prices {
                         shape.work = shape.work - access + tuple.structure + (ic - 1) - post;
                         shape.size = shape.size - access + ic + (ic - 1) - post;
                     } else {
-                        // First-level results shared by several columns
-                        // can overlap all groups' live inputs.
-                        if (j >= map.outputs && layout.steps.size() > stream.stride())
-                            peak += ic * (layout.steps.size() - stream.stride());
+                        // Count intermediates only until their last use.
+                        // Loaded columns and outputs are already priced.
+                        if (j >= map.outputs && layout.steps.size() > stream.stride()) {
+                            unsigned live_steps = 0, most = 0;
+                            for (unsigned z = static_cast<unsigned>(layout.steps.size()); z-- > 0;) {
+                                live_steps &= ~(1U << (stream.stride() + z));
+                                const auto& step = layout.steps[z];
+                                live_steps |= (1U << step.a) | (1U << step.b);
+                                most = std::max(most, static_cast<unsigned>(std::popcount(live_steps >> stream.stride())));
+                            }
+                            peak += ic * most;
+                        }
                         shape.work = shape.work - access + ordinary;
-                        shape.size += ic * layout.issue;
+                        shape.size += ic * layout.instructions;
                     }
                 }
                 return peak <= registers;
