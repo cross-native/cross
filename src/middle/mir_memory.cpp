@@ -1502,7 +1502,12 @@ std::uint64_t AccessAnalysis::stride(hir::TypeId pointer) const {
 }
 
 std::optional<std::int64_t> AccessAnalysis::constant_index(ValueId id) const {
-    const auto& value = function_.values[id.value];
+    const auto& index = function_.values[id.value];
+    // Lowering widens constant subscripts, and analyses run before the fold.
+    const bool unsigned_widening = index.kind == ValueKind::Cast && index.cast == CastOperation::ZeroExtend;
+    const bool widened = unsigned_widening ||
+        (index.kind == ValueKind::Cast && index.cast == CastOperation::SignExtend);
+    const auto& value = widened ? function_.values[index.operands[0].value] : index;
     if (value.kind != ValueKind::ConstantInteger) return std::nullopt;
     const auto size = hir::natural_size(module_, value.type, target_);
     if (!size || *size == 0 || *size > 8) return std::nullopt;
@@ -1510,7 +1515,7 @@ std::optional<std::int64_t> AccessAnalysis::constant_index(ValueId id) const {
     auto integer = value.integer;
     if (bits < 64) {
         integer &= (std::uint64_t{1} << bits) - 1U;
-        if ((integer >> (bits - 1U)) & 1U) {
+        if (!unsigned_widening && ((integer >> (bits - 1U)) & 1U)) {
             integer |= ~((std::uint64_t{1} << bits) - 1U);
         }
     }
