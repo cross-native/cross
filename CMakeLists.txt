@@ -13957,6 +13957,12 @@ if(BUILD_TESTING)
         MIPS_LABELS isa.vr4300
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/divide_idioms.x)
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME cross_thread_range_scaling
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/middle/mir_scaling.py" $<TARGET_FILE:cross_cc> guards)
+        set_tests_properties(cross_thread_range_scaling PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT "CROSS_VERIFY_MIR=1"
+            LABELS "check.compile;arch.powerpc;backend.native;middle;feature.compile_time;feature.optimization;opt.O0")
         add_test(NAME cross_store_promotion_scaling
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/test/middle/mir_scaling.py" $<TARGET_FILE:cross_cc> stores)

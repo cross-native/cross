@@ -355,6 +355,16 @@ struct PrivateCallRanges {
 namespace {
 
 class RangeContext;
+
+struct EdgeFacts {
+    using Fact = std::pair<ValueId, bool>;
+    static constexpr std::size_t limit = 8;
+    std::array<Fact, limit> facts;
+    std::size_t count{};
+
+    void assume(RangeContext& context) const;
+};
+
 std::optional<std::pair<ValueId, bool>> edge_fact(
     const ManagedFunction& function, BlockId predecessor, BlockId successor);
 void assume_dominating_edges(RangeContext& context, const ManagedFunction& function,
@@ -1636,6 +1646,46 @@ private:
     std::unordered_map<std::uint32_t, Memo> memo_;
     bool infeasible_{};
     std::unique_ptr<RangeContext> plain_;
+
+public:
+    // Peeling can leave many paths with the same seven outer guards.
+    // A threading path starts without phi choices or offset guards.
+    // The last assume() invalidates memoized bounds. Only the constraints
+    // on the preceding edges can carry over to that final query.
+    struct Prefix {
+        std::array<EdgeFacts::Fact, EdgeFacts::limit - 1> facts;
+        decltype(known_) known;
+        decltype(relations_) relations;
+        bool infeasible;
+    };
+
+    void seed(const EdgeFacts& path, std::vector<Prefix>& prefixes) {
+        reset_path();
+        if (path.count < EdgeFacts::limit) return path.assume(*this);
+        const auto& facts = path.facts;
+        const auto saved = std::ranges::find_if(prefixes, [&](const Prefix& prefix) {
+            return std::equal(prefix.facts.begin(), prefix.facts.end(), facts.begin() + 1);
+        });
+        if (saved != prefixes.end()) {
+            known_ = saved->known;
+            relations_ = saved->relations;
+            infeasible_ = saved->infeasible;
+        } else {
+            for (auto i = path.count; i > 1; --i) assume(facts[i - 1].first, facts[i - 1].second);
+            // A backedge may have seeded a separate context whose answers
+            // depend on the remaining recursion depth. Recompute such paths.
+            if (!plain_ && offset_facts_.empty() && chosen_.empty()) {
+                // Keep a bounded window of recent paths, independent of CFG size.
+                if (prefixes.size() == 4) prefixes.erase(prefixes.begin());
+                auto& prefix = prefixes.emplace_back();
+                std::copy(facts.begin() + 1, facts.end(), prefix.facts.begin());
+                prefix.known = known_;
+                prefix.relations = relations_;
+                prefix.infeasible = infeasible_;
+            }
+        }
+        assume(facts.front().first, facts.front().second);
+    }
 };
 
 // The outcome of the conditional branch that ends PREDECESSOR on its edge to
@@ -1660,12 +1710,10 @@ std::optional<std::pair<ValueId, bool>> edge_fact(
 // The facts of the branch edges that every path to BLOCK takes: the edge
 // into each dominator, BLOCK included, that is its only predecessor's. The
 // nearest eight count, so that a chain of tests costs linear time.
-void assume_dominating_edges(RangeContext& context,
-                             const ManagedFunction& function,
-                             const DominatorTree& dominators, BlockId block,
-                             DominatingEdgeIndex* edges) {
-    std::array<std::pair<ValueId, bool>, 8> facts;
-    std::size_t count = 0;
+EdgeFacts dominating_edges(const ManagedFunction& function, const DominatorTree& dominators,
+                           BlockId block, DominatingEdgeIndex* edges) {
+    EdgeFacts path;
+    auto& [facts, count] = path;
     std::vector<BlockId> skipped;
     std::optional<BlockId> at = block;
     while (at && count < facts.size()) {
@@ -1686,10 +1734,17 @@ void assume_dominating_edges(RangeContext& context,
         at = dominators.immediate_dominator(*at);
     }
     for (const auto id : skipped) (*edges)[id.value] = std::nullopt;
-    while (count) {
-        const auto& [condition, truth] = facts[--count];
-        context.assume(condition, truth);
-    }
+    return path;
+}
+
+void EdgeFacts::assume(RangeContext& context) const {
+    for (auto i = count; i > 0; --i) context.assume(facts[i - 1].first, facts[i - 1].second);
+}
+
+void assume_dominating_edges(RangeContext& context, const ManagedFunction& function,
+                             const DominatorTree& dominators, BlockId block,
+                             DominatingEdgeIndex* edges) {
+    dominating_edges(function, dominators, block, edges).assume(context);
 }
 
 // Subscript lowering puts the failing branch in a dedicated block. The
@@ -2352,9 +2407,8 @@ struct ThreadPath {
 };
 
 class JumpThreader {
-    // This index and its storage describe one CFG. Seeding a path discards
-    // the last path's predicates. A successful thread constructs a new CFG
-    // and starts the next iteration with a new index.
+    // A thread starts a new CFG and a new index. Even without a CFG
+    // change, binding a result can change the operands of a saved guard.
     class EntryRanges {
     public:
         EntryRanges(const ManagedFunction& function, const hir::Module& module,
@@ -2362,15 +2416,16 @@ class JumpThreader {
             : function_(function), dominators_(dominators), context_(function, module, dominators) {}
 
         RangeContext& at(BlockId block) {
-            context_.reset_path();
-            assume_dominating_edges(context_, function_, dominators_, block, &edges_);
+            context_.seed(dominating_edges(function_, dominators_, block, &edges_), prefixes_);
             return context_;
         }
+        void invalidate_prefixes() { prefixes_.clear(); }
     private:
         const ManagedFunction& function_;
         const DominatorTree& dominators_;
         RangeContext context_;
         DominatingEdgeIndex edges_;
+        std::vector<RangeContext::Prefix> prefixes_;
     };
 
 public:
@@ -2649,6 +2704,7 @@ private:
             if (!truth) continue;
             bind_truth(block, *terminator.value, *truth,
                        terminator.successors[*truth ? 0 : 1], true);
+            ranges.invalidate_prefixes();
             changed = true;
         }
         return changed;
@@ -2997,6 +3053,7 @@ private:
             const auto result = append_value(std::move(phi));
             block.values.insert(block.values.begin(), result);
             block.terminator.value = result;
+            ranges.invalidate_prefixes();
             changed = true;
         }
         return changed;

@@ -25,11 +25,28 @@ def stores(count):
             + "} }\n")
 
 
+def guards(count):
+    return ("global u32 choose(in const u32 *p, in u32 index, in u32 x) {\n"
+            + "".join(f"if (p[{i}] < {i + 1}u32) return {i}u32;\n" for i in range(7))
+            + "switch (index) {\n"
+            + "".join(f"""case {i}:
+    if (x < {i + 7}u32) {{
+        if (p[7] < {i + 8}u32) return {i + 11}u32;
+        return {i + 30}u32;
+    }}
+    return {i + 60}u32;
+""" for i in range(count))
+            + "default: return 0u32; } }\n")
+
+
 def main(cc, kind):
     gdb = shutil.which("gdb")
     if not gdb:
         return 77
-    if kind == "stores":
+    if kind == "guards":
+        source_text, sizes, symbol = guards, (1, 4), "RangeContext::assume_order"
+        flags = ["-target", "powerpc-unknown-linux-gnu", "-O0", "-fthread-jumps"]
+    elif kind == "stores":
         source_text, sizes, symbol = stores, (32, 64), "loop_pressure"
         flags = ["-target", "mips-unknown-linux-gnu", "-march=mips32r2", "-mabi=32", "-O2"]
     else:
@@ -67,6 +84,10 @@ printf "visits %d\\n", $visits
                 return 1
             totals.append(int(visits[1]))
     print(symbol, sizes, totals)
+    # The three extra arms share seven guards. Replaying the whole
+    # window of eight facts six times per arm costs 144 visits.
+    if kind == "guards":
+        return int(totals[1] - totals[0] >= 3 * 6 * 8)
     # With 32 live accumulators the loop is already beyond the register
     # budget. Additional rejected candidates should share the estimate.
     if kind == "stores":
