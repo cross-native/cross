@@ -666,6 +666,25 @@ bool bank_transfer(Opcode opcode) {
     return opcode >= Opcode::Mtc1 && opcode <= Opcode::Dmfc1;
 }
 
+// A spill home can be in the other bank. Check the actual unit used by
+// each side of a transfer as soon as it has been assigned.
+bool valid_transfer(const machine::Function& function, const machine::Instruction& op) {
+    if (op.kind != machine::InstructionKind::Target) return true;
+    const auto opcode = decode_opcode(op.opcode);
+    if (!bank_transfer(opcode)) return true;
+    if (op.uses.size() != 1 || op.defs.size() != 1) return false;
+    const auto matches = [&](machine::Register reg, bool floating) {
+        const auto unit = reg.kind == machine::RegisterKind::Physical
+            ? std::optional{machine::PhysicalRegisterId{reg.id}}
+            : machine::storage_register(function, reg.id);
+        if (!unit) return true;
+        return floating ? unit->value >= fpr_physical_base && unit->value < fcc0.value
+                        : unit->value < fpr_physical_base;
+    };
+    const bool to_float = opcode == Opcode::Mtc1 || opcode == Opcode::Dmtc1;
+    return matches(op.defs.front(), to_float) && matches(op.uses.front(), !to_float);
+}
+
 // A floating operation whose only side effect is that it may raise a
 // trapped exception. It may move while it keeps its order with loads and
 // with every other operation that may trap.
@@ -26308,7 +26327,7 @@ private:
                 return bundle_fixed_delay_slots(function);
             });
         (void)passes.run(current_, native::MachinePrinter(
-                                       options_, machine_names(), hir_, diagnostics_), diagnostics_, phi_instruction);
+                                       options_, machine_names(), hir_, diagnostics_), diagnostics_, phi_instruction, valid_transfer);
     }
 
     bool bundle_fixed_delay_slots(machine::Function& function) const {

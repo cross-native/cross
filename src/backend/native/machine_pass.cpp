@@ -13,7 +13,7 @@
 namespace cross::native {
 
 bool verify_machine_pass(const machine::Function& function, PhiPredicate is_phi,
-                         bool ssa, Diagnostics& diagnostics) {
+                         bool ssa, Diagnostics& diagnostics, OperandPredicate operands) {
     using namespace machine;
     if (!machine::verify_structure(function, diagnostics)) return false;
     const auto fail = [&](SourceLocation location, std::string message) {
@@ -48,6 +48,8 @@ bool verify_machine_pass(const machine::Function& function, PhiPredicate is_phi,
     for (const auto& block : function.blocks) {
         for (std::size_t i = 0; i < block.instructions.size(); ++i) {
             const auto& op = block.instructions[i];
+            if (operands && !operands(function, op))
+                return fail(op.location, "invalid register operands for target instruction");
             const auto available = [&](Register reg, BlockId at, std::size_t before) {
                 if (!ssa || reg.kind != RegisterKind::Virtual || !dom->reachable(at.value)) return true;
                 const auto& def = definitions[reg.id];
@@ -114,7 +116,7 @@ void MachineFunctionPassManager::add(MachinePassInfo info,
 bool MachineFunctionPassManager::run(
     machine::Function& function,
     const MachinePassObserver& observer,
-    Diagnostics& diagnostics, PhiPredicate is_phi) const {
+    Diagnostics& diagnostics, PhiPredicate is_phi, OperandPredicate operands) const {
     static const bool verify = [] {
         const auto* value = std::getenv("CROSS_VERIFY_MIR");
         return value && std::string_view(value) == "1";
@@ -122,7 +124,7 @@ bool MachineFunctionPassManager::run(
     bool ssa = true;
     const auto check = [&](std::string_view pass) {
         if (diagnostics.errors()) return false;
-        if (verify_machine_pass(function, is_phi, ssa, diagnostics)) return true;
+        if (verify_machine_pass(function, is_phi, ssa, diagnostics, operands)) return true;
         diagnostics.note(function.location, "after machine pass '" + std::string(pass) +
                          "' in '" + function.symbol + "'");
         return false;

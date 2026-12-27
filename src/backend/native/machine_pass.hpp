@@ -75,17 +75,20 @@ public:
 };
 
 using PhiPredicate = bool (*)(const machine::Instruction&);
+using OperandPredicate = bool (*)(const machine::Function&, const machine::Instruction&);
 
 [[nodiscard]] bool verify_machine_pass(const machine::Function& function,
                                        PhiPredicate is_phi, bool ssa,
-                                       Diagnostics& diagnostics);
+                                       Diagnostics& diagnostics,
+                                       OperandPredicate operands = nullptr);
 
 class MachineFunctionPassManager {
 public:
     void add(MachinePassInfo info, MachineFunctionPass pass);
     [[nodiscard]] bool run(machine::Function& function,
                            const MachinePassObserver& observer,
-                           Diagnostics& diagnostics, PhiPredicate is_phi) const;
+                           Diagnostics& diagnostics, PhiPredicate is_phi,
+                           OperandPredicate operands = nullptr) const;
     [[nodiscard]] bool empty() const { return passes_.empty(); }
 
 private:

@@ -110,6 +110,15 @@ bool machine_pass_test() {
                       expected.empty() ? "valid machine phi" : expected);
     };
     bool ok = check("");
+    {
+        std::ostringstream report;
+        Diagnostics errors(report);
+        ok &= expect(!native::verify_machine_pass(function,
+                         [](const Instruction& op) { return op.opcode.value == 2; }, true, errors,
+                         [](const Function&, const Instruction& op) { return op.opcode.value != 2; }) &&
+                         report.str().find("invalid register operands") != std::string::npos,
+                     "target operand constraints should be checked between passes");
+    }
     struct TraceInfo {
         native::TargetMachinePassId id;
         native::MachineStage stage;
@@ -461,6 +470,26 @@ bool spill_forwarding_test() {
     ok &= expect(!native::forward_spill_loads(function, policy) &&
                  function.blocks[0].instructions.back().may_load,
                  "a reload must not overwrite an earlier read of its destination");
+    return ok;
+}
+
+bool held_constant_class_test() {
+    const native::HeldConstantPolicy policy{
+        [](const auto& op) { return op.opcode == 10; },
+        [](const auto&) { return false; },
+        [](machine::Register value, const auto& visit) { visit(value.id); }};
+    auto f = function_with_registers(3);
+    f.blocks[0].instructions = {
+        target(10, {reg(0)}, {}), target(10, {reg(1)}, {}), target(11, {reg(2)}, {reg(1)})};
+    // The transfer reads the integer image of the same floating constant.
+    // The floating copy cannot replace its source.
+    f.virtual_register_classes[0] = machine::VirtualRegisterClass::Floating;
+    bool ok = expect(!native::reuse_held_constants(f, policy),
+                     "held constants must keep the register class of each reader");
+    f.virtual_register_classes[0] = machine::VirtualRegisterClass::Integer;
+    ok &= expect(native::reuse_held_constants(f, policy) &&
+                     f.blocks[0].instructions.back().uses[0] == reg(0),
+                 "an equal constant in the same register class can be reused");
     return ok;
 }
 
@@ -1368,6 +1397,7 @@ int main() {
     ok &= physical_copy_test();
     ok &= copy_propagation_test();
     ok &= spill_forwarding_test();
+    ok &= held_constant_class_test();
     ok &= expression_elimination_test();
     ok &= load_elimination_test();
     ok &= dead_definition_test();

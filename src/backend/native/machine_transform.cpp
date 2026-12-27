@@ -3521,8 +3521,15 @@ bool reuse_held_constants(machine::Function& function, const HeldConstantPolicy&
         std::ranges::sort(units);
         return units;
     };
+    // A transfer can put the integer image of a floating constant
+    // in a general register. Its readers still require that bank.
+    const auto equal = [&](const machine::Instruction* left, const machine::Instruction* right) {
+        const auto& classes = function.virtual_register_classes;
+        return same_selected_expression(*left, *right) &&
+               classes[left->defs.front().id] == classes[right->defs.front().id];
+    };
     std::unordered_map<const machine::Instruction*, std::size_t, SelectedExpressionHash,
-                       SelectedExpressionEqual> groups;
+                       decltype(equal)> groups(0, SelectedExpressionHash{}, equal);
     std::vector<Constant> found;
     std::vector<std::size_t> sizes;
     for (const auto& block : function.blocks) {

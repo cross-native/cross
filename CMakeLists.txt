@@ -14649,6 +14649,18 @@ if(BUILD_TESTING)
         set_tests_properties(cross_runtime_floating_select_${select_mode} PROPERTIES
             LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;feature.floating;opt.${select_level}")
     endforeach()
+    add_test(NAME cross_runtime_floating_select_mips_transfers
+        COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_select.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/floating-select-transfers
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P
+            "-DCC_FLAGS=-O2;-fno-tree-copy-prop;-fno-tree-sink;-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_runtime_floating_select_mips_transfers PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;isa.mips32r2;profile.o32;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS" ENVIRONMENT "CROSS_VERIFY_MIR=1")
     foreach(select_level O2 O3)
         add_test(NAME cross_runtime_floating_select_mips_${select_level}
             COMMAND "${CMAKE_COMMAND}"
