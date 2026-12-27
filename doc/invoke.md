@@ -678,6 +678,11 @@ On x86-64, a map or sum of 64-bit products can use a single packed
 multiply per vector when both factors are extended from 32 bits.
 Zero extension needs SSE2 and sign extension needs SSE4.1.
 
+Byte and halfword values can advance by a fixed step with wrapping.
+A sum reduced modulo the lane width, or an unsigned minimum or
+maximum, can stay in narrow lanes if both the seed and each update
+fit, even when the scalar loop keeps a wider accumulator.
+
 Independent reductions of the same width can share a loop and its
 loads. Examples include minimum and maximum, a sum and a sum of
 squares, or a sum and a count. Each keeps its own initial value.

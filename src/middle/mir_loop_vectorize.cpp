@@ -103,6 +103,7 @@ struct Fold {
     std::optional<ValueId> condition{};
     bool invert{};
     bool ordered{}, term_first{};
+    std::optional<hir::TypeId> domain{};
 
     bool zero_identity() const {
         return operation == B::Add || operation == B::BitOr || operation == B::BitXor;
@@ -227,12 +228,40 @@ struct Map {
         return id;
     }
 
+    // Low bits commute with extension followed by modular arithmetic,
+    // but a comparison must also preserve the original order.
+    ValueId low_bits(ValueId id, unsigned width) const {
+        const auto& v = get(id);
+        if (v.kind == K::Cast && (v.cast == C::ZeroExtend || v.cast == C::SignExtend) &&
+            integer_bits(m, get(v.operands[0]).type) == width) id = v.operands[0];
+        return view(id, width);
+    }
+
+    // A promoted unsigned carrier can be narrowed only if its initial
+    // value and every transfer lie in the narrower domain. The scalar
+    // remainder and all live outs then resume with a zero extension.
+    std::optional<hir::TypeId> promoted_domain(ValueId seed, ValueId term) const {
+        const auto& v = get(term);
+        if (v.kind != K::Cast || v.cast != C::ZeroExtend) return {};
+        const auto type = get(v.operands[0]).type;
+        const auto width = integer_bits(m, type);
+        const auto carrier = integer_bits(m, get(seed).type);
+        if ((width == 8 || width == 16) && carrier > width &&
+            known_leading_zeros(f, m, seed) >= carrier - width) return type;
+        return {};
+    }
+
     std::optional<Fold> reduction(ValueId id, ValueId seed, ValueId carried) const {
         const auto floating = real_width(id);
         const auto width = floating ? floating : integer_bits(m, get(id).type);
         if (!width) return {};
         const bool ordered = floating && !floating_reassociation(options);
         auto result_id = view(carried, width);
+        const auto domain = promoted_domain(seed, result_id);
+        if (domain) {
+            result_id = get(result_id).operands[0];
+            if (get(result_id).kind != K::Cast || get(result_id).cast != C::Truncate) return {};
+        }
         if (get(result_id).kind == K::Cast && get(result_id).cast == C::Truncate)
             result_id = get(result_id).operands[0];
         const auto& result_value = get(result_id);
@@ -241,14 +270,14 @@ struct Map {
         if (result_value.kind == K::Select) {
             // Equal zeroes and unordered operands make strict choices
             // sensitive to order even if the comparison itself is pure.
-            if (ordered) return {};
+            if (ordered || domain) return {};
             const auto test_id = result_value.operands[0];
             auto yes = result_value.operands[1], no = result_value.operands[2];
             const auto& cmp = get(test_id);
             // Dropping qualifiers can introduce different views at
             // the comparison and the select of the same two values.
             const auto matches = [&](ValueId a, ValueId b) {
-                return view(a, width) == view(b, width);
+                return low_bits(a, width) == low_bits(b, width);
             };
             if (cmp.kind == K::Binary && cmp.binary >= B::SignedLess &&
                 ((matches(cmp.operands[0], yes) && matches(cmp.operands[1], no)) ||
@@ -257,11 +286,17 @@ struct Map {
                                   cmp.binary == B::UnsignedLess || cmp.binary == B::UnsignedLessEqual;
                 bool sign = cmp.binary < B::UnsignedLess;
                 const bool minimum = less == matches(cmp.operands[0], yes);
+                const auto& left = get(cmp.operands[0]);
+                const auto& right = get(cmp.operands[1]);
+                if (!floating && integer_bits(m, left.type) > width) {
+                    if (left.kind != K::Cast || right.kind != K::Cast || left.cast != right.cast ||
+                        (left.cast != C::ZeroExtend && left.cast != C::SignExtend)) return {};
+                    sign &= left.cast == C::SignExtend;
+                }
                 if (!floating && integer_bits(m, get(yes).type) != width) {
                     if (get(yes).kind != K::Cast || get(no).kind != K::Cast ||
                         get(yes).cast != get(no).cast ||
                         (get(yes).cast != C::ZeroExtend && get(yes).cast != C::SignExtend)) return {};
-                    sign &= get(yes).cast == C::SignExtend;
                     yes = get(yes).operands[0];
                     no = get(no).operands[0];
                     if (integer_bits(m, get(yes).type) != width || integer_bits(m, get(no).type) != width)
@@ -271,7 +306,15 @@ struct Map {
                 if (view(no, width) != id) return {};
                 const auto op = minimum ? (sign ? B::SignedLess : B::UnsignedLess)
                                         : (sign ? B::SignedGreater : B::UnsignedGreater);
-                return Fold{id, seed, yes, op};
+                Fold extremum{id, seed, yes, op};
+                if (!floating) {
+                    extremum.domain = promoted_domain(seed, yes);
+                    if (extremum.domain) {
+                        extremum.term = get(yes).operands[0];
+                        extremum.operation = minimum ? B::UnsignedLess : B::UnsignedGreater;
+                    }
+                }
+                return extremum;
             }
             if (floating) return {};
             invert = view(yes, width) == id;
@@ -284,10 +327,10 @@ struct Map {
             (update.binary != B::Add && update.binary != B::BitAnd &&
              update.binary != B::BitOr && update.binary != B::BitXor)) return {};
         auto a = update.operands[0], term = update.operands[1];
-        const bool term_first = view(a, width) != id;
+        const bool term_first = low_bits(a, width) != id;
         if (term_first) std::swap(a, term);
-        if (view(a, width) != id || (invariant(term) && !when)) return {};
-        Fold reduced{id, seed, term, update.binary, when, invert, ordered, term_first};
+        if (low_bits(a, width) != id || (invariant(term) && !when)) return {};
+        Fold reduced{id, seed, term, update.binary, when, invert, ordered, term_first, domain};
         // Adding a selected term or zero is the same conditional update.
         const auto& choice = get(view(term, width));
         if (!when && !floating && reduced.zero_identity() && choice.kind == K::Select &&
@@ -302,6 +345,10 @@ struct Map {
             }
         }
         return reduced;
+    }
+
+    hir::TypeId lane_type() const {
+        return store ? get(result).type : folds.front().domain.value_or(get(result).type);
     }
 
     bool shape() {
@@ -380,6 +427,16 @@ struct Map {
                 }
             }
             const auto& update = get(*next);
+            if (id != index && update.kind == K::Cast && update.cast == C::Truncate) {
+                const auto& add = get(update.operands[0]);
+                const auto bits_in_phi = integer_bits(m, phi.type);
+                if (!bits_in_phi || add.kind != K::Binary || add.binary != B::Add) return false;
+                auto x = add.operands[0], step = add.operands[1];
+                if (low_bits(x, bits_in_phi) != id) std::swap(x, step);
+                if (low_bits(x, bits_in_phi) != id || !invariant(step)) return false;
+                inductions.push_back({id, *start, false, step});
+                continue;
+            }
             if (update.operands.size() != 2) return false;
             const auto& type = m.type(phi.type);
             const bool pointer = type.kind == hir::Type::Kind::Pointer;
@@ -458,7 +515,7 @@ struct Map {
             result = cast.operands[0];
         }
         fp = !integer_bits(m, get(result).type);
-        bits = width_of(get(result).type);
+        bits = width_of(lane_type());
         if (!bits) return false;
         for (const auto iv : inductions) {
             if (!iv.pointer) continue;
@@ -467,9 +524,10 @@ struct Map {
         }
         // One lane domain for the shared graph. Signedness belongs to
         // each operation, so an integer count may accompany a signed sum.
-        for (const auto& fold : folds)
-            if (get(fold.phi).type != get(result).type &&
-                (fp || integer_bits(m, get(fold.phi).type) != bits)) return false;
+        for (const auto& fold : folds) {
+            const auto type = fold.domain.value_or(get(fold.phi).type);
+            if (type != lane_type() && (fp || integer_bits(m, type) != bits)) return false;
+        }
         if (writes.size() > 1 && (store_arm || !folds.empty() || !conversions.empty())) return false;
         for (const auto id : writes)
             if ((id != store && width_of(get(get(id).operands[1]).type) != bits) || !stream(id)) return false;
@@ -1590,7 +1648,7 @@ struct Emit {
     detail::ShuffleBuilder shuffles{b, m, pre};
     const hir::TypeId word{*m.builtin(BuiltinType::Uptr)};
     const hir::TypeId truth{*m.builtin(BuiltinType::Bool)};
-    const hir::TypeId lane{m.unqualified(map.get(map.result).type)};
+    const hir::TypeId lane{m.unqualified(map.lane_type())};
     struct FoldState {
         const Fold& fold;
         ValueId accumulator;

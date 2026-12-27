@@ -225,6 +225,65 @@ static u8 left[128], right[128], output[128];
     }
 }
 
+[[noinline]] global u8 steps(u8 *d, const u8 *a, uptr n, u8 x, u8 step) {
+    for (uptr i = 0; i < n; ++i) {
+        d[i] = (u8)(a[i]+x);
+        x = (u8)(x+step);
+    }
+    return x;
+}
+
+[[noinline]] global u8 mod_sum(const u8 *a, uptr n, u8 seed) {
+    for (uptr i = 0; i < n; ++i) seed = (u8)(seed + a[i]);
+    return seed;
+}
+
+[[noinline]] global u32 promoted_sum(const u16 *a, uptr n, u16 start) {
+    u32 s = start;
+    for (uptr i = 0; i < n; ++i) s = (u16)(s + a[i]);
+    return s;
+}
+
+[[noinline]] global u8 least_byte(const u8 *a, uptr n, u8 m) {
+    for (uptr i = 0; i < n; ++i) if (a[i] < m) m = a[i];
+    return m;
+}
+
+[[noinline]] global u32 largest_half(const u16 *a, uptr n, u16 start) {
+    u32 m = start;
+    for (uptr i = 0; i < n; ++i) if (a[i] > m) m = a[i];
+    return m;
+}
+
+[[noinline]] global u32 wide_seed(const u8 *a, uptr n, u32 m) {
+    for (uptr i = 0; i < n; ++i) if (a[i] > m) m = a[i];
+    return m;
+}
+
+static i32 check_promotions() {
+    u8 a[201], d[201];
+    u16 b[201];
+    u8 low = 241, sum = 253;
+    u16 high = 3, total = 65530;
+    for (uptr i = 0; i <= 200; ++i) {
+        a[i] = (u8)(241*i+180);
+        b[i] = (u16)(49993*i+5);
+    }
+    for (uptr n = 0; n <= 200; ++n) {
+        if (steps(d, a, n, 83, 219) != (u8)(83+219*n)) return 117;
+        for (uptr i = 0; i < n; ++i)
+            if (d[i] != (u8)(a[i]+83+219*i)) return 118;
+        if (mod_sum(a, n, 253) != sum || promoted_sum(b, n, 65530) != total) return 119;
+        if (least_byte(a, n, 241) != low || largest_half(b, n, 3) != high) return 120;
+        if (wide_seed(a, n, 512) != 512) return 121;
+        sum = (u8)(sum+a[n]);
+        total = (u16)(total+b[n]);
+        if (a[n]<low) low = a[n];
+        if (b[n]>high) high = b[n];
+    }
+    return 0;
+}
+
 static i32 check_records() {
     f32 x[604], y[604];
     u8 a[805], d[805];
@@ -1151,6 +1210,8 @@ global i32 test_main() {
     for (u32 i = 0; i < 128; ++i) b[i] = (31u32 - i) & 31u32;
     shift_lanes(d, a, b, 125);
     for (u32 i = 0; i < 125; ++i) if (d[i] != (a[i] << b[i])) return 34;
+    i32 promo_status = check_promotions();
+    if (promo_status) return promo_status;
     i32 records_status = check_records();
     if (records_status) return records_status;
     i32 guarded_status = check_guarded();
