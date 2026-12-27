@@ -8,7 +8,6 @@ import sys
 
 cc, clang, arch = sys.argv[1:]
 here = Path(__file__).resolve().parent
-arithmetic = here.parents[1] / "middle/floating_environment/soft_arithmetic.x"
 linker = shutil.which("ld.lld")
 if not linker or not shutil.which(clang):
     sys.exit(77)
@@ -33,9 +32,8 @@ for machine, abi, flags, emulator in targets[arch]:
                     "-c", here / "soft_transport.c", "-o", "caller.o"], check=True)
     for opt in ("-O0", "-O2", "-Os"):
         print(machine, opt, flush=True)
-        for source, out in [(here / "soft_transport.x", "callee.o"), (arithmetic, "arithmetic.o")]:
-            subprocess.run([cc, *target, *flags, *defines, opt, "-fcheck-machine-writes", f'-DC_ABI="{abi}"',
-                            "-c", source, "-o", out], check=True)
-        subprocess.run([linker, "--threads=2", "-static", "-e", "_start", "caller.o", "callee.o", "arithmetic.o",
+        subprocess.run([cc, *target, *flags, *defines, opt, "-fcheck-machine-writes", f'-DC_ABI="{abi}"',
+                        "-c", here / "soft_transport.x", "-o", "callee.o"], check=True)
+        subprocess.run([linker, "--threads=2", "-static", "-e", "_start", "caller.o", "callee.o",
                         "-o", "program"], check=True)
         subprocess.run([qemu, "program"], check=True, timeout=15)

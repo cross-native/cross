@@ -1,10 +1,11 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../middle/floating_environment/soft_arithmetic.x"
+
 [[abi(C_ABI)]] global f64 external_value(f32 x, i32 tag, f64 y, f32 z, f64 a, f64 b,
                                           i32 u, i32 v, f32 t, f64 d);
 [[abi(C_ABI)]] global f32 external_single(f64 x, f32 y);
-global i32 test_main();
 
 global volatile f64 saved;
 [[abi(C_ABI)]] global f64 cross_value(f32 x, i32 tag, f64 y, f32 z, f64 a, f64 b,
