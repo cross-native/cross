@@ -31620,10 +31620,22 @@ bool reduce_affine_address_inductions(
                         auto test = function.values[function.blocks[loop.header.value]
                                                         .terminator.value->value];
                         test.binary = bounds->comparison;
+                        // The guard compares the unpromoted counter. bounded_index
+                        // accepts a wider limit only if it folds and fits that counter.
                         test.operands = {initial_id, bounds->bound};
                         for (auto& operand : test.operands) {
-                            if (function.values[operand.value].kind == ValueKind::ConstantInteger) {
-                                operand = preappend(function.values[operand.value]);
+                            const auto& input = function.values[operand.value];
+                            if (operand == bounds->bound && end &&
+                                type_bits(hir_module, input.type) != index_bits) {
+                                ManagedValue limit;
+                                limit.location = input.location;
+                                limit.kind = ValueKind::ConstantInteger;
+                                limit.type = index_type;
+                                limit.integer = mask_to(
+                                    UInt128{static_cast<std::uint64_t>(*end)}, index_bits).low;
+                                operand = preappend(std::move(limit));
+                            } else if (input.kind == ValueKind::ConstantInteger) {
+                                operand = preappend(input);
                             }
                         }
                         entry_test = preappend(std::move(test));

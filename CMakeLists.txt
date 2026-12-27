@@ -9391,6 +9391,17 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.mips;isa.vr4300;endian.big;backend.native;middle;feature.vector;feature.optimization"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        add_test(NAME cross_runtime_x86_64_short_countdown COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/short_countdown.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/runtime-x86-short-countdown
+            -DENTRY=test_main -DEXPECTED=0
+            "-DCC_FLAGS=-Os;-mrisc-cisc-balance=1;-fno-machine-combine;-fcheck-machine-writes"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_runtime_x86_64_short_countdown PROPERTIES
+            ENVIRONMENT "CROSS_VERIFY_MIR=1"
+            LABELS "check.runtime;arch.x86_64;backend.native;middle;feature.optimization;opt.Os")
         add_test(NAME cross_runtime_x86_64_lane_shift COMMAND "${CMAKE_COMMAND}"
             -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/x86_64/lane_shift.x
