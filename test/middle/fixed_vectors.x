@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 typedef u8 bytes [[vector_size(32)]];
+typedef u8 tail [[ext_vector_type(17)]];
 typedef i32 three [[ext_vector_type(3)]];
+typedef u8 octets [[ext_vector_type(12)]];
+union image { three lanes; octets raw; };
+union word { i32 value; u8 raw[4]; };
 typedef i16 shorts [[ext_vector_type(3)]];
 typedef f32 floats [[ext_vector_type(3)]];
 typedef u32 words [[vector_size(128)]];
@@ -14,6 +18,10 @@ typedef i64 quads [[vector_size(16)]];
 global i32 dot(const three *a, const three *b, u32 i) {
     three product = *a * *b;
     return product[i] + product[1];
+}
+
+[[noinline]] static void multiply(tail *dst, const tail *a, const tail *b) {
+    *dst = *a * *b;
 }
 
 [[noinline]] static i64 shift(i64 n, u32 i) {
@@ -91,6 +99,19 @@ global i32 test_entry() {
     single value = 0x8000000000000001u64;
     value = plus(value, value);
     if (value[0] != 2) return 10;
+    tail x = 17;
+    tail y = 16;
+    y[16] = 15;
+    multiply(&x, &x, &y);
+    if (x[0] != 16 || x[15] != 16 || x[16] != 255) return 11;
+    union image view;
+    union word expected;
+    expected.value = 0x12345678;
+    v[1] = expected.value;
+    view.lanes = v;
+    octets raw = view.raw;
+    for (u32 j = 0; j < 4; j++)
+        if (raw[4 + j] != expected.raw[j]) return 12;
     return compute(3, 2);
 }
 

@@ -331,6 +331,15 @@ private:
             if (v.kind == K::Select && !op.operands.empty()) x = cast(element, x);
             op.operands.push_back(x);
         }
+        // Combining through a truncation can leave a narrow multiply.
+        // Scalarize in the promoted width. The low bits do not depend
+        // on the signedness of either extension.
+        if (op.kind == K::Binary && op.binary == B::Multiply &&
+            !is_floating(m_, element) && type_bits(m_, element) < 32) {
+            op.type = word(32);
+            for (auto& operand : op.operands) operand = cast(op.type, operand, C::ZeroExtend);
+            return cast(element, add(std::move(op)), C::Truncate);
+        }
         const auto result = add(std::move(op));
         if (!comparison) return result;
         const auto bit = cast(element, result, C::ZeroExtend);
@@ -439,12 +448,16 @@ private:
         case K::Call: {
             unsigned operand = v.call_signature ? 1 : 0;
             for (auto& arg : v.call_arguments) {
+                if (arg.native_piece_count) {
+                    operand += arg.native_piece_count;
+                    continue;
+                }
                 if (!arg.value) continue;
                 if (divided(*arg.value)) {
                     arg.value = join(*arg.value);
                     v.operands[operand] = *arg.value;
                 }
-                operand += std::max(1U, arg.native_piece_count);
+                ++operand;
             }
             const auto id = v.id;
             const bool unpack = divided(id) && !v.must_tail;
