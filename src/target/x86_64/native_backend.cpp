@@ -25118,8 +25118,20 @@ private:
                     const bool borrow = operation.condition_predicate == Opcode::SubBorrowImm;
                     const auto left_arm = operation.uses[operation.uses.size() - 2];
                     const auto right_arm = operation.uses.back();
-                    // Pick the arm already in the destination for the initial value.
-                    const bool invert = !borrow && assigned_target && assigned(left_arm) == assigned_target;
+                    // A min or max of two spills needs the first input in a
+                    // register for CMP. Load it straight into the result and
+                    // keep it as the initial arm of CMOV. Neither input can
+                    // occupy that register, and CMP leaves the reload intact.
+                    const bool reuse = options_.peephole2 && !test_ready && !borrow &&
+                        !operation.patch && operation.uses.size() == 4 &&
+                        !operation.condition_predicate.empty() &&
+                        flags_condition(operation.condition_predicate).empty() &&
+                        (dest.mode.bits == 32 || dest.mode.bits == 64) &&
+                        ((operation.uses[0] == left_arm && operation.uses[1] == right_arm) ||
+                         (operation.uses[0] == right_arm && operation.uses[1] == left_arm)) &&
+                        !assigned(left_arm) && !assigned(right_arm);
+                    const bool invert = reuse ? operation.uses[0] == left_arm :
+                        !borrow && assigned_target && assigned(left_arm) == assigned_target;
                     const auto initial = invert || borrow ? left_arm : right_arm;
                     const auto alternative = invert || borrow ? right_arm : left_arm;
                     if (borrow) {
@@ -25130,7 +25142,7 @@ private:
                         test.defs = {flags};
                         test.condition_predicate = operation.condition_predicate;
                         const auto lhs = operation.uses.front();
-                        const auto lhs_reg = place(lhs, fixed_gpr("rax", lhs.mode));
+                        const auto lhs_reg = place(lhs, reuse ? dest : fixed_gpr("rax", lhs.mode));
                         test.uses = {lhs_reg};
                         test.operands = {register_operand(lhs_reg)};
                         if (!operation.condition_predicate.empty()) {
@@ -25152,7 +25164,7 @@ private:
                     if (right && right->id == dest.id && assigned(initial) != dest) {
                         right = load_into(alternative, scratch);
                     }
-                    load_into(initial, dest);
+                    if (!reuse) load_into(initial, dest);
                     if (borrow) {
                         auto subtract = make(Opcode::SubImm);
                         subtract.defs = {dest};

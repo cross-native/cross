@@ -62,6 +62,14 @@ for fixture in (tests / "backend/native/scratch_colors.x",
             later_kill = r"^\taddq\s+%rdx, " + home + r"\n\tmovq\s+" + home + r", %rcx\n\txorq\s+"
             assert bool(re.search(later_kill, ops, re.M)) == folded, body
         elif fixture.stem == "pressure_folds":
+            if folded:
+                control = subprocess.check_output([*args, *flags, "-fno-peephole2", "-S",
+                                                   source, "-o", "-"], text=True)
+                for name, width in (("lower", "q"), ("higher", "l")):
+                    for code, reuse in ((assembly, True), (control, False)):
+                        body = code.split("\n" + name + ":\n", 1)[1].split("\n.size " + name + ",", 1)[0]
+                        test = body.split("\tcmp" + width, 1)[1].split("\tcmov", 1)[0]
+                        assert bool(re.search(r"\tmov" + width + r"\s+" + home, test)) != reuse, body
             for name, pattern in (("smaller", r"cmpq\s+" + home + r", %"),
                                   ("equal", r"cmpq\s+\$1712, " + home),
                                   ("masked", r"testb\s+\$16, " + home)):

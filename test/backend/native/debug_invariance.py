@@ -190,6 +190,7 @@ def main():
         variants.append(("backend/native/debug_invariance.x", MIPS32R2))
         variants.append(("target/mips/jump_slots.x", [*flags, "-fno-reorder-blocks", "-fno-eval-calls"]))
     if args.arch == "x86_64":
+        variants.append(("target/x86_64/pressure_folds.x", [*flags, "-fno-register-allocation"]))
         transport = Path("target/x86_64/automatic_abi/transport.x")
         variants.append((transport, [*flags, "--model=" + str(tests / transport.with_suffix(".xm"))]))
         variants.append(("target/x86_64/guarded_loop_layout.x", flags))
