@@ -17129,9 +17129,20 @@ private:
     // else reads, such as a pointer recurrence, adds its displacement.
     void fold_constant_index_addresses(const native::DenseSet& keep) {
         std::unordered_map<std::uint32_t, std::int64_t> constants;
-        std::unordered_map<std::uint32_t, machine::Instruction*> addresses;
+        struct Address {
+            machine::Instruction* definition;
+            bool preserve_carry;
+        };
+        std::unordered_map<std::uint32_t, Address> addresses;
         for (auto& block : current_.blocks) {
+            bool carry = false;
             for (auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::AddWithCarry ||
+                    instruction.opcode == Opcode::SubWithBorrow) {
+                    carry = instruction.defs.size() == 2 &&
+                        instruction.defs[1] == machine::Register::physical_register(flags_storage, machine::i64);
+                    continue;
+                }
                 if (instruction.defs.size() != 1 ||
                     instruction.defs.front().kind != machine::RegisterKind::Virtual) {
                     continue;
@@ -17148,7 +17159,7 @@ private:
                            instruction.uses.size() == 2 &&
                            instruction.operands.size() == 3 &&
                            !instruction.patch && !instruction.has_side_effects) {
-                    addresses[id] = &instruction;
+                    addresses[id] = {&instruction, carry};
                 }
             }
         }
@@ -17203,7 +17214,7 @@ private:
                     const auto address =
                         addresses.find(consumer.uses.front().id);
                     if (address == addresses.end() || keep.contains(address->first)) break;
-                    const auto& definition = *address->second;
+                    const auto& definition = *address->second.definition;
                     const auto bytes = offset(definition);
                     if (!bytes) break;
                     const auto sum = static_cast<__int128_t>(displacement) + *bytes;
@@ -17228,9 +17239,13 @@ private:
             }
         }
         for (const auto& [id, address] : addresses) {
-            const auto bytes = offset(*address);
+            auto& instruction = *address.definition;
+            const auto bytes = offset(instruction);
             if (!bytes) continue;
-            auto& instruction = *address;
+            // Loads and stores can take the displacement, but the address
+            // itself may survive. Keep its flag-preserving LEA between
+            // carry steps instead of introducing a flag-writing ADD.
+            if (*bytes != 0 && address.preserve_carry) continue;
             const auto base = instruction.uses[0];
             instruction.uses = {base};
             instruction.clobbers.clear();

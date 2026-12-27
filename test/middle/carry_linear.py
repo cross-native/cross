@@ -135,6 +135,8 @@ boot = out / "start.s"
 boot.write_text(startup)
 run(mc, "--triple=" + triple, "--filetype=obj", boot, "-o", out / "start.o")
 runtime_cases = [("O2", ()), ("O3", ()), ("Os", ()), ("Oz", ())]
+if x86:
+    runtime_cases.append(("O2", ("-fno-machine-dce", "-fno-peephole2")))
 if arm:
     runtime_cases.append(("O2", ("-mno-crc",)))
 if native and "sse4_2" in Path("/proc/cpuinfo").read_text():
