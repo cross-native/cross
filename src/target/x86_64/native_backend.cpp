@@ -10939,6 +10939,30 @@ private:
     using LiteralKey = std::pair<unsigned, std::array<std::uint8_t, 32>>;
     std::map<LiteralKey, machine::Register> shuffle_literals_;
     std::unordered_set<std::uint32_t> local_packs_;
+    std::unordered_set<std::uint32_t> narrow_conversions_;
+
+    // A source vector cast can expose all 32 bits. Scalar conversion
+    // through a 64-bit register returns zero there for a NaN, whereas
+    // CVTTPS2DQ returns INT_MIN. The loop planner bounds finite inputs
+    // before forming a narrowing chain. Check that no other use can
+    // observe the high bits of that intermediate, even after CSE.
+    bool narrow_conversion(mir::ValueId id, const mir::UseLists& uses) const {
+        using I = mir::IntrinsicOperation;
+        const auto all = [&](mir::ValueId input, auto accept) {
+            const auto& users = uses.uses(input);
+            return !users.empty() && std::ranges::all_of(users, [&](const mir::ValueUse& use) {
+                if (!use.user) return false;
+                const auto& op = source_->values[use.user->value];
+                return op.kind == mir::ValueKind::Intrinsic && accept(op);
+            });
+        };
+        return all(id, [&](const auto& op) {
+            if (op.intrinsic == I::TruncateLanes || op.intrinsic == I::SaturateSignedToUnsigned) return true;
+            return op.intrinsic == I::SaturateSigned && all(op.id, [](const auto& narrow) {
+                return narrow.intrinsic == I::SaturateSignedToUnsigned;
+            });
+        });
+    }
 
     // AVX2 packs and unpacks within each 128-bit half. A matched pair
     // of single-use expressions between them needs no exchange of the
@@ -12032,7 +12056,10 @@ private:
                 type_bits(hir_, *hir_.type(input_type).element) == 32 &&
                 hir_.type(value.type).lanes == hir_.type(input_type).lanes &&
                 (value.cast == mir::CastOperation::SignedIntegerToFloat ||
-                 value.cast == mir::CastOperation::FloatToSignedInteger)) {
+                 narrow_conversions_.contains(value.id.value)) &&
+                !options_.floating_environment.traps &&
+                mir::exception_behavior(*source_, hir_, options_.floating_environment) ==
+                    floating::ExceptionBehavior::Ignore) {
                 using O = CostedVectorOperation;
                 const auto kind = value.cast == mir::CastOperation::SignedIntegerToFloat
                     ? O::SignedLanesToFloat : O::BoundedFloatToSigned;
@@ -26805,6 +26832,7 @@ private:
         if (!interfaces_placeable(source)) return std::nullopt;
         const auto& entity = hir_.function(source.source);
         local_packs_.clear();
+        narrow_conversions_.clear();
         std::optional<mir::UseLists> word_uses;
         std::unordered_set<std::uint32_t> word_loads;
         const auto unsupported_vector = std::find_if(
@@ -26812,6 +26840,10 @@ private:
             [&](const mir::ManagedValue& value) {
                 if (!is_vector(hir_, value.type)) return false;
                 const auto bits = type_bits(hir_, value.type);
+                if (value.kind == mir::ValueKind::Cast && value.cast == mir::CastOperation::FloatToSignedInteger) {
+                    if (!word_uses) word_uses.emplace(source);
+                    if (narrow_conversion(value.id, *word_uses)) narrow_conversions_.insert(value.id.value);
+                }
                 if (bits == 256 && value.kind == mir::ValueKind::Intrinsic && options_.machine_combine &&
                     value.intrinsic >= mir::IntrinsicOperation::TruncateLanes &&
                     value.intrinsic <= mir::IntrinsicOperation::RoundShiftNarrow) {

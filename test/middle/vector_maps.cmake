@@ -62,6 +62,17 @@ function(check_map symbol expect pattern)
     endif()
 endfunction()
 
+if(ARCH MATCHES "x86")
+    set(mode conversions)
+    execute_process(COMMAND "${CC}" ${target} -O2 -S "${CMAKE_CURRENT_LIST_DIR}/vector_casts.x"
+                    -o "${root}/casts.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${root}/casts.s" asm)
+    check_map(direct_words ON "cvttss2siq")
+    check_map(direct_words OFF "cvttps2dq")
+    check_map(strict_wide ON "cvtsi2ss")
+    check_map(strict_wide OFF "cvtdq2ps")
+endif()
+
 foreach(mode O2 O3 exact growth checks)
     set(flags -O2)
     if(mode STREQUAL "O3")
