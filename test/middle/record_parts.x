@@ -1,0 +1,110 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copies between parts of local records: every byte that something reads
+// later has to arrive, whichever side of a copy names the field.
+
+struct byte { u8 value; };
+struct nested { struct byte part; };
+struct holder { struct byte first; struct nested second; };
+struct half { u16 lo, hi; };
+struct halves { struct half a, b; };
+struct three { struct half v[3]; u32 tail; };
+struct pair { f32 x, y; };
+struct box { struct pair low, high; };
+union word { u64 w; struct halves h; };
+struct mixed { union word u; u32 k; };
+struct many { u8 m[72]; struct half last; };
+
+static struct holder holder = { { 1 }, { { 5 } } };
+static struct halves halves = { { 1, 2 }, { 3, 4 } };
+static struct three three = { { { 1, 2 }, { 3, 4 }, { 5, 6 } }, 7 };
+static struct box box = { { 1, 2 }, { 3, 4 } };
+static struct mixed mixed, other;
+static struct many many;
+static struct half half = { 9, 11 };
+
+[[noinline]] global u32 first_from_second() {
+    struct holder x = holder;
+    x.first = x.second.part;
+    return x.first.value;
+}
+
+[[noinline]] global u32 exchange() {
+    struct halves t = halves;
+    const struct half keep = t.a;
+    t.a = t.b;
+    t.b = keep;
+    return ((u32)t.a.lo << 16) | t.b.hi;
+}
+
+[[noinline]] global u32 shift_down() {
+    struct three t = three;
+    t.v[0] = t.v[1];
+    t.v[1] = t.v[2];
+    return ((u32)t.v[0].hi << 16) | t.v[1].lo;
+}
+
+[[noinline]] global f32 corner() {
+    struct box b = box;
+    b.low = b.high;
+    return b.low.y;
+}
+
+[[noinline]] global u32 in_a_loop(u32 n) {
+    struct three t = three;
+    struct halves s;
+    s.b = t.v[2];
+    s.a = s.b;
+    for (u32 i = 0; i < n; ++i) {
+        s.a.lo += s.b.hi;
+        t.v[0] = s.a;
+    }
+    return ((u32)t.v[0].lo << 16) | t.v[0].hi;
+}
+
+// One reader takes a field of the copied half, another the whole word.
+[[noinline]] global u64 across() {
+    const struct mixed m = mixed;
+    struct mixed n = other;
+    n.u.h.a = m.u.h.b;
+    return n.u.w + (u64)n.u.h.a.lo;
+}
+
+#define FOUR(x, i) r = r * 3 + x.m[i]; r = r * 3 + x.m[i + 1]; r = r * 3 + x.m[i + 2]; r = r * 3 + x.m[i + 3];
+#define HALF(x, i) FOUR(x, i) FOUR(x, i + 4) FOUR(x, i + 8) FOUR(x, i + 12) FOUR(x, i + 16) \
+                   FOUR(x, i + 20) FOUR(x, i + 24) FOUR(x, i + 28) FOUR(x, i + 32)
+
+// More fields than the compiler counts for one record. The last one is
+// read only in the final copy.
+[[noinline]] global u32 spread() {
+    const struct half a = half;
+    struct many b = many;
+    b.last = a;
+    const struct many c = b;
+    u32 r = a.lo;
+    HALF(b, 0)
+    HALF(c, 36)
+    return r * 3 + c.last.hi;
+}
+
+global i32 test_entry() {
+    if (first_from_second() != 5) return 1;
+    if (exchange() != 0x00030002) return 2;
+    if (shift_down() != 0x00040005) return 3;
+    if (corner() != 4) return 4;
+    if (in_a_loop(3) != 0x00170006) return 5;
+    mixed.u.h = halves;
+    other.u.h = (struct halves){ { 5, 6 }, { 7, 8 } };
+    union word expected;
+    expected.h = (struct halves){ { 3, 4 }, { 7, 8 } };
+    if (across() != expected.w + 3) return 6;
+    u32 sum = 9;
+    for (u32 i = 0; i < 72; ++i) {
+        many.m[i] = (u8)(i * 7 + 3);
+        sum = sum * 3 + many.m[i];
+    }
+    if (spread() != sum * 3 + 11) return 7;
+    return 0;
+}
+
+global i32 test_main() { return test_entry(); }

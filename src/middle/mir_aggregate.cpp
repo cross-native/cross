@@ -978,46 +978,56 @@ private:
                 local.written = local.written || store;
             }
         }
-        struct Flow { std::uint32_t from, to; std::int64_t distance; };
+        struct Side { std::uint32_t slot; std::uint64_t offset; };
+        struct Flow { Side from, to; std::uint64_t bytes; };
         std::vector<Flow> flows;
+        const auto side = [](const std::optional<MemoryAccess>& access) -> std::optional<Side> {
+            if (!access || access->address.base != MemoryAddress::Base::Slot || access->address.index ||
+                access->address.offset < 0) return std::nullopt;
+            return Side{access->address.id, static_cast<std::uint64_t>(access->address.offset)};
+        };
         for (const auto& candidate : copies) {
-            const auto source = analysis.access(function_.values[candidate.copy.load.value]);
+            const auto& load = function_.values[candidate.copy.load.value];
+            const auto source = analysis.access(load);
             if (!source || source->address.base != MemoryAddress::Base::Slot) continue;
+            const auto from = side(source);
             for (const auto store : candidate.copy.stores) {
-                const auto dest = analysis.access(function_.values[store.value]);
-                if (dest && dest->address.base == MemoryAddress::Base::Slot && !dest->address.index &&
-                    !source->address.index && locals[dest->address.id].splits)
-                    flows.push_back({source->address.id, dest->address.id,
-                                     source->address.offset - dest->address.offset});
+                const auto to = side(analysis.access(function_.values[store.value]));
+                if (from && to && locals[to->slot].splits)
+                    flows.push_back({*from, *to, module_.record(*module_.type(load.type).record).size});
                 else locals[source->address.id].whole = true;
             }
         }
-        // Records that share a copy share their units.
-        const auto share = [&](std::uint32_t from, std::uint32_t to, std::int64_t distance) {
+        // Both sides of a copy, which can be parts of one record, need the
+        // same units in the copied bytes. A field that reaches beyond them,
+        // or fields that nobody counts any more, need every one of the bytes.
+        const auto share = [&](const Side& from, const Side& to, std::uint64_t bytes) {
             bool changed = false;
-            auto& target = locals[to];
+            auto& target = locals[to.slot];
             const auto merge = [&](bool& mine, bool theirs) {
                 changed = changed || (theirs && !mine);
                 mine = mine || theirs;
             };
-            merge(target.written, locals[from].written);
-            merge(target.whole, locals[from].whole);
-            const auto size = module_.record(*module_.type(function_.slots[to].type).record).size;
-            for (const auto& source : locals[from].fields) {
-                const auto offset = static_cast<std::int64_t>(source.offset) + distance;
-                if (offset < 0 || static_cast<std::uint64_t>(offset) + source.bytes > size) continue;
-                auto field = source;
-                field.offset = static_cast<std::uint64_t>(offset);
+            merge(target.written, locals[from.slot].written);
+            merge(target.whole, locals[from.slot].whole || !locals[from.slot].splits);
+            const auto fields = locals[from.slot].fields;
+            for (auto field : fields) {
+                if (field.offset + field.bytes <= from.offset || field.offset >= from.offset + bytes) continue;
+                if (field.offset < from.offset || field.offset + field.bytes > from.offset + bytes) {
+                    merge(target.whole, true);
+                    continue;
+                }
+                field.offset = field.offset - from.offset + to.offset;
                 changed = add_field(target, field) || changed;
             }
             return changed;
         };
-        std::erase_if(flows, [&](const Flow& flow) { return flow.from == flow.to || !locals[flow.from].splits; });
+        std::erase_if(flows, [&](const Flow& flow) { return !locals[flow.from.slot].splits; });
         for (bool changed = true; changed;) {
             changed = false;
             for (const auto& flow : flows) {
-                changed = share(flow.to, flow.from, flow.distance) || changed;
-                changed = share(flow.from, flow.to, -flow.distance) || changed;
+                changed = share(flow.to, flow.from, flow.bytes) || changed;
+                changed = share(flow.from, flow.to, flow.bytes) || changed;
             }
         }
         return locals;
@@ -1041,7 +1051,11 @@ private:
             whole = whole || local.whole;
             const auto base = static_cast<std::uint64_t>(access->address.offset);
             for (auto field : local.fields) {
-                if (field.offset < base || field.offset - base + field.bytes > size) continue;
+                if (field.offset + field.bytes <= base || field.offset >= base + size) continue;
+                if (field.offset < base || field.offset + field.bytes > base + size) {
+                    whole = true;
+                    continue;
+                }
                 field.offset -= base;
                 fields.push_back(field);
             }

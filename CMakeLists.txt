@@ -18828,6 +18828,9 @@ if(BUILD_TESTING)
     native_choice_tests(load_choices load-choices -fno-tree-sink feature.branch)
     add_native_matrix_runtime(callback_types callback-types middle "middle;feature.abi;feature.optimization")
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
+    add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records")
+    add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records" Os)
+    add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records" -fno-tree-sra)
     # Without dead code elimination nothing else drops what a pass replaced.
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records"
         -fno-tree-dce -fno-tree-fre -fno-tree-cfg-cleanup -fno-tree-loop-rotate)
