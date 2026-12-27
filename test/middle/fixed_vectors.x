@@ -9,6 +9,15 @@ typedef u32 words [[vector_size(128)]];
 typedef u64 single [[vector_size(8)]];
 typedef u16 pair [[vector_size(4), aligned(1)]];
 
+typedef i64 quads [[vector_size(16)]];
+
+[[noinline]] static i64 shift(i64 n, u32 i) {
+    quads x = n;
+    x[1] = n + 4;
+    x = x >> 1;
+    return x[i];
+}
+
 static bytes a, b, d;
 static volatile words memory;
 static volatile pair small;
@@ -52,6 +61,7 @@ global i32 test_entry() {
     combine(&d, &a, &b);
     for (u32 i = 0; i < 32; ++i)
         if (d[i] != (i == 13 ? 0xa5 : 0xff)) return 6;
+    if (shift(-8, 1) != -2) return 7;
     return compute(3, 2);
 }
 

@@ -13781,6 +13781,10 @@ private:
                 }
                 const auto amount = splat_constant(instruction.uses[1]);
                 if (!amount) continue;
+                // The scalar qword fallback still reads the count vector.
+                if (instruction.opcode == Opcode::VshrS && vector_shape(instruction).element_bits == 64 &&
+                    (preferred_vector_width(options_) < 512 || instruction.defs.front().mode.bits < 512 ||
+                     !subtarget_.has_feature(Feature::Avx512f))) continue;
                 const auto source = instruction.uses.front();
                 const auto metadata = instruction.operands.back();
                 instruction.uses = {source};
