@@ -417,7 +417,7 @@ arithmetic by a copy requires a denormal-operand trap and `ignore`.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-feval-byte-limit=N` 0..1073741824 | 16777216 | Maximum bytes in one sequence or buffer. |
-| `-feval-calls` | on | Try ordinary calls at compile time. Skip weak calls and calls the [loader can replace](#sections-and-addresses). Required evaluation uses the visible definition even with this off. |
+| `-feval-calls` | on | Try ordinary calls at compile time. Skip weak calls and calls whose result or effects depend on definitions the [loader can replace](#sections-and-addresses), including their addresses. Required evaluation uses the visible definition even with this off. |
 | `-feval-depth-limit=N` 1..512 | 256 | Maximum call depth and expansion nesting. |
 | `-feval-memory-limit=N` 0..1073741824 | 67108864 | Maximum total bytes per evaluation. |
 | `-feval-opportunistic-step-limit=N` 1..18446744073709551615 | 100000 | Instruction limit for optional evaluation. At the smaller of the two step limits the computation stays in the program. |

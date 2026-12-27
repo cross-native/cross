@@ -14337,9 +14337,35 @@ private:
         work_->peak_depth = std::max(work_->peak_depth, depth_ + nested->peak_depth);
     }
 
+    bool may_interpose(Linkage linkage) const {
+        return resource_reporting_ == ResourceReporting::Speculative &&
+               program_.evaluation_layout.interpose_globals && linkage == Linkage::Global;
+    }
+
+    static bool default_visibility(const Attribute* visibility) {
+        return !visibility || visibility->arguments.size() != 1 ||
+               decode_string_literal(visibility->arguments.front()) == "default";
+    }
+
+    bool interposable(const ObjectDecl& object) const {
+        return may_interpose(object.linkage) &&
+               default_visibility(object_entity_attribute(program_, object, "visibility"));
+    }
+
+    bool interposable(const FunctionDecl& function) const {
+        return may_interpose(function.linkage) &&
+               default_visibility(function_entity_attribute(program_, function, "visibility"));
+    }
+
     // Evaluate an initializer in the object's own scope and without the
     // reader's invocation. A cycle through initializers is an error.
     EvaluationTask<const EvalValue*> constant_value_async(const ObjectDecl& object, SourceLocation location) {
+        // Required evaluation can already have cached the local initializer.
+        // A runtime read through a folded call must still see the linked object.
+        if (interposable(object)) {
+            fail(location, "the loader can replace constant object '" + object.name + "'");
+            co_return nullptr;
+        }
         if (constant_phase_ != program_.evaluation_phase) {
             constant_values_.clear();
             constant_phase_ = program_.evaluation_phase;
@@ -15970,10 +15996,11 @@ private:
     bool place_may_share(const AddressPlace& place) const {
         if (place_may_be_null(place)) return true;
         if (place.kind == AddressPlace::Kind::Object)
-            return object_entity_attribute(program_, *place.object, "alias") ||
+            return interposable(*place.object) ||
+                object_entity_attribute(program_, *place.object, "alias") ||
                 object_entity_attribute(program_, *place.object, "address");
         return place.kind == AddressPlace::Kind::Function &&
-            function_entity_attribute(program_, *place.function, "alias");
+            (interposable(*place.function) || function_entity_attribute(program_, *place.function, "alias"));
     }
 
     std::string place_name(const AddressPlace& place) const {
@@ -17439,12 +17466,7 @@ private:
         // A replaceable definition cannot predict the result or effects of
         // the linked call, even inside a wrapper with constant arguments.
         const auto replaceable = [&] {
-            if (function_entity_attribute(program_, *function, "weak")) return true;
-            if (!program_.evaluation_layout.interpose_globals ||
-                function->linkage != Linkage::Global) return false;
-            const auto* visibility = function_entity_attribute(program_, *function, "visibility");
-            return !visibility || visibility->arguments.size() != 1 ||
-                   decode_string_literal(visibility->arguments.front()) == "default";
+            return function_entity_attribute(program_, *function, "weak") || interposable(*function);
         };
         if (!function || (resource_reporting_ == ResourceReporting::Speculative && replaceable())) {
             fail(expression.location,
