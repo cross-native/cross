@@ -26560,7 +26560,7 @@ private:
         const auto add = [&](LoweringPass id, native::MachineStage stage,
                              std::string_view name, PassMethod method) {
             passes.add(
-                {{id}, stage, name},
+                {{id}, stage, name, id == LoweringPass::AllocateRegisters},
                 [this, method](machine::Function&) {
                     (this->*method)();
                     return true;
@@ -26727,7 +26727,7 @@ private:
         add(LoweringPass::FinalizeFrame, Stage::FrameFinalization,
             "finalize-frame", &MachineLowerer::finalize_frame);
         (void)passes.run(current_, native::MachinePrinter(
-                                       options_, machine_names(), hir_, diagnostics_));
+                                       options_, machine_names(), hir_, diagnostics_), diagnostics_, phi_instruction);
         source_ = nullptr;
         return std::move(current_);
     }

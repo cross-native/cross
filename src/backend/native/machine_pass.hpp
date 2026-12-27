@@ -47,6 +47,7 @@ struct MachinePassInfo {
     // A presentation-only spelling for traces and diagnostics. No pass is
     // selected or dispatched by this string.
     std::string_view name;
+    bool ends_ssa{};
 };
 
 using MachineFunctionPass = std::function<bool(machine::Function&)>;
@@ -65,11 +66,18 @@ public:
                        bool stage_ends) const = 0;
 };
 
+using PhiPredicate = bool (*)(const machine::Instruction&);
+
+[[nodiscard]] bool verify_machine_pass(const machine::Function& function,
+                                       PhiPredicate is_phi, bool ssa,
+                                       Diagnostics& diagnostics);
+
 class MachineFunctionPassManager {
 public:
     void add(MachinePassInfo info, MachineFunctionPass pass);
     [[nodiscard]] bool run(machine::Function& function,
-                           const MachinePassObserver& observer) const;
+                           const MachinePassObserver& observer,
+                           Diagnostics& diagnostics, PhiPredicate is_phi) const;
     [[nodiscard]] bool empty() const { return passes_.empty(); }
 
 private:

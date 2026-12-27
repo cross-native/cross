@@ -10142,6 +10142,7 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/codegen.py" $<TARGET_FILE:cross_cc>
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/codegen")
     set_tests_properties(cross_arm_codegen PROPERTIES SKIP_RETURN_CODE 77
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
         LABELS "arch.arm;isa.a32;endian.little;feature.codegen;feature.debug;feature.frame;check.runtime")
     add_test(NAME cross_arm_interop
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/interop.py" $<TARGET_FILE:cross_cc>

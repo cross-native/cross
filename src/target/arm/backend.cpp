@@ -279,7 +279,7 @@ void optimize(native::FunctionLowering& lowering) {
     manager.add(passes[6], [&](auto& f) {
         return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked && branch_flags(f);
     });
-    (void)manager.run(lowering.selected.function, lowering.printer);
+    (void)manager.run(lowering.selected.function, lowering.printer, lowering.diagnostics, phi);
 }
 
 native::InstructionConstraints constraints(const machine::Instruction& i) {

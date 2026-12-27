@@ -25900,7 +25900,7 @@ private:
             });
         passes.add(
             {{LoweringPass::AllocateRegisters}, Stage::RegisterAllocation,
-              "allocate-registers"},
+              "allocate-registers", true},
             [this](machine::Function& function) {
                 const auto allocated = allocate_scheduled_registers(function);
                 const auto preserved = preserve_call_registers(function);
@@ -26287,7 +26287,7 @@ private:
                 return bundle_fixed_delay_slots(function);
             });
         (void)passes.run(current_, native::MachinePrinter(
-                                       options_, machine_names(), hir_, diagnostics_));
+                                       options_, machine_names(), hir_, diagnostics_), diagnostics_, phi_instruction);
     }
 
     bool bundle_fixed_delay_slots(machine::Function& function) const {

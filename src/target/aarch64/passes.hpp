@@ -43,7 +43,8 @@ using ResultWidth = std::function<unsigned(hir::FunctionId)>;
 unsigned optimize_selected(machine::Function& function, const hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options,
                            const native::RegisterFile& file, const native::CallPreservation& own,
-                           const native::MachinePassObserver& observer, const ResultWidth& callee_width);
+                           const native::MachinePassObserver& observer, Diagnostics& diagnostics,
+                           const ResultWidth& callee_width);
 
 // Allow a fixed argument register to carry state returned on a back edge.
 void prefer_call_recurrences(machine::Function& function,

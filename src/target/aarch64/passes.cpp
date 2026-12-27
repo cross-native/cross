@@ -2724,7 +2724,8 @@ void prefer_call_recurrences(machine::Function& function,
 unsigned optimize_selected(machine::Function& function, const hir::Module& module,
                        const Subtarget& subtarget, const CompilerOptions& options,
                        const native::RegisterFile& file, const native::CallPreservation& own,
-                       const native::MachinePassObserver& observer, const ResultWidth& callee_width) {
+                       const native::MachinePassObserver& observer, Diagnostics& diagnostics,
+                       const ResultWidth& callee_width) {
     const auto count_colors = [&](std::size_t index) {
         return static_cast<unsigned>(std::ranges::count_if(file.classes[index].order,
             [&](const auto& candidate) { return !file.reserved.contains(candidate.first); }));
@@ -2828,7 +2829,8 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
         return options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
                options.register_allocation && schedule_values(target, subtarget, file, own);
     });
-    (void)passes.run(function, observer);
+    (void)passes.run(function, observer, diagnostics,
+                     [](const auto& op) { return op.opcode == Opcode::Phi; });
     return result_width;
 }
 

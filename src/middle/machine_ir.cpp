@@ -611,7 +611,7 @@ std::uint32_t place_frame_slots(Function& function,
     return end;
 }
 
-bool verify(const Function& function, Diagnostics& diagnostics) {
+bool verify_structure(const Function& function, Diagnostics& diagnostics) {
     bool ok = true;
     if (function.blocks.empty()) {
         return fail(diagnostics, function.location, "machine function has no blocks");
@@ -915,6 +915,11 @@ bool verify(const Function& function, Diagnostics& diagnostics) {
             }
         }
     }
+    return ok;
+}
+
+bool verify(const Function& function, Diagnostics& diagnostics) {
+    const bool ok = verify_structure(function, diagnostics);
     return verify_frame_program(function, diagnostics) && ok;
 }
 

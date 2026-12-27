@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "backend/native/machine_pass.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/partition.hpp"
 
@@ -76,6 +77,53 @@ machine::Function partition_fixture(const std::vector<std::vector<std::uint32_t>
         function.layout.push_back({id});
     }
     return function;
+}
+
+bool machine_pass_test() {
+    using namespace machine;
+    auto function = partition_fixture({{1, 2}, {3}, {3}, {}}, std::vector<sample::BlockCount>(4));
+    function.symbol = "diamond";
+    function.abi = {0};
+    function.virtual_registers.assign(3, i64);
+    function.virtual_register_classes.assign(3, VirtualRegisterClass::Integer);
+    function.virtual_register_assignments.resize(3);
+    function.rematerialized_immediates.resize(3);
+    for (auto& block : function.blocks) {
+        block.instructions.back().opcode = {};
+        block.instructions.erase(block.instructions.begin(), block.instructions.begin() + 2);
+    }
+    auto& left = function.blocks[1].instructions;
+    auto& right = function.blocks[2].instructions;
+    auto& join = function.blocks[3].instructions;
+    left.insert(left.begin(), target(1, {reg(0)}, {}));
+    right.insert(right.begin(), target(1, {reg(1)}, {}));
+    auto phi = target(2, {reg(2)}, {reg(0), reg(1)});
+    phi.operands = {BlockOperand{{1}}, RegisterOperand{reg(0)},
+                    BlockOperand{{2}}, RegisterOperand{reg(1)}};
+    join.insert(join.begin(), phi);
+    const auto check = [&](std::string_view expected) {
+        std::ostringstream text;
+        Diagnostics diagnostics(text);
+        const bool valid = native::verify_machine_pass(function,
+            [](const Instruction& op) { return op.opcode.value == 2; }, true, diagnostics);
+        return expect(valid == expected.empty() && text.str().find(expected) != std::string::npos,
+                      expected.empty() ? "valid machine phi" : expected);
+    };
+    bool ok = check("");
+    join.front().operands[2] = BlockOperand{{1}};
+    ok &= check("phi predecessor");
+    join.front() = phi;
+    std::swap(join.front().operands[0], join.front().operands[2]);
+    ok &= check("does not dominate");
+    join.front() = phi;
+    function.virtual_register_classes[1] = VirtualRegisterClass::Floating;
+    ok &= check("width or class");
+    function.virtual_register_classes[1] = VirtualRegisterClass::Integer;
+    right.insert(right.begin(), target(1, {}, {reg(1)}));
+    ok &= check("does not dominate");
+    right.erase(right.begin() + 1);
+    ok &= check("has no definition");
+    return ok;
 }
 
 bool cold_partition_test() {
@@ -1278,6 +1326,7 @@ bool tail_return_test() {
 
 int main() {
     bool ok = true;
+    ok &= machine_pass_test();
     ok &= cold_partition_test();
     ok &= loop_constant_pressure_test();
     ok &= physical_copy_test();

@@ -853,6 +853,9 @@ struct FrameColorShape {
 // it emits one or more errors into `diagnostics`.
 bool verify(const Module& module, Diagnostics& diagnostics);
 bool verify(const Function& function, Diagnostics& diagnostics);
+// During lowering, frame regions still have PHIs whose accesses belong
+// to the incoming edges. Check the frame program after edge lowering.
+bool verify_structure(const Function& function, Diagnostics& diagnostics);
 
 [[nodiscard]] Instruction frame_instruction(TargetOpcodeId opcode,
                                              FrameEffect effect,

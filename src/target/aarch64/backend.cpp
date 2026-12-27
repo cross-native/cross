@@ -160,7 +160,7 @@ protected:
         auto& file = lowering.file;
         const auto& own = lowering.own;
         const auto result_width = optimize_selected(function.function, hir_module, subtarget, options,
-            file, own, lowering.printer, lowering.callee_width);
+            file, own, lowering.printer, local, lowering.callee_width);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || entity.naked;
         policy.track_fixed_operands = entity.naked;

@@ -897,7 +897,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
         return options.schedule_insns && options.register_allocation && !lowering.entity.naked &&
                options.optimize_for == OptimizationGoal::Speed && schedule_values(lowering);
     });
-    (void)passes.run(function, lowering.printer);
+    (void)passes.run(function, lowering.printer, lowering.diagnostics, phi);
     if (!function.jump_tables.empty()) lower_table_addresses(function, options.position_independent);
 
     // A zero RA field substitutes zero for r0. Constrain only that input.
