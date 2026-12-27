@@ -2671,7 +2671,7 @@ private:
                 cqto.uses = {low};
                 cqto.defs = {high};
             } else {
-                wide_form(Op::SimdXorl, {r(view(high, 32))}, r(view(high, 32)), true);
+                zero_word(high);
             }
         }
         store_integer_pair(target, low, high);
@@ -4184,6 +4184,11 @@ private:
         auto& inst = vex ? form(op, {r(reg), r(reg)}, r(reg))
                          : form(op, {r(reg)}, r(reg));
         inst.uses.clear();
+    }
+    void zero_word(Reg reg) {
+        // XOR with itself defines the whole GPR without reading it.
+        zero(Op::SimdXorl, view(reg, 32), false);
+        code_.back().defs.push_back(flags());
     }
     void all_ones(Reg reg, bool vex) {
         zero(vex ? Op::SimdVpcmpeqd : Op::SimdPcmpeqd, reg, vex);
@@ -6864,7 +6869,7 @@ private:
         // Accumulate the quotient there; a remainder needs no quotient bits.
         const bool word_divide = selects_digit_division(subtarget_, options_);
         std::optional<unsigned> divided;
-        wide_form(Op::SimdXorl, {r(view(rdx, 32))}, r(view(rdx, 32)), true);
+        zero_word(rdx);
         if (word_divide) {
             divided = new_label();
             const auto wide = new_label();
@@ -6892,16 +6897,16 @@ private:
             if (quotient) form(Op::SimdMovq, {r(rax)}, r(r8));
             if (remainder) {
                 form(Op::SimdMovq, {r(rdx)}, r(rax));
-                wide_form(Op::SimdXorl, {r(view(rdx, 32))}, r(view(rdx, 32)), true);
+                zero_word(rdx);
             }
             if (single_word) return;
             jump(*divided);
             place_label(wide);
             // A two-word divisor exceeds the first numerator word. Start
             // with that word as remainder and consume only the low 64 bits.
-            wide_form(Op::SimdXorl, {r(view(r9, 32))}, r(view(r9, 32)), true);
+            zero_word(r9);
         } else {
-            wide_form(Op::SimdXorl, {r(view(rax, 32))}, r(view(rax, 32)), true);
+            zero_word(rax);
         }
         wide_form(Op::SimdMovl, {imm(word_divide ? 64 : 128)}, r(ecx));
         const auto loop = new_label();

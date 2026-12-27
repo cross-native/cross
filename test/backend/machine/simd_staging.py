@@ -49,6 +49,16 @@ else:
     forms += ("movss.frame.load", "movss.frame.store", "unpcklpd")
     if args.isa != "sse2":
         forms += ("vextractps.address",)
+
+
+def check_result(mode, obj):
+    if not missing_features:
+        exe = args.output / mode
+        run(args.host, "-no-pie", "-O2", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
+            fixture / f"{stem}.cpp", obj, "-o", exe)
+        run(exe)
+
+
 for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
     obj = args.output / f"{mode}.o"
     dump = run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
@@ -89,11 +99,17 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
         assert "x86.simd.cmpl.address" in dump, dump
         if args.isa == "avx2":
             assert re.search(r"x86\.flags\.backedge\.(eq|ult)", dump), dump
-    if not missing_features:
-        exe = args.output / mode
-        run(args.host, "-no-pie", "-O2", f"-DTEST_MS_ABI={int(args.abi == 'ms_abi')}",
-            fixture / f"{stem}.cpp", obj, "-o", exe)
-        run(exe)
+    check_result(mode, obj)
+
+if compound and args.isa == "sse2" and args.abi == "sysv_abi":
+    # A division starts by clearing its scratch registers. Their old
+    # contents need not survive address expansion or a preceding store.
+    for flag in ("tree-copy-prop", "tree-fre"):
+        obj = args.output / f"{flag}.o"
+        run(args.cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={args.abi}",
+            "-O0", f"-f{flag}", "-fcheck-machine-writes", "-c", fixture / f"{stem}.x", "-o", obj)
+        check_result(flag, obj)
+
 if missing_features:
     print(f"Compiled and assembled explicit {args.isa} forms. Host runtime lacks {sorted(missing_features)}.")
     raise SystemExit(77)
