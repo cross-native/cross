@@ -10294,7 +10294,7 @@ private:
                     if (preserved &&
                         std::ranges::find(saved, save_register_identity({unit})) == saved.end())
                         return true;
-                    if (exact && !preserved && !written.contains(unit) &&
+                    if (exact && !preserved && !written.contains(color.first) &&
                         !emitter_scratch(unit)) return true;
                 }
                 return false;
@@ -23327,14 +23327,12 @@ private:
                 bool allowed = true;
                 for (unsigned i = 0; i < candidate.count; ++i) {
                     const auto unit = static_cast<std::uint32_t>(candidate.first + i);
-                    if (own.preserved_bits[unit]) {
-                        preserves = true;
-                        if (!saved.contains(save_register_identity({unit}).value)) allowed = false;
-                    } else if (exact && !changed.contains(unit)) {
-                        allowed = false;
-                    }
+                    if (!own.preserved_bits[unit]) continue;
+                    preserves = true;
+                    if (!saved.contains(save_register_identity({unit}).value)) allowed = false;
                 }
-                if (!allowed) continue;
+                // The changed set names a pair by its even register.
+                if (!allowed || (exact && !preserves && !changed.contains(candidate.first))) continue;
                 if (preserves) {
                     state.file.insert_units(state.preserved, candidate);
                 }
