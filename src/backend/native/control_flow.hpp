@@ -6,6 +6,10 @@
 
 namespace cross::native {
 
+// Names every block by its position in the function, as passes that index
+// blocks by ID expect, and finds the predecessors again.
+void number_blocks(machine::Function& function);
+
 // Passes over the blocks of an allocated function whose branches test the
 // result of a comparison right before them.
 

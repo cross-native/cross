@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/atomic.hpp"
 
+#include "backend/native/control_flow.hpp"
 #include "target/aarch64/machine.hpp"
 
 #include <algorithm>
@@ -385,13 +386,7 @@ void expand_atomics(machine::Function& function, const Subtarget& subtarget,
         function.blocks.push_back(std::move(done));
         changed = true;
     }
-    if (!changed) return;
-    for (auto& block : function.blocks) block.predecessors.clear();
-    for (const auto& block : function.blocks) for (auto target : block.successors) {
-        const auto successor = std::find_if(function.blocks.begin(), function.blocks.end(),
-            [&](const Block& value) { return value.id == target; });
-        successor->predecessors.push_back(block.id);
-    }
+    if (changed) native::number_blocks(function);
 }
 
 } // namespace cross::aarch64

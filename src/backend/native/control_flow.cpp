@@ -11,6 +11,46 @@ namespace cross::native {
 
 using machine::Instruction;
 
+// Names every block names[id], its position in the function. Removed blocks
+// lead to the block that replaces them.
+static void rename_blocks(machine::Function& function, const std::vector<std::uint32_t>& names) {
+    const auto rename = [&](machine::BlockId& id) { id.value = names[id.value]; };
+    for (auto& block : function.blocks) {
+        rename(block.id);
+        std::ranges::for_each(block.successors, rename);
+        block.predecessors.clear();
+        for (auto& instruction : block.instructions) {
+            for (auto& operand : instruction.operands) {
+                if (auto* target = std::get_if<machine::BlockOperand>(&operand)) rename(target->target);
+            }
+        }
+    }
+    for (const auto& block : function.blocks) {
+        for (const auto successor : block.successors) {
+            function.blocks[successor.value].predecessors.push_back(block.id);
+        }
+    }
+    std::ranges::for_each(function.layout, rename);
+    for (auto& label : function.labels) rename(label.block);
+    for (auto& table : function.jump_tables) {
+        std::ranges::for_each(table.entries, rename);
+        rename(table.fallback);
+    }
+    rename(function.entry);
+    if (function.frame.prologue_block) rename(*function.frame.prologue_block);
+    std::ranges::for_each(function.frame.other_prologues, rename);
+    std::ranges::for_each(function.frame.early_epilogues, rename);
+}
+
+void number_blocks(machine::Function& function) {
+    std::uint32_t limit = 0;
+    for (const auto& block : function.blocks) limit = std::max(limit, block.id.value + 1U);
+    std::vector<std::uint32_t> names(limit);
+    std::uint32_t next = 0;
+    for (const auto& block : function.blocks) names[block.id.value] = next++;
+    rename_blocks(function, names);
+}
+
 bool thread_jumps(machine::Function& function) {
     const auto count = function.blocks.size();
     std::uint32_t limit = 0;
@@ -57,48 +97,15 @@ bool thread_jumps(machine::Function& function) {
     for (std::uint32_t id = 0; id < limit; ++id) {
         removed[id] = forward[id].has_value() && resolve(id) != id;
     }
-    std::vector<std::uint32_t> renumbered(limit);
+    std::erase_if(function.blocks, [&](const machine::Block& block) { return removed[block.id.value]; });
+    std::erase_if(function.layout, [&](machine::BlockId id) { return removed[id.value]; });
+    std::vector<std::uint32_t> names(limit);
     std::uint32_t next = 0;
-    for (const auto& block : function.blocks) {
-        if (!removed[block.id.value]) renumbered[block.id.value] = next++;
+    for (const auto& block : function.blocks) names[block.id.value] = next++;
+    for (std::uint32_t id = 0; id < limit; ++id) {
+        if (removed[id]) names[id] = names[resolve(id)];
     }
-    const auto rename = [&](machine::BlockId id) { return machine::BlockId{renumbered[resolve(id.value)]}; };
-    std::vector<machine::Block> blocks;
-    blocks.reserve(next);
-    for (auto& block : function.blocks) {
-        if (removed[block.id.value]) continue;
-        block.id = rename(block.id);
-        for (auto& successor : block.successors) successor = rename(successor);
-        block.predecessors.clear();
-        for (auto& instruction : block.instructions) {
-            for (auto& operand : instruction.operands) {
-                if (auto* target = std::get_if<machine::BlockOperand>(&operand)) {
-                    target->target = rename(target->target);
-                }
-            }
-        }
-        blocks.push_back(std::move(block));
-    }
-    for (const auto& block : blocks) {
-        for (const auto successor : block.successors) {
-            blocks[successor.value].predecessors.push_back(block.id);
-        }
-    }
-    std::vector<machine::BlockId> layout;
-    for (const auto id : function.layout) {
-        if (!removed[id.value]) layout.push_back(rename(id));
-    }
-    for (auto& label : function.labels) label.block = rename(label.block);
-    for (auto& table : function.jump_tables) {
-        for (auto& entry : table.entries) entry = rename(entry);
-        table.fallback = rename(table.fallback);
-    }
-    function.entry = rename(function.entry);
-    if (function.frame.prologue_block) function.frame.prologue_block = rename(*function.frame.prologue_block);
-    for (auto& id : function.frame.other_prologues) id = rename(id);
-    for (auto& id : function.frame.early_epilogues) id = rename(id);
-    function.blocks = std::move(blocks);
-    function.layout = std::move(layout);
+    rename_blocks(function, names);
     return true;
 }
 

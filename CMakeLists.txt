@@ -8879,6 +8879,15 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.aarch64;backend.native;feature.codegen;feature.atomic;endian.little;opt.${runtime_level}")
         endforeach()
     endforeach()
+    # The allocator sees the blocks of an expanded atomic beside values that
+    # nothing reads.
+    add_test(NAME cross_aarch64_atomics_unread
+        COMMAND $<TARGET_FILE:cross_cc> -target aarch64-unknown-linux-gnu -S -O2
+                -fno-tree-dce -fno-tree-copy-prop
+                "${CMAKE_SOURCE_DIR}/test/backend/native/atomic/runtime.x"
+                -o "${CMAKE_CURRENT_BINARY_DIR}/atomics-unread.s")
+    set_tests_properties(cross_aarch64_atomics_unread PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.atomic;endian.little;opt.O2")
     foreach(level O0 O2)
         foreach(lse 0 1)
             add_test(NAME cross_aarch64_codegen_atomic_wide_${level}_lse${lse}
