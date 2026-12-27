@@ -27334,6 +27334,39 @@ std::optional<std::vector<std::size_t>> sibling_stack_stores(
     return stores;
 }
 
+// The return behind the call at `position` if the code between them only
+// carries the call's results, and the return reads each where the call left it.
+std::optional<std::size_t> result_return(const machine::Function& function,
+                                         const std::vector<machine::Instruction>& code, std::size_t position) {
+    std::unordered_map<std::size_t, std::size_t> origin;
+    for (const auto& def : code[position].defs) {
+        if (def.kind != machine::RegisterKind::Physical) return std::nullopt;
+        origin[def.id] = def.id;
+    }
+    for (auto at = position + 1; !origin.empty() && at < code.size(); ++at) {
+        const auto& step = code[at];
+        if (step.kind == machine::InstructionKind::Return) {
+            const bool same = step.uses.size() == code[position].defs.size() &&
+                std::ranges::all_of(step.uses, [&](machine::Register reg) {
+                    const auto unit = register_unit(function, reg);
+                    const auto found = unit ? origin.find(*unit) : origin.end();
+                    return found != origin.end() && found->first == found->second;
+                });
+            return same ? std::optional{at} : std::nullopt;
+        }
+        if (step.opcode == Opcode::IntrinsicNoop || step.opcode == Opcode::LifetimeEnd) continue;
+        if ((step.kind != machine::InstructionKind::Copy && step.opcode != Opcode::Reinterpret &&
+             step.opcode != Opcode::Freinterpret) || step.defs.size() != 1 || step.uses.size() != 1) return std::nullopt;
+        const auto to = register_unit(function, step.defs.front());
+        const auto from = register_unit(function, step.uses.front());
+        const auto found = from ? origin.find(*from) : origin.end();
+        if (!to || found == origin.end()) return std::nullopt;
+        const auto source = found->second;
+        origin[*to] = source;
+    }
+    return std::nullopt;
+}
+
 // Why the call at `position` of `code` cannot leave as a tail call, if it
 // cannot.
 std::string_view tail_call_failure(
@@ -27372,15 +27405,17 @@ std::string_view tail_call_failure(
         code[next + 1].uses.front() == code[next].defs.front()) {
         ++next;
     }
+    const auto returned = result_return(function, code, position);
+    if (returned) next = *returned;
     if (next >= code.size()) {
         return "the call is indirect or is not immediately returned";
     }
     const auto& result = code[next];
-    const bool forwarded = result_value && result.uses.size() == 1 &&
+    const bool forwarded = returned || (result_value && result.uses.size() == 1 &&
         (same_storage(function, *result_value, result.uses.front()) ||
          (next > position + 1 && fixed_register_copy(code[next - 1]) &&
           code[next - 1].uses.front() == *result_value &&
-          code[next - 1].defs.front() == result.uses.front()));
+          code[next - 1].defs.front() == result.uses.front())));
     if (options.code_model == CodeModel::Large) {
         return "the large code model requires an indirect transfer";
     }
@@ -27507,8 +27542,7 @@ std::string_view tail_call_failure(
     } else if (callee_void) {
         return "caller and callee results differ";
     } else {
-        if (caller.result_type != callee.result_type ||
-            call.defs.size() != 1 || result.uses.size() != 1 || !forwarded) {
+        if (caller.result_type != callee.result_type || !forwarded) {
             return "the result is not forwarded unchanged";
         }
         const auto* caller_result = caller_plan && caller_plan->result
@@ -27523,39 +27557,35 @@ std::string_view tail_call_failure(
             !*callee_result || caller_result->indirect ||
             callee_result->indirect || caller_result->stack_size != 0 ||
             callee_result->stack_size != 0 ||
-            caller_result->pieces.size() != 1 ||
-            callee_result->pieces.size() != 1 ||
-            caller_result->pieces.front().location.kind !=
-                LocationKind::Register ||
-            callee_result->pieces.front().location.kind !=
-                LocationKind::Register) {
-            return "the result does not use one direct register piece";
+            caller_result->pieces.size() != callee_result->pieces.size() ||
+            (caller_result->pieces.size() != 1 && !returned)) {
+            return "the result does not use the same register pieces";
         }
-        const auto* caller_view = find_register_view(
-            caller_result->pieces.front().location.reg);
-        const auto* callee_view = find_register_view(
-            callee_result->pieces.front().location.reg);
-        if (!caller_view || !callee_view ||
-            caller_view->storage_id != callee_view->storage_id ||
-            caller_view->bit_offset != callee_view->bit_offset ||
-            caller_result->pieces.front().value_bit_offset !=
-                callee_result->pieces.front().value_bit_offset ||
-            caller_result->pieces.front().value_bits !=
-                callee_result->pieces.front().value_bits ||
-            caller_result->pieces.front().carrier_bits !=
-                callee_result->pieces.front().carrier_bits ||
-            caller_result->pieces.front().extension !=
-                callee_result->pieces.front().extension ||
-            caller_result->pieces.front().promotion !=
-                callee_result->pieces.front().promotion) {
-            return "caller and callee result registers are incompatible";
+        for (std::size_t index = 0; index < caller_result->pieces.size(); ++index) {
+            const auto& mine = caller_result->pieces[index];
+            const auto& theirs = callee_result->pieces[index];
+            const auto* caller_view = mine.location.kind == LocationKind::Register
+                ? find_register_view(mine.location.reg) : nullptr;
+            const auto* callee_view = theirs.location.kind == LocationKind::Register
+                ? find_register_view(theirs.location.reg) : nullptr;
+            if (!caller_view || !callee_view || caller_view->storage_id != callee_view->storage_id ||
+                caller_view->bit_offset != callee_view->bit_offset ||
+                mine.value_bit_offset != theirs.value_bit_offset || mine.value_bits != theirs.value_bits ||
+                mine.carrier_bits != theirs.carrier_bits || mine.extension != theirs.extension ||
+                mine.promotion != theirs.promotion) {
+                return "caller and callee result registers are incompatible";
+            }
         }
     }
 
     const auto& locations = callee_plan
         ? callee_plan->call.arguments : callee_stable->call.arguments;
-    if (locations.size() != call.call_argument_types.size() ||
-        call.operands.size() != locations.size() + 1U) {
+    const auto pieces = [&](std::size_t index) -> std::size_t {
+        return call.call_argument_pieces.empty() ? 1U : call.call_argument_pieces[index];
+    };
+    std::size_t operands = 1;
+    for (std::size_t index = 0; index < call.call_argument_types.size(); ++index) operands += pieces(index);
+    if (locations.size() != call.call_argument_types.size() || call.operands.size() != operands) {
         return "call operands disagree with the callee ABI layout";
     }
     std::unordered_set<std::uint32_t> restored;
@@ -27563,15 +27593,32 @@ std::string_view tail_call_failure(
         restored.insert(physical.value);
     }
     std::vector<std::uint64_t> incoming_offsets;
+    std::size_t next_operand = 1;
     for (std::size_t index = 0; index < locations.size(); ++index) {
-        const auto& operand = call.operands[index + 1];
+        const auto first = std::exchange(next_operand, next_operand + pieces(index));
+        const auto& location = locations[index];
+        // Selection has placed the pieces of a floating value or a record.
+        if (call.fixed_arguments && !location.indirect && location.pieces.size() == pieces(index) &&
+            std::ranges::all_of(location.pieces, [](const auto& piece) {
+                return piece.location.kind == LocationKind::Register;
+            })) {
+            for (std::size_t part = 0; part < location.pieces.size(); ++part) {
+                const auto* source = std::get_if<machine::RegisterOperand>(&call.operands[first + part]);
+                const auto* endpoint = find_register_view(location.pieces[part].location.reg);
+                if (!source || !endpoint || endpoint->register_class == RegisterClass::x87 ||
+                    source->value != machine::Register::physical_register({endpoint->storage_id}, source->value.mode) ||
+                    restored.contains(endpoint->storage_id))
+                    return "a tail argument endpoint conflicts with caller restoration";
+            }
+            continue;
+        }
+        const auto& operand = call.operands[first];
         const auto* source = std::get_if<machine::RegisterOperand>(&operand);
         const auto type = call.call_argument_types[index];
         // A register output argument is the caller's own transport
         // pointer; an output cell of this frame never reaches here.
         const bool reference = index < callee.parameters.size() &&
             callee.parameters[index].mode != ParameterMode::In;
-        const auto& location = locations[index];
         if ((!reference && (is_aggregate(module, type) ||
                             is_vector(module, type) || is_floating(module, type))) ||
             location.indirect || location.pieces.size() != 1) {

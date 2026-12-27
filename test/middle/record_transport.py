@@ -21,17 +21,27 @@ FRAME = {
 }
 
 
-def framed(*flags):
+def matching(pattern, *flags):
+    """The functions with a line that matches."""
     text = subprocess.check_output([cc, "-S", "-O2", *FLAGS[arch], *flags, source, "-o", "-"], text=True)
     found, name = set(), None
     for line in text.splitlines():
         if label := re.match(r"([a-z]\w*):", line):
             name = label[1]
-        elif re.search(FRAME[arch], line):
+        elif re.search(pattern, line):
             found.add(name)
     return found
+
+
+def framed(*flags):
+    return matching(FRAME[arch], *flags)
 
 
 KEPT = {"memory_quad", "memory_vector", "pass_on", "same", "second", "keep"}
 assert not KEPT & framed(), framed()
 assert KEPT & framed("-fno-tree-sra")
+
+# A result in the same registers leaves through a jump.
+if arch != "mips":
+    jumps = matching(r"\t(?:jmp\t|b )_*scale(?:@PLT)?$")
+    assert {"pass_on", "pass_twice"} <= jumps, jumps
