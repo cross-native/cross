@@ -704,7 +704,7 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.wide-digit-division", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,
-         "divide integers wider than registers by digits with hardware division"},
+         "use hardware divide or leading zero counts for wide division"},
         {"f.expensive-optimizations", {}, OptionValueKind::Boolean, false,
          {}, 0, 0, OptionCategory::Optimization, true,
          OptionImplementation::Implemented,

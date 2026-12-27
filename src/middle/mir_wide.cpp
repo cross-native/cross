@@ -1367,18 +1367,39 @@ private:
                 {result_phi(true, false), result_phi(true, true)}};
     }
 
-    // Restoring division of unsigned values, one quotient bit per pass of a
-    // loop of its own block: the dividend shifts left into the remainder,
-    // which keeps the divisor subtracted when it fits, and the freed low
-    // bits of the dividend collect the quotient.
+    // Restoring division of unsigned values, one quotient bit per pass.
+    // The full loop shifts dividend bits into the remainder. With leading
+    // zero counts we can shift an aligned divisor down the dividend instead.
     std::pair<Pair, Pair> divide_loop(Pair dividend, Pair divisor, bool try_word) {
         const auto head = block_;
         const auto entry_effect = effect_;
         const BlockId loop{static_cast<std::uint32_t>(function_.blocks.size())};
         const BlockId after{loop.value + 1};
         const auto location = location_;
-        const auto count_start = constant(u32_, UInt128{2 * half_bits_});
+        auto count_start = constant(u32_, UInt128{2 * half_bits_});
         const auto zero_value = zero();
+        IntegerOperationCostQuery word{half_bits_, false};
+        word.native_only = true;
+        const bool normalize = options_.wide_digit_division &&
+            options_.optimize_for != OptimizationGoal::MinimumSize &&
+            half_bits_ == subtarget_.selected_integer_bits() &&
+            !subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, word) &&
+            subtarget_.bit_operation_cost(CostedBitOperation::CountLeadingZeros, half_bits_);
+        // With no word divide, align the top bits and shift the divisor
+        // down instead. Only the possible quotient bits need a trial.
+        // A zero divisor retains the full count and the all-ones quotient.
+        if (normalize) {
+            const auto a = leading_zeros(dividend);
+            const auto b = leading_zeros(divisor);
+            const auto delta = binary(BinaryOperation::Subtract, u32_, b, a);
+            const auto smaller = compare(BinaryOperation::UnsignedLess, b, a);
+            const auto amount = select(smaller, constant(u32_, UInt128{}), delta);
+            const auto empty = compare(BinaryOperation::Equal, b, count_start);
+            const auto distance = select(empty, constant(u32_, UInt128{2 * half_bits_ - 1}), amount);
+            count_start = binary(BinaryOperation::Add, u32_, distance, constant(u32_, UInt128{1}));
+            divisor = shift_variable(BinaryOperation::ShiftLeft, divisor,
+                                     cast(CastOperation::ZeroExtend, half_, distance));
+        }
         // A zero divisor still goes through the original loop.
         std::optional<ValueId> narrow;
         if (try_word) {
@@ -1447,32 +1468,39 @@ private:
             return add(std::move(value));
         };
         const auto count = phi(u32_, count_start);
-        const Pair q{phi(half_, dividend.low), phi(half_, dividend.high)};
-        const Pair r{phi(half_, zero_value), phi(half_, zero_value)};
+        const auto pair_phi = [&](Pair x) { return Pair{phi(half_, x.low), phi(half_, x.high)}; };
+        const Pair zeros{zero_value, zero_value};
+        const auto q = pair_phi(normalize ? zeros : dividend);
+        const auto r = pair_phi(normalize ? dividend : zeros);
+        const auto d = normalize ? pair_phi(divisor) : divisor;
         const auto top = half_bits_ - 1;
-        const auto rest_low = shifted(BinaryOperation::ShiftLeft, r.low, 1);
-        const auto rest_low_carry = shifted(BinaryOperation::ShiftRightLogical, q.high, top);
-        const auto next_rest_low = binary(BinaryOperation::BitOr, half_, rest_low, rest_low_carry);
-        const auto rest_high = shifted(BinaryOperation::ShiftLeft, r.high, 1);
-        const auto rest_high_carry = shifted(BinaryOperation::ShiftRightLogical, r.low, top);
-        const Pair shifted_rest{next_rest_low,
-            binary(BinaryOperation::BitOr, half_, rest_high, rest_high_carry)};
+        auto trial = r;
+        if (!normalize) {
+            const auto low = shifted(BinaryOperation::ShiftLeft, r.low, 1);
+            const auto carry = shifted(BinaryOperation::ShiftRightLogical, q.high, top);
+            trial.low = binary(BinaryOperation::BitOr, half_, low, carry);
+            const auto high = shifted(BinaryOperation::ShiftLeft, r.high, 1);
+            const auto upper = shifted(BinaryOperation::ShiftRightLogical, r.low, top);
+            trial.high = binary(BinaryOperation::BitOr, half_, high, upper);
+        }
         const auto quotient_low = shifted(BinaryOperation::ShiftLeft, q.low, 1);
         const auto quotient_high = shifted(BinaryOperation::ShiftLeft, q.high, 1);
         const auto quotient_carry = shifted(BinaryOperation::ShiftRightLogical, q.low, top);
         const Pair shifted_quotient{quotient_low,
             binary(BinaryOperation::BitOr, half_, quotient_high, quotient_carry)};
-        const auto high_greater = compare(BinaryOperation::UnsignedGreater, shifted_rest.high, divisor.high);
-        const auto high_equal = compare(BinaryOperation::Equal, shifted_rest.high, divisor.high);
-        const auto low_fits = compare(BinaryOperation::UnsignedGreaterEqual, shifted_rest.low, divisor.low);
-        const auto tied = binary(BinaryOperation::BitAnd, bool_, high_equal, low_fits);
-        const auto fits = binary(BinaryOperation::BitOr, bool_, high_greater, tied);
-        // The divisor, or zero when it does not fit, is subtracted without a
-        // branch or select.
+        const auto fits = compared(BinaryOperation::UnsignedGreaterEqual, trial, d);
         const auto bit = flag(fits);
-        const auto mask = unary(UnaryOperation::Negate, half_, bit);
-        const auto next_rest = difference(
-            shifted_rest, bitwise(BinaryOperation::BitAnd, divisor, Pair{mask, mask}));
+        // Subtract the divisor, or zero when it does not fit.
+        Pair next_rest;
+        if (normalize) {
+            next_rest = choose(fits, difference(trial, d), trial);
+            const auto next = shift_constant(BinaryOperation::ShiftRightLogical, d, 1);
+            function_.values[d.low.value].incoming.push_back({loop, next.low});
+            function_.values[d.high.value].incoming.push_back({loop, next.high});
+        } else {
+            const auto mask = unary(UnaryOperation::Negate, half_, bit);
+            next_rest = difference(trial, bitwise(BinaryOperation::BitAnd, d, Pair{mask, mask}));
+        }
         const Pair next_quotient{
             binary(BinaryOperation::BitOr, half_, shifted_quotient.low, bit),
             shifted_quotient.high};

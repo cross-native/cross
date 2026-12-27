@@ -78,6 +78,11 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             pair = text.split("pick:")[1].split(".size")[0]
             assert pair.count("\tcmp ") + pair.count("\ttst ") == 1
             assert "\tbeq " not in pair and "\tbne " not in pair
+            check(target, cpu, source / "division.x", level)
+            body = (work / "plain.s").read_text().split("check_pair:")[1].split(".size")[0]
+            assert ("\tclz " in body) == (target != "arm")
+            check(target, cpu, source / "division.x", level, ("-fno-wide-digit-division",))
+            assert "\tclz " not in (work / "plain.s").read_text()
             check(target, cpu, source / "products.x", level)
             text = (work / "plain.s").read_text()
             assert "\tumull " in text and "\tsmull " in text

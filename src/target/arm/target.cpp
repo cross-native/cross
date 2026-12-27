@@ -110,6 +110,12 @@ TargetInfo make_target() {
     result.select_pair_arithmetic = true;
     result.cost_model.cheaper_zero_branch = true;
     result.cost_model.integer_operation = integer_operation;
+    result.cost_model.bit_operation = [](const Subtarget& cpu, CostedBitOperation op, unsigned bits) {
+        std::vector<InstructionCostId> path;
+        if (op == CostedBitOperation::CountLeadingZeros && bits == 32 && cpu.has_feature("v5te"))
+            path.push_back(*find_instruction_cost(cpu.target(), "clz"));
+        return path;
+    };
     result.cost_model.base_displacement = [](std::uint64_t bytes, std::int64_t n) {
         if (bytes == 8) return n >= -1020 && n <= 1020 && n % 4 == 0;
         const auto limit = bytes == 2 ? 255 : 4095;
