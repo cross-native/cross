@@ -575,7 +575,7 @@ Zero for either prevents cloning.
 | `-ftree-reassoc` | O2 O3 Os Oz | Regroup integer expressions to expose constants or independent work. Signed wrapping uses `-fwrapv`. |
 | `-ftree-sink` | O1 O2 O3 Os Oz | Delay computations and loads until the paths that need them. |
 | `-ftree-slsr` | O2 O3 Os Oz | Replace multiplication by constants and index scaling with cheaper shifts, additions or subtractions. |
-| `-ftree-sra` | O2 O3 Os Oz | Replace local records and arrays by individual values. Read-only initializers can move from the frame to a constant pool. |
+| `-ftree-sra` | O2 O3 Os Oz | Replace local records and arrays by individual values. A register result passed on by value can keep its original pieces where no field access splits them. Read-only initializers can move from the frame to a constant pool. |
 | `-fwide-digit-division` | O2 O3 Os Oz | Use narrower hardware division for double-width integers in place of a bit-at-a-time loop. This trades space for speed. |
 
 ### Branches

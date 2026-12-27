@@ -2740,6 +2740,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         unsigned widest{};
         unsigned narrowest{};
         std::optional<hir::TypeId> floating;
+        const RecordRegisterPiece* result{};
     };
     std::vector<std::unordered_map<std::uint64_t, Widths>> widths(original_slots);
     const auto floating_cost = target.cost_model.floating_copy_access;
@@ -2755,6 +2756,16 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         if (address.base != MemoryAddress::Base::Slot || !eligible[address.id]) continue;
         if (returns.contains(value.id.value) || calls.contains(value.id.value) ||
             arguments.contains(value.id.value)) {
+            // A register result may travel straight to other calls. Record
+            // its natural units even when no field access describes them.
+            if (const auto write = calls.find(value.id.value); write != calls.end()) {
+                for (const auto& piece : write->second.pieces) {
+                    if (!piece.low_padding_bits && std::has_single_bit(piece.bytes) &&
+                        piece.bytes <= subtarget.integer_register_bits() / 8U &&
+                        hir::natural_size(module, piece.type, target) == piece.bytes)
+                        widths[address.id][piece.offset].result = &piece;
+                }
+            }
             used[address.id] = true;
             continue;
         }
@@ -2863,6 +2874,16 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             while (next_extent < extents.size() && extents[next_extent].first <= offset) {
                 const auto& [start, widths_at_start] = extents[next_extent++];
                 covered = std::max(covered, start + widths_at_start.widest);
+            }
+            // Only fill an otherwise bytewise gap. Never combine a
+            // narrower field with a neighbour or reach into the next one.
+            if (whole && !whole->widest && whole->result &&
+                (next_extent == extents.size() ||
+                 extents[next_extent].first >= offset + whole->result->bytes)) {
+                auto& extent = extents[next_extent - 1].second;
+                extent.widest = extent.narrowest = whole->result->bytes;
+                if (floating_copy_type(module, whole->result->type)) extent.floating = whole->result->type;
+                covered = offset + extent.widest;
             }
             const auto width = covered > offset ? covered - offset : 1U;
             const auto bytes = static_cast<unsigned>(std::bit_floor(std::min<std::uint64_t>(

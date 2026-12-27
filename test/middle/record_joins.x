@@ -93,7 +93,33 @@ static u32 calls;
     return x.a[index];
 }
 
+// Both results must survive calls. The second use sees the original
+// lanes even after the first call has overwritten the result registers.
+struct quad { f32 a, b, c, d; };
+
+[[noinline]] global struct quad series(f32 x) {
+    return (struct quad){ x, x + 1, x + 2, x + 3 };
+}
+
+[[noinline]] global f32 weighted(struct quad x, struct quad y) {
+    return x.a + x.b * 2 + x.c * 3 + x.d * 4 + y.a + y.b + y.c + y.d;
+}
+
+[[noinline]] global f32 relay(f32 a) {
+    struct quad x = series(a);
+    struct quad y = series(a + 4);
+    return weighted(x, y) + weighted(y, x);
+}
+
+[[noinline]] global f32 update_lane(f32 a) {
+    struct quad x = series(a);
+    x.d = a;
+    return weighted(x, x);
+}
+
 global i32 test_entry() {
+    if (relay($::runtime(1.0f32)) != 136) return 13;
+    if (update_lane($::runtime(1.0f32)) != 25) return 14;
     if (choose_fixed(0).x[1] != 37 || choose_fixed(8).x[2] != 37) return 12;
     struct pair pair = { 9, 12 };
     if (combine(&pair, 0, 1) != 5 || combine(0, &pair, 0) != 5) return 11;

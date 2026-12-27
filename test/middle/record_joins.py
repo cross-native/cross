@@ -17,3 +17,8 @@ text = subprocess.check_output([cc, *flags, "-O2", "-S", source, "-o", "-"], tex
 for name in (["combine"] if arch == "powerpc" else ["combine", "moment", "sum_point"]):
     body = re.search(rf"^{name}:\n(.*?)^\.(?:end|size) {name}\b", text, re.M | re.S)[1]
     assert not re.search(stack, body, re.M), (name, body)
+
+if arch == "x86_64":
+    sysv = subprocess.check_output([cc, *flags, "-mabi=sysv_abi", "-O2", "-S", source, "-o", "-"], text=True)
+    relay = re.search(r"^relay:\n(.*?)^\.size relay\b", sysv, re.M | re.S)[1]
+    assert not re.search(r"\b(movb|movzbl|shlq|shrq)\b", relay), "record relay splits result registers"
