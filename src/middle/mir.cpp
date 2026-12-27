@@ -11961,7 +11961,8 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                         const Subtarget& subtarget, const CompilerOptions& options,
                         std::span<const KnownArgument> arguments = {},
                         std::span<const ValueId> sequence = {},
-                        std::span<std::optional<std::size_t>> block_costs = {}) {
+                        std::span<std::optional<std::size_t>> block_costs = {},
+                        bool inlined_parameters = false) {
     const auto& target = subtarget.target();
     const auto& values = function.values;
     std::optional<UseLists> uses;
@@ -12227,7 +12228,8 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
             replaced[slot.id.value] =
                 hir_module.type(slot.type).kind == hir::Type::Kind::Record &&
                 !slot.is_volatile && !slot.physical_location && !slot.live_on_return &&
-                !slot.source_parameter && !slot.result && !accesses.addressed(slot.id);
+                (inlined_parameters || !slot.source_parameter) && !slot.result &&
+                !accesses.addressed(slot.id);
         }
         for (const auto& value : values) {
             if (value.slot && value.kind != ValueKind::SlotAddress &&
@@ -13596,9 +13598,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto price = [&](std::size_t revision) {
             const auto estimate = [&] {
                 const auto arguments = known_arguments(caller, call, hir_module);
-                if (std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
+                // A splice turns by-value parameter cells into ordinary locals.
+                // Price fixed field accesses as for other scalarizable records.
+                const bool records = relative && !headers && options.tree_sra &&
+                    std::ranges::any_of(callee->parameters, [&](ValueId id) {
+                        return record_value_type(hir_module, callee->values[id.value].type);
+                    });
+                if (!records && std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
                 const auto priced = [&] {
-                    return estimated_instructions(*callee, hir_module, subtarget, options, arguments);
+                    return estimated_instructions(*callee, hir_module, subtarget, options, arguments, {}, {}, records);
                 };
                 std::vector<std::uint64_t> key{callee->source.value, revisions[callee->source.value]};
                 for (const auto& argument : arguments) {

@@ -482,8 +482,11 @@ by one caller.
 | `-finline-once-insns=N` 0..1048576 | 2700 | Apply the called-once percentage limit above this result size. |
 
 Counts are estimates after folding the arguments. Growth deducts the
-call, argument and result transfers and eliminated local accesses. For
-an `inline` callee, double the per-call size and growth limits and
+call, argument and result transfers and eliminated local accesses.
+When ranking calls for a percentage growth budget, `-ftree-sra` also
+counts fixed field accesses to unescaped by-value record parameters
+as local accesses after inlining. For an `inline` callee, double the
+per-call size and growth limits and
 `-finline-callee-growth`. The ordinary expansion budget per caller is
 at least 12 instructions, otherwise 8 times
 `-finline-limit` for speed, 4 times for size and twice for other goals.

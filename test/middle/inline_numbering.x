@@ -31,7 +31,23 @@ global u32 probe_all(in u32 first, in u32 count) {
     return total;
 }
 
+// After inlining, the parameter copies and their fixed field accesses
+// use scalarizable local records. The arithmetic costs four multiplies.
+typedef struct Quad { f32 a, b, c, d; } Quad;
+
+global Quad products(in Quad x, in Quad y) {
+    return (Quad){x.a * y.a, x.b * y.b, x.c * y.c, x.d * y.d};
+}
+
+global f32 dot(in Quad x, in Quad y) {
+    Quad r = products(x, y);
+    return (r.a + r.b) + (r.c + r.d);
+}
+
 global u32 test_entry() {
+    Quad x = {$::runtime(2.0f32), -3.0f32, 5.0f32, 7.0f32};
+    Quad y = {11.0f32, 13.0f32, 17.0f32, 19.0f32};
+    if (dot(x, y) != 201.0f32) return 4u32;
     for (u32 index = 0u32; index < 64u32; index += 1u32) {
         entries[index].key = index * 3u32 + 1u32;
         entries[index].value = index * 7u32;
