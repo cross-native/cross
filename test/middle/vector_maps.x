@@ -64,6 +64,11 @@ static u8 left[128], right[128], output[128];
         for (uptr i = 0; i < n; ++i) d[i] = a[i] ^ 43u32;
 }
 
+[[noinline]] global void rare_map(u32 *d, const u32 *a, uptr n, u32 bad) {
+    if (bad) [[unlikely]]
+        for (uptr i = 0; i < n; ++i) d[i] = a[i] ^ 19u32;
+}
+
 [[noinline]] global void hot_map(u32 *d, const u32 *a, uptr n, u32 good) {
     if ($::expect(good != 0, 1))
         for (uptr i = 0; i < n; ++i) d[i] = a[i] ^ 17u32;
@@ -901,6 +906,8 @@ global i32 test_main() {
     for (u32 i = 1; i <= 16; ++i) if (actual[i] != (u8)(actual[i-1] ^ 45)) return 28;
     if (checked_end(actual, left) != actual + 16 ||
         checked_end(actual + 1, actual) != actual + 17) return 29;
+    rare_map(d, a, 101, 1);
+    for (u32 i = 0; i < 101; ++i) if (d[i] != (a[i] ^ 19u32)) return 100;
     cold_map(d, a, 101, 1);
     hot_map(d, a, 55, 1);
     cold_map(d, a, 101, 0);

@@ -24,16 +24,42 @@ bool may_partition(const machine::Function& function, const hir::Function& entit
     });
 }
 
-bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& policy) {
-    const auto count = function.blocks.size();
-    std::vector<std::optional<std::uint64_t>> known(count);
-    bool profiled = false;
-    for (std::uint32_t block = 0; block < count; ++block) {
-        if (function.blocks[block].id.value != block) return false;
-        known[block] = function.blocks[block].sampled_executions();
-        profiled = profiled || known[block].has_value();
+// A join stays in the main part if even one ordinary path reaches it.
+static std::vector<bool> hinted_cold_blocks(const machine::Function& function, const PartitionPolicy& policy) {
+    if (std::ranges::none_of(function.blocks, [](const auto& block) {
+            return block.prediction && block.prediction->hinted;
+        })) return {};
+    std::vector<bool> cold(function.blocks.size(), true);
+    std::vector<machine::BlockId> pending{function.entry};
+    cold[function.entry.value] = false;
+    while (!pending.empty()) {
+        const auto& block = function.blocks[pending.back().value];
+        pending.pop_back();
+        std::optional<std::uint32_t> unlikely;
+        // Late CFG edits can replace one or both targets.
+        if (const auto& p = block.prediction; p && p->hinted && block.successors.size() == 2 &&
+            std::ranges::find(block.successors, machine::BlockId{p->truth}) != block.successors.end() &&
+            std::ranges::find(block.successors, machine::BlockId{p->falsity}) != block.successors.end())
+            unlikely = p->taken < branch_certain / 2 ? p->truth : p->falsity;
+        for (const auto next : block.successors) {
+            if (next.value == unlikely || !cold[next.value]) continue;
+            cold[next.value] = false;
+            pending.push_back(next);
+        }
     }
-    if (!profiled || function.entry.value >= count) return false;
+    // Even a seldom-taken loop exit can run on every invocation.
+    const auto runs = estimated_block_frequencies(function, branch_certain);
+    for (const auto& block : function.blocks) {
+        const auto id = block.id.value;
+        if (cold[id] && (runs[id] > branch_certain / 8 || (policy.stays && policy.stays(block.id))))
+            cold[id] = false;
+    }
+    return cold;
+}
+
+static std::vector<bool> sampled_cold_blocks(const machine::Function& function, const PartitionPolicy& policy,
+                                             const std::vector<std::optional<std::uint64_t>>& known) {
+    const auto count = function.blocks.size();
     const auto counts = infer_block_counts(
         count,
         [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
@@ -63,7 +89,7 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         cold[block] = block != function.entry.value && is_cold(block) &&
             !(policy.stays && policy.stays({block}));
     }
-    if (std::ranges::none_of(cold, [](bool part) { return part; })) return false;
+    if (std::ranges::none_of(cold, [](bool part) { return part; })) return cold;
     std::vector<std::vector<std::uint32_t>> successors(count);
     std::vector<sample::BlockCount> samples(count);
     for (std::uint32_t block = 0; block < count; ++block) {
@@ -104,8 +130,25 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         cold[block] = false;
     }
 
+    return cold;
+}
+
+bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& policy) {
+    const auto count = function.blocks.size();
+    std::vector<std::optional<std::uint64_t>> known(count);
+    bool profiled = false;
+    for (std::uint32_t block = 0; block < count; ++block) {
+        if (function.blocks[block].id.value != block) return false;
+        known[block] = function.blocks[block].sampled_executions();
+        profiled = profiled || known[block].has_value();
+    }
+    if (function.entry.value >= count) return false;
+    auto cold = profiled ? sampled_cold_blocks(function, policy, known) : hinted_cold_blocks(function, policy);
+    if (std::ranges::none_of(cold, [](bool part) { return part; })) return false;
     // Cold blocks connected by edges form regions. One that holds no more
-    // instructions than the jumps the hot part needs to reach it stays.
+    // instructions than the jumps needed to reach it stays. For a
+    // static hint charge the return jump too. Splitting a short update
+    // can otherwise lose the join's useful delay slot.
     std::vector<std::uint32_t> region(count);
     for (std::uint32_t block = 0; block < count; ++block) region[block] = block;
     const auto find = [&](std::uint32_t block) {
@@ -121,7 +164,7 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         }
     }
     std::vector<std::size_t> size(count);
-    std::vector<std::size_t> entries(count);
+    std::vector<std::size_t> crossings(count);
     for (std::uint32_t block = 0; block < count; ++block) {
         if (!cold[block]) continue;
         const auto& value = function.blocks[block];
@@ -132,12 +175,17 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         if (std::ranges::any_of(value.predecessors, [&](machine::BlockId from) {
                 return from.value < count && !cold[from.value];
             })) {
-            ++entries[find(block)];
+            ++crossings[find(block)];
+        }
+        if (!profiled && std::ranges::any_of(value.successors, [&](machine::BlockId to) {
+                return to.value < count && !cold[to.value];
+            })) {
+            ++crossings[find(block)];
         }
     }
     for (std::uint32_t block = 0; block < count; ++block) {
         cold[block] = cold[block] &&
-            size[find(block)] > entries[find(block)] * policy.jump_size;
+            size[find(block)] > crossings[find(block)] * policy.jump_size;
     }
     // Each part pairs its first halves of relocations with second halves
     // against the same symbol; blocks only leave the cold part, so this

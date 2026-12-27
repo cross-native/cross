@@ -113,10 +113,16 @@ for flags in ([], ["-fno-shrink-wrap-separate"], ["-fasynchronous-unwind-tables"
            "-fcheck-machine-writes", "-fno-eval-calls", *flags, source]
     result = subprocess.run([*cmd, "--print-call-interfaces", "-S", "-o", "-"],
                             text=True, capture_output=True, check=True)
-    body = result.stdout.split("\ninfrequent:\n")[1].split("\n.size ")[0]
+    # A cold call can occupy its own section and size range.
+    def parts(name):
+        bodies = re.findall(rf"{name}(?:\.cold)?:\n(.*?)\n\.size ", result.stdout, re.S)
+        assert bodies, name
+        return "\n".join(bodies)
+
+    body = parts("infrequent")
     # An early sibling exit leaves some volatile colors alone. Protect
     # them only around the slow ordinary call, and report them upstream.
-    guarded = re.search(r"_guarded:\n(.*?)\n\.size ", result.stdout, re.S)[1]
+    guarded = parts("_guarded")
     kept = re.search(r"_guarded\tprivate.*kept=(.*)", result.stderr)
     if not flags or "-mtune=slow-move" in flags:
         assert kept and kept[1] != "-", result.stderr

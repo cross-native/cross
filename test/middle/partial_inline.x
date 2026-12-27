@@ -16,12 +16,16 @@ static void repair(u32 *p) {
     ROUND; ROUND; ROUND; ROUND; \
     return x + y
 
+#ifndef SHORT_PATH
+#define SHORT_PATH
+#endif
+
 // The caller can already have *q. A repair can invalidate it through p.
 #define BODY(name, before) \
     static u32 name(u32 *p, u32 *q) { \
         before \
         if (*p == 0u32) repair(p); \
-        if (*q < 30u32) { \
+        if (*q < 30u32) SHORT_PATH { \
             *p += 1u32; \
             return *q; \
         } \

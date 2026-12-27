@@ -44,7 +44,8 @@ struct PartitionPolicy {
 // unless the target's conditional branches reach the other part; an edge
 // from the hot part into a block with PHIs goes through a new cold block, so
 // that its copies run in the cold part. Returns whether the function has a
-// cold part; one without counts has none.
+// cold part. Without a profile, only paths that require taking an unlikely
+// edge identified by a hint or cold call are candidates.
 bool partition_cold_blocks(machine::Function& function,
                            const PartitionPolicy& policy);
 

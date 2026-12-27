@@ -7,11 +7,11 @@ global void record(u32 *p, u32 x) {
 }
 
 [[noinline]] global void explicit_hint(u32 *p, u32 x) {
-    if ($::expect(x == 2, 0)) record(p, x);
+    if ($::expect(x == 2, 0)) record(p, x + (p[0] & 1));
 }
 
 [[noinline]] global void arm(u32 *p, u32 x) {
-    if (x == 2) [[unlikely]] record(p, x);
+    if (x == 2) [[unlikely]] record(p, x + (p[0] & 1));
 }
 
 [[noinline]] global void other(u32 *p, u32 x) {

@@ -15,6 +15,8 @@ struct BranchPrediction {
     std::uint32_t truth;
     std::uint32_t falsity;
     std::uint64_t taken;
+    // An explicit hint or a path to cold code in an unsampled group.
+    bool hinted{};
     friend bool operator==(const BranchPrediction&, const BranchPrediction&) = default;
 };
 

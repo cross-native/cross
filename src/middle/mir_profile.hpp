@@ -66,6 +66,9 @@ struct PathHint {
 void apply_path_hints(ManagedFunction& function, std::span<const PathHint> hints,
                       Diagnostics& diagnostics);
 
+// The programmer's expectation after looking through comparisons and negation.
+[[nodiscard]] std::optional<bool> expected_condition(const ManagedFunction& function, ValueId id);
+
 // Probability of a true scalar condition before a select becomes a branch.
 [[nodiscard]] std::uint64_t condition_probability(const ManagedFunction& function,
                                                    ValueId condition);

@@ -26,9 +26,14 @@ def check(enabled, *flags):
         assert f"\n{name}:\n" in asm, (flags, name)
 
 
+profile = Path(output).with_suffix(".prof")
+profile.write_text("elsewhere:300:100\n 0: 100\n")
 for level in ("-O2", "-O3"):
     check(True, level)
     check(True, level, "-g")
+    check(True, level, "-DSHORT_PATH=[[likely]]")
+    check(False, level, "-DSHORT_PATH=[[unlikely]]")
+    check(False, level, "-DSHORT_PATH=[[likely]]", "-fprofile-sample-use=" + str(profile))
     check(False, level, "-fno-partial-inlining")
     check(False, level, "-finline-group-growth=0")
     check(False, level, "-finline-limit=1")

@@ -550,6 +550,8 @@ public:
     // The compilation ABI's limit on the natural alignment of scalars, in
     // bytes; zero keeps the target's.
     unsigned natural_alignment_limit{};
+    // Group-wide, even when an individual function has no matching samples.
+    bool has_sample_profile{};
     // Private layout facts may be reused only in this exact prepared graph.
     std::shared_ptr<const EvaluationLayoutScopeIdentity> evaluation_layout_scope;
     AbiId default_abi;

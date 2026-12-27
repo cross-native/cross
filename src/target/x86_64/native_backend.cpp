@@ -33381,13 +33381,16 @@ private:
                                                 const std::unordered_set<std::uint32_t>& aligned) const {
         using Id = machine::BlockId;
         using K = machine::InstructionKind;
+        // Static partitioning must not leave an extra jump on a hot path.
+        // Size placement can reorder whole chains across a section boundary.
         if (!options_.reorder_blocks || function.layout.size() < 2 ||
-            std::ranges::any_of(function.blocks, &machine::Block::cold))
+            ((hir_.has_sample_profile || optimizing_for_size(options_)) &&
+             std::ranges::any_of(function.blocks, &machine::Block::cold)))
             return {};
         std::vector<bool> pinned(function.blocks.size());
         for (const auto& block : function.blocks)
-            pinned[block.id.value] = block.id == function.entry || function.frame.begins_at(block.id) ||
-                function.frame.ends_at(block.id);
+            pinned[block.id.value] = block.cold || block.id == function.entry ||
+                function.frame.begins_at(block.id) || function.frame.ends_at(block.id);
         for (const auto& label : function.labels) pinned[label.block.value] = true;
         std::vector<Id> target(function.blocks.size());
         for (const auto& block : function.blocks) {
@@ -33598,8 +33601,13 @@ private:
         const bool falsity_copies = edge_requires_copies(function, owner.id, falsity);
         if (truth != falsity) {
             if (!truth_copies && !falsity_copies) {
-                if (next == truth) branch(falsity, false_pred);
-                else {
+                // If neither arm falls through, let the cold path pay
+                // for the second jump introduced by static partitioning.
+                if (next == truth || (next != falsity && !hir_.has_sample_profile &&
+                                      block(function, truth).cold && !block(function, falsity).cold)) {
+                    branch(falsity, false_pred);
+                    fallthrough_or_jump(truth);
+                } else {
                     branch(truth, true_pred);
                     fallthrough_or_jump(falsity);
                 }

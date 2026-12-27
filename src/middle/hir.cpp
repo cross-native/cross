@@ -317,6 +317,7 @@ public:
                                    : 64U;
         module_.natural_alignment_limit =
             abi ? abi->natural_alignment_limit : 0U;
+        module_.has_sample_profile = !options_.profile_sample_use.empty();
         if (options_.group_sections) module_.first_patch_identity = options_.group_sections->unique << 20;
         for (unsigned kind = static_cast<unsigned>(BuiltinType::Void);
              kind <= static_cast<unsigned>(BuiltinType::Label); ++kind) {

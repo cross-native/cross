@@ -63,7 +63,12 @@ def check_locations(cc, arch, flags, tests, directory):
 
     # A cold call rejoins a frameless path. A saved argument must
     # not reappear in its old slot on the jump after stack teardown.
-    variables("backend/native/shrink_wrap/cold_calls.x", [*flags, "-O2", "-fno-ipa-ra", "-fno-eval-calls"])
+    cold = "backend/native/shrink_wrap/cold_calls.x"
+    opts = [*flags, "-O2", "-fno-ipa-ra", "-fno-eval-calls"]
+    variables(cold, opts)
+    # The row comparison below needs a single PC range for the
+    # frameless path and the jump that rejoins it.
+    variables(cold, [*opts, "-fno-reorder-blocks-and-partition"])
     info = subprocess.check_output([dump, "--debug-info", obj], text=True)
     proc = next(p for p in info.split("DW_TAG_subprogram") if '("guarded")' in p)
     low, high = (int(re.search(rf"DW_AT_{side}_pc\s+\(0x(\w+)\)", proc)[1], 16) for side in ("low", "high"))
@@ -137,7 +142,7 @@ def main():
     cases = ["middle/record_joins.x", "middle/stack_records.x", "middle/load_choices.x", "middle/load_pre.x",
              "middle/private_objects.x", "middle/member_ranges.x", "middle/access_merge.x",
              "middle/capture_availability.x", "middle/inline_numbering.x",
-             "middle/load_pre_edges.x", "middle/load_pre_room.x", "middle/range_tests.x",
+             "middle/branch_hints.x", "middle/load_pre_edges.x", "middle/load_pre_room.x", "middle/range_tests.x",
              "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x",
              "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x",
              "backend/native/shrink_wrap/cold_calls.x", "backend/native/variadic/next.x",

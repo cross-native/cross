@@ -735,7 +735,7 @@ sharing. Spill slots can be reused even at `-O0`. See also
 | `-falign-functions=N` 0..65536 | 0 | Align functions to N bytes. Zero uses the target and tuning policy. |
 | `-falign-loops=N` 0..65536 | 0 / 16 O1 O2 O3 | Pad hot x86-64 loop headers to N bytes. Zero disables padding. |
 | `-freorder-blocks` | Og O1 O2 O3 Os Oz | Arrange blocks so likely successors follow one another. Profiles guide placement. Without samples the compiler estimates frequencies. |
-| `-freorder-blocks-and-partition` | O2 O3 | Split seldom executed blocks into a local `NAME.cold` function in a separate ELF section. Requires a matching sample profile. |
+| `-freorder-blocks-and-partition` | O2 O3 | Split seldom executed blocks into a local `NAME.cold` function in a separate ELF section. With a sample profile, requires matching counts. Without a profile, only paths reached through an unlikely branch marked by a hint or cold code are candidates. |
 
 Both alignments must be zero or powers of two. Bare `-falign-loops`
 selects 16. Padding takes space even when no instruction executes it.

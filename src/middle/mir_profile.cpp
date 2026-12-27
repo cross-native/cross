@@ -975,6 +975,8 @@ bool is_zero(const ManagedValue& value) {
     return value.kind == ValueKind::ConstantInteger && !value.integer && !value.integer_high;
 }
 
+} // namespace
+
 std::optional<bool> expected_condition(const ManagedFunction& function, ValueId id) {
     const auto& value = function.values[id.value];
     if (is_expect(value)) return value.integer != 0 || value.integer_high != 0;
@@ -996,6 +998,8 @@ std::optional<bool> expected_condition(const ManagedFunction& function, ValueId 
     }
     return std::nullopt;
 }
+
+namespace {
 
 // A zero result requires all selected bits to be clear. Leave one-bit
 // tests even and use a conservative floor for sparse multi-bit tests.
@@ -1209,7 +1213,8 @@ std::optional<std::uint64_t> loop_exit_retest_probability(
 
 // A cycle with an exit to a cold call need not take that exit. Start
 // at the calls and traps, adding a predecessor only on its last edge.
-static std::vector<bool> cold_paths(const ManagedFunction& function, const hir::Module& module) {
+static std::vector<bool> cold_paths(const ManagedFunction& function, const hir::Module& module,
+                                    bool propagate = true) {
     const auto count = function.blocks.size();
     std::vector<bool> ends(count);
     std::vector<std::size_t> open(count);
@@ -1222,13 +1227,14 @@ static std::vector<bool> cold_paths(const ManagedFunction& function, const hir::
         open[block.id.value] = block.terminator.successors.size();
         if (block.terminator.kind == TerminatorKind::Trap ||
             block.terminator.kind == TerminatorKind::Unreachable ||
-            std::ranges::any_of(block.values, [&](ValueId id) {
+            (!module.has_sample_profile && std::ranges::any_of(block.values, [&](ValueId id) {
                 const auto& value = function.values[id.value];
                 if (value.kind != ValueKind::Call || !value.callee) return false;
                 const auto& callee = module.function(*value.callee);
                 return callee.temperature == hir::FunctionTemperature::Cold || callee.noreturn();
-            })) end(block.id);
+            }))) end(block.id);
     }
+    if (!propagate) return ends;
     while (!pending.empty()) {
         const auto block = pending.back();
         pending.pop_back();
@@ -1262,7 +1268,9 @@ std::vector<std::optional<BranchPrediction>> predict_branches(
                 innermost[block] = &loop;
         }
     }
-    const auto cold = cold_paths(function, module);
+    // In a sampled group keep the original fallback for missing counts:
+    // only direct trap and unreachable successors have near-zero odds.
+    const auto cold = cold_paths(function, module, !module.has_sample_profile);
     struct BlockEvidence {
         bool calls{};
         bool stores{};
@@ -1308,11 +1316,13 @@ std::vector<std::optional<BranchPrediction>> predict_branches(
         const auto* loop = innermost[from];
         const auto& first = evidence[truth];
         const auto& second = evidence[falsity];
-        if (const auto expected = expected_condition(function, *term.value)) {
+        const auto expected = expected_condition(function, *term.value);
+        if (expected) {
             probability = towards(*expected, 9 * branch_certain / 10);
         } else if (cold[truth] != cold[falsity]) {
             const auto target = cold[truth] ? truth : falsity;
-            const bool trap = function.blocks[target].terminator.kind == TerminatorKind::Trap;
+            const bool trap = module.has_sample_profile ||
+                              function.blocks[target].terminator.kind == TerminatorKind::Trap;
             probability = towards(cold[falsity], trap ? branch_certain - 1 : 99 * branch_certain / 100);
         } else if (loop && loop->members[truth] != loop->members[falsity]) {
             probability = towards(loop->members[truth],
@@ -1334,7 +1344,8 @@ std::vector<std::optional<BranchPrediction>> predict_branches(
                 if (store_truth != store_falsity) combine(store_falsity, 55);
             }
         }
-        predictions[from] = BranchPrediction{truth, falsity, probability};
+        const bool hinted = !module.has_sample_profile && (expected || cold[truth] != cold[falsity]);
+        predictions[from] = BranchPrediction{truth, falsity, probability, hinted};
     }
     return predictions;
 }

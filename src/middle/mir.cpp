@@ -13774,12 +13774,14 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (relative && sites && !module.sample_profile) {
                 // Without counts, how often a function runs is unknown, but
                 // the less it does the more of its time goes to the call.
-                // Rank by that share, and take each direct call of the
-                // caller for one entry.
+                // Count each direct call of the caller as one entry.
+                // Several rare uses of a cold function need not make it
+                // busier than a function called once on the ordinary path.
                 const auto duration = run_time(caller);
                 const auto visited = std::min(frequencies[caller.source.value][block_index], most_visits);
                 const auto total = duration + visited * (run_time(*callee) / entry_visits);
-                const auto entries = std::min<std::uint64_t>(std::max(1U, sites->calls[caller.source.value]), 256);
+                const auto entries = hir_module.function(caller.source).temperature == hir::FunctionTemperature::Cold
+                    ? 1 : std::min<std::uint64_t>(std::max(1U, sites->calls[caller.source.value]), 256);
                 candidate.benefit = ((std::min<std::uint64_t>(own, 256) * entries * visited) << 16) / total;
                 return;
             }
@@ -22149,9 +22151,11 @@ bool if_convert_one_diamond(ManagedFunction& function,
         const unsigned limit = selects_branch && !options.if_conversion_limit_explicit
             ? 0U : options.if_conversion_limit * cost_scale;
         // Work of a path that hardly ever runs is cheaper behind its branch.
-        if (cost <= limit)
-            return cost <= cost_scale || price_size || options.if_conversion_limit_explicit || !observed ||
-                   balanced(observed->first, observed->second, 64);
+        if (cost <= limit) {
+            if (cost <= cost_scale || price_size || options.if_conversion_limit_explicit) return true;
+            if (observed) return balanced(observed->first, observed->second, 64);
+            return hir_module.has_sample_profile || !expected_condition(function, condition);
+        }
         if (cost > options.if_conversion_memory_limit * cost_scale ||
             ((price_size || selects_branch) && !options.if_conversion_memory_limit_explicit))
             return false;
@@ -25279,6 +25283,7 @@ bool move_loop_invariants(ManagedFunction& function,
     std::optional<RegisterBudget> budget;
     std::optional<std::vector<std::uint64_t>> frequencies;
     std::optional<std::vector<sample::BlockCount>> speculation_counts;
+    std::vector<bool> rare;
     // A guard costs a test where its loop is entered.
     const bool guards = options.optimize_for == OptimizationGoal::Speed;
     bool cfg_changed = false;
@@ -25460,8 +25465,16 @@ bool move_loop_invariants(ManagedFunction& function,
         const bool keep_literals = options.risc_cisc_balance > 50 &&
             (options.optimize_for == OptimizationGoal::Size ||
              options.optimize_for == OptimizationGoal::MinimumSize);
+        if (guards && !module.sample_profile && !moved.empty() && rare.empty())
+            rare = rare_blocks(function, hir_module);
         for (const auto id : moved) {
             if (keep_literals && rematerializable_invariant(function, id)) continue;
+            // A loop need not amortize work on a path it usually skips.
+            if (!rare.empty() && rare[definition_block[id.value]->value] && !rare[loop.preheader.value]) {
+                if (!frequencies) frequencies = block_frequencies(module, function, hir_module, branch_certain);
+                if ((*frequencies)[definition_block[id.value]->value] <= (*frequencies)[loop.preheader.value])
+                    continue;
+            }
             const auto& value = function.values[id.value];
             const auto* const root = literal(value) ? &value : symbol(id);
             const auto formed = root ? formations.find(key(*root)) : formations.end();
@@ -25711,6 +25724,7 @@ bool move_loop_invariants(ManagedFunction& function,
         liveness.reset();
         frequencies.reset();
         speculation_counts.reset();
+        rare.clear();
     }
     return cfg_changed;
 }
@@ -40697,6 +40711,7 @@ std::optional<ManagedFunction> guarded_return(
     const auto prefix = costs[body.entry.value].value_or(0) + costs[test.value].value_or(0);
     const auto copy = prefix + cost[hot] + transport;
     if (!returns[hot] || copy > cost[1 - hot] || copy > options.inline_unit_limit) return {};
+    if (rare_blocks(original, hir)[arms[hot].value]) return {};
     const UseLists uses(body);
     for (const auto& block : body.blocks) {
         if (!dom.dominates(arms[hot], block.id)) continue;
