@@ -24,6 +24,7 @@
 #include "middle/mir_slot_liveness.hpp"
 #include "middle/patch_sink.hpp"
 #include "middle/naked.hpp"
+#include "middle/mir_call_fields.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/instruction_constraints.hpp"
 #include "target/subtarget.hpp"
@@ -23669,7 +23670,7 @@ public:
     RegisterBudget(const ManagedFunction& function, const hir::Module& module,
                    const Subtarget& subtarget, const CompilerOptions& options,
                    unsigned vector_bits = 0, std::optional<unsigned> integer_bits = std::nullopt,
-                   bool use_abi = false)
+                   bool use_abi = false, bool include_saved = false)
         : function_(function), module_(module), target_(subtarget.target()) {
         const auto* abi = use_abi ? find_abi(target_, module.function(function.source).abi) : nullptr;
         if (const auto describe = target_.cost_model.register_pressure) {
@@ -23690,6 +23691,16 @@ public:
                 out.register_class = bank.register_class;
                 out.register_bits = bank.register_bits;
                 out.vector_bits = arg->instruction_vector_values ? bank.register_bits : 0;
+                if (include_saved) {
+                    // The caller prices interference with the saved registers
+                    // separately at the calls a scalar would cross.
+                    for (const auto& reg : target_.registers) {
+                        if (reg.register_class == bank.register_class && !reg.compiler_owned &&
+                            reg.bits == bank.register_bits && reg.instruction_writable)
+                            out.registers.push_back(reg.name);
+                    }
+                    continue;
+                }
                 for (const auto& name : abi->call_clobbers) {
                     const auto* reg = find_register(target_, name);
                     if (reg && reg->register_class == bank.register_class && !reg->compiler_owned)
@@ -25818,6 +25829,61 @@ bool move_loop_invariants(ManagedFunction& function,
 }
 
 } // namespace
+
+FieldRegisterRoom field_register_room(
+    const ManagedFunction& function, const hir::Module& module,
+    const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto budget = std::make_shared<const RegisterBudget>(
+        function, module, subtarget, options, 0, std::nullopt, true, true);
+    FieldRegisterRoom room;
+    if (!budget->modeled()) return room;
+    room.weight = [budget](ValueId id) { return budget->weight(id); };
+    const auto capacity = budget->capacity();
+    const auto liveness = block_liveness(function);
+    room.free.resize(function.values.size());
+    std::unordered_map<const AbiEntry*, std::array<unsigned, 2>> preserved;
+    for (const auto& block : function.blocks) {
+        auto live = liveness.live_out[block.id.value];
+        std::array<unsigned, 2> pressure{};
+        const auto count = [&](ValueId id, bool born) {
+            const auto kind = function.values[id.value].kind;
+            if (kind == ValueKind::ConstantInteger || kind == ValueKind::SlotAddress ||
+                kind == ValueKind::GlobalAddress) return;
+            const auto units = budget->weight(id);
+            for (unsigned bank = 0; bank < units.size(); ++bank) {
+                if (born) pressure[bank] += units[bank];
+                else pressure[bank] -= units[bank];
+            }
+        };
+        const auto read = [&](ValueId id) {
+            if (live.insert(id.value).second) count(id, true);
+        };
+        for (const auto id : live) count(ValueId{id}, true);
+        if (block.terminator.value) read(*block.terminator.value);
+        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+            const auto& value = function.values[id->value];
+            if (live.erase(id->value)) count(*id, false);
+            auto available = capacity;
+            const auto across = pressure;
+            if (value.kind == ValueKind::Call) {
+                const auto signature = hir::call_signature(module, value.callee, value.call_signature);
+                const auto* abi = signature ? find_abi(subtarget.target(), signature->abi) : nullptr;
+                const auto [where, inserted] = preserved.try_emplace(abi);
+                if (inserted) where->second = budget->capacity(std::array{abi});
+                available = where->second;
+            }
+            if (value.kind != ValueKind::Phi) {
+                for (const auto operand : value.operands) read(operand);
+                for (const auto& arg : value.call_arguments) if (arg.value) read(*arg.value);
+            }
+            const auto& used = value.kind == ValueKind::Call ? across : pressure;
+            auto& free = room.free[id->value];
+            for (unsigned bank = 0; bank < used.size(); ++bank)
+                if (used[bank] < available[bank]) free[bank] = available[bank] - used[bank];
+        }
+    }
+    return room;
+}
 
 // Gives the edge from `from` to `to`, which `from` takes once, a block of
 // its own, last in function order, that branches to `to`, whose phis and
@@ -41380,11 +41446,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     };
 
     FunctionPassManager pipeline(options);
-    if (options.tree_sra && group_effects && !size_goal && hir_module.address_bits == 64) {
+    if (options.tree_sra && group_effects) {
         pipeline.add(
             PassId::PromoteScalarSlots,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return promote_call_fields(function, module, hir_module, subtarget, group_effects)
+                return promote_call_fields(function, module, hir_module, subtarget, options, *group_effects)
                     ? PassResult::changed_values() : PassResult::unchanged();
             });
     }

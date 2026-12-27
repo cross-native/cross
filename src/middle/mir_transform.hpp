@@ -386,11 +386,6 @@ bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
 void promote_scalar_slots(ManagedFunction& function, const hir::Module& module,
                           std::span<const SlotId> vector_cells = {});
 
-// Promote the fields of an automatic object observed by a call.
-bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed,
-                         const hir::Module& module, const Subtarget& subtarget,
-                         const GroupEffects* effects);
-
 // Turn constant-offset accesses to contained local records into scalar cells,
 // after record copies have been expanded. Scalar promotion builds their SSA.
 bool scalarize_local_records(ManagedFunction& function, hir::Module& module,

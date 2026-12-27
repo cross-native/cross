@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/abi_value.hpp"
+#include "middle/mir_call_fields.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_profile.hpp"
 
@@ -3867,7 +3868,7 @@ std::vector<RecordRegisterPiece> record_register_pieces(
 // home for a read or an update. Keep all other fields in the real record.
 bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed,
                          const hir::Module& module, const Subtarget& subtarget,
-                         const GroupEffects* effects) {
+                         const CompilerOptions& options, const GroupEffects& effects) {
     using K = ValueKind;
     if (!function.labels.empty() || module.function(function.source).naked ||
         std::ranges::none_of(function.slots, &ManagedSlot::address_taken)) return false;
@@ -3909,12 +3910,8 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
     }
     if (!any) return false;
     const auto& target = subtarget.target();
-    // A promoted scalar can stay live across other calls and all
-    // their operands. With fewer registers, only split record fields
-    // on the way to a final observer.
-    const auto roomy = std::ranges::count_if(target.registers, [&](const RegisterEntry& entry) {
-        return entry.address_capable && entry.bits == module.address_bits && !entry.compiler_owned;
-    }) > 16;
+    std::optional<FieldRegisterRoom> registers;
+    const auto size_goal = options.optimize_for != OptimizationGoal::Speed;
     std::optional<AccessAnalysis> analysis;
     std::optional<UseLists> uses;
     std::optional<DominatorTree> dom;
@@ -3928,7 +3925,7 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
     std::vector<Boundary> plans;
     for (std::uint32_t i = 0; i < objects.size(); ++i) {
         auto& object = objects[i];
-        if (!object.call || object.rejected || (!roomy && !object.direct.empty())) continue;
+        if (!object.call || object.rejected) continue;
         const auto slot = function.slots[i];
         if (slot.is_volatile || slot.result || slot.live_on_return ||
             slot.source_parameter || slot.physical_location || slot.provides_storage ||
@@ -3969,7 +3966,7 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             std::ranges::count_if(accesses, [&](ValueId id) {
                 return store_kind(function.values[id.value].kind);
             }) < 2) continue;
-        if (!analysis) analysis.emplace(function, module, target, effects);
+        if (!analysis) analysis.emplace(function, module, target, &effects);
         struct Field {
             hir::TypeId type;
             std::uint64_t bytes{};
@@ -4028,17 +4025,111 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             const auto& write = function.values[initial->value];
             const auto access = *analysis->access(write);
             const bool reload = !analysis->captured(slot.id, call.id) && analysis->call_may_write(call, access);
-            if (reload && (!roomy || write.kind != K::Store || field.stores * 2 >= field.ops.size())) continue;
+            if (reload && (write.kind != K::Store || field.stores * 2 >= field.ops.size())) continue;
             if (analysis->captured(slot.id, call.id) &&
                 block.terminator.kind != TerminatorKind::Return) continue;
-            // Require a use in a hotter region and leave room for an
-            // extra copy on entry and at the call.
+
             if (visits.empty()) visits = block_frequencies(managed, function, module, 1U << 20);
-            const auto hot = std::ranges::count_if(field.ops, [&](ValueId id) {
-                return visits[uses->definition_block(id)->value] > visits[at.value] * 2;
-            });
-            if (hot < 2 && (write.kind != K::Store || field.ops.size() <= 3 * field.stores ||
-                            analysis->call_may_read(call, access))) continue;
+            const auto bytes = static_cast<unsigned>(field.bytes);
+            const auto cost = [&](const ManagedValue& value, bool store) {
+                return std::max(1U, subtarget.memory_access_instructions(options,
+                    {bytes, access_alignment(function, module, target, value, field.type), store}));
+            };
+            const auto transfers = cost(write, true) + (reload ? cost(write, false) : 0U);
+            __uint128_t saved = 0;
+            __uint128_t added = static_cast<__uint128_t>(visits[at.value]) * transfers;
+            unsigned removed = 0;
+            std::uint64_t busiest = 0;
+            for (const auto id : field.ops) {
+                const auto& op = function.values[id.value];
+                const auto memory = cost(op, store_kind(op.kind));
+                removed += memory;
+                const auto frequency = visits[uses->definition_block(id)->value];
+                busiest = std::max(busiest, frequency);
+                saved += static_cast<__uint128_t>(frequency) * memory;
+            }
+            // Leave room for merge copies at competing definitions.
+            if (saved <= added * 2 || (size_goal && removed <= transfers + field.stores + 1)) continue;
+            if (!registers) registers = field_register_room(function, module, subtarget, options);
+            if (!registers->weight) continue;
+            const auto weight = registers->weight(write.operands.back());
+            const unsigned bank = weight[1] ? 1 : 0;
+            const auto units = weight[bank];
+            if (!units) continue;
+
+            // Walk back from each read to the defining stores. A reload
+            // ends a range. Other calls need preserved colors only for
+            // a value that actually lives through them.
+            std::vector<bool> defines(function.values.size());
+            std::vector<bool> live(function.values.size());
+            std::vector<bool> past(function.blocks.size());
+            std::vector<std::pair<BlockId, std::size_t>> work;
+            std::vector<ValueId> points;
+            const auto use = [&](ValueId id) {
+                const auto b = *uses->definition_block(id);
+                const auto& list = function.blocks[b.value].values;
+                work.emplace_back(b, std::ranges::find(list, id) - list.begin());
+            };
+            for (const auto id : field.ops) {
+                if (store_kind(function.values[id.value].kind)) defines[id.value] = true;
+                else use(id);
+            }
+            use(call.id);
+            defines[call.id.value] = reload;
+            unsigned spills = 0;
+            std::uint64_t peak = 0;
+            bool crosses_call = false;
+            __uint128_t across_calls = 0;
+            while (!work.empty()) {
+                auto [b, pos] = work.back();
+                work.pop_back();
+                const auto& bb = function.blocks[b.value];
+                bool through = true;
+                while (pos) {
+                    const auto id = bb.values[--pos];
+                    if (defines[id.value] || live[id.value]) {
+                        through = false;
+                        break;
+                    }
+                    live[id.value] = true;
+                    points.push_back(id);
+                    crosses_call |= function.values[id.value].kind == K::Call;
+                    if (registers->free[id.value][bank] >= units) continue;
+                    if (function.values[id.value].kind == K::Call)
+                        across_calls += visits[b.value];
+                    else
+                        peak = std::max(peak, visits[b.value]);
+                }
+                if (through) {
+                    for (const auto pred : bb.predecessors) {
+                        if (past[pred.value]) continue;
+                        past[pred.value] = true;
+                        work.emplace_back(pred, function.blocks[pred.value].values.size());
+                    }
+                }
+            }
+            // One home can span a nested loop without a use. Bound
+            // the spill price there by the busiest actual reference.
+            // If only calls overflow, the saved copy remains valid
+            // through later calls: budget a store and their reloads.
+            if (peak || across_calls) {
+                spills = 2 * units;
+                if (peak) added += std::max<__uint128_t>(std::min(peak, busiest), across_calls) * spills;
+                else added += (across_calls + std::min<__uint128_t>(across_calls, busiest)) * units;
+            }
+            // When call saves outnumber observer updates, a mutable
+            // value should fit between calls. For an initial store
+            // and a single update it suffices to fit at the hottest
+            // access: the spill home can span the colder blocks.
+            const bool crowded = peak && (field.stores > 2 || peak >= busiest);
+            const auto copies = field.stores + 1 + (crosses_call ? 2 * units : 0);
+            const bool accept = saved > added && (!reload || !crowded || across_calls <= visits[at.value]) &&
+                (!size_goal || (!spills && removed > transfers + copies));
+            if (!accept) continue;
+            for (const auto id : points) {
+                auto& free = registers->free[id.value][bank];
+                free -= std::min(free, units);
+            }
             ManagedSlot cell;
             cell.id = {static_cast<std::uint32_t>(function.slots.size())};
             cell.type = field.type;

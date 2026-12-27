@@ -80,7 +80,7 @@ def loop_lines(body, branch, delay_slot, skip_calls=False):
         opcode = line.split()[0]
         jump = re.match(rf"\s*{branch}\s+.*?(\.L[\w.]+)\s*$", line)
         returns = opcode in {"jr", "ret", "retq"}
-        if skip_calls and opcode in {"bl", "call", "callq"}:
+        if skip_calls and opcode in {"bl", "call", "callq", "jal", "jalr", "bal"}:
             returns = True
         unconditional = opcode in {"b", "j", "jmp", "jmpq"} or returns
         if delay_slot and (jump or returns):
@@ -132,6 +132,7 @@ def check(args):
         "no-modref": ["-fno-ipa-modref", "-fstrict-aliasing"],
         "no-strict-aliasing": ["-fno-strict-aliasing"],
         "size": ["-Os", "-fstrict-aliasing"],
+        "size-off": ["-Os", "-fno-move-loop-invariants", "-fstrict-aliasing"],
     }.items():
         output = args.output / f"{mode}.s"
         # Keep the load/store groups and exit reload for the late pass.
@@ -144,11 +145,18 @@ def check(args):
         asm = output.read_text()
         # Even with loop motion disabled, splitting at the call should
         # keep the local in a register on the path that skips the call.
-        if args.target == "aarch64" and mode == "off":
-            body = re.search(r"\nborrowed_word:\n(.*?)\n\.size\s+borrowed_word,", asm, re.S)[1]
-            loop = "\n".join(loop_lines(body, branch, False, skip_calls=True))
-            if "[sp" in loop or "[sp" not in body:
-                raise AssertionError(f"expected the home only outside the hot cycle\n{body}")
+        if mode in {"off", "size-off"}:
+            stack = {"aarch64": "[sp", "mips": "($sp)", "x86_64": "(%rsp)"}[args.target]
+            # The smaller final_record has fewer static accesses than
+            # borrowed_word. Its hot update only pays off for speed.
+            for name in ("borrowed_word", "final_record"):
+                body = re.search(rf"\n{name}:\n(.*?)\n\.size\s+{name},", asm, re.S)[1]
+                loop = "\n".join(loop_lines(body, branch, args.target == "mips", skip_calls=True))
+                keep = name == "final_record" and mode == "size-off"
+                if stack not in body or (stack in loop) != keep:
+                    raise AssertionError(f"{mode}: unexpected home in {name}\n{body}")
+            if mode == "size-off":
+                continue
         if args.target in {"aarch64", "x86_64"} and mode in {"on", "off"}:
             body = re.search(r"\ncold_observer:\n(.*?)\n\.size\s+cold_observer,", asm, re.S)[1]
             loop = "\n".join(loop_lines(body, branch, False, skip_calls=True))
