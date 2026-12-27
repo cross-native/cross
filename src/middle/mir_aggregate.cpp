@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "middle/abi_value.hpp"
 #include "middle/mir_transform.hpp"
 
 #include "common/sample_profile.hpp"
@@ -177,6 +178,30 @@ bool local_scalar_record(const hir::Module& module, const ManagedSlot& slot,
         !slot.is_volatile && !slot.physical_location && !slot.live_on_return && !analysis.addressed(slot.id);
 }
 
+// Marks the bytes that the members of a type occupy. The others are padding,
+// whose values are unspecified, so that no copy needs to move them.
+void mark_members(const hir::Module& module, const TargetInfo& target, hir::TypeId id, std::uint64_t offset,
+                  std::vector<bool>& bytes) {
+    const auto& type = module.type(id);
+    const auto fill = [&](std::uint64_t from, std::uint64_t count) {
+        for (auto at = from; at < from + count && at < bytes.size(); ++at) bytes[at] = true;
+    };
+    if (type.kind == hir::Type::Kind::Record && type.record) {
+        for (const auto& member : module.record(*type.record).members) {
+            if (member.bit_width) fill(offset + member.offset, *member.bit_width ? member.unit_bytes : 0);
+            else mark_members(module, target, member.type, offset + member.offset, bytes);
+        }
+    } else if (const auto size = hir::layout_size(module, id, target).value_or(0);
+               type.kind == hir::Type::Kind::Array && type.element && size) {
+        const auto stride = hir::layout_size(module, *type.element, target).value_or(0);
+        for (std::uint64_t at = 0; stride && at < size && offset + at < bytes.size(); at += stride)
+            mark_members(module, target, *type.element, offset + at, bytes);
+        if (!stride) fill(offset, size);
+    } else {
+        fill(offset, size);
+    }
+}
+
 bool floating_copy_type(const hir::Module& module, hir::TypeId id) {
     const auto& type = module.type(id);
     return type.kind == hir::Type::Kind::Builtin && !type.is_atomic &&
@@ -259,8 +284,9 @@ public:
         const bool joined = join_records();
         const bool dropped = drop_qualifier_conversions();
         // Units beat a record's home only where registers hold them.
+        const bool copied = options_.register_allocation && copy_changed_parameters();
         if (options_.register_allocation) plan();
-        if (copies_.empty()) return joined || dropped;
+        if (copies_.empty()) return joined || dropped || copied;
         rebuild();
         // The replaced operations, no longer in any block, and their effects.
         remove_effectful_values(function_, dropped_);
@@ -316,6 +342,121 @@ private:
                value.operands.size() == 1 && record(value.type) &&
                module_.type(function_.values[value.operands[0].value].type).record ==
                    module_.type(value.type).record;
+    }
+
+    // The parameters of which the function's interface delivers at least
+    // half in registers.
+    std::vector<bool> register_parameters() const {
+        const auto& entity = module_.function(function_.source);
+        const auto& abi = *find_abi(target_, entity.abi);
+        std::vector<AbiValue> arguments, results;
+        for (const auto& parameter : entity.parameters)
+            arguments.push_back(hir::abi_value_for(module_, parameter.type, target_, abi,
+                parameter.mode == ParameterMode::In ? ValueTransport::Direct : ValueTransport::ByReference));
+        const auto& result = module_.type(function_.result_type);
+        if (result.kind != hir::Type::Kind::Builtin || result.builtin != BuiltinType::Void)
+            results.push_back(hir::abi_value_for(module_, function_.result_type, target_, abi));
+        const auto classified = classify_signature(abi, arguments, results, subtarget_.enabled_features());
+        std::vector<bool> found(entity.parameters.size());
+        for (std::size_t index = 0; classified && index < found.size(); ++index) {
+            const auto& assignment = classified.layout.call.arguments[index];
+            unsigned in_registers = 0, in_memory = 0;
+            for (const auto& piece : assignment.pieces)
+                (piece.location.kind == LocationKind::Register ? in_registers : in_memory) += piece.value_bits;
+            found[index] = !assignment.indirect && in_registers && in_registers >= in_memory;
+        }
+        return found;
+    }
+
+    // A parameter that the body changes by fields and then reads whole lives
+    // on as a local record. The incoming one keeps its value, so that its
+    // pieces need no home. One in memory changes where it is.
+    bool copy_changed_parameters() {
+        const auto& entity = module_.function(function_.source);
+        if (entity.naked || hir::manual_interface(entity)) return false;
+        const auto incoming = [&](const ManagedSlot& slot) {
+            return slot.source_parameter && record(slot.type) && !slot.is_volatile && !slot.physical_location &&
+                !slot.live_on_return && !slot.rounded_alignment &&
+                entity.parameters[*slot.source_parameter].mode == ParameterMode::In &&
+                module_.record(*module_.type(slot.type).record).size <=
+                    budget()[0] * (subtarget_.integer_register_bits() / 8U);
+        };
+        if (std::ranges::none_of(function_.slots, incoming)) return false;
+        const AccessAnalysis analysis(function_, module_, target_);
+        struct Parameter {
+            std::optional<ValueId> initialization;
+            bool fields{}, whole{}, fixed{};
+        };
+        std::vector<Parameter> parameters(function_.slots.size());
+        // All parameters are defined and stored before anything else runs.
+        std::size_t begin = 0;
+        const auto from_caller = [&](ValueId id) {
+            while (converts_qualifiers(function_.values[id.value])) id = function_.values[id.value].operands[0];
+            return function_.values[id.value].kind == ValueKind::Parameter;
+        };
+        for (const auto& block : function_.blocks) {
+            for (std::size_t index = 0; index < block.values.size(); ++index) {
+                const auto& value = function_.values[block.values[index].value];
+                if (value.kind == ValueKind::Parameter) begin = index + 1;
+                for (const auto& argument : value.call_arguments)
+                    if (argument.cell) parameters[argument.cell->value].fixed = true;
+                if (!load_kind(value.kind) && !store_kind(value.kind)) continue;
+                const auto access = analysis.access(value);
+                if (!access || access->address.base != MemoryAddress::Base::Slot) continue;
+                auto& parameter = parameters[access->address.id];
+                if (load_kind(value.kind)) {
+                    parameter.whole = parameter.whole || record(value.type);
+                } else if (value.kind == ValueKind::Store && from_caller(value.operands[0])) {
+                    if (parameter.initialization || block.id != function_.entry) parameter.fixed = true;
+                    else begin = index + 1;
+                    parameter.initialization = value.id;
+                } else {
+                    parameter.fields = parameter.fields ||
+                        !record(function_.values[value.operands[stored_operand(value)].value].type);
+                }
+            }
+        }
+        std::vector<bool> delivered;
+        auto& entry = function_.blocks[function_.entry.value].values;
+        for (std::uint32_t index = 0, count = static_cast<std::uint32_t>(parameters.size()); index < count; ++index) {
+            const auto& parameter = parameters[index];
+            const auto old = function_.slots[index];
+            if (!incoming(old) || parameter.fixed || !parameter.initialization || !parameter.fields ||
+                !parameter.whole || analysis.addressed(old.id)) continue;
+            if (delivered.empty()) delivered = register_parameters();
+            if (!delivered[*old.source_parameter]) continue;
+            const auto body = [&](const ManagedValue& value) {
+                return value.slot == old.id && value.id != *parameter.initialization &&
+                    value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd;
+            };
+            if (std::any_of(entry.begin(), entry.begin() + static_cast<std::ptrdiff_t>(begin),
+                            [&](ValueId id) { return body(function_.values[id.value]); })) continue;
+            auto local = old;
+            local.id = SlotId{static_cast<std::uint32_t>(function_.slots.size())};
+            local.source_parameter.reset();
+            for (auto& value : function_.values)
+                if (body(value)) value.slot = local.id;
+            for (auto& variable : function_.debug_variables)
+                if (variable.slot == old.id) variable.slot = local.id;
+            location_ = function_.values[parameter.initialization->value].location;
+            inline_site_ = {};
+            ManagedValue load;
+            load.kind = ValueKind::Load;
+            load.type = module_.unqualified(old.type);
+            load.slot = old.id;
+            ManagedValue store;
+            store.kind = ValueKind::Store;
+            store.type = *module_.builtin(BuiltinType::Void);
+            store.slot = local.id;
+            store.operands = {add(std::move(load))};
+            (void)add(std::move(store));
+            function_.slots.push_back(std::move(local));
+        }
+        if (current_.empty()) return false;
+        entry.insert(entry.begin() + static_cast<std::ptrdiff_t>(begin), current_.begin(), current_.end());
+        current_.clear();
+        chain_effects(function_);
+        return true;
     }
 
     // A store takes a record of its pointee's type with other qualifiers,
@@ -845,7 +986,7 @@ private:
 
     // The units of a copy into or out of records in registers, one for each
     // field: a wider unit would only have to be taken apart or put together.
-    // The bytes between the fields move only if the record is also copied
+    // Members between the fields move only if the record is also copied
     // whole; otherwise nothing reads them.
     std::vector<MemoryUnit> split_units(const Copy& copy, const std::optional<MemoryAccess>& source,
                                         std::uint64_t size, unsigned load_alignment, unsigned store_alignment,
@@ -888,8 +1029,20 @@ private:
             }
             offset = until;
         };
+        std::vector<bool> members;
         const auto gap = [&](std::uint64_t until) {
-            if (whole && offset < until) ordinary(until);
+            if (whole && offset < until) {
+                if (members.empty()) {
+                    members.resize(size);
+                    mark_members(module_, target_, function_.values[copy.load.value].type, 0, members);
+                }
+                while (offset < until) {
+                    auto end = offset;
+                    while (end < until && members[end]) ++end;
+                    if (end > offset) ordinary(end);
+                    else ++offset;
+                }
+            }
             offset = until;
         };
         for (std::size_t i = 0; i < fields.size(); ++i) {

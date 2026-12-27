@@ -27,7 +27,7 @@ def framed(*flags):
     return found
 
 
-KEPT = {"multiply_fields", "dot_fields", "edit_fields", "element_fields", "carried_fields"}
+KEPT = {"multiply_fields", "dot_fields", "edit_fields", "element_fields", "carried_fields", "change_parameter"}
 if arch != "powerpc":  # Its unaligned floats reach the floating registers through the frame.
     KEPT.add("loose_fields")
 assert not KEPT & framed(), framed()

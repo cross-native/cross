@@ -10,6 +10,8 @@ struct mixed { u8 a; u32 b; u8 c; f64 d; u16 e; };
 struct view { union { f32 f[2]; u64 bits; u8 bytes[8]; }; u32 id; };
 struct wide { u64 a; f32 b; u32 c; };
 struct loose [[packed]] { u8 a; f32 b; u32 c; f32 d; u8 e; };
+struct event { u8 type; u32 id; u16 flags; u8 tag; f32 value; };
+struct row { u32 v[11]; };
 
 [[noinline]] global void multiply_fields(struct quad *r, const struct quad *a, const struct quad *b) {
     struct quad x = *a, y = *b, z;
@@ -97,6 +99,43 @@ struct loose [[packed]] { u8 a; f32 b; u32 c; f32 d; u8 e; };
     return t.c;
 }
 
+// A changed parameter leaves the incoming record alone.
+[[noinline]] global void change_parameter(struct vector a, struct vector *r) {
+    a.y += a.x;
+    a.z = 2;
+    *r = a;
+}
+
+[[noinline]] global struct quad scale_parameter(struct quad a, f32 s) {
+    a.x *= s;
+    if (s > 2) a.y *= s;
+    a.w = a.z;
+    return a;
+}
+
+[[noinline]] global u64 reuse_parameter(struct wide a, struct wide *r, u32 n) {
+    const u64 before = a.a + a.c;
+    for (u32 i = 0; i < n; ++i) {
+        a.c += i;
+        r[i] = a;
+        a = r[i / 2];
+    }
+    return before + a.c;
+}
+
+// At a size goal a loop copies such a record, behind all parameters.
+[[noinline]] global struct row change_row(struct row a, u32 x, u32 y) {
+    a.v[3] ^= x;
+    a.v[5] += y;
+    return a;
+}
+
+// Padding needs no copy.
+[[noinline]] global void add_event(struct event *queue, u32 *count, u8 type, u32 id, f32 value) {
+    struct event e = { .type = type, .id = id, .flags = 3, .tag = 7, .value = value };
+    queue[(*count)++] = e;
+}
+
 global i32 test_entry() {
     struct quad a = { 1, 2, 3, 4 }, b = { 5, 6, 7, 8 }, c;
     multiply_fields(&c, &a, &b);
@@ -134,6 +173,23 @@ global i32 test_entry() {
     struct wide p = { 1, 2, 3 }, q = { 4, 5, 6 };
     if (choose_fields(&p, &q, 2).c != 5 || choose_fields(&p, &q, 0).a != 4) return 15;
     if (volatile_fields(&p) != 5 || p.a != 1 || p.b != 2 || p.c != 5) return 16;
+    struct vector v = { 1, 2, 3 }, w;
+    change_parameter(v, &w);
+    if (v.y != 2 || v.z != 3 || w.x != 1 || w.y != 3 || w.z != 2) return 17;
+    a = (struct quad){ 1, 2, 3, 4 };
+    c = scale_parameter(a, 3);
+    if (c.x != 3 || c.y != 6 || c.z != 3 || c.w != 3 || a.x != 1 || a.w != 4) return 18;
+    if (scale_parameter(a, 2).y != 2) return 19;
+    struct wide row[4];
+    if (reuse_parameter(q, row, 4) != 4 + 6 + 7 || row[3].c != 10 || row[1].a != 4 || q.c != 6) return 20;
+    const struct row changes = change_row((struct row){ { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } }, 8, 9);
+    if (changes.v[0] != 1 || changes.v[3] != 12 || changes.v[5] != 15 || changes.v[10] != 11) return 23;
+    struct event queue[2];
+    u32 count = 0;
+    add_event(queue, &count, 1, 2, 3);
+    add_event(queue, &count, 4, 5, 6);
+    if (count != 2 || queue[0].type != 1 || queue[0].id != 2 || queue[1].flags != 3) return 21;
+    if (queue[1].type != 4 || queue[1].id != 5 || queue[1].tag != 7 || queue[1].value != 6) return 22;
     return 0;
 }
 
