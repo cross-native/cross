@@ -32296,13 +32296,21 @@ private:
         instruction("fstpt", memory(offset));
     }
 
+    // Legacy MOVUPS and MOVAPS copy all 128 bits with the same alignment
+    // rules as MOVDQU and MOVDQA, saving their mandatory prefix. There is
+    // no saving when the instruction will receive a VEX prefix.
+    bool short_vector_moves() const {
+        return optimizing_for_size(options_) && !uses_wide_vectors_ &&
+               !unavailable_.contains("movups") && !unavailable_.contains("movaps");
+    }
+
     // A floating copy between registers moves the whole register: MOVAPS
     // is renamed away, while MOVSS or MOVSD would merge into, and so wait
     // for, the destination's previous value.
     std::string vector_move_opcode(unsigned width) const {
         if (width == 512) return "vmovdqu64";
         if (width == 256 || subtarget_.has_feature(Feature::Avx)) return "vmovdqu";
-        return "movdqu";
+        return short_vector_moves() ? "movups" : "movdqu";
     }
 
     void zero_vector_register(std::string_view reg_name,
@@ -32869,7 +32877,7 @@ private:
 
     std::string simd_vector_move_opcode(unsigned bits) const {
         return bits == 512 ? "vmovdqu64" :
-               bits == 256 ? "vmovdqu" : "movdqu";
+               bits == 256 ? "vmovdqu" : short_vector_moves() ? "movups" : "movdqu";
     }
 
     bool preserves_upper_vector_bits(
@@ -34356,6 +34364,16 @@ private:
 #undef SIMD_FORM
         default: return;
         }
+        if (short_vector_moves()) {
+            switch (decode_opcode(value.opcode)) {
+            case Opcode::ScalarMovdqu:
+            case Opcode::SimdMemoryMovdqu:
+            case Opcode::SimdSwapMovdqu:
+            case Opcode::VectorLiteralMovdqu: mnemonic = "movups"; break;
+            case Opcode::SimdMovdqa: mnemonic = "movaps"; break;
+            default: break;
+            }
+        }
         const auto render_register = [&](machine::Register reg) -> std::string {
             const auto* view = selected_view(function, reg);
             if (!view) {
@@ -34746,7 +34764,8 @@ private:
             } else {
                 const auto source = simd_register(*selected_view(function, value.uses.front()), width);
                 instruction(width != 128 ? vector_move_opcode(width)
-                                : value.opcode == Opcode::PackedIntCopy ? "movdqa" : "movaps",
+                                : value.opcode == Opcode::PackedIntCopy && !short_vector_moves()
+                                    ? "movdqa" : "movaps",
                             "%" + source + ", %" + destination);
             }
             return;

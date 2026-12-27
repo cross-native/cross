@@ -3,6 +3,7 @@
 #include <cstdint>
 
 extern "C" {
+void unaligned16(uint8_t*, const uint8_t*);
 struct View { uint32_t *data; uint64_t tag; };
 View read_view(uint32_t *p, uint64_t tag) { return {p, tag + 17}; }
 uint64_t finish_view(uint64_t tag, uint64_t sum) { return tag ^ sum; }
@@ -40,4 +41,10 @@ int main() {
     for (unsigned i = 0; i < 1065; ++i) data[i] = i;
     const uint64_t tag = 0x123456789abcdef0ULL;
     if (consume_view(data, tag) != ((tag + 17) ^ 9133)) return 13;
+    alignas(16) uint8_t from[19]{}, to[18]{};
+    for (unsigned i = 0; i < 16; ++i) from[i + 3] = 241 - i;
+    unaligned16(to + 1, from + 3);
+    if (to[0] || to[17]) return 14;
+    for (unsigned i = 0; i < 16; ++i)
+        if (to[i + 1] != from[i + 3]) return 15;
 }

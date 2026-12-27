@@ -1,6 +1,10 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+global void unaligned16(u8 *dst, const u8 *src) {
+    $::memcpy(dst, src, 16);
+}
+
 global u64 low_mask(u64 x) { return x & 4294967292u64; }
 global u32 keep_both(u32 x) { return (x >> 8u32) ^ x; }
 global u64 last_arg(u64 a, u64 b, u64 c, u64 d, u64 e) { return e; }
