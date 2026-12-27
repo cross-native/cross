@@ -19,6 +19,10 @@ bool writes_flags(const Instruction& i) {
     return std::ranges::find(i.defs, hard(apsr)) != i.defs.end();
 }
 
+bool commutes(Op op) {
+    return op == Op::Adds || op == Op::Adcs || op == Op::Muls || op == Op::Ands || op == Op::Orrs || op == Op::Eors;
+}
+
 // The Thumb arithmetic forms have a mandatory flag output. Destructive
 // instructions keep their SSA inputs until allocation has tried the tie.
 void arithmetic(Instruction& i) {
@@ -245,6 +249,8 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                     if (dest == src) continue;
                     const auto other = 1U - tie.use;
                     if (i.uses.size() >= 2 && dest == i.uses[other]) {
+                        if (!commutes(opcode(i.opcode)))
+                            diagnostics.error(i.location, "Thumb-1 result overlaps the second operand");
                         std::swap(i.uses[0], i.uses[1]);
                         std::swap(i.operands[0], i.operands[1]);
                     } else {

@@ -502,15 +502,15 @@ private:
         Register a, b, quotient;
     };
     std::vector<Division> divisions;
-    const machine::Block* division_block{};
+    std::optional<machine::BlockId> division_block;
 
     void divide(Register to, const V& item) {
         const bool sign = item.binary == B::SignedDivide || item.binary == B::SignedRemainder;
         const bool rem = item.binary == B::SignedRemainder || item.binary == B::UnsignedRemainder;
         if (encoding.idiv) {
-            if (block_ != division_block) {
+            if (block_->id != division_block) {
                 divisions.clear();
-                division_block = block_;
+                division_block = block_->id;
             }
             const auto left = item.operands[0], right = item.operands[1];
             const auto match = std::ranges::find_if(divisions, [&](const Division& d) {
