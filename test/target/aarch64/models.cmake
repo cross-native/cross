@@ -119,7 +119,7 @@ expect(language-features "${stdout}"
 
 # ABIs and the profiles that the triples select.
 run(abis -target aarch64-unknown-linux-gnu --print-abis)
-expect(abis "${stdout}" "\n  x  aliases:  compilation-selectable: yes  function-selectable: yes  banks: 2  rules: 12\n")
+expect(abis "${stdout}" "\n  x  aliases:  compilation-selectable: yes  function-selectable: yes  banks: 2  rules: 14\n")
 expect(abis "${stdout}" "\n  aapcs64  aliases: lp64  compilation-selectable: yes  function-selectable: yes  banks: 3  rules: 12\n")
 expect(abis "${stdout}" "\n  default: x\n")
 set(source "${OUTPUT}/profile.x")
