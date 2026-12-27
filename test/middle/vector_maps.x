@@ -382,6 +382,13 @@ static i32 check_reductions() {
     }
 }
 
+[[noinline]] global void distance_block(u16 *restrict d, const i16 *a, const i16 *b) {
+    for (uptr i = 0; i < 128; ++i) {
+        i32 delta = (i32)a[i] - (i32)b[i];
+        d[i] = (u16)(delta < 0 ? -delta : delta);
+    }
+}
+
 [[noinline]] global void magnitude_words(u16 *d, const i16 *a, uptr n) {
     for (uptr i = 0; i < n; ++i) {
         i32 v = (i32)a[i];
@@ -418,6 +425,8 @@ static i32 check_idioms() {
     x[0] = y[1] = -32768;
     x[1] = y[0] = 32767;
     distance_words(delta, x, y, 131);
+    distance_block(mag, x, y);
+    for (u32 i = 0; i < 128; ++i) if (mag[i] != delta[i]) return 124;
     magnitude_words(mag, x, 131);
     for (u32 i = 0; i < 131; ++i) {
         i32 z = (i32)x[i] - (i32)y[i];

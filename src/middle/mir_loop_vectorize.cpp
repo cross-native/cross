@@ -2044,6 +2044,16 @@ struct Emit {
             carriers.push_back(start_fold(state, s, packed, body, once));
         auto effect = f.blocks[body.value].effect;
         std::vector<Group> groups(s.ic);
+        // A multi-instruction pair frees two inputs per result. Issue
+        // independent pairs together and retire the stores in order,
+        // without exceeding the live set at the end of the loads.
+        const auto clustered = s.ic > 1 && map.store && !map.store_condition && !map.records &&
+            map.folds.empty() && map.conversions.empty() && map.streams.size() >= 3 &&
+            std::ranges::any_of(map.recipes, [&](const Recipe& r) {
+                return r.pair && r.pair->right && r.pair->left != r.pair->right &&
+                       map.operation_size(r.operation, s.vf * map.bits, false) > 1;
+            });
+        std::vector<ManagedValue> deferred;
         std::vector<ValueId> pointers;
         for (auto base : bases) {
             const auto& stream = map.streams[pointers.size()];
@@ -2278,8 +2288,10 @@ struct Emit {
                 }
                 continue;
             }
-            b.operation(body, std::move(v), effect);
+            if (clustered) deferred.push_back(std::move(v));
+            else b.operation(body, std::move(v), effect);
         }
+        for (auto& write : deferred) b.operation(body, std::move(write), effect);
         // These PHIs too precede the operations of their block.
         for (const auto& c : cursors)
             if (resumes) resumed.emplace_back(optional ? b.phi(done, packed, {{entry, c.first}, {body, c.current}})
