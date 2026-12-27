@@ -172,6 +172,7 @@ protected:
         // reserving the web, a hot backedge can acquire its default color
         // before the parameter or return copy has a chance to choose it.
         std::unordered_map<std::uint32_t, std::vector<native::RankedEndpoint>> endpoints;
+        std::unordered_set<std::uint32_t> local_selects;
         const auto packed = [](const machine::Instruction& instruction) {
             const auto opcode = decode_opcode(instruction.opcode);
             return (opcode >= Opcode::VectorAdd && opcode <= Opcode::VectorFaddp) ||
@@ -207,6 +208,9 @@ protected:
                     const bool returns = !block.instructions.empty() &&
                         block.instructions.back().kind == machine::InstructionKind::Return;
                     for (const auto& instruction : block.instructions) {
+                        if (instruction.opcode == Opcode::VectorSelect && depths[block.id.value] != 0 &&
+                            instruction.defs.front().kind == K::Virtual)
+                            local_selects.insert(instruction.defs.front().id);
                         if (instruction.opcode == Opcode::Phi) {
                             for (std::size_t i = 1; i < instruction.operands.size(); i += 2) {
                                 link(instruction.defs.front(),
@@ -228,6 +232,9 @@ protected:
                         }
                     }
                 }
+                // A PHI or copy can save an entire loop-edge transfer.
+                // Prefer an in-place select only for a local result.
+                std::erase_if(local_selects, [&](auto id) { return !partners[id].empty(); });
                 for (const auto& [seed, endpoint] : seeds) {
                     std::vector<std::uint32_t> pending{seed};
                     while (!pending.empty()) {
@@ -388,11 +395,12 @@ protected:
         policy.constraints = [&](const machine::Instruction& instruction) {
             return allocation_constraints(body, instruction);
         };
-        policy.destructive = [](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
+        policy.destructive = [&](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
             if (instruction.opcode == Opcode::VectorLoadThree) return {{1, 0}};
             // BSL, BIT and BIF overwrite the mask, false or true input.
             // Any one sharing the result avoids an extra vector copy.
-            if (instruction.opcode == Opcode::VectorSelect) return {{0, 0}, {0, 2}, {0, 1}};
+            if (instruction.opcode == Opcode::VectorSelect &&
+                local_selects.contains(instruction.defs.front().id)) return {{0, 0}, {0, 2}, {0, 1}};
             return {};
         };
         policy.preferred_uses = [](const machine::Instruction& instruction) -> std::vector<std::size_t> {

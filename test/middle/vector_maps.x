@@ -100,6 +100,12 @@ static u8 left[128], right[128], output[128];
     return seed;
 }
 
+[[noinline]] global i64 top_block(const i64 *a) {
+    i64 m = a[0];
+    for (uptr i = 0; i < 512; ++i) m = a[i] > m ? a[i] : m;
+    return m;
+}
+
 [[noinline]] global i64 greatest64(const i64 *a, uptr n, i64 seed) {
     for (uptr i = 0; i < n; ++i) seed = seed > a[i] ? seed : a[i];
     return seed;
@@ -394,7 +400,7 @@ static i32 check_joint_folds() {
 static i32 check_reductions() {
     u16 x[201];
     i32 y[201];
-    i64 z[201];
+    i64 z[512];
     u32 w[201];
     for (u32 i = 0; i < 201; ++i) {
         x[i] = (u16)(65490u32 - i * 321u32);
@@ -423,6 +429,9 @@ static i32 check_reductions() {
         if (y[n] == 0) zero = 5;
         dep += w[n] ^ dep;
     }
+    for (u32 i = 201; i < 512; ++i) z[i] = -(i64)i;
+    z[377] = 0x7fffffffffffffffi64;
+    if (top_block(z) != z[377]) return 125;
     return 0;
 }
 

@@ -263,6 +263,10 @@ if(ARCH STREQUAL "x86-64-v3")
     # A literal without a color can reload from the pool directly.
     check_map(squared_length OFF "vmov[a-z]+[^\n]*[(]%r[bs]p[)]")
 elseif(ARCH STREQUAL "aarch64")
+    # Enter the main body directly. An unconditional jump over an
+    # edge copy would put the copy on every following backedge.
+    check_map(top_block ON "(bsl|bit|bif) v")
+    check_map(top_block OFF "\tb[ \t]")
     check_map(condition OFF "mov v[^\n]*\n[ \t]+bsl v")
 endif()
 check_map(accumulate ON "(addps|fadd v)")
