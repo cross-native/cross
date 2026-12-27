@@ -44,6 +44,8 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         if level == "-O2":
             assert ".jump.table." in (work / "plain.s").read_text()
         if level in ("-O2", "-Os"):
+            check(target, cpu, source.parents[1] / "backend/native/join_words.x", level)
+            assert "orr " not in (work / "plain.s").read_text().split("combine:")[0]
             check(target, cpu, source / "products.x", level)
             text = (work / "plain.s").read_text()
             assert "\tumull " in text and "\tsmull " in text

@@ -776,6 +776,24 @@ void FunctionSelector::read_stack_pointer(Register to) {
     emit(std::move(read));
 }
 
+// At a legalized join, a zero extension only supplies the low half,
+// and a shift by a half width only supplies the destination half.
+static bool empty_half(const mir::ManagedFunction& function, const hir::Module& hir, mir::ValueId id,
+                       bool upper, unsigned bits) {
+    const auto& part = function.values[id.value];
+    if (part.kind == mir::ValueKind::ConstantInteger) {
+        if (bits == 64) return !(upper ? part.integer_high : part.integer);
+        return !static_cast<std::uint32_t>(part.integer >> (upper ? 32 : 0));
+    }
+    if (part.kind == mir::ValueKind::Cast && part.cast == mir::CastOperation::ZeroExtend)
+        return upper && type_bits(hir, function.values[part.operands[0].value].type) <= bits;
+    if (part.kind != mir::ValueKind::Binary ||
+        part.binary != (upper ? mir::BinaryOperation::ShiftRightLogical : mir::BinaryOperation::ShiftLeft))
+        return false;
+    const auto& shift = function.values[part.operands[1].value];
+    return shift.kind == mir::ValueKind::ConstantInteger && shift.integer == bits;
+}
+
 // On a 32-bit machine the two passes of expand_wide_integers leave
 // four-word integers only at ABI boundaries. Split and join in order of
 // significance. Only chunks() needs to know the target's byte order.
@@ -828,7 +846,11 @@ void FunctionSelector::lower_four_words(const mir::ManagedValue& item) {
         const auto to = words(item.id);
         if (item.binary == BinaryOperation::BitOr) {
             const auto right = words(item.operands[1]);
-            for (unsigned i = 0; i < to.size(); ++i) bitwise(item.binary, to[i], left[i], right[i]);
+            for (unsigned i = 0; i < to.size(); ++i) {
+                if (empty_half(*source_, hir_, item.operands[0], i >= 2, 64)) copy(to[i], right[i]);
+                else if (empty_half(*source_, hir_, item.operands[1], i >= 2, 64)) copy(to[i], left[i]);
+                else bitwise(item.binary, to[i], left[i], right[i]);
+            }
             return;
         }
         if (constant_of(item.operands[1]) != 64) break;
@@ -922,8 +944,15 @@ void FunctionSelector::lower_wide(const mir::ManagedValue& item) {
             item.binary == mir::BinaryOperation::BitOr ||
             item.binary == mir::BinaryOperation::BitXor) {
             const auto [right_low, right_high] = halves(item.operands[1]);
-            bitwise(item.binary, low, left_low, right_low);
-            bitwise(item.binary, high, left_high, right_high);
+            const auto combine = [&](Register to, Register left, Register right, bool upper) {
+                const bool lzero = empty_half(*source_, hir_, item.operands[0], upper, word_bits_);
+                const bool rzero = empty_half(*source_, hir_, item.operands[1], upper, word_bits_);
+                if (!lzero && !rzero) bitwise(item.binary, to, left, right);
+                else if (item.binary == mir::BinaryOperation::BitAnd) constant(to, 0);
+                else copy(to, lzero ? right : left);
+            };
+            combine(low, left_low, right_low, false);
+            combine(high, left_high, right_high, true);
             return;
         }
         const auto count = constant_of(item.operands[1]);
