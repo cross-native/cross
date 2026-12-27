@@ -66,6 +66,12 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                 assert "\tsubs " in up and up.count("\tcmp ") == 1
             mask = text.split("mask:")[1].split(".size")[0]
             assert "\tands " in mask and "\ttst " not in mask
+            check(target, cpu, source / "transfers.x", level)
+            text = (work / "plain.s").read_text()
+            assert "\tldmia " in text.split("load:")[1].split(".size")[0]
+            assert "\tstmia " in text.split("store:")[1].split(".size")[0]
+            assert ("\tldrd " in text.split("last:")[1].split(".size")[0]) == (target != "arm")
+            assert text.split("twice:")[1].split(".size")[0].count("\tldr ") == 2
         fp = source.parents[1] / "middle/floating_pressure.x"
         if target in ("armv6k", "armv7"):
             check(target, cpu, fp, level)
@@ -80,6 +86,9 @@ assert "],#4" not in (work / "plain.s").read_text()
 
 check("armv7", "cortex-a9", source / "countdown.x", "-O2", ("-fno-compare-branch-fusion",))
 assert "\tands " not in (work / "plain.s").read_text()
+
+check("armv7", "cortex-a9", source / "transfers.x", "-O2", ("-fno-peephole2",))
+assert "\tldrd " not in (work / "plain.s").read_text()
 
 check("armv7", "cortex-a9", source / "cursors.x", "-O2",
       tuple(f"-ffixed-r{r}" for r in range(7, 12)))

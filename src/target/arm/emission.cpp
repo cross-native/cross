@@ -34,13 +34,15 @@ private:
         if (op == "bl" || op == "blx") writes.insert(lr);
         else if (op == "vmrs") writes.insert(apsr);
         else if (op.starts_with("vcmp")) writes.insert(fpscr);
-        else if (op == "stmdb" || op == "ldmia" || op == "vstmdb" || op == "vldmia") {
-            writes.insert(sp);
+        else if (op == "stmdb" || op == "stmia" || op == "ldmia" || op == "vstmdb" || op == "vldmia") {
+            if (args.find('!') != args.npos) writes.insert(sp);
             args.remove_prefix(args.find('{') + 1);
             if (op.ends_with("ldmia")) while (!args.empty()) take();
         } else if (op.starts_with("cmp") || op == "tst") writes.insert(apsr);
         else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic") &&
                  (!op.starts_with("str") || op.starts_with("strex")) && op != "vstr" && op != ".inst") {
+            if (op == "ldrd")
+                if (auto id = unit(args.substr(0, args.find(',')))) writes.insert(*id + 1);
             take();
             if (op == "umull" || op == "smull" || op == "ldrexd" || (op == "vmov" && args.starts_with("r") && args.find(",d") != args.npos)) take();
             if (op == "adds" || op == "subs" || op == "ands" || op == "orrs" || op == "eors" || op == "movs")
@@ -99,6 +101,14 @@ private:
             break;
         case Op::MovCc: line(text + conditions[immediate_at(i, 1)] + " " + name(i.defs[0]) + "," + arg(0)); return;
         case Op::AddLsl: line("add " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
+        case Op::Ldm: case Op::Stm: {
+            const auto& data = op == Op::Ldm ? i.defs : i.uses;
+            line(text + " " + arg(0) + ",{" + name(data[0]) + "," + name(data[1]) + "}");
+            return;
+        }
+        case Op::Ldrd: case Op::Strd:
+            line(text + " " + name(op == Op::Ldrd ? i.defs[0] : i.uses[0]) + ",[" + arg(0) + "," + arg(1) + "]");
+            return;
         case Op::Barrier:
             line(subtarget_.has_feature("v7-a") ? "dmb ish" : "mcr p15,0,r12,c7,c10,5", false);
             return;

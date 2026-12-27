@@ -385,6 +385,58 @@ void fold_updates(machine::Function& f) {
     }
 }
 
+// The selector already split unaligned words. Multiple transfers assign
+// registers in ascending order. Doubleword transfers additionally need
+// an even pair and, on the oldest cores, eight-byte alignment.
+void pair_words(machine::Function& f, bool doubleword) {
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 0; n + 1 < code.size(); ++n) {
+            auto& i = code[n];
+            const bool load = i.opcode == Op::Ldr;
+            if (!load && i.opcode != Op::Str) continue;
+            auto k = n + 1;
+            while (k < code.size() && code[k].opcode == Op::DebugAnchor) ++k;
+            if (k == code.size()) break;
+            auto& j = code[k];
+            const auto b = load ? 0U : 1U;
+            const auto plain = [&](const Instruction& word) {
+                return word.opcode == i.opcode && !word.frame_effect && !word.is_volatile_access &&
+                       !word.has_side_effects && word.uses.size() == b + 1 && word.operands.size() == b + 2 &&
+                       std::holds_alternative<machine::ImmediateOperand>(word.operands.back());
+            };
+            if (!plain(i) || !plain(j) || i.uses[b] != j.uses[b]) continue;
+            const auto base = i.uses[b];
+            auto lo = load ? i.defs[0] : i.uses[0];
+            auto hi = load ? j.defs[0] : j.uses[0];
+            auto offset = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(i.operands.back()).value);
+            auto next = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(j.operands.back()).value);
+            if (next < offset) {
+                std::swap(offset, next);
+                std::swap(lo, hi);
+            }
+            if (next != offset + 4 || lo.id >= hi.id || hi.id >= sp || base.id == lo.id || base.id == hi.id) continue;
+            if (doubleword && base.id == sp && f.frame.program && f.frame.program->entry_alignment >= 8 &&
+                offset % 8 == 0 && offset >= -255 && offset <= 255 && !(lo.id & 1) && hi.id == lo.id + 1)
+                i.opcode = load ? Op::Ldrd : Op::Strd;
+            else if (!offset) i.opcode = load ? Op::Ldm : Op::Stm;
+            else continue;
+            if (!f.debug_states.empty()) {
+                const std::span<Instruction> moved(code.data() + n + 1, k - n);
+                native::restrict_locations(f, std::span(&moved, 1));
+            }
+            i.operands = {register_operand(base), imm(offset)};
+            if (load) i.defs = {lo, hi};
+            else i.uses = {lo, hi, base};
+            j = {};
+            n = k;
+        }
+        std::erase_if(code, [](const auto& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
+}
+
 // PC points two words ahead. Each use bounds where the first word of
 // its pool may go, taking the entry's position within that pool into account.
 void place_literals(machine::Function& f, unsigned label, bool blx) {
@@ -447,7 +499,10 @@ void place_literals(machine::Function& f, unsigned label, bool blx) {
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
     Words words(f, options.debug_info.has_value(), diagnostics);
     words.run();
-    if (options.peephole2 && options.register_allocation) fold_updates(f);
+    if (options.peephole2 && options.register_allocation) {
+        fold_updates(f);
+        pair_words(f, cpu.has_feature("v5te"));
+    }
     place_literals(f, words.next_label, cpu.has_feature("v5te"));
 }
 
