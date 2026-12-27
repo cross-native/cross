@@ -5378,7 +5378,7 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
         const auto name = symbol.type != elf::stt_section ? strings.add(symbol.name) :
             mips_o32 ? strings.add(as.section(*symbol.section).name) : 0U;
         symbol_index[index] = count++;
-        symbol_entry(name, resolved->value, size, static_cast<std::uint8_t>((binding << 4U) | type),
+        symbol_entry(name, resolved->value | symbol.address_tag, size, static_cast<std::uint8_t>((binding << 4U) | type),
                      static_cast<std::uint8_t>(symbol.visibility | symbol.other), resolved->shndx);
     };
     // A group signature that nothing defines or references becomes a local
@@ -5643,6 +5643,7 @@ std::optional<std::vector<std::uint8_t>> Assembler::run(
             const auto& base = symbol(*value->add);
             if (!base.section) continue;
             entry.other = target_.alias_other(entry, base);
+            if (!entry.address_tag) entry.address_tag = base.address_tag;
             if (!local_binding(entry)) continue;
             entry.section = base.section;
             entry.fragment = base.fragment;

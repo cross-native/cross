@@ -309,7 +309,9 @@ inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::stri
         {"R_ARM_PREL31", 42}, {"R_ARM_MOVW_ABS_NC", 43}, {"R_ARM_MOVT_ABS", 44},
         {"R_ARM_MOVW_PREL_NC", 45}, {"R_ARM_MOVT_PREL", 46}, {"R_ARM_THM_MOVW_ABS_NC", 47},
         {"R_ARM_THM_MOVT_ABS", 48}, {"R_ARM_THM_MOVW_PREL_NC", 49}, {"R_ARM_THM_MOVT_PREL", 50},
+        {"R_ARM_THM_JUMP19", 51}, {"R_ARM_THM_PC12", 54},
         {"R_ARM_ABS32_NOI", 55}, {"R_ARM_REL32_NOI", 56}, {"R_ARM_GOT_PREL", 96},
+        {"R_ARM_THM_JUMP11", 102}, {"R_ARM_THM_JUMP8", 103},
     };
     static constexpr Name powerpc[] = {
         {"BFD_RELOC_NONE", 0},

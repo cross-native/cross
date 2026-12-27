@@ -36,9 +36,13 @@ enum Relocation : std::uint32_t {
     ThumbMovt = 48,
     ThumbMovwPrel = 49,
     ThumbMovtPrel = 50,
+    ThumbJump19 = 51,
+    ThumbPc12 = 54,
     Abs32NoI = 55,
     Rel32NoI = 56,
     GotPrel = 96,
+    ThumbJump11 = 102,
+    ThumbJump8 = 103,
 };
 
 inline std::uint32_t insert_half(std::uint32_t word, std::uint32_t half) {

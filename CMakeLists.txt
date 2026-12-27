@@ -152,6 +152,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/lib/format.x")
@@ -181,6 +182,7 @@ cross_model_text(CROSS_MIPS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm")
 cross_model_text(CROSS_MIPS_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm")
 cross_model_text(CROSS_ARM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm")
+cross_model_text(CROSS_ARM_THUMB_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm")
 cross_model_text(CROSS_ARM_INSTRUCTIONS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm")
 cross_model_text(CROSS_POWERPC_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm")
 cross_model_text(CROSS_POWERPC_INSTRUCTIONS_MODEL
@@ -10261,6 +10263,17 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/encodings" "${CROSS_LLVM_MC}")
     set_tests_properties(cross_arm_encodings PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.model;check.compile")
+    add_test(NAME cross_arm_thumb_encodings
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/thumb_forms.py" $<TARGET_FILE:cross_as>
+                "${CMAKE_SOURCE_DIR}/model/arm_thumb.xm"
+                "${CMAKE_CURRENT_BINARY_DIR}/arm/thumb-encodings" "${CROSS_LLVM_MC}")
+    set_tests_properties(cross_arm_thumb_encodings PROPERTIES
+        LABELS "arch.arm;isa.t16;isa.t32;endian.little;feature.assembler;feature.model;check.compile")
+    add_test(NAME cross_arm_thumb_assembler
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/thumb_assembler.py" $<TARGET_FILE:cross_as>
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/arm/thumb-assembler")
+    set_tests_properties(cross_arm_thumb_assembler PROPERTIES
+        LABELS "arch.arm;isa.t16;isa.t32;endian.little;feature.assembler;feature.model;diagnostics;check.compile")
     add_test(NAME cross_arm_diagnostics
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/tools.py" diagnostics
                 $<TARGET_FILE:cross_as> - "${CMAKE_CURRENT_BINARY_DIR}/arm/diagnostics")
@@ -10275,6 +10288,7 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77)
     endforeach()
     set_property(TEST cross_arm_runtime cross_arm_external APPEND PROPERTY LABELS check.runtime)
+    set_property(TEST cross_arm_runtime APPEND PROPERTY LABELS isa.t16 isa.t32)
     set_property(TEST cross_arm_linker APPEND PROPERTY LABELS check.compile)
 
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)

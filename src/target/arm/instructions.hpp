@@ -12,8 +12,13 @@ enum class Operand : std::uint16_t {
     List, FloatingAddress, Singles, Doubles, FloatingImmediate, Zero, Barrier, Status, Mask,
     Endian, Interrupts, Coprocessor, CoprocessorRegister, CoprocessorAddress, VfpSystem, Banked,
     WordLane, Fixed16, Fixed32,
+    ItCondition, Then, Outside, BranchCondition, ItState, Low, Tied, ThumbRegister, CoreSp, Sp, Lr, Pc,
+    ThumbModified, ThumbShift, Right, Words7, Words8, Jump8, Jump11, Jump19, Jump24, CompareBranch,
+    Adr8, Adr12, LowAddress, LowIndex, Stack, PcLiteral, LowBase, LowList, StackList, ThumbList,
+    ThumbAddress, ThumbUpdate, ThumbIndex, ThumbLiteral, ThumbUser, Dual, Exclusive, Table,
 };
 
+std::optional<unsigned> thumb_modified(std::uint32_t value);
 std::optional<OperandType> operand_type(std::string_view name);
 std::optional<unsigned> register_number(std::string_view name);
 

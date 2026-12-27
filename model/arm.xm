@@ -207,6 +207,7 @@ cpu "arm7tdmi" {
     inherits = "armv4t";
     schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=3"];
 }
+cpu "armv5t" { architecture = "arm"; inherits = "generic"; features = ["v5t"]; }
 cpu "armv5te" {
     architecture = "arm";
     inherits = "generic";
@@ -216,6 +217,7 @@ cpu "armv5te" {
 cpu "arm946e-s" { architecture = "arm"; inherits = "armv5te"; }
 cpu "arm9e" { architecture = "arm"; inherits = "armv5te"; }
 cpu "armv6" { architecture = "arm"; inherits = "armv5te"; features = ["v6"]; }
+cpu "armv6t2" { architecture = "arm"; inherits = "armv6"; features = ["v6t2"]; }
 cpu "armv6k" {
     architecture = "arm";
     inherits = "armv6";

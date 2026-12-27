@@ -43,7 +43,8 @@ The `arm` target has little-endian 32-bit addresses. Use
 an ELF32 EABI object. The compiler supports integer and pointer operations,
 records, direct and indirect calls and static data. Division uses integer
 instructions without a runtime library. A32 code returns through `bx` so
-that callers can also use Thumb. The compiler emits no Thumb code.
+that callers can also use Thumb. The compiler emits A32 code. The
+[assembler](assembly.md#arm-assembly) also accepts Thumb code.
 Position-independent code and thread-local storage are unavailable.
 
 | Profile | Example triple | CPU | ABI |
@@ -95,9 +96,12 @@ insertion. On ARMv7-A the compiler can load an integer with `movw` and
 inside a loop or when several loads can share the same pool entry.
 
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
-to inspect an [A32 encoding](models.md#arm-instructions). The architecture
-levels `armv4t`, `armv5te`, `armv6`, `armv6k` and `armv7-a` are also CPU
-entries. `idiv` is optional on ARMv7-A and absent on Cortex-A9.
+to inspect an [A32 encoding](models.md#arm-instructions), or
+`cc -target arm-none-eabi --print-model-entry=instruction:lsls/t16/imm`
+for a narrow Thumb shift. The architecture levels `armv4t`, `armv5t`,
+`armv5te`, `armv6`, `armv6k`, `armv6t2` and `armv7-a` are also CPU entries.
+ARMv6K and ARMv6T2 extend ARMv6 separately. ARMv7-A includes both.
+`idiv` is optional on ARMv7-A and absent on Cortex-A9.
 
 ## Object formats
 

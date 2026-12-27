@@ -732,6 +732,9 @@ public:
             if (total != 16 && total != 32)
                 return fail(line, "a compressed MIPS encoding must have 16 or 32 bits");
             entry_.compressed->size = total / 8;
+        } else if (entry_.thumb_bytes) {
+            if (total != 16 && total != 32) return fail(line, "a Thumb encoding must have 16 or 32 bits");
+            entry_.thumb_bytes = total / 8;
         } else if (total != model_.instruction_bits) {
             return fail(line, "the encoding has " + std::to_string(total) + " bits; " +
                                   std::string(target_.architecture) + " instructions have " +
@@ -792,7 +795,13 @@ public:
             const bool single = memory ? type.offset_minimum == type.offset_maximum
                                        : type.kind != OperandKind::Label &&
                                              type.minimum == type.maximum;
-            const bool fixed_base = memory && entry_.compressed && type.maximum == 0;
+            if (type.encoding != OperandType::Encoding::Field) {
+                if (placed[index * 3])
+                    return fail(line, "implicit operand '" + operand.name + "' cannot have an encoding field");
+                continue;
+            }
+            const bool fixed_base = memory && ((entry_.compressed && type.maximum == 0) ||
+                                                (entry_.thumb_bytes && type.minimum == type.maximum));
             if ((!placed[index * 3 + (memory ? 1 : 0)] && !fixed_base && (memory || !single)) ||
                 (memory && !single && !placed[index * 3 + 2])) {
                 return fail(line, "the encoding does not place operand '" + operand.name + "'");
@@ -884,6 +893,17 @@ public:
                                           "that hold " + places);
                 }
             }
+        }
+        if (entry_.thumb_bytes) {
+            // The first five bits must identify the width for every operand.
+            auto bits = entry_.fixed_bits;
+            if (total == 16) {
+                for (const auto& field : entry_.fields)
+                    bits |= ((1U << field.width) - 1U) << field.shift;
+            }
+            const auto prefix = bits >> (total - 5);
+            if ((prefix >= 29) != (total == 32))
+                return fail(line, "Thumb prefix does not match the instruction width");
         }
         entry_.encoded = true;
         return true;
@@ -1425,6 +1445,7 @@ InstructionOperandRole operand_role(const ModelInstruction& entry, unsigned inde
 // form: "; empty when it gives forms.
 std::string builtin_unavailability(const TargetInfo& target, const ModelInstruction& entry) {
     if (entry.compressed) return "its encoding requires a compressed MIPS mode";
+    if (entry.thumb_bytes) return "its encoding requires Thumb state";
     if (entry.x86) {
         namespace flags = x86_64::encoding::flag;
         if (entry.x86->encoding &&
@@ -1938,7 +1959,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
                 const auto mode = [](const ModelInstruction& form) {
                     return form.compressed ? form.compressed->mode : mips::IsaMode::Standard;
                 };
-                if (mode(first_form) == mode(second_form) &&
+                if (mode(first_form) == mode(second_form) && first_form.thumb_bytes == second_form.thumb_bytes &&
                     (!first_form.compressed || first_form.compressed->size == second_form.compressed->size) &&
                     types(first_form) == types(second_form) &&
                     (!x86 || (first_form.x86->requires_features == second_form.x86->requires_features &&
@@ -2077,7 +2098,7 @@ bool complete_table(const TargetInfo& target, InstructionTable& table,
         auto& entry = entries[index];
         const auto& form = spelled_entry(table, entry);
         entry.unexposed.clear();
-        if (form.compressed || form.assembler_family()) continue;
+        if (form.compressed || form.thumb_bytes || form.assembler_family()) continue;
         if (entry.no_builtin) {
             entry.builtin = builtin_name(entry.mnemonic);
             entry.unexposed = "has no built-in form: its instruction entry gives none";
@@ -2258,10 +2279,18 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         return std::nullopt;
     }
     entry.architecture = *architecture;
-    if (const auto mode = reader.text("isa_mode")) {
+    const auto mode = reader.text("isa_mode");
+    if (mode && *architecture == "arm" && *mode == "thumb") {
+        entry.thumb_bytes = 4;
+        for (const auto property : InstructionProperties{"extend", "gp64", "delay_slot_size", "alias", "macro"}) {
+            if (reader.find(property))
+                reader.fail(reader.line(property), "property unavailable on Thumb forms");
+        }
+    } else if (mode) {
         using namespace mips;
         if (*architecture != "mips" || (*mode != "mips16" && *mode != "micromips")) {
-            reader.fail(reader.line("isa_mode"), "'isa_mode' must be 'mips16' or 'micromips' on a MIPS instruction");
+            reader.fail(reader.line("isa_mode"), *architecture == "arm" ? "expected ARM ISA mode 'thumb'" :
+                        "'isa_mode' must be 'mips16' or 'micromips' on a MIPS instruction");
             return std::nullopt;
         }
         entry.compressed.emplace();
@@ -2529,25 +2558,30 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         reader.fail(reader.line("likely"), "only a 'branch' can be likely");
     }
     if (reader.failed() || !maker.hazard_facts() || !maker.constraints()) return std::nullopt;
-    if (entry.compressed) {
-        using mips::compressed::Register;
-        for (unsigned index = 0; index < entry.compressed->operands.size(); ++index) {
-            if (entry.compressed->operands[index].reg != Register::TiedGpr) continue;
-            const bool tied = std::ranges::any_of(entry.constraints, [&](const ModelConstraint& relation) {
-                if (relation.comparison != ModelConstraint::Comparison::Equal ||
-                    relation.constant != relation.bound || relation.terms.size() != 2) return false;
-                const auto& first = relation.terms[0];
-                const auto& second = relation.terms[1];
-                if (first.negative == second.negative) return false;
-                const auto reg = entry.compressed->operands[first.operand == index
-                    ? second.operand : first.operand].reg;
-                return (first.operand == index || second.operand == index) &&
-                       (reg == Register::Gpr || reg == Register::Nonzero);
-            });
-            if (!tied) {
-                reader.fail(reader.line("operands"), "a tied GPR needs an equality constraint with a GPR");
-                return std::nullopt;
+    using Encoding = OperandType::Encoding;
+    using Register = mips::compressed::Register;
+    for (unsigned index = 0; index < entry.operands.size(); ++index) {
+        const auto& type = entry.operands[index].type;
+        if (entry.compressed ? entry.compressed->operands[index].reg != Register::TiedGpr
+                             : type.encoding != Encoding::Tied) continue;
+        const bool tied = std::ranges::any_of(entry.constraints, [&](const ModelConstraint& relation) {
+            if (relation.comparison != ModelConstraint::Comparison::Equal ||
+                relation.constant != relation.bound || relation.terms.size() != 2) return false;
+            const auto& a = relation.terms[0];
+            const auto& b = relation.terms[1];
+            if (a.negative == b.negative || (a.operand != index && b.operand != index)) return false;
+            const auto other = a.operand == index ? b.operand : a.operand;
+            if (entry.compressed) {
+                const auto reg = entry.compressed->operands[other].reg;
+                return reg == Register::Gpr || reg == Register::Nonzero;
             }
+            const auto& source = entry.operands[other].type;
+            return source.kind == OperandKind::Register && source.encoding == Encoding::Field &&
+                   source.register_class == type.register_class;
+        });
+        if (!tied) {
+            reader.fail(reader.line("operands"), "a tied GPR needs an equality constraint with a GPR");
+            return std::nullopt;
         }
     }
     if (const auto operation = reader.text("operation")) {

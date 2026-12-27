@@ -210,6 +210,8 @@ struct Symbol {
     std::uint8_t type{elf::stt_notype};
     std::uint8_t visibility{elf::stv_default};
     std::uint8_t other{};
+    // ELF address bits carried by a symbol, separate from its section offset.
+    std::uint8_t address_tag{};
     // `.L` names (`L` in Mach-O), numeric local labels, and internal labels
     // are omitted from the symbol table unless a relocation must name them.
     bool temporary{};

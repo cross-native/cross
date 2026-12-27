@@ -1712,7 +1712,7 @@ instruction "clz" {
     architecture = "arm";
     operands = ["cc:cond", "rd:gpr", "rm:gpr"];
     encoding = "cc:4 000101101111 rd:4 11110001 rm:4";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
 }
@@ -2157,7 +2157,7 @@ instruction "blx/reg" {
     mnemonic = "blx";
     operands = ["cc:cond", "rm:gpr"];
     encoding = "cc:4 00010010111111111111 0011 rm:4";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["apsr", "rm"];
     writes = ["r15", "r14"];
     builtin = false;
@@ -2168,7 +2168,7 @@ instruction "blx/imm" {
     mnemonic = "blx";
     operands = ["cc:uncond", "dest:exchange"];
     encoding = "cc:4 101 dest[0] dest[24:1]";
-    features = ["v5te"];
+    features = ["v5t"];
     writes = ["r14", "r15"];
     builtin = false;
 }
@@ -2186,7 +2186,7 @@ instruction "bkpt" {
     architecture = "arm";
     operands = ["cc:al", "imm:uimm16"];
     encoding = "cc:4 00010010 imm[15:4] 0111 imm[3:0]";
-    features = ["v5te"];
+    features = ["v5t"];
     writes = ["trap"];
     builtin = false;
 }
@@ -2549,7 +2549,7 @@ instruction "cdp2" {
     architecture = "arm";
     operands = ["cc:uncond", "cp:coproc", "op:uimm4", "cd:creg", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:4 cn:4 cd:4 cp:4 op2:3 0 cm:4";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["coprocessor"];
     writes = ["coprocessor"];
     builtin = false;
@@ -2559,7 +2559,7 @@ instruction "mcr2" {
     architecture = "arm";
     operands = ["cc:uncond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:3 0 cn:4 rt:4 cp:4 op2:3 1 cm:4";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["rt"];
     writes = ["coprocessor"];
     builtin = false;
@@ -2579,7 +2579,7 @@ instruction "stc2" {
     architecture = "arm";
     operands = ["cc:uncond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "cc:4 110 mem.offset[10:9] 0 mem.offset[8] 0 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["mem.base", "coprocessor"];
     writes = ["mem.base", "memory"];
     builtin = false;
@@ -2589,7 +2589,7 @@ instruction "stc2l" {
     architecture = "arm";
     operands = ["cc:uncond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "cc:4 110 mem.offset[10:9] 1 mem.offset[8] 0 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["mem.base", "coprocessor"];
     writes = ["mem.base", "memory"];
     builtin = false;
@@ -2599,7 +2599,7 @@ instruction "mrc2" {
     architecture = "arm";
     operands = ["cc:uncond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "cc:4 1110 op:3 1 cn:4 rt:4 cp:4 op2:3 1 cm:4";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["coprocessor"];
     writes = ["rt"];
     builtin = false;
@@ -2619,7 +2619,7 @@ instruction "ldc2" {
     architecture = "arm";
     operands = ["cc:uncond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "cc:4 110 mem.offset[10:9] 0 mem.offset[8] 1 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["mem.base", "memory"];
     writes = ["mem.base", "coprocessor"];
     builtin = false;
@@ -2629,7 +2629,7 @@ instruction "ldc2l" {
     architecture = "arm";
     operands = ["cc:uncond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "cc:4 110 mem.offset[10:9] 1 mem.offset[8] 1 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v5te"];
+    features = ["v5t"];
     reads = ["mem.base", "memory"];
     writes = ["mem.base", "coprocessor"];
     builtin = false;

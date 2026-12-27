@@ -127,6 +127,24 @@ enum class Field : std::uint16_t {
     ExtraLiteral,
     VfpLiteral,
     Adr,
+    TJump8,
+    TJump11,
+    TCompare,
+    TJump19,
+    TJump24,
+    TLink,
+    TBlx,
+    LegacyLink,
+    LegacyBlx,
+    TAdr8,
+    TAdr12,
+    TLiteral8,
+    TLiteral12,
+    TScaledLiteral,
+    TLowPc,
+    THighPc,
+    TLow,
+    THigh,
     Got,
     GotPrel,
     Target1,
@@ -147,6 +165,14 @@ struct Pending {
     ExpressionId expression;
 };
 
+std::optional<unsigned> condition_code(std::string_view name) {
+    static constexpr std::string_view codes[] = {"eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi",
+                                                 "ls", "ge", "lt", "gt", "le", "al", "hs", "lo"};
+    for (unsigned i = 0; i < std::size(codes); ++i)
+        if (name == codes[i]) return i >= 15 ? i - 13 : i;
+    return {};
+}
+
 struct Operands {
     Assembler& as;
     Cursor at;
@@ -156,18 +182,97 @@ struct Operands {
     std::optional<Pending> pending;
     std::optional<ExpressionId> literal;
 
+    bool thumb{};
+    bool in_it{};
+    std::string_view it_mask{};
+    bool writeback{};
+
+    bool thumb_address(Operand id, Value& v);
     bool address(Operand id, Value& v);
     bool operand(Operand id, unsigned maximum, Value& v);
     bool parse(const ModelInstruction& form);
     std::uint32_t encode(const ModelInstruction& form) const;
 };
 
+bool Operands::thumb_address(Operand id, Value& v) {
+    using enum Operand;
+    if (id == LowBase) {
+        auto rn = reg(at);
+        if (!rn || *rn > 7) return false;
+        v.base = *rn;
+        writeback = at.consume("!");
+        return true;
+    }
+    if (at.peek() != '[') {
+        if (id != PcLiteral && id != ThumbLiteral && !(id == Dual && mnemonic == "ldrd")) return false;
+        const bool pool = at.consume("=");
+        if (pool && mnemonic != "ldr") return false;
+        auto expr = as.parse_expression(at);
+        if (!expr) return false;
+        if (pool) literal = expr;
+        v.base = 15;
+        if (id == Dual) v.value = 1 << 10;
+        pending = Pending{id == Dual        ? Field::TScaledLiteral
+                          : id == PcLiteral ? Field::TLiteral8
+                                            : Field::TLiteral12,
+                          *expr};
+        return true;
+    }
+    // Share the bracket and shifter grammar with A32, then check the
+    // index, sign, scaling and writeback allowed by this particular form.
+    if (!address(Address, v)) return false;
+    const unsigned n = v.value & 4095;
+    const bool index = v.value & 0x8000, pre = v.value & 0x4000, up = v.value & 0x2000;
+    const bool wb = !pre || (v.value & 0x1000);
+    const bool pc_base = id == PcLiteral || id == ThumbLiteral;
+    if (pc_base && v.base != 15) return false;
+    if (!pc_base && v.base == 15 && id != Table && !(id == Dual && mnemonic == "ldrd")) return false;
+    if (index) {
+        if (!up || wb || (n & 15) == 13) return false;
+        const auto rm = n & 15, sh = n >> 4;
+        v.value = rm;
+        if (id == Table) return v.base != 13 && sh == (mnemonic == "tbh" ? 8U : 0U);
+        if (id == LowIndex) return v.base < 8 && rm < 8 && !sh;
+        if (id != ThumbIndex || (sh & 7) || sh > 24) return false;
+        v.value |= (sh >> 3) << 4;
+        return true;
+    }
+    if (wb && id != ThumbUpdate && id != Dual) return false;
+    if (wb && (values[1].value == v.base || (id == Dual && values[2].value == v.base))) return false;
+    if (id == Dual) {
+        if ((n & 3) || n > 1020 || (mnemonic == "ldrd" && values[1].value == values[2].value)) return false;
+        v.value = (unsigned(pre) << 10) | (unsigned(up) << 9) | (unsigned(wb) << 8) | (n >> 2);
+        return true;
+    }
+    if (id == ThumbUpdate) {
+        if (n > 255 || (up && !wb)) return false;
+        v.value = (unsigned(pre) << 10) | (unsigned(up) << 9) | (unsigned(wb) << 8) | n;
+        return true;
+    }
+    if (id == ThumbLiteral) {
+        v.value = (unsigned(up) << 12) | n;
+        return true;
+    }
+    if (!up) return false;
+    v.value = n;
+    if (id == ThumbAddress) return true;
+    if (id == ThumbUser) return n < 256;
+    if (id == LowAddress) {
+        const unsigned scale = mnemonic.ends_with('b') ? 1 : mnemonic.ends_with('h') ? 2 : 4;
+        v.value /= scale;
+        return v.base < 8 && !(n % scale) && v.value < 32;
+    }
+    if (id == Exclusive && mnemonic == "strex" && values[1].value == v.base) return false;
+    v.value >>= 2;
+    return (id == PcLiteral || (id == Stack && v.base == 13) || id == Exclusive) && n <= 1020 && !(n & 3);
+}
+
 bool Operands::address(Operand id, Value& v) {
     using enum Operand;
     const bool extra = id == Extra;
     const bool scaled = id == FloatingAddress || id == CoprocessorAddress;
     const bool hint = mnemonic == "pld" || mnemonic == "pldw" || mnemonic == "pli";
-    const bool unprivileged = mnemonic.ends_with('t') && !scaled;
+    const bool unprivileged = !thumb && mnemonic.ends_with('t') && !scaled;
     if (id == Multiple) {
         auto rn = reg(at);
         if (!rn || *rn == 15 || (mnemonic.starts_with("srs") && *rn != 13)) return false;
@@ -182,7 +287,11 @@ bool Operands::address(Operand id, Value& v) {
         const auto expr = as.parse_expression(at);
         if (!expr) return false;
         if (pool) literal = expr;
-        pending = Pending{scaled ? Field::VfpLiteral : extra ? Field::ExtraLiteral : Field::Literal, *expr};
+        pending = Pending{thumb    ? Field::TScaledLiteral
+                          : scaled ? Field::VfpLiteral
+                          : extra  ? Field::ExtraLiteral
+                                   : Field::Literal,
+                          *expr};
         v.base = 15;
         v.value = extra ? 0xa00 : scaled ? 0 : hint && mnemonic == "pli" ? 0 : 0x4000;
         return true;
@@ -241,7 +350,7 @@ bool Operands::address(Operand id, Value& v) {
     if ((post && update) || ((post || update) && (*rn == 15 || hint || id == FloatingAddress))) return false;
     if (unprivileged && !post) return false;
     const unsigned w = update || unprivileged || (post && id == CoprocessorAddress);
-    const unsigned p = !post && mnemonic != "pli";
+    const unsigned p = !post && (thumb || mnemonic != "pli");
     if (scaled) v.value = offset | (positive << 8);
     if (id == CoprocessorAddress) v.value = offset | (p << 10) | (positive << 9) | (w << 8);
     if (extra) v.value = offset | (p << 11) | (positive << 10) | ((indexed ^ 1U) << 9) | (w << 8);
@@ -257,6 +366,79 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         return true;
     };
     switch (id) {
+    case ItCondition:
+        return (in_it || condition == 14) && take(condition);
+    case Then:
+        return in_it && take(condition);
+    case Outside:
+        return !in_it && condition == 14 && take(condition);
+    case BranchCondition:
+        return !in_it && condition < 14 && take(condition);
+    case ItState: {
+        const auto cc = condition_code(token(at));
+        if (!cc || it_mask.size() > 3) return false;
+        unsigned bits = (*cc << 4) | (8U >> it_mask.size());
+        unsigned place = 8;
+        for (auto letter : it_mask) {
+            if (letter != 't' && (letter != 'e' || *cc == 14)) return false;
+            if ((*cc & 1) != (letter == 'e')) bits |= place;
+            place >>= 1;
+        }
+        return take(bits);
+    }
+    case Low:
+    case Tied:
+    case ThumbRegister:
+    case CoreSp:
+    case Sp:
+    case Lr:
+    case Pc:
+        if (!take(reg(at))) return false;
+        if (id == ThumbRegister) return v.value != 13;
+        return (id != Sp && id != Lr && id != Pc) || v.value == maximum;
+    case LowBase:
+    case LowAddress:
+    case LowIndex:
+    case Stack:
+    case PcLiteral:
+    case ThumbAddress:
+    case ThumbUpdate:
+    case ThumbIndex:
+    case ThumbLiteral:
+    case ThumbUser:
+    case Dual:
+    case Exclusive:
+    case Table:
+        return thumb_address(id, v);
+    case StackList:
+    case ThumbList:
+    case LowList: {
+        auto regs = registers(at, 'r');
+        if (!regs || !*regs) return false;
+        if (id == StackList) {
+            const unsigned high = mnemonic == "push" ? 0x4000 : 0x8000;
+            return !(*regs & ~(high | 255U)) && take((*regs & 255) | ((*regs & high) ? 256U : 0U));
+        }
+        const bool load = mnemonic.starts_with("ldm");
+        const bool contains = *regs & (1U << values[1].base);
+        if (id == LowList) {
+            if (load ? writeback == contains : !writeback) return false;
+            return take(regs);
+        }
+        if (std::popcount(*regs) < 2 || (*regs & 0x2000) || (*regs & 0xc000) == 0xc000 || (!load && (*regs & 0x8000)) ||
+            (contains && values[1].value))
+            return false;
+        return take(regs);
+    }
+    case Right: {
+        auto n = number(as, at, 32);
+        return n && *n && take(*n & 31);
+    }
+    case Words7:
+    case Words8: {
+        auto n = number(as, at, maximum * 4);
+        return n && !(*n & 3) && take(*n / 4);
+    }
     case Condition:
     case Unconditional:
     case Always:
@@ -297,6 +479,7 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
     case Singles:
     case Doubles:
         return take(registers(at, id == List ? 'r' : id == Singles ? 's' : 'd'));
+    case ThumbModified:
     case Modified: {
         if (starts_register(at)) return false;
         at.consume("#");
@@ -305,10 +488,12 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         auto n = as.absolute_now(*expr);
         if (!n || *n < INT32_MIN || *n > UINT32_MAX) return false;
         auto value = static_cast<std::uint32_t>(*n);
+        if (id == ThumbModified) return take(thumb_modified(value));
         if (!at.consume(",")) return take(modified(value));
         auto r = number(as, at, 30);
         return value < 256 && r && !(*r & 1) && take(value | (*r << 7));
     }
+    case ThumbShift:
     case Shift:
     case Saturate:
     case Rotation:
@@ -317,10 +502,40 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         auto sh = shift(as, at, id != Shift);
         if (!sh) return false;
         if (id == Shift) return take(sh);
+        if (id == ThumbShift) return take(*sh >> 1);
+        if (thumb && id == Saturate && *sh == 4) return false;
         const unsigned type = (*sh >> 1) & 3, count = *sh >> 3;
         if (id == Rotation) return type == 3 && count != 0 && !(count % 8) && take(count >> 3);
         if (id == Saturate) return !(type & 1) && take((count << 1) | (type >> 1));
         return type == (id == Asr ? 2U : 0U) && take(count);
+    }
+    case Jump8:
+    case Jump11:
+    case Jump19:
+    case Jump24:
+    case CompareBranch:
+    case Adr8:
+    case Adr12: {
+        if (mnemonic == "blx" && starts_register(at)) return false;
+        if ((id == Adr8 || id == Adr12) && at.peek() == '#') {
+            const auto n = number(as, at, id == Adr8 ? 1020 : 4095);
+            return n && (id == Adr8 ? !(*n & 3) && take(*n / 4) : take(*n));
+        }
+        at.consume("#");
+        auto expr = as.parse_expression(at);
+        if (!expr) return false;
+        if (at.consume("(") && (token(at) != "plt" || !at.consume(")"))) return false;
+        Field field = Field::TJump24;
+        if (id == Jump8) field = Field::TJump8;
+        if (id == Jump11) field = Field::TJump11;
+        if (id == Jump19) field = Field::TJump19;
+        if (id == CompareBranch) field = Field::TCompare;
+        if (id == Adr8) field = Field::TAdr8;
+        if (id == Adr12) field = Field::TAdr12;
+        if (mnemonic == "bl") field = Field::TLink;
+        if (mnemonic == "blx") field = Field::TBlx;
+        pending = Pending{field, *expr};
+        return true;
     }
     case Branch:
     case Exchange:
@@ -336,7 +551,11 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         // EABI uses the usual branch relocation for a (PLT) reference.
         if (id != Half && at.consume("(") && (token(at) != "plt" || !at.consume(")"))) return false;
         const auto branch = mnemonic == "bl" && condition == 14 ? Field::Link : Field::Branch;
-        pending = Pending{low ? Field::Low : high ? Field::High : id == Exchange ? Field::Blx : branch, *expr};
+        pending = Pending{low              ? (thumb ? Field::TLow : Field::Low)
+                          : high           ? (thumb ? Field::THigh : Field::High)
+                          : id == Exchange ? Field::Blx
+                                           : branch,
+                          *expr};
         return true;
     }
     case Immediate: {
@@ -484,6 +703,23 @@ bool Operands::parse(const ModelInstruction& form) {
         if (braces && !at.consume("}")) return false;
     }
     if (!at.at_end()) return false;
+    if (thumb && form.thumb_bytes == 2 && values.size() == 4) {
+        // The two-address ADD and MUL aliases accept either input order.
+        if (mnemonic == "add" && static_cast<Operand>(form.operands[3].type.id) == Operand::Core &&
+            values[1].value == values[3].value)
+            std::swap(values[2], values[3]);
+        if ((mnemonic == "mul" || mnemonic == "muls") && values[1].value == values[2].value)
+            std::swap(values[2], values[3]);
+    }
+    if (thumb && form.thumb_bytes == 4 && values.size() > 2) {
+        if (mnemonic == "mov" && values.size() == 4 && (values[1].value == 13 || values[2].value == 13) &&
+            values[3].value)
+            return false;
+        if ((mnemonic.starts_with("add") || mnemonic.starts_with("sub")) && values[1].value == 13 &&
+            values[2].value != 13)
+            return false;
+        if (mnemonic == "ldrd" && values[1].value == values[2].value) return false;
+    }
     for (auto& constraint : form.constraints) {
         auto sum = constraint.constant;
         for (auto& term : constraint.terms) {
@@ -531,10 +767,10 @@ public:
     std::uint32_t elf_flags() const override { return eabi5; }
     bool hash_comments() const override { return false; }
     bool at_comments() const override { return true; }
-    unsigned line_instruction_size() const override { return 4; }
+    unsigned line_instruction_size() const override { return has_thumb_ ? 2 : 4; }
     assembler::FrameFacts frame_facts() const override {
         assembler::FrameFacts f;
-        f.code_alignment = 4;
+        f.code_alignment = line_instruction_size();
         f.return_address = 14;
         f.initial_instructions = {0x0c, 13, 0};
         f.eh_pointer_encoding = 0x1b;
@@ -548,15 +784,29 @@ public:
         }
         return reg(at);
     }
-    std::uint8_t code_mode() const override { return features_.contains("v7-a"); }
+    std::uint8_t code_mode() const override {
+        if (thumb_) return features_.contains("v6t2") ? 3 : 2;
+        return features_.contains("v7-a");
+    }
     void code_padding(std::span<std::uint8_t> bytes, std::uint8_t mode) const override {
         std::ranges::fill(bytes, 0);
-        for (auto i = bytes.size() % 4; i < bytes.size(); i += 4)
-            write_word(bytes.subspan(i, 4), mode ? 0xe320f000 : 0xe1a00000);
+        const unsigned size = mode >= 2 ? 2 : 4;
+        const unsigned nop[] = {0xe1a00000, 0xe320f000, 0x46c0, 0xbf00};
+        for (auto i = bytes.size() % size; i < bytes.size(); i += size) write_word(bytes.subspan(i, size), nop[mode]);
     }
     void instruction(Assembler&, Statement&) override;
     bool directive(Assembler&, Statement&) override;
-    void data(Assembler& as) override { mapping(as, 'd'); }
+    void data(Assembler& as) override {
+        flush(as);
+        mapping(as, 'd');
+    }
+    void label(Assembler&, assembler::SymbolId) override;
+    void flush(Assembler&) override;
+    bool short_range(FixupKind, std::int64_t) const override;
+    bool resolve_pc_relative(FixupKind, const assembler::Symbol&) const override;
+    unsigned pc_symbol_bias(FixupKind k, const assembler::Symbol& symbol) const override {
+        return k == kind(Field::TAdr8) || k == kind(Field::TAdr12) ? symbol.address_tag : 0;
+    }
     void finish(Assembler&) override;
     assembler::FixupInfo fixup_info(FixupKind kind) const override;
     bool apply_fixup(Assembler&, const assembler::Fixup&, std::int64_t, std::span<std::uint8_t>, bool) const override;
@@ -565,10 +815,18 @@ public:
                                                           const assembler::Section*) const override;
 
 private:
+    bool available(const ModelInstruction& form) const {
+        const auto has = [&](std::string_view f) { return features_.contains(f); };
+        return (form.features.empty() || std::ranges::any_of(form.features, has)) &&
+               !std::ranges::any_of(form.excludes, has);
+    }
+
     void mapping(Assembler& as, char state) {
         auto& old = mapping_[key(as)];
         if (old == state || !(as.section(as.current_section()).flags & elf::shf_execinstr)) return;
         old = state;
+        if (state == 't') thumb_sections_.insert(as.current_section().value);
+        if (state == 'a') arm_sections_.insert(as.current_section().value);
         auto& label = as.symbol(as.temporary_label());
         label.name = std::string("$") + state;
         label.temporary = false;
@@ -579,6 +837,7 @@ private:
     std::unordered_map<std::string, std::vector<const ModelInstruction*>> forms_;
     std::set<std::string, std::less<>> features_;
     std::map<SectionKey, char> mapping_;
+    std::set<unsigned> thumb_sections_, arm_sections_;
     struct Literal {
         assembler::SymbolId label;
         ExpressionId expr;
@@ -590,21 +849,98 @@ private:
     };
     std::map<SectionKey, Pool> literals_;
     Attributes tags_;
+    bool thumb_{}, has_thumb_{}, thumb_function_{};
+    unsigned it_{};
+    SourceLocation it_location_, function_location_;
+    std::vector<assembler::SymbolId> thumb_labels_;
+    std::set<unsigned> it_labels_;
+
+    void emit_thumb(Assembler&, Statement&, Operands&, const ModelInstruction&, unsigned width);
+    void literal(Assembler&, Operands&, SourceLocation);
 };
 
 // In unified syntax a condition follows the operation and precedes any type.
 std::optional<unsigned> suffix(std::string& name) {
-    static constexpr std::string_view codes[] = {"eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi",
-                                                 "ls", "ge", "lt", "gt", "le", "al", "hs", "lo"};
     const auto end = std::min(name.size(), name.find('.'));
     if (end <= 2) return {};
-    for (unsigned i = 0; i < std::size(codes); ++i) {
-        if (name.compare(end - 2, 2, codes[i]) == 0) {
-            name.erase(end - 2, 2);
-            return i >= 15 ? i - 13 : i;
-        }
+    auto cc = condition_code(std::string_view(name).substr(end - 2, 2));
+    if (cc) name.erase(end - 2, 2);
+    return cc;
+}
+
+void ArmAssembler::label(Assembler& as, assembler::SymbolId id) {
+    auto& entry = as.symbol(id);
+    if (!thumb_ || entry.name.empty() || !(as.section(as.current_section()).flags & elf::shf_execinstr)) return;
+    if (thumb_function_) {
+        entry.type = elf::stt_func;
+        thumb_function_ = false;
     }
-    return {};
+    if (it_) it_labels_.insert(id.value);
+    thumb_labels_.push_back(id);
+}
+
+void ArmAssembler::flush(Assembler& as) {
+    if (it_) as.error(it_location_, "incomplete Thumb IT block");
+    it_ = 0;
+}
+
+void ArmAssembler::emit_thumb(Assembler& as, Statement& st, Operands& parsed, const ModelInstruction& form,
+                              unsigned width) {
+    const auto& name = parsed.mnemonic;
+    const auto word = parsed.encode(form);
+    const auto size = form.thumb_bytes;
+    if (it_) {
+        const bool last = (it_ & 7) == 0;
+        const bool pc = std::ranges::any_of(form.writes, [&](const ModelEffect& effect) {
+            if (effect.kind == ModelEffect::Kind::Register) return effect.name == "r15";
+            if (effect.kind == ModelEffect::Kind::Operand) {
+                const auto& type = form.operands[effect.operand].type;
+                return type.kind == OperandKind::Register && type.register_class == "integer" &&
+                       parsed.values[effect.operand].value == 15 && name != "vmrs" && name != "mrc" && name != "mrc2";
+            }
+            if (effect.name != "registers") return false;
+            return (parsed.values.back().value & (name == "pop" ? 256 : 32768)) != 0;
+        });
+        if (pc && !last) return as.error(st.location, "PC write before the last instruction in IT block");
+        it_ = last ? 0 : (it_ & 0xe0) | ((it_ << 1) & 31);
+    } else if (name == "it") {
+        it_ = word & 255;
+        it_location_ = st.location;
+    }
+    if (parsed.literal) literal(as, parsed, st.location);
+    mapping(as, 't');
+    as.begin_instruction();
+    if (parsed.pending) {
+        auto [field, expr] = *parsed.pending;
+        const bool extended = features_.contains("v6t2");
+        if (!extended && field == Field::TLink) field = Field::LegacyLink;
+        if (!extended && field == Field::TBlx) field = Field::LegacyBlx;
+        if (!width && extended && size == 2 && field != Field::TCompare) {
+            // Both alternatives use the same expression, including a pooled literal.
+            for (const auto* wide : forms_.at(std::string(name))) {
+                if (wide->thumb_bytes != 4 || wide->operands.size() != parsed.values.size() || !available(*wide))
+                    continue;
+                const auto id = static_cast<Operand>(wide->operands.back().type.id);
+                const bool match = (id == Operand::Jump19 && field == Field::TJump8) ||
+                                   (id == Operand::Jump24 && field == Field::TJump11) ||
+                                   (id == Operand::ThumbLiteral && field == Field::TLiteral8) ||
+                                   (id == Operand::Adr12 && field == Field::TAdr8);
+                if (!match) continue;
+                const auto wide_field = id == Operand::Jump19         ? Field::TJump19
+                                        : id == Operand::Jump24       ? Field::TJump24
+                                        : id == Operand::ThumbLiteral ? Field::TLiteral12
+                                                                      : Field::TAdr12;
+                std::vector<std::uint8_t> small(2), large(4);
+                write_word(small, word);
+                write_word(large, std::rotl(parsed.encode(*wide), 16));
+                as.emit_relaxable(std::move(small), 0, kind(field), std::move(large), 0, kind(wide_field), expr,
+                                  st.location);
+                return;
+            }
+        }
+        as.add_fixup(kind(field), expr, st.location);
+    }
+    as.emit_integer(size == 4 ? std::rotl(word, 16) : word, size);
 }
 
 void ArmAssembler::instruction(Assembler& as, Statement& statement) {
@@ -612,18 +948,40 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
     auto name = lower(statement.name);
     auto at = statement.operands;
     at.skip_space();
+    unsigned width = 0;
+    if (thumb_ && (name.ends_with(".n") || name.ends_with(".w"))) {
+        width = name.back() == 'n' ? 2 : 4;
+        name.resize(name.size() - 2);
+    }
+    std::string it_mask;
     unsigned condition = 14;
-    if (!forms_.contains(name) && name != "lsls" && name != "asls") condition = suffix(name).value_or(14);
+    if (thumb_ && name.starts_with("it")) {
+        it_mask = name.substr(2);
+        name = "it";
+    } else if (!forms_.contains(name) && name != "lsls" && name != "asls") {
+        condition = suffix(name).value_or(14);
+    }
+    const bool extended = features_.contains("v6t2");
+    if (thumb_) {
+        if (it_ && name == "it") return as.error(statement.location, "nested IT block");
+        if (it_ && name != "bkpt" && condition != (it_ >> 4))
+            return as.error(statement.location, "instruction condition does not match IT block");
+        if (!it_ && condition != 14 && name != "b")
+            return as.error(statement.location, "conditional Thumb instruction outside IT block");
+        if (name == "asl" || name == "asls") name.replace(0, 3, "lsl");
+        if (name == "cpy") name = "mov";
+    }
     std::string alias;
     if (name == "push" || name == "pop" || name == "vpush" || name == "vpop") {
         const bool push = name.ends_with("push");
         const bool fp = name[0] == 'v';
         auto probe = at;
         const auto mask = fp ? std::optional<unsigned>{} : registers(probe, 'r');
-        if (mask && std::has_single_bit(*mask) && *mask <= 32768 && probe.at_end()) {
+        const bool narrow = thumb_ && width != 4 && mask && !(*mask & ~(push ? 0x40ffU : 0x80ffU));
+        if (!narrow && mask && std::has_single_bit(*mask) && *mask <= 32768 && probe.at_end()) {
             name = push ? "str" : "ldr";
             alias = "r" + std::to_string(std::countr_zero(*mask)) + (push ? ",[sp,#-4]!" : ",[sp],#4");
-        } else {
+        } else if (!narrow) {
             name = std::string(fp ? "v" : "") + (push ? "stmdb" : "ldmia");
             alias = "sp!," + std::string(at.rest());
         }
@@ -642,10 +1000,40 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
             name.replace(3, 2, load ? "db" : "ia");
     } else if (name == "swi")
         name = "svc";
-    else if (name == "nop" && !features_.contains("v6k")) {
+    else if (name == "nop" && !(thumb_ ? extended : features_.contains("v6k"))) {
         name = "mov";
-        alias = "r0,r0";
-    } else if (name == "adr") {
+        alias = thumb_ ? "r8,r8" : "r0,r0";
+    } else if (thumb_ && (name == "neg" || name == "negs")) {
+        name.replace(0, 3, "rsb");
+        alias = std::string(at.rest()) + ",#0";
+    } else if (thumb_ && (name == "ldrd" || name == "strd")) {
+        // GNU syntax permits omitting Rt2 when it follows Rt.
+        auto probe = at;
+        const auto rt = reg(probe);
+        if (rt && *rt < 12 && probe.consume(",") && !starts_register(probe))
+            alias = "r" + std::to_string(*rt) + ",r" + std::to_string(*rt + 1) + "," + std::string(probe.rest());
+    } else if (thumb_ && name == "ldr" && extended && width != 2) {
+        auto probe = at;
+        const auto rd = reg(probe);
+        if (rd && *rd != 13 && *rd != 15 && probe.consume(",") && probe.consume("=")) {
+            auto expr = as.parse_expression(probe);
+            auto value = expr ? as.absolute_now(*expr) : std::nullopt;
+            if (value && probe.at_end() && *value >= INT32_MIN && *value <= UINT32_MAX) {
+                auto bits = static_cast<std::uint32_t>(*value);
+                if (thumb_modified(bits))
+                    name = "mov";
+                else if (thumb_modified(~bits)) {
+                    bits = ~bits;
+                    name = "mvn";
+                } else if (bits <= 65535)
+                    name = "movw";
+                if (name != "ldr") {
+                    width = 4;
+                    alias = "r" + std::to_string(*rd) + ",#" + std::to_string(bits);
+                }
+            }
+        }
+    } else if (!thumb_ && name == "adr") {
         auto rd = reg(at);
         auto expr = rd && at.consume(",") ? as.parse_expression(at) : std::nullopt;
         if (!expr || !at.at_end()) return as.error(statement.location, "expected adr register, label");
@@ -654,7 +1042,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
         as.add_fixup(kind(Field::Adr), *expr, statement.location);
         as.emit_integer((condition << 28) | 0x028f0000 | (*rd << 12), 4);
         return;
-    } else if (name.size() == 3 || (name.size() == 4 && name.back() == 's')) {
+    } else if (!thumb_ && (name.size() == 3 || (name.size() == 4 && name.back() == 's'))) {
         auto op = name.substr(0, 3);
         if (op == "lsl" || op == "lsr" || op == "asr" || op == "asl" || op == "ror" || op == "rrx") {
             auto rd = reg(at);
@@ -667,11 +1055,56 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
             name = name.size() == 4 ? "movs" : "mov";
         }
     }
+    // Wide multiple transfers need at least two registers.
+    if (thumb_ && alias.empty() && (name == "ldmia" || name == "ldmdb" || name == "stmia" || name == "stmdb")) {
+        auto probe = at;
+        auto base = reg(probe);
+        const bool update = probe.consume("!");
+        auto list = probe.consume(",") ? registers(probe, 'r') : std::nullopt;
+        if (base && list && std::has_single_bit(*list) && *list < 65536 && probe.at_end()) {
+            const bool load = name.starts_with("ldm"), db = name.ends_with("db");
+            const bool narrow = width != 4 && !db && *base < 8 && *list < 256 &&
+                                (load ? update != bool(*list & (1U << *base)) : update);
+            if (!narrow && width != 2 && extended) {
+                const auto rt = std::countr_zero(*list);
+                const auto suffix = db ? (update ? ",#-4]!" : ",#-4]") : (update ? "],#4" : "]");
+                alias = "r" + std::to_string(rt) + ",[r" + std::to_string(*base) + suffix;
+                name = load ? "ldr" : "str";
+                width = 4;
+            }
+        }
+    }
+    if (thumb_ && (name == "add" || name == "sub")) {
+        auto probe = at;
+        const auto rd = reg(probe);
+        if (rd && probe.consume(",") && reg(probe) == 15 && probe.consume(",") && !starts_register(probe)) {
+            if (name == "add") {
+                name = "adr";
+                probe.consume("#");
+                alias = "r" + std::to_string(*rd) + ",#" + std::string(probe.rest());
+            } else
+                name = "subw";
+        }
+    }
+    if (thumb_ && alias.empty() && (name == "mov" || name == "movs") && std::ranges::count(at.rest(), ',') == 2) {
+        auto probe = at;
+        if (reg(probe) && probe.consume(",") && reg(probe) && probe.consume(",")) {
+            const auto op = token(probe);
+            if (op == "lsl" || op == "lsr" || op == "asr" || op == "ror" || op == "rrx") {
+                name.replace(0, 3, op);
+                alias = std::string(at.rest().substr(0, at.rest().rfind(',')));
+                if (op != "rrx") alias += ",";
+                alias += probe.rest();
+            }
+        }
+    }
     // With two operands the destination also supplies one of the inputs.
     const auto op = name.substr(0, 3);
     const bool binary = op == "adc" || op == "add" || op == "and" || op == "bic" || op == "eor" || op == "orr" ||
-                        op == "rsb" || op == "rsc" || op == "sbc" || op == "sub";
-    if ((binary || op == "mul") && (name == op || name == op + "s") && std::ranges::count(at.rest(), ',') == 1) {
+                        (thumb_ && op == "orn") || op == "rsb" || op == "rsc" || op == "sbc" || op == "sub";
+    const bool shift_op = thumb_ && (op == "lsl" || op == "lsr" || op == "asr" || op == "ror");
+    if (alias.empty() && (binary || op == "mul" || shift_op) && (name == op || name == op + "s") &&
+        std::ranges::count(at.rest(), ',') == 1) {
         auto probe = at;
         if (auto rd = reg(probe); rd && probe.consume(",")) {
             auto dest = "r" + std::to_string(*rd);
@@ -681,49 +1114,75 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
     }
     if (!alias.empty()) at = Cursor(alias, statement.location, false);
 
+    const auto immediate = [&](unsigned bits) { return thumb_ ? thumb_modified(bits) : modified(bits); };
     // Unified syntax allows an equivalent opcode when the constant
     // cannot be represented as a rotated byte. Still use its model form.
     if (binary || op == "mov" || op == "mvn" || name == "cmp" || name == "cmn") {
         auto probe = at;
-        if (reg(probe) && probe.consume(",") && (!binary || (reg(probe) && probe.consume(","))) &&
-            (name == op || name == op + "s") && probe.consume("#") && probe.peek() != ':') {
-            const auto expr = as.parse_expression(probe);
-            const auto n = expr ? as.absolute_now(*expr) : std::nullopt;
-            if (n && *n >= INT32_MIN && *n <= UINT32_MAX && probe.at_end() && !modified(static_cast<unsigned>(*n))) {
-                auto value = static_cast<unsigned>(*n);
-                std::string replacement;
-                if (name == "mov" && value <= 65535 && features_.contains("v7-a"))
-                    replacement = "movw";
-                else {
-                    static constexpr std::pair<std::string_view, std::string_view> pairs[] = {
-                        {"mov", "mvn"}, {"and", "bic"}, {"adc", "sbc"}, {"add", "sub"}, {"cmp", "cmn"}};
-                    for (auto [first, second] : pairs)
-                        if (op == first || op == second) {
-                            value = first == "add" || first == "cmp" ? 0U - value : ~value;
-                            if (modified(value))
-                                replacement = std::string(op == first ? second : first) + name.substr(3);
-                            break;
-                        }
-                }
-                if (!replacement.empty()) {
-                    name = replacement;
-                    alias = std::string(at.rest().substr(0, at.rest().find('#'))) + "#" + std::to_string(value);
-                    at = Cursor(alias, statement.location, false);
+        const auto rd = reg(probe);
+        if (rd && probe.consume(",")) {
+            const auto rn = binary ? reg(probe) : rd;
+            if (rn && (!binary || probe.consume(",")) && (name == op || name == op + "s") && probe.consume("#") &&
+                probe.peek() != ':') {
+                const auto expr = as.parse_expression(probe);
+                const auto n = expr ? as.absolute_now(*expr) : std::nullopt;
+                if (n && *n >= INT32_MIN && *n <= UINT32_MAX && probe.at_end() &&
+                    !immediate(static_cast<unsigned>(*n))) {
+                    auto value = static_cast<unsigned>(*n);
+                    std::string replacement;
+                    const bool add_sub = name == "add" || name == "sub";
+                    const bool stack = *rn == 13 && !(value & 3) &&
+                                       ((*rd == 13 && value <= 508) || (name == "add" && *rd < 8 && value <= 1020));
+                    if (thumb_ && add_sub && extended && width != 2 && !stack && value <= 4095)
+                        replacement = name + "w";
+                    else if (name == "mov" && value <= 65535 && (thumb_ ? extended : features_.contains("v7-a")))
+                        replacement = "movw";
+                    else {
+                        static constexpr std::pair<std::string_view, std::string_view> pairs[] = {
+                            {"mov", "mvn"}, {"and", "bic"}, {"adc", "sbc"}, {"add", "sub"}, {"cmp", "cmn"}};
+                        for (auto [first, second] : pairs)
+                            if (op == first || op == second) {
+                                value = first == "add" || first == "cmp" ? 0U - value : ~value;
+                                const auto other = std::string(op == first ? second : first) + name.substr(3);
+                                if (immediate(value))
+                                    replacement = other;
+                                else if (thumb_ && add_sub && extended && width != 2 && value <= 4095)
+                                    replacement = other + "w";
+                                break;
+                            }
+                    }
+                    if (!replacement.empty()) {
+                        name = replacement;
+                        alias = std::string(at.rest().substr(0, at.rest().find('#'))) + "#" + std::to_string(value);
+                        at = Cursor(alias, statement.location, false);
+                    }
                 }
             }
         }
     }
     const auto found = forms_.find(name);
     if (found == forms_.end()) return as.error(statement.location, "unknown ARM instruction '" + name + "'");
-    const auto has = [&](std::string_view f) { return features_.contains(f); };
     bool unavailable = false;
     for (const auto* entry : found->second) {
-        Operands parsed{as, at, name, condition, {}, {}, {}};
-        if (!parsed.parse(*entry)) continue;
-        if ((!entry->features.empty() && !std::ranges::any_of(entry->features, has)) ||
-            std::ranges::any_of(entry->excludes, has)) {
+        if (thumb_ != bool(entry->thumb_bytes) || (width && width != entry->thumb_bytes)) continue;
+        if (thumb_ && !extended && entry->thumb_bytes == 4 && name != "bl" && name != "blx") {
             unavailable = true;
             continue;
+        }
+        Operands parsed{as, at, name, condition, {}, {}, {}, thumb_, it_ != 0, it_mask};
+        if (!parsed.parse(*entry)) continue;
+        if (!available(*entry)) {
+            unavailable = true;
+            continue;
+        }
+        if (thumb_) {
+            if (entry->thumb_bytes == 2 && (name == "mov" || name == "add") &&
+                entry->operands.back().type.id == static_cast<unsigned>(Operand::Core) && parsed.values[1].value < 8 &&
+                parsed.values.back().value < 8 && !(name == "mov" ? features_.contains("v6") : extended)) {
+                unavailable = true;
+                continue;
+            }
+            return emit_thumb(as, statement, parsed, *entry, width);
         }
         auto word = parsed.encode(*entry);
         if (parsed.literal) {
@@ -734,17 +1193,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
                 word = (word & 0xf000f000U) | (imm ? 0x03a00000 | *imm : 0x03e00000 | *inv);
                 parsed.pending.reset();
             } else {
-                auto& pool = literals_[key(as)];
-                const auto value = as.evaluate(*parsed.literal, false, true);
-                const auto symbol = [](auto id) { return id ? id->value : UINT32_MAX; };
-                const auto slot = value ? std::tuple{symbol(value->add), symbol(value->subtract), value->constant}
-                                        : std::tuple{UINT32_MAX - 1, parsed.literal->value, std::int64_t{}};
-                auto [it, fresh] = pool.labels.try_emplace(slot);
-                if (fresh) {
-                    it->second = as.symbol(".Larm.pool." + std::to_string(as.symbols().size()));
-                    pool.entries.push_back({it->second, *parsed.literal, statement.location});
-                }
-                parsed.pending->expression = as.symbol_reference(it->second, statement.location);
+                literal(as, parsed, statement.location);
             }
         }
         mapping(as, 'a');
@@ -755,6 +1204,20 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
     }
     as.error(statement.location,
              (unavailable ? "selected CPU does not support '" : "invalid operands for '") + name + "'");
+}
+
+void ArmAssembler::literal(Assembler& as, Operands& parsed, SourceLocation location) {
+    auto& pool = literals_[key(as)];
+    const auto value = as.evaluate(*parsed.literal, false, true);
+    const auto symbol = [](auto id) { return id ? id->value : UINT32_MAX; };
+    const auto slot = value ? std::tuple{symbol(value->add), symbol(value->subtract), value->constant}
+                            : std::tuple{UINT32_MAX - 1, parsed.literal->value, std::int64_t{}};
+    auto [it, fresh] = pool.labels.try_emplace(slot);
+    if (fresh) {
+        it->second = as.symbol(".Larm.pool." + std::to_string(as.symbols().size()));
+        pool.entries.push_back({it->second, *parsed.literal, location});
+    }
+    parsed.pending->expression = as.symbol_reference(it->second, location);
 }
 
 void ArmAssembler::pool(Assembler& as) {
@@ -773,14 +1236,16 @@ void ArmAssembler::pool(Assembler& as) {
 
 void ArmAssembler::attributes() {
     const auto cpu = features_.contains("v7-a")   ? 10U
+                     : features_.contains("v6t2") ? 8U
                      : features_.contains("v6k")  ? 9U
                      : features_.contains("v6")   ? 6U
                      : features_.contains("v5te") ? 4U
+                     : features_.contains("v5t")  ? 3U
                                                   : 2U;
     tags_[6] = std::max(tags_[6], cpu);
     if (cpu == 10) tags_[7] = 'A';
     tags_[8] = 1;
-    tags_[9] = tags_[6] == 10 ? 2 : 1;
+    tags_[9] = std::max(tags_[9], features_.contains("v6t2") ? 2U : 1U);
     if (features_.contains("mp")) tags_[42] = 1;
     if (features_.contains("idiv")) tags_[44] = 2;
     if (features_.contains("sec")) tags_[68] |= 1;
@@ -792,15 +1257,34 @@ void ArmAssembler::attributes() {
 }
 
 void ArmAssembler::finish(Assembler& as) {
+    if (thumb_function_) as.error(function_location_, "expected a label after .thumb_func");
+    for (auto id : thumb_labels_) {
+        auto& symbol = as.symbol(id);
+        if (symbol.type == elf::stt_func) symbol.address_tag = 1;
+    }
+    if (!it_labels_.empty()) {
+        for (const auto& section : as.sections())
+            for (const auto& fragment : section.fragments)
+                for (const auto& fixup : fragment.fixups) {
+                    const auto f = static_cast<Field>(fixup.kind.value);
+                    if (f < Field::Branch || (f > Field::Blx && f < Field::TJump8) || f > Field::LegacyBlx) continue;
+                    const auto value = as.evaluate(fixup.expression, false, true);
+                    if (value && value->add && !value->subtract && !value->constant &&
+                        it_labels_.contains(value->add->value))
+                        as.error(fixup.location, "branch into Thumb IT block");
+                }
+    }
     for (auto& [k, literals] : literals_)
         if (!literals.entries.empty()) {
             as.switch_section({k.first}, k.second);
             pool(as);
         }
-    for (auto& section : as.sections())
-        if (section.flags & elf::shf_execinstr)
-            as.section({static_cast<std::uint32_t>(&section - as.sections().data())}).alignment =
-                std::max<std::uint64_t>(4, section.alignment);
+    for (auto& section : as.sections()) {
+        if (!(section.flags & elf::shf_execinstr)) continue;
+        const auto index = static_cast<std::uint32_t>(&section - as.sections().data());
+        const auto alignment = thumb_sections_.contains(index) && !arm_sections_.contains(index) ? 2U : 4U;
+        as.section({index}).alignment = std::max<std::uint64_t>(alignment, section.alignment);
+    }
     attributes();
     auto bytes = encode_attributes(tags_);
     as.switch_section(as.section(".ARM.attributes", sht_attributes, 0));
@@ -815,9 +1299,30 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
     while (!rest.empty() && std::isspace(static_cast<unsigned char>(rest.back()))) rest.pop_back();
     if (name == ".syntax") {
         if (rest != "unified") as.error(statement.location, "expected .syntax unified");
-    } else if (name == ".arm" || name == ".code" || name == ".thumb") {
-        if (name == ".thumb" || (name == ".code" && rest != "32"))
-            as.error(statement.location, "only A32 assembly is supported");
+    } else if (name == ".arm" || name == ".code" || name == ".thumb" || name == ".thumb_func") {
+        flush(as);
+        if (name == ".code" ? rest != "16" && rest != "32" : !rest.empty())
+            as.error(statement.location, "expected .arm, .thumb, .thumb_func, .code 16 or .code 32");
+        const bool next = name == ".thumb" || name == ".thumb_func" || rest == "16";
+        if (thumb_ && !next) as.emit_alignment(4, 0, 0);
+        thumb_ = next;
+        has_thumb_ |= next;
+        if (name == ".thumb_func") {
+            thumb_function_ = true;
+            function_location_ = statement.location;
+        }
+    } else if (name == ".thumb_set") {
+        auto probe = at;
+        auto alias = probe.symbol_name();
+        if (!alias) {
+            as.error(statement.location, "expected a Thumb function alias");
+            return true;
+        }
+        auto& entry = as.symbol(as.symbol(*alias));
+        entry.type = elf::stt_func;
+        entry.address_tag = 1;
+        statement.name = ".set";
+        return false;
     } else if (name == ".cpu" || name == ".arch") {
         CompilerOptions options;
         options.cpu = rest;
@@ -852,13 +1357,20 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
             tags_[*tag] = *value;
     } else if (name == ".ltorg" || name == ".pool")
         pool(as);
-    else if (name == ".inst") {
-        mapping(as, 'a');
+    else if (name == ".inst" || (thumb_ && (name == ".inst.n" || name == ".inst.w"))) {
+        mapping(as, thumb_ ? 't' : 'a');
         do {
             auto n = as.parse_absolute(at);
             if (!n) return true;
             as.begin_instruction();
-            as.emit_integer(static_cast<std::uint32_t>(*n), 4);
+            const auto word = static_cast<std::uint32_t>(*n);
+            if (thumb_ && (name == ".inst.n" || (name == ".inst" && word <= 65535))) {
+                if (word > 65535) as.error(statement.location, "Thumb halfword out of range");
+                as.emit_integer(word, 2);
+            } else {
+                as.emit_integer(thumb_ ? std::rotl(word, 16) : word, 4);
+            }
+            if (it_) it_ = (it_ & 7) ? (it_ & 0xe0) | ((it_ << 1) & 31) : 0;
         } while (at.consume(","));
         if (!at.at_end()) as.error(at.location(), "unexpected operand of .inst");
     } else if (name == ".word" || name == ".long" || name == ".4byte") {
@@ -891,12 +1403,36 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
     return true;
 }
 
+bool ArmAssembler::short_range(FixupKind k, std::int64_t n) const {
+    if (k == kind(Field::TJump8)) return n >= -252 && n <= 258 && !(n & 1);
+    if (k == kind(Field::TJump11)) return n >= -2044 && n <= 2050 && !(n & 1);
+    return n >= 4 && n <= 1024 && !(n & 3);
+}
+
+bool ArmAssembler::resolve_pc_relative(FixupKind k, const assembler::Symbol& symbol) const {
+    if (symbol.type != elf::stt_func) return true;
+    const auto f = static_cast<Field>(k.value);
+    if (f <= Field::Blx) return bool(symbol.address_tag) == (f == Field::Blx);
+    if (f >= Field::TJump8 && f <= Field::LegacyBlx)
+        return bool(symbol.address_tag) != (f == Field::TBlx || f == Field::LegacyBlx);
+    return true;
+}
+
 assembler::FixupInfo ArmAssembler::fixup_info(FixupKind k) const {
     const auto f = static_cast<Field>(k.value);
     assembler::FixupInfo info{4, f <= Field::Blx || (f >= Field::LowPc && f <= Field::Adr)};
     if (f == Field::Low) info.difference = kind(Field::LowPc);
     if (f == Field::High) info.difference = kind(Field::HighPc);
     if (f <= Field::Blx) info.absolute_immediate = true;
+    if (f >= Field::TJump8 && f <= Field::THigh) {
+        info.pc_relative = f <= Field::THighPc;
+        info.absolute_immediate = f <= Field::LegacyBlx;
+        if (f <= Field::TCompare || f == Field::TAdr8 || f == Field::TLiteral8) info.size = 2;
+        if ((f >= Field::TAdr8 && f <= Field::TScaledLiteral) || f == Field::TBlx || f == Field::LegacyBlx)
+            info.place_alignment = 4;
+        if (f == Field::TLow) info.difference = kind(Field::TLowPc);
+        if (f == Field::THigh) info.difference = kind(Field::THighPc);
+    }
     return info;
 }
 
@@ -913,7 +1449,58 @@ bool ArmAssembler::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std
     }
     auto word = read_word(bytes);
     auto bits = static_cast<std::uint32_t>(n);
-    if (field >= Field::Low && field <= Field::HighPc) {
+    if (field >= Field::TJump8) {
+        if (field >= Field::TLowPc) {
+            if (relocated && (n < -32768 || n > 32767)) return fail("MOVW/MOVT relocation addend out of range");
+            if (!relocated && (field == Field::THigh || field == Field::THighPc)) bits >>= 16;
+            word |= ((bits >> 12) & 15) | ((bits >> 1) & 1024) | ((bits & 0x700) << 20) | ((bits & 255) << 16);
+        } else {
+            // For literals and BLX the core has rounded the place down to a word.
+            bits -= 4;
+            const auto delta = static_cast<std::int32_t>(bits);
+            const auto offset = delta < 0 ? 0U - bits : bits;
+            if (field <= Field::LegacyBlx && (bits & 1)) return fail("misaligned Thumb branch");
+            if (field == Field::TCompare) {
+                if (delta == -2 && !relocated)
+                    word = 0xbf00;
+                else if (delta < 0 || delta > 126 || relocated)
+                    return fail("CBZ/CBNZ target out of range");
+                else
+                    word |= ((bits & 64) << 3) | ((bits & 62) << 2);
+            } else if (field == Field::TJump8 || field == Field::TJump11) {
+                if (!short_range(fixup.kind, n)) return fail("narrow Thumb branch out of range");
+                word |= (bits >> 1) & (field == Field::TJump8 ? 255 : 2047);
+            } else if (field == Field::TJump19) {
+                if (delta < -(1 << 20) || delta >= (1 << 20)) return fail("conditional Thumb branch out of range");
+                word |= ((bits >> 10) & 1024) | ((bits >> 12) & 63) | ((bits & 4094) << 15) | ((bits & 0x40000) << 11) |
+                        ((bits & 0x80000) << 8);
+            } else if (field <= Field::LegacyBlx) {
+                const int limit = 1 << (field >= Field::LegacyLink ? 22 : 24);
+                const bool exchange = field == Field::TBlx || field == Field::LegacyBlx;
+                if (delta < -limit || delta >= limit || (exchange && (bits & 2)))
+                    return fail("Thumb branch target misaligned or out of range");
+                const auto s = (bits >> 24) & 1;
+                const auto j1 = 1 ^ s ^ ((bits >> 23) & 1);
+                const auto j2 = 1 ^ s ^ ((bits >> 22) & 1);
+                word |= (s << 10) | ((bits >> 12) & 1023) | (j1 << 29) | (j2 << 27) | ((bits & 4094) << 15);
+            } else if (field == Field::TAdr8 || field == Field::TLiteral8) {
+                if (!short_range(fixup.kind, n)) return fail("narrow Thumb PC offset misaligned or out of range");
+                word |= offset >> 2;
+            } else if (field == Field::TAdr12) {
+                if (offset > 4095) return fail("Thumb ADR out of range");
+                if (delta < 0) word |= 0xa0;
+                word |= ((offset >> 1) & 1024) | ((offset & 0x700) << 20) | ((offset & 255) << 16);
+            } else {
+                if (delta >= 0) word |= 128;
+                if (field == Field::TScaledLiteral && offset <= 1020 && !(offset & 3))
+                    word |= offset << 14;
+                else if (field == Field::TLiteral12 && offset <= 4095)
+                    word |= offset << 16;
+                else
+                    return fail("Thumb literal misaligned or out of range");
+            }
+        }
+    } else if (field >= Field::Low && field <= Field::HighPc) {
         if (relocated && (n < -32768 || n > 32767)) return fail("MOVW/MOVT relocation addend out of range");
         if (!relocated && (field == Field::High || field == Field::HighPc)) bits >>= 16;
         word = insert_half(word, bits);
@@ -953,11 +1540,35 @@ std::optional<assembler::RelocationChoice> ArmAssembler::relocation(Assembler& a
                                                                     const assembler::Section*) const {
     using Choice = assembler::RelocationChoice;
     using namespace assembler::fixup;
-    if (fixup.kind == data4) return Choice{Abs32};
-    if (fixup.kind == data4_pc) return Choice{symbol.name == "_GLOBAL_OFFSET_TABLE_" ? BasePrel : Rel32};
+    if (fixup.kind == data4) return Choice{Abs32, symbol.address_tag != 0};
+    if (fixup.kind == data4_pc)
+        return Choice{symbol.name == "_GLOBAL_OFFSET_TABLE_" ? BasePrel : Rel32, symbol.address_tag != 0};
     if (fixup.kind == data2) return Choice{Abs16};
     if (fixup.kind == data1) return Choice{Abs8};
     switch (static_cast<Field>(fixup.kind.value)) {
+    case Field::TLink:
+    case Field::TBlx:
+    case Field::LegacyLink:
+    case Field::LegacyBlx:
+        return Choice{ThumbCall, true};
+    case Field::TJump8:
+        return Choice{ThumbJump8, true};
+    case Field::TJump11:
+        return Choice{ThumbJump11, true};
+    case Field::TJump19:
+        return Choice{ThumbJump19, true};
+    case Field::TJump24:
+        return Choice{ThumbJump24, true};
+    case Field::TLiteral12:
+        return Choice{ThumbPc12, true};
+    case Field::TLow:
+        return Choice{ThumbMovw, true};
+    case Field::THigh:
+        return Choice{ThumbMovt, true};
+    case Field::TLowPc:
+        return Choice{ThumbMovwPrel, true};
+    case Field::THighPc:
+        return Choice{ThumbMovtPrel, true};
     case Field::Branch:
         return Choice{Jump24, true};
     case Field::Link:

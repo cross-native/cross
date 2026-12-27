@@ -264,7 +264,8 @@ scalars and pointers to scalars.
 Data bases use `$gp` on MIPS or `r13` and `r2` on PowerPC. A target
 without base-relative addressing rejects an entry. See the target
 switches for [x86-64](targets.md#x86-64), [MIPS](targets.md#mips),
-[AArch64](targets.md#aarch64) and [PowerPC](targets.md#powerpc).
+[AArch64](targets.md#aarch64), [ARM](targets.md#arm) and
+[PowerPC](targets.md#powerpc).
 
 A `-march` modifier enables a feature, as `-mFEATURE` would, or disables
 one together with the features that require it, as `-mno-FEATURE` would,
@@ -1255,7 +1256,7 @@ and the syntax for each target.
 | [x86-64](assembly.md#x86-64-assembly) | AT&T or Intel | ELF, COFF or Mach-O by triple |
 | [MIPS](assembly.md#mips-assembly) | GNU | ELF |
 | [AArch64](assembly.md#aarch64-assembly) | GNU | Little-endian ELF64 |
-| [ARM](assembly.md#arm-assembly) | GNU, unified A32 | Little-endian ELF32 |
+| [ARM](assembly.md#arm-assembly) | GNU, unified A32 and Thumb | Little-endian ELF32 |
 | [PowerPC](assembly.md#powerpc-assembly) | GNU | Big-endian ELF32 |
 
 | Option | Effect |
@@ -2212,7 +2213,7 @@ relocations include `R_ARM_ABS32`, `REL32`, `PREL31`, `CALL`, `JUMP24`,
 `TARGET1` is absolute, `TARGET2` PC-relative as in GNU ld for bare metal.
 `BASE_PREL` and `GOT_BREL` reach a static GOT. `V4BX` leaves `bx` as it is.
 
-Pointers to Thumb functions from other assemblers keep bit 0 set. From
+Pointers to Thumb functions keep bit 0 set. From
 ARMv5TE on a call changes the state with `blx`. Earlier CPUs, conditional
 calls, tail branches and distant targets go through veneers, which `ld`
 places between input sections and which overwrite `r12`. A branch that

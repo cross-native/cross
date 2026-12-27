@@ -1225,6 +1225,8 @@ struct OperandType {
     std::vector<RelocatedSlice> relocated_slices{};
     // Encoded by the mnemonic or omitted in built-in assembly syntax.
     bool implicit_builtin{};
+    // An operand supplied by the execution state or by a tied register.
+    enum class Encoding { Field, Implicit, Tied } encoding{};
 };
 
 // A macro of the target's assembler that an entry's `macro` names, the

@@ -396,26 +396,74 @@ AArch64 assembler output uses little-endian ELF64 with LP64.
 
 ## ARM assembly
 
-For an [ARM](targets.md#arm) target `as` reads GNU as's unified syntax for
-A32 code: `.syntax unified` with `.arm` or `.code 32`. It covers the
-instructions up to ARMv7-A and scalar VFP up to VFPv3-D16
-([models.md](models.md#arm-instructions)). Thumb code, NEON and the
-exception unwinding directives are unavailable. `-march`, `.cpu`, `.arch`,
-`.arch_extension` and `.fpu` select what is accepted. Division needs the
-`idiv` feature, from `-mFEATURE` or `.arch_extension`.
+For an [ARM](targets.md#arm) target `as` reads GNU unified syntax
+(`.syntax unified`). It starts in A32 state. Use `.thumb` or `.code 16` for
+Thumb and `.arm` or `.code 32` to return to A32. The CPU determines which
+instructions are available in each state. ARMv4T has the original Thumb
+instructions including `bl`, ARMv5T adds `blx`, and ARMv6T2 and ARMv7-A
+have Thumb-2. See the [instruction tables](models.md#arm-instructions)
+for the encodings. `-march`, `.cpu`, `.arch`, `.arch_extension` and `.fpu`
+select the features. Division requires `idiv`. Scalar VFP extends through
+VFPv3-D16. NEON and the exception unwinding directives are unavailable.
 
 `@` starts a comment and `#` an immediate. A condition follows the operation
-and its flag suffix and precedes a floating type: `addseq`, `vaddne.f64`.
-`ldr r0, =expression` loads a constant or an address, with one `mov` or
-`mvn` where that is enough and otherwise from a literal pool, which `.ltorg`,
-`.pool` or the end of the subsection places. A pool must lie within 4,095
-bytes of the instruction's address plus eight, and outside the path of
-execution. On ARMv7-A `movw r0, #:lower16:symbol` and
-`movt r0, #:upper16:symbol` form an address. `(PLT)` after the target of a
-branch is accepted.
+and its flag suffix and precedes a floating type, as in `addseq` and
+`vaddne.f64`. In Thumb state only a conditional branch can carry a
+condition outside an IT block. The letters after `it` specify whether the
+second through fourth instructions use the same (`t`) or opposite (`e`)
+condition as the first. Each suffix must agree with its position. For
+example, both moves here use 16 bits and preserve the flags.
 
-Objects have EABI version 5 flags, `$a` and `$d` mapping symbols and an
-`.ARM.attributes` section. `.eabi_attribute` with a number adds an attribute:
+```text
+.syntax unified
+.arch armv7-a
+.thumb_func
+choose:
+    cmp r0, #0
+    ite eq
+    moveq r0, #1
+    movne r0, #2
+    bx lr
+```
+
+IT blocks cannot nest. A branch or other write to PC must end the block.
+`bkpt` occupies one position but always executes and takes no condition.
+Many narrow arithmetic instructions set flags outside IT and preserve
+them inside it. For example, `adds r0, #1` and `addeq r0, #1` under
+`it eq` encode the same halfword.
+
+`as` chooses a narrow Thumb form when the operands and flag effects allow
+it. Append `.n` or `.w` to require a narrow or wide form, as in `bne.n`
+or `add.w`. Use `.inst.n` or `.inst.w` for raw instruction bits, with
+the first halfword of a wide instruction in the high 16 bits.
+On Thumb-2, `as` widens branches, `adr` and literal loads as needed during
+layout. A narrow `b` reaches −2048 through 2046 bytes from the instruction
+address plus four. A narrow conditional branch reaches −256 through 254.
+`cbz` and `cbnz` reach forward 0 through 126 bytes from the same base.
+A compare and branch to the very next instruction becomes `nop`.
+
+`ldrd` and `strd` accept two explicit registers. If the second register
+is omitted, it is the one following the first. For example,
+`ldrd r2, [r6], #8` loads r2 and r3 and then adds eight to r6.
+
+`ldr r0, =expression` loads a constant or an address. When possible `as`
+uses a single `mov`, `mvn` or Thumb-2 `movw`. Otherwise it places the
+value in a literal pool at `.ltorg`, `.pool` or the end of the subsection.
+Keep the pool outside the path of execution. An A32 word load can reach
+4,095 bytes either way from the instruction address plus eight. Thumb
+word loads and `adr` use the instruction address plus four rounded down
+to a multiple of four. The narrow form reaches forward up to 1,020 bytes
+in steps of four. The wide form reaches 4,095 bytes either way.
+`movw r0, #:lower16:symbol` and `movt r0, #:upper16:symbol` form an address
+on Thumb-2 and ARMv7-A. A branch target can take the suffix `(PLT)`.
+
+`.thumb_func` selects Thumb state and marks the next label as a function.
+A label defined in Thumb code with `.type name, %function` also has bit
+zero set in its ELF symbol value. `.thumb_set alias, name` defines a Thumb
+function alias. Code labels used for local branches retain their physical
+addresses. Objects have EABI version 5 flags, mapping symbols `$a`, `$t`
+and `$d` for A32, Thumb and data, and an `.ARM.attributes` section.
+`.eabi_attribute` with a number adds an attribute. For example,
 `.eabi_attribute 28, 1` states that floating arguments use VFP registers.
 
 ## PowerPC assembly

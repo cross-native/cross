@@ -274,6 +274,7 @@ struct ModelInstruction {
     bool encoded{};
     std::optional<x86_64::ModelInstructionForm> x86;
     std::optional<mips::compressed::Encoding> compressed;
+    unsigned thumb_bytes{};
     std::vector<std::string> features;
     std::vector<std::string> excludes;
     std::vector<ModelEffect> reads;

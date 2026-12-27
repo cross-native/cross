@@ -1620,7 +1620,8 @@ an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
 share. The shipped MIPS, AArch64, ARM, PowerPC, and x86-64 tables are
 `model/mips_instructions.xm`, `model/aarch64_instructions.xm`,
-`model/arm_instructions.xm`, `model/powerpc_instructions.xm`, and
+`model/arm_instructions.xm` and `model/arm_thumb.xm`,
+`model/powerpc_instructions.xm`, and
 `model/x86_64_instructions.xm` with `model/x86_64_encodings.xm`.
 
 ```text
@@ -2350,6 +2351,37 @@ pre-indexing, U adds the displacement magnitude, and W is the instruction's
 writeback or unprivileged-access bit. Omitted shifts, rotations and the
 last opcode of a coprocessor transfer default to zero in the shipped
 forms. A barrier with no option uses SY (15).
+
+In `model/arm_thumb.xm`, `isa_mode = "thumb"` selects a Thumb form.
+The encoding gives either one 16-bit halfword or two, first halfword
+first. Each halfword is little-endian. The prefixes `11101`, `11110` and
+`11111` indicate a wide instruction. The assembler tries forms in table
+order, with narrow encodings first. Thumb entries have no built-in form.
+
+In Thumb state the first operand usually describes a condition supplied
+by an IT block. The two narrow forms of a shift, for instance, have the
+same encoding. Outside IT the flag-setting form writes `apsr`. Inside IT
+the other form reads `apsr` for the condition and leaves it unchanged.
+These are the additional operand types.
+
+| Type | Value |
+| --- | --- |
+| `itcond`, `then`, `outside` | Implicit condition. `itcond` accepts the current IT condition or AL outside IT. `then` requires an IT block and `outside` excludes one. |
+| `itstate`, `bcond` | First condition above the four-bit IT mask, or an explicit branch condition from 0 to 13 outside IT. |
+| `low`, `treg`, `core_sp` | r0–r7, r0–r12 or LR, and r0–r14 respectively. |
+| `sp`, `lr`, `pc` | Fixed register r13, r14 or r15. |
+| `tied` | Register with no field of its own. A constraint such as `rd-rn == 0` must tie it to another register. |
+| `tmodified`, `tshift` | Twelve-bit input to ThumbExpandImm, or five-bit shift count above the two-bit shift type. |
+| `right`, `words7`, `words8` | Right shift of 1–32 modulo 32, or unsigned word count in seven or eight bits. |
+| `jump8`, `jump11`, `jump19`, `jump24` | Signed displacement in halfwords. The wide conditional form splits 20 bits. The wide unconditional form encodes bits 22 and 21 as J1 and J2 after combining them with the sign. |
+| `cb`, `adr8`, `adr12` | Forward halfword count, forward word count or byte magnitude with the direction selected by the opcode. |
+| `lowbase`, `lowreg`, `lowaddr` | Low base alone, with a low register index, or with a five-bit offset in units of the access size. |
+| `stack`, `pclit` | SP or PC with an eight-bit forward offset in words. |
+| `lowlist`, `stacklist`, `tlist` | Low register mask, low mask with bit 8 for LR or PC, or 16-bit register mask. |
+| `taddr`, `tuser`, `texcl` | Base with unsigned displacement in bytes (12 or 8 bits) or words (8 bits). |
+| `tindex`, `table` | Base and index register. `tindex` includes a two-bit left shift above the index. For a table branch the opcode determines the shift. |
+| `tupdate`, `tdual` | Base with P,U,W above an eight-bit magnitude in bytes or words. Post-indexing sets W. |
+| `tliteral` | PC with U above a 12-bit byte magnitude. |
 
 ### PowerPC instructions
 

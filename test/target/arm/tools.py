@@ -539,9 +539,12 @@ def runtime():
         )
         exe = link(cpu + ".elf", obj, callee)
         run(qemu, "-cpu", emulator, exe)
-    if not shutil.which("arm-none-eabi-as"):
-        return
-    for cpu, emulator in [("arm7tdmi", "ti925t"), ("cortex-a9", "cortex-a9")]:
+    for cpu, emulator in [
+        ("arm7tdmi", "ti925t"),
+        ("arm946e-s", "arm946"),
+        ("arm11mpcore", "arm11mpcore"),
+        ("cortex-a9", "cortex-a9"),
+    ]:
         thumb = out / "thumb.s"
         thumb.write_text("""
             .syntax unified
@@ -555,7 +558,7 @@ def runtime():
             bx r5
         """)
         t = out / "thumb.o"
-        run("arm-none-eabi-as", "-mcpu=" + cpu, thumb, "-o", t)
+        run(assembler, "-target", target, "-march=" + cpu, thumb, "-o", t)
         obj = assemble(
             "caller",
             """
@@ -605,6 +608,16 @@ def runtime():
         )
         exe = link("mixed.elf", "-T", script, obj, t, far)
         run(qemu, "-cpu", emulator, exe)
+        if shutil.which("arm-none-eabi-as"):
+            peer = out / "thumb-gnu.o"
+            arch = "-march=armv6k" if cpu == "arm11mpcore" else "-mcpu=" + cpu
+            run("arm-none-eabi-as", arch, thumb, "-o", peer)
+            assert section(t, ".text") == section(peer, ".text")
+            imported = link("imported.elf", "-T", script, obj, peer, far)
+            run(qemu, "-cpu", emulator, imported)
+        if shutil.which("arm-none-eabi-ld"):
+            gnu = link("gnu.elf", "-T", script, obj, t, far, ld="arm-none-eabi-ld")
+            run(qemu, "-cpu", emulator, gnu)
         if shutil.which("arm-none-eabi-readelf"):
             symbols = run("arm-none-eabi-readelf", "-s", exe)
             assert symbols.count("$d") >= 3 and "$t" in symbols, symbols
