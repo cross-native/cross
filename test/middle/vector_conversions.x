@@ -47,6 +47,13 @@
     for (uptr i = 0; i < n; ++i) d[i] = (u8)(a[i] < (f32)0 ? (f32)0 : a[i] > (f32)255 ? (f32)255 : a[i]);
 }
 
+[[noinline]] global f64 scaled_sum_cast(const f64 *a, uptr n, i32 factor) {
+    f64 scale = (f64)factor;
+    f64 sum = 0;
+    for (uptr i = 0; i < n; ++i) sum += a[i] * 3.0 / (a[i] + scale);
+    return sum;
+}
+
 static i32 check_conversions() {
     u8 u[132], rounded[132];
     i16 h[132], t[132];
@@ -58,6 +65,10 @@ static i32 check_conversions() {
         x[i] = i == 22 ? (f32)1.0e30 : (f32)(i * 31 - 177) * (f32)0.0625;
         a[i] = (f64)(i - 63) * (f64)557.625;
     }
+    f64 expected = 0;
+    for (uptr i = 0; i < 132; ++i)
+        expected += a[i] * 3.0 / (a[i] + 19.0);
+    if (scaled_sum_cast(a, 132, 19) != expected) return 115;
     block_convert(y, u);
     short_convert(y + 9, u + 3);
     for (uptr i = 0; i < 32; ++i)

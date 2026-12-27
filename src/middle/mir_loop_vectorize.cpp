@@ -1091,8 +1091,17 @@ struct Map {
             recipes.push_back({RecipeKind::Resize, id, lane_cost(op), false, {}, {}, input, from, shift, op});
             return true;
         };
-        if (fp && v.kind == K::Cast && (v.cast == C::SignedIntegerToFloat || v.cast == C::UnsignedIntegerToFloat) &&
-            converting(v, true)) {
+        // A preheader conversion is already scalar. Broadcast its
+        // result without introducing another lane width into the loop.
+        const bool to_float = v.kind == K::Cast &&
+            (v.cast == C::SignedIntegerToFloat || v.cast == C::UnsignedIntegerToFloat);
+        const bool from_float = v.kind == K::Cast &&
+            (v.cast == C::FloatToSignedInteger || v.cast == C::FloatToUnsignedInteger);
+        if ((to_float || from_float) && !inside(id)) {
+            recipes.push_back({RecipeKind::Uniform, id});
+            return true;
+        }
+        if (fp && to_float && converting(v, true)) {
             const auto& read = get(v.operands[0]);
             if (!inside(read.id) || (read.kind != K::PointerLoad && read.kind != K::IndexedLoad) ||
                 !seen.insert(read.id.value).second) return false;
@@ -1100,9 +1109,7 @@ struct Map {
             recipes.push_back({RecipeKind::Read, id});
             return true;
         }
-        if (v.kind == K::Cast && (v.cast == C::SignedIntegerToFloat || v.cast == C::UnsignedIntegerToFloat ||
-                                  v.cast == C::FloatToSignedInteger || v.cast == C::FloatToUnsignedInteger))
-            return convert_lanes(v, need);
+        if (to_float || from_float) return convert_lanes(v, need);
         if (need == bits && integer_flag(v)) {
             if (!condition(v.operands[0])) return false;
             recipes.push_back({RecipeKind::Flag, id, O::BitAnd});
