@@ -49,6 +49,23 @@ inline std::uint32_t insert_half(std::uint32_t word, std::uint32_t half) {
     return (word & ~0xf0fffU) | ((half & 0xf000) << 4) | (half & 0xfff);
 }
 
+// A Thumb-2 field in little-endian memory order, first halfword low.
+inline std::uint32_t thumb_half_bits(std::uint32_t value) {
+    return ((value >> 12) & 15) | ((value >> 1) & 1024) | ((value & 0x700) << 20) | ((value & 255) << 16);
+}
+
+inline std::uint32_t thumb_conditional_bits(std::uint32_t delta) {
+    return ((delta >> 10) & 1024) | ((delta >> 12) & 63) | ((delta & 4094) << 15) |
+           ((delta & 0x40000) << 11) | ((delta & 0x80000) << 8);
+}
+
+inline std::uint32_t thumb_branch_bits(std::uint32_t delta) {
+    const auto s = (delta >> 24) & 1;
+    const auto j1 = 1 ^ s ^ ((delta >> 23) & 1);
+    const auto j2 = 1 ^ s ^ ((delta >> 22) & 1);
+    return (s << 10) | ((delta >> 12) & 1023) | (j1 << 29) | (j2 << 27) | ((delta & 4094) << 15);
+}
+
 inline std::uint32_t read_word(std::span<const std::uint8_t> data) {
     std::uint32_t result = 0;
     for (std::size_t i = 0; i < data.size(); ++i) result |= std::uint32_t(data[i]) << (8 * i);

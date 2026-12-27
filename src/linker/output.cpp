@@ -632,8 +632,11 @@ void Link::write_map(const std::filesystem::path& path) {
     for (const auto& entry : symbols_) {
         if (entry.defined() && entry.section && entry.section->included()) defined.push_back(&entry);
     }
+    const auto map_address = [&](const Symbol& entry) {
+        return target_->map_address(section_address(*entry.section, entry.value), entry.type);
+    };
     std::stable_sort(defined.begin(), defined.end(), [&](const Symbol* a, const Symbol* b) {
-        return section_address(*a->section, a->value) < section_address(*b->section, b->value);
+        return map_address(*a) < map_address(*b);
     });
     const auto assignment_line = [&](const script::Assignment& assignment, std::uint64_t value) {
         const bool inactive = assignment.provide && !assignment.active;
@@ -711,7 +714,7 @@ void Link::write_map(const std::filesystem::path& path) {
                     << section->file->name() << '\n';
                 for (const auto* entry : defined) {
                     if (entry->section != section) continue;
-                    out << std::string(16, ' ') << padded_hex(section_address(*section, entry->value), width)
+                    out << std::string(16, ' ') << padded_hex(map_address(*entry), width)
                         << std::string(16, ' ') << entry->name << '\n';
                 }
             }

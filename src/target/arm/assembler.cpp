@@ -1453,7 +1453,7 @@ bool ArmAssembler::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std
         if (field >= Field::TLowPc) {
             if (relocated && (n < -32768 || n > 32767)) return fail("MOVW/MOVT relocation addend out of range");
             if (!relocated && (field == Field::THigh || field == Field::THighPc)) bits >>= 16;
-            word |= ((bits >> 12) & 15) | ((bits >> 1) & 1024) | ((bits & 0x700) << 20) | ((bits & 255) << 16);
+            word |= thumb_half_bits(bits);
         } else {
             // For literals and BLX the core has rounded the place down to a word.
             bits -= 4;
@@ -1472,17 +1472,13 @@ bool ArmAssembler::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std
                 word |= (bits >> 1) & (field == Field::TJump8 ? 255 : 2047);
             } else if (field == Field::TJump19) {
                 if (delta < -(1 << 20) || delta >= (1 << 20)) return fail("conditional Thumb branch out of range");
-                word |= ((bits >> 10) & 1024) | ((bits >> 12) & 63) | ((bits & 4094) << 15) | ((bits & 0x40000) << 11) |
-                        ((bits & 0x80000) << 8);
+                word |= thumb_conditional_bits(bits);
             } else if (field <= Field::LegacyBlx) {
                 const int limit = 1 << (field >= Field::LegacyLink ? 22 : 24);
                 const bool exchange = field == Field::TBlx || field == Field::LegacyBlx;
                 if (delta < -limit || delta >= limit || (exchange && (bits & 2)))
                     return fail("Thumb branch target misaligned or out of range");
-                const auto s = (bits >> 24) & 1;
-                const auto j1 = 1 ^ s ^ ((bits >> 23) & 1);
-                const auto j2 = 1 ^ s ^ ((bits >> 22) & 1);
-                word |= (s << 10) | ((bits >> 12) & 1023) | (j1 << 29) | (j2 << 27) | ((bits & 4094) << 15);
+                word |= thumb_branch_bits(bits);
             } else if (field == Field::TAdr8 || field == Field::TLiteral8) {
                 if (!short_range(fixup.kind, n)) return fail("narrow Thumb PC offset misaligned or out of range");
                 word |= offset >> 2;

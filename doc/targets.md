@@ -44,7 +44,9 @@ an ELF32 EABI object. The compiler supports integer and pointer operations,
 records, direct and indirect calls and static data. Division uses integer
 instructions without a runtime library. A32 code returns through `bx` so
 that callers can also use Thumb. The compiler emits A32 code. The
-[assembler](assembly.md#arm-assembly) also accepts Thumb code.
+[assembler](assembly.md#arm-assembly) also accepts Thumb code. The
+[linker](invoke.md#arm) supports calls in both directions and a Thumb
+entry point.
 Position-independent code and thread-local storage are unavailable.
 
 | Profile | Example triple | CPU | ABI |

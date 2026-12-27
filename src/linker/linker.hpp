@@ -312,6 +312,10 @@ public:
     [[nodiscard]] virtual std::uint64_t entry_address(std::uint64_t address, std::uint8_t) const {
         return address;
     }
+    // Maps show where an instruction lies, even on targets with tagged function pointers.
+    [[nodiscard]] virtual std::uint64_t map_address(std::uint64_t address, std::uint8_t) const {
+        return address;
+    }
     [[nodiscard]] virtual std::optional<CoffRelocation> coff_relocation(std::uint16_t) const { return {}; }
     virtual void import_thunk(InputSection&, assembler::SymbolId) const {}
     // An address-sized absolute data relocation for group metadata.

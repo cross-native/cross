@@ -25,18 +25,38 @@ constexpr std::uint32_t sht_exidx = 0x70000001;
 bool branch(unsigned type) {
     return type == Call || type == Jump24 || type == Pc24 || type == Plt32;
 }
+bool narrow_jump(unsigned type) {
+    return type == ThumbJump8 || type == ThumbJump11;
+}
 bool thumb_branch(unsigned type) {
-    return type == ThumbCall || type == ThumbJump24;
+    return type == ThumbCall || type == ThumbJump24 || type == ThumbJump19 || narrow_jump(type);
 }
 bool got_entry(unsigned type) {
     return type == GotBrel || type == GotPrel;
 }
 unsigned width(unsigned type) {
-    return type == Abs8 ? 1 : type == Abs16 ? 2 : 4;
+    return type == Abs8 ? 1 : type == Abs16 || narrow_jump(type) ? 2 : 4;
 }
 
 std::int32_t extend(std::uint32_t value, unsigned bits) {
     return static_cast<std::int32_t>(value << (32 - bits)) >> (32 - bits);
+}
+
+int branch_range(unsigned type, bool thumb2) {
+    switch (type) {
+    case ThumbJump8:
+        return 1 << 8;
+    case ThumbJump11:
+        return 1 << 11;
+    case ThumbJump19:
+        return 1 << 20;
+    case ThumbCall:
+        return 1 << (thumb2 ? 24 : 22);
+    case ThumbJump24:
+        return 1 << 24;
+    default:
+        return 1 << 25;
+    }
 }
 
 // REL addends include the PC bias. Both MOVW and MOVT carry signed
@@ -50,7 +70,18 @@ std::int64_t addend(const InputSection& section, const Rel& rel) {
         const auto h = (word >> 28) == 15 ? ((word >> 23) & 2) : 0;
         return extend((word << 2) | h, 26);
     }
-    if (thumb_branch(rel.type)) {
+    if (narrow_jump(rel.type)) return extend(word << 1, rel.type == ThumbJump8 ? 9 : 12);
+    if (rel.type == ThumbJump19) {
+        // B<cond>.W stores J1 and J2 directly, unlike BL and B.W.
+        return extend(((word & 1024) << 10) | ((word & 63) << 12) | ((word >> 15) & 4094) | ((word >> 11) & 0x40000) |
+                          ((word >> 8) & 0x80000),
+                      21);
+    }
+    if (rel.type == ThumbPc12) {
+        const auto offset = static_cast<int>((word >> 16) & 4095);
+        return word & 128 ? offset : -offset;
+    }
+    if (rel.type == ThumbCall || rel.type == ThumbJump24) {
         const auto s = (word >> 10) & 1;
         const auto i1 = 1 ^ s ^ ((word >> 29) & 1);
         const auto i2 = 1 ^ s ^ ((word >> 27) & 1);
@@ -62,29 +93,37 @@ std::int64_t addend(const InputSection& section, const Rel& rel) {
     return extend(word, rel.type == Prel31 ? 31 : n * 8);
 }
 
-bool insert(unsigned type, std::int64_t value, std::span<std::uint8_t> field) {
+bool insert(unsigned type, std::int64_t value, std::span<std::uint8_t> field, bool thumb2) {
     if (field.size() < width(type)) return false;
     auto bytes = field.first(width(type));
     const auto word = read_word(bytes);
     auto bits = static_cast<std::uint32_t>(value);
-    if (branch(type)) {
-        const bool blx = (word >> 28) == 15;
-        if (value < -(1 << 25) || value >= (1 << 25) || (bits & (blx ? 1 : 3))) return false;
-        bits = (word & (blx ? 0xfe000000U : 0xff000000U)) | ((bits >> 2) & 0xffffff) | (blx ? ((bits & 2) << 23) : 0);
-    } else if (thumb_branch(type)) {
-        if (value < -(1 << 24) || value >= (1 << 24) || (bits & 1)) return false;
-        const auto s = (bits >> 24) & 1;
-        const auto j1 = 1 ^ s ^ ((bits >> 23) & 1);
-        const auto j2 = 1 ^ s ^ ((bits >> 22) & 1);
-        bits =
-            (word & 0xd000f800U) | (s << 10) | ((bits >> 12) & 1023) | (j1 << 29) | (j2 << 27) | ((bits & 4094) << 15);
+    if (branch(type) || thumb_branch(type)) {
+        const auto range = branch_range(type, thumb2);
+        if (value < -range || value >= range || (bits & 1)) return false;
+        if (branch(type)) {
+            const bool blx = (word >> 28) == 15;
+            if (!blx && (bits & 2)) return false;
+            bits =
+                (word & (blx ? 0xfe000000U : 0xff000000U)) | ((bits >> 2) & 0xffffff) | (blx ? ((bits & 2) << 23) : 0);
+        } else if (narrow_jump(type)) {
+            const auto mask = type == ThumbJump8 ? 255U : 2047U;
+            bits = (word & ~mask) | ((bits >> 1) & mask);
+        } else if (type == ThumbJump19) {
+            bits = (word & 0xd000fbc0U) | thumb_conditional_bits(bits);
+        } else {
+            if (type == ThumbCall && !(word & 0x10000000U) && (bits & 2)) return false;
+            bits = (word & 0xd000f800U) | thumb_branch_bits(bits);
+        }
+    } else if (type == ThumbPc12) {
+        if (value < -4095 || value > 4095) return false;
+        bits = (word & 0xf000ff7fU) | (value < 0 ? 0U : 128U) | ((value < 0 ? 0U - bits : bits) << 16);
     } else if (type >= Movw && type <= ThumbMovtPrel) {
         if (value < -32768 || value > 65535) return false;
         if (type < ThumbMovw)
             bits = insert_half(word, bits);
         else
-            bits = (word & 0x8f00fbf0U) | ((bits >> 12) & 15) | ((bits >> 1) & 1024) | ((bits & 0x700) << 20) |
-                   ((bits & 255) << 16);
+            bits = (word & 0x8f00fbf0U) | thumb_half_bits(bits);
     } else if (type == Prel31) {
         if (value < -(1 << 30) || value >= (1 << 30)) return false;
         bits = (word & 0x80000000U) | (bits & 0x7fffffff);
@@ -166,24 +205,120 @@ Key symbol_key(const InputSection& section, const Rel& rel) {
     return {section.file, i};
 }
 
+bool is_function(const InputSection& section, const Rel& rel) {
+    const auto& symbols = section.file->symbols;
+    if (rel.symbol.value >= symbols.size()) return false;
+    const auto& ref = symbols[rel.symbol.value];
+    return (ref.global ? ref.global->type : ref.type) == elf::stt_func;
+}
+
+// Only a call or jump to a function or another input section may clobber IP.
+bool may_veneer(const InputSection& section, const Rel& rel) {
+    const auto& file = *section.file;
+    if (narrow_jump(rel.type) || rel.symbol.value >= file.symbols.size()) return false;
+    if (is_function(section, rel)) return true;
+    const auto& ref = file.symbols[rel.symbol.value];
+    if (ref.global) return ref.global->section != &section;
+    return ref.shndx >= file.sections.size() || file.sections[ref.shndx].get() != &section;
+}
+
+struct Destination {
+    std::uint32_t address;
+    bool thumb;
+
+    bool aligned() const { return !(address & (thumb ? 1U : 3U)); }
+
+    std::int32_t displacement(unsigned type, std::uint32_t place) const {
+        const bool from_thumb = thumb_branch(type);
+        auto pc = place + (from_thumb ? 4 : 8);
+        if (from_thumb && !thumb) pc &= ~3U;
+        return static_cast<std::int32_t>(address - pc);
+    }
+
+    bool direct(unsigned type, std::uint32_t place, bool blx, bool thumb2) const {
+        if (thumb_branch(type) != thumb && !(blx && (type == Call || type == ThumbCall))) return false;
+        const auto range = branch_range(type, thumb2);
+        const auto delta = displacement(type, place);
+        return delta >= -range && delta < range;
+    }
+};
+
+// Only function definitions specify a state. For an untyped label keep
+// the input instruction's state change, including an explicit BLX.
+Destination destination(const InputSection& section, const Rel& rel, std::uint32_t value) {
+    bool thumb = thumb_branch(rel.type);
+    if (is_function(section, rel)) {
+        thumb = value & 1;
+        value &= ~1U;
+    } else if (rel.type == Call || rel.type == ThumbCall) {
+        const auto word = read_word(std::span(section.data).subspan(rel.offset, 4));
+        thumb = rel.type == ThumbCall ? (word & 0x10000000U) != 0 : (word >> 28) == 15;
+    }
+    const auto bias = thumb_branch(rel.type) ? 4U : 8U;
+    return {value + static_cast<std::uint32_t>(addend(section, rel)) + bias, thumb};
+}
+
+bool ends_in_thumb(const InputSection& input) {
+    const auto& file = *input.file;
+    bool thumb = false;
+    std::uint64_t last = 0;
+    for (const auto& sym : file.symbols) {
+        if (sym.shndx >= file.sections.size() || file.sections[sym.shndx].get() != &input || sym.value < last) continue;
+        const std::string_view name = sym.name;
+        if (name == "$t" || name.starts_with("$t."))
+            thumb = true;
+        else if (name == "$a" || name.starts_with("$a."))
+            thumb = false;
+        else
+            continue;
+        last = sym.value;
+    }
+    return thumb;
+}
+
 struct Stub : linker::ThunkSection {
     struct Veneer {
         InputSection* caller;
         Rel relocation;
+        std::size_t offset;
     };
     std::vector<Veneer> veneers;
-    std::size_t size{4}; // Branch around the veneer bodies.
-    std::map<std::tuple<Key, std::int64_t, bool>, std::size_t> offsets;
+    std::map<std::tuple<Key, std::int64_t, bool, bool>, std::size_t> indices;
+    bool thumb_skip{};
+    struct Skip {
+        std::size_t start, width, end;
+    };
+    std::vector<Skip> skips;
+
+    static auto key(const InputSection& section, const Rel& rel, bool target_thumb) {
+        return std::tuple{symbol_key(section, rel), addend(section, rel), thumb_branch(rel.type), target_thumb};
+    }
+    void add(InputSection& caller, const Rel& rel, bool target_thumb) {
+        if (!indices.emplace(key(caller, rel, target_thumb), veneers.size()).second) return;
+        if (veneers.empty()) thumb_skip = ends_in_thumb(*after);
+        veneers.push_back({&caller, rel, 0});
+    }
+    std::size_t layout(std::uint64_t base, bool thumb2) {
+        // Start the skip immediately after Thumb code. Zero alignment
+        // fill would execute as MOVS and change the flags on fallthrough.
+        if (thumb_skip) section->alignment = 2;
+        std::size_t size = 0;
+        skips.clear();
+        for (auto& veneer : veneers) {
+            const unsigned bytes = thumb_branch(veneer.relocation.type) ? (thumb2 ? 8 : 16) : 12;
+            // A narrow B skips at most 2046 bytes. Chain skips in large groups.
+            if (skips.empty() || (thumb_skip && size + bytes - skips.back().start > 2048)) {
+                const auto width = (base + size) & 2 ? 2U : 4U;
+                skips.push_back({size, width, 0});
+                size += width;
+            }
+            veneer.offset = size;
+            size += bytes;
+            skips.back().end = size;
+        }
+        return size;
+    }
 };
-
-auto key(const InputSection& section, const Rel& rel) {
-    return std::tuple{symbol_key(section, rel), addend(section, rel), thumb_branch(rel.type)};
-}
-
-bool reaches(std::int32_t delta, bool thumb, bool thumb2) {
-    const int range = 1 << (thumb ? (thumb2 ? 24 : 22) : 25);
-    return delta >= -range && delta < range;
-}
 
 class ArmLinker final : public linker::Target {
 public:
@@ -196,6 +331,9 @@ public:
         return true;
     }
     std::uint32_t output_flags() const override { return eabi5 | (partial_ ? 0 : hard_ ? 0x400 : 0x200); }
+    std::uint64_t map_address(std::uint64_t address, std::uint8_t type) const override {
+        return type == elf::stt_func ? address & ~std::uint64_t{1} : address;
+    }
     std::uint32_t absolute_relocation() const override { return Abs32; }
     std::uint64_t page_size() const override { return 4096; }
     std::string_view common_section(std::uint32_t) const override { return {}; }
@@ -228,16 +366,21 @@ public:
         std::vector<CreatedSymbol> result;
         for (auto& stub : groups_.stubs) {
             if (!stub->section) continue;
-            result.push_back({"$a", stub->section, 0});
-            std::uint64_t offset = 4;
-            for (auto& veneer : stub->veneers) {
-                if (thumb_branch(veneer.relocation.type)) {
-                    result.push_back({"$t", stub->section, offset});
-                    offset += 4;
+            auto guard = stub->skips.begin();
+            for (const auto& veneer : stub->veneers) {
+                auto offset = veneer.offset;
+                const bool thumb = thumb_branch(veneer.relocation.type);
+                const bool skip = guard != stub->skips.end() && guard->start < offset;
+                if (skip) {
+                    result.push_back({stub->thumb_skip ? "$t" : "$a", stub->section, guard->start});
+                    ++guard;
                 }
-                if (offset != 4) result.push_back({"$a", stub->section, offset});
-                result.push_back({"$d", stub->section, offset + 8});
-                offset += 12;
+                if (!skip || thumb != stub->thumb_skip) result.push_back({thumb ? "$t" : "$a", stub->section, offset});
+                if (thumb && !thumb2_) {
+                    offset += 4;
+                    result.push_back({"$a", stub->section, offset});
+                }
+                result.push_back({"$d", stub->section, offset + (thumb && thumb2_ ? 4 : 8)});
             }
         }
         return result;
@@ -257,7 +400,7 @@ public:
     }
     bool store_addend(std::uint32_t type, std::int64_t n, std::span<std::uint8_t> bytes) const override {
         if (type >= Movw && type <= ThumbMovtPrel && n > 32767) return false;
-        return insert(type, n, bytes);
+        return insert(type, n, bytes, thumb2_);
     }
 
 private:
@@ -317,7 +460,7 @@ void ArmLinker::merge_sections(std::span<InputSection* const> sections, Diagnost
     hard_ = pcs == 1;
     if (pcs) merged[28] = *pcs;
     blx_ = merged[6] >= 3;
-    thumb2_ = merged[9] == 2;
+    thumb2_ = merged[9] == 2 || merged[6] == 8 || merged[6] == 10;
     hints_ = merged[6] >= 9;
     output->data = encode_attributes(merged);
     output->size = output->data.size();
@@ -354,42 +497,39 @@ void ArmLinker::size_sections(std::span<InputSection* const> sections) {
     got_->data.assign(got_->size, 0);
 }
 
-std::uint32_t destination(const RelocationContext& view, const Rel& rel) {
-    const auto target = view.symbol(rel.symbol.value);
-    const auto bias = thumb_branch(rel.type) ? 4U : 8U;
-    return static_cast<std::uint32_t>(target.value) + static_cast<std::uint32_t>(addend(view.section(), rel)) + bias;
-}
-
 bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker::ContextFactory& context,
                            const linker::Insert& insert_section) {
-    bool has_thumb = false;
-    for (auto* output : outputs)
-        for (auto* input : output->sections)
-            has_thumb |= std::ranges::any_of(input->relocations, [](auto& r) { return thumb_branch(r.type); });
-    groups_.group(outputs, (has_thumb ? (thumb2_ ? 15U : 3U) : 31U) << 20);
+    if (groups_.stubs.empty()) {
+        // Leave room for the veneers themselves, including on B<cond>.W.
+        unsigned reach = 31U << 20;
+        for (auto* output : outputs)
+            for (auto* input : output->sections)
+                for (const auto& rel : input->relocations)
+                    if (thumb_branch(rel.type) && !narrow_jump(rel.type)) {
+                        const auto range = static_cast<unsigned>(branch_range(rel.type, thumb2_));
+                        reach = std::min(reach, range - range / 16);
+                    }
+        groups_.group(outputs, reach);
+    }
     for (auto* output : outputs)
         for (auto* section : output->sections) {
             auto* stub = groups_.find(section);
             if (!stub || section->relocations.empty()) continue;
             auto view = context(*section);
-            for (auto& rel : section->relocations) {
-                const bool thumb = thumb_branch(rel.type);
-                if (!thumb && !branch(rel.type)) continue;
-                auto symbol = view->symbol(rel.symbol.value);
+            for (const auto& rel : section->relocations) {
+                if ((!thumb_branch(rel.type) && !branch(rel.type)) || narrow_jump(rel.type)) continue;
+                if (rel.offset > section->data.size() || section->data.size() - rel.offset < 4) continue;
+                const auto symbol = view->symbol(rel.symbol.value);
                 if (symbol.undefined || symbol.removed) continue;
-                const auto dest = destination(*view, rel);
-                const auto delta = static_cast<std::int32_t>((dest & ~1U) - view->place(rel.offset) - (thumb ? 4 : 8));
-                const bool interwork = thumb != bool(dest & 1);
-                if (reaches(delta, thumb, thumb2_) &&
-                    (!interwork || (blx_ && (rel.type == Call || rel.type == ThumbCall))))
-                    continue;
-                if (stub->offsets.emplace(key(*section, rel), stub->size).second) {
-                    stub->veneers.push_back({section, rel});
-                    stub->size += thumb ? 16 : 12;
-                }
+                const auto dest = destination(*section, rel, static_cast<std::uint32_t>(symbol.value));
+                const auto place = static_cast<std::uint32_t>(view->place(rel.offset));
+                if (!dest.aligned() || dest.direct(rel.type, place, blx_, thumb2_)) continue;
+                if (!may_veneer(*section, rel)) continue;
+                stub->add(*section, rel, dest.thumb);
             }
         }
-    return groups_.place(context, insert_section, 4, [](auto& stub, std::uint64_t) { return stub.size; });
+    return groups_.place(context, insert_section, 4,
+                         [&](Stub& stub, std::uint64_t base) { return stub.layout(base, thumb2_); });
 }
 
 void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) {
@@ -399,21 +539,32 @@ void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::Cont
     }
     for (auto& stub : groups_.stubs) {
         if (!stub->section) continue;
-        std::span data(stub->section->data);
-        write_word(data.first(4), 0xea000000U | static_cast<std::uint32_t>((data.size() - 8) / 4));
-        data = data.subspan(4);
-        for (auto& veneer : stub->veneers) {
-            // Thumb BX PC switches to the aligned A32 body. BX IP works
-            // on ARMv4T and preserves LR for both calls and tail jumps.
-            const bool thumb = thumb_branch(veneer.relocation.type);
-            if (thumb) {
+        std::span bytes(stub->section->data);
+        for (auto [start, bytes_to_write, end] : stub->skips) {
+            const auto length = static_cast<std::uint32_t>(end - start);
+            const auto skip = stub->thumb_skip ? 0x46c0e000U | ((length - 4) / 2) : 0xea000000U | ((length - 8) / 4);
+            write_word(bytes.subspan(start, bytes_to_write), skip);
+        }
+        for (const auto& veneer : stub->veneers) {
+            auto data = bytes.subspan(veneer.offset);
+            const auto& rel = veneer.relocation;
+            const auto symbol = context(*veneer.caller)->symbol(rel.symbol.value);
+            const auto dest = destination(*veneer.caller, rel, static_cast<std::uint32_t>(symbol.value));
+            const auto pointer = dest.address | unsigned(dest.thumb);
+            if (thumb_branch(rel.type)) {
+                if (thumb2_) {
+                    // LDR.W PC, [PC] loads both address and state.
+                    write_word(data.first(4), 0xf000f8df);
+                    write_word(data.subspan(4, 4), pointer);
+                    continue;
+                }
+                // BX PC enters the aligned A32 body without changing LR.
                 write_word(data.first(4), 0x46c04778);
                 data = data.subspan(4);
             }
             write_word(data.first(4), 0xe59fc000);
             write_word(data.subspan(4, 4), 0xe12fff1c);
-            write_word(data.subspan(8, 4), destination(*context(*veneer.caller), veneer.relocation));
-            data = data.subspan(12);
+            write_word(data.subspan(8, 4), pointer);
         }
     }
 }
@@ -439,44 +590,40 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
         const auto s = static_cast<std::uint32_t>(symbol.undefined || symbol.removed ? 0 : symbol.value);
         // AAELF32 treats T as a separate bit. In particular an odd
         // addend on a Thumb function must not carry into the address.
-        bool function = false;
-        if (rel.symbol.value < section.file->symbols.size()) {
-            const auto& ref = section.file->symbols[rel.symbol.value];
-            function = (ref.global ? ref.global->type : ref.type) == elf::stt_func;
-        }
-        const auto t = function ? (s & 1) : 0;
+        const auto t = is_function(section, rel) ? (s & 1) : 0;
         const auto sa = symbol.merge ? static_cast<std::uint32_t>(context.merged(*symbol.merge, a)) : (s & ~t) + a;
         const auto relative = (sa | t) - p;
         if (branch(type) || thumb_branch(type)) {
             auto word = read_word(field);
             const bool thumb = thumb_branch(type);
-            if (symbol.undefined) {
+            // GNU ld keeps a zero destination for B<cond>.W and the
+            // narrow jumps. Calls and B.W to an undefined weak fall through.
+            if (symbol.undefined && (branch(type) || type == ThumbCall || type == ThumbJump24)) {
                 const auto condition = (word >> 28) == 15 ? 14 : word >> 28;
                 const auto nop = (condition << 28) | (hints_ ? 0x0320f000U : 0x01a00000U);
                 write_word(field, thumb ? (thumb2_ ? 0x8000f3af : 0x46c046c0) : nop);
                 continue;
             }
-            auto dest = destination(context, rel);
-            const bool direct = blx_ && (type == Call || type == ThumbCall) &&
-                                reaches(static_cast<std::int32_t>((dest & ~1U) - p - (thumb ? 4 : 8)), thumb, thumb2_);
-            if (auto* stub = groups_.find(&section); stub && !direct) {
-                const auto it = stub->offsets.find(key(section, rel));
-                if (it != stub->offsets.end())
-                    dest = static_cast<std::uint32_t>(context.merged(*stub->section, it->second)) | unsigned(thumb);
+            auto dest = destination(section, rel, s);
+            if (auto* stub = groups_.find(&section);
+                stub && !dest.direct(type, p, blx_, thumb2_) && may_veneer(section, rel)) {
+                const auto it = stub->indices.find(Stub::key(section, rel, dest.thumb));
+                if (it != stub->indices.end()) {
+                    const auto offset = stub->veneers[it->second].offset;
+                    dest = {static_cast<std::uint32_t>(context.merged(*stub->section, offset)), thumb};
+                }
             }
-            const bool exchange = bool(dest & 1) != thumb;
-            auto pc = p + (thumb ? 4 : 8);
-            if (exchange && thumb) pc &= ~3U;
-            const auto delta = static_cast<std::int32_t>((dest & ~1U) - pc);
-            if ((exchange && (!blx_ || (type != Call && type != ThumbCall))) || (!(dest & 1) && (dest & 2)) ||
-                !reaches(delta, thumb, thumb2_)) {
-                error("ARM branch misaligned or out of range of its destination or veneer");
+            if (!dest.aligned() || !dest.direct(type, p, blx_, thumb2_)) {
+                error(narrow_jump(type) ? "narrow Thumb branch cannot reach its destination in Thumb state"
+                                        : "ARM branch misaligned or out of range of its destination or veneer");
                 continue;
             }
+            const bool exchange = dest.thumb != thumb;
+            const auto delta = dest.displacement(type, p);
             if (type == Call) word = (word & 0xffffff) | (exchange ? 0xfa000000 : 0xeb000000);
             if (type == ThumbCall) word = (word & ~0x10000000U) | (exchange ? 0 : 0x10000000U);
             write_word(field, word);
-            if (!insert(type, delta, field)) error("ARM branch displacement out of range");
+            if (!insert(type, delta, field, thumb2_)) error("ARM branch displacement out of range");
             continue;
         }
         std::int64_t value{};
@@ -518,6 +665,9 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
         case ThumbMovtPrel:
             value = (sa - p) >> 16;
             break;
+        case ThumbPc12:
+            value = static_cast<std::int32_t>(sa - (p & ~3U));
+            break;
         case BasePrel:
             value = static_cast<std::uint32_t>(context.merged(*got_, 0) + a - p);
             break;
@@ -536,7 +686,8 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
             error("unsupported ARM relocation " + std::to_string(type));
             continue;
         }
-        if (!insert(type, value, field)) error("ARM relocation out of range");
+        if (!insert(type, value, field, thumb2_))
+            error(type == ThumbPc12 ? "Thumb literal out of range" : "ARM relocation out of range");
     }
 }
 

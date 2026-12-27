@@ -2213,13 +2213,31 @@ relocations include `R_ARM_ABS32`, `REL32`, `PREL31`, `CALL`, `JUMP24`,
 `TARGET1` is absolute, `TARGET2` PC-relative as in GNU ld for bare metal.
 `BASE_PREL` and `GOT_BREL` reach a static GOT. `V4BX` leaves `bx` as it is.
 
-Pointers to Thumb functions keep bit 0 set. From
-ARMv5TE on a call changes the state with `blx`. Earlier CPUs, conditional
-calls, tail branches and distant targets go through veneers, which `ld`
-places between input sections and which overwrite `r12`. A branch that
-cannot reach its veneer is an error. `.ARM.exidx` sections keep the link to
-the code they index, and the default script defines the bounds of the table
-when they are used.
+Thumb code can use `R_ARM_THM_CALL`, `THM_JUMP24`, `THM_JUMP19`,
+`THM_JUMP11`, `THM_JUMP8`, `THM_MOVW_ABS_NC`, `THM_MOVT_ABS` and the
+PC-relative forms of both halfword relocations. `THM_PC12` addresses
+a literal up to 4,095 bytes either way from the word-aligned Thumb PC.
+With `-r`, section-relative addends must still fit their instruction fields
+after the sections are combined.
+
+Mark a function with `.type name, %function` or
+[`.thumb_func`](assembly.md#arm-assembly) so that the linker can select
+its instruction set. A Thumb function has bit 0 set in the ELF symbol
+table, in function pointers and in the executable entry point. The
+`--print-map` listing shows the address of the first instruction with
+that bit clear. For an untyped label, the branch instruction itself
+specifies whether to change state.
+
+From ARMv5T on, `ld` changes a direct call between `bl` and `blx` as
+needed. On ARMv4T a call across instruction sets uses a veneer. Conditional
+A32 calls and wide tail branches also use veneers to change state.
+When a call or wide branch cannot reach its destination, `ld` can insert
+a veneer between input sections. It preserves the link register and may
+overwrite `r12`. A branch that cannot reach its veneer is an error.
+Narrow Thumb branches must reach a Thumb destination directly.
+
+`.ARM.exidx` sections keep the link to the code they index, and the
+default script defines the bounds of the table when they are used.
 
 ### AArch64
 

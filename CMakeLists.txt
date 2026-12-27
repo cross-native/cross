@@ -10290,6 +10290,17 @@ if(BUILD_TESTING)
     set_property(TEST cross_arm_runtime cross_arm_external APPEND PROPERTY LABELS check.runtime)
     set_property(TEST cross_arm_runtime APPEND PROPERTY LABELS isa.t16 isa.t32)
     set_property(TEST cross_arm_linker APPEND PROPERTY LABELS check.compile)
+    foreach(case fields veneers interworking)
+        add_test(NAME cross_arm_thumb_${case}
+            COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/thumb_linker.py" ${case}
+                    $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    "${CMAKE_CURRENT_BINARY_DIR}/arm/thumb-${case}")
+        set_tests_properties(cross_arm_thumb_${case} PROPERTIES
+            LABELS "arch.arm;isa.a32;isa.t16;isa.t32;endian.little;feature.linker"
+            SKIP_RETURN_CODE 77)
+    endforeach()
+    set_property(TEST cross_arm_thumb_fields APPEND PROPERTY LABELS check.compile)
+    set_property(TEST cross_arm_thumb_veneers cross_arm_thumb_interworking APPEND PROPERTY LABELS check.runtime)
 
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
     find_program(DOLPHIN_EXECUTABLE dolphin-emu-nogui)
