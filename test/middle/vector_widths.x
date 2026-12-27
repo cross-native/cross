@@ -46,6 +46,10 @@
     return sum;
 }
 
+[[noinline]] global void bias_half(i32 *d, const i16 *a, i16 k, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (i32)a[i] + (i32)k;
+}
+
 static i32 check_widths() {
     i32 a[132], expanded[132];
     i16 h[132];
@@ -83,6 +87,8 @@ static i32 check_widths() {
             if (d[i] != (w[i] > 255 ? 255 : w[i])) return 66;
             if (dst[i] != src[i] / 13u32) return 67;
         }
+        bias_half(expanded, h, -413, n);
+        for (uptr i = 0; i < n; ++i) if (expanded[i] != (i32)h[i] - 413) return 71;
         truncate_words(d, a, n);
         for (uptr i = 0; i < n; ++i) if (d[i] != (u8)a[i]) return 68;
         mix_three(d, rgb, n);

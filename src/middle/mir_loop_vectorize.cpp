@@ -1360,11 +1360,11 @@ struct Map {
                 if (fold.condition && !condition(*fold.condition)) return false;
             }
         }
-        // A single extension can read a half register. Arithmetic
-        // below the output width needs a complete register group.
+        // A single extension can read a half register. Arithmetic and
+        // splats below the output width need a complete register group.
         if (!partial && !widths.empty())
             for (const auto& r : recipes)
-                if (r.kind != RecipeKind::Read && r.kind != RecipeKind::Uniform && r.kind != RecipeKind::View)
+                if (r.kind != RecipeKind::Read && r.kind != RecipeKind::View)
                     group_bits = std::min(group_bits, lane_bits(r.source));
         if (group_bits != bits) {
             if (partial || !sequences.empty() || store_condition || writes.size() > 1 ||
