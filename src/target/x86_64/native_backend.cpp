@@ -27391,6 +27391,10 @@ public:
         native::PartitionPolicy policy;
         policy.long_conditional_branches = true;
         policy.is_phi = phi_instruction;
+        policy.emits_nothing = [](const machine::Instruction& instruction) {
+            return instruction.opcode == Opcode::LifetimeStart || instruction.opcode == Opcode::LifetimeEnd ||
+                instruction.opcode == Opcode::IntrinsicNoop;
+        };
         for (auto& function : module_.functions) {
             if (!native::may_partition(function, hir_.function(function.source))) continue;
             policy.stays = [&](machine::BlockId block) {

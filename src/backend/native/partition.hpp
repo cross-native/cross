@@ -16,6 +16,8 @@ struct PartitionPolicy {
     // The instructions of a jump into the other part, with its delay slot.
     std::size_t jump_size{1};
     MachineInstructionPredicate is_phi;
+    // Instructions without code beside coalesced copies, such as markers.
+    MachineInstructionPredicate emits_nothing;
     // Blocks that stay in the hot part, such as those with source labels.
     MachineBlockPredicate stays;
     // Relocations that an object file completes in pairs within a section,

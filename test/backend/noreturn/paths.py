@@ -19,7 +19,7 @@ flags, saves, jump = {
 
 
 def compile_unit(name, *extra, error=None):
-    command = [cc, "-S", "-O2", "-fomit-frame-pointer", *flags, *extra, source / name, "-o", "-"]
+    command = [cc, "-S", "-O2", "-fomit-frame-pointer", "-fno-reorder-blocks-and-partition", *flags, *extra, source / name, "-o", "-"]
     result = subprocess.run(command, text=True, capture_output=True)
     if error:
         assert result.returncode and error in result.stderr, (command, result.stderr)

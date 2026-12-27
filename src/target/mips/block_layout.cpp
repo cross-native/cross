@@ -18,6 +18,7 @@ void FunctionPlanner::partition_function(machine::Function& function) {
     native::PartitionPolicy policy;
     policy.jump_size = 2;
     policy.is_phi = phi_instruction;
+    policy.emits_nothing = [&](const machine::Instruction& value) { return no_output_prefix(function, value); };
     // A REL object's HI16, as o32 writes them, takes the low half of its
     // addend from a LO16 against the same symbol in its section; every
     // MIPS ABI keeps the pairs. A `lui` of a high part kept in a register

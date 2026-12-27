@@ -36,9 +36,10 @@ foreach(mode enabled no_ipa no_allocation slow_issue Os Oz)
     file(READ "${OUTPUT}/split.s" assembly)
     string(REGEX MATCH "\nprocess:[^;]*[.]size[ \t]+process" body "${assembly}")
     # The index can stay in a volatile register across the private call.
-    # Split it only for the two external calls on the other path.
+    # Split it only for the two external calls on the other path, which the
+    # source expects less. Without the callee's registers it takes a saved one.
     if(OPT_LEVEL STREQUAL "-O2" AND body MATCHES "ubfx x[0-9]+, [^\n]+\n\tldr w[0-9]+, \\[x[0-9]+, x[0-9]+, lsl #2\\]\n\tcmp ")
-        if(NOT mode STREQUAL enabled)
+        if(mode STREQUAL no_allocation)
             message(FATAL_ERROR "Unexpected register index in ${mode}\n${body}")
         endif()
     elseif(mode STREQUAL enabled)

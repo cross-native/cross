@@ -16,7 +16,7 @@ CALL = {"x86_64": r"^\tcall\t", "aarch64": r"^\tbl ", "mips": r"^\tjal\t"}
 
 
 def functions(*flags):
-    text = subprocess.check_output([cc, "-S", "-fno-eval-calls", *FLAGS[arch], *flags, source, "-o", "-"], text=True)
+    text = subprocess.check_output([cc, "-S", "-fno-eval-calls", "-fno-reorder-blocks-and-partition", *FLAGS[arch], *flags, source, "-o", "-"], text=True)
     found = re.findall(r"^(?:__cross_(?:static_\d+|group)_)?(\w+):\n(.*?)^\.(?:size|end)\b", text, re.M | re.S)
     # Labels and instructions, without the notes of the stack unwinder.
     return {name: re.findall(r"^(?:\t(?!\.)|\.\w+[^\n]*:$)[^\n]*", body, re.M) for name, body in found}

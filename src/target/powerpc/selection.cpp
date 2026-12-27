@@ -1637,7 +1637,8 @@ private:
             return;
         case K::Intrinsic:
             switch (item.intrinsic) {
-            case I::Assume: case I::Unreachable: return;
+            // A trap ends its block, and the terminator emits it.
+            case I::Assume: case I::Trap: case I::Unreachable: return;
             case I::Expect: copy(reg(item.id), reg(item.operands[0])); return;
             case I::Clz: define(Opcode::Cntlzw, reg(item.id), {reg(item.operands[0])}); return;
             case I::Bswap: {
@@ -1652,8 +1653,8 @@ private:
                 min_max(reg(item.id), reg(item.operands[0]), reg(item.operands[1]), item.intrinsic == I::Fmin);
                 return;
             case I::Sqrt: square_root(reg(item.id), reg(item.operands[0])); return;
-            case I::MachineNop: case I::Trap: {
-                auto insn = target(item.intrinsic == I::Trap ? Opcode::Trap : Opcode::Nop);
+            case I::MachineNop: {
+                auto insn = target(Opcode::Nop);
                 insn.has_side_effects = true;
                 emit(std::move(insn));
                 return;

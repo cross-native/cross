@@ -2842,17 +2842,12 @@ private:
         using mir::IntrinsicOperation;
         switch (item.intrinsic) {
         case IntrinsicOperation::Expect: copy(reg(item.id), reg(item.operands.front())); return;
+        // A trap ends its block, and the terminator emits it.
         case IntrinsicOperation::Assume:
+        case IntrinsicOperation::Trap:
         case IntrinsicOperation::Unreachable: return;
         case IntrinsicOperation::MachineNop: {
             auto instruction = target(Opcode::Nop);
-            instruction.has_side_effects = true;
-            emit(std::move(instruction));
-            return;
-        }
-        case IntrinsicOperation::Trap: {
-            auto instruction = target(Opcode::Brk);
-            instruction.operands.push_back(immediate_operand(1000));
             instruction.has_side_effects = true;
             emit(std::move(instruction));
             return;

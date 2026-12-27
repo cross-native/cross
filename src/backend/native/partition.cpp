@@ -146,8 +146,9 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
     auto cold = profiled ? sampled_cold_blocks(function, policy, known) : hinted_cold_blocks(function, policy);
     if (std::ranges::none_of(cold, [](bool part) { return part; })) return false;
     // Cold blocks connected by edges form regions. One that holds no more
-    // instructions than the jumps needed to reach it stays. For a
-    // static hint charge the return jump too. Splitting a short update
+    // instructions than the jumps needed to reach it stays. A conditional
+    // branch that reaches the other part itself grows by about as much. For
+    // a static hint charge the return jump too. Splitting a short update
     // can otherwise lose the join's useful delay slot.
     std::vector<std::uint32_t> region(count);
     for (std::uint32_t block = 0; block < count; ++block) region[block] = block;
@@ -170,13 +171,19 @@ bool partition_cold_blocks(machine::Function& function, const PartitionPolicy& p
         const auto& value = function.blocks[block];
         size[find(block)] += static_cast<std::size_t>(std::ranges::count_if(
             value.instructions, [&](const machine::Instruction& instruction) {
-                return !policy.is_phi || !policy.is_phi(instruction);
+                // A copy that allocation made an identity has no code either.
+                const bool coalesced = instruction.kind == machine::InstructionKind::Copy &&
+                    instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
+                    instruction.defs.front().kind == machine::RegisterKind::Physical &&
+                    instruction.uses.front().kind == machine::RegisterKind::Physical &&
+                    instruction.defs.front().id == instruction.uses.front().id;
+                return !coalesced && instruction.kind != machine::InstructionKind::Unreachable &&
+                    !(policy.is_phi && policy.is_phi(instruction)) &&
+                    !(policy.emits_nothing && policy.emits_nothing(instruction));
             }));
-        if (std::ranges::any_of(value.predecessors, [&](machine::BlockId from) {
-                return from.value < count && !cold[from.value];
-            })) {
-            ++crossings[find(block)];
-        }
+        const auto entries = static_cast<std::size_t>(std::ranges::count_if(
+            value.predecessors, [&](machine::BlockId from) { return from.value < count && !cold[from.value]; }));
+        crossings[find(block)] += policy.long_conditional_branches ? entries : std::min<std::size_t>(entries, 1);
         if (!profiled && std::ranges::any_of(value.successors, [&](machine::BlockId to) {
                 return to.value < count && !cold[to.value];
             })) {

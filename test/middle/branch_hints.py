@@ -125,6 +125,15 @@ if arch == "x86_64":
     for dest in re.findall(r"\tjmp\s+(\S+)", hot):
         assert dest + ":" in cold, dest
 
+# A jump to the cold part takes as much room as a trap or a lone call.
+probe.write_text("""global u32 table[4];
+[[noreturn, cold]] global void fail(u32 x);
+global u32 trapped(u32 i) { if (i >= 4) $::trap(); return table[i]; }
+global u32 failed(u32 i) { if (i >= 4) fail(i); return table[i]; }""")
+r = compile_source(probe, "-freorder-blocks-and-partition")
+assert r.returncode == 0 and ".cold:" not in r.stdout, r.stderr + r.stdout
+assert len(re.findall(r"^\t(?:ud2|brk|trap|break)\b", r.stdout, re.M)) == 1, r.stdout
+
 for condition, yes, no in (("x", "likely", "likely"), ("$::expect(x, 0)", "likely", "unlikely")):
     probe.write_text(f"global i32 f(i32 x) {{ if ({condition}) [[{yes}]] return 1; else [[{no}]] return 0; }}")
     r = compile_source(probe)

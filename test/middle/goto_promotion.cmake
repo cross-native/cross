@@ -15,7 +15,7 @@ endforeach()
 
 function(function_body name symbol result)
     execute_process(
-        COMMAND "${CC}" -S ${ARGN} "${SOURCE}" -o "${OUTPUT}.${name}.s"
+        COMMAND "${CC}" -S -fno-reorder-blocks-and-partition ${ARGN} "${SOURCE}" -o "${OUTPUT}.${name}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${name} compilation failed\n${stdout}\n${stderr}")
