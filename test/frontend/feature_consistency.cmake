@@ -72,7 +72,7 @@ if(TEST_ARCH STREQUAL "mips")
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "MIPS --print-features failed\n${stderr}")
     endif()
-    foreach(feature binary128_storage binary128_arithmetic fixed_vectors
+    foreach(feature binary128_storage binary128_arithmetic
                     atomics variadics address_spaces)
         if(features MATCHES "[$]::feature::${feature}([\r\n]|$)")
             message(FATAL_ERROR

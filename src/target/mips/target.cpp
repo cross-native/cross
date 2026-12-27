@@ -827,7 +827,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
         // displacement; MIPS has no scaled index.
         {{32, 64, "integer", {0}, {}, {}, 16, "mips"},
          {64, 64, "integer", {0}, {}, {}, 16, "mips3"}},
-        {{"integer128", {}}, {"atomics", "m.llsc"}, {"thread_local", {}}},
+        {{"fixed_vectors", {}}, {"integer128", {}}, {"atomics", "m.llsc"}, {"thread_local", {}}},
         {{"eabi32", 32}},
         target_hazard_events(),
         NakedLowering::Constrained,
@@ -859,6 +859,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     // %gp_rel offsets are relative to _gp, which $gp holds.
     result.data_base_registers = {"gp"};
     // 64-bit integers are native from MIPS III and word pairs before it.
+    result.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
     result.selected_integer_bits = integer_register_bits;
     // Native aggregate classification stores bit widths in 16 bits.
     result.record_transfer_limit_bytes = std::numeric_limits<std::uint16_t>::max() / 8U;

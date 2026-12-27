@@ -272,13 +272,16 @@ TargetInfo make_target() {
     };
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.language_features = {{"integer128", {}}, {"variadics", {}}, {"atomics", {}},
-                                {"fixed_vectors", "m.simd"}, {"thread_local", {}}};
+                                {"fixed_vectors", {}}, {"thread_local", {}}};
     // The models give the instruction table, which Cross's assembler
     // encodes.
     result.instruction_model = &instruction_model;
     result.naked_lowering = NakedLowering::Constrained;
     result.places_naked_endpoints = true;
     // MIR splits 128-bit integers into 64-bit halves.
+    result.select_vector = [](const Subtarget& cpu, unsigned, unsigned, bool) {
+        return cpu.has_feature("simd");
+    };
     result.selected_integer_bits = [](const Subtarget&) { return 64U; };
     result.cost_model.polynomial_byte =
         [](const Subtarget& subtarget, unsigned bits, std::uint64_t feedback)

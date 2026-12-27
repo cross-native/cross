@@ -10,8 +10,8 @@
 #if $::has_feature($::feature::binary128_arithmetic)
 #error MIPS must not advertise unavailable binary128 arithmetic
 #endif
-#if $::has_feature($::feature::fixed_vectors)
-#error MIPS must not advertise unavailable fixed vectors
+#if !$::has_feature($::feature::fixed_vectors)
+#error MIPS lowers fixed vectors to scalar lanes
 #endif
 #if $::has_feature($::feature::variadics)
 #error MIPS must not advertise unavailable variadic state lowering

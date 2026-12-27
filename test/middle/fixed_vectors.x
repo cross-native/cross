@@ -22,7 +22,7 @@ static volatile pair small;
     x[k] = -11;
     for (u32 i = 0; i < n; ++i) x = x * 2 + 1;
     three mask = x < 0;
-    shorts h = x / 3;
+    shorts h = (shorts)(x / 3);
     floats f = h;
     three y = f + 1.0f32;
     if (mask[k] != -1 || mask[0] != 0 || x[k] != -81) return 1;

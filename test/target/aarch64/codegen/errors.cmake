@@ -67,14 +67,6 @@ unsupported(unnamed_register 1 27 "invalid or overlapping AArch64 manual registe
 "[[abi(\"aapcs64\")]] global u64 read(in u64 n \"x1\", ...) { return n; }")
 unsupported(unnamed_stack 1 27 "invalid or overlapping AArch64 manual register endpoints"
 "[[abi(\"aapcs64\")]] global u64 read(in u64 n \"stack\", ...) { return n; }")
-# Vectors need the SIMD and floating-point registers.
-set(FLAGS -mno-simd)
-unsupported(nosimd 3 15 "${prefix} vector values without the simd extension" "typedef f32 f32x4 [[vector_size(16)]];
-global f32 lane(in f32 a) {
-    f32x4 v = (f32x4)a;
-    return v[1];
-}
-")
 set(FLAGS -mno-fp)
 unsupported(nofp_aapcs 1 27 "the AArch64 ABI 'aapcs64' cannot place this function's parameters and result"
 "[[abi(\"aapcs64\")]] global f128 root(in f128 x) { return x; }")

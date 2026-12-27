@@ -5893,10 +5893,11 @@ private:
                 result = value_view(*source, destination_type, expression.location);
                 break;
             }
-            // An explicit scalar-to-vector cast splats, like the implicit conversion.
-            const bool splat = vector_type(hir_, destination_type) &&
-                (integer_type(hir_, source_type) || floating_type(hir_, source_type));
-            if (!splat && (!scalar_type(hir_, source_type) ||
+            // Numeric vector casts use the same lane conversions as assignment.
+            const bool vector_conversion = vector_type(hir_, destination_type) &&
+                (integer_type(hir_, source_type) || floating_type(hir_, source_type) ||
+                 vector_type(hir_, source_type));
+            if (!vector_conversion && (!scalar_type(hir_, source_type) ||
                            !scalar_type(hir_, destination_type)) &&
                 !representation_compatible(hir_, source_type,
                                            destination_type)) {

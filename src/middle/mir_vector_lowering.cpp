@@ -457,6 +457,15 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                 return split(module, subtarget, function.values[id.value].type);
             })) return;
     }
+    // Promote before splitting so loop-carried values have one phi per
+    // part, and their source assignments retain individual locations.
+    if (options.tree_copy_prop) {
+        std::vector<SlotId> cells;
+        for (const auto& slot : function.slots)
+            if (!slot.is_volatile && !slot.address_taken && !slot.physical_location &&
+                split(module, subtarget, slot.type)) cells.push_back(slot.id);
+        if (!cells.empty()) promote_scalar_slots(function, module, cells);
+    }
     VectorLowering(function, module, subtarget).run();
 }
 

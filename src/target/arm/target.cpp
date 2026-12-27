@@ -113,7 +113,7 @@ TargetInfo make_target() {
     result.places_naked_endpoints = true;
     result.supports_manual_variadic_parameters = true;
     result.supports_manual_tail_outputs = true;
-    result.language_features = {{"integer128", {}}, {"variadics", {}},
+    result.language_features = {{"fixed_vectors", {}}, {"integer128", {}}, {"variadics", {}},
         {"atomics", "m.v6k", [](const CompilerOptions& o) { return !arm::Encoding::thumb1(o); }}};
     result.lock_free_atomic_widths = {{8, {"v6k"}}, {16, {"v6k"}}, {32, {"v6k"}}, {64, {"v6k"}, false, 8}};
     result.software_float_expansion = [](const Subtarget& cpu, bool native) {
@@ -147,6 +147,7 @@ TargetInfo make_target() {
         return !arm::Encoding::thumb1(options) && options.peephole2 && options.register_allocation && bytes <= 4 && step &&
                state.update(bytes == 4 ? arm::Op::Ldr : arm::Op::Ldrh, step) && (!offset || offset == step);
     };
+    result.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.floating_copy_access = [](const Subtarget& cpu, unsigned bytes, unsigned alignment) {

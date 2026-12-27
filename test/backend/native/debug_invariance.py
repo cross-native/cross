@@ -140,7 +140,7 @@ def main():
         "powerpc": ["-mprofile=powerpc-eabi"],
     }[args.arch]
     tests = Path(__file__).resolve().parents[2]
-    cases = ["backend/native/join_words.x", "middle/record_joins.x", "middle/stack_records.x", "middle/load_choices.x", "middle/load_pre.x",
+    cases = ["middle/fixed_vectors.x", "backend/native/join_words.x", "middle/record_joins.x", "middle/stack_records.x", "middle/load_choices.x", "middle/load_pre.x",
              "middle/private_objects.x", "middle/member_ranges.x", "middle/access_merge.x",
              "middle/capture_availability.x", "middle/inline_numbering.x", "middle/inline_context.x",
              "middle/branch_hints.x", "middle/load_pre_edges.x", "middle/load_pre_room.x", "middle/range_tests.x",

@@ -1160,7 +1160,7 @@ under every ABI, function pointers, variable-length arrays, computed goto,
 `$::patch` values, LL/SC atomics, variadic functions, `-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Register endpoints are available on naked functions and on
-managed scalar interfaces. Vector operations, MIPS16, microMIPS, and the Allegrex
+managed scalar interfaces. Fixed vectors use scalar lanes. MIPS16, microMIPS, and the Allegrex
 VFPU are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
 caller’s incoming area for stack arguments. Its result pieces, including
 those of 128-bit integers, must agree at both boundaries. The callee is
@@ -1634,7 +1634,8 @@ unnamed stack arguments.
   operations and [bit intrinsics](#bit-intrinsics). A 128-bit integer
   occupies a pair of general registers. `fptr` is `f64`.
 - With `simd`, fixed vectors use SIMD registers. Vectors wider than 128
-  bits use successive pieces. A partial last piece touches only its active
+  bits use successive pieces. Without `simd`, fixed vectors use scalar
+  lanes. A partial last piece touches only its active
   bytes. The Cross ABI splits 129–512 bits into 128-bit pieces. AAPCS64
   passes and returns them indirectly. The same carriers hold `i128` and
   `u128` lanes, with scalar arithmetic.
@@ -1785,8 +1786,7 @@ same cell. An optional sink receives its address, and an address-width
 initializer can contain a symbol plus an addend.
 
 `cc` reports the following with an error at their source location instead:
-`f80` values, vectors without the `simd` extension, scalable
-vectors, by-value vector
+`f80` values, scalable vectors, by-value vector
 arguments and results larger than the ABI model's 65,535-bit width limit,
 and a `[[musttail]]` call
 whose stack arguments exceed the incoming area, whose by-reference record
@@ -1943,8 +1943,8 @@ in a caller-owned copy. For a result, the caller passes its address first in `r3
 Memory holds the most significant word first. Converting an `i128` result
 to a `u128` argument preserves all four words.
 
-Integer and `f64` vectors, software floating point and atomics wider than
-32 bits are unsupported.
+Fixed vectors use scalar lanes where paired singles do not apply.
+Software floating point and atomics wider than 32 bits are unsupported.
 
 ### PowerPC addressing
 

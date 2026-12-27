@@ -706,20 +706,6 @@ if(BUILD_TESTING)
             LABELS "frontend;diagnostics;feature.layout;feature.attributes;feature.records;feature.array;feature.evaluation;arch.${arch};check.compile")
     endforeach()
     foreach(level O0 O2)
-        add_test(NAME cross_runtime_fixed_vectors_${level}_host
-                 COMMAND "${CMAKE_COMMAND}"
-                         -DCC=$<TARGET_FILE:cross_cc>
-                         -DHOST_CXX=${CMAKE_CXX_COMPILER}
-                         -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/fixed_vectors.x
-                         -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/fixed-vectors-${level}-host
-                         -DENTRY=test_entry -DEXPECTED=0
-                         "-DCC_FLAGS=-${level};-fcheck-machine-writes;-fno-eval-calls"
-                         -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
-        set_tests_properties(cross_runtime_fixed_vectors_${level}_host PROPERTIES
-            LABELS "middle;backend.native;arch.x86_64;check.runtime;feature.vector;opt.${level}")
-    endforeach()
-    foreach(level O0 O2)
         add_test(NAME cross_runtime_vector_explicit_splat_${level}
                  COMMAND "${CMAKE_COMMAND}"
                          -DCC=$<TARGET_FILE:cross_cc>
@@ -18608,6 +18594,32 @@ if(BUILD_TESTING)
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endfunction()
+    foreach(level O0 O2)
+        add_native_matrix_runtime(fixed_vectors fixed-vectors middle
+            "middle;feature.vector" ${level} -fcheck-machine-writes -fno-eval-calls)
+        add_test(NAME cross_runtime_fixed_vectors_${level}_powerpc
+            COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/programs.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    x "${level},-fno-eval-calls,-fcheck-machine-writes"
+                    "${CMAKE_CURRENT_BINARY_DIR}/fixed-vectors-${level}-powerpc" middle/fixed_vectors.x)
+        set_tests_properties(cross_runtime_fixed_vectors_${level}_powerpc PROPERTIES
+            LABELS "middle;backend.native;arch.powerpc;endian.big;check.runtime;feature.vector;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping:")
+        foreach(mode a32 t32)
+            set(flags "${level},-fno-eval-calls")
+            if(mode STREQUAL t32)
+                string(APPEND flags ",-mthumb")
+            endif()
+            add_test(NAME cross_runtime_fixed_vectors_${level}_${mode}
+                COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
+                        $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                        armv7 x "${flags}" "${CMAKE_CURRENT_BINARY_DIR}/fixed-vectors-${level}-${mode}"
+                        middle/fixed_vectors.x)
+            set_tests_properties(cross_runtime_fixed_vectors_${level}_${mode} PROPERTIES
+                LABELS "middle;backend.native;arch.arm;isa.${mode};check.runtime;feature.vector;opt.${level}"
+                SKIP_RETURN_CODE 77)
+        endforeach()
+    endforeach()
     add_native_matrix_runtime(record_rotation record-rotation backend/native
         "feature.register_allocation;feature.records;feature.optimization" O1 -fschedule-insns -fcheck-machine-writes)
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
