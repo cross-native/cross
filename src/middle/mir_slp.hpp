@@ -6,6 +6,7 @@
 
 namespace cross::mir {
 
-bool pack_records(ManagedFunction&, hir::Module&, const Subtarget&, const CompilerOptions&);
+bool pack_records(ManagedFunction&, hir::Module&, const Subtarget&, const CompilerOptions&,
+                  std::span<const RecordRegisterPiece> returns);
 
 } // namespace cross::mir

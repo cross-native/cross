@@ -9,6 +9,7 @@
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir.hpp"
+#include "middle/mir_transform.hpp"
 #include "middle/raw_mir.hpp"
 #include "target/target.hpp"
 #include "target/subtarget.hpp"
@@ -40,7 +41,8 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
 
 bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& module,
                                    const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
-                                   const CompilerOptions& options, Diagnostics& diagnostics);
+                                   const CompilerOptions& options, Diagnostics& diagnostics,
+                                   std::vector<mir::RecordRegisterPiece>& returns);
 
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options);

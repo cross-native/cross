@@ -16,6 +16,11 @@ struct corners { struct point p[4]; };
     return a.z;
 }
 
+// The products, like the loads, carry the const qualifier.
+[[noinline]] global f32 squared_length(const f32 *a) {
+    return a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+}
+
 [[noinline]] global void shifted(f32 *dst, const f32 *x) {
     dst[0] = x[0] + 1;
     dst[1] = x[1] + 1;
@@ -38,6 +43,25 @@ struct corners { struct point p[4]; };
     }
 }
 
+[[noinline]] global struct row row_by_value(struct row a, struct row b) {
+    return (struct row){ a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w };
+}
+
+[[noinline]] global f32 dot_by_value(struct row a, struct row b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+}
+
+[[noinline]] global struct point pair_by_value(struct point a, struct point b) {
+    return (struct point){ a.x - b.x, a.y - b.y };
+}
+
+struct rows { f32 a, b, c, d, e, f, g, h; };
+[[noinline]] global void scale_rows(struct rows *d, const struct rows *p, f32 k) {
+    const struct rows r = *p;
+    *d = (struct rows){ r.a * k, r.b * k, r.c * k, r.d * k,
+                        r.e * k, r.f * k, r.g * k, r.h * k };
+}
+
 global i32 test_entry() {
     struct row a = { 1, 2, 3, 4 }, b = { 4, 5, 6, 7 };
     product(&a, &a, &b);
@@ -51,6 +75,17 @@ global i32 test_entry() {
     struct corners q = { { { 1, 2 }, { 3, 4 }, { 5, 6 }, { 7, 8 } } };
     rotate(&q, &q, (struct point){ 0, 1 }, (struct point){ 1, 2 });
     if (q.p[0].x != -1 || q.p[3].y != 9) return 5;
+    struct row r = row_by_value(a, b);
+    if (r.x != -32 || r.y != -100 || r.z != -216 || r.w != -392) return 6;
+    a = (struct row){ 67108864, 1, -67108864, 2 };
+    b = (struct row){ 1, 1, 1, 1 };
+    if (dot_by_value(a, b) != 2) return 7;
+    const struct point diff = pair_by_value(q.p[3], q.p[0]);
+    if (diff.x != -6 || diff.y != 6) return 8;
+    struct rows wide = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    scale_rows(&wide, &wide, -2);
+    if (wide.a != -2 || wide.d != -8 || wide.e != -10 || wide.h != -16) return 9;
+    if (squared_length(t) != 509) return 10;
     return 0;
 }
 

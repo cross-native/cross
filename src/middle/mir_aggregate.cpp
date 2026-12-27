@@ -4130,10 +4130,12 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                     if (size != 16) {
                         ManagedValue lane;
                         lane.kind = ValueKind::ExtractElement;
-                        lane.type = load.type;
+                        lane.type = *module.type(vector_type).element;
                         lane.operands = {part, at_read(constant(*module.builtin(BuiltinType::Uptr),
                                                                (first_unit.offset - start) / size))};
                         part = at_read(std::move(lane));
+                        if (function.values[part.value].type != load.type)
+                            part = at_read(cast(CastOperation::Reinterpret, load.type, part));
                     }
                     replacements.add(read.load, part);
                     removed.insert(read.load.value);

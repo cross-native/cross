@@ -408,8 +408,8 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
             : std::vector<mir::RecordRegisterPiece>{};
     };
     for (auto& function : managed.functions) {
+        std::vector<mir::RecordRegisterPiece> returns;
         if (options.tree_sra) {
-            std::vector<mir::RecordRegisterPiece> returns;
             if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
                 const auto layout = classify(module.function(function.source));
                 if (layout && layout->results.size() == 1)
@@ -423,7 +423,7 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
         }
         changed = mir::lower_record_parameter_storage(function, module, subtarget, options,
                                                       classify, bank) || changed;
-        changed = mir::pack_records(function, module, subtarget, options) || changed;
+        changed = mir::pack_records(function, module, subtarget, options, returns) || changed;
     }
     if (changed && !mir::verify(managed, module, diagnostics)) return false;
     (void)plan_dynamic_interfaces(managed, module, subtarget, options);

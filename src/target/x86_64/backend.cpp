@@ -420,8 +420,9 @@ public:
                 return reads_record_argument(hir_module, subtarget, call, index);
             };
             for (auto& function : managed_module.functions) {
+                std::vector<mir::RecordRegisterPiece> returns;
                 boundaries = lower_register_record_values(function, hir_module, dynamic_plans,
-                                                            subtarget, options, diagnostics) || boundaries;
+                                                            subtarget, options, diagnostics, returns) || boundaries;
                 boundaries = mir::lower_record_boundaries(function, hir_module, target,
                                                           reads) ||
                              boundaries;
@@ -429,7 +430,7 @@ public:
                                                              options, diagnostics) || boundaries;
                 boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
                                                              options) || boundaries;
-                boundaries = mir::pack_records(function, hir_module, subtarget, options) || boundaries;
+                boundaries = mir::pack_records(function, hir_module, subtarget, options, returns) || boundaries;
             }
         }
         if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;

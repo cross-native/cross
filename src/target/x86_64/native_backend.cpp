@@ -1420,6 +1420,18 @@ unsigned preferred_vector_width(const CompilerOptions& options) {
          : 512U;
 }
 
+// Native SLP views the low two singles of a packed register as the
+// corresponding scalar ABI or memory carrier. The other two lanes have
+// no consumers. A vector conversion has two shape operands instead.
+bool low_float_pair(const machine::Instruction& instruction) {
+    if (instruction.opcode != Opcode::Vcast || instruction.operands.size() != 2 ||
+        instruction.uses.size() != 1 || instruction.defs.size() != 1) return false;
+    const auto in = instruction.uses.front().mode.bits, out = instruction.defs.front().mode.bits;
+    const auto* shape = std::get_if<machine::ImmediateOperand>(&instruction.operands.back());
+    return shape && shape->value == 32 && (shape->high & (1ULL << 32U)) &&
+           ((in == 64 && out == 128) || (in == 128 && out == 64));
+}
+
 bool packed_word_extension(const machine::Instruction& instruction, const machine::Function& function,
                            const Subtarget& subtarget, const CompilerOptions& options) {
     if (instruction.opcode != Opcode::Vcast || instruction.defs.size() != 1 ||
@@ -4668,9 +4680,10 @@ private:
                     form(bits == 32 ? Op::SimdVpermilps : Op::SimdVpermilpd,
                          {imm(bits == 32 ? lane * 0x55U : lane), r(part)}, r(destination));
                 } else {
-                    move(Op::SimdMovaps, part, destination);
                     if (lane && bits == 32)
-                        form(Op::SimdShufps, {imm(lane * 0x55U), r(destination)}, r(destination), true);
+                        form(Op::SimdPshufd, {imm(lane * 0x55U), r(part)}, r(destination));
+                    else
+                        move(Op::SimdMovaps, part, destination);
                     if (lane && bits == 64)
                         form(Op::SimdUnpckhpd, {r(destination)}, r(destination), true);
                 }
@@ -5674,6 +5687,22 @@ private:
     void cast_vector(const VectorShape& to) {
         const auto input = value_.uses.front();
         const auto output = value_.defs.front();
+        if (low_float_pair(value_)) {
+            if (same_storage(function_, input, output)) return;
+            if (input.mode.bits == 64) {
+                const auto dest = resident(output, 128);
+                const auto temp = dest.value_or(color(input).value_or(xmm(0)));
+                load_float(input, temp);
+                if (!dest) store_vector(output, view(temp, 128));
+            } else if (const auto reg = resident(input, 128)) {
+                store_float(output, *reg);
+            } else {
+                const auto temp = color(output).value_or(xmm(0));
+                form(Op::SimdMovsd, {slot(input, 64)}, r(temp)).uses.push_back(input);
+                store_float(output, temp);
+            }
+            return;
+        }
         const auto& metadata = std::get<machine::ImmediateOperand>(value_.operands[1]);
         const auto from_bits = static_cast<unsigned>(metadata.value);
         const bool from_float = (metadata.high & (1ULL << 32U)) != 0;
@@ -21374,6 +21403,10 @@ private:
                 class_of(target) == Class::Integer &&
                 !overwritten.contains(input.id) && !overwritten.contains(target.id))
                 add(Kind::PreserveLowBits, 0);
+            // A low scalar view does not destroy the other lanes. A
+            // high-lane shuffle or scalar conversion must write elsewhere.
+            if (op == Opcode::FrecordLane && !std::get<machine::ImmediateOperand>(instruction.operands.back()).value)
+                add(Kind::PreserveLowBits, 0);
             if (op == Opcode::Vsplat && count == 1 && input.mode.bits <= 64 && target.mode.bits >= 128 &&
                 target.kind == RegisterKind::Virtual && input.kind == RegisterKind::Virtual &&
                 class_of(target) == Class::Vector && class_of(input) == Class::Floating)
@@ -21392,7 +21425,9 @@ private:
             if (op == Opcode::Vcast && target.mode.bits != input.mode.bits) {
                 // Unpacking the low half reads it before overwriting the
                 // destination. Lane-by-lane conversion still needs the rest.
-                if (packed_word_extension(instruction, current_, subtarget_, options_)) {
+                if (low_float_pair(instruction)) {
+                    add(Kind::PreserveLowBits, 0);
+                } else if (packed_word_extension(instruction, current_, subtarget_, options_)) {
                     add(Kind::Prefer, 0);
                     if (count == 2) late(1);
                 } else late(0);
@@ -21611,7 +21646,8 @@ private:
                         shapes.size() >= 2 &&
                         shapes[0]->value == shapes[1]->value &&
                         shapes[0]->high == shapes[1]->high;
-                    if (packed_word_extension(instruction, current_, subtarget_, options_))
+                    if (low_float_pair(instruction) ||
+                        packed_word_extension(instruction, current_, subtarget_, options_))
                         vector_register_safe = true;
                 }
                 const bool has_zmm_value = any_operand([](machine::Register reg) { return reg.mode.bits == 512; });
@@ -22269,7 +22305,7 @@ private:
                 (cls != machine::VirtualRegisterClass::Vector ||
                  current_.virtual_registers[id].bits <= allocatable_vector_bits);
         }
-        std::vector<std::pair<std::uint32_t, std::size_t>> parameter_definitions;
+        std::vector<std::pair<std::uint32_t, std::uint16_t>> parameter_definitions;
         for (auto& block : current_.blocks) {
             for (auto& instruction : block.instructions) {
                 const bool parameter =
@@ -22282,8 +22318,15 @@ private:
                     const auto parameter_index = MachineLowerer::parameter_index(instruction);
                     // Captures can share their own endpoint. The incoming
                     // arguments occupy every other endpoint simultaneously.
-                    const auto own_endpoint = parameter_index < incoming.direct.size()
+                    auto own_endpoint = parameter_index < incoming.direct.size()
                         ? incoming.direct[parameter_index] : std::nullopt;
+                    // A record has no single endpoint. Each piece capture
+                    // already names the exact register it reads.
+                    if (instruction.parameter_byte_offset &&
+                        instruction.kind == machine::InstructionKind::Copy &&
+                        instruction.uses.front().kind == machine::RegisterKind::Physical &&
+                        canonical_storage_view({instruction.uses.front().id})->register_class == RegisterClass::simd)
+                        own_endpoint = static_cast<std::uint16_t>(instruction.uses.front().id);
                     for (const auto endpoint : incoming.used)
                         if (own_endpoint != endpoint) reserve(instruction, {endpoint}, {Scope::Defs});
                     if (incoming.needs_capture_scratch) {
@@ -22292,8 +22335,8 @@ private:
                                 reserve(instruction, {view->storage_id}, {Scope::Defs});
                     }
                     for (const auto reg : instruction.defs)
-                        if (reg.kind == machine::RegisterKind::Virtual)
-                            parameter_definitions.emplace_back(reg.id, parameter_index);
+                        if (reg.kind == machine::RegisterKind::Virtual && own_endpoint)
+                            parameter_definitions.emplace_back(reg.id, *own_endpoint);
                 }
             }
         }
@@ -22314,7 +22357,10 @@ private:
         // pointer. Data stages in XMM0 or on the x87 stack, even when
         // both operands have homes.
         const auto floating_pointer = [](const machine::Instruction& instruction) {
-            return instruction.opcode == Opcode::FpointerLoad || instruction.opcode == Opcode::FpointerStore;
+            // Both scalar and packed pointer transfers stage a home
+            // address through RAX. Only indexed addressing needs RCX.
+            return instruction.opcode == Opcode::FpointerLoad || instruction.opcode == Opcode::FpointerStore ||
+                   instruction.opcode == Opcode::VpointerLoad || instruction.opcode == Opcode::VpointerStore;
         };
         // The packed shift expansion uses SIMD registers even when
         // its vectors have homes. Keep the GPR reservations for scalar
@@ -22508,7 +22554,8 @@ private:
         };
         const auto leaf_scratch_free =
             [&](const machine::Instruction& instruction) {
-                if (floating_pointer(instruction) || packed_shift(instruction)) return true;
+                if (floating_pointer(instruction) || packed_shift(instruction) || low_float_pair(instruction))
+                    return true;
                 if (has_operand_of_class(
                         instruction, machine::VirtualRegisterClass::Memory)) {
                     return false;
@@ -22966,13 +23013,8 @@ private:
                 }
             }
         }
-        for (const auto [id, index] : parameter_definitions) {
-            const auto own_endpoint =
-                index < incoming.direct.size()
-                    ? incoming.direct[index]
-                    : std::optional<std::uint16_t>{};
-            if (own_endpoint) parameter_endpoints[id] = machine::PhysicalRegisterId{*own_endpoint};
-        }
+        for (const auto [id, endpoint] : parameter_definitions)
+            parameter_endpoints[id] = machine::PhysicalRegisterId{endpoint};
         // The narrow value of a received carrier prefers the register in
         // which the carrier arrives, where its truncation emits nothing.
         for (const auto& block : current_.blocks) {
@@ -23096,11 +23138,12 @@ private:
         const auto simd_register_form = [&](const machine::Instruction& op) {
             using O = Opcode;
             const auto code = op.opcode;
-            if (op.kind == machine::InstructionKind::Copy || is_phi(op)) return true;
+            if (op.kind == machine::InstructionKind::Copy || is_phi(op) || low_float_pair(op)) return true;
             if (emitter_may_form_fma && (code == O::Fadd || code == O::Fmul ||
                                          code == O::Vadd || code == O::Vmul)) return false;
             if (!scalar_float_arithmetic(binary_base_opcode(code)).empty() ||
                 code == O::Fparameter || code == O::Fconstant ||
+                code == O::FrecordLane || code == O::FrecordPack ||
                 home_only_simd(op) ||
                 code == O::Fneg || code == O::Fiszero || code == O::Fextend ||
                 code == O::Ftruncate || code == O::Freinterpret ||
@@ -23119,14 +23162,17 @@ private:
                 return shape && ((shape->high & (1ULL << 32U)) ||
                     (shape->value != 64 && subtarget_.has_feature(Feature::Avx2)));
             }
-            if (!subtarget_.has_feature(Feature::Avx2)) return false;
+            if (code == O::Vsplat && op.defs.front().mode.bits == 128 && vector_shape(op).floating)
+                return true;
             if (code == O::Vextract) {
                 // XMM2 takes an upper part, and an integer lane to shift.
                 const auto* lane = op.operands.size() >= 2
                     ? std::get_if<machine::ImmediateOperand>(&op.operands[1]) : nullptr;
                 const auto shape = vector_shape(op);
-                return lane && lane->value < (shape.floating ? 128U / shape.element_bits : 1U);
+                return lane && (shape.floating ? lane->value < 128U / shape.element_bits
+                                               : subtarget_.has_feature(Feature::Avx2) && !lane->value);
             }
+            if (!subtarget_.has_feature(Feature::Avx2)) return false;
             return code == O::VandNot || code == O::VsignMask || code == O::Vsplat ||
                 code == O::VsplatConstant || code == O::Vbswap16 || code == O::Vbswap16Mask ||
                 code == O::Vselect || code == O::VselectSign || has_property(code, OpcodeProperty::Reduction);
@@ -35072,9 +35118,9 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece) {
 
 bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& module,
                                   const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
-                                  const CompilerOptions& options, Diagnostics& diagnostics) {
+                                  const CompilerOptions& options, Diagnostics& diagnostics,
+                                  std::vector<mir::RecordRegisterPiece>& returns) {
     if (!options.tree_sra) return false;
-    std::vector<mir::RecordRegisterPiece> returns;
     if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
         const auto* dynamic = dynamic_plans.find(function.source);
         const auto assignment = dynamic && dynamic->result ? dynamic->result
