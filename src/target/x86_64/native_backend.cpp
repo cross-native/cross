@@ -5513,7 +5513,8 @@ private:
         const auto opcode = value_.opcode;
         const bool indexed = opcode == Op::VindexedLoad || opcode == Op::VindexedStore;
         const bool global = opcode == Op::VglobalLoad || opcode == Op::VglobalStore;
-        if (!indexed && !global && opcode != Op::VpointerLoad && opcode != Op::VpointerStore)
+        if (!indexed && !global && opcode != Op::VpointerLoad && opcode != Op::VpointerStore &&
+            opcode != Op::VmaskedStore)
             return false;
         const bool read = opcode == Op::VindexedLoad || opcode == Op::VglobalLoad ||
                           opcode == Op::VpointerLoad;
@@ -5527,6 +5528,15 @@ private:
         const auto rax = gpr("rax", 64);
         const auto rcx = gpr("rcx", 64);
         const auto base = global ? rax : addr(value_.uses[0], rax);
+        if (opcode == Op::VmaskedStore) {
+            // VMASKMOV uses the sign bit of each all-zero or all-one lane.
+            const auto data = load_vector(value_.uses[1], 0, 0, width);
+            const auto mask = load_vector(value_.uses[2], 1, 0, width);
+            const auto op = vector_shape(value_).element_bits == 32 ? Op::SimdMaskStorePs : Op::SimdMaskStorePd;
+            auto& store = form(op, {r(data), r(mask), r(base), imm(0, true)});
+            store.may_store = store.has_side_effects = true;
+            return true;
+        }
         if (global) {
             auto& address = step(Op::FixedSymbolAddress);
             address.operands = {value_.operands.front()};
@@ -11501,6 +11511,18 @@ private:
                     "' is only available in a naked function on x86-64");
             auto instruction =
                 target_instruction(Opcode::IntrinsicNoop, value.location);
+            instruction.has_side_effects = true;
+            return instruction;
+        }
+        if (value.kind == ValueKind::Intrinsic && value.intrinsic == mir::IntrinsicOperation::MaskedStore) {
+            auto instruction = target_instruction(Opcode::VmaskedStore, value.location);
+            for (auto id : value.operands) {
+                const auto input = reg(id);
+                instruction.uses.push_back(input);
+                instruction.operands.push_back(register_operand(input));
+            }
+            instruction.operands.push_back(vector_metadata(source_->values[value.operands[1].value].type));
+            instruction.may_store = true;
             instruction.has_side_effects = true;
             return instruction;
         }
@@ -21409,6 +21431,7 @@ private:
                     Opcode::Vphi, Opcode::Vsplat, Opcode::VsplatConstant, Opcode::Vconstant,
                     Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
                     Opcode::VindexedLoad, Opcode::VindexedStore, Opcode::Vload, Opcode::Vstore, Opcode::VpointerLoad, Opcode::VpointerStore,
+                    Opcode::VmaskedStore,
                     Opcode::VglobalLoad, Opcode::VglobalStore, Opcode::Vadd, Opcode::Vsub, Opcode::Vand, Opcode::Vor, Opcode::Vxor,
                     Opcode::VmulDwordsSigned, Opcode::VmulDwordsUnsigned,
                     Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned, Opcode::VwordLowProduct,
@@ -22274,7 +22297,7 @@ private:
                     opcode == Opcode::VindexedLoad ||
                     opcode == Opcode::VindexedStore ||
                     opcode == Opcode::VpointerLoad ||
-                    opcode == Opcode::VpointerStore ||
+                    opcode == Opcode::VpointerStore || opcode == Opcode::VmaskedStore ||
                     opcode == Opcode::VbroadcastIndexed ||
                     opcode == Opcode::VbroadcastPointer ||
                     opcode == Opcode::VlaneStoreIndexed ||
@@ -22384,7 +22407,7 @@ private:
                 code == O::FpointerLoad || code == O::FpointerStore ||
                 code == O::Fload || code == O::Fstore ||
                 code == O::FglobalLoad || code == O::FglobalStore ||
-                code == O::VpointerLoad || code == O::VpointerStore ||
+                code == O::VpointerLoad || code == O::VpointerStore || code == O::VmaskedStore ||
                 code == O::VindexedLoad || code == O::VindexedStore ||
                 code == O::FcmpLt || code == O::FcmpGt || code == O::FcmpLe ||
                 code == O::FcmpGe || code == O::FcmpEq || code == O::FcmpNe;
@@ -23351,6 +23374,7 @@ private:
             }
             const bool vector_memory = op.opcode == Opcode::VindexedLoad || op.opcode == Opcode::VindexedStore ||
                 op.opcode == Opcode::VpointerLoad || op.opcode == Opcode::VpointerStore ||
+                op.opcode == Opcode::VmaskedStore ||
                 op.opcode == Opcode::VglobalLoad || op.opcode == Opcode::VglobalStore;
             if (vector_memory && avx) {
                 const auto vector = op.defs.empty() ? op.uses.back() : first_def;
@@ -33964,7 +33988,8 @@ private:
                 append(render_register(reg(3)));
             }
         } else if (layout == Layout::Address || layout == Layout::CompareAddress || layout == Layout::X87Address) {
-            const std::size_t at = value.opcode == O::SimdMemoryExtractPs ? 2 : 1;
+            const std::size_t at = value.opcode == O::SimdMemoryExtractPs ||
+                value.opcode == O::SimdMaskStorePs || value.opcode == O::SimdMaskStorePd ? 2 : 1;
             const bool indexed = value.operands.size() == at + 4;
             std::string address;
             if (const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands[at])) {

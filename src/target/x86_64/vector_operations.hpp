@@ -97,6 +97,13 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
+    if (query.operation == O::MaskedStore) {
+        if (!subtarget.has_feature(Feature::Avx) ||
+            (query.vector_bits != 128 && query.vector_bits != 256)) return {};
+        if (query.element_bits == 32) return {I::Vmaskmovps};
+        if (query.element_bits == 64) return {I::Vmaskmovpd};
+        return {};
+    }
     if (!query.floating && query.element_bits == 32 &&
         (query.vector_bits == 128 || (query.vector_bits == 256 && subtarget.has_feature(Feature::Avx2)))) {
         switch (query.operation) {

@@ -208,6 +208,8 @@ SIMD_FORM(SimdMemoryBroadcastSd, "x86.simd.vbroadcastsd.address", "vbroadcastsd"
 SIMD_FORM(SimdMemoryMovddup, "x86.simd.vmovddup.address", "vmovddup", Address)
 SIMD_FORM(SimdMemoryStoreSs, "x86.simd.vmovss.address", "vmovss", Address)
 SIMD_FORM(SimdMemoryStoreSd, "x86.simd.vmovsd.address", "vmovsd", Address)
+SIMD_FORM(SimdMaskStorePs, "x86.simd.vmaskmovps.store", "vmaskmovps", Address)
+SIMD_FORM(SimdMaskStorePd, "x86.simd.vmaskmovpd.store", "vmaskmovpd", Address)
 SIMD_FORM(SimdMemoryExtractPs, "x86.simd.vextractps.address", "vextractps", Address)
 SIMD_FORM(SimdMemoryMovhps, "x86.simd.vmovhps.address", "vmovhps", Address)
 SIMD_FORM(SimdPshufb, "x86.simd.pshufb", "pshufb", Plain)

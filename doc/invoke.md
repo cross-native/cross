@@ -665,6 +665,10 @@ With `dynamic`, checks can select a vector path that skips cleanup when
 vectors cover the range. Widening stores that could overwrite later
 inputs require disjoint ranges on that path.
 
+A store guarded by a comparison can use an AVX masked store for
+32-bit or 64-bit elements. Inactive lanes leave memory untouched.
+Loads inside the guarded arm prevent this transformation.
+
 On x86-64, a map or sum of 64-bit products can use a single packed
 multiply per vector when both factors are extended from 32 bits.
 Zero extension needs SSE2 and sign extension needs SSE4.1.

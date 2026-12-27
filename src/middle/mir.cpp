@@ -10651,7 +10651,25 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                          "invalid dynamic stack-restore operation");
                 }
             }
-            if (value.kind == ValueKind::Intrinsic &&
+            if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::MaskedStore) {
+                const auto valid_store = [&] {
+                    if (value.operands.size() != 3 || value.type != *hir_module.builtin(BuiltinType::Void) ||
+                        std::ranges::any_of(value.operands, [&](ValueId id) {
+                            return id.value >= function.values.size();
+                        })) return false;
+                    const auto type = [&](unsigned i) -> const hir::Type& {
+                        return hir_module.type(function.values[value.operands[i].value].type);
+                    };
+                    const auto& data = type(1);
+                    const auto& mask = type(2);
+                    return type(0).kind == hir::Type::Kind::Pointer &&
+                           data.kind == hir::Type::Kind::Vector && data.element &&
+                           mask.kind == hir::Type::Kind::Vector && mask.element &&
+                           integer_type(hir_module, *mask.element) && data.lanes == mask.lanes &&
+                           type_bits(hir_module, *data.element) == type_bits(hir_module, *mask.element);
+                };
+                if (!valid_store()) fail(value.location, "invalid masked store");
+            } else if (value.kind == ValueKind::Intrinsic &&
                 packed_integer_intrinsic(value.intrinsic)) {
                 const auto& type = hir_module.type(value.type);
                 const bool partial = value.intrinsic >= IntrinsicOperation::ByteSum;

@@ -177,6 +177,44 @@ static u8 left[128], right[128], output[128];
     d[1] = total;
 }
 
+[[noinline]] global void keep_larger(i32 *d, const i32 *a, const i32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) if (a[i] > b[i]) d[i] = a[i];
+}
+
+[[noinline]] global void keep_negative(f64 *d, const f64 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) if (a[i] < 0.0) d[i] = a[i];
+}
+
+[[noinline]] global void conditional_read(i32 *d, const i32 *a, const i32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) if (a[i] > 0) d[i] = b[i];
+}
+
+static i32 check_guarded() {
+    i32 a[201], b[201], d[201];
+    f64 input[201], output[201];
+    for (uptr i = 0; i <= 200; ++i) {
+        a[i] = (i32)(i % 13) - 6;
+        b[i] = (i32)(i % 7) - 3;
+        d[i] = 60;
+        input[i] = (f64)a[i];
+        output[i] = 61.0;
+    }
+    for (uptr n = 0; n <= 200; ++n) {
+        keep_larger(d, a, b, n);
+        keep_negative(output, input, n);
+        for (uptr i = 0; i <= n; ++i) {
+            if (d[i] != (i < n && a[i] > b[i] ? a[i] : 60)) return 108;
+            if (output[i] != (i < n && a[i] < 0 ? input[i] : 61.0)) return 109;
+        }
+    }
+    keep_larger((i32*)0, a, a, 200);
+    conditional_read(d, b, a, 200);
+    for (uptr i = 0; i < 200; ++i) {
+        if (d[i] != (b[i] > 0 || a[i] > b[i] ? a[i] : 60)) return 110;
+    }
+    return 0;
+}
+
 static i32 check_joint_folds() {
     i32 a[201], bounds[2];
     u32 b[201], d[2];
@@ -1039,6 +1077,8 @@ global i32 test_main() {
     for (u32 i = 0; i < 128; ++i) b[i] = (31u32 - i) & 31u32;
     shift_lanes(d, a, b, 125);
     for (u32 i = 0; i < 125; ++i) if (d[i] != (a[i] << b[i])) return 34;
+    i32 guarded_status = check_guarded();
+    if (guarded_status) return guarded_status;
     i32 pair_status = check_joint_folds();
     if (pair_status) return pair_status;
     i32 reduction_status = check_reductions();

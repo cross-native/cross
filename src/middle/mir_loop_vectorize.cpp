@@ -135,7 +135,8 @@ struct Map {
 
     BlockId body{}, latch{};
     ValueId index{}, initial{}, bound{}, result{};
-    std::optional<ValueId> store{};
+    std::optional<ValueId> store{}, store_condition{};
+    std::optional<BlockId> store_arm{};
     B test{};
     unsigned bits{}, index_bits{};
     std::uint64_t lead{}; // Added to the index in the loop's test.
@@ -298,19 +299,35 @@ struct Map {
     bool shape() {
         const auto& h = f.blocks[loop.header.value];
         if (f.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch) return false;
-        if (h.copies_priced || loop.blocks.size() < 2 || loop.blocks.size() > 3 ||
+        if (h.copies_priced || loop.blocks.size() < 2 || loop.blocks.size() > 4 ||
             h.terminator.kind != TerminatorKind::ConditionalBranch || !h.terminator.value ||
             loop.blocks.contains(h.terminator.successors[1].value)) return false;
         body = h.terminator.successors[0];
         if (body == loop.header || !loop.blocks.contains(body.value)) return false;
         const auto& block = f.blocks[body.value];
-        if (block.terminator.kind != TerminatorKind::Branch ||
-            block.predecessors != std::vector{loop.header}) return false;
-        latch = block.terminator.successors.front();
+        if (block.predecessors != std::vector{loop.header}) return false;
+        if (block.terminator.kind == TerminatorKind::ConditionalBranch) {
+            if (loop.blocks.size() != 4 || !block.terminator.value ||
+                (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
+                 options.emit != EmitKind::Link)) return false;
+            store_arm = block.terminator.successors[0];
+            latch = block.terminator.successors[1];
+            if (!loop.blocks.contains(store_arm->value) || !loop.blocks.contains(latch.value) ||
+                *store_arm == latch || latch == loop.header) return false;
+            const auto& arm = f.blocks[store_arm->value];
+            const auto& end = f.blocks[latch.value];
+            if (arm.predecessors != std::vector{body} || arm.terminator.kind != TerminatorKind::Branch ||
+                arm.terminator.successors != std::vector{latch} || end.predecessors.size() != 2 ||
+                end.terminator.kind != TerminatorKind::Branch ||
+                end.terminator.successors != std::vector{loop.header}) return false;
+            store_condition = block.terminator.value;
+        } else if (block.terminator.kind == TerminatorKind::Branch) {
+            latch = block.terminator.successors.front();
+        } else return false;
         if (latch == loop.header) {
             if (loop.blocks.size() != 2) return false;
             latch = body;
-        } else {
+        } else if (!store_arm) {
             const auto& end = f.blocks[latch.value];
             if (loop.blocks.size() != 3 || !loop.blocks.contains(latch.value) ||
                 end.predecessors != std::vector{body} ||
@@ -417,12 +434,12 @@ struct Map {
         }
 
         std::optional<ValueId> write;
-        for (const auto id : block.values) {
+        for (const auto id : f.blocks[store_arm.value_or(body).value].values) {
             if (get(id).kind != K::PointerStore) continue;
             if (write) return false;
             write = id;
         }
-        if (!write && folds.empty()) return false;
+        if (!write && (store_arm || folds.empty())) return false;
         store = write;
         result = write ? get(*store).operands[1] : folds.front().phi;
         const auto& cast = get(result);
@@ -992,6 +1009,7 @@ struct Map {
     bool analyze() {
         if (!shape()) return false;
         if (store && !value(result)) return false;
+        if (store_condition && (!condition(*store_condition) || !conversions.empty())) return false;
         if (const auto sum = partial_sum()) {
             inputs_per_lane = sum->operation == O::SignedPairProducts ? 2 : 4;
             const auto add_input = [&](ValueId id) {
@@ -1008,7 +1026,9 @@ struct Map {
             }
         }
         bool written = false;
-        for (const auto block : {loop.header, body, latch}) {
+        // Only unconditional loads may be widened. Check the guarded
+        // arm too, including all effects and values that could trap.
+        for (const auto block : {loop.header, body, store_arm.value_or(latch), latch}) {
             for (const auto id : f.blocks[block.value].values) {
                 const auto& v = get(id);
                 if (v.rare->patch_sink || v.is_volatile_access ||
@@ -1135,6 +1155,12 @@ struct Prices {
     unsigned memory(unsigned bytes, unsigned count, bool vector) const {
         unsigned sum = 0;
         for (auto s : map.streams) {
+            if (vector && map.store_condition && s.access == map.store) {
+                const auto cost = map.operation_size(O::MaskedStore, bytes * 8, false);
+                if (!cost) return 0;
+                sum += count * cost;
+                continue;
+            }
             if (s.conversion) {
                 sum += count;
                 continue;
@@ -2095,6 +2121,11 @@ struct Emit {
             v.location = map.get(*map.store).location;
             v.memory_alignment = map.streams[0].alignment;
             v.operands = {address(0, i), values.at(map.result.value)};
+            if (map.store_condition) {
+                v.kind = K::Intrinsic;
+                v.intrinsic = IntrinsicOperation::MaskedStore;
+                v.operands.push_back(values.at(map.store_condition->value));
+            }
             if (const auto conversion = map.streams[0].conversion) {
                 const auto type = map.get(*conversion).type;
                 const auto cast = map.get(*conversion).cast;

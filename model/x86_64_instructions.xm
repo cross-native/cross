@@ -12277,6 +12277,44 @@ instruction "vpalignr.4" {
     writes = ["dst"];
 }
 
+instruction "vmaskmovps" {
+    architecture = "x86-64";
+    operands = ["dst:mem128", "mask:xmm", "src:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["mask", "src"];
+    writes = ["memory"];
+}
+
+instruction "vmaskmovps.2" {
+    architecture = "x86-64";
+    mnemonic = "vmaskmovps";
+    operands = ["dst:mem256", "mask:ymm", "src:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["mask", "src"];
+    writes = ["memory"];
+}
+
+instruction "vmaskmovpd" {
+    architecture = "x86-64";
+    operands = ["dst:mem128", "mask:xmm", "src:xmm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["mask", "src"];
+    writes = ["memory"];
+}
+
+instruction "vmaskmovpd.2" {
+    architecture = "x86-64";
+    mnemonic = "vmaskmovpd";
+    operands = ["dst:mem256", "mask:ymm", "src:ymm"];
+    encoding = "forms";
+    features = ["avx"];
+    reads = ["mask", "src"];
+    writes = ["memory"];
+}
+
 instruction "vmovdqa" {
     architecture = "x86-64";
     operands = ["dst:xmm", "src:xmm"];

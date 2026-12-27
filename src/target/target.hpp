@@ -902,6 +902,7 @@ enum class CostedVectorOperation {
     // Partial reductions. Only the sum of all result lanes modulo
     // 2^32 is defined. A target may partition the inputs differently.
     ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,
+    MaskedStore,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
     WideningMultiply,
