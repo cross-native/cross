@@ -116,6 +116,12 @@ static struct rows spare;
     return value.lo;
 }
 
+[[noinline]] global u32 both_fields(const struct half *input) {
+    struct half value = *input;
+    volatile u16 *high = &value.hi;
+    return value.lo + *high;
+}
+
 global i32 test_entry() {
     if (first_from_second() != 5) return 1;
     if (exchange() != 0x00030002) return 2;
@@ -141,6 +147,9 @@ global i32 test_entry() {
     if (low_sum(&input) != 4) return 9;
     input.hi = 7;
     if (low_sum(&input) != 8) return 10;
+    if (both_fields(&input) != 8) return 11;
+    input.hi = 3;
+    if (both_fields(&input) != 4) return 12;
     return 0;
 }
 

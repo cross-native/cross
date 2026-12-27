@@ -962,6 +962,16 @@ private:
         for (const auto& value : function_.values) {
             if (!placed[value.id.value] || copied.contains(value.id.value) ||
                 (!load_kind(value.kind) && !store_kind(value.kind))) continue;
+            // A volatile view can read fields absent from the ordinary
+            // accesses below, even when the record itself is unqualified.
+            if (value.is_volatile_access) {
+                if (value.slot) locals[value.slot->value].splits = false;
+                else if (!value.object) {
+                    const auto address = analysis.decompose(value.operands[0]);
+                    if (address.base == MemoryAddress::Base::Slot) locals[address.id].splits = false;
+                }
+                continue;
+            }
             const auto access = analysis.access(value);
             if (!access || access->address.base != MemoryAddress::Base::Slot) continue;
             auto& local = locals[access->address.id];
