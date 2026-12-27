@@ -20819,6 +20819,42 @@ private:
             if (!loaded_hilo_operand) return latency;
             return latency - std::min(latency, estimated_issue(writer));
         };
+        // Score repeated uses together. The multiplicity belongs to the
+        // instruction and stays the same throughout every schedule.
+        std::vector<std::vector<std::pair<std::uint32_t, unsigned>>> consumed(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            auto& uses = consumed[index];
+            for (const auto value : reads[index]) {
+                const auto match = std::find_if(uses.begin(), uses.end(),
+                    [&](const auto& use) { return use.first == value; });
+                if (match == uses.end()) uses.emplace_back(value, 1);
+                else ++match->second;
+            }
+        }
+        // A long region can have thousands of ready instructions. Those
+        // with the same inputs, hazards and live result banks get the
+        // same adjustments for pressure and waits at every step. In SSA
+        // no use of a result can issue before its definition.
+        std::vector<std::size_t> group;
+        std::size_t groups{};
+        if (count >= 64) {
+            struct Key {
+                Opcode opcode;
+                bool hilo;
+                std::array<unsigned, 4> results{};
+                std::vector<std::uint32_t> inputs;
+                auto operator<=>(const Key&) const = default;
+            };
+            std::map<Key, std::size_t> names;
+            for (std::size_t index = 0; index < count; ++index) {
+                Key key{opcode_at(index), starts_hilo_operation(index), {}, reads[index]};
+                for (const auto value : writes[index]) {
+                    if (remaining_uses[value]) ++key.results[banks[value]];
+                }
+                group.push_back(names.try_emplace(std::move(key), names.size()).first->second);
+            }
+            groups = names.size();
+        }
         const auto ready_indegree = indegree;
         const auto ready_uses = remaining_uses;
         // `peaks`, when given, replaces the schedulable peaks per bank.
@@ -20831,8 +20867,30 @@ private:
             // Ties are broken by the original index, independently of
             // the order in which instructions become ready.
             std::vector<std::size_t> ready;
+            const bool by_pressure = compact && !latency;
+            const auto priority = [&](std::size_t index) {
+                return static_cast<int>(critical_height[index]) * (by_pressure ? 1 : 2) +
+                    (prefer_early[index] ? (by_pressure ? 1 : 4) : 0);
+            };
+            const auto lower = [&](std::size_t a, std::size_t b) {
+                return priority(a) != priority(b) ? priority(a) < priority(b) : a > b;
+            };
+            // Only a group's highest priority member competes for issue.
+            std::vector<std::vector<std::size_t>> queues(groups);
+            const auto admit = [&](std::size_t index) {
+                if (group.empty()) {
+                    ready.push_back(index);
+                    return;
+                }
+                auto& queue = queues[group[index]];
+                if (queue.empty()) ready.push_back(index);
+                else if (lower(queue.front(), index))
+                    std::replace(ready.begin(), ready.end(), queue.front(), index);
+                queue.push_back(index);
+                std::push_heap(queue.begin(), queue.end(), lower);
+            };
             for (std::size_t index = 0; index < count; ++index)
-                if (!pending[index]) ready.push_back(index);
+                if (!pending[index]) admit(index);
             std::vector<std::size_t> order;
             order.reserve(count);
             std::vector<bool> scheduled_live(ids.size());
@@ -20843,11 +20901,9 @@ private:
             }
             const auto projected_pressure = [&](std::size_t index) {
                 auto projected = scheduled_live_counts;
-                std::unordered_map<std::uint32_t, unsigned> uses;
-                for (const auto value : reads[index]) ++uses[value];
-                for (const auto [value, consumed] : uses) {
+                for (const auto& [value, uses] : consumed[index]) {
                     if (scheduled_live[value] &&
-                        uses_left[value] <= consumed &&
+                        uses_left[value] <= uses &&
                         projected[banks[value]] != 0) {
                         --projected[banks[value]];
                     }
@@ -20936,10 +20992,8 @@ private:
                                 pressure_weight(ids[value], latency);
                         }
                     }
-                    std::unordered_map<std::uint32_t, unsigned> consumed_uses;
-                    for (const auto value : reads[index]) ++consumed_uses[value];
-                    for (const auto [value, consumed] : consumed_uses) {
-                        if (uses_left[value] <= consumed) {
+                    for (const auto& [value, uses] : consumed[index]) {
+                        if (uses_left[value] <= uses) {
                             pressure_delta +=
                                 pressure_weight(ids[value], latency);
                         }
@@ -20948,10 +21002,7 @@ private:
                     // instructions than a modest latency win can repay.  Prefer a
                     // ready node that closes live ranges; use critical height to
                     // choose among schedules with comparable pressure.
-                    const bool by_pressure = compact && !latency;
-                    int score = static_cast<int>(critical_height[index]) *
-                                    (by_pressure ? 1 : 2) + pressure_delta;
-                    if (prefer_early[index]) score += by_pressure ? 1 : 4;
+                    int score = priority(index) + pressure_delta;
                     // MFHI/MFLO on pre-interlocked MIPS forbids a following
                     // HI/LO writer for two architectural instructions. Prefer
                     // ready scalar work during that window so the emitter does
@@ -21057,8 +21108,14 @@ private:
                     ++scheduled_live_counts[banks[value]];
                 }
                 std::erase(ready, *best);
+                if (!group.empty()) {
+                    auto& queue = queues[group[*best]];
+                    std::pop_heap(queue.begin(), queue.end(), lower);
+                    queue.pop_back();
+                    if (!queue.empty()) ready.push_back(queue.front());
+                }
                 for (const auto successor : successors[*best])
-                    if (--pending[successor] == 0) ready.push_back(successor);
+                    if (--pending[successor] == 0) admit(successor);
             }
             return order;
         };

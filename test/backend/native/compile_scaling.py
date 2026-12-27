@@ -26,6 +26,11 @@ def locals_taken(n):
     return "global void touch(u32 *);\nglobal u32 calls(u32 x) {\n" + body + "return x;\n}\n"
 
 
+def checksum(n):
+    body = "".join(f"x = x * 31u32 + p[{i}];\n" for i in range(n))
+    return "global u32 checksum(u32 x, const u32 *p) {\n" + body + "return x;\n}\n"
+
+
 def main(cc, arch):
     qemu = shutil.which("qemu-x86_64")
     if not qemu:
@@ -39,8 +44,16 @@ def main(cc, arch):
         "aarch64": (["aarch64-unknown-linux-gnu"], copies, 2.3),
         "x86_64": (["x86_64-unknown-linux-gnu"], locals_taken, 2.8),
     }[arch]
+    check(qemu, plugin, cc, target, generate, 512, limit)
+    if arch == "mips":
+        # The loads are ready together, unlike the operations of a chain.
+        check(qemu, plugin, cc, target, checksum, 96, 2.7)
+    return 0
+
+
+def check(qemu, plugin, cc, target, generate, size, limit):
     counts = []
-    for n in (512, 1024, 2048):
+    for n in (size, 2 * size, 4 * size):
         source = Path(f"{generate.__name__}-{n}.x")
         source.write_text(generate(n))
         run = subprocess.run([qemu, "-plugin", str(plugin) + ",inline=true", "-d", "plugin",
@@ -57,7 +70,6 @@ def main(cc, arch):
     print(f"growth {growth:.3f}, limit {limit:g}")
     if growth > limit:
         sys.exit("the cost of a statement grows with the size of the input")
-    return 0
 
 
 sys.exit(main(*sys.argv[1:]))
