@@ -57,6 +57,7 @@ public:
     // of `passes`.
     void check(std::span<const MachinePassInfo> passes) const;
 
+    [[nodiscard]] bool active() const override { return !requests_.empty(); }
     void begin(std::span<const MachinePassInfo> passes,
                const machine::Function& function) const override;
     void after(const MachinePassInfo& pass, const machine::Function& function,

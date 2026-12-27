@@ -110,6 +110,23 @@ bool machine_pass_test() {
                       expected.empty() ? "valid machine phi" : expected);
     };
     bool ok = check("");
+    struct Inactive final : native::MachinePassObserver {
+        mutable bool called{};
+        bool active() const override { return false; }
+        void begin(std::span<const native::MachinePassInfo>, const Function&) const override {
+            called = true;
+        }
+        void after(const native::MachinePassInfo&, const Function&, bool, bool) const override {
+            called = true;
+        }
+    } inactive;
+    native::MachineFunctionPassManager passes;
+    passes.add({}, [](Function&) { return true; });
+    std::ostringstream text;
+    Diagnostics diagnostics(text);
+    ok &= expect(passes.run(function, inactive, diagnostics,
+                           [](const Instruction& op) { return op.opcode.value == 2; }) &&
+                 !inactive.called && !diagnostics.errors(), "run without machine tracing");
     join.front().operands[2] = BlockOperand{{1}};
     ok &= check("phi predecessor");
     join.front() = phi;

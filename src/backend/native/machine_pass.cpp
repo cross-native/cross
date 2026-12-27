@@ -109,19 +109,22 @@ bool MachineFunctionPassManager::run(
                          "' in '" + function.symbol + "'");
         return false;
     };
-    observer.begin(infos_, function);
+    const bool observe = observer.active();
+    if (observe) observer.begin(infos_, function);
     if (verify && !check("selection")) return false;
     const auto run_passes = [&]<bool Check>() {
         bool any_changed = false;
         for (std::size_t index = 0; index < passes_.size(); ++index) {
             const bool changed = passes_[index](function);
             any_changed = any_changed || changed;
-            const auto stage = infos_[index].stage;
-            const bool stage_ends = std::none_of(
-                infos_.begin() + static_cast<std::ptrdiff_t>(index) + 1,
-                infos_.end(),
-                [&](const MachinePassInfo& info) { return info.stage == stage; });
-            observer.after(infos_[index], function, changed, stage_ends);
+            if (observe) {
+                const auto stage = infos_[index].stage;
+                const bool stage_ends = std::none_of(
+                    infos_.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+                    infos_.end(),
+                    [&](const MachinePassInfo& info) { return info.stage == stage; });
+                observer.after(infos_[index], function, changed, stage_ends);
+            }
             if constexpr (Check) {
                 if (infos_[index].ends_ssa) ssa = false;
                 if (!check(infos_[index].name)) break;

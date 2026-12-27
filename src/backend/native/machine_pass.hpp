@@ -57,6 +57,7 @@ using MachineFunctionPass = std::function<bool(machine::Function&)>;
 class MachinePassObserver {
 public:
     virtual ~MachinePassObserver() = default;
+    [[nodiscard]] virtual bool active() const { return true; }
     // `passes` lists the pipeline in order.
     virtual void begin(std::span<const MachinePassInfo> passes,
                        const machine::Function& function) const = 0;
