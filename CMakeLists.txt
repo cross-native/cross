@@ -4138,6 +4138,18 @@ if(BUILD_TESTING)
                 LABELS "check.runtime;arch.mips;backend.native;feature.raw;feature.atomic;profile.o32;isa.${cpu};endian.big;endian.little;opt.${level}"
                 SKIP_REGULAR_EXPRESSION "skipping MIPS")
         endforeach()
+        if(level STREQUAL "O0")
+            add_test(NAME cross_mips_naked_calls_delayed COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/naked_calls.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-naked-calls-delayed
+                -DMIPS_CPUS=vr4300 -DEXPECTED=P "-DCC_FLAGS=-O0;-fdelayed-branch"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_mips_naked_calls_delayed PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.raw;feature.calls;profile.o32;isa.vr4300;endian.big;endian.little;opt.O0"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endif()
         foreach(cpu vr4300 r3000)
             set(name cross_mips_naked_calls_${cpu}_${level})
             add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"

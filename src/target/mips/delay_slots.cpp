@@ -3673,6 +3673,10 @@ void FunctionPlanner::plan_block_slots(machine::Function& function,
             for (std::size_t i = 0; i < index; ++i) before.push_back(&code[i]);
             const auto found = scan_delay_candidates(function, before, index, transfer, id);
             if (!found || planned.moved.contains(found->first)) continue;
+            // A predecessor can already have executed this prefix in
+            // its delay slot. Moving it across the resume label would
+            // run it twice and remove the position that owns the label.
+            if (planned.resume && found->first <= planned.resume->instruction) continue;
             bindings.push_back({{id, index}, moved_delay_instruction(code[found->first], found->second)});
             planned.moved.emplace(found->first, InstructionPosition{id, index});
         }
