@@ -44,10 +44,17 @@ enum class MachineStage : std::uint8_t {
 struct MachinePassInfo {
     TargetMachinePassId id;
     MachineStage stage{MachineStage::Canonicalization};
+    // Keep the verifier flag in the padding before the name. Every
+    // pipeline builds these records even when verification is off.
+    bool ends_ssa{};
     // A presentation-only spelling for traces and diagnostics. No pass is
     // selected or dispatched by this string.
     std::string_view name;
-    bool ends_ssa{};
+
+    constexpr MachinePassInfo() = default;
+    constexpr MachinePassInfo(TargetMachinePassId pass, MachineStage at,
+                              std::string_view label, bool ends = false)
+        : id(pass), stage(at), ends_ssa(ends), name(label) {}
 };
 
 using MachineFunctionPass = std::function<bool(machine::Function&)>;

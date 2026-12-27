@@ -110,6 +110,13 @@ bool machine_pass_test() {
                       expected.empty() ? "valid machine phi" : expected);
     };
     bool ok = check("");
+    struct TraceInfo {
+        native::TargetMachinePassId id;
+        native::MachineStage stage;
+        std::string_view name;
+    };
+    ok &= expect(sizeof(native::MachinePassInfo) == sizeof(TraceInfo),
+                 "verification must not enlarge the pass descriptor");
     struct Inactive final : native::MachinePassObserver {
         mutable bool called{};
         bool active() const override { return false; }
