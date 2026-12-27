@@ -26,6 +26,17 @@
     }
 }
 
+// Inputs need only 4*n-1 elements. The final record is the only
+// one for which a full load could reach beyond the original range.
+[[noinline]] global void filled_rows(f32 *d, const f32 *a, const f32 *b, uptr n, f32 fill) {
+    for (uptr i = 0; i < n; ++i) {
+        d[4*i] = a[4*i] + b[4*i];
+        d[4*i+1] = a[4*i+1] + b[4*i+1];
+        d[4*i+2] = a[4*i+2] + b[4*i+2];
+        d[4*i+3] = fill;
+    }
+}
+
 i32 check_flat() {
     f32 a[201], b[201], d[201];
     u32 u[134], v[134];
@@ -35,6 +46,13 @@ i32 check_flat() {
         if (i < 134) u[i] = (u32)i * 7654321u32;
     }
     for (uptr n = 0; n <= 67; ++n) {
+        if (n <= 50) {
+            d[4*n] = (f32)-37;
+            filled_rows(d, a, b, n, (f32)53);
+            if (d[4*n] != (f32)-37) return 155;
+            for (uptr i = 0; i < 4*n; ++i)
+                if (d[i] != (i % 4 == 3 ? (f32)53 : a[i] + b[i])) return 156;
+        }
         flat_triples(d, a, b, n);
         for (uptr i = 0; i < 3*n; ++i)
             if (d[i] != a[i] + b[i]) return 151;

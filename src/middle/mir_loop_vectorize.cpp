@@ -155,7 +155,21 @@ struct Map {
     std::optional<ValueId> store{}, store_condition{};
     std::optional<BlockId> store_arm{};
     std::vector<ValueId> writes{};
-    bool records{}, flat{};
+    bool records{};
+    struct Flat {
+        unsigned active;
+        ValueId result;
+        std::optional<ValueId> fill{};
+        std::vector<Recipe> point{};
+    };
+    std::optional<Flat> flat{};
+    unsigned reserved_tail() const { return flat && flat->fill ? 1U : 0U; }
+    LaneMask fill_mask(unsigned lanes) const {
+        LaneMask indices{};
+        for (unsigned i = 0; i < lanes; ++i)
+            indices[i] = static_cast<std::uint8_t>(i % streams[0].stride() < flat->active ? i : i + lanes);
+        return indices;
+    }
     unsigned outputs{};
     std::vector<unsigned> order{};
     B test{};
@@ -644,13 +658,40 @@ struct Map {
     // also renames the result, the computation commutes with the
     // transpose. Each scalar field can stand for a consecutive vector.
     // Keep the record step and the existing bounds and alias tests.
-    bool flat_records() const {
+    bool flat_records() {
         const auto& out = streams.front();
-        if (out.fields.empty() || std::ranges::any_of(streams, [&](const Stream& s) {
-                return s.stride() != out.stride();
+        const auto stride = out.stride();
+        if (stride == 1 || outputs != 1 || streams.size() < 2 || widths ||
+            std::ranges::any_of(out.fields, [](auto id) { return !id; }) ||
+            std::ranges::any_of(recipes, [](const Recipe& r) {
+                return r.pair || r.kind >= RecipeKind::Compare;
             })) return false;
+        // All inputs must use the same nonempty prefix. An unused
+        // suffix may only be read inside the range spanned by real
+        // loads. Leave the final record to the original scalar loop.
+        unsigned active = 0;
+        for (auto field : streams[1].fields) {
+            if (!field) break;
+            ++active;
+        }
+        if (active < 2 || active > stride) return false;
+        for (unsigned j = 1; j < streams.size(); ++j) {
+            const auto& stream = streams[j];
+            if (stream.stride() != stride) return false;
+            for (unsigned k = 0; k < stride; ++k)
+                if (stream.fields[k].has_value() != (k < active)) return false;
+        }
+        const auto result_at = [&](unsigned k) { return get(*out.fields[k]).operands[1]; };
+        Flat candidate{active, result_at(0)};
+        for (unsigned k = active; k < stride; ++k) {
+            const auto fill = result_at(k);
+            const auto* source = comparison(fill);
+            if (!source || source->kind != RecipeKind::Uniform || (candidate.fill && *candidate.fill != fill))
+                return false;
+            candidate.fill = fill;
+        }
 
-        for (unsigned column = 1; column < out.stride(); ++column) {
+        for (unsigned column = 1; column < active; ++column) {
             std::unordered_map<std::uint32_t, ValueId> rename;
             for (unsigned j = 1; j < streams.size(); ++j) {
                 const auto& fields = streams[j].fields;
@@ -680,9 +721,20 @@ struct Map {
                     if (!self(self, x.operands[i], y.operands[i])) return false;
                 return true;
             };
-            if (!same(same, get(*out.fields[0]).operands[1], get(*out.fields[column]).operands[1]))
-                return false;
+            if (!same(same, candidate.result, result_at(column))) return false;
         }
+        // Project the existing plan onto one field. The same sequence
+        // then operates on each consecutive register, including vectors
+        // that straddle two records. Uniforms are shared by all groups.
+        std::unordered_set<std::uint32_t> needed{candidate.result.value};
+        for (auto it = recipes.rbegin(); it != recipes.rend(); ++it) {
+            if (!needed.contains(it->source.value)) continue;
+            candidate.point.push_back(*it);
+            if (it->kind == RecipeKind::Uniform || it->kind == RecipeKind::Read) continue;
+            for (auto input : get(it->source).operands) needed.insert(input.value);
+        }
+        std::ranges::reverse(candidate.point);
+        flat = std::move(candidate);
         return true;
     }
 
@@ -691,14 +743,11 @@ struct Map {
             options.emit != EmitKind::Link) return false;
         if (!conversions.empty() || group_bits != bits || !folds.empty() || !sequences.empty() || store_condition)
             return false;
+        if (flat_records()) return true;
         for (const auto& s : streams)
             if (std::ranges::any_of(s.fields, [](const auto& id) { return !id; })) return false;
         auto& out = streams[0];
         if (outputs > 1) return std::ranges::any_of(streams, [](const Stream& s) { return s.stride() > 1; });
-        if (flat_records()) {
-            flat = true;
-            return true;
-        }
         // Compose a pure field permutation before materializing either
         // transpose. A single permutation per register often suffices.
         if (!out.fields.empty() && streams.size() == 2 && out.stride() == streams[1].stride()) {
@@ -1796,7 +1845,8 @@ struct Prices {
             const auto cost = target.memory_access_instructions(
                 options, {transfer, s.alignment, map.get(s.access).kind == K::PointerStore, vector, false, count * pieces});
             if (!cost) return 0;
-            sum += s.stride() * cost;
+            const auto fields = !vector && map.flat && &s != &map.streams.front() ? map.flat->active : s.stride();
+            sum += fields * cost;
         }
         return sum;
     }
@@ -2036,8 +2086,20 @@ struct Prices {
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
         Shape rows = s;
         const bool paired = map.records && !map.flat && row_products(rows);
-        if (map.flat) s.layouts.resize(map.streams.size());
-        else if (map.records) {
+        if (map.flat && map.flat->fill) {
+            const auto stride = map.streams[0].stride();
+            if (!body || s.vf % stride || s.vf > LaneMask{}.size()) return {};
+            const auto mask = map.fill_mask(s.vf);
+            const auto merge = target.lane_permutation({map.bits, map.fp, {mask.data(), s.vf}});
+            if (!merge) return {};
+            // The scalar plan omitted work on the suffix. Account for
+            // full registers and one merge per output register.
+            const auto extra = [&](unsigned cost) {
+                return (cost * (stride - map.flat->active) + map.flat->active - 1) / map.flat->active;
+            };
+            s.work += ic * (extra(body->work) + stride * merge->issue);
+            s.size += ic * (extra(body->size) + stride * static_cast<unsigned>(merge->steps.size()));
+        } else if (map.records && !map.flat) {
             // A permutation of the fields can also be implemented by
             // reordering whole columns between two structure operations.
             const auto layouts = [&](Shape& shape, std::span<const unsigned> order) {
@@ -2161,7 +2223,7 @@ struct Prices {
 
     void consider(const Shape& main, const Shape& cleanup, double scalar) {
         const auto step = main.step();
-        if (exact && *map.trips % step) return;
+        if (exact && (map.reserved_tail() || *map.trips % step)) return;
         const auto guards = static_cast<unsigned>(map.checks.size());
         const auto checks = guards * 4 + (guards != 0);
         // Include distance arithmetic, the entry test, rounding and
@@ -2210,11 +2272,14 @@ struct Prices {
             if (minimum == step && cleanup.vf)
                 minimum = std::min(minimum, payback(cleanup));
         }
+        minimum += map.reserved_tail();
         if (minimum > map.upper) return;
         const auto saving = [&](std::uint64_t n) -> double {
             if (n < minimum) return static_cast<double>(n) * (scalar - scalar_tail) - 1;
+            n -= map.reserved_tail();
             const auto tail = static_cast<unsigned>(n % step);
-            return p * (static_cast<double>(n / step) * net + residue(tail) - setup) - entry;
+            return p * (static_cast<double>(n / step) * net + residue(tail) - setup) - entry
+                 + map.reserved_tail() * (scalar - scalar_tail);
         };
         double gain = 0;
         if (map.trips) {
@@ -2243,7 +2308,7 @@ struct Prices {
         exact = resolved_text(options, "f.vect-cost-model") == "very-cheap";
         if (exact && (!map.trips || !map.checks.empty() || !map.wraps.empty())) return {};
         const auto maximum = std::min({map.trips.value_or(map.upper), map.upper, map.distance});
-        if (maximum < 2 * map.inputs_per_lane) return {};
+        if (maximum < 2 * map.inputs_per_lane + map.reserved_tail()) return {};
         for (const auto& r : map.recipes) {
             if (r.kind == RecipeKind::Resize && (r.lane_op == LaneOp::SaturateSigned ||
                 r.lane_op == LaneOp::SaturateSignedToUnsigned)) arithmetic += 3;
@@ -2314,12 +2379,12 @@ struct Prices {
             const auto vf = w.bits / map.bits * map.inputs_per_lane;
             // No viable main loop can consume a smaller group than its
             // cleanup. Bound both before querying registers and costs.
-            if (vf > maximum) continue;
+            if (vf > maximum - map.reserved_tail()) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
             if (first > registers) continue;
             const auto body = price_body(w.bits);
             if (!body && !map.records) continue;
-            for (unsigned ic = 1; ic <= options.vector_interleave && ic <= maximum / vf; ++ic) {
+            for (unsigned ic = 1; ic <= options.vector_interleave && ic <= (maximum - map.reserved_tail()) / vf; ++ic) {
                 const auto peak = first + (ic - 1) * extra;
                 if (peak > registers) break;
                 // Runtime rounding needs a power of two. A single
@@ -2334,7 +2399,7 @@ struct Prices {
                 if (c.ic != 1 || c.step() >= s.step() ||
                     (c.vf != s.vf && c.vf * 2 != s.vf)) continue;
                 // A fold ends in the cleanup, so the cleanup has to run.
-                if (map.trips && *map.trips % s.step() < c.step()) continue;
+                if (map.trips && (*map.trips - map.reserved_tail()) % s.step() < c.step()) continue;
                 consider(s, c, scalar);
             }
         }
@@ -2860,22 +2925,25 @@ struct Emit {
     void stage(const Shape& s, bool cleanup) {
         // A known single group needs neither an induction nor a latch.
         const auto step_limit = plan.main.step();
-        auto count = map.trips.value_or(map.upper);
+        auto count = map.trips.value_or(map.upper) - map.reserved_tail();
         if (cleanup) count = map.trips ? count % step_limit : step_limit - 1;
         if (count < s.step()) return;
         const bool once = count / s.step() == 1;
         const bool optional = !map.trips && (cleanup ||
-            std::max<std::uint64_t>(map.lower, plan.minimum) < step_limit);
+            std::max<std::uint64_t>(map.lower, plan.minimum) < step_limit + map.reserved_tail());
         const auto packed = m.vector_of(lane, s.vf);
         const auto body = b.block();
         const auto done = b.block();
         const auto step = b.constant(pre, word, s.step());
         ValueId end;
         if (map.trips) {
-            end = b.constant(pre, word, *map.trips - *map.trips % s.step());
+            const auto available = *map.trips - map.reserved_tail();
+            end = b.constant(pre, word, available - available % s.step());
         } else {
             const auto limit = b.constant(pre, word, ~(std::uint64_t{s.step()} - 1));
-            end = b.binary(pre, word, B::BitAnd, trips, limit);
+            const auto available = map.reserved_tail()
+                ? b.binary(pre, word, B::Subtract, trips, b.constant(pre, word, 1)) : trips;
+            end = b.binary(pre, word, B::BitAnd, available, limit);
         }
         const auto before = entry == pre ? f.blocks[pre.value].terminator.effect
                                          : f.blocks[entry.value].effect;
@@ -2910,7 +2978,8 @@ struct Emit {
         for (const auto& state : states)
             carriers.push_back(start_fold(state, s, packed, body, once));
         auto effect = f.blocks[body.value].effect;
-        std::vector<Group> groups(s.ic);
+        const auto columns = map.flat ? map.streams[0].stride() : 1U;
+        std::vector<Group> groups(s.ic * columns);
         // A multi-instruction pair frees two inputs per result. Issue
         // independent pairs together and retire the stores in order,
         // without exceeding the live set at the end of the loads.
@@ -3006,6 +3075,13 @@ struct Emit {
                 v.type = memory_type(stream);
                 v.location = map.get(stream.access).location;
                 v.memory_alignment = stream.alignment;
+                if (map.flat) {
+                    for (unsigned k = 0; k < columns; ++k) {
+                        v.operands = {address(j, i, k)};
+                        groups[i * columns + k].emplace(stream.fields[0]->value, b.operation(body, v, effect));
+                    }
+                    continue;
+                }
                 if (!stream.fields.empty()) {
                     std::vector<ValueId> inputs;
                     for (unsigned k = 0; k < stream.stride(); ++k) {
@@ -3045,7 +3121,7 @@ struct Emit {
                 }
             }
         }
-        for (unsigned i = 0; i < s.ic; ++i) {
+        for (unsigned i = 0; i < groups.size(); ++i) {
             auto& values = groups[i];
             if (s.products) {
                 const auto& row = *s.products;
@@ -3080,7 +3156,7 @@ struct Emit {
                 continue;
             }
             unsigned cursor = 0;
-            for (auto r : map.recipes) {
+            for (auto r : map.flat ? map.flat->point : map.recipes) {
                 if (r.kind == RecipeKind::Uniform || r.kind == RecipeKind::Read) continue;
                 if (r.kind == RecipeKind::Induction) {
                     auto& c = cursors[cursor++];
@@ -3224,6 +3300,18 @@ struct Emit {
             v.type = map.get(*map.store).type;
             v.location = map.get(*map.store).location;
             v.memory_alignment = map.streams[0].alignment;
+            if (map.flat) {
+                auto x = values.at(map.flat->result.value);
+                if (map.flat->fill) {
+                    const auto mask = map.fill_mask(s.vf);
+                    const std::array inputs{x, values.at(map.flat->fill->value)};
+                    x = permute_lanes(f, map.target, {map.bits, map.fp, {mask.data(), s.vf}}, inputs,
+                        [&](ManagedValue op) { return b.append(body, std::move(op)); });
+                }
+                v.operands = {address(0, i / columns, i % columns), x};
+                b.operation(body, v, effect);
+                continue;
+            }
             if (map.outputs > 1) {
                 for (unsigned j = 0; j < map.outputs; ++j) {
                     const auto& stream = map.streams[j];
@@ -3240,7 +3328,7 @@ struct Emit {
             const auto& output = map.streams.front();
             if (!output.fields.empty()) {
                 std::vector<ValueId> fields;
-                if (!map.order.empty() && s.layouts[0].steps.empty()) {
+                if (s.layouts[0].steps.empty()) {
                     for (auto id : map.streams[1].fields) fields.push_back(values.at(id->value));
                 } else {
                     for (auto id : output.fields) fields.push_back(values.at(map.get(*id).operands[1].value));
@@ -3326,7 +3414,8 @@ struct Emit {
     }
 
     bool finish_at_exit() const {
-        if (!map.folds.empty() || !map.trips || (map.checks.empty() && map.wraps.empty())) return false;
+        if (map.reserved_tail() || !map.folds.empty() || !map.trips ||
+            (map.checks.empty() && map.wraps.empty())) return false;
         const auto step = plan.cleanup.vf ? plan.cleanup.step() : plan.main.step();
         if (*map.trips % step) return false;
         // A use on an exit PHI edge is recorded in the predecessor.
