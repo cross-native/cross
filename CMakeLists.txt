@@ -13914,6 +13914,14 @@ if(BUILD_TESTING)
                feature.integer128 opt.O2
         MIPS_LABELS isa.vr4300
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/divide_idioms.x)
+    if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME cross_quotient_comparisons_scaling
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/test/middle/quotient_scaling.py" $<TARGET_FILE:cross_cc>)
+        set_tests_properties(cross_quotient_comparisons_scaling PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT "CROSS_VERIFY_MIR=1"
+            LABELS "check.compile;arch.mips;backend.native;middle;feature.compile_time;feature.optimization;isa.vr4300;profile.o32;endian.big;opt.O1")
+    endif()
     cross_target_tests(cross_quotient_comparisons_codegen "${CMAKE_SOURCE_DIR}/test/middle/quotient_comparisons_codegen.cmake"
         ARCHS x86_64 mips aarch64
         LABELS check.compile middle backend.native feature.optimization opt.O2

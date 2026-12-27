@@ -18058,9 +18058,30 @@ void fold_quotient_comparisons(ManagedFunction& function,
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     if (!boolean) return;
     std::optional<UseLists> uses;
+    std::vector<std::size_t> readers;
     const auto single_use = [&](ValueId id) {
         if (!uses) uses.emplace(function);
-        return id.value < uses->value_count() && uses->uses(id).size() == 1;
+        if (!readers.empty()) return readers[id.value] == 1;
+        return uses->uses(id).size() == 1;
+    };
+    // Only comparisons change, and none of the new expressions divides.
+    // The original list still finds every division sharing a dividend
+    // in fold_divisibility. Keep the counts for dies_with up to date
+    // without walking the whole function after each rewrite.
+    const auto update_uses = [&](const ManagedValue& before, std::span<const ValueId> inserted) {
+        if (!uses) return;
+        const bool first = readers.empty();
+        readers.resize(function.values.size());
+        if (first) {
+            for (std::uint32_t i = 0; i < uses->value_count(); ++i)
+                readers[i] = uses->uses({i}).size();
+        }
+        for (const auto input : before.operands) --readers[input.value];
+        const auto count = [&](ValueId id) {
+            for (const auto input : function.values[id.value].operands) ++readers[input.value];
+        };
+        count(before.id);
+        for (const auto id : inserted) count(id);
     };
     // Whether the values from the tested operand of COMPARE down to TESTED,
     // through the views and constant offsets that comparison_range looks
@@ -18162,7 +18183,7 @@ void fold_quotient_comparisons(ManagedFunction& function,
                     if (!size_goal && options.div_by_constant && bits >= 32 &&
                         fold_divisibility(function, hir_module, subtarget, options, *uses,
                                           compare, range->tested, divisor, bits, value, inserted)) {
-                        uses.reset();
+                        update_uses(compare, inserted);
                         values.insert(values.begin() + static_cast<std::ptrdiff_t>(position),
                                       inserted.begin(), inserted.end());
                         position += inserted.size();
@@ -18172,10 +18193,10 @@ void fold_quotient_comparisons(ManagedFunction& function,
                 // A nonzero remainder has the sign of the dividend.
                 const auto magnitude = (value & sign) != 0 ? ((~value + 1U) & all)
                                                            : value;
-                uses.reset();
                 if (value != 0 && magnitude >= divisor) {
                     make_integer_constant(function.values[id.value],
                                           equal ? UInt128{} : UInt128{1});
+                    update_uses(compare, inserted);
                     continue;
                 }
                 const auto mask = value == 0 ? divisor - 1U
@@ -18211,10 +18232,10 @@ void fold_quotient_comparisons(ManagedFunction& function,
                 const auto modulus = range_modulus(preimage->bits);
                 if (preimage->length == UInt128{} ||
                     preimage->length == modulus) {
-                    uses.reset();
                     make_integer_constant(function.values[id.value],
                                           preimage->length == UInt128{}
                                               ? UInt128{} : UInt128{1});
+                    update_uses(compare, inserted);
                     continue;
                 }
                 // The shorter of the range and its complement, as
@@ -18238,11 +18259,11 @@ void fold_quotient_comparisons(ManagedFunction& function,
                     function, hir_module, *preimage, compare.location,
                     compare.inline_site, inserted);
                 if (!emitted) continue;
-                uses.reset();
                 auto& rewritten = function.values[id.value];
                 rewritten.binary = emitted->operation;
                 rewritten.operands = {emitted->offset, emitted->span};
             }
+            update_uses(compare, inserted);
             values.insert(values.begin() + static_cast<std::ptrdiff_t>(position),
                           inserted.begin(), inserted.end());
             // Test the rewritten comparison again; each fold moves it to an
