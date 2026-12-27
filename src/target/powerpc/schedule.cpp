@@ -168,8 +168,19 @@ bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end
         if (live) pressure.issue(ops[n].reads, ops[n].writes);
     };
     const auto fits = [&](unsigned n) { return !live || pressure.fits(ops[n].reads, ops[n].writes); };
-    if (!graph.schedule(count, priority, issue, fits) || next.score() + (live != nullptr) >= original.score())
-        return false;
+    if (!graph.schedule(count, priority, issue, fits)) return false;
+    if (next.score() + (live != nullptr) >= original.score()) {
+        if (!control || next.score() != original.score()) return false;
+        // The first word can share a dispatch cycle with its predecessor.
+        // Break ties by how soon the branch is ready with one slot left.
+        Pipeline before, after;
+        before.slots = after.slots = width - 1;
+        for (unsigned n = 0; n < count; ++n) {
+            before.issue(ops[n], width, costs, control);
+            after.issue(ops[order[n]], width, costs, control);
+        }
+        if (after.score() >= before.score()) return false;
+    }
     std::vector<Word> sorted;
     sorted.reserve(count);
     for (unsigned n = 0; n < count; ++n) std::ranges::move(code[order[n]], std::back_inserter(sorted));

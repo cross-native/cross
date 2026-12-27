@@ -74,6 +74,15 @@ branch = text.split("\nbefore_branch:\n")[1].split(".size")[0]
 assert 0 <= branch.find("\tfcmp") < branch.find("\tstw "), branch
 
 if abi == "x":
+    # Starting the load before the independent add can hide a cycle
+    # when the first dispatch group has just one slot available.
+    for flag in ("-fschedule-insns2", "-fno-schedule-insns2"):
+        text = subprocess.check_output([cc, *target, "-mabi=x", "-O2", flag, "-S", root / "dispatch_order.x",
+                                        "-o", "-"], text=True)
+        step = text.split("\nstep:\n")[1].split(".size")[0]
+        assert "\tlwz " in step and "\taddi " in step
+        assert (step.index("\tlwz ") < step.index("\taddi ")) == (flag == "-fschedule-insns2")
+
     def roots(*flags):
         text = subprocess.check_output([cc, *target, "-mabi=x", "-O2", "-fcheck-machine-writes", *flags,
                                         "-S", root / "roots.x", "-o", "-"], text=True)
