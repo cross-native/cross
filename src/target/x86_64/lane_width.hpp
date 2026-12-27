@@ -75,7 +75,7 @@ inline std::optional<PermutationRecipe> lane_width_steps(const Subtarget& target
         } else {
             if (bits > 16) return {};
             if (op == O::ShiftNarrow) {
-                const auto shift = q.narrow_shift;
+                const auto shift = q.lane_shift;
                 if (shift != bits || bits != 8) return {};
                 const auto right = vex ? I::Vpsrlw : I::Psrlw;
                 a = emit(right, a, a, bits);

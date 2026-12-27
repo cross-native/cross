@@ -119,7 +119,7 @@ struct Pair {
     std::optional<ValueId> right;
 };
 
-enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Convert, Quotient, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect };
+enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Convert, Quotient, Bits, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -1079,10 +1079,53 @@ struct Map {
         return true;
     }
 
+    static bool count_bits(const ManagedValue& v) {
+        return v.kind == K::Intrinsic && bit_intrinsic_operation(v.intrinsic) && v.intrinsic != LaneOp::Bswap;
+    }
+
+    // The scalar result of a count is u32, but observing the input
+    // always needs its full width. Count in that lane, then adapt once
+    // for each width actually used (including a wider accumulator).
+    bool bit_lanes(const ManagedValue& v, unsigned need) {
+        const auto input = v.operands[0];
+        const auto from = integer_bits(m, get(input).type);
+        if (!native() || (from != 8 && from != 16 && from != 32 && from != 64)) return false;
+        if (from != need) {
+            if (!value(v.id, from)) return false;
+            const auto op = from > need ? LaneOp::TruncateLanes : LaneOp::ZeroExtendLow;
+            recipes.push_back({RecipeKind::Resize, v.id, lane_cost(op), false, {}, {}, v.id, from, 0, op});
+            return true;
+        }
+        LaneOp op;
+        unsigned shift = 0;
+        if (v.kind == K::Binary) {
+            if (!constant(v.operands[1])) return false;
+            shift = get(v.operands[1]).integer % from;
+            op = v.binary == B::RotateLeft ? LaneOp::LaneRotateLeft : LaneOp::LaneRotateRight;
+        } else {
+            switch (v.intrinsic) {
+            case LaneOp::Clz: op = LaneOp::LaneClz; break;
+            case LaneOp::Ctz: op = LaneOp::LaneCtz; break;
+            case LaneOp::Popcount: op = LaneOp::LanePopcount; break;
+            case LaneOp::Bswap: op = LaneOp::LaneBswap; break;
+            default: return false;
+            }
+        }
+        if (!value(input, from)) return false;
+        if ((v.kind == K::Binary && !shift) || (op == LaneOp::LaneBswap && from == 8))
+            recipes.push_back({RecipeKind::View, v.id});
+        else
+            recipes.push_back({RecipeKind::Bits, v.id, lane_cost(op), false, {}, {}, input, from, shift, op});
+        return true;
+    }
+
     bool define(ValueId id, unsigned need) {
         const auto& v = get(id);
         const auto real = real_width(id);
         const auto width = real ? real : integer_bits(m, v.type);
+        if (((v.kind == K::Intrinsic && bit_intrinsic_operation(v.intrinsic)) ||
+             (v.kind == K::Binary && (v.binary == B::RotateLeft || v.binary == B::RotateRight))) && inside(id))
+            return bit_lanes(v, need);
         if (width < need || (real && width != need) || (need != bits && !native())) return false;
         const auto resize = [&](ValueId input, unsigned from, LaneOp op, unsigned shift = 0) {
             if (!native()) return false;
@@ -1120,6 +1163,11 @@ struct Map {
             const auto from = integer_bits(m, get(input).type);
             if (!from) return false;
             if (from < need) {
+                if (count_bits(get(input)) && inside(input)) {
+                    if (!value(input, need)) return false;
+                    recipes.push_back({RecipeKind::View, id});
+                    return true;
+                }
                 // A half load needs an extension at some available
                 // vector width. Otherwise start with a full register
                 // and extend each half independently.
@@ -1546,6 +1594,7 @@ struct Map {
                         return false;
                 } else if (v.effect_input || v.effect_output ||
                            !(invariant(id) || v.kind == K::Unary || v.kind == K::Binary ||
+                             (v.kind == K::Intrinsic && bit_intrinsic_operation(v.intrinsic)) ||
                              v.kind == K::Cast || v.kind == K::Select || v.kind == K::IndexedAddress)) return false;
                 if (std::ranges::any_of(uses.uses(id), [&](const ValueUse& use) {
                         return !loop.blocks.contains(use.block.value);
@@ -1708,7 +1757,8 @@ struct Prices {
         struct Use { unsigned left{}, held{}; };
         std::unordered_map<std::uint64_t, Use> usage;
         const auto inputs = [&](const Recipe& r, auto visit) {
-            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert || r.kind == RecipeKind::Quotient) {
+            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
+                r.kind == RecipeKind::Bits || r.kind == RecipeKind::Quotient) {
                 visit(map.key(r.input, r.from));
             } else if (r.pair) {
                 visit(r.pair->left.value);
@@ -1870,6 +1920,10 @@ struct Prices {
                     if (step.shift && !charge_lanes(O::ShiftRightLogical, 2 * step.bits, n * 2, r.shift)) return false;
                     return charge_lanes(lane_cost(step.op), step.bits, n, r.shift);
                 })) return {};
+                continue;
+            }
+            if (r.kind == RecipeKind::Bits) {
+                if (!charge_lanes(r.operation, bits, copies, r.shift)) return {};
                 continue;
             }
             if (r.kind == RecipeKind::Quotient) {
@@ -2142,6 +2196,8 @@ struct Prices {
         for (const auto& r : map.recipes) {
             if (r.kind == RecipeKind::Resize && (r.lane_op == LaneOp::SaturateSigned ||
                 r.lane_op == LaneOp::SaturateSignedToUnsigned)) arithmetic += 3;
+            if (r.kind == RecipeKind::Bits)
+                arithmetic += scalar_bit_cost(map.get(r.source), r.from, map.m, target);
             arithmetic += r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
                           r.kind == RecipeKind::Quotient ||
                           r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
@@ -3053,7 +3109,9 @@ struct Emit {
                 for (unsigned j = 0; j < pieces; ++j) {
                     const auto& scalar = map.get(r.source);
                     auto x = values.at(part(scalar.operands[0], j, r.width));
-                    if (r.kind == RecipeKind::Binary || r.kind == RecipeKind::Logic) {
+                    if (r.kind == RecipeKind::Bits) {
+                        x = packed_op(body, result_type, r.lane_op, x, {}, r.shift);
+                    } else if (r.kind == RecipeKind::Binary || r.kind == RecipeKind::Logic) {
                         const auto op = scalar.binary;
                         const auto rhs = scalar.operands[1];
                         auto y = values.at(part(rhs, j, r.width));

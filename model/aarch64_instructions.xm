@@ -1858,6 +1858,146 @@ instruction "rbit/w" {
     writes = ["rd"];
 }
 
+instruction "cnt/v8b" {
+    architecture = "aarch64";
+    mnemonic = "cnt";
+    operands = ["rd:v8b", "rn:v8b"];
+    encoding = "00001110 00100000 010110 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "cnt/v16b" {
+    architecture = "aarch64";
+    mnemonic = "cnt";
+    operands = ["rd:v16b", "rn:v16b"];
+    encoding = "01001110 00100000 010110 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rbit/v8b" {
+    architecture = "aarch64";
+    mnemonic = "rbit";
+    operands = ["rd:v8b", "rn:v8b"];
+    encoding = "00101110 01100000 010110 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rbit/v16b" {
+    architecture = "aarch64";
+    mnemonic = "rbit";
+    operands = ["rd:v16b", "rn:v16b"];
+    encoding = "01101110 01100000 010110 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "clz/v8b" {
+    architecture = "aarch64";
+    mnemonic = "clz";
+    operands = ["rd:v8b", "rn:v8b"];
+    encoding = "00101110 00100000 010010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "clz/v16b" {
+    architecture = "aarch64";
+    mnemonic = "clz";
+    operands = ["rd:v16b", "rn:v16b"];
+    encoding = "01101110 00100000 010010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "clz/v4h" {
+    architecture = "aarch64";
+    mnemonic = "clz";
+    operands = ["rd:v4h", "rn:v4h"];
+    encoding = "00101110 01100000 010010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "clz/v8h" {
+    architecture = "aarch64";
+    mnemonic = "clz";
+    operands = ["rd:v8h", "rn:v8h"];
+    encoding = "01101110 01100000 010010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "clz/v2s" {
+    architecture = "aarch64";
+    mnemonic = "clz";
+    operands = ["rd:v2s", "rn:v2s"];
+    encoding = "00101110 10100000 010010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "clz/v4s" {
+    architecture = "aarch64";
+    mnemonic = "clz";
+    operands = ["rd:v4s", "rn:v4s"];
+    encoding = "01101110 10100000 010010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev32/v8b" {
+    architecture = "aarch64";
+    mnemonic = "rev32";
+    operands = ["rd:v8b", "rn:v8b"];
+    encoding = "00101110 00100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev32/v16b" {
+    architecture = "aarch64";
+    mnemonic = "rev32";
+    operands = ["rd:v16b", "rn:v16b"];
+    encoding = "01101110 00100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev32/v4h" {
+    architecture = "aarch64";
+    mnemonic = "rev32";
+    operands = ["rd:v4h", "rn:v4h"];
+    encoding = "00101110 01100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "rev32/v8h" {
+    architecture = "aarch64";
+    mnemonic = "rev32";
+    operands = ["rd:v8h", "rn:v8h"];
+    encoding = "01101110 01100000 000010 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
 instruction "rev16/x" {
     architecture = "aarch64";
     mnemonic = "rev16";

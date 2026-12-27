@@ -278,6 +278,31 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     }
     if (!query.floating && query.vector_bits == 128) {
         switch (query.operation) {
+        case O::LanePopcount: {
+            std::vector<InstructionCostId> code{I::VectorCnt};
+            for (unsigned n = 8; n < query.element_bits; n *= 2) code.push_back(I::VectorUaddlp);
+            return code;
+        }
+        case O::LaneClz: case O::LaneCtz: {
+            std::vector<InstructionCostId> code;
+            if (query.operation == O::LaneCtz) {
+                code.push_back(I::VectorRbit);
+                if (query.element_bits > 8)
+                    code.push_back(query.element_bits == 16 ? I::Rev16 :
+                                   query.element_bits == 32 ? I::VectorRev32 : I::VectorRev64);
+            }
+            code.push_back(I::VectorClz);
+            if (query.element_bits == 64)
+                code.insert(code.end(), {I::VectorCmeq, I::VectorUshr, I::VectorUshr, I::VectorAnd, I::VectorAdd});
+            return code;
+        }
+        case O::LaneBswap:
+            if (query.element_bits == 8) return {};
+            return {query.element_bits == 16 ? I::Rev16 :
+                    query.element_bits == 32 ? I::VectorRev32 : I::VectorRev64};
+        case O::LaneRotateLeft: case O::LaneRotateRight:
+            if (!query.lane_shift || query.lane_shift >= query.element_bits) return {};
+            return {I::VectorShl, I::VectorUshr, I::VectorOrr};
         case O::SignExtendLow: return {I::VectorSxtl};
         case O::SignExtendHigh: return {I::VectorSxtl2};
         case O::ZeroExtendLow: return {I::VectorUxtl};

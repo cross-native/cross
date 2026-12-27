@@ -1471,7 +1471,9 @@ private:
                 const auto& term = value(side);
                 if (item.binary == BinaryOperation::Add && term.kind == mir::ValueKind::Intrinsic &&
                     (term.intrinsic == mir::IntrinsicOperation::SignedPairSum ||
-                     term.intrinsic == mir::IntrinsicOperation::UnsignedPairSum)) return side;
+                     term.intrinsic == mir::IntrinsicOperation::UnsignedPairSum ||
+                     (term.intrinsic == mir::IntrinsicOperation::LanePopcount && shape->element_bits > 8)))
+                    return side;
                 if (binary_is(side, BinaryOperation::Multiply) &&
                     (shape->floating || shape->element_bits <= 32 || widening_product(term))) return side;
             }
@@ -3392,6 +3394,16 @@ private:
         define(Opcode::VectorDup, to, {constant(bits, bits_value)}, {shape.arrangement()});
     }
 
+    // CNT counts bytes. Each pairwise sum doubles the covered width.
+    // Leave the final pair to UADALP when an addition consumes it.
+    Register population_halves(VectorShape shape, Register input) {
+        auto x = compute_floating(Opcode::VectorCnt, shape.bits, {input}, {shape.bytes()});
+        for (unsigned n = 16; n < shape.element_bits; n *= 2)
+            x = compute_floating(Opcode::VectorUaddlp, shape.bits, {x},
+                                 {VectorShape{shape.bits, n}.arrangement()});
+        return x;
+    }
+
     void lower_lane_width(const mir::ManagedValue& item) {
         using I = mir::IntrinsicOperation;
         const auto op = item.intrinsic;
@@ -3400,6 +3412,43 @@ private:
         const auto to = reg(item.id), a = reg(item.operands.front()), b = reg(item.operands.back());
         Opcode low, high;
         switch (op) {
+        case I::LanePopcount:
+            if (shape.element_bits == 8) define(Opcode::VectorCnt, to, {a}, {shape.bytes()});
+            else define(Opcode::VectorUaddlp, to, {population_halves(shape, a)}, {layout});
+            return;
+        case I::LaneCtz: case I::LaneClz: case I::LaneBswap: {
+            const auto rev = shape.element_bits == 16 ? Opcode::VectorRev16 :
+                             shape.element_bits == 32 ? Opcode::VectorRev32 : Opcode::VectorRev64;
+            if (op == I::LaneBswap) {
+                define(rev, to, {a}, {shape.bytes()});
+                return;
+            }
+            auto x = a;
+            if (op == I::LaneCtz) {
+                x = compute_floating(Opcode::VectorRbit, shape.bits, {x}, {shape.bytes()});
+                if (shape.element_bits > 8)
+                    x = compute_floating(rev, shape.bits, {x}, {shape.bytes()});
+            }
+            if (shape.element_bits == 64) {
+                // CLZ stops at words. Add the low word's count only
+                // where the high word is empty, including 0 -> 64.
+                const auto words = VectorShape{shape.bits, 32}.arrangement();
+                const auto count = compute_floating(Opcode::VectorClz, shape.bits, {x}, {words});
+                const auto zero = compute_floating(Opcode::VectorCmeqZero, shape.bits, {x}, {words});
+                const auto upper = compute_floating(Opcode::VectorUshr, shape.bits, {count}, {32, layout});
+                const auto mask = compute_floating(Opcode::VectorUshr, shape.bits, {zero}, {32, layout});
+                const auto lower = compute_floating(Opcode::VectorAnd, shape.bits, {mask, count}, {shape.bytes()});
+                define(Opcode::VectorAdd, to, {upper, lower}, {layout});
+            } else define(Opcode::VectorClz, to, {x}, {layout});
+            return;
+        }
+        case I::LaneRotateLeft: case I::LaneRotateRight: {
+            const auto left = op == I::LaneRotateLeft ? item.integer : shape.element_bits - item.integer;
+            const auto lo = compute_floating(Opcode::VectorShl, shape.bits, {a}, {left, layout});
+            const auto hi = compute_floating(Opcode::VectorUshr, shape.bits, {a}, {shape.element_bits - left, layout});
+            define(Opcode::VectorOrr, to, {lo, hi}, {shape.bytes()});
+            return;
+        }
         case I::SignExtendLow: define(Opcode::VectorSxtl, to, {a}, {layout}); return;
         case I::SignExtendHigh: define(Opcode::VectorSxtl2, to, {a}, {layout}); return;
         case I::ZeroExtendLow: define(Opcode::VectorUxtl, to, {a}, {layout}); return;
@@ -4265,6 +4314,12 @@ private:
             if (!folded_.contains(side.value)) continue;
             const auto& product = value(side);
             const auto other = side == right ? left : right;
+            if (product.kind == mir::ValueKind::Intrinsic &&
+                product.intrinsic == mir::IntrinsicOperation::LanePopcount) {
+                const auto pairs = population_halves(shape, reg(product.operands[0]));
+                define(Opcode::VectorUadalp, to, {reg(other), pairs}, {arrangement});
+                return;
+            }
             if (product.kind == mir::ValueKind::Intrinsic &&
                 (product.intrinsic == mir::IntrinsicOperation::SignedPairSum ||
                  product.intrinsic == mir::IntrinsicOperation::UnsignedPairSum)) {

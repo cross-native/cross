@@ -225,17 +225,20 @@ enum class IntrinsicOperation : std::uint8_t {
     ShiftNarrow, RoundShiftNarrow,
     SignedMultiplyHigh, UnsignedMultiplyHigh,
     SignedPairSum, UnsignedPairSum,
+    // One integer vector in and out. Counts (including clz/ctz of
+    // zero) fit in the input lane. Rotation amounts are reduced.
+    LaneClz, LaneCtz, LanePopcount, LaneBswap, LaneRotateLeft, LaneRotateRight,
     MaskedStore,
     // One or two vectors of the result type. Byte i of integer:integer_high
     // followed by rare->lanes16/24 (low bytes first) selects lane i from the concatenated operands.
     PermuteLanes,
 };
 [[nodiscard]] inline bool lane_width_intrinsic(IntrinsicOperation op) {
-    return op >= IntrinsicOperation::SignExtendLow && op <= IntrinsicOperation::UnsignedPairSum;
+    return op >= IntrinsicOperation::SignExtendLow && op <= IntrinsicOperation::LaneRotateRight;
 }
 [[nodiscard]] inline bool packed_integer_intrinsic(IntrinsicOperation operation) {
     return operation >= IntrinsicOperation::UnsignedRoundedAverage &&
-           operation <= IntrinsicOperation::UnsignedPairSum;
+           operation <= IntrinsicOperation::LaneRotateRight;
 }
 [[nodiscard]] inline bool floating_intrinsic_operation(IntrinsicOperation operation) {
     return operation == IntrinsicOperation::Sqrt ||

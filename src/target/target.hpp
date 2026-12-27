@@ -914,6 +914,9 @@ enum class CostedVectorOperation {
     ShiftNarrow, RoundShiftNarrow,
     SignedMultiplyHigh, UnsignedMultiplyHigh,
     SignedPairSum, UnsignedPairSum,
+    // One integer vector in and out. Counts (including clz/ctz of
+    // zero) fit in the input lane. Rotation amounts are reduced.
+    LaneClz, LaneCtz, LanePopcount, LaneBswap, LaneRotateLeft, LaneRotateRight,
     MaskedStore,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
@@ -983,7 +986,7 @@ struct VectorOperationCostQuery {
     // remain in the graph and are priced separately.
     enum class Extension { None, Zero, Sign };
     Extension factors{Extension::None};
-    unsigned narrow_shift{};
+    unsigned lane_shift{};
 };
 
 // Function facts that affect the target's allocation palette before selection.

@@ -108,7 +108,7 @@ private:
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh", "stxp", "stlxp"};
         constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
         constexpr std::string_view vector_first_def[] = {
-            "ext", "tbl", "uzp1", "uzp2", "zip1", "zip2", "trn1", "trn2", "rev64", "dup", "movi", "ins", "umov", "not",
+            "ext", "tbl", "uzp1", "uzp2", "zip1", "zip2", "trn1", "trn2", "rev64", "rev32", "cnt", "dup", "movi", "ins", "umov", "not",
             "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
             "sshl", "ushl", "shl", "sshr", "ushr", "addp", "umaxp", "addv", "faddp", "fcmeq", "fcmgt",
             "fcmge", "fcmle", "fcmlt", "uxtl", "sxtl", "xtn", "fcvtl", "fcvtn", "bsl", "bit", "bif",
@@ -892,6 +892,10 @@ private:
         case Opcode::VectorFcmgt: lanes("fcmgt", 2); return;
         case Opcode::VectorFaddp: lanes("faddp", 2); return;
         case Opcode::VectorNeg: lanes("neg", 1); return;
+        case Opcode::VectorCnt: lanes("cnt", 1); return;
+        case Opcode::VectorRbit: lanes("rbit", 1); return;
+        case Opcode::VectorClz: lanes("clz", 1); return;
+        case Opcode::VectorRev32: lanes("rev32", 1); return;
         case Opcode::VectorRev16: lanes("rev16", 1); return;
         case Opcode::VectorNot: lanes("not", 1); return;
         case Opcode::VectorFneg: lanes("fneg", 1); return;

@@ -260,6 +260,11 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
                                      const Subtarget& subtarget, std::span<const CanonicalLoop> loops,
                                      const UseLists& uses);
 
+// Cost of the scalar plan, including inline expansions when a
+// target has no single instruction for this operation and width.
+[[nodiscard]] unsigned scalar_bit_cost(const ManagedValue& value, unsigned bits,
+                                       const hir::Module& module, const Subtarget& subtarget);
+
 // Lowers each bit intrinsic and rotation to the target's instructions or to
 // an inline sequence, whichever the subtarget's costs favor; afterwards the
 // target lowers every remaining one itself.

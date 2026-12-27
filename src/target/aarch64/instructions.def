@@ -1087,6 +1087,24 @@ X(VectorTrn2, "trn2",
   "rd:v2s, rn:v2s, rm:v2s | reads=rn,rm writes=rd",
   "rd:v4s, rn:v4s, rm:v4s | reads=rn,rm writes=rd",
   "rd:v2d, rn:v2d, rm:v2d | reads=rn,rm writes=rd")
+X(VectorCnt, "cnt",
+  "rd:v8b, rn:v8b | reads=rn writes=rd",
+  "rd:v16b, rn:v16b | reads=rn writes=rd")
+X(VectorRbit, "rbit",
+  "rd:v8b, rn:v8b | reads=rn writes=rd",
+  "rd:v16b, rn:v16b | reads=rn writes=rd")
+X(VectorClz, "clz",
+  "rd:v8b, rn:v8b | reads=rn writes=rd",
+  "rd:v16b, rn:v16b | reads=rn writes=rd",
+  "rd:v4h, rn:v4h | reads=rn writes=rd",
+  "rd:v8h, rn:v8h | reads=rn writes=rd",
+  "rd:v2s, rn:v2s | reads=rn writes=rd",
+  "rd:v4s, rn:v4s | reads=rn writes=rd")
+X(VectorRev32, "rev32",
+  "rd:v8b, rn:v8b | reads=rn writes=rd",
+  "rd:v16b, rn:v16b | reads=rn writes=rd",
+  "rd:v4h, rn:v4h | reads=rn writes=rd",
+  "rd:v8h, rn:v8h | reads=rn writes=rd")
 X(VectorRev64, "rev64",
   "rd:v8b, rn:v8b | reads=rn writes=rd",
   "rd:v16b, rn:v16b | reads=rn writes=rd",

@@ -104,7 +104,16 @@ bool lane_widths() {
     };
     v.operands = {ValueId{0}};
     if (!valid(I::SignExtendHigh) || !valid(I::UnsignedPairSum) || valid(I::SaturateSigned)) return false;
+    if (valid(I::LanePopcount)) return false;
+    v.operands = {ValueId{1}};
+    if (!valid(I::LanePopcount) || !valid(I::LaneCtz) || valid(I::LaneRotateLeft)) return false;
+    v.integer = 15;
+    if (!valid(I::LaneRotateRight) || valid(I::LaneClz)) return false;
+    v.integer = 16;
+    if (valid(I::LaneRotateRight)) return false;
+    v.integer = 0;
     v.operands = {ValueId{1}, ValueId{1}};
+    if (valid(I::LaneBswap)) return false;
     if (!valid(I::SignedMultiplyHigh) || valid(I::TruncateLanes)) return false;
     v.operands = {ValueId{2}, ValueId{2}};
     if (valid(I::ShiftNarrow) || !valid(I::SaturateSignedToUnsigned)) return false;

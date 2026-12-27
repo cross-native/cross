@@ -1248,6 +1248,12 @@ private:
             case mir::IntrinsicOperation::UnsignedMultiplyHigh:
             case mir::IntrinsicOperation::SignedPairSum:
             case mir::IntrinsicOperation::UnsignedPairSum:
+            case mir::IntrinsicOperation::LaneClz:
+            case mir::IntrinsicOperation::LaneCtz:
+            case mir::IntrinsicOperation::LanePopcount:
+            case mir::IntrinsicOperation::LaneBswap:
+            case mir::IntrinsicOperation::LaneRotateLeft:
+            case mir::IntrinsicOperation::LaneRotateRight:
             case mir::IntrinsicOperation::MaskedStore:
             case mir::IntrinsicOperation::PermuteLanes:
             case mir::IntrinsicOperation::SignedAbsoluteDifference:

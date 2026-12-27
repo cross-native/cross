@@ -207,6 +207,20 @@
 	ror w21, w22, w23 // ror/w-register
 	rbit x24, x25 // rbit/x
 	rbit w24, w25 // rbit/w
+	cnt v24.8b, v25.8b // cnt/v8b
+	cnt v24.16b, v25.16b // cnt/v16b
+	rbit v24.8b, v25.8b // rbit/v8b
+	rbit v24.16b, v25.16b // rbit/v16b
+	clz v24.8b, v25.8b // clz/v8b
+	clz v24.16b, v25.16b // clz/v16b
+	clz v24.4h, v25.4h // clz/v4h
+	clz v24.8h, v25.8h // clz/v8h
+	clz v24.2s, v25.2s // clz/v2s
+	clz v24.4s, v25.4s // clz/v4s
+	rev32 v24.8b, v25.8b // rev32/v8b
+	rev32 v24.16b, v25.16b // rev32/v16b
+	rev32 v24.4h, v25.4h // rev32/v4h
+	rev32 v24.8h, v25.8h // rev32/v8h
 	rev16 x24, x25 // rev16/x
 	rev16 w24, w25 // rev16/w
 	rev16 v24.8b, v25.8b // rev16/v8b

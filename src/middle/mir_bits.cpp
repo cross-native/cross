@@ -42,6 +42,10 @@ public:
         : function_(function), module_(module), subtarget_(subtarget),
           register_bits_(subtarget.integer_register_bits()) {}
 
+    unsigned scalar_cost(const ManagedValue& value, unsigned bits) {
+        return best(*bit_operation(value), bits).first;
+    }
+
     bool run() {
         ValueReplacements replacements;
         bool changed = false;
@@ -557,6 +561,12 @@ private:
 };
 
 } // namespace
+
+unsigned scalar_bit_cost(const ManagedValue& value, unsigned bits,
+                         const hir::Module& module, const Subtarget& subtarget) {
+    ManagedFunction scratch;
+    return BitLowering(scratch, module, subtarget).scalar_cost(value, bits);
+}
 
 bool lower_bit_operations(ManagedFunction& function,
                           const hir::Module& hir_module,

@@ -1212,12 +1212,15 @@ static i32 check_rows() {
 
 #include "vector_widths.x"
 #include "vector_conversions.x"
+#include "vector_bits.x"
 
 global i32 test_main() {
     i32 widths = check_widths();
     if (widths) return widths;
     i32 conversions = check_conversions();
     if (conversions) return conversions;
+    i32 bits = check_bits();
+    if (bits) return bits;
     u8 actual[344];
     volatile u8 reference[344];
     u32 a[201], b[201], d[201];

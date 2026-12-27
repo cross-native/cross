@@ -24,6 +24,12 @@ inline CostedVectorOperation lane_cost(IntrinsicOperation op) {
     case I::UnsignedMultiplyHigh: return O::UnsignedMultiplyHigh;
     case I::SignedPairSum: return O::SignedPairSum;
     case I::UnsignedPairSum: return O::UnsignedPairSum;
+    case I::LaneClz: return O::LaneClz;
+    case I::LaneCtz: return O::LaneCtz;
+    case I::LanePopcount: return O::LanePopcount;
+    case I::LaneBswap: return O::LaneBswap;
+    case I::LaneRotateLeft: return O::LaneRotateLeft;
+    case I::LaneRotateRight: return O::LaneRotateRight;
     default: std::abort();
     }
 }
@@ -34,6 +40,13 @@ inline bool valid_lane_width(const ManagedFunction& f, const hir::Module& m, con
     const auto& result = m.type(v.type);
     if (result.kind != hir::Type::Kind::Vector || result.scalable || !result.element) return false;
     const auto bits = detail::integer_bits(m, *result.element);
+    if (op >= I::LaneClz && op <= I::LaneRotateRight) {
+        const bool rotate = op == I::LaneRotateLeft || op == I::LaneRotateRight;
+        return (bits == 8 || bits == 16 || bits == 32 || bits == 64) && result.lanes &&
+               v.operands.size() == 1 && v.operands[0].value < f.values.size() &&
+               f.values[v.operands[0].value].type == v.type && !v.integer_high &&
+               (rotate ? v.integer && v.integer < bits : !v.integer);
+    }
     const bool widen = op <= I::ZeroExtendHigh || op >= I::SignedPairSum;
     const bool product = op == I::SignedMultiplyHigh || op == I::UnsignedMultiplyHigh;
     const bool shift = op == I::ShiftNarrow || op == I::RoundShiftNarrow;
