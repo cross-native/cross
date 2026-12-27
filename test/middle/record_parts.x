@@ -122,6 +122,18 @@ static struct rows spare;
     return value.lo + *high;
 }
 
+// The ordinary read has to see what the volatile view wrote.
+[[noinline]] global u32 written_by_view(u32 count) {
+    struct half value = { 1, 2 };
+    u32 h = 0;
+    for (u32 i = 0; i < count; ++i) {
+        h = h * 3 + value.lo;
+        volatile u16 *low = &value.lo;
+        *low = (u16)(h + 1);
+    }
+    return h;
+}
+
 global i32 test_entry() {
     if (first_from_second() != 5) return 1;
     if (exchange() != 0x00030002) return 2;
@@ -150,6 +162,7 @@ global i32 test_entry() {
     if (both_fields(&input) != 8) return 11;
     input.hi = 3;
     if (both_fields(&input) != 4) return 12;
+    if (written_by_view(4) != 85) return 13;
     return 0;
 }
 

@@ -875,10 +875,15 @@ void AccessAnalysis::analyze_captures() {
             if (kept || !effects_) escapes[*slot] = true;
         }
     };
+    // A volatile access has no summary, so the slot counts as reached by
+    // an unknown pointer.
+    const auto summarized = [](const ManagedValue& value) {
+        return !value.is_volatile_access &&
+               (value.kind == ValueKind::PointerLoad || value.kind == ValueKind::IndexedLoad ||
+                value.kind == ValueKind::PointerStore);
+    };
     for (const auto& value : function.values) {
-        const bool access = value.kind == ValueKind::PointerLoad ||
-                            value.kind == ValueKind::IndexedLoad ||
-                            value.kind == ValueKind::PointerStore;
+        const bool access = summarized(value);
         const bool compared = value.kind == ValueKind::Binary &&
                               value.binary >= BinaryOperation::Equal;
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
@@ -987,9 +992,7 @@ void AccessAnalysis::analyze_captures() {
     std::vector<std::uint64_t> captures(function_.values.size());
     for (const auto& value : function_.values) {
         auto& mask = captures[value.id.value];
-        const bool access = value.kind == ValueKind::PointerLoad ||
-                            value.kind == ValueKind::IndexedLoad ||
-                            value.kind == ValueKind::PointerStore;
+        const bool access = summarized(value);
         const bool compared = value.kind == ValueKind::Binary &&
                               value.binary >= BinaryOperation::Equal;
         for (std::size_t index = 0; index < value.operands.size(); ++index) {
