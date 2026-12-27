@@ -68,7 +68,9 @@ ValueId permute_lanes(const ManagedFunction& f, const Subtarget& target, const L
             const auto at = std::ranges::find(form.sources, id);
             const auto source = at - form.sources.begin();
             if (at == form.sources.end()) form.sources.push_back(id);
-            if (get(id).kind == ValueKind::Splat) lane = i;
+            // A structure transfer needs the original column indices,
+            // even when a broadcast made its lanes interchangeable.
+            if (compose_inputs && get(id).kind == ValueKind::Splat) lane = i;
             form.mask[i] = static_cast<std::uint8_t>(source * n + lane);
         }
         return form;

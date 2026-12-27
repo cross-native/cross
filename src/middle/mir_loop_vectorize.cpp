@@ -2086,20 +2086,28 @@ struct Prices {
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
         Shape rows = s;
         const bool paired = map.records && !map.flat && row_products(rows);
-        if (map.flat && map.flat->fill) {
+        // A uniform suffix can be filled either in consecutive vectors
+        // or as a whole column by an interleaved store. Compare both
+        // when the target knows structure transfers.
+        std::optional<Shape> linear;
+        if (map.flat && map.flat->fill && body && s.vf % map.streams[0].stride() == 0 &&
+            s.vf <= LaneMask{}.size()) {
             const auto stride = map.streams[0].stride();
-            if (!body || s.vf % stride || s.vf > LaneMask{}.size()) return {};
             const auto mask = map.fill_mask(s.vf);
             const auto merge = target.lane_permutation({map.bits, map.fp, {mask.data(), s.vf}});
-            if (!merge) return {};
+
             // The scalar plan omitted work on the suffix. Account for
             // full registers and one merge per output register.
             const auto extra = [&](unsigned cost) {
                 return (cost * (stride - map.flat->active) + map.flat->active - 1) / map.flat->active;
             };
-            s.work += ic * (extra(body->work) + stride * merge->issue);
-            s.size += ic * (extra(body->size) + stride * static_cast<unsigned>(merge->steps.size()));
-        } else if (map.records && !map.flat) {
+            if (merge) {
+                linear = s;
+                linear->work += ic * (extra(body->work) + stride * merge->issue);
+                linear->size += ic * (extra(body->size) + stride * static_cast<unsigned>(merge->steps.size()));
+            }
+        }
+        if (map.records && (!map.flat || (map.flat->fill && target.target().cost_model.interleaved_access))) {
             // A permutation of the fields can also be implemented by
             // reordering whole columns between two structure operations.
             const auto layouts = [&](Shape& shape, std::span<const unsigned> order) {
@@ -2117,6 +2125,9 @@ struct Prices {
                     const auto price = target.target().cost_model.interleaved_access;
                     const auto tuple = price && !stream.reverse
                         ? price(target, options, query, stream.stride(), stream.bytes) : InterleavedAccessCost{};
+                    // Use the target's pair issue cost on both sides
+                    // when comparing a fill against a structure store.
+                    if (linear && tuple.ordinary) linear->work = linear->work - access + tuple.ordinary;
                     const auto ordinary = (tuple.ordinary ? tuple.ordinary : access) + ic * layout.issue;
                     if (order.empty() && tuple.structure && tuple.structure <= ordinary) {
                         // Keep the ordinary typed transpose as a legal fallback
@@ -2159,7 +2170,12 @@ struct Prices {
                 }
                 if (!direct || columns.work < s.work ||
                     (columns.work == s.work && columns.size < s.size)) s = std::move(columns);
-            } else if (!direct) return paired ? std::optional{rows} : std::nullopt;
+            } else if (!direct && !linear) return paired ? std::optional{rows} : std::nullopt;
+            if (linear && (!direct || std::tie(linear->work, linear->size) <= std::tie(s.work, s.size)))
+                s = std::move(*linear);
+        } else if (map.flat && map.flat->fill) {
+            if (!linear) return {};
+            s = std::move(*linear);
         }
         if (!body) return {};
         s.setup += body->setup;
@@ -2978,7 +2994,8 @@ struct Emit {
         for (const auto& state : states)
             carriers.push_back(start_fold(state, s, packed, body, once));
         auto effect = f.blocks[body.value].effect;
-        const auto columns = map.flat ? map.streams[0].stride() : 1U;
+        const auto* flat = map.flat && s.layouts.empty() ? &*map.flat : nullptr;
+        const auto columns = flat ? map.streams[0].stride() : 1U;
         std::vector<Group> groups(s.ic * columns);
         // A multi-instruction pair frees two inputs per result. Issue
         // independent pairs together and retire the stores in order,
@@ -3075,7 +3092,7 @@ struct Emit {
                 v.type = memory_type(stream);
                 v.location = map.get(stream.access).location;
                 v.memory_alignment = stream.alignment;
-                if (map.flat) {
+                if (flat) {
                     for (unsigned k = 0; k < columns; ++k) {
                         v.operands = {address(j, i, k)};
                         groups[i * columns + k].emplace(stream.fields[0]->value, b.operation(body, v, effect));
@@ -3091,7 +3108,7 @@ struct Emit {
                     }
                     const auto output = s.products ? std::move(inputs) : transpose(j, std::move(inputs));
                     for (unsigned k = 0; k < stream.stride(); ++k)
-                        groups[i].emplace(stream.fields[k]->value, output[k]);
+                        if (stream.fields[k]) groups[i].emplace(stream.fields[k]->value, output[k]);
                     continue;
                 }
                 v.operands = {address(j, i)};
@@ -3156,7 +3173,7 @@ struct Emit {
                 continue;
             }
             unsigned cursor = 0;
-            for (auto r : map.flat ? map.flat->point : map.recipes) {
+            for (auto r : flat ? flat->point : map.recipes) {
                 if (r.kind == RecipeKind::Uniform || r.kind == RecipeKind::Read) continue;
                 if (r.kind == RecipeKind::Induction) {
                     auto& c = cursors[cursor++];
@@ -3300,11 +3317,11 @@ struct Emit {
             v.type = map.get(*map.store).type;
             v.location = map.get(*map.store).location;
             v.memory_alignment = map.streams[0].alignment;
-            if (map.flat) {
-                auto x = values.at(map.flat->result.value);
-                if (map.flat->fill) {
+            if (flat) {
+                auto x = values.at(flat->result.value);
+                if (flat->fill) {
                     const auto mask = map.fill_mask(s.vf);
-                    const std::array inputs{x, values.at(map.flat->fill->value)};
+                    const std::array inputs{x, values.at(flat->fill->value)};
                     x = permute_lanes(f, map.target, {map.bits, map.fp, {mask.data(), s.vf}}, inputs,
                         [&](ManagedValue op) { return b.append(body, std::move(op)); });
                 }

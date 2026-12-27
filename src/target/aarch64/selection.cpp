@@ -850,10 +850,9 @@ private:
             }
         } else {
             unsigned found = 0;
-            for (; found < n; ++position) {
-                if (position == block.size()) return;
+            for (; found < n && position < block.size(); ++position) {
                 const auto id = block[position];
-                if (!mir::is_permutation(value(id)) || value(id).type != first.type || absorbed(id)) return;
+                if (!mir::is_permutation(value(id)) || value(id).type != first.type || absorbed(id)) break;
                 const auto [root, lane] = trace(id, 0);
                 const auto reg = std::ranges::find(rows, root);
                 if (reg == rows.end()) return;
@@ -869,10 +868,15 @@ private:
                     ++found;
                 }
             }
+            // Unused columns may disappear before selection. The
+            // original loads must still cover the entire tuple and
+            // every use must be accounted for below.
+            if (found < 2) return;
         }
         // Account for every use of each eliminated load or permutation.
         const auto& leaves = store ? columns : rows;
         for (auto id : store ? rows : columns) {
+            if (id == Id{}) continue;
             const auto op = store ? value(id).operands[1] : id;
             if (!mir::is_permutation(value(op))) return;
             inner.push_back(op);
@@ -956,7 +960,8 @@ private:
         emit(std::move(insn));
         if (!group.store)
             for (unsigned i = 0; i < n; ++i)
-                copy(reg(group.columns[i]), native::hard_register(start + i, shape.bits));
+                if (group.columns[i] != mir::ValueId{})
+                    copy(reg(group.columns[i]), native::hard_register(start + i, shape.bits));
     }
 
     void find_folds() {
