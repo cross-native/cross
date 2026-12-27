@@ -10483,8 +10483,20 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             if (value.kind == ValueKind::Unary && value.operands.size() != 1) {
                 fail(value.location, "unary operation has wrong arity");
             }
-            if (value.kind == ValueKind::Binary && value.operands.size() != 2) {
-                fail(value.location, "binary operation has wrong arity");
+            if (value.kind == ValueKind::Binary) {
+                if (value.operands.size() != 2) {
+                    fail(value.location, "binary operation has wrong arity");
+                } else if (comparison(value.binary) &&
+                           value.operands[0].value < function.values.size() &&
+                           value.operands[1].value < function.values.size()) {
+                    const auto left = function.values[value.operands[0].value].type;
+                    const auto right = function.values[value.operands[1].value].type;
+                    if (left != right && left.value < hir_module.types.size() &&
+                        right.value < hir_module.types.size() && integer_type(hir_module, left) &&
+                        integer_type(hir_module, right) &&
+                        type_bits(hir_module, left) != type_bits(hir_module, right))
+                        fail(value.location, "integer comparison operands have different widths");
+                }
             }
             if (value.kind == ValueKind::Cast && value.operands.size() != 1) {
                 fail(value.location, "cast has wrong arity");

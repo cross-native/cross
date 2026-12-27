@@ -363,6 +363,23 @@ int main() {
     }
     {
         auto module = valid_module();
+        auto& function = module.functions.front();
+        auto flag = function.values.front();
+        flag.id = {1};
+        flag.type = {1};
+        flag.integer = 1;
+        function.values.push_back(flag);
+        auto compare = flag;
+        compare.id = {2};
+        compare.kind = mir::ValueKind::Binary;
+        compare.binary = mir::BinaryOperation::SignedGreater;
+        compare.operands = {{0}, {1}};
+        function.values.push_back(compare);
+        function.blocks.front().values = {{0}, {1}, {2}};
+        failures += !expect_invalid(std::move(module), "integer comparison operands have different widths");
+    }
+    {
+        auto module = valid_module();
         module.functions[0].blocks[0].terminator = {};
         failures += !expect_invalid(std::move(module), "block has no terminator");
     }
