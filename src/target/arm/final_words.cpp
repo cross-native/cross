@@ -503,6 +503,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         fold_updates(f);
         pair_words(f, cpu.has_feature("v5te"));
     }
+    predicate_arms(f, cpu, options);
     place_literals(f, words.next_label, cpu.has_feature("v5te"));
 }
 

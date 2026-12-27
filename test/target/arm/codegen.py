@@ -46,6 +46,14 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         if level in ("-O2", "-Os"):
             check(target, cpu, source.parents[1] / "backend/native/join_words.x", level)
             assert "orr " not in (work / "plain.s").read_text().split("combine:")[0]
+            check(target, cpu, source / "predication.x", level)
+            text = (work / "plain.s").read_text()
+            assert "\tmovlt " in text and "\tmovgt " in text
+            assert "\taddeq " in text and "\tstreq " in text and "\tcmpne " in text
+            assert "\tbxeq " in text
+            pair = text.split("pick:")[1].split(".size")[0]
+            assert pair.count("\tcmp ") + pair.count("\ttst ") == 1
+            assert "\tbeq " not in pair and "\tbne " not in pair
             check(target, cpu, source / "products.x", level)
             text = (work / "plain.s").read_text()
             assert "\tumull " in text and "\tsmull " in text
@@ -80,6 +88,15 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         else:
             check(target, cpu, fp, level)
             assert "vldr" not in (work / "plain.s").read_text()
+
+for flag, guarded in (("-fno-if-conversion", False), ("-fif-conversion-limit=1", False),
+                      ("-mtune=arm7tdmi", False), ("-mtune=cortex-a9", True)):
+    check("armv7", "cortex-a9", source / "predication.x", "-O2", (flag,))
+    text = (work / "plain.s").read_text()
+    fill = text.split("fill:")[1].split(".size")[0]
+    assert ("\tstrne " in fill) == guarded, flag
+    if flag == "-fno-if-conversion":
+        assert "\taddeq " not in text and "\tcmpne " not in text
 
 check("armv7", "cortex-a9", source / "streams.x", "-O2", ("-fno-peephole2", "-fno-unroll-loops"))
 assert "],#4" not in (work / "plain.s").read_text()

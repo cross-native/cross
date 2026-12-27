@@ -81,6 +81,12 @@ atomic operations except for signal fences. Use `-g` for DWARF
 debugging information and `-fasynchronous-unwind-tables` for call-frame
 information.
 
+With `-fif-conversion`, the compiler can guard short A32 sequences,
+comparisons and returns with condition codes. It weighs the work on the
+skipped path against the tuned CPU's `branch-penalty` and gives additional
+weight to instructions saved when optimizing for size. An explicit
+`-fif-conversion-limit` also caps the number of guarded instructions.
+
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
 to inspect an [A32 encoding](models.md#arm-instructions). The architecture
 levels `armv4t`, `armv5te`, `armv6`, `armv6k` and `armv7-a` are also CPU

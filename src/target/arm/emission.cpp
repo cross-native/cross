@@ -19,7 +19,8 @@ private:
     native::DenseSet written_units(std::string_view text) override {
         native::DenseSet writes(fpscr + 1);
         const auto space = text.find(' ');
-        const auto op = text.substr(0, space);
+        auto op = text.substr(0, space);
+        if (emitted_->condition_predicate.valid() || emitted_->opcode == Op::ReturnCc) op.remove_suffix(2);
         auto args = text.substr(space + 1);
         const auto take = [&] {
             const auto end = args.find_first_of(",}");
@@ -67,6 +68,8 @@ private:
     void emit_target(const Instruction& i) override {
         const auto op = opcode(i.opcode);
         std::string text(mnemonic(i.opcode));
+        const std::string suffix(mnemonic(i.condition_predicate));
+        text += suffix;
         const auto arg = [&](unsigned n) { return operand(i.operands[n]); };
         switch (op) {
         case Op::None: case Op::DebugAnchor: case Op::DebugExit: return;
@@ -78,12 +81,13 @@ private:
             out_ << '\n';
             return;
         }
-        case Op::Literal: line("ldr " + name(i.defs[0]) + "," + branch_target(i.operands[0])); return;
+        case Op::Literal: line(std::string("ldr") + suffix + " " + name(i.defs[0]) + "," + branch_target(i.operands[0])); return;
         case Op::B: case Op::Bl: line(text + " " + branch_target(i.operands[0])); return;
         case Op::Bx: case Op::Blx:
             line(std::string(op == Op::Bx || !subtarget_.has_feature("v5te") ? "bx " : "blx ") + arg(0));
             return;
         case Op::Bcc: line(std::string("b") + conditions[immediate_at(i, 0)] + " " + branch_target(i.operands[1])); return;
+        case Op::ReturnCc: line(text + conditions[immediate_at(i, 0)] + " r14"); return;
         case Op::Return: line("bx r14"); return;
         case Op::Vmrs: line("vmrs apsr_nzcv,fpscr"); return;
         case Op::Vcmp: line(text + ".f" + std::to_string(i.uses[0].mode.bits) + " " + arg(0) + "," + arg(1)); return;
@@ -100,7 +104,7 @@ private:
             text += op == Op::Vsigned ? ".s32" : op == Op::Vunsigned ? ".u32" : ".f" + std::to_string(i.uses[0].mode.bits);
             break;
         case Op::MovCc: line(text + conditions[immediate_at(i, 1)] + " " + name(i.defs[0]) + "," + arg(0)); return;
-        case Op::AddLsl: line("add " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
+        case Op::AddLsl: line(text + " " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
         case Op::Ldm: case Op::Stm: {
             const auto& data = op == Op::Ldm ? i.defs : i.uses;
             line(text + " " + arg(0) + ",{" + name(data[0]) + "," + name(data[1]) + "}");
