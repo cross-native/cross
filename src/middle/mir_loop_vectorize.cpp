@@ -2611,7 +2611,9 @@ struct Emit {
         std::vector<ManagedValue> deferred;
         std::vector<ValueId> pointers;
         const auto memory_type = [&](const Stream& stream) {
-            const auto scalar = !map.fp && stream.bytes * 8 != map.bits
+            // A load and its truncation can share a scalar ID. The
+            // element type of the read still belongs to the stream.
+            const auto scalar = !map.fp && !map.real_width(stream.access)
                 ? integer_lane(stream.bytes * 8) : element(stream.access);
             return m.vector_of(scalar, s.lanes() / map.transfers(stream));
         };

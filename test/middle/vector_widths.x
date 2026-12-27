@@ -54,6 +54,10 @@
     for (uptr i = 0; i < n; ++i) d[i] = (i16)((i16)a[i] - (i16)b[i]);
 }
 
+[[noinline]] global void middle_byte(u32 *d, const u32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = (u32)(u8)(a[i] >> 7);
+}
+
 static i32 check_widths() {
     i32 a[132], expanded[132];
     i16 h[132], diff[132];
@@ -95,6 +99,8 @@ static i32 check_widths() {
         for (uptr i = 0; i < n; ++i) if (expanded[i] != (i32)h[i] - 413) return 71;
         byte_delta(diff, small, (const i8 *)rgb, n);
         for (uptr i = 0; i < n; ++i) if (diff[i] != (i32)small[i] - (i32)(i8)rgb[i]) return 72;
+        middle_byte(dst, src, n);
+        for (uptr i = 0; i < n; ++i) if (dst[i] != ((src[i] >> 7) & 255u32)) return 73;
         truncate_words(d, a, n);
         for (uptr i = 0; i < n; ++i) if (d[i] != (u8)a[i]) return 68;
         mix_three(d, rgb, n);
