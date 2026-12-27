@@ -20699,7 +20699,8 @@ private:
                 if (!amount || amount + op.defs.front().mode.bits > value.mode.bits) continue;
                 op.opcode = Opcode::ExtractField;
                 op.uses = shift->uses;
-                op.operands = shift->operands;
+                // RORX encodes the effective shift count in one byte.
+                op.operands = {shift->operands.front(), immediate_operand(amount, 0, machine::i8)};
             }
         }
     }

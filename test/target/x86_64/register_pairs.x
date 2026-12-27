@@ -31,8 +31,12 @@
 [[abi(PAIR_ABI), noinline]] global u128 unsigned_product(in u64 x, in u64 y) {
     return (u128)x * (u128)y;
 }
+// The effective counts are 19 and 8. Neither literal fits a byte.
 [[abi(PAIR_ABI), noinline]] global u32 field(in i64 x) {
-    return (u32)(x >> 19);
+    return (u32)(x >> 1043);
+}
+[[abi(PAIR_ABI), noinline]] global u8 byte_field(in u32 x) {
+    return (u8)(x >> 1000);
 }
 [[abi(PAIR_ABI), noinline]] global u32 filled_field(in i64 x) {
     return (u32)(x >> 48);
@@ -67,6 +71,7 @@ global void pair_results(in u64 low, in u64 high, in u32 count, in u64* output) 
     output[15] = (u64)(unsigned_wide >> 64);
     output[16] = (u64)field((i64)high);
     output[17] = (u64)filled_field((i64)high);
+    output[18] = (u64)byte_field((u32)low);
 }
 
 [[abi(PAIR_ABI), noinline]] global u128 unsigned_quotient(in u128 n, in u128 d) { return n / d; }

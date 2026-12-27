@@ -22,7 +22,7 @@ int main() {
                 const unsigned k = count & 127U;
                 const std::array<U, 8> expected{x << k, x >> k, U(__int128(x) >> k), x + y, x - y,
                     x * y, U(__int128(int64_t(low)) * int64_t(high)), U(low) * high};
-                std::array<uint64_t, 18> actual{};
+                std::array<uint64_t, 19> actual{};
                 pair_results(low, high, count, actual.data());
                 for (unsigned i = 0; i < expected.size(); ++i) {
                     if (actual[2*i] != uint64_t(expected[i]) || actual[2*i+1] != uint64_t(expected[i] >> 64)) {
@@ -32,7 +32,8 @@ int main() {
                     }
                 }
                 if (actual[16] != uint32_t(int64_t(high) >> 19) ||
-                    actual[17] != uint32_t(int64_t(high) >> 48)) return 2;
+                    actual[17] != uint32_t(int64_t(high) >> 48) ||
+                    actual[18] != uint8_t(low >> 8)) return 2;
             }
         }
     }
