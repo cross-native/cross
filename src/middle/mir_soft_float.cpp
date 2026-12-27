@@ -564,7 +564,9 @@ private:
             const auto width = x.format.width();
             const auto aligned = shl(x.raw, n(width - x.format.logical_bits()));
             const auto mask = op(Binary::ShiftRightArithmetic, aligned, c(width - 1));
-            const auto inverted = op(Binary::BitXor, aligned, shr(mask, n(1)));
+            // Masking off the sign avoids a doubleword shift of a pair.
+            const auto complement = width == 128 ? fraction(mask, width - 1) : shr(mask, n(1));
+            const auto inverted = op(Binary::BitXor, aligned, complement);
             if (width == 128) return inverted;
             // A negative key is -magnitude, including for negative zero.
             return sub(inverted, mask);
@@ -672,6 +674,13 @@ private:
         const auto sign = op(Binary::BitXor, a.sign, bsign);
         const auto special = [&](const Number& x) {
             if (options_.finite_math_only) return is_zero(x);
+            if (f.width() == 128) {
+                // The exponent fits in the upper word. Avoid a borrow
+                // chain and a wide comparison with infinity minus one.
+                const auto field = exponent_field(x.magnitude, f);
+                const auto full = eq(field, n(2 * f.bias + 1));
+                return multiply || divide ? bor(full, is_zero(x)) : full;
+            }
             const auto inf = c(f.infinity());
             if (!multiply && !divide) return op(Binary::UnsignedGreaterEqual, x.magnitude, inf);
             const auto one = c(1);
