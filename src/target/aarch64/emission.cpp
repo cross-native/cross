@@ -137,7 +137,7 @@ private:
                    mnemonic.starts_with("ldclr") || mnemonic.starts_with("ldeor") ||
                    mnemonic.starts_with("ldset")) {
             if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
-        } else if (mnemonic == "st1") {
+        } else if (mnemonic == "st1" || mnemonic == "st2" || mnemonic == "st3" || mnemonic == "st4") {
         } else if (std::find(std::begin(first_def), std::end(first_def), mnemonic) != std::end(first_def) ||
                    mnemonic == "ldp" || mnemonic == "ldpsw") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
@@ -995,13 +995,20 @@ private:
                       immediate_at(instruction, first + 2)));
             return;
         }
-        case Opcode::VectorLoadStructure: {
+        case Opcode::VectorLoadStructure:
+        case Opcode::VectorStoreStructure: {
+            const bool store = opcode == Opcode::VectorStoreStructure;
+            const auto arrangement = instruction.operands.size() > 1 ? immediate_at(instruction, 1) : 4;
+            const bool post = instruction.operands.size() == 3;
+            const auto count = store ? instruction.uses.size() - 1 : instruction.defs.size() - post;
             std::string regs;
-            for (auto r : instruction.defs) {
-                if (!regs.empty()) regs += ", ";
-                regs += vector(r, 4);
+            for (unsigned i = 0; i < count; ++i) {
+                if (i) regs += ", ";
+                regs += vector(store ? instruction.uses[i + 1] : instruction.defs[i], arrangement);
             }
-            line("ld" + std::to_string(instruction.defs.size()) + " {" + regs + "}, [" + operand(0, 64) + "]");
+            const auto advance = post ? ", #" + std::to_string(immediate_at(instruction, 2)) : "";
+            line((store ? "st" : "ld") + std::to_string(count) + " {" + regs + "}, [" + operand(0, 64) + "]" +
+                 advance);
             return;
         }
         case Opcode::VectorLd1Lane:

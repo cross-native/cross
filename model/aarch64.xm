@@ -1286,6 +1286,29 @@ cpu "cost-arm-divide-signed-12-20" {
 cpu "cost-cross-a53" {
     architecture = "aarch64";
     instruction "tbl/q" { issue = 2; }
+    # Estimates from LLVM's Cortex-A53 scheduling model (reciprocal throughput).
+    instruction "ld2/d" { issue = 2; }
+    instruction "ld3/d" { issue = 4; }
+    instruction "ld4/d" { issue = 5; }
+    instruction "st2/d" { issue = 1; }
+    instruction "st3/d" { issue = 3; }
+    instruction "st4/d" { issue = 3; }
+    instruction "ld2/q" { issue = 4; }
+    instruction "ld3/q" { issue = 4; }
+    instruction "ld4/q" { issue = 5; }
+    instruction "st2/q" { issue = 2; }
+    instruction "st3/q" { issue = 3; }
+    instruction "st4/q" { issue = 3; }
+    instruction "ld2/2d" { issue = 4; }
+    instruction "ld3/2d" { issue = 3; }
+    instruction "ld4/2d" { issue = 4; }
+    instruction "st2/2d" { issue = 2; }
+    instruction "st3/2d" { issue = 2; }
+    instruction "st4/2d" { issue = 2; }
+    instruction "ldp/d" { issue = 2; }
+    instruction "ldp/q" { issue = 2; }
+    instruction "stp/d" { issue = 1; }
+    instruction "stp/q" { issue = 1; }
     schedule = ["alu=1", "shift=2", "rotate=2", "variable=1",
                 "multiply=4", "multiply.issue=2", "fadd=4",
                 "load=2", "load.address=3", "load.store=1", "address.extra=1",
@@ -1293,11 +1316,39 @@ cpu "cost-cross-a53" {
                 "pair.compare=1", "pair.multiply=1"];
 }
 
+# A57 and A72 Software Optimization Guides, sections 3.17 and 3.18,
+# ASIMD multiple structure transfers, cycles per instruction.
+cpu "cost-cross-structures" {
+    architecture = "aarch64";
+    instruction "ld2/d" { issue = 1; }
+    instruction "ld3/d" { issue = 2; }
+    instruction "ld4/d" { issue = 2; }
+    instruction "st2/d" { issue = 2; }
+    instruction "st3/d" { issue = 3; }
+    instruction "st4/d" { issue = 4; }
+    instruction "ld2/q" { issue = 2; }
+    instruction "ld3/q" { issue = 3; }
+    instruction "ld4/q" { issue = 4; }
+    instruction "st2/q" { issue = 4; }
+    instruction "st3/q" { issue = 6; }
+    instruction "st4/q" { issue = 8; }
+    instruction "ld2/2d" { issue = 2; }
+    instruction "ld3/2d" { issue = 4; }
+    instruction "ld4/2d" { issue = 4; }
+    instruction "st2/2d" { issue = 4; }
+    instruction "st3/2d" { issue = 6; }
+    instruction "st4/2d" { issue = 8; }
+    instruction "ldp/d" { issue = 1; }
+    instruction "ldp/q" { issue = 2; }
+    instruction "stp/d" { issue = 2; }
+    instruction "stp/q" { issue = 4; }
+}
 # Cross's Cortex-A57 scheduling measurements. Use the longer delay for
 # classes covering shifted operands, X products and indexed loads.
 # Store data gets the ordinary load delay.
 cpu "cost-cross-a57" {
     architecture = "aarch64";
+    inherits = ["cost-cross-structures"];
     instruction "tbl/q" { issue = 3; }
     schedule = ["alu=1", "shift=2", "rotate=1", "variable=1",
                 "multiply=5", "multiply.issue=3", "fadd=5",
@@ -1370,8 +1421,10 @@ cpu "cortex-a57" {
     instruction "umulh" { latency = 6; issue = 4; }
 }
 cpu "cortex-a72" {
+    instruction "tbl/q" { issue = 3; }
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57"];
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57",
+                "cost-cross-structures"];
     # Arm Cortex-A72 Software Optimization Guide, table 4-5.
     instruction "sdiv/w" { latency = 12; issue = 12; minimum_latency = 4; minimum_issue = 4; }
     instruction "sdiv/x" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
@@ -1942,6 +1995,29 @@ cpu "cortex-a76.cortex-a55" {
 cpu "generic" {
     architecture = "aarch64";
     inherits = ["armv8-a", "cost-gcc-cortexa57", "cost-cross-a53"];
+    # Midpoint of the small and large cores, rounded up.
+    instruction "ld2/d" { issue = 2; }
+    instruction "ld3/d" { issue = 3; }
+    instruction "ld4/d" { issue = 4; }
+    instruction "st2/d" { issue = 2; }
+    instruction "st3/d" { issue = 3; }
+    instruction "st4/d" { issue = 4; }
+    instruction "ld2/q" { issue = 3; }
+    instruction "ld3/q" { issue = 4; }
+    instruction "ld4/q" { issue = 5; }
+    instruction "st2/q" { issue = 3; }
+    instruction "st3/q" { issue = 5; }
+    instruction "st4/q" { issue = 6; }
+    instruction "ld2/2d" { issue = 3; }
+    instruction "ld3/2d" { issue = 4; }
+    instruction "ld4/2d" { issue = 4; }
+    instruction "st2/2d" { issue = 3; }
+    instruction "st3/2d" { issue = 4; }
+    instruction "st4/2d" { issue = 5; }
+    instruction "ldp/d" { issue = 2; }
+    instruction "ldp/q" { issue = 2; }
+    instruction "stp/d" { issue = 2; }
+    instruction "stp/q" { issue = 3; }
     per_site_indirect_prediction = true;
 }
 cpu "generic-armv8-a" {

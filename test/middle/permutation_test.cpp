@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_permutation.hpp"
+#include "middle/mir_loop_shuffle.hpp"
 #include "model/model.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/x86_64/instructions.hpp"
@@ -119,13 +120,64 @@ bool folds(const Subtarget& t) {
     return !valid_permutation(f, m, bad) && !t.lane_permutation({32, true, Quad{0, 1, 2, 8}});
 }
 
+// Follow the lane numbers through both butterflies independently of
+// instruction selection. A four-field record can span two whole pairs.
+bool transpose(const Subtarget& t, unsigned lanes, unsigned bits, unsigned fields, bool store) {
+    mir::detail::Transpose plan;
+    if (!plan.plan(t, bits, bits == 32, lanes, fields, store, {})) return false;
+    std::vector<LaneMask> values(fields);
+    for (unsigned j = 0; j < fields; ++j)
+        for (unsigned i = 0; i < lanes; ++i)
+            values[j][i] = static_cast<std::uint8_t>(j * lanes + i);
+    for (const auto& step : plan.steps) {
+        LaneMask next{};
+        for (unsigned i = 0; i < lanes; ++i) {
+            const unsigned from = step.mask[i];
+            if (from >= 2 * lanes) return false;
+            next[i] = values.at(from < lanes ? step.a : step.b).at(from % lanes);
+        }
+        values.push_back(next);
+    }
+    for (unsigned j = 0; j < fields; ++j)
+        for (unsigned i = 0; i < lanes; ++i) {
+            const auto k = j * lanes + i;
+            const auto expected = store ? k % fields * lanes + k / fields : i * fields + j;
+            if (values.at(plan.outputs[j])[i] != expected) return false;
+        }
+    return true;
+}
+
+bool wide_bytes(const Subtarget& t) {
+    hir::Module m;
+    hir::Type scalar;
+    scalar.kind = hir::Type::Kind::Builtin;
+    scalar.builtin = BuiltinType::U8;
+    m.types.push_back(scalar);
+    ManagedFunction f;
+    ManagedValue input;
+    input.type = m.vector_of({0}, 32);
+    f.values.push_back(input);
+    LaneMask reverse;
+    for (unsigned i = 0; i < reverse.size(); ++i) reverse[i] = static_cast<std::uint8_t>(31 - i);
+    const std::array inputs{ValueId{0}};
+    const auto id = permute_lanes(f, t, {8, false, reverse}, inputs, [&](ManagedValue v) {
+        v.id = {1};
+        f.values.push_back(std::move(v));
+        return ValueId{1};
+    });
+    auto& v = f.values.at(id.value);
+    if (!valid_permutation(f, m, v) || permutation_mask(v) != reverse) return false;
+    v.rare.edit().lanes24 |= std::uint64_t{32} << 56;
+    return !valid_permutation(f, m, v);
+}
+
 bool neon(const Subtarget& t, unsigned issue) {
     using I = aarch64::Instruction;
     const auto one = [&](Quad mask, I op) {
         const auto p = t.lane_permutation({32, true, mask});
         return p && p->steps.size() == 1 && p->steps.front().instruction == InstructionCostId{op};
     };
-    const LaneMask bytes{0, 3, 4, 8, 7, 1, 10, 2, 11, 6, 5, 12, 14, 9, 15, 13};
+    const std::array<std::uint8_t, 16> bytes{0, 3, 4, 8, 7, 1, 10, 2, 11, 6, 5, 12, 14, 9, 15, 13};
     const auto table = t.lane_permutation({8, false, bytes});
     return one({0, 4, 1, 5}, I::VectorZip1) && one({1, 3, 5, 7}, I::VectorUzp2) &&
         one({0, 4, 2, 6}, I::VectorTrn1) && one({1, 0, 3, 2}, I::VectorRev64) &&
@@ -140,7 +192,11 @@ int main(int argc, char** argv) {
     if (target == "x86_64") {
         for (const auto* arch : {"x86-64", "x86-64-v2", "x86-64-v3"}) {
             const auto t = select({"cc", "-target", "x86_64-unknown-linux-gnu", std::string("-march=") + arch});
-            if (!t || !dwords(*t) || !folds(*t) || (std::string_view(arch) == "x86-64-v3" && !wide(*t))) {
+            if (!t || !dwords(*t) || !folds(*t) || !transpose(*t, 4, 32, 3, false) ||
+                !transpose(*t, 8, 16, 2, false) || !transpose(*t, 16, 8, 2, true) ||
+                (std::string_view(arch) == "x86-64-v3" && (!wide(*t) || !wide_bytes(*t) ||
+                 !transpose(*t, 8, 32, 3, false) || !transpose(*t, 32, 8, 2, true) ||
+                 !transpose(*t, 32, 8, 2, false)))) {
                 std::cerr << "permutation or fold failed on " << arch << '\n';
                 return 1;
             }
@@ -148,9 +204,23 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (target == "aarch64") {
-        for (const auto* cpu : {"cortex-a53", "cortex-a57"}) {
+        for (const auto* cpu : {"cortex-a53", "cortex-a57", "cortex-a72", "generic"}) {
             const auto t = select({"cc", "-target", "aarch64-unknown-linux-gnu", std::string("-mtune=") + cpu});
-            if (!t || !neon(*t, std::string_view(cpu) == "cortex-a53" ? 2 : 3)) {
+            if (!t) return 1;
+            for (auto bits : {8U, 16U, 32U})
+                for (auto fields : {2U, 3U, 4U})
+                    for (auto store : {false, true})
+                        if (!transpose(*t, 128 / bits, bits, fields, store)) return 1;
+            const std::string_view tune(cpu);
+            const auto price = t->target().cost_model.interleaved_access;
+            CompilerOptions options;
+            options.machine_combine = options.peephole2 = options.register_allocation = true;
+            const bool small = tune == "cortex-a53";
+            const bool generic = tune == "generic";
+            if (!price || !neon(*t, small || generic ? 2 : 3) ||
+                price(*t, options, {16, 4, false, true}, 2, 4).structure != (small ? 4U : generic ? 3U : 2U) ||
+                price(*t, options, {16, 8, false, true}, 3, 8).structure != (small ? 3U : 4U) ||
+                price(*t, options, {16, 1, true, true}, 4, 1).structure != (small ? 3U : generic ? 6U : 8U)) {
                 std::cerr << "permutation or price failed on " << cpu << '\n';
                 return 1;
             }
@@ -161,7 +231,9 @@ int main(int argc, char** argv) {
     const auto t = select({"cc", "-mprofile=gamecube"});
     const std::array<std::uint8_t, 2> pair{1, 2};
     const auto merge = t ? t->lane_permutation({32, true, pair}) : std::nullopt;
-    if (merge && merge->steps.size() == 1 && merge->steps[0].immediate == 2) return 0;
+    if (merge && merge->steps.size() == 1 && merge->steps[0].immediate == 2 &&
+        transpose(*t, 2, 32, 2, false) && transpose(*t, 2, 32, 3, false) &&
+        transpose(*t, 2, 32, 4, false) && transpose(*t, 2, 32, 4, true)) return 0;
     std::cerr << "paired-single merge failed\n";
     return 1;
 }

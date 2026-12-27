@@ -126,8 +126,8 @@ public:
             bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
     }
     void put(const mir::ManagedValue::RareMembers& node) {
-        const auto& [patch_sink, patch_initial_address, patch_id] = node;
-        fields(patch_sink, patch_initial_address, patch_id);
+        const auto& [patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24] = node;
+        fields(patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24);
     }
     void put(const mir::ManagedEffect& node) {
         const auto& [id, location, kind, input, operation, incoming] = node;

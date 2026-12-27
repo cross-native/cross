@@ -77,18 +77,26 @@ foreach(mode O2 O3 exact growth checks)
                     -S "${SOURCE}" -o "${root}/${mode}.s" COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${root}/${mode}.s" asm)
     if(mode MATCHES "^O")
+        check_map(squared_axes ON "(mulps|fmul v)")
+        check_map(squared_length ON "(shufps|vpermd|ld3 )")
+        if(ARCH STREQUAL "aarch64")
+            check_map(complex_pairs ON "ld2 ")
+            check_map(complex_pairs ON "st2 ")
+            check_map(pixels ON "ld3 ")
+            check_map(pixels ON "st3 ")
+            check_map(colors ON "ld4 ")
+            check_map(colors ON "st4 ")
+            check_map(reverse_fixed ON "rev64 ")
+        endif()
+        check_map(complex_pairs ON "(mulps|fmul v)")
+        check_map(join_bytes ON "(punpcklbw|zip1 |st2 )")
+        check_map(split_bytes ON "(packsswb|pshufb|uzp1 |ld2 )")
+        check_map(split_words ON "(packssdw|pshufb|uzp1 |ld2 )")
+        check_map(reverse_bytes ON "(pshufb|pshufhw|rev64 )")
         if(NOT ARCH STREQUAL "x86-64")
-            check_map(pixels ON "(pshufb|tbl v)")
-            check_map(colors ON "(pshufb|tbl v)")
-            if(ARCH STREQUAL "aarch64")
-                # Six and nine lookups cost more than the scalar products.
-                check_map(squared_axes OFF "tbl v")
-                check_map(squared_length OFF "tbl v")
-            else()
-                check_map(squared_axes ON "(pshufb|shufps)")
-                check_map(squared_length ON "pshufb")
-            endif()
-            check_map(part OFF "(pshufb|tbl v)")
+            check_map(pixels ON "(pshufb|tbl v|ld3 )")
+            check_map(colors ON "(pshufb|tbl v|ld4 )")
+            check_map(part OFF "(pshufb|tbl v|ld3 |st3 )")
         endif()
         check_map(steps ON "(paddb|add v[0-9]+[.][0-9]+b)")
         check_map(mod_sum ON "(paddb|add v[0-9]+[.][0-9]+b)")
@@ -307,3 +315,25 @@ execute_process(COMMAND "${CC}" ${target} -O2 -fno-if-conversion -fno-tree-slp-v
                 -S "${SOURCE}" -o "${root}/branches.s" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${root}/branches.s" asm)
 check_map(replace_negative OFF "${choice}")
+
+if(ARCH STREQUAL "aarch64")
+    # Expensive structure transfers should change the transpose, not
+    # disable vectorization of the containing loop.
+    file(WRITE "${root}/ordinary.xm" [=[
+cpu "ordinary" {
+    architecture = "aarch64";
+    inherits = "generic";
+    instruction "ld2/q" { issue = 1024; }
+    instruction "ld2/d" { issue = 1024; }
+    instruction "st2/q" { issue = 1024; }
+    instruction "st2/d" { issue = 1024; }
+}
+]=])
+    execute_process(COMMAND "${CC}" ${target} -O2 -fno-tree-slp-vectorize -fcheck-machine-writes
+                    --model=${root}/ordinary.xm -mtune=ordinary -S "${SOURCE}" -o "${root}/ordinary.s"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${root}/ordinary.s" asm)
+    check_map(complex_pairs OFF "(ld2 |st2 )")
+    check_map(complex_pairs ON "uzp1 ")
+    check_map(complex_pairs ON "zip1 ")
+endif()

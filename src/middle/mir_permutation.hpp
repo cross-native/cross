@@ -10,7 +10,7 @@
 
 namespace cross::mir {
 
-using LaneMask = std::array<std::uint8_t, 16>;
+using LaneMask = std::array<std::uint8_t, 32>;
 
 inline bool is_permutation(const ManagedValue& v) {
     return v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::PermuteLanes;
@@ -18,15 +18,16 @@ inline bool is_permutation(const ManagedValue& v) {
 
 inline LaneMask permutation_mask(const ManagedValue& v) {
     LaneMask mask;
+    const std::array words{v.integer, v.integer_high, v.rare->lanes16, v.rare->lanes24};
     for (unsigned i = 0; i < mask.size(); ++i)
-        mask[i] = static_cast<std::uint8_t>((i < 8 ? v.integer : v.integer_high) >> (8 * (i % 8)));
+        mask[i] = static_cast<std::uint8_t>(words[i / 8] >> (8 * (i % 8)));
     return mask;
 }
 
 inline bool valid_permutation(const ManagedFunction& f, const hir::Module& m, const ManagedValue& v) {
     const auto& type = m.type(v.type);
     if (type.kind != hir::Type::Kind::Vector || !type.element || type.scalable ||
-        (type.lanes != 2 && type.lanes != 4 && type.lanes != 8 && type.lanes != 16) ||
+        (type.lanes != 2 && type.lanes != 4 && type.lanes != 8 && type.lanes != 16 && type.lanes != 32) ||
         v.operands.empty() || v.operands.size() > 2) return false;
     const auto& element = m.type(*type.element);
     const auto bits = hir::type_bits(m, *type.element);
@@ -46,7 +47,7 @@ inline bool valid_permutation(const ManagedFunction& f, const hir::Module& m, co
 // look through another permutation when the composed form is no dearer.
 template<class Emit>
 ValueId permute_lanes(const ManagedFunction& f, const Subtarget& target, const LanePermutation& q,
-                      std::span<const ValueId> inputs, Emit emit) {
+                      std::span<const ValueId> inputs, Emit emit, bool compose_inputs = true) {
     const auto n = q.count();
     const auto get = [&](ValueId id) -> const ManagedValue& { return f.values[id.value]; };
     struct Form {
@@ -77,7 +78,7 @@ ValueId permute_lanes(const ManagedFunction& f, const Subtarget& target, const L
         return target.lane_permutation({q.element_bits, q.floating, {x.mask.data(), n}});
     };
     auto recipe = price(form);
-    if (std::ranges::any_of(form.sources, [&](ValueId id) { return is_permutation(get(id)); })) {
+    if (compose_inputs && std::ranges::any_of(form.sources, [&](ValueId id) { return is_permutation(get(id)); })) {
         auto composed = fold(true);
         if (composed.sources.size() <= 2) {
             auto next = price(composed);
@@ -98,7 +99,8 @@ ValueId permute_lanes(const ManagedFunction& f, const Subtarget& target, const L
     v.type = get(form.sources.front()).type;
     v.operands = std::move(form.sources);
     for (unsigned i = 0; i < n; ++i)
-        (i < 8 ? v.integer : v.integer_high) |= std::uint64_t{form.mask[i]} << (8 * (i % 8));
+        (i < 8 ? v.integer : i < 16 ? v.integer_high : i < 24 ? v.rare.edit().lanes16 : v.rare.edit().lanes24)
+            |= std::uint64_t{form.mask[i]} << (8 * (i % 8));
     return emit(std::move(v));
 }
 

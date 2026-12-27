@@ -229,6 +229,44 @@ static u8 left[128], right[128], output[128];
         d[i] = a[3*i]*a[3*i] + a[3*i+1]*a[3*i+1] + a[3*i+2]*a[3*i+2];
 }
 
+[[noinline]] global void reverse_bytes(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[n - 1 - i];
+}
+
+[[noinline]] global void reverse_fixed(u8 *d, const u8 *a) {
+    for (uptr i = 0; i < 256; ++i) d[i] = a[255-i];
+}
+
+[[noinline]] global void join_bytes(u8 *d, const u8 *a, const u8 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        d[2*i] = a[i];
+        d[2*i+1] = b[i];
+    }
+}
+
+[[noinline]] global void split_bytes(u8 *d, u8 *e, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        d[i] = a[2*i];
+        e[i] = a[2*i+1];
+    }
+}
+
+[[noinline]] global void split_words(u16 *d, u16 *e, const u16 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        e[i] = a[2*i+1];
+        d[i] = a[2*i];
+    }
+}
+
+[[noinline]] global void complex_pairs(f32 *d, const f32 *a, const f32 *b, uptr n) {
+    for (uptr i = 0; i < n; ++i) {
+        f32 r = a[2*i]*b[2*i] - a[2*i+1]*b[2*i+1];
+        f32 m = a[2*i]*b[2*i+1] + a[2*i+1]*b[2*i];
+        d[2*i] = r;
+        d[2*i+1] = m;
+    }
+}
+
 [[noinline]] global void part(u8 *d, const u8 *a, uptr n) {
     for (uptr i = 0; i < n; ++i) {
         d[3*i] = a[3*i+2];
@@ -297,12 +335,28 @@ static i32 check_promotions() {
 
 static i32 check_records() {
     f32 x[604], y[604];
-    u8 a[805], d[805];
+    u8 a[805], d[805], e[201], g[201];
+    u16 words[402], low[201], high[201];
     for (uptr i = 0; i < 805; ++i) {
         if (i < 604) x[i] = (f32)(i % 97);
         a[i] = (u8)(i * 51 + 11);
+        if (i < 402) words[i] = (u16)(i * 53177 + 31);
     }
+    reverse_fixed(d, a);
+    for (uptr i = 0; i < 256; ++i) if (d[i] != a[255-i]) return 118;
     for (uptr n = 0; n <= 200; ++n) {
+        reverse_bytes(d, a, n);
+        for (uptr i = 0; i < n; ++i) if (d[i] != a[n-1-i]) return 117;
+        split_bytes(e, g, a, n);
+        for (uptr i = 0; i < n; ++i) if (e[i] != a[2*i] || g[i] != a[2*i+1]) return 118;
+        join_bytes(d, e, g, n);
+        for (uptr i = 0; i < 2*n; ++i) if (d[i] != a[i]) return 119;
+        split_words(low, high, words, n);
+        for (uptr i = 0; i < n; ++i) if (low[i] != words[2*i] || high[i] != words[2*i+1]) return 120;
+        complex_pairs(y, x, x+1, n);
+        for (uptr i = 0; i < n; ++i)
+            if (y[2*i] != x[2*i]*x[2*i+1]-x[2*i+1]*x[2*i+2] ||
+                y[2*i+1] != x[2*i]*x[2*i+2]+x[2*i+1]*x[2*i+1]) return 121;
         d[3*n] = 50;
         pixels(d, a, n);
         if (d[3*n] != 50) return 111;
@@ -318,6 +372,12 @@ static i32 check_records() {
         for (uptr i = 0; i < n; ++i)
             if (y[i] != x[3*i]*x[3*i]+x[3*i+1]*x[3*i+1]+x[3*i+2]*x[3*i+2]) return 115;
     }
+    // The two destinations overlap in either order. In the second
+    // call an even element overwrites the preceding odd one.
+    split_bytes(d+1, d, a, 130);
+    for (uptr i = 0; i < 130; ++i) if (d[i] != a[2*i+1]) return 122;
+    split_bytes(d, d+1, a, 130);
+    for (uptr i = 0; i < 130; ++i) if (d[i] != a[2*i]) return 123;
     // The first store changes the last load when both bases coincide.
     pixels(a, a, 200);
     for (uptr i = 0; i < 200; ++i) if (a[3*i] != a[3*i+2]) return 116;

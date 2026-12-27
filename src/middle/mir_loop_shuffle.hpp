@@ -2,103 +2,142 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "middle/mir_loop_builder.hpp"
-
-#include <array>
-#include <algorithm>
+#include "middle/mir_permutation.hpp"
+#include <bit>
 
 namespace cross::mir::detail {
 
-// Describe a permutation in bytes, even when its elements are wider.
-// Each piece contributes disjoint bytes from one 16-byte table. Index
-// 255 zeros a byte on both table-lookup and byte-shuffle machines.
-struct RecordShuffle {
-    static constexpr unsigned bytes = 16;
-    using Mask = std::array<unsigned char, bytes>;
-    struct Piece {
-        unsigned source;
-        Mask indices;
-        bool identity;
+// Number the input vectors first, then each intermediate in definition
+// order. Only the target knows which lane masks are cheap or even legal.
+struct Transpose {
+    struct Step {
+        unsigned a, b;
+        LaneMask mask{};
     };
-    std::vector<std::vector<Piece>> outputs{};
-    unsigned lookups{}, merges{};
+    std::vector<Step> steps{};
+    std::array<unsigned, 4> outputs{0, 1, 2, 3};
+    unsigned issue{};
+    bool structure{};
 
-    template<class Source>
-    void plan(unsigned fields, unsigned element, const Source& source) {
-        const auto lanes = bytes / element;
-        for (unsigned i = 0; i < fields; ++i) {
-            auto& pieces = outputs.emplace_back();
-            for (unsigned j = 0; j < fields; ++j) {
-                Mask indices;
-                indices.fill(255);
-                bool used = false, identity = true;
-                for (unsigned k = 0; k < lanes; ++k) {
-                    const unsigned item = source(i, k, lanes);
-                    if (item / lanes != j) continue;
-                    const auto at = item % lanes;
-                    used = true;
-                    for (unsigned b = 0; b < element; ++b)
-                        indices[k * element + b] = static_cast<unsigned char>(at * element + b);
-                    identity &= at == k;
-                }
-                if (!used) continue;
-                identity &= std::ranges::find(indices, 255) == indices.end();
-                pieces.push_back({j, indices, identity});
-                lookups += !identity;
+    bool plan(const Subtarget& target, unsigned bits, bool fp, unsigned n, unsigned fields,
+              bool store, std::span<const unsigned> order) {
+        if (n < 2 || n > LaneMask{}.size()) return false;
+        bool valid = true;
+        const auto shuffle = [&](unsigned a, unsigned b, auto lane) {
+            Step step{a, b};
+            for (unsigned i = 0; i < n; ++i) step.mask[i] = static_cast<std::uint8_t>(lane(i));
+            const auto recipe = target.lane_permutation({bits, fp, {step.mask.data(), n}});
+            if (!recipe) valid = false;
+            else issue += recipe->issue;
+            const auto result = fields + static_cast<unsigned>(steps.size());
+            steps.push_back(step);
+            return result;
+        };
+        if (fields == 1) {
+            outputs[0] = shuffle(0, 0, [&](unsigned i) { return n - 1 - i; });
+        } else if (order.empty() && fields != 3) {
+            // Unzip adjacent rows, then unzip the two halves of each
+            // column. Interleaving is the inverse butterfly.
+            const auto pair = [&](unsigned a, unsigned b) {
+                const auto x = outputs[a], y = outputs[b];
+                for (unsigned h : {0U, 1U})
+                    outputs[h ? b : a] = shuffle(x, y, [&](unsigned i) {
+                        return store ? i % 2 * n + (h * n + i) / 2 : 2 * i + h;
+                    });
+            };
+            if (n == 2 && fields == 4) {
+                // Each record spans two registers. Merge corresponding
+                // halves directly, with no intermediate shuffles.
+                if (store) std::swap(outputs[1], outputs[2]);
+                pair(0, 2);
+                pair(1, 3);
+                if (!store) std::swap(outputs[1], outputs[2]);
+            } else {
+                if (store && fields == 4) { pair(0, 2); pair(1, 3); }
+                for (unsigned i = 0; i < fields; i += 2) pair(i, i + 1);
+                if (!store && fields == 4) { pair(0, 2); pair(1, 3); }
             }
-            merges += static_cast<unsigned>(pieces.size()) - 1;
+        } else if (order.empty() && !store && n == 8 && bits == 32) {
+            // Three is coprime to the lane count. Every input lane
+            // position therefore supplies exactly one member of each
+            // column. Blend in place, then unscramble a single vector.
+            for (unsigned k = 0; k < fields; ++k) {
+                const auto ab = shuffle(0, 1, [&](unsigned i) {
+                    return (i + n) % fields == k ? n + i : i;
+                });
+                const auto abc = shuffle(ab, 2, [&](unsigned i) {
+                    return (i + 2 * n) % fields == k ? n + i : i;
+                });
+                outputs[k] = shuffle(abc, abc, [&](unsigned i) { return (i * fields + k) % n; });
+            }
+        } else if (order.empty() && !store && n == 4) {
+            // XYZx YZxy Zxyz. Each of the two boundaries contributes
+            // two adjacent lanes to each of two output columns.
+            const auto part = [&](unsigned a, unsigned b, LaneMask lanes) {
+                return shuffle(a, b, [&](unsigned i) { return lanes[i]; });
+            };
+            const auto ab = part(0, 1, {1, 2, 4, 5});
+            const auto bc = part(1, 2, {2, 3, 5, 6});
+            outputs[0] = part(0, bc, {0, 3, 4, 6});
+            outputs[1] = part(ab, bc, {0, 2, 5, 7});
+            outputs[2] = part(ab, 2, {1, 3, 4, 7});
+        } else {
+            // A row of triples can draw from three registers. Gather
+            // the first two in place before filling from the third.
+            for (unsigned row = 0; row < fields; ++row) {
+                const auto from = [&](unsigned i) {
+                    const auto k = row * n + i;
+                    if (!order.empty()) return k - k % fields + order[k % fields];
+                    return store ? k % fields * n + k / fields : i * fields + row;
+                };
+                unsigned sources = 0;
+                for (unsigned i = 0; i < n; ++i) sources |= 1U << (from(i) / n);
+                const unsigned a = static_cast<unsigned>(std::countr_zero(sources));
+                sources &= sources - 1;
+                const unsigned b = sources ? static_cast<unsigned>(std::countr_zero(sources)) : a;
+                sources &= sources - 1;
+                auto x = shuffle(a, b, [&](unsigned i) {
+                    const auto lane = from(i);
+                    return lane % n + (lane / n == a ? 0 : n);
+                });
+                if (sources) x = shuffle(x, static_cast<unsigned>(std::countr_zero(sources)), [&](unsigned i) {
+                    const auto lane = from(i);
+                    return sources & (1U << (lane / n)) ? n + lane % n : i;
+                });
+                outputs[row] = x;
+            }
         }
-    }
-};
-
-// Reuse a constant table across groups, including the packed cleanup.
-struct ShuffleBuilder {
-    LoopBuilder& b;
-    hir::Module& m;
-    BlockId pre;
-    std::vector<std::pair<RecordShuffle::Mask, ValueId>> masks{};
-
-    ValueId literal(const RecordShuffle::Mask& indices, hir::TypeId type) {
-        for (const auto& [mask, value] : masks)
-            if (mask == indices) return value;
-        const auto byte = *m.builtin(BuiltinType::U8);
-        const auto word = *m.builtin(BuiltinType::Uptr);
-        ManagedValue v;
-        v.kind = ValueKind::Splat;
-        v.type = type;
-        v.operands = {b.constant(pre, byte, indices[0])};
-        auto id = b.append(pre, v);
-        v.kind = ValueKind::InsertElement;
-        for (unsigned i = 1; i < indices.size(); ++i) {
-            if (indices[i] == indices[0]) continue;
-            v.operands = {id, b.constant(pre, word, i), b.constant(pre, byte, indices[i])};
-            id = b.append(pre, v);
+        if (!valid && order.empty() && fields == 2 && store && n >= 4) {
+            // Some widths only interleave within each half. Concatenate
+            // matching halves of both results to restore memory order.
+            steps.clear();
+            issue = 0;
+            valid = true;
+            const auto half = n / 2;
+            const auto unpack = [&](unsigned h) {
+                return shuffle(0, 1, [&](unsigned i) {
+                    return i % 2 * n + i / half * half + (h * half + i % half) / 2;
+                });
+            };
+            const auto lo = unpack(0), hi = unpack(1);
+            for (unsigned h : {0U, 1U})
+                outputs[h] = shuffle(lo, hi, [&](unsigned i) { return i / half * n + h * half + i % half; });
         }
-        masks.emplace_back(indices, id);
-        return id;
+        return valid;
     }
 
-    std::vector<ValueId> emit(const RecordShuffle& plan, BlockId body, hir::TypeId packed,
-                              std::span<const ValueId> inputs) {
-        const auto type = m.vector_of(*m.builtin(BuiltinType::U8), RecordShuffle::bytes);
+    template<class Emit>
+    std::vector<ValueId> emit(const ManagedFunction& f, const Subtarget& target, unsigned bits, bool fp,
+                              unsigned n, std::vector<ValueId> values, Emit append) const {
+        const auto fields = values.size();
+        for (const auto& step : steps) {
+            const std::array inputs{values[step.a], values[step.b]};
+            // Composing across a structure boundary could discard
+            // columns needed to select the single transfer.
+            values.push_back(permute_lanes(f, target, {bits, fp, {step.mask.data(), n}}, inputs, append, !structure));
+        }
         std::vector<ValueId> result;
-        for (const auto& pieces : plan.outputs) {
-            std::optional<ValueId> combined;
-            for (const auto& p : pieces) {
-                auto x = inputs[p.source];
-                if (type != packed) x = b.cast(body, type, CastOperation::Reinterpret, x);
-                if (!p.identity) {
-                    ManagedValue v;
-                    v.kind = ValueKind::Intrinsic;
-                    v.type = type;
-                    v.intrinsic = IntrinsicOperation::ShuffleBytes;
-                    v.operands = {x, literal(p.indices, type)};
-                    x = b.append(body, std::move(v));
-                }
-                combined = combined ? b.binary(body, type, BinaryOperation::BitOr, *combined, x) : x;
-            }
-            result.push_back(type == packed ? *combined : b.cast(body, packed, CastOperation::Reinterpret, *combined));
-        }
+        for (unsigned i = 0; i < fields; ++i) result.push_back(values[outputs[i]]);
         return result;
     }
 };

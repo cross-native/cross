@@ -1377,7 +1377,7 @@ auto find_contractions(const machine::Function& function, Opcode add, Opcode mul
 }
 
 struct PermutationWord {
-    enum Form { Unary, Binary, Immediate };
+    enum Form { Unary, Binary, Immediate, Shift };
     Opcode opcode;
     Form form;
 };
@@ -1896,6 +1896,12 @@ public:
             auto dest = resident(target, bits).value_or(xmm(2, bits));
             if (word.form == PermutationWord::Unary) {
                 form(word.opcode, {imm(control.value), r(src)}, r(dest));
+            } else if (word.form == PermutationWord::Shift) {
+                if (avx()) form(word.opcode, {imm(control.value), r(src)}, r(dest));
+                else {
+                    move(Op::SimdMovaps, src, dest);
+                    form(word.opcode, {imm(control.value)}, r(dest), true);
+                }
             } else {
                 const auto other = load_vector(value_.uses[1], 1, 0, bits);
                 const auto immediate = word.form == PermutationWord::Immediate;
@@ -10916,6 +10922,11 @@ private:
         return add;
     }
 
+    // A mask has the same value in all unrolled copies. Share its
+    // definition in the block so loop motion sees just one candidate.
+    using LiteralKey = std::pair<unsigned, std::array<std::uint8_t, 32>>;
+    std::map<LiteralKey, machine::Register> shuffle_literals_;
+
     machine::Instruction lower_permutation(const mir::ManagedValue& value,
                                            std::vector<machine::Instruction>& before) {
         using I = x86_64::Instruction;
@@ -10957,38 +10968,41 @@ private:
         for (const auto& step : plan->steps) {
             const bool last = &step == &plan->steps.back();
             const auto op = static_cast<I>(step.instruction.value);
-            auto inst = target_instruction(op == I::Pshufb ? Opcode::VshuffleBytes :
+            const bool byte_mask = op == I::Pshufb || op == I::Vpshufb;
+            auto inst = target_instruction(byte_mask ? Opcode::VshuffleBytes :
                                            op == I::Por ? Opcode::Vor : Opcode::VpermuteLanes, value.location);
             const auto result = last ? out : temp();
             inst.defs = {result};
             inst.uses = {regs[step.left]};
-            if (op == I::Pshufb) {
-                const auto indices = temp();
-                auto mask_load = target_instruction(Opcode::Vconstant, value.location);
-                mask_load.defs = {indices};
-                for (auto index : permutation_bytes(query, step.left))
-                    mask_load.operands.push_back(immediate_operand(index, 0, machine::i8));
-                mask_load.operands.push_back(immediate_operand(8, 16, machine::i128));
-                before.push_back(std::move(mask_load));
-                inst.uses.push_back(indices);
-                if (!subtarget_.has_feature(Feature::Avx)) append_fixed_clobber(inst, "xmm2", machine::i128);
-            } else if (op == I::Vpermd) {
-                const auto indices = temp();
-                auto mask_load = target_instruction(Opcode::Vconstant, value.location);
-                mask_load.defs = {indices};
-                const auto bytes = query.element_bits / 8;
-                for (unsigned i = 0; i < 32; i += 4) {
-                    const auto dword = ((query.lanes[i / bytes] % query.count()) * bytes + i % bytes) / 4;
-                    mask_load.operands.push_back(immediate_operand(dword, 0, machine::i32));
+            if (byte_mask || op == I::Vpermd) {
+                auto bytes = permutation_bytes<32>(query, step.left);
+                if (!byte_mask) {
+                    // VPERMD takes one little-endian dword per lane.
+                    for (unsigned i = 0; i < bytes.size(); ++i)
+                        bytes[i] = i % 4 ? 0 : bytes[i] / 4;
                 }
-                mask_load.operands.push_back(immediate_operand(32, 8, machine::i128));
-                before.push_back(std::move(mask_load));
-                inst.uses = {indices, regs[step.left]};
-            } else if (op == I::Por || permutation_word(step.instruction).form != PermutationWord::Unary) {
+                const LiteralKey key{query.bits(), bytes};
+                auto found = shuffle_literals_.find(key);
+                if (found == shuffle_literals_.end()) {
+                    auto literal = target_instruction(Opcode::Vconstant, value.location);
+                    literal.defs = {temp()};
+                    for (unsigned i = 0; i < query.bits() / 8; ++i)
+                        literal.operands.push_back(immediate_operand(bytes[i], 0, machine::i8));
+                    literal.operands.push_back(immediate_operand(8, query.bits() / 8, machine::i128));
+                    found = shuffle_literals_.emplace(key, literal.defs.front()).first;
+                    before.push_back(std::move(literal));
+                }
+                const auto indices = found->second;
+                if (byte_mask) {
+                    inst.uses.push_back(indices);
+                    if (!subtarget_.has_feature(Feature::Avx)) append_fixed_clobber(inst, "xmm2", machine::i128);
+                } else inst.uses = {indices, regs[step.left]};
+            } else if (op == I::Por || (permutation_word(step.instruction).form != PermutationWord::Unary &&
+                                      permutation_word(step.instruction).form != PermutationWord::Shift)) {
                 inst.uses.push_back(regs[step.right]);
             }
             for (auto input : inst.uses) inst.operands.push_back(register_operand(input));
-            if (op != I::Pshufb && op != I::Por)
+            if (!byte_mask && op != I::Por)
                 inst.operands.push_back(immediate_operand(step.immediate, step.instruction.value, machine::i128));
             inst.operands.push_back(vector_metadata(value.type));
             if (last) return inst;
@@ -11766,8 +11780,7 @@ private:
         }
         if (value.kind == ValueKind::Intrinsic && mir::packed_integer_intrinsic(value.intrinsic)) {
             using I = mir::IntrinsicOperation;
-            const auto op = value.intrinsic == I::ShuffleBytes ? Opcode::VshuffleBytes :
-                            value.intrinsic == I::ByteSum ? Opcode::VsumBytes :
+            const auto op = value.intrinsic == I::ByteSum ? Opcode::VsumBytes :
                             value.intrinsic == I::ByteDistanceSum ? Opcode::Vsad :
                             value.intrinsic == I::EqualByteCount ? Opcode::VcountBytes :
                             value.intrinsic == I::SignedPairProducts ? Opcode::VdotPairs :
@@ -11777,8 +11790,7 @@ private:
             auto instruction = target_instruction(op, value.location);
             if (op == Opcode::VsumBytes || op == Opcode::VcountBytes)
                 append_fixed_clobber(instruction, "xmm1", machine::i128);
-            if (op == Opcode::VabsDiff || op == Opcode::Vfraction || op == Opcode::VcountBytes ||
-                (op == Opcode::VshuffleBytes && !subtarget_.has_feature(Feature::Avx)))
+            if (op == Opcode::VabsDiff || op == Opcode::Vfraction || op == Opcode::VcountBytes)
                 append_fixed_clobber(instruction, "xmm2", machine::i128);
             for (auto id : value.operands) {
                 const auto input = reg(id);
@@ -12700,6 +12712,7 @@ private:
             for (const auto successor : block.terminator.successors) {
                 target.successors.push_back({successor.value});
             }
+            shuffle_literals_.clear();
             if (debug_selection_) debug_selection_->begin_block(block, target);
             // The instructions selected for a value, which the next value
             // or the terminator follows.
@@ -19813,9 +19826,13 @@ private:
             }
         }
         std::vector<bool> kept_read(current_.virtual_registers.size());
+        std::unordered_set<unsigned> indices;
         for (const auto& block : current_.blocks) {
             for (const auto& value : block.instructions) {
                 if (phi(value)) continue;
+                if (value.opcode == Opcode::VshuffleBytes || value.opcode == Opcode::VpermuteLanes)
+                    for (auto input : value.uses)
+                        if (input.kind == machine::RegisterKind::Virtual) indices.insert(input.id);
                 const auto overwritten = overwritten_sources(value);
                 for (const auto& use : value.uses) {
                     if (use.kind != machine::RegisterKind::Virtual ||
@@ -19830,6 +19847,9 @@ private:
         }
         native::LoopConstantPolicy policy;
         policy.is_constant = [&](const machine::Instruction& value) {
+            if (value.opcode == Opcode::Vconstant && value.defs.size() == 1 &&
+                options_.optimize_for == OptimizationGoal::Speed && indices.contains(value.defs.front().id))
+                return true;
             return (value.opcode == Opcode::Constant || value.opcode == Opcode::ScalarClearFloat) &&
                    value.defs.size() == 1 && value.defs.front().mode.bits <= 64 && value.clobbers.empty() &&
                    value.defs.front().kind == machine::RegisterKind::Virtual &&

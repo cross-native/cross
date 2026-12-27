@@ -32,8 +32,9 @@ struct PermutationChoice {
 
 // Table lookups and byte shuffles use the same little-endian byte numbering.
 // Bytes contributed by the other source are zero so the results can be ORed.
-inline std::array<std::uint8_t, 16> permutation_bytes(const LanePermutation& q, unsigned source) {
-    std::array<std::uint8_t, 16> mask{};
+template<unsigned Bytes = 16>
+inline std::array<std::uint8_t, Bytes> permutation_bytes(const LanePermutation& q, unsigned source) {
+    std::array<std::uint8_t, Bytes> mask{};
     const auto bytes = q.element_bits / 8;
     for (unsigned i = 0; i < q.count(); ++i)
         for (unsigned j = 0; j < bytes; ++j)

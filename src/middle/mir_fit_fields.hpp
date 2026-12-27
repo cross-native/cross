@@ -50,8 +50,8 @@ void mir_fields(Archive& archive, T&& node) {
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue::RareMembers>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [patch_sink, patch_initial_address, patch_id] = node;
-    archive(patch_sink, patch_initial_address, patch_id);
+    auto&& [patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24] = node;
+    archive(patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedEffect>
 void mir_fields(Archive& archive, T&& node) {

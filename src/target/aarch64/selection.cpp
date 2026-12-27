@@ -179,7 +179,8 @@ private:
     void complete() override { expand_atomics(result_.function, subtarget_, options_, *abi_, diagnostics_); }
 
     bool absorbed(mir::ValueId id) const override {
-        return fused_.contains(id.value) || folded_.contains(id.value) || load_extensions_.contains(id.value) ||
+        return structure_members_.contains(id.value) || fused_.contains(id.value) || folded_.contains(id.value) ||
+               load_extensions_.contains(id.value) ||
                chained_.contains(id.value) || reduced_.contains(id.value) || carried_.contains(id.value);
     }
 
@@ -755,7 +756,205 @@ private:
         return WideningProduct{left.operands[0], right.operands[0], left.cast == mir::CastOperation::SignExtend};
     }
 
+    struct Structure {
+        mir::ValueId pointer;
+        VectorShape shape;
+        bool store;
+        unsigned start;
+        std::vector<mir::ValueId> columns;
+    };
+    std::unordered_map<unsigned, Structure> structures_;
+    std::unordered_set<unsigned> structure_members_;
+    std::vector<unsigned> tuple_registers_;
+    std::unordered_map<unsigned, std::pair<unsigned, unsigned>> store_tuples_;
+    unsigned next_tuple_{};
+
+    // Prove the layout again at the last consumer of MIR. The hint is
+    // neither an alias promise nor a reference to any other SSA value.
+    // In particular CSE can have shared a row or a partial transpose.
+    void structure(std::span<const mir::ValueId> block) {
+        using K = mir::ValueKind;
+        using Id = mir::ValueId;
+        const auto& first = value(block.front());
+        const unsigned n = first.rare->interleave;
+        const bool store = first.kind == K::PointerStore;
+        if (!accesses_ || n < 2 || n > 4 || (!store && first.kind != K::PointerLoad)) return;
+        const auto shape = shape_of(store ? first.operands[1] : first.id);
+        if (!shape) return;
+        const unsigned lanes = shape->lanes, bytes = shape->bits / 8;
+        const auto base = accesses_->decompose(first.operands[0]);
+        std::vector<Id> rows;
+        unsigned position = 0;
+        while (rows.size() < n) {
+            if (position == block.size()) return;
+            const auto& item = value(block[position++]);
+            if (item.kind != first.kind) {
+                if (item.effect_input || item.effect_output ||
+                    mir::traps_where_speculated(item, *source_, hir_, options_.floating_environment)) return;
+                continue;
+            }
+            if (item.is_volatile_access || item.partial_update_read || item.bit_field_region || item.lane_access ||
+                item.access_offset.value_or(0) || item.rare->patch_sink || absorbed(item.id)) return;
+            const auto id = store ? item.operands[1] : item.id;
+            if (value(id).type != value(store ? first.operands[1] : first.id).type) return;
+            const auto addr = accesses_->decompose(item.operands[0]);
+            if (addr.base != base.base || addr.id != base.id || addr.index != base.index || addr.scale != base.scale ||
+                std::uint64_t(addr.offset) - std::uint64_t(base.offset) != rows.size() * bytes) return;
+            rows.push_back(item.id);
+        }
+        // For a load, find the first permutation producing each column.
+        // For a store, start at the rows and recover the source columns.
+        // Trace each lane through at most the two butterfly levels.
+        std::vector<Id> columns(n);
+        std::vector<Id> inner;
+        const auto trace = [&](Id id, unsigned lane, unsigned depth = 2) {
+            for (unsigned level = 0; level < depth && mir::is_permutation(value(id)); ++level) {
+                const auto& op = value(id);
+                const auto index = mir::permutation_mask(op)[lane];
+                id = op.operands[index / lanes];
+                lane = index % lanes;
+            }
+            return std::pair{id, lane};
+        };
+        if (store) {
+            // A triple can take a column directly in one row and
+            // through an intermediate permutation in another. Stop
+            // at the common column even if it too is a permutation.
+            for (unsigned k = 0; k < n; ++k) {
+                bool match = false;
+                for (unsigned depth : {1U, 2U}) {
+                    const auto [id, lane] = trace(value(rows[k / lanes]).operands[1], k % lanes, depth);
+                    if (lane || absorbed(id)) continue;
+                    match = true;
+                    for (unsigned i = k + n; i < n * lanes && match; i += n) {
+                        const auto op = value(rows[i / lanes]).operands[1];
+                        const auto want = std::pair{id, i / n};
+                        match = trace(op, i % lanes, 1) == want || trace(op, i % lanes) == want;
+                    }
+                    if (match) {
+                        columns[k] = id;
+                        break;
+                    }
+                }
+                if (!match) return;
+            }
+        } else {
+            unsigned found = 0;
+            for (; found < n; ++position) {
+                if (position == block.size()) return;
+                const auto id = block[position];
+                if (!mir::is_permutation(value(id)) || value(id).type != first.type || absorbed(id)) return;
+                const auto [root, lane] = trace(id, 0);
+                const auto reg = std::ranges::find(rows, root);
+                if (reg == rows.end()) return;
+                const auto k = static_cast<unsigned>(reg - rows.begin()) * lanes + lane;
+                if (k >= n || columns[k] != Id{}) continue;
+                bool match = true;
+                for (unsigned i = 1; i < lanes; ++i) {
+                    const auto index = i * n + k;
+                    match &= trace(id, i) == std::pair{rows[index / lanes], index % lanes};
+                }
+                if (match) {
+                    columns[k] = id;
+                    ++found;
+                }
+            }
+        }
+        // Account for every use of each eliminated load or permutation.
+        const auto& leaves = store ? columns : rows;
+        for (auto id : store ? rows : columns) {
+            const auto op = store ? value(id).operands[1] : id;
+            if (!mir::is_permutation(value(op))) return;
+            inner.push_back(op);
+            for (auto input : value(op).operands)
+                if (std::ranges::find(leaves, input) == leaves.end()) inner.push_back(input);
+        }
+        std::ranges::sort(inner, {}, &Id::value);
+        inner.erase(std::unique(inner.begin(), inner.end()), inner.end());
+        for (auto id : inner)
+            if (!mir::is_permutation(value(id)) || absorbed(id)) return;
+        const auto local = [&](Id id) {
+            unsigned uses = 0;
+            for (auto op : inner)
+                for (auto input : value(op).operands) uses += input == id;
+            if (store)
+                for (auto row : rows) uses += value(row).operands[1] == id;
+            return uses == uses_[id.value];
+        };
+        if (!store) for (auto row : rows) if (!local(row)) return;
+        for (auto id : inner)
+            if ((store || std::ranges::find(columns, id) == columns.end()) && !local(id)) return;
+
+        if (tuple_registers_.empty()) {
+            const auto file = register_file(*abi_);
+            for (auto color : file.classes[1].order)
+                if (file.available(color)) tuple_registers_.push_back(color.first);
+        }
+        // Use disjoint runs where possible. A hole in the available
+        // palette (for instance -ffixed-v17) breaks a run.
+        unsigned start = 0;
+        const auto size = static_cast<unsigned>(tuple_registers_.size());
+        for (unsigned j = 0; j < size; ++j) {
+            const auto k = (next_tuple_ + j) % size;
+            if (k + n > size || tuple_registers_[k + n - 1] != tuple_registers_[k] + n - 1) continue;
+            start = tuple_registers_[k];
+            next_tuple_ = k + n;
+            break;
+        }
+        if (!start) return;
+        // Discovery runs backwards. Reusing the store tuple preserves
+        // fields that do not move in a direct reordering.
+        if (store) {
+            for (auto id : columns) store_tuples_[id.value] = {start, n};
+        } else if (const auto it = store_tuples_.find(columns.front().value); it != store_tuples_.end() &&
+                   it->second.second == n &&
+                   std::ranges::all_of(columns, [&](auto id) {
+                       const auto other = store_tuples_.find(id.value);
+                       return other != store_tuples_.end() && other->second == it->second;
+                   })) {
+            start = it->second.first;
+        }
+        const auto at = store ? rows.back() : rows.front();
+        // The column definitions are emitted with the first access. They
+        // still have registers and are not folded operands of their users.
+        for (auto id : inner) structure_members_.insert(id.value);
+        for (auto id : rows) if (id != at) structure_members_.insert(id.value);
+        structures_.emplace(at.value, Structure{first.operands[0], *shape, store, start, std::move(columns)});
+    }
+
+    void lower_structure(const Structure& group) {
+        const auto n = static_cast<unsigned>(group.columns.size());
+        const auto& shape = group.shape;
+        const auto base = address_register(address_of(group.pointer, shape.bits / 8));
+        auto insn = target(group.store ? Opcode::VectorStoreStructure : Opcode::VectorLoadStructure);
+        insn.operands = {register_operand(base), immediate_operand(shape.arrangement())};
+        insn.uses = {base};
+        insn.may_store = group.store;
+        insn.may_load = !group.store;
+        // The access covers more than the original instruction's alias tag.
+        insn.has_side_effects = true;
+        const auto start = group.start;
+        for (unsigned i = 0; i < n; ++i) {
+            const auto fixed = native::hard_register(start + i, shape.bits);
+            if (group.store) {
+                copy(fixed, reg(group.columns[i]));
+                insn.uses.push_back(fixed);
+            } else {
+                insn.defs.push_back(fixed);
+            }
+        }
+        emit(std::move(insn));
+        if (!group.store)
+            for (unsigned i = 0; i < n; ++i)
+                copy(reg(group.columns[i]), native::hard_register(start + i, shape.bits));
+    }
+
     void find_folds() {
+        structures_.clear();
+        structure_members_.clear();
+        tuple_registers_.clear();
+        store_tuples_.clear();
+        next_tuple_ = 0;
         folded_.clear();
         halfword_reversals_.clear();
         fields_.clear();
@@ -767,6 +966,9 @@ private:
             for (auto at = block.values.rbegin(); at != block.values.rend(); ++at) {
                 if (carry_steps_.suppressed.contains(at->value) || carry_steps_.steps.contains(at->value)) continue;
                 const auto& item = value(*at);
+                if (item.rare->interleave)
+                    structure(std::span(block.values).subspan(static_cast<std::size_t>(at.base() - block.values.begin() - 1)));
+                if (structure_members_.contains(item.id.value)) continue;
                 if (widening_product(item)) {
                     for (const auto operand : item.operands)
                         if (foldable(operand, item)) folded_.insert(operand.value);
@@ -1393,6 +1595,10 @@ private:
     // --- Values ---
 
     bool lower_combined(const mir::ManagedValue& item) override {
+        if (const auto it = structures_.find(item.id.value); it != structures_.end()) {
+            lower_structure(it->second);
+            return true;
+        }
         if (const auto it = fields_.find(item.id.value); it != fields_.end()) {
             const auto& f = it->second;
             if (f.opcode == Opcode::AndImmediate) define(f.opcode, reg(item.id), {reg(f.source)}, {f.mask});
@@ -3184,11 +3390,6 @@ private:
             if (mir::is_permutation(item)) return lower_permutation(item);
             if (mir::packed_integer_intrinsic(item.intrinsic)) {
                 using I = mir::IntrinsicOperation;
-                if (item.intrinsic == I::ShuffleBytes) {
-                    define(Opcode::VectorTbl, reg(item.id), {reg(item.operands[0]), reg(item.operands[1])},
-                           {shape_of(item.id)->arrangement()});
-                    return;
-                }
                 if (item.intrinsic == I::ByteSum || item.intrinsic == I::ByteDistanceSum ||
                     item.intrinsic == I::EqualByteCount) {
                     const auto bytes = VectorShape{128, 8, 16}.arrangement();

@@ -906,7 +906,7 @@ enum class CostedVectorOperation {
     // Partial reductions. Only the sum of all result lanes modulo
     // 2^32 is defined. A target may partition the inputs differently.
     ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,
-    MaskedStore, ShuffleBytes,
+    MaskedStore,
     SignExtendHalfWidth,
     ZeroExtendHalfWidth,
     WideningMultiply,
@@ -916,8 +916,6 @@ enum class CostedVectorOperation {
     FloatToSignedInteger,
     FloatToUnsignedInteger,
     PackSignedToFloat,
-    DeinterleaveTwo,
-    DeinterleaveFour,
     BroadcastWord,
     SplicePrevious,
     PackBytePairs,
@@ -1001,6 +999,12 @@ struct RegisterPressureModel {
     RegisterPressureBank floating;
 };
 
+// Issue work for the same complete rows using a structure instruction
+// or ordinary transfers. Ordinary excludes the transpose itself.
+struct InterleavedAccessCost {
+    unsigned structure{}, ordinary{};
+};
+
 struct TargetCostModel {
     using IntegerConstantMaterializationCost =
         unsigned (*)(const Subtarget&, const IntegerConstantCostQuery&);
@@ -1043,6 +1047,8 @@ struct TargetCostModel {
     std::optional<unsigned> (*ordered_extremum_cost)(unsigned bits){};
     VectorOperationInstructions vector_operation{};
     std::optional<PermutationRecipe> (*lane_permutation)(const Subtarget&, const LanePermutation&){};
+    InterleavedAccessCost (*interleaved_access)(const Subtarget&, const CompilerOptions&,
+                                                const MemoryAccessCostQuery&, unsigned fields, unsigned lane_bytes){};
     // Allocation colors and emitter headroom for MIR loop profitability.
     RegisterPressureModel (*register_pressure)(
         const Subtarget&, const CompilerOptions&,

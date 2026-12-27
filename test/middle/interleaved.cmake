@@ -6,7 +6,7 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 set(root "${OUTPUT}")
 if(ARCH STREQUAL "aarch64")
     set(target -target aarch64-none-elf)
-    set(sum "fadd v[0-9]+[.]2s")
+    set(sum "fadd v[0-9]+[.][24]s")
     set(convert "scvtf v[0-9]+[.]4s")
 else()
     set(target -target x86_64-unknown-linux-gnu -march=${ARCH})
@@ -25,8 +25,8 @@ if(ARCH STREQUAL "aarch64")
 cpu "slow-transpose" {
     architecture = "aarch64";
     inherits = "generic";
-    instruction "uzp1" { latency = 1024; }
-    instruction "uzp2" { latency = 1024; }
+    instruction "uzp1" { issue = 1024; }
+    instruction "uzp2" { issue = 1024; }
 }
 ]=])
 endif()
@@ -61,10 +61,13 @@ foreach(mode IN LISTS modes)
             if(ARCH STREQUAL "aarch64")
                 if(mode STREQUAL "packed" OR mode STREQUAL "pairs")
                     set(n 4)
+                    set(op uzp)
                     if(mode STREQUAL "pairs")
+                        # With two lanes ZIP and UZP are the same permutation.
                         set(n 2)
+                        set(op "(zip|uzp)")
                     endif()
-                    if(NOT body MATCHES "uzp1 v[0-9]+[.]${n}s" OR NOT body MATCHES "uzp2 v[0-9]+[.]${n}s"
+                    if(NOT body MATCHES "${op}1 v[0-9]+[.]${n}s" OR NOT body MATCHES "${op}2 v[0-9]+[.]${n}s"
                        OR NOT body MATCHES "str x" OR body MATCHES "strb ")
                         message(FATAL_ERROR "expected packed byte records in ${mode}")
                     endif()

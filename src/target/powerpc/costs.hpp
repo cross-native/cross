@@ -62,8 +62,6 @@ inline std::vector<InstructionCostId> vector_operation(const Subtarget& target, 
     case O::ExtractOrdered: return {cost("ps_merge11")};
     case O::AddOrdered: return {cost("fadds"), cost("ps_sum0")};
     case O::SelectNonnegative: return {cost("ps_sel")};
-    case O::DeinterleaveTwo: return {cost("ps_merge00"), cost("ps_merge11")};
-    case O::DeinterleaveFour: return std::vector<InstructionCostId>(4, cost("ps_merge00"));
     default: return {};
     }
 }

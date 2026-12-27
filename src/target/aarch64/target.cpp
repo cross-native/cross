@@ -198,7 +198,11 @@ const InstructionModel instruction_model{
 #include "target/aarch64/instructions.def"
 #undef X
     },
-    {"sdiv/w", "sdiv/x", "udiv/w", "udiv/x", "tbl/q"},
+    {"sdiv/w", "sdiv/x", "udiv/w", "udiv/x", "tbl/q",
+     "ld2/d", "ld3/d", "ld4/d", "st2/d", "st3/d", "st4/d",
+     "ld2/q", "ld3/q", "ld4/q", "st2/q", "st3/q", "st4/q",
+     "ld2/2d", "ld3/2d", "ld4/2d", "st2/2d", "st3/2d", "st4/2d",
+     "ldp/d", "ldp/q", "stp/d", "stp/q"},
 };
 
 TargetInfo make_target() {
@@ -252,6 +256,7 @@ TargetInfo make_target() {
     result.cost_model.multiply_subtract = aarch64::Instruction::Msub;
     result.cost_model.vector_operation = &aarch64::vector_operation_instructions;
     result.cost_model.lane_permutation = &aarch64::lane_permutation;
+    result.cost_model.interleaved_access = &aarch64::interleaved_access;
     result.cost_model.memory_access = &aarch64::memory_access_instructions;
     result.cost_model.floating_copy_access = [](const Subtarget& subtarget, unsigned bytes, unsigned) {
         return subtarget.has_feature("fp") && (bytes == 4 || bytes == 8) ? 1U : 0U;

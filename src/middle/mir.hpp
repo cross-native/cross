@@ -214,14 +214,12 @@ enum class IntrinsicOperation : std::uint8_t {
     SignedFractionalMultiply,
     SignedAbsoluteDifference,
     UnsignedAbsoluteDifference,
-    // Each index selects a byte of a 16-byte table, or 255 for zero.
-    ShuffleBytes,
     // Partial reductions. Only the sum of all result lanes modulo
     // 2^32 is defined. A target may partition the inputs differently.
     ByteSum, ByteDistanceSum, EqualByteCount, SignedPairProducts,
     MaskedStore,
     // One or two vectors of the result type. Byte i of integer:integer_high
-    // (low bytes first) selects lane i from the concatenated operands.
+    // followed by rare->lanes16/24 (low bytes first) selects lane i from the concatenated operands.
     PermuteLanes,
 };
 [[nodiscard]] inline bool packed_integer_intrinsic(IntrinsicOperation operation) {
@@ -339,6 +337,11 @@ struct ManagedValue {
         // One physical cell per source identity/concrete owner; copied uses can
         // have separate SSA values/control paths but must agree on cell metadata.
         std::uint32_t patch_id{};
+        // Selection hint on the first contiguous access. Each load,
+        // permutation and store retains its ordinary, independent meaning.
+        unsigned interleave{};
+        // The upper sixteen indices of a byte permutation on 256 bits.
+        std::uint64_t lanes16{}, lanes24{};
     };
 
     // For a native record call, the number of ABI result pieces captured

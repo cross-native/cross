@@ -107,8 +107,6 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
             (query.vector_bits != 128 && query.vector_bits != 256)) return {};
         return {subtarget.has_feature(Feature::Avx) ? I::Vaddsubps : I::Addsubps};
     }
-    if (query.operation == O::ShuffleBytes && query.vector_bits == 128 &&
-        subtarget.has_feature(Feature::Ssse3)) return {I::Pshufb};
     if (query.operation == O::MaskedStore) {
         if (!subtarget.has_feature(Feature::Avx) ||
             (query.vector_bits != 128 && query.vector_bits != 256)) return {};
@@ -180,13 +178,6 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         }
         if (query.floating && query.operation == O::PackSignedToFloat)
             return {I::Movd, I::Movd, I::Punpckldq, I::Movd, I::Movd, I::Punpckldq, I::Punpcklqdq, I::Cvtdq2ps};
-        if (query.operation == O::DeinterleaveTwo || query.operation == O::DeinterleaveFour) {
-            const auto pairs = query.operation == O::DeinterleaveTwo ? 1U : 4U;
-            const bool avx = subtarget.has_feature(Feature::Avx);
-            std::vector<InstructionCostId> cost(2 * pairs, avx ? I::Vshufps : I::Shufps);
-            if (!avx) cost.insert(cost.end(), pairs, I::Movdqa);
-            return cost;
-        }
     }
     using Extension = VectorOperationCostQuery::Extension;
     if (query.operation == O::Multiply && !query.floating && query.element_bits == 64 &&

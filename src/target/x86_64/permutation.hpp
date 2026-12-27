@@ -133,6 +133,57 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
                    (i / half) * half + (i % half + start) % half;
         })) choice.offer({{vex ? I::Vpalignr : I::Palignr, last, first, start * bytes}});
 
+    if (!wide && !vex && bytes == 1 && single && !target.has_feature(Feature::Ssse3)) {
+        // Reverse words and then swap adjacent bytes. The other common
+        // byte order exchanges the low bytes of adjacent words only.
+        if (matches([&](unsigned i) { return first * n + n - 1 - i; }))
+            choice.offer({{I::Pshufd, first, first, 0x1b}, {I::Pshuflw, 2, 2, 0xb1}, {I::Pshufhw, 3, 3, 0xb1},
+                          {I::Psllw, 4, 4, 8}, {I::Psrlw, 4, 4, 8}, {I::Por, 5, 6}});
+        if (matches([&](unsigned i) { return first * n + (i % 2 ? i : i ^ 2); }))
+            choice.offer({{I::Pshuflw, first, first, 0xb1}, {I::Pshufhw, 2, 2, 0xb1},
+                          {I::Psllw, 3, 3, 8}, {I::Psrlw, 4, 4, 8},
+                          {I::Psrlw, first, first, 8}, {I::Psllw, 6, 6, 8}, {I::Por, 5, 7}});
+    }
+    if ((!wide || avx2) && bytes <= 2 && !single) {
+        // Sign-extend the selected subword in place. Signed packing is
+        // then exact for every bit pattern. AVX2 packs within 128-bit
+        // halves, so exchange the middle two quadwords afterwards.
+        const auto left = bytes == 1 ? (vex ? I::Vpsllw : I::Psllw) : (vex ? I::Vpslld : I::Pslld);
+        const auto right = bytes == 1 ? (vex ? I::Vpsraw : I::Psraw) : (vex ? I::Vpsrad : I::Psrad);
+        const auto pack = bytes == 1 ? (vex ? I::Vpacksswb : I::Packsswb) : (vex ? I::Vpackssdw : I::Packssdw);
+        const unsigned shift = bytes * 8, odd = q.lanes[0] % 2;
+        if (matches([&](unsigned i) { return (i < n / 2 ? first : last) * n + (2 * i + odd) % n; })) {
+            std::array<PermutationStep, 6> steps;
+            unsigned used = 0;
+            const auto extract = [&](unsigned source) {
+                if (!odd) {
+                    steps[used] = {left, source, source, shift};
+                    source = 2 + used++;
+                }
+                steps[used] = {right, source, source, shift};
+                return 2 + used++;
+            };
+            const auto a = extract(first), b = extract(last);
+            steps[used++] = {pack, a, b};
+            if (wide) {
+                const auto packed = used + 1;
+                steps[used++] = {I::Vpermq, packed, packed, 0xd8};
+            }
+            choice.offer(std::span(steps).first(used));
+        }
+    }
+    if (wide && avx2 && single) {
+        const auto flip = (q.lanes.front() % n) / half;
+        if (matches([&](unsigned i) {
+                return first * n + (i / half ^ flip) * half + q.lanes[i] % half;
+            })) {
+            // The literal is applied before exchanging the two halves.
+            if (!flip) choice.offer({{I::Vpshufb, first}}, 1);
+            else if (matches([&](unsigned i) {
+                         return first * n + (i / half ^ 1) * half + q.lanes[i % half] % half;
+                     })) choice.offer({{I::Vpshufb, first}, {I::Vpermq, 2, 2, 0x4e}}, 1);
+        }
+    }
     if (!wide && target.has_feature(Feature::Ssse3)) {
         if (single) choice.offer({{I::Pshufb, first}}, 1);
         else choice.offer({{I::Pshufb, 0}, {I::Pshufb, 1}, {I::Por, 2, 3}}, 2);

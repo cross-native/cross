@@ -1014,12 +1014,26 @@ X(VectorMls, "mls",
   "rd:v8h, rn:v8h, rm:v8h | reads=rd,rn,rm writes=rd",
   "rd:v2s, rn:v2s, rm:v2s | reads=rd,rn,rm writes=rd",
   "rd:v4s, rn:v4s, rm:v4s | reads=rd,rn,rm writes=rd")
-X(VectorLd2, "ld2",
-  "rt:list_v2s_2, address:mem_base | reads=memory writes=rt")
-X(VectorLd3, "ld3",
-  "rt:list_v2s_3, address:mem_base | reads=memory writes=rt")
-X(VectorLd4, "ld4",
-  "rt:list_v2s_4, address:mem_base | reads=memory writes=rt")
+// Structure transfers with a full vector per field.
+#define STRUCTURE_VIEW(view, n, bytes, base, post) \
+    "rt:list_v" #view "_" #n ", address:mem_base | " base, \
+    "rt:list_v" #view "_" #n ", address:mem_post_struct" #bytes " | " post
+#define STRUCTURE_FORMS(n, d, q, base, post) \
+    STRUCTURE_VIEW(8b, n, d, base, post), STRUCTURE_VIEW(16b, n, q, base, post), \
+    STRUCTURE_VIEW(4h, n, d, base, post), STRUCTURE_VIEW(8h, n, q, base, post), \
+    STRUCTURE_VIEW(2s, n, d, base, post), STRUCTURE_VIEW(4s, n, q, base, post), \
+    STRUCTURE_VIEW(2d, n, q, base, post)
+#define STRUCTURE(n, d, q) \
+    X(VectorLd##n, "ld" #n, STRUCTURE_FORMS(n, d, q, "reads=memory writes=rt", \
+      "reads=memory,address.base writes=rt,address.base")) \
+    X(VectorSt##n, "st" #n, STRUCTURE_FORMS(n, d, q, "reads=rt,memory writes=memory", \
+      "reads=rt,memory,address.base writes=memory,address.base"))
+STRUCTURE(2, 16, 32)
+STRUCTURE(3, 24, 48)
+STRUCTURE(4, 32, 64)
+#undef STRUCTURE
+#undef STRUCTURE_FORMS
+#undef STRUCTURE_VIEW
 X(VectorTbl, "tbl",
   "rd:v16b, rn:list_v16b, rm:v16b | reads=rn,rm writes=rd")
 X(VectorUzp1, "uzp1",

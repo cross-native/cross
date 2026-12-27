@@ -2423,6 +2423,22 @@ bool index_updates(machine::Function& function) {
                     auto& access = instructions[--end];
                     if (access.kind == machine::InstructionKind::Call) return false;
                     if (!touches(units, access, *base)) continue;
+                    // A structure has only one immediate post-index:
+                    // exactly the span of its register list. It cannot
+                    // compensate for offsets on other accesses.
+                    if (rebased.empty() && access.operands.size() == 2 &&
+                        (access.opcode == Opcode::VectorLoadStructure ||
+                         access.opcode == Opcode::VectorStoreStructure) && units(access.uses[0]) == base) {
+                        const bool load = access.opcode == Opcode::VectorLoadStructure;
+                        const auto count = load ? access.defs.size() : access.uses.size() - 1;
+                        const auto bytes = (load ? access.defs.front() : access.uses[1]).mode.bits / 8U;
+                        if (advance == static_cast<std::int64_t>(count * bytes)) {
+                            access.operands.emplace_back(add.operands[1]);
+                            access.defs.push_back(add.defs.front());
+                            found = true;
+                        }
+                        return false;
+                    }
                     const auto form = uses_base(access);
                     if (!form) return false;
                     if (writes_base(access, *form)) advance += signed_immediate(access.operands.back());

@@ -147,11 +147,11 @@ inline unsigned indexed_address_cost(const Subtarget&, std::uint64_t scale,
 }
 
 // index_updates can write back a signed nine-bit byte step on a scalar
-// transfer at the old (post-index) or new (pre-index) base.
+// or vector transfer at the old (post-index) or new (pre-index) base.
 inline bool address_writeback(const CompilerOptions& options, std::uint64_t bytes,
                               std::int64_t offset, std::int64_t step) {
     return options.peephole2 && options.register_allocation &&
-           bytes <= 8 && std::has_single_bit(bytes) && step >= -256 && step <= 255 &&
+           bytes <= 16 && std::has_single_bit(bytes) && step >= -256 && step <= 255 &&
            (offset == 0 || offset == step);
 }
 
@@ -180,6 +180,38 @@ inline unsigned memory_access_instructions(const Subtarget& subtarget, const Com
         return query.count / 2 + query.count % 2;
     }
     return query.count;
+}
+
+// A whole structure replaces all the vector transfers and the entire
+// transpose. Generic estimates are midway between the in-order and large
+// cores, rounded up. Either way the address is a bare base register.
+inline InterleavedAccessCost interleaved_access(const Subtarget& target, const CompilerOptions& options,
+                                                const MemoryAccessCostQuery& q, unsigned fields,
+                                                unsigned lane_bytes) {
+    using I = Instruction;
+    if (!options.machine_combine || !options.register_allocation || !options.peephole2 ||
+        !q.vector || (q.bytes != 8 && q.bytes != 16) || fields < 2 || fields > 4 ||
+        lane_bytes >= q.bytes || (resolved_bool(options, "m.strict-align") && q.alignment < lane_bytes))
+        return {};
+    constexpr I instructions[] = {I::VectorLd2, I::VectorLd3, I::VectorLd4, I::VectorSt2, I::VectorSt3, I::VectorSt4};
+    constexpr const char* names[] = {"ld2/d", "ld3/d", "ld4/d", "st2/d", "st3/d", "st4/d",
+                                     "ld2/q", "ld3/q", "ld4/q", "st2/q", "st3/q", "st4/q",
+                                     "ld2/2d", "ld3/2d", "ld4/2d", "st2/2d", "st3/2d", "st4/2d"};
+    const auto op = (q.store ? 3U : 0U) + fields - 2;
+    if (!target.has_instruction(instructions[op])) return {};
+    const auto index = (lane_bytes == 8 ? 12U : q.bytes == 16 ? 6U : 0U) + op;
+    const auto cost = find_instruction_cost(target.target(), names[index]);
+    // Count issue work on both sides. A pair of quadword transfers
+    // can occupy the load or store pipe for several cycles.
+    constexpr const char* pairs[] = {"ldp/d", "ldp/q", "stp/d", "stp/q"};
+    const auto pair = find_instruction_cost(target.target(), pairs[2 * q.store + (q.bytes == 16)]);
+    if (!cost || !pair) return {};
+    const auto rows = fields * q.count;
+    const auto issue = target.instruction_cost(*pair).issue;
+    const auto ordinary = resolved_bool(options, "m.strict-align") && q.alignment < q.bytes
+        ? fields * memory_access_instructions(target, options, q)
+        : rows / 2 * issue + (rows % 2) * ((issue + 1) / 2);
+    return {q.count * target.instruction_cost(*cost).issue, ordinary};
 }
 
 // Multiplication by one plus a power of two uses an immediate shift and
@@ -216,9 +248,6 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         !lanes || (query.floating && query.element_bits < 32)) {
         return {};
     }
-    // A Cortex-A57 splits a quadword table lookup into three operations.
-    if (query.operation == O::ShuffleBytes && query.vector_bits == 128)
-        return {I::VectorTbl, I::VectorTbl, I::VectorTbl};
     if (!query.floating && query.vector_bits == 128 && query.element_bits == 16) {
         switch (query.operation) {
         case O::BroadcastWord: return {I::VectorDup};
@@ -229,7 +258,6 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     }
     if (!query.floating && query.element_bits == 32) {
         switch (query.operation) {
-        case O::DeinterleaveTwo: return {I::VectorUzp1, I::VectorUzp2};
         case O::BroadcastWord: return {I::VectorDup};
         case O::ClampWordToByte:
             return {I::VectorSshr, I::VectorBic, I::VectorCmgt, I::VectorOrr, I::VectorAnd};
@@ -247,13 +275,6 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     if (query.floating && query.element_bits == 32) {
         if (query.operation == O::PackSignedToFloat && query.vector_bits == 128)
             return {I::VectorDup, I::VectorIns, I::VectorIns, I::VectorIns, I::VectorScvtf};
-        // Two records. Charge the row shuffle fallback even if allocation
-        // lets lane packing use a single structure load.
-        if (query.vector_bits == 64) {
-            if (query.operation == O::DeinterleaveTwo) return {I::VectorZip1, I::VectorExt};
-            if (query.operation == O::DeinterleaveFour)
-                return {I::VectorZip1, I::VectorExt, I::VectorZip2, I::VectorExt};
-        }
     }
     if (query.operation == O::WideningMultiply || query.operation == O::WideningMultiplyAdd ||
         query.operation == O::WideningMultiplySubtract) {

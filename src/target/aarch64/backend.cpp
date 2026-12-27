@@ -292,8 +292,10 @@ protected:
         // Keep structure results together near the start of the
         // volatile palette. Leave its first register to short-lived
         // temporaries, which get first pick in the allocator.
-        if (options.register_allocation && options.tree_slp_vectorize) {
+        if (options.register_allocation && (options.tree_slp_vectorize || options.tree_loop_vectorize)) {
             for (const auto& block : body.blocks) for (const auto& i : block.instructions) {
+                if (i.opcode == Opcode::VectorLoadStructure || i.opcode == Opcode::VectorStoreStructure)
+                    policy.track_fixed_operands = true;
                 if (i.opcode != Opcode::VectorLoadColumns) continue;
                 std::array<std::uint16_t, 4> run;
                 unsigned length = 0;
@@ -315,6 +317,21 @@ protected:
                     --priority;
                     length = 0;
                 }
+            }
+        }
+        if (policy.track_fixed_operands && !entity.naked) {
+            // Keep the transport copies of a consecutive tuple at their
+            // fixed endpoints. Give them priority over temporary results.
+            using K = machine::RegisterKind;
+            const auto prefer = [&](machine::Register v, machine::Register fixed) {
+                if (v.kind == K::Virtual && fixed.kind == K::Physical && vector_register(fixed.id))
+                    endpoints[v.id].push_back({static_cast<std::uint16_t>(fixed.id),
+                                               static_cast<unsigned>(file.classes[1].order.size())});
+            };
+            for (const auto& block : body.blocks) for (const auto& i : block.instructions) {
+                if (i.kind != machine::InstructionKind::Copy || i.defs.size() != 1 || i.uses.size() != 1) continue;
+                prefer(i.defs[0], i.uses[0]);
+                prefer(i.uses[0], i.defs[0]);
             }
         }
         if (!endpoints.empty())

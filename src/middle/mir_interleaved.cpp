@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_loop_shuffle.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -331,17 +332,10 @@ struct MapGroup {
         return result;
     }
 
-    ValueId unzip(ValueId a, ValueId c, unsigned odd) {
-        std::array<ValueId, 4> elements;
-        for (unsigned i = 0; i < lanes; ++i) {
-            ManagedValue extract;
-            extract.type = *module.type(packed).element;
-            extract.kind = K::ExtractElement;
-            const auto k = b.constant(at, *module.builtin(BuiltinType::Uptr), (2 * i + odd) % lanes);
-            extract.operands = {i < lanes / 2 ? a : c, k};
-            elements[i] = b.append(at, std::move(extract));
-        }
-        return pack(packed, elements);
+    std::vector<ValueId> columns(const detail::Transpose& layout, std::vector<ValueId> rows, bool fp) {
+        return layout.emit(b.function, target, 32, fp, lanes, std::move(rows), [&](ManagedValue v) {
+            return b.append(at, std::move(v));
+        });
     }
 
     // Require one read of every field. The packed footprint is then
@@ -352,11 +346,17 @@ struct MapGroup {
         const auto group = fields(addr);
         if (!group || (group->stride != 2 && group->stride != 4)) return false;
         const auto n = group->stride;
-        if (!price(n == 2 ? O::DeinterleaveTwo : O::DeinterleaveFour)) return false;
+        detail::Transpose layout;
+        if (!layout.plan(target, 32, true, lanes, n, false, {})) return false;
         const auto alignment = read.memory_alignment ? read.memory_alignment : 4;
         const auto cost = memory(lanes * 4, alignment, false, true);
         if (!cost) return false;
-        work += n * cost;
+        const auto price = target.target().cost_model.interleaved_access;
+        const auto tuple = price ? price(target, options, {lanes * 4, alignment, false, true}, n, 4)
+                                 : InterleavedAccessCost{};
+        const auto ordinary = (tuple.ordinary ? tuple.ordinary : n * cost) + layout.issue;
+        layout.structure = tuple.structure && tuple.structure <= ordinary;
+        work += layout.structure ? tuple.structure : ordinary;
         scalar += n * memory(4, alignment, false, false);
         std::array<ValueId, 4> members{};
         unsigned mask = 0;
@@ -375,51 +375,27 @@ struct MapGroup {
         if (mask != (1U << n) - 1) return false;
         const auto base = copy(addr, 0);
         if (!base) return false;
-        const auto load = [&](unsigned offset, bool row) {
+        std::vector<ValueId> rows;
+        for (unsigned k = 0; k < n; ++k) {
             auto address = *base;
-            if (offset) {
+            if (k) {
                 auto displaced = f.values[addr.value];
-                const auto delta = b.constant(at, *module.builtin(BuiltinType::Uptr), offset);
+                const auto delta = b.constant(at, *module.builtin(BuiltinType::Uptr), k * lanes);
                 displaced.operands = {address, delta};
                 address = b.append(at, std::move(displaced));
             }
-            if (row) {
-                read.type = packed;
-                address = b.cast(at, module.pointer_to(packed), CastOperation::Reinterpret, address);
-            }
+            read.type = packed;
             read.memory_alignment = std::min(4U, alignment);
-            read.operands = {address};
+            read.operands = {b.cast(at, module.pointer_to(packed), CastOperation::Reinterpret, address)};
             read.type_classes = 0;
             read.access_offset.reset();
             read.access_record.reset();
-            return b.operation(at, read, effect);
-        };
-        std::array<ValueId, 4> columns;
-        if (lanes == 2 && preferred_vector_bits(target, options, false, 32)) {
-            // Pairs expose complete structure loads to native lane packing.
-            for (unsigned k = 0; k < n; ++k) {
-                const auto low = load(k, false);
-                const auto high = load(k + n, false);
-                columns[k] = pack(packed, {low, high, {}, {}});
-            }
-        } else {
-            std::array<ValueId, 4> rows;
-            for (unsigned k = 0; k < n; ++k) rows[k] = load(k * lanes, true);
-            // Two pairs make one four-field record. Unzip corresponding
-            // halves of consecutive records, not the halves of one record.
-            if (n == 4 && lanes == 2) std::swap(rows[1], rows[2]);
-            for (unsigned k = 0; k < n; k += 2) {
-                columns[k] = unzip(rows[k], rows[k + 1], 0);
-                columns[k + 1] = unzip(rows[k], rows[k + 1], 1);
-            }
-            if (n == 4 && lanes == 4) {
-                rows = columns;
-                for (unsigned k = 0; k < 4; ++k)
-                    columns[k] = unzip(rows[k % 2], rows[k % 2 + 2], k / 2);
-            }
+            if (layout.structure) read.rare.edit().interleave = k ? 0 : n;
+            rows.push_back(b.operation(at, read, effect));
         }
+        const auto result = columns(layout, std::move(rows), true);
         for (unsigned k = 0; k < n; ++k) {
-            vectors.emplace(members[k].value, columns[k]);
+            vectors.emplace(members[k].value, result[k]);
             reads.insert(members[k].value);
         }
         return true;
@@ -778,8 +754,10 @@ struct WordGroup : MapGroup {
         work += fields * read;
         scalar += fields * memory(4, p.alignment, false, false);
         const auto type = f.values[p.input.value].type;
+        detail::Transpose layout;
+        if (lanes > 4 || !layout.plan(target, 32, false, lanes, lanes, false, {})) return false;
         for (unsigned base = 0; base < fields; base += lanes) {
-            std::array<ValueId, 4> rows;
+            std::vector<ValueId> rows(lanes);
             for (unsigned i = 0; i < lanes; ++i) {
                 ManagedValue addr;
                 addr.kind = K::IndexedAddress;
@@ -794,15 +772,8 @@ struct WordGroup : MapGroup {
                 load.operands = {b.cast(at, module.pointer_to(packed), CastOperation::Reinterpret, ptr)};
                 rows[i] = b.operation(at, std::move(load), effect);
             }
-            for (unsigned step = 1; step < lanes; step *= 2) {
-                const auto prev = rows;
-                for (unsigned i = 0; i < lanes; ++i) {
-                    if (i % (2 * step) >= step) continue;
-                    if (!charge(O::DeinterleaveTwo)) return false;
-                    rows[i] = unzip(prev[i], prev[i + step], 0);
-                    rows[i + step] = unzip(prev[i], prev[i + step], 1);
-                }
-            }
+            work += layout.issue;
+            rows = columns(layout, std::move(rows), false);
             for (unsigned i = 0; i < lanes; ++i)
                 vectors.emplace(plan.loads[base + i].value, rows[i]);
         }

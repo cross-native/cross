@@ -1363,7 +1363,6 @@ private:
             case mir::IntrinsicOperation::SignedPairProducts:
             case mir::IntrinsicOperation::MaskedStore:
             case mir::IntrinsicOperation::PermuteLanes:
-            case mir::IntrinsicOperation::ShuffleBytes:
             case mir::IntrinsicOperation::SignedAbsoluteDifference:
             case mir::IntrinsicOperation::UnsignedAbsoluteDifference:
             case mir::IntrinsicOperation::SelectNonnegative:
