@@ -903,9 +903,6 @@ bool verify_structure(const Function& function, Diagnostics& diagnostics) {
             }
         }
     }
-    if (const auto message = invalid_components(function); !message.empty()) {
-        ok = fail(diagnostics, function.location, message);
-    }
     if (function.frame.program) {
         for (const auto* instructions : {&function.frame.program->prologue,
                                          &function.frame.program->epilogue}) {
@@ -919,7 +916,10 @@ bool verify_structure(const Function& function, Diagnostics& diagnostics) {
 }
 
 bool verify(const Function& function, Diagnostics& diagnostics) {
-    const bool ok = verify_structure(function, diagnostics);
+    bool ok = verify_structure(function, diagnostics);
+    if (const auto message = invalid_components(function); !message.empty()) {
+        ok = fail(diagnostics, function.location, message);
+    }
     return verify_frame_program(function, diagnostics) && ok;
 }
 
