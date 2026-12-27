@@ -131,7 +131,12 @@ with tempfile.TemporaryDirectory(dir=work) as tmp:
         edited, _ = build(2, True, extra=flags_for_fit, assembly=True)
         warm, _ = build(8, True, extra=flags_for_fit, assembly=True)
         assert edited == warm == clean
-        assert disk_mir_hits() > 0
+        # The pass observer requires each intermediate function, so
+        # FunctionPassManager bypasses cached MIR while verifying.
+        if os.environ.get("CROSS_VERIFY_MIR") == "1":
+            assert disk_mir_hits() == 0
+        else:
+            assert disk_mir_hits() > 0
 
     # A different allocated clobber set invalidates the direct caller even
     # when its MIR, source coordinates and private interface stay the same.
