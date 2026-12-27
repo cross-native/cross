@@ -388,7 +388,7 @@ ahead of a load.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-ffast-math` | off | Allow reassociation and set `-ffinite-math-only -fno-signed-zeros -ffp-contract=fast`. The negative form resets all three. |
+| `-ffast-math` | off | Allow reassociation and approximate reciprocals, and set `-ffinite-math-only -fno-signed-zeros -ffp-contract=fast`. The negative form resets all three. |
 | `-ffinite-math-only` | off | Assume floating values are finite. Code that tests for infinities or NaNs can lose those tests. |
 | `-ffp-contract=MODE` off, on, fast | off | Allow a multiply and add to round once on hardware with fused operations. Only `fast` enables this optimization. `on` currently behaves like `off`. |
 | `-ffp-exception-behavior=MODE` ignore, maytrap, strict | ignore | Control motion and removal of operations that may raise an exception the profile traps. |
