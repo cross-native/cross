@@ -2433,6 +2433,8 @@ bool copy_rotating_phis(machine::Function& function,
                 next->second.kind != machine::RegisterKind::Virtual ||
                 rotated.id >= function.virtual_register_classes.size() ||
                 fed.id >= function.virtual_register_classes.size() ||
+                // A register copy cannot carry a memory object's contents.
+                function.virtual_register_classes[rotated.id] == machine::VirtualRegisterClass::Memory ||
                 function.virtual_register_classes[rotated.id] !=
                     function.virtual_register_classes[fed.id]) {
                 continue;

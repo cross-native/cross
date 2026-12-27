@@ -18548,6 +18548,8 @@ if(BUILD_TESTING)
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endfunction()
+    add_native_matrix_runtime(record_rotation record-rotation backend/native
+        "feature.register_allocation;feature.records;feature.optimization" O1 -fschedule-insns -fcheck-machine-writes)
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
