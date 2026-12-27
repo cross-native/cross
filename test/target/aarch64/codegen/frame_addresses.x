@@ -87,6 +87,16 @@
     return value;
 }
 
+// Both the entry and the loop need the same four-instruction multiplier.
+[[noinline, runtime_only]] global u64 mix_calls(in u32 count, in u64 hash) {
+    hash *= 0x5cb8765412349abdu64;
+    for (u32 i = 0u32; i < count; ++i) {
+        if (i == 17u32) hash ^= (u64)advance(i);
+        hash = (hash + advance(i)) * 0x5cb8765412349abdu64;
+    }
+    return hash;
+}
+
 global u32 test_main() {
     if (accumulate(0u32) != 71u32 || accumulate(10u32) != 115u32) return 1u32;
     if (choose(4u32) != 57u32 || choose(5u32) != 68u32) return 2u32;
@@ -94,5 +104,7 @@ global u32 test_main() {
     if (distant(4u32) != 60u32) return 4u32;
     if (cold(0u32) != 5u32 || cold(1u32) != 18u32) return 5u32;
     if (twice(3u32) != 20u32) return 6u32;
+    if (mix_calls(0u32, 7u64) != 0x890b3c4c7f703b2bu64 ||
+        mix_calls(23u32, 7u64) != 0xc7b6be3e2ba06f8du64) return 7u32;
     return 0u32;
 }

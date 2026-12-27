@@ -3069,22 +3069,22 @@ AllocationResult Allocator::run() {
         });
         for (auto& pair : pairs) recipes_.emplace(pair.back().defs[0].id, std::move(pair));
     }
-    // How often the pairs are formed and read, from the static estimate: the
+    // How often recipes are formed and read, from the static estimate: the
     // weights of the allocation know loops but no cold paths in them.
-    std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> pair_runs;
+    std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> recipe_runs;
     const auto runs = [&](std::uint32_t id) {
-        if (pair_runs.empty()) {
+        if (recipe_runs.empty()) {
             const auto frequencies = estimated_block_frequencies(function_, 65536);
-            const auto pair = [&](Register reg) {
+            const auto priced = [&](Register reg) {
                 const auto recipe = virtual_reg(reg) ? recipes_.find(reg.id) : recipes_.end();
-                return recipe != recipes_.end() && recipe->second.size() > 1;
+                return recipe != recipes_.end() && (recipe->second.size() > 1 || policy_.recipe_instructions);
             };
             for (const auto& block : function_.blocks) for (const auto& instruction : block.instructions) {
-                for (const auto def : instruction.defs) if (pair(def)) pair_runs[def.id].first += frequencies[block.id.value];
-                for (const auto use : instruction.uses) if (pair(use)) pair_runs[use.id].second += frequencies[block.id.value];
+                for (const auto def : instruction.defs) if (priced(def)) recipe_runs[def.id].first += frequencies[block.id.value];
+                for (const auto use : instruction.uses) if (priced(use)) recipe_runs[use.id].second += frequencies[block.id.value];
             }
         }
-        return pair_runs[id];
+        return recipe_runs[id];
     };
     // One more instruction at each read, three fewer where the value is formed.
     const auto keep_pair = [&](std::uint32_t id, std::size_t reads) {
@@ -3092,6 +3092,17 @@ AllocationResult Allocator::run() {
         if (policy_.address_recipes == AddressRecipes::Always) return true;
         const auto [formed, read] = runs(id);
         return read <= 3 * formed;
+    };
+    // A single selected instruction may expand into several words.
+    // Repeating it at each read saves its formation and a store but
+    // replaces each reload with the entire expansion.
+    const auto keep_recipe = [&](std::uint32_t id, std::size_t reads, const auto& recipe) {
+        if (recipe.size() > 1) return keep_pair(id, reads);
+        if (!policy_.recipe_instructions) return true;
+        const auto words = policy_.recipe_instructions(recipe.front());
+        if (words <= 1) return true;
+        const auto [formed, read] = runs(id);
+        return read * (words - 1) <= formed * (words + 1);
     };
     if (!policy_.enabled) {
         for (std::size_t i = 0; i < initial; ++i) spilled_[i] = !unspillable_[i];
@@ -3139,8 +3150,8 @@ AllocationResult Allocator::run() {
                 result_.valid = false; return result_;
             }
             if (const auto recipe = recipes_.find(static_cast<std::uint32_t>(id));
-                recipe != recipes_.end() && recipe->second.size() > 1 &&
-                !keep_pair(static_cast<std::uint32_t>(id), value.uses)) recipes_.erase(recipe);
+                recipe != recipes_.end() && !keep_recipe(recipe->first, value.uses, recipe->second))
+                recipes_.erase(recipe);
             if (policy_.keep_region_reloads && !value.calls.empty())
                 call_spills_.insert(static_cast<std::uint32_t>(id));
             spilled_[id] = newly_spilled[id] = true;

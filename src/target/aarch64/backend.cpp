@@ -347,6 +347,12 @@ protected:
                 policy.address_recipes = size ? native::AddressRecipes::Fewer
                     : faster ? native::AddressRecipes::Always : native::AddressRecipes::FewerExecuted;
             }
+            if (options.register_allocation && !entity.naked && options.optimize_for == OptimizationGoal::Speed)
+                policy.recipe_instructions = [](const machine::Instruction& recipe) {
+                    if (recipe.opcode != Opcode::MovImmediate) return 1U;
+                    return constant_instructions(std::get<machine::ImmediateOperand>(recipe.operands.front()).value,
+                                                 recipe.defs.front().mode.bits > 32 ? 64U : 32U);
+                };
             // Keep frequent reads eligible for a preserved register.
             // For size, move only a single formation without cloning it.
             if (frame_recipes) policy.rematerialize_across_calls = [size](

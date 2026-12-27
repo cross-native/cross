@@ -72,6 +72,8 @@ struct AllocationPolicy {
     bool track_fixed_operands{};
     // Recipes may only read physical registers whose values are invariant.
     InstructionPredicate is_rematerializable;
+    // Instructions in the expansion of a single selected recipe at speed.
+    std::function<unsigned(const machine::Instruction&)> recipe_instructions;
     // Recipes of two instructions, the second of which reads only the first.
     AddressRecipes address_recipes{AddressRecipes::None};
     // Prefer a recipe at its reads even if a call-preserved color fits.
