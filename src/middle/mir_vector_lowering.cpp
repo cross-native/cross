@@ -460,7 +460,7 @@ private:
                 ++operand;
             }
             const auto id = v.id;
-            const bool unpack = divided(id) && !v.must_tail;
+            const bool unpack = divided(id) && !v.must_tail && !v.slot && !v.register_record_result();
             f_.values[id.value] = std::move(v);
             keep(id);
             if (unpack) receive(id);
@@ -468,7 +468,11 @@ private:
         }
         case K::Parameter:
             keep(v.id);
-            receive(v.id);
+            // An output-only manual endpoint has an ABI position but
+            // no incoming value. Never read its uninitialized carrier.
+            if (!v.slot && !v.parameter_unused &&
+                m_.function(f_.source).parameters[v.parameter_index].mode != ParameterMode::Out)
+                receive(v.id);
             return;
         case K::GlobalLoad: case K::Load: case K::PointerLoad: case K::IndexedLoad:
             return transfer(v, v.id, false);
