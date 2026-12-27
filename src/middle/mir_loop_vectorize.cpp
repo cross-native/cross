@@ -1651,7 +1651,7 @@ struct Prices {
     const Subtarget& target{map.target};
     const CompilerOptions& options{map.options};
     unsigned arithmetic{}, uniforms{}, scalar_tail{};
-    const unsigned live{pressure()};
+    unsigned constants{};
     const LoopInstructionBudget budget{loop_instruction_budget(target, options)};
     unsigned registers{}, growth{};
     bool exact{};
@@ -1793,16 +1793,111 @@ struct Prices {
         return true;
     }
 
-    std::optional<Shape> price(unsigned width, unsigned ic) const {
+    // Cost the recipe graph once per register width. Only setup is
+    // shared across interleaved copies. Memory forms, shuffles, pressure
+    // and fold chains can depend on the number of copies.
+    struct BodyCost { unsigned setup{}, work{}, size{}; };
+    std::optional<BodyCost> price_body(unsigned width) const {
+        BodyCost s;
+        for (auto seq : map.sequences)
+            s.setup += map.starts(seq, width / map.bits).instructions;
+        const auto charge_lanes = [&](O op, unsigned bits, unsigned copies, unsigned shift = 0,
+                                      std::optional<std::uint64_t> factor = {}) {
+            const auto code = target.vector_operation({op, bits, width, false, shift != 0, false, factor, false, {}, shift});
+            if (!code || code->empty()) return false;
+            for (auto id : *code) {
+                s.work += copies * std::max(1U, target.instruction_cost(id).issue);
+                s.size += copies;
+            }
+            return true;
+        };
+        for (const auto& r : map.recipes) {
+            if (r.kind == RecipeKind::Read || r.kind == RecipeKind::View ||
+                r.kind == RecipeKind::Uniform) continue;
+            const auto input = r.kind == RecipeKind::Compare ? map.get(r.source).operands[0] : r.source;
+            const bool real = map.real_width(input) != 0;
+            const auto bits = map.lane_bits(r);
+            const auto copies = map.registers(r);
+            const auto product = map.product_inputs.empty() ? std::nullopt :
+                target.vector_operation({O::WideningMultiply, bits, width, false});
+            const bool fused = product && !product->empty();
+            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert) {
+                if (r.kind == RecipeKind::Convert) {
+                    const auto lane = std::max(bits, r.from);
+                    const auto cast = target.vector_operation({r.operation, lane, width, true});
+                    if (!cast || cast->empty()) return {};
+                    for (auto id : *cast) {
+                        s.work += map.parts(lane) * std::max(1U, target.instruction_cost(id).issue);
+                        s.size += map.parts(lane);
+                    }
+                }
+                if (fused && map.product_inputs.contains(map.key(r.source, bits))) continue;
+                if (!map.resize_steps(r, width, [&](Map::Resize step) {
+                    const auto n = map.parts(step.bits);
+                    if (step.bits > r.from) {
+                        const bool sign = step.op == LaneOp::SignExtendLow;
+                        if (step.bits == map.group_bits)
+                            return charge_lanes(sign ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth, step.bits, 1);
+                        return charge_lanes(lane_cost(step.op), step.bits, n / 2) &&
+                               charge_lanes(sign ? O::SignExtendHigh : O::ZeroExtendHigh, step.bits, n / 2);
+                    }
+                    if (step.bias && !charge_lanes(O::Add, 2 * step.bits, n * 2)) return false;
+                    if (step.shift && !charge_lanes(O::ShiftRightLogical, 2 * step.bits, n * 2, r.shift)) return false;
+                    return charge_lanes(lane_cost(step.op), step.bits, n, r.shift);
+                })) return {};
+                continue;
+            }
+            if (r.kind == RecipeKind::Quotient) {
+                if (!charge_lanes(r.operation, bits, copies, 0, r.multiplier) ||
+                    (r.shift && !charge_lanes(O::ShiftRightLogical, bits, copies, r.shift))) return {};
+                continue;
+            }
+            std::optional<std::uint64_t> factor;
+            using Extension = VectorOperationCostQuery::Extension;
+            auto factors = Extension::None;
+            if (r.kind == RecipeKind::Binary && r.operation == O::Multiply && !real) {
+                const auto& operands = map.get(r.source).operands;
+                const auto& a = map.get(operands[0]);
+                const auto& b = map.get(operands[1]);
+                if (options.machine_combine && a.kind == K::Cast && b.kind == K::Cast && a.cast == b.cast &&
+                    integer_bits(map.m, map.get(a.operands[0]).type) * 2 == bits &&
+                    integer_bits(map.m, map.get(b.operands[0]).type) * 2 == bits) {
+                    if (a.cast == C::ZeroExtend) factors = Extension::Zero;
+                    if (a.cast == C::SignExtend) factors = Extension::Sign;
+                }
+                for (auto id : operands)
+                    if (map.constant(id)) factor = map.get(id).integer & mask(bits);
+            }
+            // The selects pay for a minimum or a maximum.
+            if (map.extremum(r, width)) continue;
+            const auto* test = r.kind == RecipeKind::Select ? map.comparison(map.get(r.source).operands[0]) : nullptr;
+            const bool extremum = test && map.extremum(*test, width);
+            const bool ordered = extremum ? map.unsigned_order(test->predicate)
+                : r.operation == O::Compare && map.unsigned_order(r.predicate) && !map.sign_test(r);
+            auto code = fused && r.kind == RecipeKind::Binary && r.operation == O::Multiply &&
+                map.product_inputs.contains(map.key(map.get(r.source).operands[0], bits))
+                ? product : target.vector_operation({extremum ? O::Extremum : r.operation, bits, width, real,
+                                                     r.immediate, false, factor, ordered, factors});
+            if (r.kind == RecipeKind::IndexTest) s.setup += 4;
+            if (!code || code->empty()) return {};
+            if (ordered && !extremum && map.flips(r.predicate, width)) {
+                // The flipped invariant leaves the loop.
+                s.setup += 2;
+                if (std::ranges::any_of(map.get(r.source).operands, [&](ValueId id) { return map.invariant(id); }))
+                    code->erase(code->begin());
+            }
+            for (auto id : *code) {
+                s.work += copies * std::max(1U, target.instruction_cost(id).issue);
+                s.size += copies;
+            }
+        }
+        return s;
+    }
+
+    std::optional<Shape> price(unsigned width, unsigned ic, std::size_t pressure,
+                               const std::optional<BodyCost>& body) const {
         const auto mem = memory(width / 8, ic, true);
-        // Keep both the packed data index and its increment live, the
-        // carriers, and the later groups' loads, which come first.
-        const auto constants = uniforms + 2 * static_cast<unsigned>(map.sequences.size());
-        unsigned loads = 0;
-        for (unsigned j = map.outputs; j < map.streams.size(); ++j)
-            loads += map.transfers(map.streams[j]) * map.streams[j].stride();
-        const auto pressure = constants + ic * map.folds.size() + (ic - 1) * loads + std::max(loads, live) + 1;
-        if ((!mem && !map.streams.empty()) || pressure > registers) return {};
+        if (!mem && !map.streams.empty()) return {};
         // Index update, comparison and branch. Address modes that need
         // explicit additions can instead advance one pointer per stream.
         unsigned control = 3;
@@ -1874,98 +1969,10 @@ struct Prices {
                     (columns.work == s.work && columns.size < s.size)) s = std::move(columns);
             } else if (!direct) return paired ? std::optional{rows} : std::nullopt;
         }
-        for (auto seq : map.sequences)
-            s.setup += map.starts(seq, s.vf).instructions;
-        const auto charge_lanes = [&](O op, unsigned bits, unsigned copies, unsigned shift = 0,
-                                      std::optional<std::uint64_t> factor = {}) {
-            const auto code = target.vector_operation({op, bits, width, false, shift != 0, false, factor, false, {}, shift});
-            if (!code || code->empty()) return false;
-            for (auto id : *code) {
-                s.work += copies * ic * std::max(1U, target.instruction_cost(id).issue);
-                s.size += copies * ic;
-            }
-            return true;
-        };
-        for (auto r : map.recipes) {
-            if (r.kind == RecipeKind::Read || r.kind == RecipeKind::View ||
-                r.kind == RecipeKind::Uniform) continue;
-            const auto input = r.kind == RecipeKind::Compare ? map.get(r.source).operands[0] : r.source;
-            const bool real = map.real_width(input) != 0;
-            const auto bits = map.lane_bits(r);
-            const auto copies = map.registers(r);
-            const auto product = map.product_inputs.empty() ? std::nullopt :
-                target.vector_operation({O::WideningMultiply, bits, width, false});
-            const bool fused = product && !product->empty();
-            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert) {
-                if (r.kind == RecipeKind::Convert) {
-                    const auto lane = std::max(bits, r.from);
-                    const auto cast = target.vector_operation({r.operation, lane, width, true});
-                    if (!cast || cast->empty()) return {};
-                    for (auto id : *cast) {
-                        s.work += ic * map.parts(lane) * std::max(1U, target.instruction_cost(id).issue);
-                        s.size += ic * map.parts(lane);
-                    }
-                }
-                if (fused && map.product_inputs.contains(map.key(r.source, bits))) continue;
-                if (!map.resize_steps(r, width, [&](Map::Resize step) {
-                    const auto n = map.parts(step.bits);
-                    if (step.bits > r.from) {
-                        const bool sign = step.op == LaneOp::SignExtendLow;
-                        if (step.bits == map.group_bits)
-                            return charge_lanes(sign ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth, step.bits, 1);
-                        return charge_lanes(lane_cost(step.op), step.bits, n / 2) &&
-                               charge_lanes(sign ? O::SignExtendHigh : O::ZeroExtendHigh, step.bits, n / 2);
-                    }
-                    if (step.bias && !charge_lanes(O::Add, 2 * step.bits, n * 2)) return false;
-                    if (step.shift && !charge_lanes(O::ShiftRightLogical, 2 * step.bits, n * 2, r.shift)) return false;
-                    return charge_lanes(lane_cost(step.op), step.bits, n, r.shift);
-                })) return {};
-                continue;
-            }
-            if (r.kind == RecipeKind::Quotient) {
-                if (!charge_lanes(r.operation, bits, copies, 0, r.multiplier) ||
-                    (r.shift && !charge_lanes(O::ShiftRightLogical, bits, copies, r.shift))) return {};
-                continue;
-            }
-            std::optional<std::uint64_t> factor;
-            using Extension = VectorOperationCostQuery::Extension;
-            auto factors = Extension::None;
-            if (r.kind == RecipeKind::Binary && r.operation == O::Multiply && !real) {
-                const auto& operands = map.get(r.source).operands;
-                const auto& a = map.get(operands[0]);
-                const auto& b = map.get(operands[1]);
-                if (options.machine_combine && a.kind == K::Cast && b.kind == K::Cast && a.cast == b.cast &&
-                    integer_bits(map.m, map.get(a.operands[0]).type) * 2 == bits &&
-                    integer_bits(map.m, map.get(b.operands[0]).type) * 2 == bits) {
-                    if (a.cast == C::ZeroExtend) factors = Extension::Zero;
-                    if (a.cast == C::SignExtend) factors = Extension::Sign;
-                }
-                for (auto id : operands)
-                    if (map.constant(id)) factor = map.get(id).integer & mask(bits);
-            }
-            // The selects pay for a minimum or a maximum.
-            if (map.extremum(r, width)) continue;
-            const auto* test = r.kind == RecipeKind::Select ? map.comparison(map.get(r.source).operands[0]) : nullptr;
-            const bool extremum = test && map.extremum(*test, width);
-            const bool ordered = extremum ? map.unsigned_order(test->predicate)
-                : r.operation == O::Compare && map.unsigned_order(r.predicate) && !map.sign_test(r);
-            auto code = fused && r.kind == RecipeKind::Binary && r.operation == O::Multiply &&
-                map.product_inputs.contains(map.key(map.get(r.source).operands[0], bits))
-                ? product : target.vector_operation({extremum ? O::Extremum : r.operation, bits, width, real,
-                                                     r.immediate, false, factor, ordered, factors});
-            if (r.kind == RecipeKind::IndexTest) s.setup += 4;
-            if (!code || code->empty()) return {};
-            if (ordered && !extremum && map.flips(r.predicate, width)) {
-                // The flipped invariant leaves the loop.
-                s.setup += 2;
-                if (std::ranges::any_of(map.get(r.source).operands, [&](ValueId id) { return map.invariant(id); }))
-                    code->erase(code->begin());
-            }
-            for (auto id : *code) {
-                s.work += copies * ic * std::max(1U, target.instruction_cost(id).issue);
-                s.size += copies * ic;
-            }
-        }
+        if (!body) return {};
+        s.setup += body->setup;
+        s.work += ic * body->work;
+        s.size += ic * body->size;
         if (paired && rows.work < s.work) return rows;
         // A whole group consumes the bound without a backedge.
         if (!map.folds.empty() && map.trips == s.step()) {
@@ -2024,8 +2031,7 @@ struct Prices {
 
     void consider(const Shape& main, const Shape& cleanup, double scalar) {
         const auto step = main.step();
-        if (step > map.distance) return;
-        if (exact && (!map.trips || *map.trips % step || !map.checks.empty() || !map.wraps.empty())) return;
+        if (exact && *map.trips % step) return;
         const auto guards = static_cast<unsigned>(map.checks.size());
         const auto checks = guards * 4 + (guards != 0);
         // Include distance arithmetic, the entry test, rounding and
@@ -2074,7 +2080,7 @@ struct Prices {
             if (minimum == step && cleanup.vf)
                 minimum = std::min(minimum, payback(cleanup));
         }
-        if (step > map.upper || minimum > map.upper) return;
+        if (minimum > map.upper) return;
         const auto saving = [&](std::uint64_t n) -> double {
             if (n < minimum) return static_cast<double>(n) * (scalar - scalar_tail) - 1;
             const auto tail = static_cast<unsigned>(n % step);
@@ -2082,7 +2088,6 @@ struct Prices {
         };
         double gain = 0;
         if (map.trips) {
-            if (*map.trips < step) return;
             gain = saving(*map.trips);
         } else if (observed) {
             // A short bypass loses the scalar unroller's savings. If
@@ -2106,7 +2111,10 @@ struct Prices {
         growth = static_cast<unsigned>(resolved_unsigned(options, "f.vector-loop-growth"));
         if (!growth) return {};
         exact = resolved_text(options, "f.vect-cost-model") == "very-cheap";
-        for (auto r : map.recipes) {
+        if (exact && (!map.trips || !map.checks.empty() || !map.wraps.empty())) return {};
+        const auto maximum = std::min({map.trips.value_or(map.upper), map.upper, map.distance});
+        if (maximum < 2 * map.inputs_per_lane) return {};
+        for (const auto& r : map.recipes) {
             if (r.kind == RecipeKind::Resize && (r.lane_op == LaneOp::SaturateSigned ||
                 r.lane_op == LaneOp::SaturateSignedToUnsigned)) arithmetic += 3;
             arithmetic += r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
@@ -2148,6 +2156,15 @@ struct Prices {
             }
         }
         scalar_tail = arithmetic + memory(map.bits / 8, 1, false) + 3;
+        // The first copy keeps the packed data index, its increment
+        // and the carriers live. Each later copy adds its own carriers
+        // and loads, which all precede the first computation.
+        constants = uniforms + 2 * static_cast<unsigned>(map.sequences.size());
+        unsigned loads = 0;
+        for (unsigned j = map.outputs; j < map.streams.size(); ++j)
+            loads += map.transfers(map.streams[j]) * map.streams[j].stride();
+        const auto first = constants + map.folds.size() + std::max(loads, pressure()) + 1;
+        const auto extra = loads + map.folds.size();
         std::vector<Shape> shapes;
         for (const auto& w : target.vector_widths()) {
             if (w.bits > limit || !w.supports(target, map.fp, map.bits) || w.bits < map.bits * 2) continue;
@@ -2155,7 +2172,6 @@ struct Prices {
             if (!w.integer_lanes &&
                 (std::ranges::any_of(map.folds, [](const Fold& fold) { return is_comparison(fold.operation); }) ||
                  std::ranges::find(map.recipes, RecipeKind::Compare, &Recipe::kind) != map.recipes.end())) continue;
-            registers = packed_output_registers(map.f, map.m, target, options, w.bits);
             auto widths = map.widths;
             while (widths) {
                 const auto lane = std::bit_floor(widths);
@@ -2164,11 +2180,20 @@ struct Prices {
             }
             if (widths) continue;
             const auto vf = w.bits / map.bits * map.inputs_per_lane;
-            for (unsigned ic = 1; ic <= options.vector_interleave; ++ic) {
+            // No viable main loop can consume a smaller group than its
+            // cleanup. Bound both before querying registers and costs.
+            if (vf > maximum) continue;
+            registers = packed_output_registers(map.f, map.m, target, options, w.bits);
+            if (first > registers) continue;
+            const auto body = price_body(w.bits);
+            if (!body && !map.records) continue;
+            for (unsigned ic = 1; ic <= options.vector_interleave && ic <= maximum / vf; ++ic) {
+                const auto peak = first + (ic - 1) * extra;
+                if (peak > registers) break;
                 // Runtime rounding needs a power of two. A single
                 // constant group needs neither rounding nor a latch.
                 if (!std::has_single_bit(ic) && map.trips != vf * ic) continue;
-                if (const auto s = price(w.bits, ic)) shapes.push_back(*s);
+                if (auto s = price(w.bits, ic, peak, body)) shapes.push_back(std::move(*s));
             }
         }
         for (const auto& s : shapes) {

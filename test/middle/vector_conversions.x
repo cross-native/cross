@@ -5,6 +5,16 @@
     for (uptr i = 0; i < n; ++i) d[i] = (f32)a[i] * (f32)0.0625;
 }
 
+// A short loop cannot fill even one input group. A complete group
+// at the register boundary can still be cheaper than scalar peeling.
+[[noinline]] global void short_convert(f32 *restrict d, const u8 *a) {
+    for (uptr i = 0; i < 7; ++i) d[i] = (f32)a[i];
+}
+
+[[noinline]] global void block_convert(f32 *restrict d, const u8 *a) {
+    for (uptr i = 0; i < 32; ++i) d[i] = (f32)a[i];
+}
+
 [[noinline]] global void signed_half_scale(f64 *d, const i16 *a, uptr n) {
     for (uptr i = 0; i < n; ++i) d[i] = (f64)a[i] * (f64)0.5;
 }
@@ -48,6 +58,10 @@ static i32 check_conversions() {
         x[i] = i == 22 ? (f32)1.0e30 : (f32)(i * 31 - 177) * (f32)0.0625;
         a[i] = (f64)(i - 63) * (f64)557.625;
     }
+    block_convert(y, u);
+    short_convert(y + 9, u + 3);
+    for (uptr i = 0; i < 32; ++i)
+        if (y[i] != (f32)u[i >= 9 && i < 16 ? i - 6 : i]) return 114;
     for (uptr n = 0; n <= 130; ++n) {
         byte_scale(y, u, n);
         signed_half_scale(b, h, n);
