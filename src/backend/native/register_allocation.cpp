@@ -111,6 +111,8 @@ DenseSet required_allocation_homes(const machine::Function& function) {
     return result;
 }
 
+static bool indexed_blocks(const machine::Function& function);
+
 AllocationProblem build_allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
     const std::vector<bool>& spilled, const std::vector<bool>& unspillable) {
@@ -122,11 +124,19 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     }, policy.is_phi);
     const auto physical = unit_liveness(function, file.units.size(), policy.is_phi);
     const bool weighted = policy.priority == AllocationPriority::Weight;
-    const auto loop = loops(function, result.live);
+    // At a hinted fork, uses at the same loop depth can differ greatly
+    // in cost. Count enough entries to distinguish a rare arm from a join.
+    const bool hinted = weighted && policy.price_loop_phi_copies && indexed_blocks(function) &&
+        std::ranges::any_of(function.blocks, [](const auto& block) {
+            return block.prediction && block.prediction->hinted;
+        });
+    const auto loop = hinted
+        ? LoopInfo{estimated_block_frequencies(function, 64), allocation_dominance(function, result.live)}
+        : loops(function, result.live);
     const auto required_homes = required_allocation_homes(function);
     const bool stack_homes = policy.stack_home_interference;
-    const bool price_phi_splits = weighted && policy.call_split && policy.dispatch_load_cost &&
-        std::ranges::any_of(function.blocks, multiway_dispatch);
+    const bool price_phi_splits = hinted || (weighted && policy.call_split && policy.dispatch_load_cost &&
+        std::ranges::any_of(function.blocks, multiway_dispatch));
     std::vector<bool> uses_register(count);
     result.values.resize(count);
     result.copies_of.resize(count);
@@ -280,9 +290,9 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     if (!virtual_reg(reg)) return;
                     auto& value = result.values[reg.id];
                     value.active = true;
-                    // Keep the block weight for ordering and coalescing. Only
-                    // the split test compares incoming uses to crossed calls.
-                    if (weighted) value.weight += loop.weights[b];
+                    // With flow weights a PHI input costs at most its incoming
+                    // block's frequency, even when the join is hot.
+                    if (weighted) value.weight += hinted ? split_use_weight : loop.weights[b];
                     if (policy.prioritize_spill_cost) value.spill_cost += loop.weights[b];
                     if (use) {
                         ++value.uses;

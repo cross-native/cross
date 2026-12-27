@@ -773,6 +773,48 @@ bool loop_split_test() {
                   "keep cold values in their homes across a repeated call");
 }
 
+bool rare_loop_use_test() {
+    const auto file = tiny_file(1);
+    machine::Function f;
+    f.virtual_registers.assign(2, machine::i64);
+    f.virtual_register_classes.assign(2, machine::VirtualRegisterClass::Integer);
+    f.blocks.resize(6);
+    f.entry = {0};
+    for (unsigned i = 0; i < f.blocks.size(); ++i) {
+        f.blocks[i].id = {i};
+        f.layout.push_back({i});
+    }
+    const auto edge = [&](unsigned a, unsigned b) {
+        f.blocks[a].successors.push_back({b});
+        f.blocks[b].predecessors.push_back({a});
+    };
+    edge(0, 1);
+    edge(1, 2);
+    edge(1, 3);
+    edge(2, 4);
+    edge(3, 4);
+    edge(4, 1);
+    edge(4, 5);
+    f.blocks[4].prediction = BranchPrediction{1, 5, 7 * branch_certain / 8};
+    f.blocks[0].instructions.emplace_back().defs = {reg(0)};
+    f.blocks[0].instructions.emplace_back().defs = {reg(1)};
+    f.blocks[2].instructions.emplace_back().uses = {reg(0)};
+    f.blocks[3].instructions.emplace_back().uses = {reg(1)};
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.priority = native::AllocationPriority::Weight;
+    policy.price_loop_phi_copies = true;
+    for (const unsigned hot : {0U, 1U}) {
+        f.virtual_register_assignments.clear();
+        f.blocks[1].prediction = BranchPrediction{2 + hot, 3 - hot, 9 * branch_certain / 10, true};
+        auto problem = native::build_allocation_problem(f, file, policy);
+        (void)native::color_registers(f, file, {{0}}, policy, problem);
+        if (!expect(f.virtual_register_assignments[hot] && !f.virtual_register_assignments[1 - hot],
+                    "spill the value used only on the unlikely loop arm")) return false;
+    }
+    return true;
+}
+
 bool phi_entry_cost_test() {
     const auto file = tiny_file(2);
     auto function = pressure_function(2, true);
@@ -810,6 +852,16 @@ bool phi_entry_cost_test() {
     policy.call_split = [](const native::CallSplitCosts& cost) {
         return cost.use_weight + cost.hottest_use >= 2 * cost.call_weight;
     };
+    // A hinted loop can run many times but takes its initial input once.
+    auto priced = policy;
+    priced.price_loop_phi_copies = true;
+    priced.dispatch_load_cost = 0;
+    loop.prediction = BranchPrediction{1, 2, 9 * branch_certain / 10, true};
+    const auto flow = native::build_allocation_problem(function, file, priced);
+    const auto& first = flow.values[0];
+    if (!expect(first.weight == first.call_weight && first.weight == 2 * first.use_weight &&
+                first.weight < flow.values[2].weight, "price the initial PHI input once per entry")) return false;
+    loop.prediction.reset();
     auto problem = native::build_allocation_problem(function, file, policy);
     const auto& initial = problem.values[0];
     if (!expect(initial.use_weight == 1 && initial.hottest_use == 1 &&
@@ -1597,4 +1649,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
