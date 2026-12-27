@@ -2011,13 +2011,19 @@ private:
 
     void expand_control_flow() {
         auto& f = result_.function;
-        for (std::size_t index = 0; index < f.blocks.size(); ++index) {
+        const auto count = f.blocks.size();
+        for (std::size_t index = 0; index < count;) {
             auto& before = f.blocks[index];
             auto& code = before.instructions;
-            auto it = std::ranges::find_if(code, [](const auto& i) {
+            // From the last one, so that each instruction moves once.
+            const auto last = std::find_if(code.rbegin(), code.rend(), [](const auto& i) {
                 return i.opcode == Opcode::Select || i.opcode == Opcode::Atomic;
             });
-            if (it == code.end()) continue;
+            if (last == code.rend()) {
+                ++index;
+                continue;
+            }
+            auto it = std::prev(last.base());
             auto item = std::move(*it);
             location_ = item.location;
             site_ = item.inline_site;
