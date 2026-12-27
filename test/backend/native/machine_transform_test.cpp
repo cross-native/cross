@@ -140,6 +140,11 @@ bool machine_pass_test() {
     tied.ties.push_back({0, 0});
     join.insert(join.begin() + 1, tied);
     ok &= check("");
+    auto view = reg(2);
+    view.mode = i32;
+    join[1].operands.emplace_back(RegisterOperand{view});
+    ok &= check("register operand disagrees");
+    join[1].operands.clear();
     function.virtual_register_classes[3] = VirtualRegisterClass::Floating;
     ok &= check("tied machine operands");
     join.erase(join.begin() + 1);

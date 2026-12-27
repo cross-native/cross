@@ -57,6 +57,17 @@ bool verify_machine_pass(const machine::Function& function, PhiPredicate is_phi,
                             (def ? " does not dominate its use" : " has no definition"));
             };
             if (ssa) {
+                // Target operands can name a view independently of the
+                // instruction's use and definition lists.
+                for (const auto& operand : op.operands) {
+                    const auto* value = std::get_if<RegisterOperand>(&operand);
+                    if (!value) continue;
+                    const auto reg = value->value;
+                    if (reg.kind != RegisterKind::Virtual) continue;
+                    if (reg.id >= function.virtual_registers.size() ||
+                        reg.mode != function.virtual_registers[reg.id])
+                        return fail(op.location, "machine register operand disagrees with its declaration");
+                }
                 for (const auto& tie : op.ties)
                     if (!same_class(op.defs[tie.definition], op.uses[tie.use]))
                         return fail(op.location, "tied machine operands disagree on register class");
