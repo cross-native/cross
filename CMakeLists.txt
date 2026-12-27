@@ -11511,6 +11511,12 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/inline-context-${arch}.s")
         set_tests_properties(cross_inline_context_codegen_${arch} PROPERTIES
             LABELS "check.compile;arch.${arch};middle;backend.native;feature.optimization;feature.calls")
+        add_test(NAME cross_inline_expansion_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_expansion.py"
+                $<TARGET_FILE:cross_cc> "${context_target}"
+                "${CMAKE_CURRENT_BINARY_DIR}/inline-expansion-${arch}.x")
+        set_tests_properties(cross_inline_expansion_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};middle;backend.native;feature.optimization;feature.calls;feature.inline;opt.O2")
         add_test(NAME cross_profile_files_${arch}
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/middle/profile_files.py"
                 $<TARGET_FILE:cross_cc> "${context_target}" "${CMAKE_CURRENT_BINARY_DIR}/profile-files-${arch}")

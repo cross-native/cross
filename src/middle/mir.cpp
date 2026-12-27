@@ -13364,10 +13364,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     const auto ordinary_limit =
         static_cast<std::size_t>(options.inline_unit_limit);
     const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
-    const bool credit_retirement = !headers && options.optimize_for == OptimizationGoal::Speed &&
+    const bool vector_speed = !headers && options.optimize_for == OptimizationGoal::Speed &&
         inline_limit && inline_limit->origin == OptionOrigin::Preset &&
-        (options.tree_loop_vectorize || options.tree_slp_vectorize) &&
         !subtarget.vector_widths().empty();
+    const bool credit_retirement = vector_speed && (options.tree_loop_vectorize || options.tree_slp_vectorize);
+    const bool credit_transport = vector_speed && options.tree_sra && options.tree_slp_vectorize;
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -13381,13 +13382,21 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     const auto hot_count = cold_ws == 990 ? cold_count : working_set_count(hot_limit ? 990 : 0);
     // A call's own instructions: the call, and the transport of its
     // arguments and result through the callee's interface.
-    std::unordered_map<std::uint32_t, std::size_t> call_costs;
-    const auto call_cost = [&](const ManagedValue& call) {
+    struct CallCost {
+        std::size_t own{};
+        bool record_parameters{};
+    };
+    std::unordered_map<std::uint32_t, CallCost> call_costs;
+    const auto call_cost = [&](const ManagedValue& call, const ManagedFunction& callee) {
         const auto [found, added] = call_costs.try_emplace(call.callee->value);
         if (added) {
             const auto transport = call_transport
                 ? call_transport(hir_module.function(*call.callee)) : std::nullopt;
-            found->second = 1 + transport.value_or(call.call_arguments.size());
+            found->second.own = 1 + transport.value_or(call.call_arguments.size());
+            found->second.record_parameters = !headers && options.tree_sra &&
+                std::ranges::any_of(callee.parameters, [&](ValueId id) {
+                    return record_value_type(hir_module, callee.values[id.value].type);
+                });
         }
         return found->second;
     };
@@ -13446,6 +13455,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         bool needs_pack{};
         // The call goes through a pointer: a test for the callee precedes it.
         bool guarded{};
+        bool fits_call{};
     };
     const bool reporting = options.print_inlining && data_module;
     const auto instruction_bytes = subtarget.target().cost_model.inline_instruction_bytes;
@@ -13684,16 +13694,13 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             state.size = static_cast<std::ptrdiff_t>(body_cost(caller));
             state.priced = true;
         }
-        const auto own = call_cost(call);
+        const auto [own, record_parameters] = call_cost(call, *callee);
         const auto price = [&](std::size_t revision) {
             const auto estimate = [&] {
                 const auto arguments = known_arguments(caller, call, hir_module);
                 // A splice turns by-value parameter cells into ordinary locals.
                 // Price fixed field accesses as for other scalarizable records.
-                const bool records = relative && !headers && options.tree_sra &&
-                    std::ranges::any_of(callee->parameters, [&](ValueId id) {
-                        return record_value_type(hir_module, callee->values[id.value].type);
-                    });
+                const bool records = relative && record_parameters;
                 if (!records && std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
                 const auto priced = [&] {
                     return estimated_instructions(*callee, hir_module, subtarget, options, arguments, {}, {}, records);
@@ -13773,6 +13780,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // adds little at all of its calls.
         Candidate candidate{0, block_index, position, cost, own, mandatory, hot};
         candidate.guarded = usual.has_value();
+        // A full splice can eliminate the record transfers at this call.
+        // Compare the folded site cost before any credit for retiring a body
+        // elsewhere. A guarded splice keeps the original call as a fallback.
+        candidate.fits_call = credit_transport && !candidate.guarded && cost <= own &&
+            (record_parameters || record_value_type(hir_module, callee->result_type));
         const auto measure = [&] {
             auto group_growth = growth;
             // A last direct call can replace its out-of-line body.
@@ -13852,7 +13864,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                   (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
                   exposes_pack()))
                 return reject("limit", &candidate);
-            if (!hot && state.expanded_units + cost > expansion_limit)
+            if (!hot && state.expanded_units + cost > expansion_limit && !candidate.fits_call)
                 return reject("expansion", &candidate);
             if (allocates_dynamic_stack(*callee)) return reject("dynamic-stack", &candidate);
             // A loop multiplies the time saved by removing a call, but
@@ -13930,7 +13942,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // Required inlining makes the body that ordinary inlining
         // starts from, as GCC's early inlining of always_inline
         // functions does.
-        if (!mandatory && !hot) {
+        if (!mandatory && !hot && !candidate.fits_call) {
             state.expanded_units += cost;
             if (!spend.expanded_units.empty())
                 spend.expanded_units[caller.source.value] = state.expanded_units;

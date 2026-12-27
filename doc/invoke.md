@@ -490,6 +490,12 @@ per-call size and growth limits and
 `-finline-callee-growth`. The ordinary expansion budget per caller is
 at least 12 instructions, otherwise 8 times
 `-finline-limit` for speed, 4 times for size and twice for other goals.
+When a call passes or returns a record by value, inlining the whole
+callee uses none of this budget if its estimated cost is at most the
+cost of the call plus argument and result transfers. This applies on
+vector targets when optimizing for speed with `-ftree-sra`,
+`-ftree-slp-vectorize` and the preset `-finline-limit`. Other limits
+still apply.
 Nested calls use their new caller's remaining budget and frequency.
 Without samples, calls against `$::expect` or on paths ending in a trap
 must leave the caller or group no larger.
