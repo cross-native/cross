@@ -1211,6 +1211,7 @@ and the syntax for each target.
 | [x86-64](assembly.md#x86-64-assembly) | AT&T or Intel | ELF, COFF or Mach-O by triple |
 | [MIPS](assembly.md#mips-assembly) | GNU | ELF |
 | [AArch64](assembly.md#aarch64-assembly) | GNU | Little-endian ELF64 |
+| [ARM](assembly.md#arm-assembly) | GNU, unified A32 | Little-endian ELF32 |
 | [PowerPC](assembly.md#powerpc-assembly) | GNU | Big-endian ELF32 |
 
 | Option | Effect |
@@ -1259,6 +1260,7 @@ A single top-level image can define the file format.
 | x86-64 | AMD64 COFF | PE32+ |
 | x86-64, AArch64 | Little-endian ELF64 | ELF executable, static PIE or shared library |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, DOL or RPX |
+| ARM | Little-endian ELF32 | ELF executable |
 | MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable |
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
@@ -1317,7 +1319,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
 | `-s`, `--strip-all` | Omit the symbol table. |
 | `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Replace [removed addresses](#debugging-data-of-removed-code) in matching nonallocated inputs with the low bytes of a nonnegative integer. Last match wins. |
-| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
+| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64 and ARM, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 
 | Output | Emulations | Formats |
 | --- | --- | --- |
@@ -1325,6 +1327,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | x86-64 ELF | `elf_x86_64` | `elf64-x86-64` |
 | AArch64 ELF | `aarch64linux`, `aarch64elf` | `elf64-littleaarch64` |
 | PowerPC ELF | `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi` | `elf32-powerpc` |
+| ARM ELF | `armelf`, `armelf_linux_eabi` | `elf32-littlearm` |
 | MIPS ELF | `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip` | `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips` and their `elf64-` counterparts |
 
 Raw binary output starts at the lowest load address with allocated,
@@ -2155,6 +2158,23 @@ the same nonzero register with `GOT_TPREL16` and `TLS` on the same symbol,
 `ld` substitutes `addis` and `addi` relative to `r2`. Other initial-exec
 loads read a thread pointer offset from the GOT. For debugger locations,
 `DTPREL32` (`symbol@dtprel`) uses the module bias of 0x8000.
+
+### ARM
+
+`ld` links static executables and merges `.ARM.attributes`, also with `-r`.
+Objects that pass floating arguments in different ways are an error. The
+relocations include `R_ARM_ABS32`, `REL32`, `PREL31`, `CALL`, `JUMP24`,
+`MOVW_ABS_NC`, `MOVT_ABS` and the PC-relative forms of the last two.
+`TARGET1` is absolute, `TARGET2` PC-relative as in GNU ld for bare metal.
+`BASE_PREL` and `GOT_BREL` reach a static GOT. `V4BX` leaves `bx` as it is.
+
+Pointers to Thumb functions from other assemblers keep bit 0 set. From
+ARMv5TE on a call changes the state with `blx`. Earlier CPUs, conditional
+calls, tail branches and distant targets go through veneers, which `ld`
+places between input sections and which overwrite `r12`. A branch that
+cannot reach its veneer is an error. `.ARM.exidx` sections keep the link to
+the code they index, and the default script defines the bounds of the table
+when they are used.
 
 ### AArch64
 

@@ -2,7 +2,7 @@
 
 [`as`](invoke.md#assembling) accepts GNU directives and the syntax below.
 See [x86-64](#x86-64-assembly), [MIPS](#mips-assembly),
-[AArch64](#aarch64-assembly) and [PowerPC](#powerpc-assembly) for
+[AArch64](#aarch64-assembly), [ARM](#arm-assembly) and [PowerPC](#powerpc-assembly) for
 target-specific rules and differences from GNU as.
 
 ## Assembly directives
@@ -393,6 +393,30 @@ written as a `movn`. Unlike GNU as and LLVM MC, `as` takes `:lo12:` and the
 unsigned `:abs_g` operators of constants, and `movz` immediates that only
 layout settles; `prfm` with an unscaled offset becomes `prfum` as in GNU as.
 AArch64 assembler output uses little-endian ELF64 with LP64.
+
+## ARM assembly
+
+For an [ARM](targets.md#arm) target `as` reads GNU as's unified syntax for
+A32 code: `.syntax unified` with `.arm` or `.code 32`. It covers the
+instructions up to ARMv7-A and scalar VFP up to VFPv3-D16
+([models.md](models.md#arm-instructions)). Thumb code, NEON and the
+exception unwinding directives are unavailable. `-march`, `.cpu`, `.arch`,
+`.arch_extension` and `.fpu` select what is accepted. Division needs the
+`idiv` feature, from `-mFEATURE` or `.arch_extension`.
+
+`@` starts a comment and `#` an immediate. A condition follows the operation
+and its flag suffix and precedes a floating type: `addseq`, `vaddne.f64`.
+`ldr r0, =expression` loads a constant or an address, with one `mov` or
+`mvn` where that is enough and otherwise from a literal pool, which `.ltorg`,
+`.pool` or the end of the subsection places. A pool must lie within 4,095
+bytes of the instruction's address plus eight, and outside the path of
+execution. On ARMv7-A `movw r0, #:lower16:symbol` and
+`movt r0, #:upper16:symbol` form an address. `(PLT)` after the target of a
+branch is accepted.
+
+Objects have EABI version 5 flags, `$a` and `$d` mapping symbols and an
+`.ARM.attributes` section. `.eabi_attribute` with a number adds an attribute:
+`.eabi_attribute 28, 1` states that floating arguments use VFP registers.
 
 ## PowerPC assembly
 

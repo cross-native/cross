@@ -685,7 +685,8 @@ relocation tables, `.init`, `.text`, `.fini`, `.rodata`, `.eh_frame_hdr`,
 sections, the initializer tables, `.data.rel.ro`, `.dynamic`, `.got`,
 `.data`, and `.bss`, with `__executable_start`, `_etext`, `__tdata_start`,
 `_edata`, `__bss_start`, `__end__`, and `_end`, and the debugging sections at
-address 0. For PowerPC it follows GNU ld's `elf32ppclinux`: the headers at
+address 0. For ARM the headers are at 0x10000 and writable data starts on a
+new 4 KiB page. For PowerPC it follows GNU ld's `elf32ppclinux`: the headers at
 0x10000000 (0 for `-pie`), code, read-only data with `.sdata2` and `.sbss2`, then the
 initializer tables, `.data`, `.sdata`, `.sbss`, and `.bss`. On x86-64 the
 `elf_x86_64` layout starts at 0x400000 (0 for
