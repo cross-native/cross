@@ -295,7 +295,7 @@ int main(int argc, char** argv) {
         const auto& target = *cross::target_for_triple(triple);
         require(target.record_transfer_limit_bytes == 8191);
         require(target.supports_sample_capture && target.supports_assembler_small_data && target.reusable_native_fit_results);
-        require(!target.descriptor_tls && !target.expand_wide_integer_vector_lanes && !target.software_float_expansion);
+        require(!target.descriptor_tls && !target.expand_wide_integer_vector_lanes && target.software_float_expansion);
         require(target.dwarf_dtprel(4, "x") == "\t.dtprelword x+32768\n");
         require(target.dwarf_dtprel(8, "x") == "\t.dtpreldword x+32768\n");
     }
