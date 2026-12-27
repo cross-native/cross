@@ -11,10 +11,18 @@ execute_process(
     ERROR_VARIABLE selected
     COMMAND_ERROR_IS_FATAL ANY)
 
-if(NOT selected MATCHES "\\$rax:i64, \\$xmm0:i64 = call @host_mixed, \\$rdi:i64, \\$xmm0:i64, \\$rsi:i64, \\$xmm1:i64" OR
-   NOT selected MATCHES "x86.abi.store[^\n]*uses\\(\\$xmm0:i64\\)" OR
-   NOT selected MATCHES "x86.abi.load")
-    message(FATAL_ERROR "Expected explicit mixed-record pieces and result stores\n${selected}")
+# Optimized code returns the pieces of the call from its registers.
+string(REGEX MATCH "\nfunction cross_mixed\n.*return \\$rax:i64, \\$xmm0:i64" mixed "${selected}")
+string(REGEX REPLACE "(\n  return \\$rax:i64, \\$xmm0:i64).*" "\\1" mixed "${mixed}")
+if(NOT mixed MATCHES "\\$rax:i64, \\$xmm0:i64 = call @host_mixed, \\$rdi:i64, \\$xmm0:i64, \\$rsi:i64, \\$xmm1:i64")
+    message(FATAL_ERROR "Expected explicit mixed-record pieces\n${selected}")
+endif()
+if(LEVEL STREQUAL "O0")
+    if(NOT mixed MATCHES "x86.abi.store[^\n]*uses\\(\\$xmm0:i64\\)" OR NOT mixed MATCHES "x86.abi.load")
+        message(FATAL_ERROR "Expected result stores at O0\n${mixed}")
+    endif()
+elseif(mixed MATCHES "x86.abi.(store|load|copy)")
+    message(FATAL_ERROR "Expected direct result pieces\n${mixed}")
 endif()
 
 if(LEVEL STREQUAL "O0")

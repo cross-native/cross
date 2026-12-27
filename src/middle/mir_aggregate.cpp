@@ -344,9 +344,9 @@ private:
                    module_.type(value.type).record;
     }
 
-    // The parameters of which the function's interface delivers at least
-    // half in registers.
-    std::vector<bool> register_parameters() const {
+    // How the function's interface delivers its parameters.
+    const std::vector<ArgumentAssignment>& incoming_parameters() {
+        if (incoming_parameters_) return *incoming_parameters_;
         const auto& entity = module_.function(function_.source);
         const auto& abi = *find_abi(target_, entity.abi);
         std::vector<AbiValue> arguments, results;
@@ -356,16 +356,57 @@ private:
         const auto& result = module_.type(function_.result_type);
         if (result.kind != hir::Type::Kind::Builtin || result.builtin != BuiltinType::Void)
             results.push_back(hir::abi_value_for(module_, function_.result_type, target_, abi));
-        const auto classified = classify_signature(abi, arguments, results, subtarget_.enabled_features());
-        std::vector<bool> found(entity.parameters.size());
-        for (std::size_t index = 0; classified && index < found.size(); ++index) {
-            const auto& assignment = classified.layout.call.arguments[index];
-            unsigned in_registers = 0, in_memory = 0;
-            for (const auto& piece : assignment.pieces)
-                (piece.location.kind == LocationKind::Register ? in_registers : in_memory) += piece.value_bits;
-            found[index] = !assignment.indirect && in_registers && in_registers >= in_memory;
+        auto classified = classify_signature(abi, arguments, results, subtarget_.enabled_features());
+        incoming_parameters_.emplace(entity.parameters.size());
+        if (classified) *incoming_parameters_ = std::move(classified.layout.call.arguments);
+        return *incoming_parameters_;
+    }
+
+    // Whether registers deliver at least half of a parameter.
+    bool in_registers(std::uint32_t parameter) {
+        const auto& assignment = incoming_parameters()[parameter];
+        unsigned in_registers = 0, in_memory = 0;
+        for (const auto& piece : assignment.pieces)
+            (piece.location.kind == LocationKind::Register ? in_registers : in_memory) += piece.value_bits;
+        return !assignment.indirect && in_registers && in_registers >= in_memory;
+    }
+
+    // The register pieces of an incoming record that goes to memory whole.
+    // Wider units would put it together in the frame first.
+    std::vector<MemoryUnit> parameter_units(const Copy& copy, const std::optional<MemoryAccess>& source,
+                                            std::uint64_t size, unsigned load_alignment, unsigned store_alignment,
+                                            const AccessAnalysis& analysis) {
+        if (!source || source->address.base != MemoryAddress::Base::Slot || source->address.index ||
+            source->address.offset != 0) return {};
+        const auto& slot = function_.slots[source->address.id];
+        const auto& entity = module_.function(function_.source);
+        if (!slot.source_parameter || entity.parameters[*slot.source_parameter].mode != ParameterMode::In ||
+            entity.naked || hir::manual_interface(entity) || analysis.addressed(slot.id) ||
+            module_.record(*module_.type(slot.type).record).size != size ||
+            std::ranges::any_of(copy.stores, [&](ValueId store) {
+                const auto dest = analysis.access(function_.values[store.value]);
+                return dest && dest->address.base == MemoryAddress::Base::Slot;
+            })) return {};
+        const auto& assignment = incoming_parameters()[*slot.source_parameter];
+        const auto floating_cost = target_.cost_model.floating_copy_access;
+        std::vector<MemoryUnit> units;
+        if (assignment.indirect) return {};
+        for (const auto& piece : assignment.pieces) {
+            const auto* view = piece.location.kind == LocationKind::Register ? find_register(target_, piece.location.reg) : nullptr;
+            if (!view || view->register_class == "x87" || piece.value_bits % 8 || piece.value_bit_offset % 8 ||
+                piece.indirect_value_bits) return {};
+            for (std::uint64_t at = piece.value_bit_offset / 8, end = at + piece.value_bits / 8; at < end;) {
+                const auto bytes = static_cast<unsigned>(std::bit_floor(end - at));
+                const auto from = aligned_at(load_alignment, at), to = aligned_at(store_alignment, at);
+                const bool floating = view->register_class != "integer" && floating_cost &&
+                    floating_cost(subtarget_, bytes, from) && floating_cost(subtarget_, bytes, to);
+                if (!floating && (bytes > 8 || !subtarget_.memory_access_instructions(options_, {bytes, from, false, false}) ||
+                                  !subtarget_.memory_access_instructions(options_, {bytes, to, true, false}))) return {};
+                units.push_back({at, bytes, false, floating});
+                at += bytes;
+            }
         }
-        return found;
+        return units;
     }
 
     // A parameter that the body changes by fields and then reads whole lives
@@ -416,15 +457,13 @@ private:
                 }
             }
         }
-        std::vector<bool> delivered;
         auto& entry = function_.blocks[function_.entry.value].values;
         for (std::uint32_t index = 0, count = static_cast<std::uint32_t>(parameters.size()); index < count; ++index) {
             const auto& parameter = parameters[index];
             const auto old = function_.slots[index];
             if (!incoming(old) || parameter.fixed || !parameter.initialization || !parameter.fields ||
                 !parameter.whole || analysis.addressed(old.id)) continue;
-            if (delivered.empty()) delivered = register_parameters();
-            if (!delivered[*old.source_parameter]) continue;
+            if (!in_registers(*old.source_parameter)) continue;
             const auto body = [&](const ManagedValue& value) {
                 return value.slot == old.id && value.id != *parameter.initialization &&
                     value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd;
@@ -1199,6 +1238,8 @@ private:
                     return local(dest) && scalar_reads[dest->address.id];
                 });
             copy.units = split_units(copy, source, size, load_alignment, store_alignment, analysis, locals, limits);
+            if (copy.units.empty())
+                copy.units = parameter_units(copy, source, size, load_alignment, store_alignment, analysis);
             const bool split = !copy.units.empty();
             if (!split) copy.units = source && source->address.base == MemoryAddress::Base::Slot
                 ? source_units(block, position, *source, size, load_alignment,
@@ -2011,6 +2052,7 @@ private:
     std::unordered_map<std::uint32_t, std::vector<ValueId>> unit_values_;
     std::unordered_set<std::uint32_t> casts_;
     std::unordered_set<std::uint32_t> dropped_;
+    std::optional<std::vector<ArgumentAssignment>> incoming_parameters_;
     BlockId block_;
     EffectId effect_;
     std::vector<ValueId> current_;
@@ -3804,10 +3846,365 @@ bool scalarize_local_records(ManagedFunction& function, hir::Module& module,
     return scalarize_records(function, module, subtarget, {});
 }
 
+namespace {
+
+// A record that a call takes from memory or leaves there passes through a
+// local record in the pieces of the interface. Scalar replacement then keeps
+// the pieces in the registers where they arrive or belong.
+class BoundaryRecords {
+public:
+    BoundaryRecords(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
+                    const CompilerOptions& options)
+        : function_(function), module_(module), target_(subtarget.target()), subtarget_(subtarget), options_(options) {}
+
+    // `returned_calls`: whether a result that the function returns at once
+    // passes through too; a target whose sibling calls carry records keeps it.
+    bool run(const RecordCallPieces& results, const RecordCallArgumentPieces& arguments,
+             std::span<const RecordRegisterPiece> returns, bool returned_calls) {
+        const UseLists uses(function_);
+        const AccessAnalysis analysis(function_, module_, target_);
+        const auto local = [&](const ManagedValue& access) {
+            const auto memory = analysis.access(access);
+            return memory && memory->address.base == MemoryAddress::Base::Slot && !memory->address.index &&
+                local_scalar_record(module_, function_.slots[memory->address.id], analysis);
+        };
+        for (std::uint32_t id = 0, count = static_cast<std::uint32_t>(function_.values.size()); id < count; ++id) {
+            if (function_.values[id].kind != ValueKind::Call || function_.values[id].must_tail || !uses.definition_block({id}))
+                continue;
+            const auto signature = hir::call_signature(module_, function_.values[id].callee, function_.values[id].call_signature);
+            if (!signature || hir::manual_interface(*signature) ||
+                (function_.values[id].callee && module_.function(*function_.values[id].callee).naked)) continue;
+            receive({id}, results, uses, local, !returns.empty() && returned_calls);
+            for (std::size_t index = 0; index < function_.values[id].call_arguments.size(); ++index) {
+                if (index < signature->parameters.size() && signature->parameters[index].mode != ParameterMode::In) continue;
+                deliver({id}, index, arguments, uses, analysis, local);
+            }
+        }
+        for (auto& block : function_.blocks) {
+            auto& end = block.terminator;
+            if (returns.empty() || end.kind != TerminatorKind::Return || !end.value || end.in_memory) continue;
+            const auto source = unqualified(*end.value);
+            const auto value = function_.values[source.value];
+            if (value.kind != ValueKind::Parameter || !copied_record(module_, value.type)) continue;
+            const auto home = parameter_home(value, uses, analysis);
+            if (!home) continue;
+            const auto plan = units(returns, slot_alignment(*home), false);
+            if (plan.empty()) continue;
+            end.value = through_slot(*home, value, plan, function_.result_type, value, last_[block.id.value]);
+        }
+        if (before_.empty() && after_.empty() && last_.empty()) return false;
+        for (auto& block : function_.blocks) {
+            std::vector<ValueId> values;
+            for (const auto id : block.values) {
+                if (const auto found = before_.find(id.value); found != before_.end())
+                    values.insert(values.end(), found->second.begin(), found->second.end());
+                if (!removed_.contains(id.value)) values.push_back(id);
+                if (const auto found = after_.find(id.value); found != after_.end())
+                    values.insert(values.end(), found->second.begin(), found->second.end());
+            }
+            if (const auto found = last_.find(block.id.value); found != last_.end())
+                values.insert(values.end(), found->second.begin(), found->second.end());
+            block.values = std::move(values);
+        }
+        remove_effectful_values(function_, removed_);
+        chain_effects(function_);
+        return true;
+    }
+
+private:
+    ValueId unqualified(ValueId id) const {
+        for (;;) {
+            const auto& value = function_.values[id.value];
+            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret || value.operands.size() != 1 ||
+                module_.type(function_.values[value.operands[0].value].type).record != module_.type(value.type).record)
+                return id;
+            id = value.operands[0];
+        }
+    }
+
+    // The cell of a record parameter, if the body never changes it.
+    std::optional<SlotId> parameter_home(const ManagedValue& parameter, const UseLists& uses,
+                                         const AccessAnalysis& analysis) const {
+        const auto slot = std::ranges::find_if(function_.slots, [&](const ManagedSlot& candidate) {
+            return candidate.source_parameter == parameter.parameter_index;
+        });
+        if (slot == function_.slots.end() || slot->is_volatile || slot->physical_location || slot->live_on_return ||
+            slot->rounded_alignment || parameter.parameter_address || parameter.parameter_memory ||
+            parameter.parameter_byte_offset || analysis.addressed(slot->id)) return std::nullopt;
+        for (const auto& value : function_.values) {
+            if (!uses.definition_block(value.id) || !store_kind(value.kind)) continue;
+            const auto access = analysis.access(value);
+            if (access && access->address.base == MemoryAddress::Base::Slot && access->address.id == slot->id.value &&
+                unqualified(value.operands[stored_operand(value)]) != parameter.id) return std::nullopt;
+        }
+        return slot->id;
+    }
+
+    // Copies a parameter's cell to a local record and reads that.
+    ValueId through_slot(SlotId from, const ManagedValue& parameter, std::span<const MemoryUnit> plan, hir::TypeId type,
+                         const ManagedValue& like, std::vector<ValueId>& list) {
+        const auto& entry = function_.blocks[function_.entry.value].values;
+        const bool initialized = std::ranges::any_of(entry, [&](ValueId id) {
+            const auto& value = function_.values[id.value];
+            return value.kind == ValueKind::Store && value.slot == from;
+        });
+        if (!initialized && homes_.insert(from.value).second) {
+            // No load needed the parameter in its cell before.
+            const auto last = std::ranges::find_if(entry | std::views::reverse, [&](ValueId id) {
+                return function_.values[id.value].kind == ValueKind::Parameter;
+            });
+            add(slot_access(from, parameter.id), parameter, after_[last->value]);
+        }
+        const auto slot = add_slot(type, like);
+        const auto source = bytes_of(slot_access(from, std::nullopt), list);
+        const auto to = bytes_of(slot_access(slot, std::nullopt), list);
+        copy(source, slot_alignment(from), to, slot_alignment(slot), plan, like, list);
+        const auto read = add(slot_access(slot, std::nullopt), like, list);
+        if (function_.values[read.value].type == type) return read;
+        return add(make_cast(function_, module_, type, CastOperation::Reinterpret, read), like, list);
+    }
+
+    // One access for each piece, or for each power of two of a piece of
+    // another size, if the target has it at the alignment of the memory.
+    std::vector<MemoryUnit> units(std::span<const RecordRegisterPiece> pieces, unsigned alignment, bool store) const {
+        std::vector<MemoryUnit> result;
+        const auto floating_cost = target_.cost_model.floating_copy_access;
+        for (const auto& piece : pieces) {
+            const bool vector = module_.type(piece.type).kind == hir::Type::Kind::Vector;
+            for (unsigned at = 0; at < piece.bytes;) {
+                const auto bytes = std::bit_floor(piece.bytes - at);
+                const auto known = aligned_at(alignment, piece.offset + at);
+                const bool floating = floating_copy_type(module_, piece.type) && floating_cost &&
+                    floating_cost(subtarget_, bytes, known) != 0;
+                if (!floating && !subtarget_.memory_access_instructions(options_, {bytes, known, store, vector})) return {};
+                result.push_back({piece.offset + at, bytes, vector, floating});
+                at += bytes;
+            }
+        }
+        return result;
+    }
+
+    ValueId add(ManagedValue value, const ManagedValue& like, std::vector<ValueId>& list) {
+        value.id = ValueId{static_cast<std::uint32_t>(function_.values.size())};
+        value.location = like.location;
+        value.inline_site = like.inline_site;
+        list.push_back(value.id);
+        function_.values.push_back(std::move(value));
+        return list.back();
+    }
+
+    SlotId add_slot(hir::TypeId type, const ManagedValue& like) {
+        ManagedSlot slot;
+        slot.id = SlotId{static_cast<std::uint32_t>(function_.slots.size())};
+        slot.location = like.location;
+        slot.type = module_.unqualified(type);
+        slot.name = "$boundary";
+        slot.address_taken = true;
+        function_.slots.push_back(slot);
+        return slot.id;
+    }
+
+    // The bytes that a record load or store accesses.
+    ValueId bytes_of(const ManagedValue& access, std::vector<ValueId>& list) {
+        ManagedValue address;
+        if (access.slot) {
+            function_.slots[access.slot->value].address_taken = true;
+            address.kind = ValueKind::SlotAddress;
+            address.type = module_.pointer_to(function_.slots[access.slot->value].type);
+            address.slot = access.slot;
+        } else if (access.object) {
+            address.kind = ValueKind::GlobalAddress;
+            address.type = module_.pointer_to(module_.object(*access.object).type);
+            address.object = access.object;
+        } else if (access.kind == ValueKind::IndexedLoad) {
+            address.kind = ValueKind::IndexedAddress;
+            address.type = function_.values[access.operands[0].value].type;
+            address.operands = access.operands;
+        }
+        const auto base = address.operands.empty() && !address.slot && !address.object
+            ? access.operands[0] : add(std::move(address), access, list);
+        return cast(base, *module_.builtin(BuiltinType::U8), access, list);
+    }
+
+    ValueId cast(ValueId pointer, hir::TypeId pointee, const ManagedValue& like, std::vector<ValueId>& list) {
+        const auto type = module_.pointer_to(pointee, module_.type(function_.values[pointer.value].type).address_space);
+        if (function_.values[pointer.value].type == type) return pointer;
+        return add(make_cast(function_, module_, type, CastOperation::Reinterpret, pointer), like, list);
+    }
+
+    void copy(ValueId from, unsigned from_alignment, ValueId to, unsigned to_alignment,
+              std::span<const MemoryUnit> units, const ManagedValue& like, std::vector<ValueId>& list) {
+        for (const auto& unit : units) {
+            const auto type = memory_unit_type(module_, unit);
+            const auto at = [&](ValueId base) {
+                if (unit.offset != 0) {
+                    ManagedValue offset;
+                    offset.kind = ValueKind::ConstantInteger;
+                    offset.type = *module_.builtin(BuiltinType::Uptr);
+                    offset.integer = unit.offset;
+                    ManagedValue address;
+                    address.kind = ValueKind::IndexedAddress;
+                    address.type = function_.values[base.value].type;
+                    address.operands = {base, add(std::move(offset), like, list)};
+                    base = add(std::move(address), like, list);
+                }
+                return cast(base, type, like, list);
+            };
+            ManagedValue load;
+            load.kind = ValueKind::PointerLoad;
+            load.type = type;
+            load.operands = {at(from)};
+            load.memory_alignment = aligned_at(from_alignment, unit.offset);
+            const auto value = add(std::move(load), like, list);
+            ManagedValue store;
+            store.kind = ValueKind::PointerStore;
+            store.type = *module_.builtin(BuiltinType::Void);
+            store.operands = {at(to), value};
+            store.memory_alignment = aligned_at(to_alignment, unit.offset);
+            (void)add(std::move(store), like, list);
+        }
+    }
+
+    unsigned slot_alignment(SlotId slot) const {
+        return static_cast<unsigned>(hir::layout_alignment(module_, function_.slots[slot.value].type, target_).value_or(1));
+    }
+
+    ManagedValue slot_access(SlotId slot, std::optional<ValueId> stored) const {
+        ManagedValue access;
+        access.kind = stored ? ValueKind::Store : ValueKind::Load;
+        access.type = stored ? *module_.builtin(BuiltinType::Void) : function_.slots[slot.value].type;
+        access.slot = slot;
+        if (stored) access.operands = {*stored};
+        return access;
+    }
+
+    // The stores and returns of a call's result, if nothing else reads it.
+    template <typename Local>
+    void receive(ValueId id, const RecordCallPieces& classify, const UseLists& uses, const Local& local, bool returned) {
+        const auto call = function_.values[id.value];
+        if (call.slot || call.register_record_result() || !copied_record(module_, call.type)) return;
+        std::vector<ValueId> pending{id}, stores, conversions;
+        std::vector<BlockId> ends;
+        for (std::size_t next = 0; next < pending.size(); ++next) {
+            for (const auto& use : uses.uses(pending[next])) {
+                if (returned && use.kind == UseKind::Terminator &&
+                    function_.blocks[use.block.value].terminator.kind == TerminatorKind::Return) {
+                    ends.push_back(use.block);
+                    continue;
+                }
+                if (!use.user || use.kind != UseKind::Operand) return;
+                const auto& user = function_.values[use.user->value];
+                if (user.kind == ValueKind::Cast && user.cast == CastOperation::Reinterpret &&
+                    module_.type(user.type).record == module_.type(call.type).record) {
+                    pending.push_back(user.id);
+                    conversions.push_back(user.id);
+                } else if (store_kind(user.kind) && use.index == stored_operand(user) && !user.is_volatile_access &&
+                           !local(user)) {
+                    stores.push_back(user.id);
+                } else {
+                    return;
+                }
+            }
+        }
+        if (stores.empty() && ends.empty()) return;
+        const auto pieces = classify(call);
+        if (pieces.empty()) return;
+        std::vector<std::vector<MemoryUnit>> plans;
+        std::vector<unsigned> alignments;
+        for (const auto store : stores) {
+            alignments.push_back(access_alignment(function_, module_, target_, function_.values[store.value], call.type));
+            plans.push_back(units(pieces, alignments.back(), true));
+            if (plans.back().empty()) return;
+        }
+        const auto slot = add_slot(call.type, call);
+        add(slot_access(slot, id), call, after_[id.value]);
+        for (std::size_t index = 0; index < stores.size(); ++index) {
+            const auto store = function_.values[stores[index].value];
+            auto& list = before_[store.id.value];
+            const auto from = bytes_of(slot_access(slot, std::nullopt), list);
+            const auto to = bytes_of(store, list);
+            copy(from, slot_alignment(slot), to, alignments[index], plans[index], store, list);
+            removed_.insert(store.id.value);
+        }
+        for (const auto end : ends) {
+            auto& list = last_[end.value];
+            auto read = add(slot_access(slot, std::nullopt), call, list);
+            if (function_.values[read.value].type != function_.result_type)
+                read = add(make_cast(function_, module_, function_.result_type, CastOperation::Reinterpret, read), call, list);
+            function_.blocks[end.value].terminator.value = read;
+        }
+        for (const auto conversion : conversions) removed_.insert(conversion.value);
+    }
+
+    // The load of a record that only this argument reads, or a parameter.
+    template <typename Local>
+    void deliver(ValueId id, std::size_t index, const RecordCallArgumentPieces& classify, const UseLists& uses,
+                 const AccessAnalysis& analysis, const Local& local) {
+        const auto& call = function_.values[id.value];
+        const auto argument = call.call_arguments[index];
+        if (!argument.value || argument.in_memory || argument.native_piece_count || !copied_record(module_, argument.type) ||
+            std::ranges::count(call.call_arguments, argument.value, &CallArgument::value) != 1) return;
+        if (const auto parameter = function_.values[unqualified(*argument.value).value];
+            parameter.kind == ValueKind::Parameter) {
+            const auto home = parameter_home(parameter, uses, analysis);
+            if (!home) return;
+            const auto plan = units(classify(function_.values[id.value], index), slot_alignment(*home), false);
+            if (plan.empty()) return;
+            const auto like = function_.values[id.value];
+            const auto read = through_slot(*home, parameter, plan, argument.type, like, before_[id.value]);
+            auto& target = function_.values[id.value];
+            std::size_t operand = target.call_signature.has_value();
+            for (std::size_t before = 0; before < index; ++before)
+                operand += target.call_arguments[before].value.has_value();
+            target.operands[operand] = read;
+            target.call_arguments[index].value = read;
+            return;
+        }
+        auto source = *argument.value;
+        for (auto user = id;; user = std::exchange(source, function_.values[source.value].operands[0])) {
+            if (std::ranges::any_of(uses.uses(source), [&](const ValueUse& use) { return use.user != user; })) return;
+            const auto& value = function_.values[source.value];
+            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret || value.operands.size() != 1 ||
+                module_.type(function_.values[value.operands[0].value].type).record !=
+                    module_.type(argument.type).record) break;
+        }
+        const auto load = function_.values[source.value];
+        if (!load_kind(load.kind) || load.is_volatile_access || local(load)) return;
+        const auto alignment = access_alignment(function_, module_, target_, load, load.type);
+        const auto plan = units(classify(call, index), alignment, false);
+        if (plan.empty()) return;
+        const auto slot = add_slot(load.type, load);
+        auto& list = before_[source.value];
+        const auto from = bytes_of(load, list);
+        const auto to = bytes_of(slot_access(slot, std::nullopt), list);
+        copy(from, alignment, to, slot_alignment(slot), plan, load, list);
+        auto read = slot_access(slot, std::nullopt);
+        read.id = load.id;
+        read.type = load.type;
+        read.location = load.location;
+        read.inline_site = load.inline_site;
+        read.effect_input = load.effect_input;
+        read.effect_output = load.effect_output;
+        function_.values[source.value] = std::move(read);
+    }
+
+    ManagedFunction& function_;
+    hir::Module& module_;
+    const TargetInfo& target_;
+    const Subtarget& subtarget_;
+    const CompilerOptions& options_;
+    // Added values around a value, and at the end of a block.
+    std::unordered_map<std::uint32_t, std::vector<ValueId>> before_, after_, last_;
+    std::unordered_set<std::uint32_t> removed_, homes_;
+};
+
+} // namespace
+
 bool scalarize_record_boundaries(ManagedFunction& function, hir::Module& module,
-                                 const Subtarget& subtarget,
+                                 const Subtarget& subtarget, const CompilerOptions& options,
                                  std::span<const RecordRegisterPiece> returns,
-                                 const RecordCallPieces& results, const RecordCallArgumentPieces& arguments) {
+                                 const RecordCallPieces& results, const RecordCallArgumentPieces& arguments,
+                                 bool returned_calls) {
     const auto& entity = module.function(function.source);
     if (entity.naked || hir::manual_interface(entity)) return false;
     if (!copied_record(module, function.result_type)) returns = {};
@@ -3819,8 +4216,10 @@ bool scalarize_record_boundaries(ManagedFunction& function, hir::Module& module,
              }));
     });
     if (returns.empty() && !calls) return false;
+    const bool placed = function.labels.empty() &&
+        BoundaryRecords(function, module, subtarget, options).run(results, arguments, returns, returned_calls);
     return scalarize_records(function, module, subtarget, returns, calls ? &results : nullptr,
-                             calls ? &arguments : nullptr);
+                             calls ? &arguments : nullptr) || placed;
 }
 
 RecordResultCaptures record_result_captures(const ManagedFunction& function) {

@@ -415,8 +415,8 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
                 if (layout && layout->results.size() == 1)
                     returns = mir::record_register_pieces(module, subtarget, layout->results.front(), bank);
             }
-            if (mir::scalarize_record_boundaries(function, module, subtarget, returns, call_results,
-                                                 call_arguments)) {
+            if (mir::scalarize_record_boundaries(function, module, subtarget, options, returns, call_results,
+                                                 call_arguments, false)) {
                 mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
                 changed = true;
             }

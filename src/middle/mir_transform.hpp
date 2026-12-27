@@ -412,9 +412,10 @@ using RecordCallPieces = std::function<std::vector<RecordRegisterPiece>(const Ma
 using RecordCallArgumentPieces =
     std::function<std::vector<RecordRegisterPiece>(const ManagedValue& call, std::size_t index)>;
 bool scalarize_record_boundaries(ManagedFunction& function, hir::Module& module,
-                                 const Subtarget& subtarget,
+                                 const Subtarget& subtarget, const CompilerOptions& options,
                                  std::span<const RecordRegisterPiece> returns,
-                                 const RecordCallPieces& results, const RecordCallArgumentPieces& arguments);
+                                 const RecordCallPieces& results, const RecordCallArgumentPieces& arguments,
+                                 bool returned_calls);
 
 // A call's surviving ABI result captures, in piece order.
 using RecordResultCaptures =

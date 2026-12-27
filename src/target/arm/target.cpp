@@ -85,6 +85,9 @@ TargetInfo make_target() {
     result.select_pair_arithmetic = true;
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
+    result.cost_model.floating_copy_access = [](const Subtarget& cpu, unsigned bytes, unsigned alignment) {
+        return cpu.has_feature("vfpv2") && alignment >= 4 && (bytes == 4 || bytes == 8) ? 1U : 0U;
+    };
     result.elf_machine = arm::em_arm;
     result.integrated_assembler = &arm::assemble;
     result.linker = &arm::make_linker_target;

@@ -28695,7 +28695,7 @@ bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& m
         })) return std::vector<mir::RecordRegisterPiece>{};
         return mir::record_register_pieces(module, subtarget, arg, bank);
     };
-    if (!mir::scalarize_record_boundaries(function, module, subtarget, returns, results, arguments)) return false;
+    if (!mir::scalarize_record_boundaries(function, module, subtarget, options, returns, results, arguments, true)) return false;
     mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
     return true;
 }
