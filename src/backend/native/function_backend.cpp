@@ -90,14 +90,15 @@ std::vector<machine::PhysicalRegisterId> written_registers(const machine::Functi
     const auto definitions = machine::virtual_writes(function, paths);
     for (std::size_t id = 0; id < function.virtual_register_assignments.size(); ++id) {
         const auto assignment = function.virtual_register_assignments[id];
-        if (returns && assignment && definitions[id]) add(assignment->value);
+        if (returns && assignment && definitions[id])
+            file.each_unit(file.view(assignment->value, function.virtual_registers[id].bits), add);
     }
     bool floating_phis = false;
     for (const auto& block : function.blocks) {
         if (!returns || !paths.contains(block.id)) continue;
         for (const auto& instruction : block.instructions) {
             for (const auto& reg : instruction.defs) {
-                if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
+                if (reg.kind == machine::RegisterKind::Physical) file.each_unit(file.view(reg.id, reg.mode.bits), add);
                 else if (instruction.opcode == facts.phi &&
                          reg.id < function.virtual_register_classes.size() &&
                          function.virtual_register_classes[reg.id] ==
@@ -106,7 +107,7 @@ std::vector<machine::PhysicalRegisterId> written_registers(const machine::Functi
                 }
             }
             for (const auto& reg : instruction.clobbers) {
-                if (reg.kind == machine::RegisterKind::Physical) add(reg.id);
+                if (reg.kind == machine::RegisterKind::Physical) file.each_unit(file.view(reg.id, reg.mode.bits), add);
             }
         }
     }

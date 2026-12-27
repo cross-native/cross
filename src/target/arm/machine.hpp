@@ -22,8 +22,9 @@ inline machine::Register hard(unsigned unit, unsigned bits = 32) {
     return machine::Register::physical_register({unit}, {static_cast<std::uint16_t>(bits)});
 }
 inline bool floating(unsigned unit) { return unit >= 16 && unit < 48; }
-inline bool memory(Op op) { return op >= Op::Ldr && op <= Op::Strh; }
+inline bool memory(Op op) { return op >= Op::Ldr && op <= Op::Vstr; }
 inline bool fits(Op op, std::int64_t n) {
+    if (op == Op::Vldr || op == Op::Vstr) return n % 4 == 0 && n >= -1020 && n <= 1020;
     const int bound = op == Op::Ldrh || op == Op::Ldrsb || op == Op::Ldrsh || op == Op::Strh ? 255 : 4095;
     return n >= -bound && n <= bound;
 }

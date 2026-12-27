@@ -35,7 +35,8 @@ abi "aapcs" {
     variadic_va_list_alignment = 4;
     call_clobbers = [
         "r0", "r1", "r2", "r3", "r12", "r14", "apsr", "fpscr",
-        "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory"
+        "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
+        "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15", "memory"
     ];
 
     bank "integer" {
@@ -62,8 +63,17 @@ abi "aapcs" {
         carrier_bits = 32;
         promotion = "type";
     }
+    rule "float-word" {
+        match = ["floating"];
+        action = "split";
+        bank = "integer";
+        max_bits = 32;
+        unit_bits = 32;
+    }
     rule "scalar" {
         match = ["integer", "floating"];
+        min_bits = 33;
+        stack_alignment = 8;
         action = "split";
         unit_bits = 32;
         bank = "integer";
@@ -163,6 +173,7 @@ abi "x" {
         action = "split";
         bank = "integer";
         min_bits = 65;
+        stack_alignment = 8;
         max_bits = 128;
         unit_bits = 32;
         cursor_alignment = "value";

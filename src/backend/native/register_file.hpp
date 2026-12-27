@@ -60,6 +60,13 @@ struct RegisterFile {
     DenseSet reserved;
     // Whether a copy can move a value to a register of another class.
     bool copies_between_classes{true};
+    // For overlapping scalar views, the smallest independently addressable
+    // part of a register, in increasing address and register order.
+    std::uint16_t part_bits{};
+    [[nodiscard]] RegisterCandidate view(std::uint32_t id, unsigned bits) const {
+        return {static_cast<std::uint16_t>(id),
+                static_cast<std::uint16_t>(part_bits && bits > part_bits ? bits / part_bits : 1)};
+    }
     [[nodiscard]] std::optional<std::uint16_t> class_for(
         machine::VirtualRegisterClass kind, unsigned bits) const;
     template <typename Visitor> void each_unit(RegisterCandidate candidate, Visitor&& visitor) const {

@@ -38,13 +38,13 @@ bool frame(native::FunctionLowering& lowering) {
     if (link) save(lr);
     if (frame.has_frame_pointer) save(fp);
     std::vector<machine::StackSlotId> locals;
-    std::vector<machine::StackSlot*> core;
+    std::vector<machine::StackSlot*> saves;
     unsigned outgoing = 0;
     for (auto& s : f.stack_slots) {
         if (s.elided || s.kind == Kind::IncomingArgument) continue;
         if (s.kind == Kind::CalleeSave) {
-            if (s.saved_register->id >= pc) return error("unsupported ARM callee save");
-            core.push_back(&s);
+            if (s.saved_register->id >= pc && !floating(s.saved_register->id)) return error("unsupported ARM callee save");
+            saves.push_back(&s);
         } else if (s.kind == Kind::OutgoingArgument) {
             outgoing = s.size;
             s.frame_offset = 0;
@@ -56,7 +56,7 @@ bool frame(native::FunctionLowering& lowering) {
     frame.local_size = machine::place_frame_slots(f, locals, outgoing);
     const auto padding = program.body_alignment - program.entry_alignment;
     program.target_stack_effects = padding != 0;
-    const auto total = static_cast<std::uint64_t>(frame.local_size) + padding + 4 * core.size();
+    const auto total = static_cast<std::uint64_t>(frame.local_size) + padding + 4 * saves.size();
     const auto size = (total + program.entry_alignment - 1) & ~std::uint64_t(program.entry_alignment - 1);
     if (size > INT32_MAX) return error("ARM frame exceeds the signed offset range");
     program.stack_size = static_cast<unsigned>(size);
@@ -67,16 +67,21 @@ bool frame(native::FunctionLowering& lowering) {
         program.prologue.push_back(machine::frame_instruction(Op::Frame, std::move(enter), f.location));
         program.epilogue.push_back(machine::frame_instruction(Op::Frame, std::move(leave), f.location));
     };
-    std::ranges::sort(core, {}, [](auto* slot) { return slot->saved_register->id; });
-    if (!core.empty()) {
+    std::ranges::sort(saves, {}, [](auto* slot) { return slot->saved_register->id; });
+    for (std::size_t begin = 0, end; begin < saves.size(); begin = end) {
+        // Core lists use a mask. VFP pushes a consecutive range.
+        const bool vfp = floating(saves[begin]->saved_register->id);
+        end = begin + 1;
+        while (end < saves.size() && floating(saves[end]->saved_register->id) == vfp &&
+               (!vfp || saves[end]->saved_register->id == saves[end - 1]->saved_register->id + 1)) ++end;
         machine::FrameEffect push;
         push.base = hard(sp);
         push.operation = F::Save;
         push.update = machine::FrameUpdate::BeforeMemory;
-        push.stack_delta = -static_cast<int>(4 * core.size());
-        below -= static_cast<unsigned>(4 * core.size());
+        push.stack_delta = -static_cast<int>(4 * (end - begin));
+        below -= static_cast<unsigned>(4 * (end - begin));
         int offset = 0;
-        for (auto* slot : core) {
+        for (auto* slot : std::span(saves).subspan(begin, end - begin)) {
             slot->frame_offset = static_cast<int>(below) + offset;
             push.transfers.push_back({*slot->saved_register, offset, slot->id});
             offset += 4;

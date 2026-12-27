@@ -57,6 +57,20 @@ native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& 
         core.order.push_back({static_cast<std::uint16_t>(id)});
     file.classes.push_back(std::move(core));
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, 32, 0});
+    if (cpu.has_feature("vfpv2")) {
+        file.part_bits = 32;
+        file.copies_between_classes = false;
+        native::RegisterClass singles, doubles;
+        for (std::uint16_t id = 16; id < 48; ++id) {
+            file.units[id].bits = 32;
+            singles.order.push_back({id});
+            if (!(id & 1)) doubles.order.push_back({id, 2});
+        }
+        file.classes.push_back(std::move(singles));
+        file.classes.push_back(std::move(doubles));
+        file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 32, 32, 1});
+        file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 64, 64, 2});
+    }
     native::DenseSet tails(file.units.size());
     for (unsigned i = 0; i < 4; ++i) tails.insert(i);
     file.subsets.push_back(std::move(tails));

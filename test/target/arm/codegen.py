@@ -42,6 +42,10 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         check(target, cpu, source / "integer.x", level)
         if level == "-O2":
             assert ".jump.table." in (work / "plain.s").read_text()
+        fp = source.parents[1] / "middle/floating_pressure.x"
+        check(target, cpu, fp, level)
+        if target in ("armv6k", "armv7"):
+            check(target, cpu, fp, level, ("-mabi=aapcs_vfp",))
 
 # A single straight-line block, no natural gap within reach of its first load.
 rng = random.Random(15)

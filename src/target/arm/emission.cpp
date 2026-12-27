@@ -27,15 +27,17 @@ private:
             args = end == args.npos ? std::string_view{} : args.substr(end + 1);
         };
         if (op == "bl" || op == "blx") writes.insert(lr);
-        else if (op == "stmdb" || op == "ldmia") {
+        else if (op == "vmrs") writes.insert(apsr);
+        else if (op.starts_with("vcmp")) writes.insert(fpscr);
+        else if (op == "stmdb" || op == "ldmia" || op == "vstmdb" || op == "vldmia") {
             writes.insert(sp);
             args.remove_prefix(args.find('{') + 1);
-            if (op == "ldmia") while (!args.empty()) take();
+            if (op.ends_with("ldmia")) while (!args.empty()) take();
         } else if (op.starts_with("cmp") || op == "tst") writes.insert(apsr);
         else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic") &&
-                 !op.starts_with("str") && op != ".inst") {
+                 !op.starts_with("str") && op != "vstr" && op != ".inst") {
             take();
-            if (op == "umull" || op == "smull") take();
+            if (op == "umull" || op == "smull" || (op == "vmov" && args.starts_with("r") && args.find(",d") != args.npos)) take();
             if (op == "adds" || op == "subs") writes.insert(apsr);
         }
         return writes;
@@ -74,6 +76,20 @@ private:
             return;
         case Op::Bcc: line(std::string("b") + conditions[immediate_at(i, 0)] + " " + branch_target(i.operands[1])); return;
         case Op::Return: line("bx r14"); return;
+        case Op::Vmrs: line("vmrs apsr_nzcv,fpscr"); return;
+        case Op::Vcmp: line(text + ".f" + std::to_string(i.uses[0].mode.bits) + " " + arg(0) + "," + arg(1)); return;
+        case Op::Vselect:
+            line(text + conditions[immediate_at(i, 1)] + ".f" + std::to_string(i.defs[0].mode.bits) +
+                 " " + name(i.defs[0]) + "," + arg(0));
+            return;
+        case Op::Vcopy: case Op::Vadd: case Op::Vsub: case Op::Vmul: case Op::Vdiv:
+        case Op::Vabs: case Op::Vneg: case Op::Vsqrt:
+            text += ".f" + std::to_string(i.defs[0].mode.bits);
+            break;
+        case Op::Vcvt: case Op::Vsigned: case Op::Vunsigned: case Op::VtoSigned: case Op::VtoUnsigned:
+            text += op == Op::VtoSigned ? ".s32" : op == Op::VtoUnsigned ? ".u32" : ".f" + std::to_string(i.defs[0].mode.bits);
+            text += op == Op::Vsigned ? ".s32" : op == Op::Vunsigned ? ".u32" : ".f" + std::to_string(i.uses[0].mode.bits);
+            break;
         case Op::MovCc: line(text + conditions[immediate_at(i, 1)] + " " + name(i.defs[0]) + "," + arg(0)); return;
         case Op::AddLsl: line("add " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
         case Op::Trap: line(".inst 0xe7f000f0"); return;
@@ -114,6 +130,7 @@ private:
             line("mov " + name(*e.destination) + "," + name(e.base));
         } else {
             std::string text = e.operation == F::Save ? "stmdb r13!,{" : "ldmia r13!,{";
+            if (floating(e.transfers.front().reg.id)) text.insert(0, "v");
             for (const auto& t : e.transfers) {
                 if (text.back() != '{') text += ',';
                 text += name(t.reg);

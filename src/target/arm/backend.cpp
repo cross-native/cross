@@ -175,6 +175,7 @@ public:
         }
         std::string prefix = ".syntax unified\n.arm\n";
         if (cpu.has_feature("vfpv2")) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
+        if (cpu.abi() == "aapcs_vfp") prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
     }
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,

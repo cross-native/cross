@@ -59,7 +59,12 @@ r0–r1. `aapcs_vfp` adds overlapping single and double register banks for
 nonvariadic functions. The model cannot express filling holes left by
 double-register alignment. The `x` model keeps core arguments and allows
 record results of up to four words. All three preserve r9 and allow calls
-to clobber r12. Floating-point transport is unavailable.
+to clobber r12.
+
+The compiler uses scalar VFP instructions for `f32` and `f64` when the CPU
+has VFPv2 or VFPv3-D16. With `aapcs`, the arguments and results still
+travel in core registers or on the stack. Without VFP the compiler
+expands floating-point operations into integer code without helper calls.
 
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
 to inspect an [A32 encoding](models.md#arm-instructions). The architecture

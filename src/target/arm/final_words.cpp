@@ -69,14 +69,15 @@ private:
         if (i.defs.empty() || i.uses.empty()) {
             const bool load = !i.defs.empty();
             const auto data = load ? i.defs.front() : i.uses.front();
-            i.opcode = access(load, (data.mode.bits + 7U) / 8);
+            i.opcode = floating(data.id) ? (load ? Op::Vldr : Op::Vstr) : access(load, (data.mode.bits + 7U) / 8);
             if (!load) i.operands.insert(i.operands.begin(), register_operand(data));
             frame_access(i);
         } else if (i.defs.front().id == i.uses.front().id) {
             debug_anchor();
             keep_ = false;
         } else {
-            i.opcode = Op::Mov;
+            i.opcode = floating(i.defs.front().id) != floating(i.uses.front().id) ? Op::Vmov :
+                       floating(i.defs.front().id) ? Op::Vcopy : Op::Mov;
             i.operands = {register_operand(i.uses.front())};
         }
     }
@@ -116,7 +117,7 @@ private:
                 if (i.opcode == Op::Boolean)
                     word(Op::MovCc, {to}, {hard(apsr), to}, {imm(1 - n), immediate_operand(test ^ n)});
                 else if (i.uses[n].id != to.id)
-                    word(Op::MovCc, {to}, {hard(apsr), to, i.uses[n]}, {i.operands[n], immediate_operand(test ^ n)});
+                    word(floating(to.id) ? Op::Vselect : Op::MovCc, {to}, {hard(apsr), to, i.uses[n]}, {i.operands[n], immediate_operand(test ^ n)});
             }
             keep_ = false;
             return;

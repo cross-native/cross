@@ -2992,7 +2992,9 @@ void FunctionSelector::append_clobbers(Instruction& call, const std::vector<std:
         const auto physical = facts_.unit(name);
         if (!physical || *physical == facts_.stack_pointer) continue;
         const auto bits = facts_.floating(*physical) ? facts_.vector_bits : word_bits_;
-        const auto reg = hard_register(*physical, bits);
+        const auto* view = find_register(target_, name);
+        const auto reg = hard_register(*physical, view && facts_.floating(*physical) ?
+                                       std::min<unsigned>(bits, view->bits) : bits);
         if (std::none_of(call.clobbers.begin(), call.clobbers.end(),
                          [&](const Register& present) { return present.id == reg.id; })) {
             call.clobbers.push_back(reg);

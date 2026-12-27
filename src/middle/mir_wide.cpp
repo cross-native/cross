@@ -2267,7 +2267,7 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
     if (subtarget.selected_integer_bits() > 64)
         changed = WideIntegerExpansion(function, hir_module, subtarget, diagnostics, 64, options)
                       .expand_native_casts();
-    const auto selected = software_float ? 64U : subtarget.selected_integer_bits();
+    const auto selected = software_float ? std::min(64U, subtarget.selected_integer_bits()) : subtarget.selected_integer_bits();
     for (unsigned half = 64; half >= selected; half /= 2)
         changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options).run();
     return changed;

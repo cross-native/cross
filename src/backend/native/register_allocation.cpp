@@ -122,7 +122,33 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         if (!virtual_reg(reg) || (reg.id < spilled.size() && spilled[reg.id])) return std::nullopt;
         return reg.id;
     }, policy.is_phi);
-    const auto physical = unit_liveness(function, file.units.size(), policy.is_phi);
+    // A fixed operand can occupy several consecutive units. Expose all
+    // of them to the ordinary backwards walk, including call boundaries.
+    machine::Function units;
+    if (file.part_bits) for (const auto& block : function.blocks) {
+        auto& span = units.blocks.emplace_back();
+        span.id = block.id;
+        span.predecessors = block.predecessors;
+        span.successors = block.successors;
+        for (const auto& i : block.instructions) {
+            auto& dest = span.instructions.emplace_back();
+            dest.opcode = i.opcode;
+            dest.kind = i.kind;
+            if (policy.is_phi(i)) dest.operands = i.operands;
+            const auto expand = [&](const auto& in, auto& out) {
+                for (auto reg : in) if (!virtual_reg(reg)) {
+                    file.each_unit(file.view(reg.id, reg.mode.bits), [&](unsigned id) {
+                        out.push_back(Register::physical_register({id}, {file.part_bits}));
+                    });
+                }
+            };
+            expand(i.defs, dest.defs);
+            expand(i.uses, dest.uses);
+            expand(i.clobbers, dest.clobbers);
+        }
+    }
+    const auto& fixed_function = file.part_bits ? units : function;
+    const auto physical = unit_liveness(fixed_function, file.units.size(), policy.is_phi);
     const bool weighted = policy.priority == AllocationPriority::Weight;
     // At a hinted fork, uses at the same loop depth can differ greatly
     // in cost. Count enough entries to distinguish a rare arm from a join.
@@ -163,8 +189,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             result.values[a.id].neighbors.push_back(b.id);
             result.values[b.id].neighbors.push_back(a.id);
         } else {
-            if (virtual_reg(a) && uses_register[a.id]) result.values[a.id].forbidden.insert(b.id);
-            else if (virtual_reg(b) && uses_register[b.id]) result.values[b.id].forbidden.insert(a.id);
+            if (virtual_reg(a) && uses_register[a.id]) file.insert_units(result.values[a.id].forbidden, file.view(b.id, b.mode.bits));
+            else if (virtual_reg(b) && uses_register[b.id]) file.insert_units(result.values[b.id].forbidden, file.view(a.id, a.mode.bits));
         }
     };
     using LinkSets = std::vector<std::unordered_set<std::uint32_t>>;
@@ -253,7 +279,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             return {std::nullopt, reg.id};
         };
         std::vector<DenseSet> physical_after(block.instructions.size(), DenseSet(file.units.size()));
-        walk_liveness(block, physical.blocks[b], [](Register reg) -> std::optional<std::size_t> {
+        walk_liveness(fixed_function.blocks[b], physical.blocks[b], [](Register reg) -> std::optional<std::size_t> {
             return !virtual_reg(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
         }, policy.is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) {
             after.each([&](std::size_t unit) { physical_after[i].insert(unit); });
@@ -2933,7 +2959,7 @@ void Allocator::finish() {
             if (noop) continue;
             for (const auto* registers : {&instruction.defs, &instruction.clobbers}) for (auto reg : *registers) {
                 if (auto unit = physical(reg); unit && *unit < file_.units.size()) {
-                    kept.preserved_bits[*unit] = 0;
+                    file_.each_unit(file_.view(*unit, reg.mode.bits), [&](unsigned id) { kept.preserved_bits[id] = 0; });
                 }
             }
         }
@@ -3095,6 +3121,10 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
         if (!units) units = unit_liveness(function, file.units.size(), is_phi, true);
         DenseSet busy(file.units.size());
         units->blocks[from].out.each([&](std::size_t unit) { busy.insert(unit); });
+        // Unit liveness records the start of each live assignment. Keep
+        // the other parts of a possible wide assignment busy too.
+        if (file.part_bits) for (const auto& cls : file.classes) for (auto color : cls.order)
+            if (busy.contains(color.first)) file.insert_units(busy, color);
         for (const auto& move : edge) {
             for (const auto* place : {&move.to, &move.from}) {
                 if (const auto* reg = std::get_if<Register>(place)) busy.insert(reg->id);
@@ -3131,7 +3161,22 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                 if (!is_phi(phi)) continue;
                 for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
                     if (std::get<machine::BlockOperand>(phi.operands[i]).target == predecessor) {
-                        moves.push_back({location(phi.defs.front()), location(std::get<machine::RegisterOperand>(phi.operands[i + 1]).value)});
+                        auto to = location(phi.defs.front());
+                        auto source = location(std::get<machine::RegisterOperand>(phi.operands[i + 1]).value);
+                        // A single and one half of a double may exchange
+                        // places. Resolve their parallel copy in units.
+                        const auto bits = phi.defs.front().mode.bits;
+                        if (!file.part_bits || bits <= file.part_bits) moves.push_back({to, source});
+                        else {
+                            const auto part = [&](CopyLocation loc, unsigned lane) {
+                                if (auto* reg = std::get_if<Register>(&loc)) reg->id += lane;
+                                else std::get<machine::StackSlotOperand>(loc).offset += lane * (file.part_bits / 8U);
+                                std::visit([&](auto& value) { value.mode = {file.part_bits}; }, loc);
+                                return loc;
+                            };
+                            for (unsigned n = 0; n < bits / file.part_bits; ++n)
+                                moves.push_back({part(to, n), part(source, n)});
+                        }
                     }
                 }
             }
