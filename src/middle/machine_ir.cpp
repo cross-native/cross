@@ -271,7 +271,16 @@ bool verify_instruction(const Instruction& instruction, const Function& function
                 argument_operands +=
                     call_argument_operands(instruction, index).count;
             }
-            const auto fields = argument_operands + 1;
+            // With all arguments already placed, a non-tail call can
+            // carry the size of the outgoing area its callee pops.
+            auto fields = argument_operands + 1;
+            if (!argument_operands && instruction.operands.size() == 2 &&
+                !instruction.must_tail && !instruction.tail_transfer) {
+                if (const auto* bytes = std::get_if<ImmediateOperand>(&instruction.operands.back());
+                    bytes && bytes->mode == i64 && !bytes->is_signed && bytes->value &&
+                    bytes->value <= function.frame.outgoing_argument_size)
+                    ++fields;
+            }
             const auto object_cell = [&](const Operand& operand) {
                 const auto* cell = std::get_if<StackSlotOperand>(&operand);
                 if (!cell || cell->slot.value >= function.stack_slots.size()) return false;

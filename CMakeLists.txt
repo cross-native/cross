@@ -8652,6 +8652,17 @@ if(BUILD_TESTING)
         LABELS "check.runtime;arch.aarch64;backend.native;feature.frame;feature.array;feature.codegen;endian.little;opt.O0")
     set_property(TEST cross_aarch64_codegen_naked_endpoints_O0 cross_aarch64_codegen_naked_endpoints_O2
                  APPEND PROPERTY LABELS "feature.raw;feature.abi;feature.musttail")
+    add_test(NAME cross_aarch64_manual_callee_pop
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${aarch64_codegen}/manual_channels.x
+            -DEXTRA_ASSEMBLY=${aarch64_codegen}/manual_channels.s
+            -DOPT_LEVEL=-O2 -DFLAGS=-fno-eval-calls
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/manual-callee-pop
+            -P "${aarch64_codegen}/runtime.cmake")
+    set_tests_properties(cross_aarch64_manual_callee_pop PROPERTIES
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "check.runtime;arch.aarch64;backend.native;feature.abi;feature.calls;opt.O2")
     set_property(TEST cross_aarch64_codegen_manual_channels_O0 cross_aarch64_codegen_manual_channels_O2
                  APPEND PROPERTY LABELS "feature.calls;feature.abi;feature.musttail;feature.variadic")
     set_property(TEST cross_aarch64_codegen_aligned_channels_O0 cross_aarch64_codegen_aligned_channels_O2
