@@ -55,6 +55,10 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                 assert "\t" + op + " " in body and "\tmul " not in body
             check(target, cpu, source / "products.x", level, ("-fno-div-by-constant",))
             assert "subcs " in (work / "plain.s").read_text()
+            check(target, cpu, source / "streams.x", level, ("-fno-unroll-loops",))
+            text = (work / "plain.s").read_text()
+            assert ",#12]" in text.split("adjacent:")[1].split(".size")[0]
+            assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
         fp = source.parents[1] / "middle/floating_pressure.x"
         if target in ("armv6k", "armv7"):
             check(target, cpu, fp, level)
@@ -63,6 +67,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         else:
             check(target, cpu, fp, level)
             assert "vldr" not in (work / "plain.s").read_text()
+
+check("armv7", "cortex-a9", source / "streams.x", "-O2", ("-fno-peephole2", "-fno-unroll-loops"))
+assert "],#4" not in (work / "plain.s").read_text()
 
 check("armv7", "cortex-a9", source / "cursors.x", "-O2",
       tuple(f"-ffixed-r{r}" for r in range(7, 12)))

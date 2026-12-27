@@ -8,6 +8,7 @@
 #include "backend/native/known_bits.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/variable_locations.hpp"
+#include "backend/native/word_offsets.hpp"
 #include "common/control_flow.hpp"
 #include "target/powerpc/machine.hpp"
 
@@ -569,26 +570,14 @@ bool displaced(const machine::Instruction& i) {
 // Fold field and element offsets together before choosing a cursor for
 // unrolled streams. A symbolic low half must stay paired with its high half.
 bool fold_offsets(machine::Function& f) {
-    std::vector<const machine::Instruction*> adds(f.virtual_registers.size());
-    bool changed = false;
-    for (auto& block : f.blocks) for (auto& i : block.instructions) {
-        if (i.opcode == Opcode::Addi && i.defs[0].kind == machine::RegisterKind::Virtual &&
-            i.uses[0].kind == machine::RegisterKind::Virtual &&
-            std::holds_alternative<machine::ImmediateOperand>(i.operands.back()))
-            adds[i.defs[0].id] = &i;
-        if (!displaced(i)) continue;
-        const auto base = i.may_store ? 1U : 0U;
-        auto& r = i.uses[base];
-        if (r.kind != machine::RegisterKind::Virtual || !adds[r.id]) continue;
-        const auto& add = *adds[r.id];
-        const auto offset = imm(i, base + 1) + imm(add, 1);
-        if (!fits(decode_opcode(i.opcode), static_cast<std::int32_t>(offset))) continue;
-        r = add.uses[0];
-        i.operands[base] = register_operand(r);
-        i.operands[base + 1] = immediate_operand(static_cast<std::uint64_t>(static_cast<std::int32_t>(offset)), true);
-        changed = true;
-    }
-    return changed;
+    const auto delta = [](const machine::Instruction& i) -> std::optional<unsigned> {
+        if (i.opcode == Opcode::Addi && std::holds_alternative<machine::ImmediateOperand>(i.operands.back()))
+            return imm(i, 1);
+        return {};
+    };
+    return native::fold_word_offsets(f, delta, displaced, [](const auto& i, auto n) {
+        return fits(decode_opcode(i.opcode), n);
+    });
 }
 
 // PowerPC updates before the access. Bias the initial pointer so the

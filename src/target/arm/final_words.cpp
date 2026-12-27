@@ -3,6 +3,7 @@
 #include "target/arm/machine.hpp"
 
 #include "backend/native/word_selection.hpp"
+#include "backend/native/variable_locations.hpp"
 
 #include <algorithm>
 
@@ -336,6 +337,54 @@ private:
     }
 };
 
+// The address update and the access must agree on the physical base.
+// A trailing update with the same displacement as the access can also
+// use pre-indexing. No instruction between them may observe the old base.
+void fold_updates(machine::Function& f) {
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            auto& i = code[n];
+            const auto op = opcode(i.opcode);
+            const auto b = i.may_store ? 1U : 0U;
+            if (op < Op::Ldr || op > Op::Strh || i.operands.size() != b + 2 ||
+                i.frame_effect || i.has_side_effects || i.is_volatile_access) continue;
+            const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands.back());
+            if (!offset) continue;
+            const auto base = i.uses[b];
+            const auto data = i.may_store ? i.uses[0] : i.defs[0];
+            if (base.id >= ip || base.id == data.id) continue;
+            for (std::size_t k = n + 1; k < code.size(); ++k) {
+                auto& update = code[k];
+                const auto kind = opcode(update.opcode);
+                if (kind == Op::DebugAnchor || kind == Op::DebugExit) continue;
+                if (update.frame_effect || update.patch || !update.clobbers.empty() ||
+                    update.kind != machine::InstructionKind::Target || kind == Op::Label ||
+                    kind == Op::Builtin || kind == Op::B || kind == Op::Bcc) break;
+                if ((kind == Op::Add || kind == Op::Sub) && update.uses.size() == 1 &&
+                    update.uses.front() == base && update.defs.front() == base) {
+                    auto delta = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(update.operands[1]).value);
+                    if (kind == Op::Sub) delta = -delta;
+                    if (!delta || !fits(op, delta) || (offset->value && offset->value != static_cast<std::uint64_t>(delta))) break;
+                    i.operands.push_back(imm(delta));
+                    i.defs.push_back(base);
+                    if (!f.debug_states.empty()) {
+                        const std::span<Instruction> moved(code.data() + n + 1, k - n);
+                        native::restrict_locations(f, std::span(&moved, 1));
+                    }
+                    update = {};
+                    break;
+                }
+                if (std::ranges::find(update.uses, base) != update.uses.end() ||
+                    std::ranges::find(update.defs, base) != update.defs.end()) break;
+            }
+        }
+        std::erase_if(code, [](const auto& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
+}
+
 // PC points two words ahead. Each use bounds where the first word of
 // its pool may go, taking the entry's position within that pool into account.
 void place_literals(machine::Function& f, unsigned label, bool blx) {
@@ -395,9 +444,10 @@ void place_literals(machine::Function& f, unsigned label, bool blx) {
 
 } // namespace
 
-void final_words(machine::Function& f, const Subtarget& cpu, bool debug, Diagnostics& diagnostics) {
-    Words words(f, debug, diagnostics);
+void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
+    Words words(f, options.debug_info.has_value(), diagnostics);
     words.run();
+    if (options.peephole2 && options.register_allocation) fold_updates(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"));
 }
 

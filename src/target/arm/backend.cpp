@@ -5,6 +5,7 @@
 #include "backend/native/control_flow.hpp"
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/register_allocation.hpp"
+#include "backend/native/word_offsets.hpp"
 #include "target/arm/machine.hpp"
 
 #include <algorithm>
@@ -150,12 +151,47 @@ bool combine_products(machine::Function& f) {
     return changed;
 }
 
-enum class Pass { Copies, Expressions, Products, Dead, Tables };
+bool fold_offsets(machine::Function& f, bool updates) {
+    const auto delta = [](const machine::Instruction& i) -> std::optional<unsigned> {
+        if (i.opcode != Op::Add && i.opcode != Op::Sub) return {};
+        const auto n = static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands.back()).value);
+        return i.opcode == Op::Add ? n : -n;
+    };
+    const auto displaced = [](const machine::Instruction& i) {
+        const auto base = i.may_store ? 1U : 0U;
+        return memory(opcode(i.opcode)) && i.uses.size() == base + 1 &&
+               i.operands.size() == base + 2 && std::holds_alternative<machine::ImmediateOperand>(i.operands.back());
+    };
+    bool changed = native::fold_word_offsets(f, delta, displaced, [](const auto& i, auto n) {
+        return fits(opcode(i.opcode), n);
+    });
+    if (!updates) return changed;
+    // End the old address's live range at its increment. This lets
+    // allocation choose one register for the two cursor values.
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t k = 1; k < code.size(); ++k) {
+            auto& add = code[k - 1];
+            auto& access = code[k];
+            if (add.uses.size() != 1 || add.defs.size() != 1 ||
+                add.uses[0].kind != machine::RegisterKind::Virtual ||
+                add.defs[0].kind != machine::RegisterKind::Virtual || !delta(add) ||
+                !displaced(access) || access.uses.back() != add.uses[0] ||
+                (access.may_store && access.uses[0] == add.defs[0])) continue;
+            std::swap(add, access);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+enum class Pass { Copies, Expressions, Products, Offsets, Dead, Tables };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
     {Pass::Expressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
     {Pass::Products, Stage::Canonicalization, "combine-products"},
+    {Pass::Offsets, Stage::Canonicalization, "fold-address-offsets"},
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::Tables, Stage::ControlFlow, "form-jump-tables"},
 };
@@ -173,11 +209,17 @@ void optimize(native::FunctionLowering& lowering) {
                    std::ranges::all_of(i.uses, virt);
         });
     });
-    manager.add(passes[2], [&](auto& f) { return options.machine_combine && options.register_allocation && !lowering.entity.naked && combine_products(f); });
+    manager.add(passes[2], [&](auto& f) {
+        return options.machine_combine && options.register_allocation && !lowering.entity.naked && combine_products(f);
+    });
     manager.add(passes[3], [&](auto& f) {
-        return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
+        return options.combine_addresses && !lowering.entity.naked &&
+               fold_offsets(f, options.peephole2 && options.register_allocation);
     });
     manager.add(passes[4], [&](auto& f) {
+        return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
+    });
+    manager.add(passes[5], [&](auto& f) {
         if (!options.jump_tables || lowering.entity.naked) return false;
         native::JumpTablePolicy policy;
         policy.goal = options.optimize_for;
@@ -313,7 +355,7 @@ private:
             }
             native::settle_resolved_locations(f);
             native::physicalize_registers(f);
-            final_words(f, cpu, options.debug_info.has_value(), diagnostics);
+            final_words(f, cpu, options, diagnostics);
         }
         return !diagnostics.errors();
     }

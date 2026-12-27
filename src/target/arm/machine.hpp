@@ -38,7 +38,7 @@ native::RegisterFile register_file(const Subtarget&, const CompilerOptions&, con
 std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, const hir::Module&, const Subtarget&,
                                              const CompilerOptions&, Diagnostics&);
 bool frame(native::FunctionLowering& lowering);
-void final_words(machine::Function&, const Subtarget&, bool debug, Diagnostics&);
+void final_words(machine::Function&, const Subtarget&, const CompilerOptions&, Diagnostics&);
 mir::ManagedAssembly emit(const machine::Module&, const hir::Module&, const Subtarget&, const CompilerOptions&,
                           Diagnostics&, native::DebugInfo*);
 std::string table_name(const hir::Module&, const machine::Function&, std::size_t index);

@@ -26,6 +26,11 @@ private:
             if (auto id = unit(args.substr(0, end))) writes.insert(*id);
             args = end == args.npos ? std::string_view{} : args.substr(end + 1);
         };
+        if ((op.starts_with("ldr") || op.starts_with("str")) &&
+            (args.ends_with("]!") || args.find("],") != args.npos)) {
+            const auto start = args.find('[') + 1;
+            if (auto id = unit(args.substr(start, args.find_first_of(",]", start) - start))) writes.insert(*id);
+        }
         if (op == "bl" || op == "blx") writes.insert(lr);
         else if (op == "vmrs") writes.insert(apsr);
         else if (op.starts_with("vcmp")) writes.insert(fpscr);
@@ -121,6 +126,11 @@ private:
         if (memory(op)) {
             const auto n = i.may_store ? 1U : 0U;
             const auto data = n ? arg(0) : name(i.defs[0]);
+            if (i.operands.size() == n + 3 && std::holds_alternative<machine::ImmediateOperand>(i.operands[n + 1])) {
+                const auto mode = immediate_at(i, n + 1) ? "," + arg(n + 2) + "]!" : "]," + arg(n + 2);
+                line(text + " " + data + ",[" + arg(n) + mode);
+                return;
+            }
             text += " " + data + ",[" + arg(n) + "," + arg(n + 1);
             if (i.operands.size() > n + 2) text += ",lsl " + arg(n + 2);
             line(text + "]");

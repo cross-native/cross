@@ -9,6 +9,7 @@
 #include "target/arm/linker.hpp"
 #include "target/subtarget.hpp"
 
+#include <bit>
 #include <deque>
 
 namespace cross {
@@ -108,6 +109,20 @@ TargetInfo make_target() {
     };
     result.select_pair_arithmetic = true;
     result.cost_model.integer_operation = integer_operation;
+    result.cost_model.base_displacement = [](std::uint64_t bytes, std::int64_t n) {
+        if (bytes == 8) return n >= -1020 && n <= 1020 && n % 4 == 0;
+        const auto limit = bytes == 2 ? 255 : 4095;
+        return n >= -limit && n <= limit;
+    };
+    result.cost_model.indexed_address = [](const Subtarget&, std::uint64_t scale, unsigned bytes) {
+        return scale == 1 || ((bytes == 1 || bytes == 4) && std::has_single_bit(scale)) ? 0U : 1U;
+    };
+    result.cost_model.address_writeback = [](const CompilerOptions& options, std::uint64_t bytes,
+                                             std::int64_t offset, std::int64_t step) {
+        const auto limit = bytes == 4 ? 4095 : 255;
+        return options.peephole2 && options.register_allocation && bytes <= 4 &&
+               step && step >= -limit && step <= limit && (!offset || offset == step);
+    };
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.floating_copy_access = [](const Subtarget& cpu, unsigned bytes, unsigned alignment) {
