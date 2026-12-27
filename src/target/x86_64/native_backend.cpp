@@ -1980,7 +1980,8 @@ public:
             atomic(diagnostics);
         } else if (value_.opcode == Op::Constant || value_.opcode == Op::Fconstant) {
             scalar_constant();
-        } else if (value_.opcode == Op::Clz || value_.opcode == Op::Ctz ||
+        } else if (value_.opcode == Op::Clz || value_.opcode == Op::HighBit ||
+                   value_.opcode == Op::Ctz ||
                    value_.opcode == Op::Popcount || value_.opcode == Op::Bswap) {
             bit_operation(diagnostics);
         } else if (value_.opcode == Op::ScalarUintToFloat) {
@@ -5860,7 +5861,9 @@ private:
             else
                 form(bits == 32 ? Op::ScalarBswapl : Op::ScalarBswapq, {}, r(dest), true);
         } else {
-            const auto operation = value_.opcode == Op::Clz ? CostedBitOperation::CountLeadingZeros
+            const bool high_bit = value_.opcode == Op::HighBit;
+            const bool leading = high_bit || value_.opcode == Op::Clz;
+            const auto operation = leading ? CostedBitOperation::CountLeadingZeros
                 : value_.opcode == Op::Ctz ? CostedBitOperation::CountTrailingZeros
                                            : CostedBitOperation::PopulationCount;
             const auto path = bit_operation_instructions(subtarget_, operation, bits);
@@ -5872,16 +5875,16 @@ private:
             using I = x86_64::Instruction;
             if (path.front() == I::Bsrl || path.front() == I::Bsrq ||
                 path.front() == I::Bsfl || path.front() == I::Bsfq) {
-                const bool leading = value_.opcode == Op::Clz;
                 const auto rcx = gpr("rcx", bits);
                 const auto scratch = dest == rcx ? gpr("rax", bits) : rcx;
                 wide_form(leading ? (bits == 32 ? Op::ScalarBsrl : Op::SimdBsrq)
                                   : (bits == 32 ? Op::ScalarBsfl : Op::ScalarBsfq),
                           {r(input)}, r(scratch));
-                form(Op::SimdMovl, {imm(leading ? 2 * bits - 1 : bits)}, r(view(dest, 32)));
+                const auto zero = high_bit ? UINT32_MAX : leading ? 2 * bits - 1 : bits;
+                form(Op::SimdMovl, {imm(zero)}, r(view(dest, 32)));
                 form(bits == 32 ? Op::ScalarCmovnel : Op::ScalarCmovneq,
                      {r(scratch)}, r(dest), true).uses.push_back(flags());
-                if (leading)
+                if (leading && !high_bit)
                     wide_form(Op::SimdXorl, {imm(bits - 1)}, r(view(dest, 32)), true);
             } else {
                 const auto op = value_.opcode == Op::Clz
@@ -14261,12 +14264,41 @@ private:
             }
         }
         for (auto& block : current_.blocks) {
+            std::unordered_map<std::uint32_t, machine::Register> scans;
             for (auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::Clz && options_.machine_dce &&
+                    instruction.defs.front().kind == machine::RegisterKind::Virtual &&
+                    uses[instruction.defs.front().id] == 1 &&
+                    instruction.uses.front().kind == machine::RegisterKind::Virtual) {
+                    const auto input = instruction.uses.front();
+                    const auto path = bit_operation_instructions(
+                        subtarget_, CostedBitOperation::CountLeadingZeros, input.mode.bits);
+                    if (!path.empty() && (path.front() == Instruction::Bsrl ||
+                                          path.front() == Instruction::Bsrq))
+                        scans.emplace(instruction.defs.front().id, input);
+                }
                 if (instruction.kind != machine::InstructionKind::Target ||
                     !immediate_binary_opcode(instruction.opcode) ||
                     instruction.uses.size() != 2 ||
                     instruction.operands.size() < 2) {
                     continue;
+                }
+                // (width - 1) - clz(x) is BSR's index, or -1 for zero.
+                // Bypass the count so DCE can retire its debug location.
+                if (instruction.opcode == Opcode::Sub && !scans.empty() && !instruction.patch) {
+                    const auto left = instruction.uses.front();
+                    const auto right = instruction.uses.back();
+                    const auto scan = scans.find(right.id);
+                    if (left.kind == machine::RegisterKind::Virtual && left.mode.bits == 32 &&
+                        right.kind == machine::RegisterKind::Virtual && scan != scans.end() &&
+                        constants[left.id] && !constants[left.id]->high &&
+                        constants[left.id]->value + 1 == scan->second.mode.bits) {
+                        instruction.opcode = Opcode::HighBit;
+                        instruction.uses = {scan->second};
+                        instruction.operands = {register_operand(scan->second)};
+                        --uses[left.id];
+                        continue;
+                    }
                 }
                 // 0 - x is NEG, which needs no register for the zero.
                 if (const auto zero = instruction.uses.front();
@@ -18801,6 +18833,11 @@ private:
                 value.opcode == Opcode::GlobalAddress ||
                 value.opcode == Opcode::IndexedAddress) {
                 return subtarget_.latency(Instruction::Leaq);
+            }
+            if (value.opcode == Opcode::HighBit) {
+                const bool wide = value.uses.front().mode.bits == 64;
+                return subtarget_.latency(wide ? Instruction::Bsrq : Instruction::Bsrl) +
+                       subtarget_.latency(wide ? Instruction::Cmovneq : Instruction::Cmovnel);
             }
             if ((value.opcode == Opcode::Clz || value.opcode == Opcode::Ctz ||
                  value.opcode == Opcode::Popcount) && !value.uses.empty()) {

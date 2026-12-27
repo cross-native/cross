@@ -120,3 +120,17 @@ reject(x86-slow "lzcnt" "popcnt")
 # Without BSR, BSF, BSWAP, ROL, and ROR every operation is a sequence.
 compile(x86-none ${x86} -march=x86-no-bit-instructions)
 reject(x86-none "[\t ]bs[fr][lq][\t ]" "[\t ]bswap" "[\t ]ro[lr][bwlq][\t ]")
+
+# Keep BSR's index, with an explicit fallback for the zero input.
+file(WRITE "${source}" [=[
+global u32 highest32(in u32 x) { return 31u32 - $::clz(x); }
+global u32 highest64(in u64 x) { return 63u32 - $::clz(x); }
+]=])
+compile(x86-index ${x86} -fcheck-machine-writes)
+expect(x86-index "[\t ]bsrl[\t ]" "[\t ]bsrq[\t ]" "[\t ]cmovnel[\t ]" "[\t ]cmovneq[\t ]")
+reject(x86-index "[\t ](xorl|subl)[\t ]")
+compile(x86-index-off ${x86} -fno-machine-combine)
+expect(x86-index-off "[\t ]xorl[\t ]" "[\t ]subl[\t ]")
+compile(x86-index-count ${x86} -mlzcnt)
+expect(x86-index-count "[\t ]lzcntl[\t ]" "[\t ]lzcntq[\t ]")
+reject(x86-index-count "[\t ]bsr[lq][\t ]")

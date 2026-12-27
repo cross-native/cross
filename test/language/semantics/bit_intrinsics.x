@@ -131,6 +131,8 @@ static u64 reference_rotl(in u64 x, in i64 n, in u32 bits) {
 [[noinline]] global u32 clz16(in u16 x) { return $::clz(x); }
 [[noinline]] global u32 clz32(in u32 x) { return $::clz(x); }
 [[noinline]] global u32 clz64(in u64 x) { return $::clz(x); }
+[[noinline]] global u32 highest32(in u32 x) { return 31u32 - $::clz(x); }
+[[noinline]] global u32 highest64(in u64 x) { return 63u32 - $::clz(x); }
 [[noinline]] global u32 clz_signed16(in i16 x) { return $::clz(x); }
 [[noinline]] global u32 clz_pointer(in uptr x) { return $::clz(x); }
 // Leading ones, as MIPS CLO and DCLO count them.
@@ -186,6 +188,8 @@ static i32 check_counts(in u64 v) {
                                               (u32)sizeof(uptr) * 8u32)) return 6;
     if (clz_complement32((u32)v) != reference_clz(~v & 0xffffffffu64, 32)) return 7;
     if (clz_complement64(v) != reference_clz(~v, 64)) return 8;
+    if (highest32((u32)v) != 31u32 - reference_clz(v & 0xffffffffu64, 32)) return 9;
+    if (highest64(v) != 63u32 - reference_clz(v, 64)) return 10;
     if (ctz8((u8)v) != reference_ctz(v & 0xffu64, 8)) return 11;
     if (ctz16((u16)v) != reference_ctz(v & 0xffffu64, 16)) return 12;
     if (ctz32((u32)v) != reference_ctz(v & 0xffffffffu64, 32)) return 13;
