@@ -132,6 +132,11 @@ static u8 left[128], right[128], output[128];
     return seed;
 }
 
+[[noinline]] global u32 parity(const i32 *a, uptr n, u32 seed) {
+    for (uptr i = 0; i < n; ++i) seed ^= (u32)(a[i] < 0);
+    return seed;
+}
+
 [[noinline]] global u32 wrapping(const u32 *a, uptr n, u32 seed) {
     for (uptr i = 0; i < n; ++i) seed += a[i];
     return seed;
@@ -411,12 +416,14 @@ static i32 check_reductions() {
     u16 lo = 61234;
     i32 hi = -3;
     i64 wide = -17;
-    u32 either = 3, both = 0xaaaaaaaau32;
+    u32 either = 3, both = 0xaaaaaaaau32, odd = 0xaaaabbbbu32;
     u32 sum = 5, pos = 0x7fffffff, zero = 4, dep = 917;
     for (uptr n = 0; n <= 200; ++n) {
         if (least(x, n, 61234) != lo || greatest(y, n, -3) != hi) return 41;
         if (greatest64(z, n, -17) != wide) return 42;
         if ((u32)conditional(y, n, 0x7fffffff) != pos || wrapping(w, n, 5) != sum) return 43;
+        if (parity(y, n, 0xaaaabbbbu32) != odd) return 126;
+        odd ^= (u32)(y[n] < 0);
         if (has_zero(y, n, 4) != zero || depends(w, n, 917) != dep) return 44;
         if (masked_xor(y, n, 3) != either || masked_and(y, n, 0xaaaaaaaau32) != both) return 103;
         if (y[n] > 1000) either ^= (u32)y[n];

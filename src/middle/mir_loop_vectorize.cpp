@@ -104,6 +104,7 @@ struct Fold {
     bool invert{};
     bool ordered{}, term_first{};
     std::optional<hir::TypeId> domain{};
+    bool mask_term{};
 
     bool zero_identity() const {
         return operation == B::Add || operation == B::BitOr || operation == B::BitXor;
@@ -888,9 +889,7 @@ struct Map {
             recipes.push_back({RecipeKind::Read, id});
             return true;
         }
-        if (!fp && v.kind == K::Cast && v.cast == C::ZeroExtend &&
-            m.type(get(v.operands[0]).type).kind == hir::Type::Kind::Builtin &&
-            m.type(get(v.operands[0]).type).builtin == BuiltinType::Bool) {
+        if (integer_flag(v)) {
             if (!condition(v.operands[0])) return false;
             recipes.push_back({RecipeKind::Flag, id, O::BitAnd});
             return true;
@@ -1035,6 +1034,12 @@ struct Map {
         }
     }
 
+    bool integer_flag(const ManagedValue& v) const {
+        return !fp && v.kind == K::Cast && v.cast == C::ZeroExtend &&
+            m.type(get(v.operands[0]).type).kind == hir::Type::Kind::Builtin &&
+            m.type(get(v.operands[0]).type).builtin == BuiltinType::Bool;
+    }
+
     // A true comparison lane is all ones. Subtracting its bit
     // pattern counts the event without a select or a splat of one.
     bool counts_mask(const Fold& fold) const {
@@ -1163,7 +1168,18 @@ struct Map {
             if (sum->right) add_input(*sum->right);
             recipes.push_back({RecipeKind::Pair, folds.front().term, sum->operation, false, {}, sum});
         } else {
-            for (const auto& fold : folds) {
+            for (auto& fold : folds) {
+                // OR and XOR distribute over taking the low bit. Keep
+                // full masks through both packed loops and normalize
+                // once, before combining with an arbitrary scalar seed.
+                const auto& term = get(fold.term);
+                if ((fold.operation == B::BitOr || fold.operation == B::BitXor) &&
+                    !fold.condition && integer_flag(term)) {
+                    fold.term = term.operands[0];
+                    fold.mask_term = true;
+                    if (!condition(fold.term)) return false;
+                    continue;
+                }
                 if (!counts_mask(fold) && !value(fold.term)) return false;
                 if (fold.condition && !condition(*fold.condition)) return false;
             }
@@ -1482,7 +1498,7 @@ struct Prices {
             s.work += ic * work;
             // Reduce the carriers, then the lanes. An incoming seed
             // participates once, except in an idempotent min or max.
-            s.setup += 1 + (ic - 1) * work + 2U * static_cast<unsigned>(std::bit_width(s.vf - 1));
+            s.setup += 1 + fold.mask_term + (ic - 1) * work + 2U * static_cast<unsigned>(std::bit_width(s.vf - 1));
         }
         return s;
     }
@@ -1581,7 +1597,7 @@ struct Prices {
         }
         arithmetic += static_cast<unsigned>(map.sequences.size());
         for (const auto& fold : map.folds)
-            arithmetic += 1 + (is_comparison(fold.operation) || fold.condition);
+            arithmetic += 1 + (is_comparison(fold.operation) || fold.condition || fold.mask_term);
         // find_unrollable_loop requires an unsigned ascending integer
         // test. Other shapes have only the rolled scalar alternative.
         const auto copies = options.unroll_loops && map.test == B::UnsignedLess &&
@@ -1989,6 +2005,7 @@ struct Emit {
             return b.binary(body, packed, B::Subtract, carrier, count);
         }
         auto term = group.at(fold.term.value);
+        if (fold.mask_term) term = b.cast(body, packed, C::Reinterpret, term);
         if (fold.ordered) {
             for (unsigned i = 0; i < s.vf; ++i) {
                 const auto x = extract(body, term, i);
@@ -2044,9 +2061,15 @@ struct Emit {
             partial = outputs[0];
             return;
         }
+        const auto seed = accumulator;
         for (unsigned i = 0; i < s.vf; ++i) {
             const auto item = extract(done, outputs[0], i);
-            accumulator = choice && !i ? item : combine(fold.operation, done, lane, 1, accumulator, item);
+            accumulator = (choice || fold.mask_term) && !i ? item
+                : combine(fold.operation, done, lane, 1, accumulator, item);
+        }
+        if (fold.mask_term) {
+            const auto bit = b.binary(done, lane, B::BitAnd, accumulator, b.constant(done, lane, 1));
+            accumulator = combine(fold.operation, done, lane, 1, seed, bit);
         }
     }
 

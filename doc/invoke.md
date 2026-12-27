@@ -691,7 +691,9 @@ this transformation.
 
 A conditional integer sum, OR or XOR can mask each term directly.
 Inactive lanes contribute zero. A conditional AND instead needs all
-ones in those lanes.
+ones in those lanes. When OR or XOR combines comparison results,
+the vectorizer can keep full masks until it turns the result back
+into a zero or one and combines it with the starting value.
 
 A packed 32-bit sum keeps the low 32 bits even if partial sums overflow.
 Multiplying two signed 16-bit values, shifting right by 15 and narrowing
