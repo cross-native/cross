@@ -68,11 +68,13 @@ def test(cc, clang, arch):
                 run("ld.lld", "-static", "-e", "_start", "start.o", "own.o", "-o", "own")
                 run(*emulator, "./own")
                 if own == "x32":
-                    run(cc, *[f for f in flags if not f.startswith("-mabi=")], "-mabi=stack-list",
-                        "--model=" + str(HERE / "stack_list.xm"), "-O2", "-c", HERE / "next.x",
-                        "-o", "stack.o")
-                    run("ld.lld", "-static", "-e", "_start", "start.o", "stack.o", "-o", "stack")
-                    run(*emulator, "./stack")
+                    for mode in ("-mhard-float", "-msoft-float"):
+                        run(clang, *cflags, mode, "-c", "start.s", "-o", "stack_start.o")
+                        run(cc, *[f for f in flags if not f.startswith("-mabi=")], "-mabi=stack-list",
+                            mode, "--model=" + str(HERE / "stack_list.xm"), "-O2", "-c", HERE / "next.x",
+                            "-o", "stack.o")
+                        run("ld.lld", "-static", "-e", "_start", "stack_start.o", "stack.o", "-o", "stack")
+                        run(*emulator, "./stack")
     if arch == "x86_64":
         run(cc, "-target", "x86_64-unknown-linux-gnu", "-O2", "--model=" + str(HERE / "two_banks.xm"),
             "-c", HERE / "two_banks.x", "-o", "custom.o")

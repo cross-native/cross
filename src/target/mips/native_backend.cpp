@@ -1672,6 +1672,32 @@ void unpreserve_planned(const hir::Function& entity, const native::RegisterFile&
     }
 }
 
+// Split an object in address order. The wide-value composer maps these
+// offsets to significance order independently of byte order.
+static std::vector<ValuePiece> stack_words(unsigned bits, unsigned word, std::size_t base) {
+    std::vector<ValuePiece> pieces;
+    for (unsigned offset = 0; offset < bits; offset += word) {
+        const auto width = std::min(word, bits - offset);
+        pieces.push_back({{LocationKind::Stack, {}, base + offset / 8U}, offset, width, width});
+    }
+    return pieces;
+}
+
+// A stack-only rule gives the whole scalar a single slot. Keep that
+// placement, but transfer a software double as two words on a 32-bit CPU.
+static void split_stack_floats(CallLayout& call, const Subtarget& subtarget) {
+    if (subtarget.has_feature(Feature::HardFloat)) return;
+    const auto word = subtarget.selected_integer_bits();
+    for (auto& arg : call.arguments) {
+        if (arg.indirect || arg.value.mode.kind != ScalarKind::Floating ||
+            arg.value.mode.bits <= word || arg.pieces.size() != 1) continue;
+        const auto& piece = arg.pieces.front();
+        if (piece.location.kind == LocationKind::Stack && piece.value_bits == arg.value.mode.bits &&
+            piece.carrier_bits == piece.value_bits)
+            arg.pieces = stack_words(piece.value_bits, word, piece.location.stack_offset);
+    }
+}
+
 static std::optional<ManagedSignatureLayout> base_interface(
     const hir::Module& module, const hir::Function& entity,
     const Subtarget& subtarget, const AbiEntry& abi) {
@@ -1699,6 +1725,7 @@ static std::optional<ManagedSignatureLayout> base_interface(
                                       subtarget.enabled_features())
         : classify_signature(abi, arguments, results, subtarget.enabled_features());
     if (!classified) return std::nullopt;
+    split_stack_floats(classified.layout.call, subtarget);
     return ManagedSignatureLayout{std::move(classified.layout), {}};
 }
 
@@ -2209,6 +2236,7 @@ ManagedSignatureClassification classify_signature_layout(
                                                     classified.layout, diagnostics, location);
         if (!valid) classified.error = ClassificationError::InvalidScalarMode;
     }
+    if (classified) split_stack_floats(classified.layout.call, subtarget);
     return classified;
 }
 
@@ -3995,17 +4023,8 @@ private:
         return to;
     }
 
-    // Split an integer object in address order. The wide-value composer
-    // maps these offsets to significance order independently of byte order.
     std::vector<ValuePiece> object_words(unsigned bits) const {
-        const auto word = subtarget_.selected_integer_bits();
-        std::vector<ValuePiece> pieces;
-        for (unsigned offset = 0; offset < bits; offset += word) {
-            const auto width = static_cast<std::uint16_t>(std::min(word, bits - offset));
-            pieces.push_back({{LocationKind::Stack, {}, offset / 8U},
-                static_cast<std::uint16_t>(offset), width, width});
-        }
-        return pieces;
+        return stack_words(bits, subtarget_.selected_integer_bits(), 0);
     }
 
     // Read or write a direct record piece. Subdivide memory-to-memory copies
