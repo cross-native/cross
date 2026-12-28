@@ -62,6 +62,10 @@ native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& 
             return {};
         });
     const Encoding encoding(cpu);
+    // The parallel-copy scratch search also sees physical units
+    // outside the candidate lists. D16-D31 do not exist on D16.
+    if (!cpu.has_feature("vfpv3"))
+        for (unsigned i = 48; i < apsr; ++i) file.reserved.insert(i);
     if (!options.register_allocation || encoding.t16) file.reserved.insert(ip);
     if (encoding.t16) file.reserved.insert(thumb_scratch(cpu, options));
     native::RegisterClass core;

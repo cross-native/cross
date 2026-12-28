@@ -675,20 +675,17 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
 
 // Spills can push a slot beyond the immediate range of its access.
 // Check the finished layout, including copies introduced by spilling.
-bool frame_needs_ip(const machine::Function& f, Encoding encoding) {
+bool frame_needs_ip(const machine::Function& f, const Subtarget& cpu) {
+    const Encoding encoding(cpu);
     if (f.frame.program->target_stack_effects) return true;
     for (const auto& slot : f.stack_slots)
         if (!slot.elided && slot.name == "$phi.cycle" && *slot.frame_offset > 1020) return true;
     for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
         if (i.opcode == Op::StackAddress) continue;
-        if (phi(i) || i.kind == InstructionKind::Scratch) {
-            const auto upper = [&](machine::Register r) {
-                if (r.kind == machine::RegisterKind::Physical) return floating(r.id) && r.id >= 48;
-                const auto id = f.virtual_register_assignments[r.id];
-                return id && id->value >= 48 && floating(id->value);
-            };
-            if (std::ranges::any_of(i.defs, upper) || std::ranges::any_of(i.uses, upper)) return true;
-        }
+        // Even a transfer between low registers can break a cycle
+        // using a high D lane. The lane moves go through IP.
+        if (cpu.has_feature("neon") && phi(i) &&
+            f.virtual_register_classes[i.defs.front().id] == machine::VirtualRegisterClass::Floating) return true;
         for (const auto& operand : i.operands) {
             const auto* at = std::get_if<machine::StackSlotOperand>(&operand);
             if (!at) continue;
@@ -900,7 +897,7 @@ private:
                             thumb_scratch(lowering.subtarget, options));
             lowering.printer.print(native::MachinePoint::Allocation, f);
             if (!arm::frame(lowering)) return {};
-            if (state.t16 || file.reserved.contains(ip) || !frame_needs_ip(f, Encoding(lowering.subtarget))) break;
+            if (state.t16 || file.reserved.contains(ip) || !frame_needs_ip(f, lowering.subtarget)) break;
             file.reserved.insert(ip);
             lowering.selected = std::move(original);
         }
@@ -915,9 +912,14 @@ private:
             if (Encoding(cpu).t16) {
                 if (std::ranges::find(f.virtual_register_homes, machine::PhysicalRegisterId{ip}) != f.virtual_register_homes.end())
                     file.reserved.erase(ip);
-            } else if (hir.function(f.source).naked || frame_needs_ip(f, Encoding(cpu))) file.reserved.insert(ip);
+            } else if (hir.function(f.source).naked || frame_needs_ip(f, cpu)) file.reserved.insert(ip);
             if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
+            if (cpu.has_feature("vfpv3") && !cpu.has_feature("neon"))
+                machine::for_each_instruction(f, [&](const auto& i) {
+                    if (phi(i) && f.virtual_register_classes[i.defs.front().id] == machine::VirtualRegisterClass::Floating)
+                        for (unsigned id = 48; id < apsr; ++id) file.reserved.insert(id);
+                });
             std::vector<machine::Register> scratch;
             if (Encoding(cpu).t16 && !f.virtual_register_homes.empty()) {
                 scratch.resize(f.blocks.size());
