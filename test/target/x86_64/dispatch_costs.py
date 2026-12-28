@@ -97,6 +97,7 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
 fixture = source.parents[1] / "aarch64/codegen/dispatch_split.x"
 callee = directory / "tick.x"
 callee.write_text('''global u32 tick(u32 x) { return x >> 1u32; }
+global u32 fold(u32 x, u32 y, u32 z) { return (x + y) ^ z; }
 global u32 test_main();
 [[abi("sysv_abi")]] global i32 test_entry() { return (i32)test_main(); }
 ''')
@@ -123,6 +124,22 @@ for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
     # Only the unmodeled calls on the fallback need a split pair.
     pairs = re.findall(r"movq\s+%\w+, \d+\(%rsp\)\n\s*call\s+tick.*\n\s*movq\s+\d+\(%rsp\)", loop)
     assert len(pairs) == (0 if flags else 2), loop
+    subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
+    subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, stub, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
+
+# A stack reload on the path to the opcode load delays every dispatch.
+# Keep both address inputs in registers despite the calls in the arms.
+fixture = source.with_name("dispatch_stream.x")
+for extra in ([], ["-ffixed-r12", "-ffixed-r13", "-ffixed-r14"]):
+    command = [*args, "-O3", *extra]
+    asm = subprocess.check_output([*command, "-S", fixture, "-o", "-"], text=True)
+    loop = body("scan")
+    if abi == "sysv_abi" and not extra:
+        header, jump, _ = loop.partition("jmp\t*")
+        header = header.rsplit(":\n", 1)[-1]
+        assert jump and re.search(r"movl\s+\(%\w+,%\w+,4\),", header), loop
+        assert "(%rsp)" not in header, header
     subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
     subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, stub, "-o", exe], check=True)
     subprocess.run([exe], check=True)

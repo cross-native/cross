@@ -2174,8 +2174,28 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
                     }
                 }
             }
-            // Try unused colors at the same flow prices.
             if (!by_weight && policy.dispatch_load_cost && spilled_dispatch() && price_dispatch()) {
+                // A spilled cursor can delay the load that selects a handler
+                // even if the cursor itself dies before the jump. Try ranking
+                // by flow too, so mutually exclusive handlers do not each
+                // count as much as the dispatch block.
+                const auto spilled_address = [&](const machine::Block& block) {
+                    if (!multiway_dispatch(block)) return false;
+                    for (const auto& op : block.instructions) {
+                        if (!op.may_load) continue;
+                        for (auto reg : op.uses)
+                            if (virtual_reg(reg) && !assignments[reg.id] && problem.values[reg.id].active &&
+                                function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer)
+                                return true;
+                    }
+                    return false;
+                };
+                if (std::ranges::any_of(function.blocks, spilled_address)) {
+                    best = cost();
+                    retry(DegreeOrder::Traffic, traffic);
+                }
+
+                // Try unused colors at the same flow prices.
                 auto split_policy = policy;
                 split_policy.split_cost = flow_price;
                 std::vector<std::uint32_t> order;
