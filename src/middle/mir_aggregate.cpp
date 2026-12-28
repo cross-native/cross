@@ -293,11 +293,56 @@ public:
         const bool dropped = drop_qualifier_conversions();
         // Units beat a record's home only where registers hold them.
         const bool copied = options_.register_allocation && copy_changed_parameters();
-        if (options_.register_allocation) plan();
-        if (copies_.empty()) return joined || dropped || copied;
-        rebuild();
-        // The replaced operations, no longer in any block, and their effects.
-        remove_effectful_values(function_, dropped_);
+        return (options_.register_allocation && expand_copies()) || joined || dropped || copied;
+    }
+
+    // Whole-record joins can survive until the ABI is known, notably at
+    // a return. Give the join a private cell so register-result splitting
+    // and scalar promotion can build one phi per word.
+    bool join_register_results(std::span<const RecordRegisterPiece> returns, const RecordCallPieces& classify) {
+        const auto word = subtarget_.integer_register_bits() / 8U;
+        const auto pair = [&](std::span<const RecordRegisterPiece> pieces) {
+            return pieces.size() == 2 && pieces[0].offset == 0 && pieces[1].offset == word &&
+                pieces[0].bytes == word && pieces[1].bytes == word;
+        };
+        const DominatorTree dominators(function_);
+        std::vector<Join> joins;
+        for (const auto& block : function_.blocks) for (const auto id : block.values) {
+            const auto& phi = function_.values[id.value];
+            if (phi.kind != ValueKind::Phi || !record(phi.type) || !word_pair(phi.type)) continue;
+            if (!dominators.reachable(block.id)) continue;
+            const auto& end = block.terminator;
+            const bool returned = end.kind == TerminatorKind::Return && end.value == id;
+            if (returned && (end.in_memory || !pair(returns))) continue;
+            bool registers = returned;
+            if (!std::ranges::all_of(phi.incoming, [&](const auto& path) {
+                if (!dominators.reachable(path.predecessor)) return false;
+                const auto& value = function_.values[path.value.value];
+                if (load_kind(value.kind)) return !value.is_volatile_access;
+                if (value.kind != ValueKind::Call || value.must_tail || value.slot ||
+                    value.register_record_result()) return false;
+                const auto signature = hir::call_signature(module_, value.callee, value.call_signature);
+                if (!signature || hir::manual_interface(*signature) ||
+                    (value.callee && module_.function(*value.callee).naked)) return false;
+                registers = true;
+                return pair(classify(value));
+            }) || !registers) continue;
+            std::vector<bool> members(2 * word);
+            mark_members(module_, target_, phi.type, 0, members);
+            if (std::ranges::find(members, false) != members.end()) continue;
+            joins.push_back({block.id, id});
+        }
+        if (joins.empty()) return false;
+        ValueReplacements replacements;
+        std::unordered_set<std::uint32_t> removed;
+        for (const auto& join : joins) {
+            replacements.add(join.phi, join_slot(join));
+            removed.insert(join.phi.value);
+        }
+        replacements.apply(function_);
+        chain_effects(function_);
+        remove_effectful_values(function_, removed);
+        (void)expand_copies();
         return true;
     }
 
@@ -311,6 +356,28 @@ public:
     }
 
 private:
+    // Each member already occupies a whole register. Smaller fields
+    // would require packing. Keep pairs of nested records together for
+    // packed transfers, e.g. two points holding two coordinates each.
+    bool word_pair(hir::TypeId type) const {
+        const auto& layout = module_.record(*module_.type(type).record);
+        const auto word = subtarget_.integer_register_bits() / 8U;
+        return layout.size == 2 * word && layout.members.size() == 2 && layout.members[1].offset == word &&
+            !(copied_record(module_, layout.members[0].type) && copied_record(module_, layout.members[1].type)) &&
+            std::ranges::all_of(layout.members, [&](const auto& member) {
+                return !member.bit_width && hir::layout_size(module_, member.type, target_) == word;
+            });
+    }
+
+    bool expand_copies() {
+        plan();
+        if (copies_.empty()) return false;
+        rebuild();
+        // The replaced operations, no longer in any block, and their effects.
+        remove_effectful_values(function_, dropped_);
+        return true;
+    }
+
     bool expand_memory_operation(const ManagedValue& value) const {
         if (value.kind != ValueKind::Intrinsic || !memory_intrinsic_operation(value.intrinsic))
             return false;
@@ -1346,19 +1413,10 @@ private:
                     const auto dest = analysis.access(function_.values[store.value]);
                     return local(dest) && scalar_reads[dest->address.id];
                 });
-            const auto& layout = module_.record(*module_.type(value.type).record);
             // Two words stored separately cannot forward to a wider read.
             // Split the copy where integer operations can use spills directly.
-            // Keep pairs of nested records available for packed transfers,
-            // e.g. two points each holding a pair of coordinates.
-            const auto word = subtarget_.integer_register_bits() / 8U;
             const bool pair = options_.optimize_for == OptimizationGoal::Speed &&
-                target_.cost_model.integer_spill_operand && size == 2 * word &&
-                layout.members.size() == 2 && layout.members[1].offset == word &&
-                !(copied_record(module_, layout.members[0].type) && copied_record(module_, layout.members[1].type)) &&
-                std::ranges::all_of(layout.members, [&](const auto& member) {
-                    return !member.bit_width && hir::layout_size(module_, member.type, target_) == word;
-                });
+                target_.cost_model.integer_spill_operand && word_pair(value.type);
             if (pair)
                 copy.units = plan_memory_units(size, load_alignment, store_alignment, subtarget_, options_,
                                               MemoryUnitUse::ScalarTransfer);
@@ -3219,8 +3277,8 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                        std::span<const RecordRegisterPiece> return_pieces,
                        const RecordCallPieces* call_pieces = nullptr,
                        const RecordCallArgumentPieces* argument_pieces = nullptr) {
-    if (!function.labels.empty() && (call_pieces || argument_pieces || !return_pieces.empty() ||
-                                     !allows_local_sra(function, module))) return false;
+    const bool abi = call_pieces || argument_pieces || !return_pieces.empty();
+    if (!function.labels.empty() && !abi && !allows_local_sra(function, module)) return false;
     const auto& target = subtarget.target();
     const AccessAnalysis analysis(function, module, target);
     const auto returns = return_pieces.empty()
@@ -3232,7 +3290,6 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
     const auto arguments = argument_pieces
         ? record_argument_reads(function, module, analysis, *argument_pieces, *call_pieces)
         : std::unordered_map<std::uint32_t, RecordArgumentRead>{};
-    const bool abi = call_pieces || argument_pieces || !return_pieces.empty();
     if (abi && returns.empty() && calls.empty() && arguments.empty()) return false;
     const auto original_slots = function.slots.size();
     const auto original_values = function.values.size();
@@ -4713,6 +4770,11 @@ public:
             end.value = through_slot(*home, value, plan, function_.result_type, value, last_[block.id.value]);
         }
         if (before_.empty() && after_.empty() && last_.empty()) return false;
+        // Rewrite only consumers. The snapshot store still takes the
+        // original call and all uses above refer to the old graph.
+        if (!forwarded_.empty())
+            for (auto& value : function_.values)
+                if (value.kind == ValueKind::Call) forwarded_.rewrite(value);
         for (auto& block : function_.blocks) {
             std::vector<ValueId> values;
             for (const auto id : block.values) {
@@ -4898,12 +4960,12 @@ private:
         return access;
     }
 
-    // The stores and returns of a call's result, if nothing else reads it.
+    // The stores, returns and arguments that share a call's result.
     template <typename Local>
     void receive(ValueId id, const RecordCallPieces& classify, const UseLists& uses, const Local& local, bool returned) {
         const auto call = function_.values[id.value];
         if (call.slot || call.register_record_result() || !copied_record(module_, call.type)) return;
-        std::vector<ValueId> pending{id}, stores, conversions;
+        std::vector<ValueId> pending{id}, stores, conversions, forwarded;
         std::vector<BlockId> ends;
         for (std::size_t next = 0; next < pending.size(); ++next) {
             for (const auto& use : uses.uses(pending[next])) {
@@ -4912,14 +4974,28 @@ private:
                     ends.push_back(use.block);
                     continue;
                 }
-                if (!use.user || use.kind != UseKind::Operand) return;
+                if (!use.user) return;
                 const auto& user = function_.values[use.user->value];
+                if (user.kind == ValueKind::Call && !user.must_tail) {
+                    // The operand and the argument describe the same use.
+                    if (use.kind == UseKind::Operand) continue;
+                    const auto signature = hir::call_signature(module_, user.callee, user.call_signature);
+                    if (use.kind != UseKind::CallArgument || !signature || hir::manual_interface(*signature) ||
+                        (user.callee && module_.function(*user.callee).naked) ||
+                        (use.index < signature->parameters.size() &&
+                         signature->parameters[use.index].mode != ParameterMode::In) ||
+                        user.call_arguments[use.index].in_memory ||
+                        user.call_arguments[use.index].native_piece_count) return;
+                    if (forwarded.empty() || forwarded.back() != pending[next]) forwarded.push_back(pending[next]);
+                    continue;
+                }
+                if (use.kind != UseKind::Operand) return;
                 if (user.kind == ValueKind::Cast && user.cast == CastOperation::Reinterpret &&
                     module_.type(user.type).record == module_.type(call.type).record) {
                     pending.push_back(user.id);
                     conversions.push_back(user.id);
                 } else if (store_kind(user.kind) && use.index == stored_operand(user) && !user.is_volatile_access &&
-                           !local(user)) {
+                           !user.partial_update_read && !user.copy_out_read) {
                     stores.push_back(user.id);
                 } else {
                     return;
@@ -4927,6 +5003,9 @@ private:
             }
         }
         if (stores.empty() && ends.empty()) return;
+        // A sole local store already matches record_call_writes.
+        if (stores.size() == 1 && ends.empty() && forwarded.empty() &&
+            local(function_.values[stores.front().value])) return;
         const auto pieces = classify(call);
         if (pieces.empty()) return;
         std::vector<std::vector<MemoryUnit>> plans;
@@ -4937,7 +5016,18 @@ private:
             if (plans.back().empty()) return;
         }
         const auto slot = add_slot(call.type, call);
-        add(slot_access(slot, id), call, after_[id.value]);
+        auto& capture = after_[id.value];
+        add(slot_access(slot, id), call, capture);
+        // The argument shares the captured pieces even when evaluating
+        // another argument calls a function or changes the destination.
+        if (!forwarded.empty()) {
+            const auto read = add(slot_access(slot, std::nullopt), call, capture);
+            for (const auto source : forwarded) {
+                const auto type = function_.values[source.value].type;
+                forwarded_.add(source, type == function_.values[read.value].type ? read :
+                    add(make_cast(function_, module_, type, CastOperation::Reinterpret, read), call, capture));
+            }
+        }
         for (std::size_t index = 0; index < stores.size(); ++index) {
             const auto store = function_.values[stores[index].value];
             auto& list = before_[store.id.value];
@@ -5016,6 +5106,7 @@ private:
     // Added values around a value, and at the end of a block.
     std::unordered_map<std::uint32_t, std::vector<ValueId>> before_, after_, last_;
     std::unordered_set<std::uint32_t> removed_, homes_;
+    ValueReplacements forwarded_;
 };
 
 } // namespace
@@ -5036,10 +5127,13 @@ bool scalarize_record_boundaries(ManagedFunction& function, hir::Module& module,
              }));
     });
     if (returns.empty() && !calls) return false;
-    const bool placed = function.labels.empty() &&
+    if (!allows_slot_phis(function, module)) return false;
+    const bool joined = options.register_allocation && joins_records(function, module) &&
+        AggregateCopyExpansion(function, module, subtarget, options).join_register_results(returns, results);
+    const bool placed =
         BoundaryRecords(function, module, subtarget, options).run(results, arguments, returns, returned_calls);
     return scalarize_records(function, module, subtarget, returns, calls ? &results : nullptr,
-                             calls ? &arguments : nullptr) || placed;
+                             calls ? &arguments : nullptr) || placed || joined;
 }
 
 RecordResultCaptures record_result_captures(const ManagedFunction& function) {

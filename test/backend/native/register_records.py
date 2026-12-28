@@ -47,7 +47,7 @@ if arch == "interop":
     exe = work / "records"
     run(cc, "-target", "x86_64-unknown-linux-gnu", f"-mabi={abi}", "-O2", *options, "-c", source, "-o", obj)
     flags = ["-DRECORD_WIN64"] if abi == "win64" else []
-    run(compiler, "-O2", "-DRECORD_NATIVE_MAIN", *flags, source.with_suffix(".c"), obj, "-o", exe)
+    run(compiler, "-O2", "-no-pie", "-DRECORD_NATIVE_MAIN", *flags, source.with_suffix(".c"), obj, "-o", exe)
     run(exe)
     sys.exit(0)
 
@@ -109,6 +109,18 @@ for abi, flags, functions in cases[arch]:
                 assert not re.search(r"\bmov[qd]\s+%[er]", float_body), float_body
     if abi != "win64":
         assert not re.search(stack_access, private_pair(asm)), abi
+        # The call results in the dispatch and join should never pass
+        # through a home. Saves of the link or nonvolatile registers are fine.
+        home = {
+            "x86_64": r"\bmov\w*\s+%r(?:ax|dx),.*\(%r(?:sp|bp)\)",
+            "aarch64": r"\bst(?:r|p)\s+x[01],.*\[sp",
+            "mips": r"\bsd\s+\$(?:[23]|v[01]),.*\(\$(?:sp|29)\)",
+        }[arch]
+        for name in ("x_dispatch", "x_join"):
+            selected = body(asm, name)
+            assert not re.search(home, selected), (abi, name, selected)
+        if arch == "x86_64":
+            assert not re.search(stack_access, body(asm, "x_guarded")), abi
         for name in ("x_read_pair", "x_read_last"):
             selected = body(asm, name)
             # A calling function still saves its link register where the

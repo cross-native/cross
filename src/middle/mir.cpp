@@ -14848,8 +14848,6 @@ void remove_effectful_values(
     compact_managed_values(function);
 }
 
-namespace {
-
 // An indirect edge cannot carry phi copies. A local target reached
 // only through a single dispatch never needs any.
 bool allows_slot_phis(const ManagedFunction& function, const hir::Module& module) {
@@ -14861,6 +14859,8 @@ bool allows_slot_phis(const ManagedFunction& function, const hir::Module& module
             function.blocks[preds.front().value].terminator.kind != TerminatorKind::IndirectBranch;
     });
 }
+
+namespace {
 
 bool optimizable_slot(const ManagedFunction& function, SlotId slot) {
     const auto& value = function.slots[slot.value];

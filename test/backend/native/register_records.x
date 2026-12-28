@@ -162,6 +162,53 @@ global void c_adjust(struct pair *p);
     return c_digest_floats(p);
 }
 
+// The call reads the destination before replacing it.
+[[noinline]] static struct pair reversed(struct pair *old) {
+    struct pair x = {old->last, old->first};
+    return x;
+}
+
+[[noinline]] global u64 x_dispatch(struct pair *dst, u64 seed, u32 choice) {
+    static const label paths[3] = {read, send, replace};
+    goto paths[choice];
+read:
+    struct pair x = c_pair(seed);
+    return x.last ^ x.first;
+send:
+    return c_digest(c_pair(seed));
+replace:
+    *dst = reversed(dst);
+    return 0u64;
+}
+
+[[noinline]] global u64 x_guarded(struct pair *dst, u64 seed) {
+    struct pair x = c_pair(seed);
+    if (x.first == 1u64) goto failed;
+    *dst = x;
+    return c_digest(x);
+failed:
+    return x.last;
+}
+
+// At the return the call and the local meet in a record phi.
+[[noinline]] global struct pair x_join(u64 seed) {
+    struct pair x;
+    if (seed & 1u64) x = c_pair(seed);
+    else if (seed & 2u64) x = c_pair(seed + 3u64);
+    else { x.first = 3u64; x.last = 111u64; }
+    return x;
+}
+
+[[abi("x"), noinline]] static struct pair both(out struct pair copy, u64 seed) {
+    copy = c_pair(seed + 1u64);
+    return c_pair(seed);
+}
+
+[[noinline]] static struct pair add_old(struct pair value, u64 old) {
+    value.first += old;
+    return value;
+}
+
 global u32 drive_cross(u32 seed) {
     const u64 wide = 0x89abcdef00100000u64 | (u64)seed;
     struct words words = c_words(seed);
@@ -192,5 +239,21 @@ global u32 drive_cross(u32 seed) {
         x_send_shared(0xe1u8, 0x92u8, 0xe7u8) != 22544u32) return 22u32;
     if (x_send_mixed(38u32, -2.25) != -43.5) return 23u32;
     if (x_send_pair(wide) != ((wide + 1u64) << 1u32) + (wide << 3u32)) return 25u32;
+    struct pair dst = {11u64, 29u64};
+    if (x_dispatch(&dst, wide, 0) != ((wide + 1u64) ^ (wide << 3u32)) ||
+        x_dispatch(&dst, wide, 1) != ((wide + 1u64) << 1u32) + (wide << 3u32) ||
+        x_dispatch(&dst, wide, 2) || dst.first != 29u64 || dst.last != 11u64) return 26u32;
+    if (x_guarded(&dst, 0u64) || dst.first != 29u64 || dst.last != 11u64 ||
+        x_guarded(&dst, wide) != ((wide + 1u64) << 1u32) + (wide << 3u32) ||
+        dst.first != wide + 1u64 || dst.last != wide << 3u32) return 27u32;
+    dst = x_join(2u64);
+    if (dst.first != 6u64 || dst.last != 40u64) return 28u32;
+    dst = x_join(0u64);
+    if (dst.first != 3u64 || dst.last != 111u64) return 29u32;
+    dst = add_old(c_pair(5u64), dst.last);
+    if (dst.first != 117u64 || dst.last != 40u64) return 30u32;
+    struct pair second = both(dst, 5u64);
+    if (dst.first != 7u64 || dst.last != 48u64 ||
+        second.first != 6u64 || second.last != 40u64) return 31u32;
     return 0u32;
 }
