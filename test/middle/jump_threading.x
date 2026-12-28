@@ -13,6 +13,7 @@
 // -fno-eval-calls, so that the calls run.
 
 #include "boolean_continuations.xh"
+#include "threaded_scan.xh"
 
 global u32 data[16];
 
@@ -382,6 +383,22 @@ global u32 test_entry() {
     if (chase(ends, 100000u32) != 2115u32 || chase(ends, 60u32) != 65u32 || chase(ends, 0u32) != 0u32) return 34u32;
     if (chase(five, 100000u32) != 1105u32) return 35u32;
     if (chase((const u32 *)0, 10u32) != 1100u32 || chase((const u32 *)0, 0u32) != 1000u32) return 36u32;
+    const u8 stream[] = {2, 1, 8, 2, 4, 8, 1, 16, 32, 63, 63, 255, 63, 0};
+    for (u32 start = 0; start < sizeof(stream); ++start) {
+        u32 expected[6] = {0};
+        u32 actual[6] = {0};
+        u32 state = 0;
+        for (u32 i = start; stream[i] != 0 && stream[i] != 255; ++i) {
+            if (stream[i] & (1u32 << state)) {
+                ++expected[state];
+                state = (state + 1) % 6;
+            }
+        }
+        if (scan(&stream[start], actual) != state) return 37;
+        for (u32 i = 0; i < 6; ++i) {
+            if (actual[i] != expected[i]) return 38;
+        }
+    }
     return 0u32;
 }
 

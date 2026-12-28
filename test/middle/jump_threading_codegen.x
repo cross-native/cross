@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "boolean_continuations.xh"
+#include "threaded_scan.xh"
 
 global u32 data[16];
 
@@ -79,4 +80,26 @@ global u32 loaded(in u32 i, in u32 flag) {
     if (v == 5u32) w = w + 1u32;
     data[index] = w;
     return w * 3u32 + v;
+}
+
+// Copying the decoder for every instruction of a large interpreter is
+// outside the dispatch budget even with a cheap header.
+[[noinline]] global u32 large_scan(const u8 *s, u32 *counts) {
+    u32 state = 0;
+    while (*s) {
+        const u8 c = *s++;
+        switch (state) {
+        case 0: if (c & 1) { ++counts[0]; state = 1; } break;
+        case 1: if (c & 2) { ++counts[1]; state = 2; } break;
+        case 2: if (c & 4) { ++counts[2]; state = 3; } break;
+        case 3: if (c & 8) { ++counts[3]; state = 4; } break;
+        case 4: if (c & 16) { ++counts[4]; state = 5; } break;
+        case 5: if (c & 32) { ++counts[5]; state = 6; } break;
+        case 6: if (c & 64) { ++counts[6]; state = 7; } break;
+        case 7: if (c & 128) { ++counts[7]; state = 8; } break;
+        case 8: if (c & 3) { ++counts[8]; state = 0; } break;
+        default: return 77;
+        }
+    }
+    return state;
 }

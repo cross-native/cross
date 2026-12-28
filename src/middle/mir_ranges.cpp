@@ -12,6 +12,7 @@
 #include <bit>
 #include <cstdint>
 #include <functional>
+#include <ranges>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -2509,8 +2510,19 @@ public:
             const UseLists uses(function_);
             if (!thread_one_latch(dominators, forest, uses)) {
                 costs.frequency.clear();
-                if (!reducible_control_flow(function_, dominators) ||
-                    !thread_boolean_header(dominators, forest, uses, costs)) break;
+                if (!reducible_control_flow(function_, dominators)) break;
+                if (!thread_boolean_header(dominators, forest, uses, costs)) {
+                    if (costs.options.optimize_for == OptimizationGoal::Size ||
+                        costs.options.optimize_for == OptimizationGoal::MinimumSize) break;
+                    for (const auto& loop : forest.loops()) {
+                        for (auto id : function_.blocks[loop.header.value].values) {
+                            const auto& v = function_.values[id.value];
+                            if (v.kind == ValueKind::Phi && range_integer_bits(module_, v.type) &&
+                                thread_state(loop, dominators, id, costs)) return true;
+                        }
+                    }
+                    break;
+                }
             }
             changed = true;
         }
@@ -2518,6 +2530,201 @@ public:
     }
 
 private:
+    struct StateTest {
+        BlockId block;
+        // Continue to the next test on this edge. Without a constant the
+        // other edge is an exit which must survive in every copy.
+        unsigned next;
+        std::optional<std::uint64_t> equal;
+        unsigned match;
+    };
+
+    // Switches are still equality ladders here. Walk past trip tests,
+    // including tests of the state itself, but never past a fork in the
+    // loop body on a different value.
+    std::vector<StateTest> dispatch(const NaturalLoop& loop, ValueId state) const {
+        std::vector<StateTest> tests;
+        unsigned cases = 0;
+        auto at = loop.header;
+        for (;;) {
+            const auto& block = function_.blocks[at.value];
+            const auto& term = block.terminator;
+            if (term.kind != TerminatorKind::ConditionalBranch || !term.value ||
+                term.successors[0] == term.successors[1]) break;
+            const auto inside = [&](unsigned side) {
+                return loop.blocks.contains(term.successors[side].value);
+            };
+            const auto& check = function_.values[term.value->value];
+            std::optional<std::uint64_t> equal;
+            const unsigned match = check.binary == BinaryOperation::NotEqual;
+            if (check.kind == ValueKind::Binary && (match || check.binary == BinaryOperation::Equal)) {
+                const auto side = check.operands[1] == state ? 1U : 0U;
+                const auto& literal = function_.values[check.operands[1 - side].value];
+                if (check.operands[side] == state && literal.kind == ValueKind::ConstantInteger)
+                    equal = literal.integer;
+            }
+            unsigned next = 1 - match;
+            if (inside(0) != inside(1) && !cases) {
+                next = inside(0) ? 0 : 1;
+            } else {
+                if (!equal) break;
+                if (++cases > 8) return {};
+            }
+            if (tests.size() == 12 || labeled(at) || !duplicable(block) ||
+                std::ranges::any_of(tests, [&](const auto& t) { return t.block == at; })) return {};
+            tests.push_back({at, next, equal, match});
+            at = term.successors[next];
+            if (!inside(next) || function_.blocks[at.value].predecessors.size() != 1) break;
+        }
+        if (cases < 3) return {};
+        return tests;
+    }
+
+    struct StatePath {
+        struct Step {
+            BlockId block;
+            unsigned edge;
+            bool decided;
+        };
+        std::uint64_t state;
+        std::vector<BlockId> sources;
+        std::vector<Step> steps;
+    };
+
+    // Walk backwards through unconditional joins, choosing PHI arguments
+    // on their own edges. A case which leaves the state alone is itself
+    // proof of its value if its equality edge dominates the assignment.
+    bool thread_state(const NaturalLoop& loop, const DominatorTree& dom,
+                      ValueId state, Costs& costs) {
+        const auto tests = dispatch(loop, state);
+        if (tests.empty()) return false;
+        std::vector<StatePath> paths;
+        std::vector<BlockId> suffix;
+        unsigned edges = 0;
+        const auto on_path = [&](BlockId id) {
+            return std::ranges::find(suffix, id) != suffix.end() ||
+                std::ranges::any_of(tests, [&](const auto& t) { return t.block == id; });
+        };
+        const auto collect = [&](auto&& self, BlockId join, ValueId value) -> void {
+            const auto& block = function_.blocks[join.value];
+            if (suffix.size() > 4 || edges > 24 || block.predecessors.size() > 32) return;
+            const auto& incoming = function_.values[value.value];
+            const bool choose = incoming.kind == ValueKind::Phi &&
+                                std::ranges::find(block.values, value) != block.values.end();
+            for (const auto source : block.predecessors) {
+                if (on_path(source)) continue;
+                const auto& from = function_.blocks[source.value];
+                const auto& term = from.terminator;
+                if (term.kind != TerminatorKind::Branch &&
+                    (term.kind != TerminatorKind::ConditionalBranch ||
+                     term.successors[0] == term.successors[1])) continue;
+                auto argument = value;
+                if (choose) {
+                    const auto arg = std::ranges::find(incoming.incoming, source, &PhiIncoming::predecessor);
+                    if (arg == incoming.incoming.end()) continue;
+                    argument = arg->value;
+                }
+                const auto& v = function_.values[argument.value];
+                std::optional<std::uint64_t> constant;
+                if (v.kind == ValueKind::ConstantInteger) {
+                    constant = v.integer;
+                } else if (argument == state) {
+                    for (const auto& test : tests) {
+                        if (!test.equal || test.next == test.match) continue;
+                        const auto entry = function_.blocks[test.block.value].terminator.successors[test.match];
+                        if (function_.blocks[entry.value].predecessors.size() == 1 &&
+                            dom.dominates(entry, source)) constant = test.equal;
+                    }
+                } else if (v.kind == ValueKind::Phi && loop.blocks.contains(source.value) &&
+                           term.kind == TerminatorKind::Branch && !labeled(source) && duplicable(from)) {
+                    suffix.push_back(source);
+                    self(self, source, argument);
+                    suffix.pop_back();
+                }
+                if (!constant) continue;
+                if (++edges > 24) return;
+                // The rest of the path is determined by this join (all
+                // intervening edges are unconditional) and the new state.
+                const auto group = std::ranges::find_if(paths, [&](const StatePath& path) {
+                    return path.state == *constant && path.steps.front().block == join;
+                });
+                if (group != paths.end()) {
+                    group->sources.push_back(source);
+                    continue;
+                }
+                StatePath path{*constant, {source}, {}};
+                for (auto id : std::views::reverse(suffix)) path.steps.push_back({id, 0, false});
+                for (const auto& test : tests) {
+                    auto side = test.next;
+                    if (test.equal) side = *test.equal == *constant ? test.match : 1 - test.match;
+                    path.steps.push_back({test.block, side, test.equal.has_value()});
+                    if (side != test.next) break;
+                }
+                paths.push_back(std::move(path));
+            }
+        };
+        collect(collect, loop.header, state);
+        if (paths.size() < 2 || edges > 24) return false;
+
+        // Charge the copied prefix once per group. Allow two instructions
+        // per decided test, capped by a range check and indexed dispatch.
+        // Weigh that saving by visits per function entry.
+        if (costs.frequency.empty())
+            costs.frequency = block_frequencies(costs.module, function_, module_, 1U << 20);
+        std::uint64_t growth = 0;
+        UInt128 benefit{};
+        unsigned copies = 0;
+        for (const auto& path : paths) {
+            unsigned saved = 0, branches = 0;
+            std::vector<ValueId> copied;
+            for (const auto& step : path.steps) {
+                if (++copies > 192) return false;
+                const auto& block = function_.blocks[step.block.value];
+                if (step.decided) ++saved;
+                else if (block.terminator.kind == TerminatorKind::ConditionalBranch) ++branches;
+                for (auto id : block.values) {
+                    const auto kind = function_.values[id.value].kind;
+                    if (kind != ValueKind::Phi && kind != ValueKind::ConstantInteger &&
+                        !(step.decided && block.terminator.value == id)) copied.push_back(id);
+                }
+            }
+            const auto charge = branches + estimated_sequence_instructions(
+                function_, module_, costs.subtarget, costs.options, copied);
+            const auto credit = std::min(saved * 2, 4U);
+            if (charge > limit_ * credit) return false;
+            growth += charge;
+            const auto bound = costs.frequency[path.steps.front().block.value];
+            std::uint64_t visits = 0;
+            for (auto source : path.sources)
+                visits += std::min(bound - visits, costs.frequency[source.value]);
+            benefit = add(benefit, multiply(visits, credit * limit_));
+        }
+        // One static budget per transition, even on profiled hot loops.
+        if (growth > 24ULL * limit_ || benefit == UInt128{} ||
+            benefit < multiply(growth, costs.frequency[function_.entry.value])) return false;
+
+        // Plan before changing dominance. Copy a block at a time so the
+        // usual SSA updater also repairs loop-carried arguments and the
+        // effects and PHIs on each surviving exit.
+        for (const auto& path : paths) {
+            auto from = path.sources.front();
+            auto others = std::span(path.sources).subspan(1);
+            const auto first = path.steps.front().block;
+            std::size_t edge = function_.blocks[from.value].terminator.successors.front() != first;
+            for (const auto& step : path.steps) {
+                const auto target = function_.blocks[step.block.value].terminator.successors[step.edge];
+                BlockId clone{static_cast<std::uint32_t>(function_.blocks.size())};
+                apply({from, edge, {step.block}, target},
+                      step.decided ? Copy::Decided : Copy::Branch, {}, others);
+                others = {};
+                from = clone;
+                edge = step.decided ? 0 : step.edge;
+            }
+        }
+        prune_unreachable_blocks(function_);
+        return true;
+    }
+
     bool thread_one_latch(const DominatorTree& dom, const LoopForest& forest,
                           const UseLists& uses) {
         for (const auto& loop : forest.loops()) {
@@ -3220,8 +3427,11 @@ private:
 
     enum class Copy { Path, Branch, Decided };
 
+    // For a single block, others can enter the same copy when their
+    // decisions agree. Keep each edge's own data and effect arguments.
     void apply(const ThreadPath& path, Copy mode,
-               const std::unordered_set<std::uint32_t>& kept = {}) {
+               const std::unordered_set<std::uint32_t>& kept = {},
+               std::span<const BlockId> others = {}) {
         std::unordered_map<std::uint32_t, ValueId> copies;
         const auto copied = [&](ValueId id) {
             const auto found = copies.find(id.value);
@@ -3244,6 +3454,10 @@ private:
             entry.location = clone.location;
             entry.kind = EffectKind::Phi;
             entry.incoming = {{previous, previous_effect}};
+            for (auto other : others) {
+                clone.predecessors.push_back(other);
+                entry.incoming.push_back({other, function_.blocks[other.value].terminator.effect});
+            }
             clone.effect = append_effect(std::move(entry));
             std::unordered_map<std::uint32_t, EffectId> effects{
                 {function_.blocks[original.value].effect.value, clone.effect}};
@@ -3254,9 +3468,11 @@ private:
                     // Loop phis read their operands on the incoming edge,
                     // including values from the previous pass.
                     erase_if(value.incoming, [&](const PhiIncoming& edge) {
-                        return edge.predecessor != from;
+                        return edge.predecessor != from &&
+                            std::ranges::find(others, edge.predecessor) == others.end();
                     });
-                    value.incoming.front().predecessor = previous;
+                    for (auto& edge : value.incoming)
+                        if (edge.predecessor == from) edge.predecessor = previous;
                 } else if (value.kind == ValueKind::Phi) {
                     for (const auto& incoming : value.incoming) {
                         if (incoming.predecessor == from) {
@@ -3319,18 +3535,21 @@ private:
         function_.blocks[path.source.value].terminator.successors[path.successor] =
             clones.front();
         auto& entered = function_.blocks[first.value];
-        const auto at = std::find(entered.predecessors.begin(),
-                                  entered.predecessors.end(), path.source);
-        if (at != entered.predecessors.end()) entered.predecessors.erase(at);
+        for (auto other : others)
+            std::ranges::replace(function_.blocks[other.value].terminator.successors, first, clones.front());
+        const auto redirected = [&](BlockId pred) {
+            return pred == path.source || std::ranges::find(others, pred) != others.end();
+        };
+        std::erase_if(entered.predecessors, redirected);
         std::erase_if(function_.effects[entered.effect.value].incoming,
                       [&](const EffectIncoming& incoming) {
-                          return incoming.predecessor == path.source;
+                          return redirected(incoming.predecessor);
                       });
         for (const auto id : entered.values) {
             auto& value = function_.values[id.value];
             if (value.kind != ValueKind::Phi) continue;
             erase_if(value.incoming, [&](const PhiIncoming& incoming) {
-                return incoming.predecessor == path.source;
+                return redirected(incoming.predecessor);
             });
         }
 

@@ -1,0 +1,22 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// A state can stay put or advance. The next iteration still has to
+// read the next byte, check both exits, and update the right counter.
+[[noinline]] global u32 scan(const u8 *s, u32 *counts) {
+    u32 state = 0;
+    while (*s) {
+        const u8 c = *s++;
+        if (c == 255) break;
+        switch (state) {
+        case 0: if (c & 1) { ++counts[0]; state = 1; } break;
+        case 1: if (c & 2) { ++counts[1]; state = 2; } break;
+        case 2: if (c & 4) { ++counts[2]; state = 3; } break;
+        case 3: if (c & 8) { ++counts[3]; state = 4; } break;
+        case 4: if (c & 16) { ++counts[4]; state = 5; } break;
+        case 5: if (c & 32) { ++counts[5]; state = 0; } break;
+        default: return 77;
+        }
+    }
+    return state;
+}
