@@ -64,3 +64,19 @@ for level in ("-O1", "-O2", "-Os", "-Oz"):
         subprocess.run([cxx, "-pie" if "-fpie" in flags else "-no-pie", "-DCROSS_ENTRY=test_entry",
                         tests / "support/native_entry.cpp", obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)
+
+# Cloning a private callee in another function must leave the two
+# adjacent cases with a common destination in the dispatch table.
+source = Path(__file__).with_name("clone_dispatch.x")
+for cloning in (True, False):
+    cmd = [cc, "-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi", "-O3",
+           "-fcheck-machine-writes", "-fno-eval-calls", source]
+    if not cloning:
+        cmd.append("-fno-ipa-cp-clone")
+    asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
+    assert ("step.const." in asm) == cloning
+    assert re.search(r"jump\.table\.\d+:\n(?:\s*\.quad [^\n]+\n){14}", asm)
+    subprocess.run([*cmd, "-c", "-o", obj], check=True)
+    subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", tests / "support/native_entry.cpp",
+                    obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)

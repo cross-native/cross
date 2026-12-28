@@ -395,15 +395,21 @@ public:
         auto dynamic_plans = build_dynamic_abi_plans(
             managed_module, hir_module, manual_plans, subtarget, options, diagnostics);
         if (diagnostics.errors() != 0) return false;
+        const auto original_count = managed_module.functions.size();
         if (mir::specialize_surviving_calls(
                 managed_module, hir_module, subtarget, options)) {
             CompilerOptions cleanup_options = options;
             cleanup_options.inline_functions = false;
             cleanup_options.inline_unit_limit = 0;
             cleanup_options.ipa_cp_clone = false;
+            // Only the appended bodies acquired new constants. Repeating
+            // scalar simplification elsewhere can break up dispatch tables.
+            managed_module.unsettled.assign(original_count, false);
+            managed_module.unsettled.resize(managed_module.functions.size(), true);
             mir::optimize(
                 managed_module, hir_module, subtarget, cleanup_options,
                 diagnostics);
+            managed_module.unsettled.clear();
             if (!mir::verify(
                     managed_module, hir_module, diagnostics)) {
                 return false;

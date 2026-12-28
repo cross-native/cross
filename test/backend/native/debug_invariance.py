@@ -232,6 +232,7 @@ def main():
         variants.append(("target/x86_64/indexed_arithmetic.x", [*flags, "-march=x86-64-v3"]))
         variants.append(("target/x86_64/split_reductions.x", [*flags, "-ffast-math", "-mno-avx"]))
         variants.append(("target/x86_64/switch_index.x", [*flags, "-fpie"]))
+        variants.append(("target/x86_64/clone_dispatch.x", [*flags, "-fno-eval-calls"]))
         variants.append(("backend/machine/loop_unrolling.x", [*flags, "-fno-eval-calls"]))
         environment = tests / "middle/floating_environment/environments.xm"
         variants.append(("middle/floating_environment/flags_runtime.x",
