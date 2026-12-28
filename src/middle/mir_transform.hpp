@@ -277,6 +277,10 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
 
 bool fold_constants(ManagedFunction& function, const hir::Module& module,
                     const floating::Environment& environment, floating::NanEncoding encoding);
+// The size of the integer code that replaces a floating operation of
+// `function` in instructions, or zero where the target computes it.
+std::size_t software_float_instructions(const ManagedFunction& function, const hir::Module& module,
+                                        const Subtarget& subtarget, const ManagedValue& value);
 bool expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
                               const Subtarget& subtarget, const CompilerOptions& options,
                               Diagnostics& diagnostics);

@@ -12140,6 +12140,9 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     const auto risc_weight = 100U - std::min(options.risc_cisc_balance, 100U);
     std::set<std::tuple<ValueKind, unsigned, std::uint64_t, std::uint64_t>> materialized;
     std::set<std::pair<ValueKind, std::uint32_t>> symbols;
+    const auto software = [&](const ManagedValue& value) {
+        return software_float_instructions(function, hir_module, subtarget, value);
+    };
     const auto cost = [&](ValueId id) -> std::size_t {
         const auto& value = values[id.value];
         switch (value.kind) {
@@ -12199,6 +12202,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
             case CastOperation::SignExtend:
             case CastOperation::ZeroExtend: return loaded(source) || boolean(source) ? 0 : 1;
             default:
+                if (const auto size = software(value)) return size;
                 if (target.cost_model.scalar_conversion_instructions)
                     return target.cost_model.scalar_conversion_instructions(
                         subtarget, value.cast, type_bits(hir_module, values[source.value].type),
@@ -12235,7 +12239,8 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                 default: break;
                 }
             }
-            if (!integer_type(hir_module, type) && !pointer_type(hir_module, type)) return 1;
+            if (!integer_type(hir_module, type) && !pointer_type(hir_module, type))
+                return std::max<std::size_t>(1, software(value));
             if (costed) {
                 return subtarget.integer_operation_instructions(
                     *costed, {bits, signed_type(hir_module, type)}).value_or(1);
@@ -12301,7 +12306,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
             return value.intrinsic == IntrinsicOperation::Expect ||
                            value.intrinsic == IntrinsicOperation::Assume ||
                            value.intrinsic == IntrinsicOperation::Unreachable
-                       ? 0 : 1;
+                       ? 0 : std::max<std::size_t>(1, software(value));
         default: return 1;
         }
     };
@@ -13546,6 +13551,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // The call goes through a pointer: a test for the callee precedes it.
         bool guarded{};
         bool fits_call{};
+        // What the caller's expansion budget is charged.
+        std::size_t operations{};
     };
     const bool reporting = options.print_inlining && data_module;
     const auto instruction_bytes = subtarget.target().cost_model.inline_instruction_bytes;
@@ -13623,6 +13630,25 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (initial) *initial = cost;
         }
         return *cost;
+    };
+    // The part of a body that software floating point adds. A call saves
+    // no less for it, so at speed goals only the group's budget charges it.
+    const bool software_floats = options.optimize_for == OptimizationGoal::Speed &&
+        subtarget.target().software_float_expansion &&
+        subtarget.target().software_float_expansion(subtarget, true) == SoftwareFloatExpansion::Binary32_64_128;
+    std::map<std::pair<std::uint32_t, std::size_t>, std::size_t> software_sizes;
+    const auto software_size = [&](const ManagedFunction& body) {
+        if (!software_floats) return std::size_t{0};
+        const auto [found, added] = software_sizes.try_emplace({body.source.value, revisions[body.source.value]});
+        if (added) {
+            for (const auto& block : body.blocks) {
+                for (const auto id : block.values) {
+                    const auto size = software_float_instructions(body, hir_module, subtarget, body.values[id.value]);
+                    if (size) found->second += size - 1;
+                }
+            }
+        }
+        return found->second;
     };
     const auto run_time = [&](const ManagedFunction& body) {
         auto& time = run_times[body.source.value];
@@ -13948,6 +13974,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 return result;
             };
             const auto limit = ordinary_limit * hint;
+            const auto operations = weighted(cost) > limit ? cost - std::min(cost, software_size(*callee)) : cost;
+            candidate.operations = operations;
             // A usual target that hardly runs anywhere else moves here
             // rather than multiplies. A direct call would have a private
             // interface already, so that moving a large body gains little.
@@ -13958,13 +13986,13 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                        static_cast<std::size_t>(std::max<std::ptrdiff_t>(state.size, 0)) + cost <=
                            options.inline_once_insns;
             }();
-            if (weighted(cost) > (hot ? std::max(hot_limit * hint, limit) : limit) && !moves &&
+            if (weighted(operations) > (hot ? std::max(hot_limit * hint, limit) : limit) && !moves &&
                 !(credit_retirement && sites && !sites->kept[call.callee->value] &&
                   weighted(cost) <= 2 * limit &&
                   (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
                   exposes_pack()))
                 return reject("limit", &candidate);
-            if (!hot && state.expanded_units + cost > expansion_limit && !candidate.fits_call)
+            if (!hot && state.expanded_units + operations > expansion_limit && !candidate.fits_call)
                 return reject("expansion", &candidate);
             if (allocates_dynamic_stack(*callee)) return reject("dynamic-stack", &candidate);
             // A loop multiplies the time saved by removing a call, but
@@ -14049,7 +14077,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // starts from, as GCC's early inlining of always_inline
         // functions does.
         if (!mandatory && !hot && !candidate.fits_call) {
-            state.expanded_units += cost;
+            state.expanded_units += candidate.operations;
             if (!spend.expanded_units.empty())
                 spend.expanded_units[caller.source.value] = state.expanded_units;
         }

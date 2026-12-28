@@ -40,6 +40,20 @@ std::optional<Format> format(const hir::Module& module, hir::TypeId id) {
     }
 }
 
+bool expands(const ManagedFunction& function, const hir::Module& module, bool soft_scalar, const ManagedValue& v) {
+    using Op = IntrinsicOperation;
+    if (v.operands.empty() || (v.kind != ValueKind::Binary && v.kind != ValueKind::Unary &&
+        v.kind != ValueKind::Select && v.kind != ValueKind::Intrinsic &&
+        (v.kind != ValueKind::Cast || v.cast == Cast::Reinterpret))) return false;
+    if (v.kind == ValueKind::Intrinsic && v.intrinsic != Op::Sqrt && v.intrinsic != Op::Fabs &&
+        v.intrinsic != Op::Copysign && v.intrinsic != Op::Fmin && v.intrinsic != Op::Fmax) return false;
+    const auto software = [&](hir::TypeId id) {
+        const auto f = format(module, id);
+        return f && (soft_scalar || f->bits == 128);
+    };
+    return software(v.type) || software(function.values[v.operands.front().value].type);
+}
+
 floating::Format ieee_format(Format f) {
     return f.bits == 32 ? floating::Format::Binary32 :
            f.bits == 64 ? floating::Format::Binary64 :
@@ -140,20 +154,7 @@ public:
 private:
     hir::TypeId type(ValueId id) const { return function_.values[id.value].type; }
 
-    bool needs_expansion(const ManagedValue& v) const {
-        if (v.operands.empty() || (v.kind != ValueKind::Binary && v.kind != ValueKind::Unary &&
-            v.kind != ValueKind::Select && v.kind != ValueKind::Intrinsic &&
-            (v.kind != ValueKind::Cast || v.cast == Cast::Reinterpret))) return false;
-        if (v.kind == ValueKind::Intrinsic && v.intrinsic != IntrinsicOperation::Sqrt &&
-            v.intrinsic != IntrinsicOperation::Fabs &&
-            v.intrinsic != IntrinsicOperation::Copysign && v.intrinsic != IntrinsicOperation::Fmin &&
-            v.intrinsic != IntrinsicOperation::Fmax) return false;
-        const auto software = [&](hir::TypeId id) {
-            const auto f = format(module_, id);
-            return f && (soft_scalar_ || f->bits == 128);
-        };
-        return software(v.type) || software(type(v.operands.front()));
-    }
+    bool needs_expansion(const ManagedValue& v) const { return expands(function_, module_, soft_scalar_, v); }
 
     ValueId emit(ManagedValue node) {
         node.id = {static_cast<std::uint32_t>(function_.values.size())};
@@ -1292,6 +1293,34 @@ private:
 };
 
 } // namespace
+
+std::size_t software_float_instructions(const ManagedFunction& function, const hir::Module& module,
+                                        const Subtarget& subtarget, const ManagedValue& v) {
+    const auto query = subtarget.target().software_float_expansion;
+    const auto mode = query ? query(subtarget, true) : SoftwareFloatExpansion::None;
+    if (mode == SoftwareFloatExpansion::None ||
+        !expands(function, module, mode == SoftwareFloatExpansion::Binary32_64_128, v)) return 0;
+    const auto from = format(module, function.values[v.operands.front().value].type);
+    const auto to = format(module, v.type);
+    // Sizes at -Os, averaged over the targets with 32-bit registers for
+    // the first two formats and over those with 64-bit registers for f128.
+    const auto pick = [&](std::size_t single, std::size_t twice, std::size_t quad) {
+        const auto bits = std::max(from ? from->bits : 0U, to ? to->bits : 0U);
+        return bits <= 32 ? single : bits <= 64 ? twice : subtarget.selected_integer_bits() == 64 ? quad : 3 * quad;
+    };
+    if (v.kind == ValueKind::Cast) return from && to ? pick(50, 60, 75) : pick(25, 35, 40);
+    if (v.kind == ValueKind::Intrinsic)
+        return v.intrinsic == IntrinsicOperation::Sqrt ? pick(150, 300, 400)
+            : v.intrinsic == IntrinsicOperation::Fmin || v.intrinsic == IntrinsicOperation::Fmax ? pick(30, 45, 60)
+            : pick(1, 2, 2);
+    if (v.kind != ValueKind::Binary) return pick(1, 2, 2);
+    switch (v.binary) {
+    case Binary::Add: case Binary::Subtract: return pick(115, 220, 270);
+    case Binary::Multiply: return pick(115, 230, 290);
+    case Binary::SignedDivide: case Binary::UnsignedDivide: return pick(140, 265, 320);
+    default: return pick(20, 35, 50);
+    }
+}
 
 bool expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
                               const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics) {

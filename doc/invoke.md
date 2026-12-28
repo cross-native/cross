@@ -488,8 +488,11 @@ calls and spending the ordinary expansion budget.
 | `-finline-once-growth=N` 0..1048576 | 10 | Maximum percentage growth above the largest original body in the inline chain for a large called-once result. |
 | `-finline-once-insns=N` 0..1048576 | 2700 | Apply the called-once percentage limit above this result size. |
 
-Counts are estimates after folding the arguments. Growth deducts the
-call, argument and result transfers and eliminated local accesses.
+Counts are estimates after folding the arguments. A floating operation
+computed in software counts as the integer instructions that replace it.
+The speed goals charge these to the growth budget of the group, not to
+the limits per call and caller. Growth deducts the call, argument and
+result transfers and eliminated local accesses.
 With `-ftree-sra`, fixed field accesses to unescaped by-value record
 parameters count as local accesses after inlining when ranking calls
 for a percentage growth budget. The size goals also use this estimate

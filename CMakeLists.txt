@@ -11629,6 +11629,20 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping: qemu-system-aarch64"
             LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;endian.little;opt.${level}")
     endforeach()
+    set(arm_soft "-target arm-none-eabi")
+    set(arm_hard "-target armv7-none-eabi -mvfpv3-d16")
+    set(mips_soft "-target mips-unknown-elf -msoft-float")
+    set(mips_hard "-target mips-unknown-elf")
+    set(powerpc_soft "-target powerpc-unknown-elf -mno-hard-float")
+    set(powerpc_hard "-target powerpc-unknown-elf")
+    foreach(arch arm mips powerpc)
+        add_test(NAME cross_inline_software_floats_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_software_floats.py"
+                $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/inline-software-floats-${arch}.x"
+                "${${arch}_soft}" "${${arch}_hard}")
+        set_tests_properties(cross_inline_software_floats_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};middle;backend.native;feature.floating;feature.inline;feature.optimization;opt.O2;opt.Os")
+    endforeach()
     set(context_source "${CMAKE_SOURCE_DIR}/test/middle/inline_context.x")
     foreach(arch x86_64 aarch64 mips)
         if(arch STREQUAL "x86_64")
