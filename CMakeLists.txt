@@ -10361,6 +10361,16 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/m-link")
     set_tests_properties(cross_arm_m_link PROPERTIES SKIP_RETURN_CODE 77
         LABELS "arch.arm;isa.t16;isa.t32;endian.little;feature.linker;check.runtime")
+    foreach(pair "thumbv6m;microbit" "thumbv7m;mps2-an385" "thumbv7em;mps2-an386")
+        list(GET pair 0 arch)
+        list(GET pair 1 board)
+        add_test(NAME cross_arm_m_startup_${board}
+            COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/m_startup.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    "${arch}" "${board}" "${CMAKE_CURRENT_BINARY_DIR}/arm/startup-${board}")
+        set_tests_properties(cross_arm_m_startup_${board} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "arch.arm;isa.t16;isa.t32;endian.little;feature.linker;feature.codegen;feature.documentation;check.runtime")
+    endforeach()
     add_test(NAME cross_arm_models
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/models.py" $<TARGET_FILE:cross_cc>
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/models")

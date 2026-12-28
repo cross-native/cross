@@ -297,6 +297,112 @@ in the same block and computes the remainder with `mls`. Without the
 extension, variable division uses a restoring loop. Constant divisors
 can still use shifts or multiply-high when cheaper.
 
+### Cortex-M startup
+
+Cortex-M takes its initial stack pointer and reset address from the first
+two words at address zero. The hardware stacks r0–r3, r12, LR, the return
+PC and xPSR on exception entry. With an eight-byte aligned exception
+stack, an interrupt handler is an ordinary AAPCS function. Its return
+through LR completes the exception return. Install a function pointer
+directly in the table. The linker supplies its Thumb bit.
+
+This example uses the first 16 KiB of RAM at 0x20000000 and reserves at
+least 4 KiB for the stack. Only reset and SysTick are used. Save this as
+`blink.x`.
+
+```text
+typedef void (*Handler)();
+void reset();
+void systick();
+struct Vectors {
+    uptr initial_sp;
+    Handler start;
+    Handler unused[13];
+    Handler timer;
+};
+[[section(".vectors")]]
+global const struct Vectors vectors = {0x20004000, reset, {}, systick};
+
+const u32 data_load[];
+volatile u32 data_start[], data_end[], bss_start[], bss_end[];
+void semihost(u32 operation, uptr argument);
+global volatile u32 ticks;
+global volatile u32 period = 10000;
+
+global void systick() {
+    ticks += 1;
+}
+
+global void reset() {
+    const u32 *src = data_load;
+    for (volatile u32 *p = data_start; p != data_end; ++p) *p = *src++;
+    for (volatile u32 *p = bss_start; p != bss_end; ++p) *p = 0;
+    volatile u32 *timer = (volatile u32 *)0xe000e010u32;
+    timer[1] = period - 1;
+    timer[2] = 0;
+    timer[0] = 7;
+    while (ticks < 3) {}
+    timer[0] = 0;
+    if (period == 10000) semihost(4, (uptr)"SysTick OK\n");
+    semihost(0x18, 0x20026);
+    for (;;) {}
+}
+```
+
+The two instructions in `host.s` call the debugger with the operation in
+r0 and its argument in r1. Enable semihosting when running this example.
+
+```text
+.syntax unified
+.thumb
+.global semihost
+.thumb_func
+semihost:
+    bkpt #0xab
+    bx lr
+```
+
+In `flash.ld`, changing the virtual address leaves the load address just
+after the code and constants. Reset copies the initial values from there.
+
+```text
+image app [[format(binary)]] (.v = 0, .p = 0) {
+    text {
+        KEEP(*:*(.vectors))
+        *:*(.text .text.* optional(.rodata) .rodata.*)
+        . = align(., 4);
+    };
+    .v = 0x20000000;
+    data {
+        global data_start = .;
+        *:*(.data .data.*)
+        . = align(., 4);
+        global data_end = .;
+    };
+    global data_load = app.data.p;
+    [[noload]] bss {
+        global bss_start = .;
+        *:*(.bss .bss.*)
+        . = align(., 4);
+        global bss_end = .;
+    };
+    assert(.v <= 0x20003000, "less than 4 KiB for the stack");
+}
+```
+
+Build a flat image and boot it with QEMU. It prints `SysTick OK` and exits.
+
+```sh
+target=thumbv7m-none-eabi
+cc -target "$target" -O2 -c blink.x -o blink.o
+as -target "$target" host.s -o host.o
+ld -T flash.ld blink.o host.o -o app=flash.bin
+qemu-system-arm -M mps2-an385 -nographic -semihosting -kernel flash.bin
+```
+
+For Cortex-M4 use `thumbv7em-none-eabi` and `mps2-an386`. For Cortex-M0
+use `thumbv6m-none-eabi` and `microbit`. Rebuild both objects each time.
+
 ## Object formats
 
 The triple selects the object format: `windows` or `mingw` triples produce
