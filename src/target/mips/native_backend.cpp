@@ -20454,15 +20454,106 @@ private:
         return split;
     }
 
+    // A full product is selected as two word operations. Recognize a
+    // straight-line chain of these pairs and their unsigned carries before
+    // scheduling splits them apart. No intervening operation can touch HI/LO.
+    static std::size_t product_sum(std::span<const machine::Instruction> code,
+                                   const std::vector<unsigned>& uses) {
+        using R = machine::Register;
+        const auto word = [&](std::size_t i, Opcode op) {
+            const auto& v = code[i];
+            return v.opcode == op && v.defs.size() == 1 && v.uses.size() == 2 &&
+                   v.defs[0].kind == machine::RegisterKind::Virtual && v.defs[0].mode.bits <= 32;
+        };
+        const auto product = [&](std::size_t i) {
+            return word(i, Opcode::Mul) && code[i].defs[0].mode.bits == 32 &&
+                   (word(i + 1, Opcode::Mulhs) || word(i + 1, Opcode::Mulhu)) &&
+                   code[i].uses == code[i + 1].uses;
+        };
+        if (code.size() < 8 || !product(0)) return 0;
+        const auto add = [&](std::size_t i, R a, R b) {
+            const auto& inputs = code[i].uses;
+            return word(i, Opcode::Add) && ((inputs[0] == a && inputs[1] == b) ||
+                                           (inputs[0] == b && inputs[1] == a));
+        };
+        std::size_t end = 2;
+        auto low = code[0].defs[0], high = code[1].defs[0];
+        while (end + 6 <= code.size() && product(end)) {
+            const auto x = code[end].defs[0], y = code[end + 1].defs[0];
+            if (!add(end + 2, low, x) || !word(end + 3, Opcode::CmpUlt) ||
+                !add(end + 4, high, y)) break;
+            const auto sum = code[end + 2].defs[0];
+            const auto& test = code[end + 3];
+            const auto upper = code[end + 4].defs[0];
+            if (test.uses[0] != sum || (test.uses[1] != low && test.uses[1] != x) ||
+                !add(end + 5, upper, test.defs[0])) break;
+            // The old low word also feeds the preceding carry from the
+            // second addition onwards. Neither half may escape the chain.
+            if (uses[low.id] != 1U + (end != 2) + (test.uses[1] == low) ||
+                uses[x.id] != 1U + (test.uses[1] == x) || uses[y.id] != 1 ||
+                uses[high.id] != 1 || uses[test.defs[0].id] != 1 || uses[upper.id] != 1) break;
+            low = sum;
+            high = code[end + 5].defs[0];
+            end += 6;
+        }
+        return end > 2 ? end : 0;
+    }
+
     bool split_hilo_operations(machine::Function& function) {
         // Release 6 has no HI and LO.
         if (release6(subtarget_)) return false;
+        std::vector<unsigned> uses;
+        if (!naked_ && options_.machine_combine && options_.register_allocation &&
+            subtarget_.has_feature(Feature::Mips32) && !subtarget_.has_feature(Feature::Mips3) &&
+            subtarget_.has_feature(Feature::HiloInterlocks) && !subtarget_.has_feature(Feature::FixR4000)) {
+            const auto available = [&](const char* name) {
+                const auto cost = find_instruction_cost(subtarget_.target(), name);
+                return cost && subtarget_.has_instruction(*cost);
+            };
+            if (available("madd") && available("maddu")) {
+                uses.resize(function.virtual_registers.size());
+                for (const auto& block : function.blocks) for (const auto& i : block.instructions)
+                    for (auto r : i.uses)
+                        if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+            }
+        }
         bool changed = false;
         for (auto& block : function.blocks) {
             std::optional<machine::Register> completed_hilo;
             std::vector<machine::Instruction> expanded;
             expanded.reserve(block.instructions.size());
-            for (auto& instruction : block.instructions) {
+            auto& code = block.instructions;
+            for (std::size_t n = 0; n < code.size(); ++n) {
+                auto& instruction = code[n];
+                const auto count = !uses.empty() && instruction.opcode == Opcode::Mul
+                    ? product_sum(std::span(code).subspan(n), uses) : 0;
+                if (count) {
+                    const auto end = n + count;
+                    const auto emit = [&](machine::Instruction op) {
+                        if (completed_hilo) op.uses.push_back(*completed_hilo);
+                        completed_hilo = create_hilo_dependency(function);
+                        op.defs.push_back(*completed_hilo);
+                        expanded.push_back(std::move(op));
+                    };
+                    for (auto j = n; j < end; j += j == n ? 2 : 6) {
+                        const bool sign = code[j + 1].opcode == Opcode::Mulhs;
+                        auto& mul = code[j];
+                        mul.opcode = j == n ? (sign ? Opcode::MulStart : Opcode::MultuStart)
+                            : (sign ? Opcode::WordProductAccumulate : Opcode::UnsignedProductAccumulate);
+                        mul.defs.clear();
+                        emit(std::move(mul));
+                    }
+                    for (bool high : {false, true}) {
+                        const auto& add = code[end - (high ? 1 : 4)];
+                        auto read = target_instruction(high ? Opcode::MoveFromHi : Opcode::MoveFromLo, add.location);
+                        read.inline_site = add.inline_site;
+                        read.defs = add.defs;
+                        emit(std::move(read));
+                    }
+                    n = end - 1;
+                    changed = true;
+                    continue;
+                }
                 if (const auto split = hilo_split(instruction)) {
                     const auto results = instruction.defs;
                     const auto location = instruction.location;
@@ -22862,6 +22953,7 @@ private:
         } else if (split_hilo_read(opcode) || opcode == Opcode::WordAccumulatorResult) {
             reads.push_back(opcode == Opcode::MoveFromHi ? hi_unit : lo_unit);
         } else if (opcode == Opcode::WordAccumulatorInit ||
+                   opcode == Opcode::UnsignedProductAccumulate ||
                    opcode == Opcode::WordProductAccumulate || opcode == Opcode::WordProductSubtract) {
             writes.push_back(hi_unit);
             writes.push_back(lo_unit);

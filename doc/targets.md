@@ -1196,6 +1196,11 @@ the VR4300 multiply workaround. See `--print-costs` for the selected
 latencies. Generic Release 6 and `i6500` use I6400 costs. `p6600` has its
 own load, divide and floating transfer costs.
 
+On MIPS32 with interlocked HI/LO and `madd` and `maddu`, scheduling
+can keep sums of full word products in the accumulator. This requires
+`-fmachine-combine` and register allocation. The intermediate products
+and carries must have no other uses.
+
 ### MIPS position-independent code
 
 `-mabicalls` code is SVR4 abicalls code, as GCC produces it for MIPS

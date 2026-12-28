@@ -1620,6 +1620,7 @@ bool FunctionPlanner::hilo_access(const machine::Function& function,
         case Opcode::Udivrem:
         case Opcode::MulAcc:
         case Opcode::WordAccumulatorInit:
+        case Opcode::UnsignedProductAccumulate:
         case Opcode::WordProductAccumulate:
         case Opcode::WordProductSubtract:
         case Opcode::WordAccumulatorResult:

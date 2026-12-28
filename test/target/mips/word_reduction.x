@@ -78,7 +78,17 @@ static const u32 rhs[5] = {3u32, 0xfffffffdu32, 0x80000001u32, 19u32, 0xffffffff
 static const i32 slhs[5] = {-1, 0x7fffffff, (i32)0xdeadbeefu32, 17, (i32)0x80000000u32};
 static const i32 srhs[5] = {3, -3, (i32)0x80000001u32, 19, -1};
 
+[[runtime_only, noinline]] global i64 signed_pair(i32 a, i32 b, i32 c, i32 d) {
+    return (i64)a * b + (i64)c * d;
+}
+
+[[runtime_only, noinline]] global u64 unsigned_pair(u32 a, u32 b, u32 c, u32 d) {
+    return (u64)a * b + (u64)c * d;
+}
+
 global u32 test_entry() {
+    if (signed_pair(3, -17, -2147483647, 5) != -10737418286i64) return 16;
+    if (unsigned_pair(0xffffffffu32, 3, 0xfffffffeu32, 5) != 0x7fffffff3u64) return 17;
     if (word_dot(lhs, rhs, 0, 0x80000000u32) != 0x80000000u32) return 1;
     if (word_dot(lhs, rhs, 1, 1u32) != 0xfffffffeu32) return 2;
     if (word_dot(lhs, rhs, 5, 0x12345678u32) != 0x70e216aau32) return 3;

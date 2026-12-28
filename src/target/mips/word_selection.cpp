@@ -231,6 +231,8 @@ public:
         } else if (op == O::WordAccumulatorInit) {
             word(O::DataMthi, {zero()});
             word(O::DataMtlo, {use()});
+        } else if (op == O::UnsignedProductAccumulate) {
+            word(O::DataMaddu, {use(), use(1)});
         } else if (op == O::WordProductAccumulate || op == O::WordProductSubtract) {
             word(op == O::WordProductAccumulate ? O::DataMadd : O::DataMsub, {use(), use(1)});
         } else if (op == O::WordAccumulatorResult) {
