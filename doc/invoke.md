@@ -1307,10 +1307,11 @@ A single top-level image can define the file format.
 | Target | Input objects | Output |
 | --- | --- | --- |
 | x86-64 | AMD64 COFF | PE32+ |
-| x86-64, AArch64 | Little-endian ELF64 | ELF executable, static PIE or shared library |
+| x86-64 | Little-endian ELF64 | ELF executable, static PIE or shared library |
+| AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, DOL or RPX |
-| ARM | Little-endian ELF32 | ELF executable |
-| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable |
+| ARM | Little-endian ELF32 | ELF executable, GBA, DS or 3DSX image |
+| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, Z64, PS-X EXE or PBP |
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
 Supply shared libraries explicitly. x86-64 ELF handles static address,
@@ -1359,7 +1360,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
-| `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `dol` or `rpx`. |
+| `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `nro`, `dol` or `rpx`. |
 | `-Ttext=ADDR`, `-Tdata=ADDR`, `-Tbss=ADDR`, `--Ttext`, `--Tdata`, `--Tbss` | Place the named section at a hexadecimal address. |
 | `--section-start=NAME=ADDR` | Set the hexadecimal address of output section NAME. |
 | `--gc-sections`, `--no-gc-sections` | Discard unreachable sections or keep them (default). With `-r`, give a defined root with `-e` or `-u` or use `--gc-keep-exported`. |
@@ -1389,8 +1390,11 @@ For [Nintendo DS](targets.md#nintendo-ds) use `nds7` and `nds` with
 `model/nds7.ld` and `model/nds.ld`, respectively.
 Use `3dsx` for [Nintendo 3DS homebrew](targets.md#nintendo-3ds).
 Use `z64` for [Nintendo 64](targets.md#nintendo-64),
-`psexe` for [PlayStation](targets.md#playstation) and
-`pbp` for [PSP](targets.md#playstation-portable).
+`psexe` for [PlayStation](targets.md#playstation),
+`pbp` for [PSP](targets.md#playstation-portable) and
+`nro` for [Nintendo Switch](targets.md#nintendo-switch).
+NRO selects [static PIE](#static-position-independent-executables)
+automatically.
 
 ### Shared library options
 

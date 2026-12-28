@@ -1868,16 +1868,16 @@ private:
         format.replaces = replace;
         format.location = location(start);
         format.name = image_identifier(true);
-        const auto replaces = [&] {
+        const auto attributes = [&] {
             if (!consume("[[")) return true;
-            if (format.replaces || !keyword("replaces")) {
-                error(pos_, "expected a single replaces attribute");
-                return false;
-            }
-            format.replaces = true;
+            do {
+                if (!format.replaces && keyword("replaces")) format.replaces = true;
+                else if (!format.pie && keyword("pie")) format.pie = true;
+                else { error(pos_, "unknown or repeated format attribute"); return false; }
+            } while (consume(","));
             return expect("]]");
         };
-        if (!replaces() || !expect("(")) return false;
+        if (!attributes() || !expect("(")) return false;
         if (!consume(")")) {
             do {
                 auto name = image_identifier();
@@ -1895,7 +1895,7 @@ private:
             } while (consume(","));
             if (!expect(")")) return false;
         }
-        if (!replaces() || !expect("{")) return false;
+        if (!attributes() || !expect("{")) return false;
         while (!failed_ && !consume("}")) {
             const auto at = pos_;
             if (const auto kind = table_declaration()) {

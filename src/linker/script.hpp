@@ -230,6 +230,7 @@ struct Fold {
 struct FormatDefinition {
     std::string name;
     bool replaces{};
+    bool pie{};
     Arguments parameters;
     std::vector<SymbolTable> tables;
     std::vector<OutputSection> sections;

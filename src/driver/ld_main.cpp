@@ -289,8 +289,10 @@ public:
                 options.relocatable = true;
             } else if (argument == "-pie" || argument == "--pie") {
                 options.pie = true;
+                options.no_pie = false;
             } else if (argument == "-no-pie" || argument == "--no-pie") {
                 options.pie = false;
+                options.no_pie = true;
             } else if (argument == "-shared" || argument == "--shared") {
                 options.shared = true;
             } else if (argument == "-Bstatic" || argument == "-static" || argument == "-dn" ||

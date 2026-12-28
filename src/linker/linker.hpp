@@ -529,6 +529,7 @@ struct Options {
     // `-pie`: a position-independent executable, which the program or its
     // loader relocates by its relative dynamic relocations.
     bool pie{};
+    bool no_pie{};
     bool shared{};
     bool bind_now{};
     bool new_dtags{true};

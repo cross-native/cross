@@ -368,6 +368,32 @@ image b [[format(incoming)]] (.v = 0) {}
 ''', '-o', 'a=a', '-o', 'b=b', inputs=('a=start.o', 'b=byte.o'))
 assert data('a') == b'\4' + start and data('b') == b'\1\3'
 
+# Static PIE is a property of the applied format. An unused definition
+# must leave ordinary images alone, including on machines without PIE.
+pie = """
+format movable() [[pie]] {
+    u8(image.bits); u8(image.big_endian);
+    sections(image, "*.rela");
+}
+"""
+link(pie + catalog, tool=catalog_linker)
+assert data() == b'S' + start
+layout = pie + """
+image app [[format(movable)]] (.v = 0x1000) {
+    code { *(.start) };
+    [[align(8)]] pointer { *(.ptr) };
+    [[align(8)]] rela { *(.rela.dyn) };
+    dynamic { *(.dynstr .dynsym .hash .gnu.hash .dynamic) };
+}
+"""
+assemble("ptr", '.section .ptr,"aw",@progbits\n.quad launch+4\n')
+if arch == "mips":
+    link(layout, inputs=("start.o", "ptr.o"), fail="position-independent executables are not supported")
+else:
+    link(layout, inputs=("start.o", "ptr.o"))
+    relocation = 1027 if arch == "aarch64" else 8
+    assert data() == struct.pack("<BBQQQ", 64, 0, 0x1008, relocation, 0x1004)
+
 if arch == 'mips':
     target, options = 'mips-unknown-elf', ['-march=vr4300', '-mabi=32']
     assemble('o32', '''

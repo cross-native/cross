@@ -420,12 +420,21 @@ shadow layout names.
 The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance),
 [`nds7` and `nds`](targets.md#nintendo-ds), [`3dsx`](targets.md#nintendo-3ds),
 [`z64`](targets.md#nintendo-64), [`psexe`](targets.md#playstation),
-[`pbp`](targets.md#playstation-portable), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
+[`pbp`](targets.md#playstation-portable), [`nro`](targets.md#nintendo-switch),
+`dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.
 Place `noload` sections together in increasing address order: they describe
 one zero range that must exclude all loaded bytes, including padding.
+
+A format declared with `format NAME(...) [[pie]] { ... }` selects a
+[static position-independent link](invoke.md#static-position-independent-executables)
+for the entire link containing the image. The layout must place the
+linker's dynamic tables, including the relocation section even if empty.
+Use this attribute for images that move as a unit. It conflicts with
+`-no-pie`, `-r`, `-shared` and cache placement. An explicit `-pie` is
+optional. A replacement can use `[[pie, replaces]]`.
 
 To override a shipped
 definition, write `format NAME(...) [[replaces]] { ... }`. A replacement

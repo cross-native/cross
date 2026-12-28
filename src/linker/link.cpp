@@ -1436,7 +1436,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     const auto layout_start = script_.commands.size();
     script_.generated = options_.section_order;
     const auto& format = options_.image_format;
-    if (!format.empty() && (options_.relocatable || options_.shared || options_.pie)) {
+    if (!format.empty() && (options_.relocatable || options_.shared)) {
         diagnostics_.command_error("--oformat=" + format + " requires a static executable");
         return false;
     }
@@ -1480,6 +1480,20 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             return image && image->format_name == format;
         })) {
         diagnostics_.command_error("--oformat=" + format + " requires an image with [[format(" + format + ")]]");
+        return false;
+    }
+    const bool needs_pie = std::ranges::any_of(script_.commands, [](const auto& command) {
+        const auto* image = std::get_if<script::Image>(&command);
+        return image && image->definition && image->definition->pie;
+    });
+    if (needs_pie) {
+        if (options_.no_pie || options_.relocatable || options_.shared || mapped) {
+            diagnostics_.command_error("image format requires a static position-independent executable");
+            return false;
+        }
+        options_.pie = true;
+    } else if (!format.empty() && options_.pie) {
+        diagnostics_.command_error("--oformat=" + format + " requires a static executable");
         return false;
     }
     const bool has_layout = std::ranges::any_of(script_.commands, [](const auto& command) {

@@ -10,7 +10,7 @@ presets, and profiles are described in [models.md](models.md).
 
 Choose [x86-64](#x86-64), [MIPS](#mips), [AArch64](#aarch64)
 or [PowerPC](#powerpc) for the triples, ABIs and options of that target.
-See also [object formats](#object-formats), [bit-fields](#bit-fields),
+See also [console images](#console-images), [object formats](#object-formats), [bit-fields](#bit-fields),
 [bit intrinsics](#bit-intrinsics) and [limits](#limits-on-all-targets).
 
 Option tables use the defaults of `x86_64-elf`, `mips-elf`,
@@ -48,6 +48,33 @@ For [variadic arguments](language.md#functions-and-parameters), use
 `$::variadic_next(ap, T)` to read the next promoted value and advance
 the cursor. `$::variadic_copy(ap)` saves the position. Forward a list
 only between matching ABIs.
+
+## Console images
+
+Choose the profile with `cc -mprofile=NAME` and the file format with
+`ld --oformat=FORMAT`. Each layout listed below is embedded in `ld`
+and available in `model/`. Follow the start file link to save your
+own entry assembly. Supply that object and your program at link time.
+
+| Console | CPU | Profile | Format | Layout | Start file | Other user inputs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Nintendo 64 | VR4300 | `n64` | `z64` | `z64.ld` | [start.s](#nintendo-64) | Compatible IPL3 for boot, optional ROM assets |
+| PlayStation | R3000 | `ps1` | `psexe` | `psexe.ld` | [start.s](#playstation) | PS-X EXE loader |
+| PSP | Allegrex | `psp-allegrex` | `pbp` | `pbp.ld` | [start.s](#playstation-portable) | Import stubs, optional artwork |
+| Switch | Cortex-A57 | `switch` | `nro` | `nro.ld` | [start.s](#nintendo-switch) | Optional icon and names |
+| Game Boy Advance | ARM7TDMI | `gba` | `gba` | `gba.ld` | [start.s](#game-boy-advance) | Boot logo for hardware |
+| Nintendo DS (ARM7) | ARM7TDMI | `nds7` | `nds7` | `nds7.ld` | [start.s](#nintendo-ds) | ARM7 program |
+| Nintendo DS (ARM9) | ARM946E-S | `nds9` | `nds` | `nds.ld` | [start9.s](#nintendo-ds) | Linked ARM7 binary |
+| Nintendo 3DS | ARM11 MPCore | `n3ds` | `3dsx` | `3dsx.ld` | [start.s](#nintendo-3ds) | 3DSX loader |
+| GameCube | Gekko | `gamecube` | `dol` | `dol.ld` | [start.s](#gamecube-and-wii) | MEM1 loader |
+| Wii | Broadway | `wii` | `dol` | `dol.ld` | [start.s](#gamecube-and-wii) | Custom layout for MEM2 |
+| Wii U | Espresso | `wiiu` | `rpx` | `rpx.ld` | [User entry](#wii-u) | Import slots and small-data setup |
+
+These images are for homebrew loaders or flash carts. The Nintendo 64,
+PlayStation, PSP and Switch examples ran only in emulators. The
+PlayStation example runs as a RAM payload on a QEMU Malta board. The
+Switch example runs with a test loader under QEMU user mode. Neither
+emulates the console OS. Hardware operation is unverified.
 
 ## ARM
 
@@ -2233,6 +2260,62 @@ channels are incompatible, or that leaves bound variadic state. A tail
 transfer can forward an unchanged input in a caller-preserved register.
 An indirect return forwards the incoming result address. Variadic state that saves SIMD registers
 requires the `fp` target feature.
+
+### Nintendo Switch
+
+Use `-mprofile=switch` for position-independent AArch64 code. Save the
+following as `start.s`. It assumes a homebrew loader that maps all three
+segments with one load bias, zeroes BSS, supplies a stack and sets the
+return address. The entry applies the static PIE relocations before
+calling any compiled code. Each store uses the explicit addend, so this
+works even when the loader has already relocated the image. The branch
+to `global u32 run()` lets it return directly to the loader.
+
+```text
+        .section .init,"ax",%progbits
+        .global _start
+_start:
+        adrp    x9, __image_start
+        add     x9, x9, :lo12:__image_start
+        adrp    x10, __rela_start
+        add     x10, x10, :lo12:__rela_start
+        adrp    x11, __rela_end
+        add     x11, x11, :lo12:__rela_end
+1:      cmp     x10, x11
+        b.eq    2f
+        ldr     x12, [x10]
+        ldr     x13, [x10, #16]
+        add     x13, x13, x9
+        str     x13, [x9, x12]
+        add     x10, x10, #24
+        b       1b
+2:      b       run
+```
+
+```sh
+as -mprofile=switch start.s -o start.o
+cc -mprofile=switch -O2 -c main.x -o main.o
+ld --oformat=nro start.o main.o -o app.nro
+```
+
+The first instruction branches over the NRO and MOD0 headers. The
+`model/nro.ld` layout starts at zero. Its RX, read-only and writable
+segments occupy consecutive 4 KiB pages. MOD0 gives signed offsets
+relative to itself for `.dynamic`, the BSS bounds and a reserved module
+object in BSS. The dynamic table describes the `R_AARCH64_RELATIVE`
+entries, including pointers in the GOT. Keep absolute pointers in
+writable data. There is no dynamic symbol lookup or system service
+startup. The 32-byte build ID field holds a little-endian 64-bit FNV-1a
+digest followed by zeros. It covers the mapped file bytes with the ID
+field zero, excluding assets and BSS.
+
+For menu art, include a 256 by 256 JPEG in `.nro.icon` with `.incbin`.
+The linker appends an ASET header, the icon and a NACP with the American
+English name and publisher. To set these strings, edit a copy of the
+layout and use `ld -T`. For example,
+`format(nro, assets = 1, title = "My Game", author = "A. Dev", version = "1.0")`
+also includes metadata without an icon. The three limits are 511, 255
+and 15 bytes before the terminators. Assets are outside the loaded image.
 
 ## PowerPC
 

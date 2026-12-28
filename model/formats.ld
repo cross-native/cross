@@ -543,3 +543,47 @@ format pbp(title = "Cross", category = "MG", version = "1.00") {
     u32le(strings - elf); u32le(last - strings); fill(8); u32le(1); u32le(0);
     mark(end);
 }
+
+fold fnv1a64(u8) {
+    state hash = 0xcbf29ce484222325;
+    step { hash = (hash ^ word) * 0x100000001b3; }
+    return hash;
+}
+
+format nro(title = "Cross", author = "", version = "1.0.0", assets = 0) [[pie]] {
+    assert(image.machine == 183 && image.bits == 64 && !image.big_endian,
+           "NRO requires little-endian AArch64 input");
+    assert(image.code.v == 0xc0 && !(image.entry & 3) && image.entry >= image.code.v &&
+           image.entry < image.rodata.v && image.entry < 0x8000000, "invalid NRO entry");
+    assert(image.rodata.v < image.data.v && image.data.v < image.bss.v &&
+           !((image.rodata.v | image.data.v | image.bss.v | image.bss.size) & 4095),
+           "invalid NRO pages");
+    mark(module, 0x80);
+    u32le(0x14000000 | (image.entry >> 2)); u32le(module); text("HOMEBREW");
+    text("NRO0"); u32le(0); u32le(image.bss.v); u32le(0);
+    u32le(0); u32le(image.rodata.v);
+    u32le(image.rodata.v); u32le(image.data.v - image.rodata.v);
+    u32le(image.data.v); u32le(image.bss.v - image.data.v);
+    u32le(image.bss.size); u32le(0);
+    u64le(checksum(fnv1a64, 0, image.bss.v)); pad(0x70);
+    u32le(image.dynstr.v); u32le(image.dynstr.size);
+    u32le(image.dynsym.v); u32le(image.dynsym.size);
+    text("MOD0"); u32le(_DYNAMIC - module);
+    u32le(image.bss.v - module); u32le(image.bss.v + image.bss.size - module);
+    fill(8); u32le(image.bss.v - module);
+    pad(image.code.v);
+    sections(image, "*.code", "*.rodata", "*.dynsym", "*.dynstr", "*.data");
+    assert(.p == image.bss.v, "NRO file extent does not match the mapped data");
+
+    when(assets || image.icon.size) {
+        mark(aset); text("ASET"); u32le(0);
+        u64le(image.icon.size ? 56 : 0); u64le(image.icon.size);
+        u64le(nacp - aset); u64le(0x4000); fill(16);
+        sections(image, "*.icon");
+        mark(nacp); text(title); u8(0); pad(nacp + 0x200);
+        text(author); u8(0); pad(nacp + 0x300);
+        pad(nacp + 0x302c); u32le(1);
+        pad(nacp + 0x3060); text(version); u8(0); pad(nacp + 0x3070);
+        pad(nacp + 0x4000);
+    }
+}
