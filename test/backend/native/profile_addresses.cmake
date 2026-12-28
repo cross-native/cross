@@ -5,6 +5,7 @@ find_program(READELF llvm-readelf REQUIRED)
 set(x86_64 -target x86_64-unknown-linux-gnu)
 set(aarch64 -target aarch64-none-elf)
 set(mips -mprofile=vr4300-o32)
+set(arm -target arm-linux-gnueabihf)
 set(powerpc -target powerpc-none-eabi)
 execute_process(COMMAND "${CC}" ${${TEST_ARCH}} -O2 -g -ffunction-sections
     -fno-eval-calls "-fprofile-sample-use=${PROFILE}" -c "${SOURCE}" -o profile.o

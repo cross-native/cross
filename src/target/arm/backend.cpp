@@ -812,6 +812,7 @@ public:
             const auto line = std::string_view(text).substr(start, end - start);
             const auto first = line.find_first_not_of(" \t");
             if (first != line.npos && (line.substr(first).starts_with(".section ") ||
+                                       line.substr(first).starts_with(".pushsection ") ||
                                        line.substr(first).starts_with(".type "))) {
                 const auto at = line.find(",@");
                 if (at != line.npos) text[start + at + 1] = '%';
