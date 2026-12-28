@@ -661,7 +661,7 @@ adds more than one instruction fetch group.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-ftree-early-exit-vectorize` | O3 | Pack searches in the loop vectorizer. Stop at the first matching lane or replay that chunk in source order. Ordinary pointer reads may use a wider fetch within one protection unit. |
+| `-ftree-early-exit-vectorize` | O3 | Pack searches into vectors or aligned integer words. Word scans compare byte or halfword lanes for equality or inequality. Stop at the first matching lane or replay the group in order. Ordinary reads can fetch extra bytes within one protection unit. |
 | `-ftree-loop-vectorize` | O2 O3 Os Oz | Process several loop iterations together, including elementwise operations, sums, extrema and bitwise reductions. Short or overlapping ranges can use scalar code. |
 | `-ftree-slp-vectorize` | O2 O3 Os Oz | Pack independent straight-line operations into vector instructions. This can apply even with loop vectorization off. |
 | `-fvect-cost-model=MODEL` dynamic, very-cheap | dynamic | For contiguous elementwise loops, `dynamic` includes setup, checks and tails in the cost. `very-cheap` requires exact groups and no run-time checks. |

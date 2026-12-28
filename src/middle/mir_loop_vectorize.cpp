@@ -164,6 +164,7 @@ struct Map {
     std::optional<BlockId> update_arm{};
     bool sentinel{};
     bool ordered_only{};
+    bool deferred_read{};
     // Inputs for which only the first read in a group is known valid.
     std::vector<unsigned> guarded{};
     unsigned protection() const { return options.minimum_protection_unit; }
@@ -416,8 +417,7 @@ struct Map {
     // must be just one path to the latch. On a match the original
     // loop still chooses the exit and computes its live values.
     bool tests(BlockId start) {
-        if (!native() || !options.tree_early_exit_vectorize || !target.target().cost_model.packed_mask_bits)
-            return false;
+        if (!native() || !options.tree_early_exit_vectorize) return false;
         auto at = start;
         while (true) {
             const auto& term = f.blocks[at.value].terminator;
@@ -486,7 +486,7 @@ struct Map {
         } else if (block.terminator.kind == TerminatorKind::Branch) {
             latch = block.terminator.successors.front();
         } else return false;
-        if (!search() && !options.tree_loop_vectorize) return false;
+        if (!search() && (!options.tree_loop_vectorize || target.vector_widths().empty())) return false;
         if (!search() && latch == loop.header) {
             if (loop.blocks.size() != 2) return false;
             latch = body;
@@ -1854,8 +1854,15 @@ struct Map {
             if (std::ranges::any_of(guarded, [&](unsigned i) {
                     return streams[i].base == s.base && streams[i].first == s.first;
                 })) continue;
-            if (uses.definition_block(s.access) != exits.front().block ||
-                s.alignment < s.bytes || guarded.size() == 2) return sequential_only();
+            if (s.alignment < s.bytes || guarded.size() == 2) return sequential_only();
+            if (uses.definition_block(s.access) != exits.front().block) {
+                // A scalar word plan can keep the second test behind
+                // the first. Never speculate its first active read.
+                if (target.target().cost_model.packed_mask_bits || exits.size() != 2 ||
+                    streams.size() != 2 || j != 1 ||
+                    uses.definition_block(s.access) != exits[1].block) return sequential_only();
+                deferred_read = true;
+            }
             guarded.push_back(j);
         }
         upper = std::min(upper, extent);
@@ -2049,11 +2056,23 @@ struct Shape {
     unsigned step() const { return lanes() * ic; }
 };
 
+struct WordScan {
+    struct Test {
+        ValueId left;
+        std::optional<ValueId> right;
+        bool equal;
+    };
+    std::vector<Test> tests{};
+    std::optional<LaneOp> count{};
+    unsigned prefix{};
+};
+
 struct Plan {
     Shape main, cleanup;
     unsigned minimum, growth;
     double saving;
     bool mask_prefix{}, test_first{};
+    std::optional<WordScan> words{};
 };
 
 // Do not duplicate a loop on a path that is explicitly unlikely, or that a
@@ -2499,9 +2518,98 @@ struct Prices {
         return s;
     }
 
+    // Equality is a zero in the XOR, inequality any bit in the XOR.
+    // Map::condition already proved that promotions preserve equality.
+    // Only combine independent stop tests. An input which might be
+    // skipped even for lane zero has to stay in the ordered loop.
+    void consider_words(double scalar) {
+        if (map.fp || map.replay() || map.ordered_only || map.streams.size() > 2 ||
+            (map.bits != 8 && map.bits != 16) || map.safe_trips != UINT64_MAX) return;
+        const auto& abi = target.abi_info();
+        auto bank = abi.address_bits;
+        for (const auto& b : abi.banks)
+            if (b.register_class == "integer" && b.register_bits) {
+                bank = b.register_bits;
+                break;
+            }
+        const auto width = std::min({bank, target.integer_register_bits(), target.selected_integer_bits()});
+        if ((width != 32 && width != 64) || width / 8 > map.protection() ||
+            target.memory_access_instructions(options, {width / 8, width / 8, false, false}) != 1) return;
+        const auto step = width / map.bits;
+        if (map.upper < 2 * step - 1 || (exact && *map.trips % step)) return;
+        const auto order = target.target().data_layout.byte_order;
+        for (const auto& input : map.streams) {
+            const auto type = map.m.type(map.get(input.base).type).pointee;
+            if (input.alignment < input.bytes || !type ||
+                map.m.type(*type).byte_order.value_or(order) != order) return;
+        }
+        WordScan scan;
+        const auto stream = [&](ValueId id) {
+            return std::ranges::find(map.streams, id, &Stream::access) != map.streams.end();
+        };
+        unsigned setup = 0, work = static_cast<unsigned>(map.streams.size());
+        const auto collect = [&](auto& self, ValueId id, bool stop) -> bool {
+            const auto& v = map.get(id);
+            const bool unary = v.kind == K::Unary && v.unary == UnaryOperation::IsZero;
+            if (!unary && v.kind != K::Binary) return false;
+            if (!unary && v.binary == (stop ? B::BitOr : B::BitAnd))
+                return self(self, v.operands[0], stop) && self(self, v.operands[1], stop);
+            if (!unary && v.binary != B::Equal && v.binary != B::NotEqual) return false;
+            auto left = map.low_bits(v.operands[0], map.bits);
+            std::optional<ValueId> right;
+            if (!unary) {
+                right = map.low_bits(v.operands[1], map.bits);
+                if (!stream(left)) std::swap(left, *right);
+                if (!stream(*right)) {
+                    if (!map.invariant(*right)) return false;
+                    if (map.constant(*right) && !map.get(*right).integer) right.reset();
+                    else setup += map.constant(*right) ? 2U : step;
+                }
+            }
+            if (!stream(left)) return false;
+            const auto equal = (unary || v.binary == B::Equal) == stop;
+            work += right.has_value() + (equal ? 4U : 0U) + !scan.tests.empty();
+            if (equal) setup += 4;
+            scan.tests.push_back({left, right, equal});
+            return true;
+        };
+        for (auto exit : map.exits)
+            if (!collect(collect, exit.predicate, exit.stop_on_true)) return;
+        if (map.deferred_read && (scan.tests.size() != 2 || !scan.tests[0].equal ||
+            scan.tests[0].right || scan.tests[0].left != map.streams.front().access)) return;
+        if (step == 2 && scan.tests.size() == 1 && scan.tests[0].equal) {
+            // Two direct half tests need no repeated high-bit masks.
+            setup -= 4;
+        }
+        if (map.sentinel && options.peel_loops && map.extent == UINT64_MAX &&
+            map.upper >= mask(map.m.address_bits)) {
+            const auto body = 2U + static_cast<unsigned>(map.streams.size() + map.exits.size());
+            scan.prefix = std::min({options.peel_times, 8U, options.peel_limit / body,
+                                    std::min(budget.growth, growth) / body});
+        }
+        using Op = CostedBitOperation;
+        const bool big = order == ByteOrder::Big;
+        if (!big && target.bit_operation_cost(Op::CountTrailingZeros, width)) scan.count = LaneOp::Ctz;
+        else if (target.bit_operation_cost(Op::CountLeadingZeros, width)) scan.count = LaneOp::Clz;
+        // On in-order targets a scalar load feeds the branch. Also
+        // price forming the subscript and the branch back to the test.
+        const auto latency = target.integer_reload_latency(width).value_or(1);
+        const auto address = target.target().cost_model.indexed_address;
+        const auto index = address ? address(target, map.bits / 8, map.bits / 8) : 0U;
+        const auto wait = latency - std::min(1U, latency);
+        scalar += wait + index + map.sentinel;
+        work += wait + index;
+        // One increment, the mask branch, and a bound unless the
+        // sentinel supplies the only stop. Include the hit path in size.
+        work += map.sentinel ? 2 : 3;
+        const auto locate = scan.count ? 3U + 3U * (!big && scan.count == LaneOp::Clz) :
+            4U * static_cast<unsigned>(std::countr_zero(step));
+        consider_search(Shape{step, 1, setup, work, work + locate}, scalar, std::move(scan));
+    }
+
     // A hit only needs the first lane unless the group has effects
     // or updates a fold. In that case replay the group in source order.
-    void consider_search(const Shape& s, double scalar) {
+    void consider_search(const Shape& s, double scalar, std::optional<WordScan> words = {}) {
         const auto step = s.step();
         // A sentinel's extent limits reads but predicts no trip
         // count. There is no guard to bypass setup for an early hit.
@@ -2509,33 +2617,36 @@ struct Prices {
         // pay for several masks without evidence of long searches.
         if (map.sentinel && !observed && (map.upper <= 8 || s.ic > 1)) return;
         const bool sequential = s.vf == 1;
-        const bool guard = !sequential && !map.guarded.empty();
-        const bool pair = map.guarded.size() == 2;
+        const bool guard = words || (!sequential && !map.guarded.empty());
+        const bool pair = !words && map.guarded.size() == 2;
         if (guard && (!std::has_single_bit(step) ||
             step * (map.bits / 8) * (1 + pair) > map.protection())) return;
         // Discarding an aligned prefix is cheap for one pure input.
         // An update needs the scalar prefix, as do unrelated inputs
         // whose preceding bytes need not be readable.
-        const bool can_mask = guard && map.streams.size() == 1 && !map.replay() && s.ic == 1;
+        const bool can_mask = guard && !words && map.streams.size() == 1 && !map.replay() && s.ic == 1;
         const auto peel = guard ? (step - 1) * scalar / 2 : 0;
         const bool masked = can_mask && 5 <= peel + 2;
-        const auto minimum = guard && !masked ? step * 2 - 1 : step;
+        const auto minimum = words ? std::max(2 * step, map.sentinel ? 0U : 9U) :
+            guard && !masked ? step * 2 - 1 : step;
         if (minimum > map.upper) return;
-        const auto density = map.mask_bits(s.vf * map.bits);
+        const auto density = words || sequential ? 1U : map.mask_bits(s.vf * map.bits);
         const unsigned extract = density == 1 ? 1 : 2;
         const unsigned tests = static_cast<unsigned>(map.exits.size());
-        const auto chunk = sequential ? s.work : s.work + s.ic * tests + extract + masked;
+        const auto chunk = sequential || words ? s.work : s.work + s.ic * tests + extract + masked;
         const auto start = s.setup + (map.trips ? 0U : 3U + 2U * (map.extent != UINT64_MAX)) +
                            4U * static_cast<unsigned>(map.checks.size());
-        const auto locate = map.replay() || sequential ? 0U : extract + 2 + (map.bits > 8 || density > 1) +
+        const auto locate = words ? s.size - s.work : map.replay() || sequential ? 0U : extract + 2 + (map.bits > 8 || density > 1) +
                             (s.ic - 1) * (extract + 3);
         // A dual-stream run has substantial page arithmetic before its
         // first comparison. On an unprofiled search, test the first
         // element before this setup when a hit can return immediately.
         const bool test_first = guard && pair && !observed && map.ordered_tests();
         const auto probe = test_first ? static_cast<unsigned>(scalar) - 3 : 0U;
-        const auto setup = !guard ? 0U : masked ? 5U : 7U + 12U * pair + probe;
-        const auto added = sequential ? start + s.size :
+        const auto setup = words ? 1U : !guard ? 0U : masked ? 5U : 7U + 12U * pair + probe;
+        const auto added = words ? start + setup + s.size + 3 * (map.streams.size() == 2) +
+            words->prefix * (2U + static_cast<unsigned>(map.streams.size() + map.exits.size())) :
+            sequential ? start + s.size :
             start + s.size + s.ic * tests + extract + locate + setup;
         if (added > growth || s.size > budget.growth || step * scalar <= chunk) return;
         // Compare per-entry costs at short and long lengths. A single
@@ -2549,6 +2660,23 @@ struct Prices {
             const auto tail = groups * step < n ? n - groups * step : 0;
             const auto finish = tail ? double(tail) * scalar :
                 map.replay() ? (step + 1) * scalar / 2 : locate + (map.returns_index ? 1 : scalar);
+            // A sentinel word walk begins with one to STEP scalar
+            // tests through the first aligned address. A hit there
+            // bypasses the entire word loop, including its setup.
+            if (words && map.sentinel) {
+                const auto first = std::min<std::uint64_t>(words->prefix, n);
+                const auto prefix = double(first) * (scalar - 1);
+                n -= first;
+                double ratio = 0;
+                for (unsigned head = 1; head <= step; ++head) {
+                    const auto rest = n > head ? n - head : 0;
+                    const auto packed = rest ? setup + start + double(chunk + setup + start) / budget.fetch +
+                        double((rest + step - 1) / step) * chunk + finish : 0;
+                    ratio += (prefix + double(std::min<std::uint64_t>(head, n)) * (scalar + 1) + packed) /
+                             (double(n + first) * scalar);
+                }
+                return 1.0 - ratio / step;
+            }
             const auto work = start + setup + (masked ? 0 : peel) +
                               double(added) / budget.fetch + double(groups) * chunk + finish;
             return 1.0 - work / (double(n) * scalar);
@@ -2559,7 +2687,7 @@ struct Prices {
         else for (auto n : {4U, 16U, 64U, 1024U}) gain += score(n);
         if (gain <= 0) return;
         if (!best || gain > best->saving || (gain == best->saving && added < best->growth))
-            best = Plan{s, {}, minimum, added, gain, masked, test_first};
+            best = Plan{s, {}, minimum, added, gain, masked, test_first, std::move(words)};
     }
 
     void consider(const Shape& main, const Shape& cleanup, double scalar) {
@@ -2655,7 +2783,8 @@ struct Prices {
 
     std::optional<Plan> choose(const ManagedModule& managed) {
         const auto limit = preferred_vector_bits(target, options, map.fp, map.bits);
-        if (!limit) return {};
+        const bool words = map.search() && (!limit || !target.target().cost_model.packed_mask_bits);
+        if (!limit && !words) return {};
         growth = static_cast<unsigned>(resolved_unsigned(options, "f.vector-loop-growth"));
         if (!growth) return {};
         exact = resolved_text(options, "f.vect-cost-model") == "very-cheap";
@@ -2758,6 +2887,10 @@ struct Prices {
             }
         }
         if (tie_trips && observed && *observed < tie_trips) return {};
+        if (words) {
+            consider_words(scalar);
+            return best;
+        }
         const auto ordered_search = [&] {
             // One bound check per group. A hit in any lane exits
             // immediately. The original loop handles short counts.
@@ -3442,33 +3575,160 @@ struct Emit {
         f.blocks[at.value].terminator = std::move(term);
     }
 
+    void scalar_step(BlockId& at, BlockId hit, EffectId& effect, ValueId position,
+                     std::unordered_map<std::uint32_t, ValueId>& values, bool update) {
+        const auto copy = [&](BlockId original) {
+            for (auto id : f.blocks[original.value].values) {
+                auto v = map.get(id);
+                if (v.kind == K::Phi) continue;
+                for (auto& operand : v.operands)
+                    if (auto it = values.find(operand.value); it != values.end()) operand = it->second;
+                const auto x = v.effect_input ? b.operation(at, std::move(v), effect) : b.append(at, std::move(v));
+                values.emplace(id.value, x);
+            }
+        };
+        if (update && !map.sentinel) copy(header);
+        for (auto test : map.exits) {
+            copy(test.block);
+            const auto pass = b.block();
+            std::vector<BlockId> successors{hit, pass};
+            if (!test.stop_on_true) std::swap(successors[0], successors[1]);
+            b.branch(at, successors, effect, values.at(test.predicate.value));
+            at = pass;
+            effect = f.blocks[at.value].effect;
+        }
+        if (map.returns_index) return_index(hit, position);
+        else resume_scalar(hit, position);
+        if (!update) return;
+        if (map.update_arm) copy(*map.update_arm);
+        copy(map.latch);
+    }
+
     // The scalar shape shares the packed loop's guard, latch and
     // cleanup. Keep every comparison before the next lane's access.
     void ordered_tests(unsigned copies, BlockId& body, EffectId& effect, ValueId pos) {
-        const auto test = map.exits.front();
-        const auto originals = f.blocks[test.block.value].values;
         for (unsigned i = 0; i < copies; ++i) {
             auto current = pos;
             if (i) current = b.binary(body, word, B::Add, pos, b.constant(pre, word, i));
             std::unordered_map<std::uint32_t, ValueId> values;
-            values.emplace(map.index.value, convert(body, current, map.get(map.index).type));
-            for (auto id : originals) {
-                auto v = map.get(id);
-                for (auto& operand : v.operands)
-                    if (auto it = values.find(operand.value); it != values.end()) operand = it->second;
-                const auto copy = v.effect_input ? b.operation(body, std::move(v), effect) :
-                                                   b.append(body, std::move(v));
-                values.emplace(id.value, copy);
-            }
-            const auto found = b.block();
-            const auto pass = b.block();
-            return_index(found, current);
-            std::vector<BlockId> successors{found, pass};
-            if (!test.stop_on_true) std::swap(successors[0], successors[1]);
-            b.branch(body, successors, effect, values.at(test.predicate.value));
-            body = pass;
-            effect = f.blocks[pass.value].effect;
+            for (const auto& iv : map.inductions)
+                values.emplace(iv.phi.value, induction(iv, body, current));
+            scalar_step(body, b.block(), effect, current, values, false);
         }
+    }
+
+    ValueId word_test(BlockId body, BlockId hit, BlockId pass, ValueId pos, bool word_cursor) {
+        const auto& scan = *plan.words;
+        const auto step = plan.main.step();
+        const auto width = step * map.bits;
+        const auto type = integer_lane(width);
+        const auto big = map.target.target().data_layout.byte_order == ByteOrder::Big;
+        const auto ones = mask(width) / mask(map.bits);
+        const auto high = b.constant(entry, type, ones << (map.bits - 1));
+        const auto zero = b.constant(entry, type, 0);
+        auto effect = f.blocks[body.value].effect;
+        std::unordered_map<std::uint32_t, ValueId> inputs;
+        const auto read_word = [&](unsigned i) {
+            const auto at = word_cursor ? pos : indexed(body, bases[i], pos);
+            ManagedValue read;
+            read.kind = K::PointerLoad;
+            read.type = type;
+            read.memory_alignment = width / 8;
+            read.operands = {b.cast(body, m.pointer_to(type), C::Reinterpret, at)};
+            const auto id = map.streams[i].access;
+            read.location = map.get(id).location;
+            inputs.emplace(id.value, b.operation(body, std::move(read), effect));
+        };
+        read_word(0);
+        if (bases.size() == 2 && !map.deferred_read) read_word(1);
+        const auto broadcast = [&](ValueId id) {
+            if (const auto it = inputs.find(id.value); it != inputs.end()) return it->second;
+            if (map.constant(id)) return b.constant(entry, type, (map.get(id).integer & mask(map.bits)) * ones);
+            auto x = convert(entry, convert(entry, invariant(id), lane), type);
+            for (unsigned shift = map.bits; shift < width; shift *= 2) {
+                const auto upper = b.binary(entry, type, B::ShiftLeft, x, b.constant(entry, type, shift));
+                x = b.binary(entry, type, B::BitOr, upper, x);
+            }
+            return x;
+        };
+        auto offset = word_cursor ? b.constant(entry, word, 0) : pos;
+        std::optional<ValueId> any;
+        for (const auto& test : scan.tests) {
+            auto x = inputs.at(test.left.value);
+            if (test.right) x = b.binary(body, type, B::BitXor, x, broadcast(*test.right));
+            if (test.equal && step == 2 && scan.tests.size() == 1) {
+                const auto lower = b.binary(body, type, B::BitAnd, x, b.constant(entry, type, mask(map.bits)));
+                const auto upper = b.binary(body, type, B::ShiftRightLogical, x, b.constant(entry, type, map.bits));
+                const auto second = b.block();
+                const auto a = b.binary(body, truth, B::Equal, big ? upper : lower, zero);
+                b.branch(body, {hit, second}, effect, a);
+                const auto z = b.binary(second, truth, B::Equal, big ? lower : upper, zero);
+                const auto next = b.binary(second, word, B::Add, offset, b.constant(pre, word, 1));
+                b.branch(second, {hit, pass}, f.blocks[second.value].effect, z);
+                return b.phi(hit, word, {{body, offset}, {second, next}});
+            }
+            if (test.equal) {
+                // Borrow can mark a more significant 1 after a zero.
+                // Little endian finds the lower zero first. On big
+                // endian set the high bits before subtracting to stop
+                // the borrow, then exclude lanes with that bit set.
+                const auto biased = big ? b.binary(body, type, B::BitOr, x, high) : x;
+                const auto diff = b.binary(body, type, B::Subtract, biased, b.constant(entry, type, ones));
+                if (big) {
+                    const auto nonzero = b.binary(body, type, B::BitOr, diff, x);
+                    x = b.binary(body, type, B::BitXor, nonzero, high);
+                } else {
+                    const auto inv = b.binary(body, type, B::BitXor, x, b.constant(entry, type, mask(width)));
+                    x = b.binary(body, type, B::BitAnd, diff, inv);
+                }
+                x = b.binary(body, type, B::BitAnd, x, high);
+            }
+            if (map.deferred_read && &test == &scan.tests.front()) {
+                // If any lane stopped, replay in order. Otherwise
+                // the source necessarily reads the second input at
+                // lane zero, even if a later lane will be skipped.
+                const auto clear = b.binary(body, truth, B::Equal, x, zero);
+                const auto later = b.block();
+                const auto replay = b.block();
+                b.branch(body, {later, replay}, effect, clear);
+                resume_scalar(replay, pos);
+                body = later;
+                effect = f.blocks[body.value].effect;
+                read_word(1);
+            } else any = any ? b.binary(body, type, B::BitOr, *any, x) : x;
+        }
+        const auto clear = b.binary(body, truth, B::Equal, *any, zero);
+        b.branch(body, {pass, hit}, effect, clear);
+        auto bits = *any;
+        if (scan.count) {
+            const bool isolate = !big && *scan.count == LaneOp::Clz;
+            if (isolate) {
+                const auto neg = b.binary(hit, type, B::Subtract, zero, bits);
+                bits = b.binary(hit, type, B::BitAnd, bits, neg);
+            }
+            ManagedValue count;
+            count.kind = K::Intrinsic;
+            count.intrinsic = *scan.count;
+            count.type = *m.builtin(BuiltinType::U32);
+            count.operands = {bits};
+            auto delta = convert(hit, b.append(hit, std::move(count)), word);
+            const auto shift = b.constant(pre, word, static_cast<unsigned>(std::countr_zero(map.bits)));
+            delta = b.binary(hit, word, B::ShiftRightLogical, delta, shift);
+            if (isolate) delta = b.binary(hit, word, B::BitXor, delta, b.constant(pre, word, step - 1));
+            return b.binary(hit, word, B::Add, offset, delta);
+        }
+        // Halve the nonempty word at most three times on a machine
+        // without a native bit count. Inspect halves in memory order.
+        for (auto n = step / 2; n; n /= 2) {
+            const auto low = b.binary(hit, type, B::BitAnd, bits, b.constant(hit, type, mask(n * map.bits)));
+            const auto top = b.binary(hit, type, B::ShiftRightLogical, bits, b.constant(hit, type, n * map.bits));
+            const auto first = big ? top : low;
+            const auto empty = b.binary(hit, truth, B::Equal, first, zero);
+            const auto next = b.binary(hit, word, B::Add, offset, b.constant(hit, word, n));
+            offset = select(hit, word, empty, next, offset);
+            if (n > 1) bits = select(hit, type, empty, big ? low : top, first);
+        }
+        return offset;
     }
 
     enum class Stage { Main, Cleanup, Prefix, Sentinel };
@@ -3482,7 +3742,7 @@ struct Emit {
         const bool once = mode == Stage::Prefix || (!run_end && count / s.step() == 1);
         const bool optional = !map.trips && (cleanup ||
             std::max<std::uint64_t>(map.lower, plan.minimum) < step_limit + map.reserved_tail());
-        const auto packed = s.vf == 1 ? lane : m.vector_of(lane, s.vf);
+        const auto packed = s.vf == 1 || plan.words ? lane : m.vector_of(lane, s.vf);
         const auto first_block = b.block();
         auto body = first_block;
         const auto done = b.block();
@@ -3517,8 +3777,12 @@ struct Emit {
         const bool advance = !map.search() && !once && map.options.ivopts && indexed_cost && (s.ic > 1 ||
             indexed_cost(map.target, map.bits / 8, s.vf * map.bits / 8) ||
             std::ranges::any_of(s.layouts, &detail::Transpose::structure));
-        const auto rest = advance ? b.binary(entry, word, B::Subtract, end, consumed) : consumed;
-        const auto pos = once ? consumed : b.phi(body, word, {{entry, rest}, {body, {}}});
+        // With one word stream use the address itself as the loop
+        // counter. Only a hit needs the distance from the first lane.
+        const bool word_cursor = plan.words && !once && bases.size() == 1 && map.options.ivopts;
+        const auto rest = word_cursor ? indexed(entry, bases.front(), consumed) :
+            advance ? b.binary(entry, word, B::Subtract, end, consumed) : consumed;
+        const auto pos = once ? consumed : b.phi(body, map.get(rest).type, {{entry, rest}, {body, {}}});
         std::optional<ValueId> keep;
         if (prefix_mask && !once) {
             const auto type = map.get(*prefix_mask).type;
@@ -3530,12 +3794,14 @@ struct Emit {
             if (once) {
                 b.branch(last_block, {done}, effect);
             } else {
-                const auto next = b.binary(last_block, word, advance ? B::Subtract : B::Add, pos, step);
+                const auto next = word_cursor ? indexed(last_block, pos, step) :
+                    b.binary(last_block, word, advance ? B::Subtract : B::Add, pos, step);
                 f.values[pos.value].incoming.back() = {last_block, next};
                 if (keep) f.values[prefix_mask->value].incoming.back() = {last_block, *keep};
-                const auto last = advance ? b.constant(last_block, word, 0) : end;
+                const auto last = word_cursor && mode != Stage::Sentinel ? indexed(entry, bases.front(), end) :
+                    advance ? b.constant(last_block, word, 0) : end;
                 const auto again = mode == Stage::Sentinel ? b.constant(pre, truth, 1)
-                    : b.binary(last_block, truth, advance ? B::NotEqual : B::UnsignedLess, next, last);
+                    : b.binary(last_block, truth, advance || plan.words ? B::NotEqual : B::UnsignedLess, next, last);
                 b.branch(last_block, {first_block, done}, effect, again);
             }
             // The complete peel may still expand a few known passes.
@@ -3544,6 +3810,23 @@ struct Emit {
             if (!hit) consumed = end;
             entry = done;
         };
+        if (plan.words) {
+            const auto found = b.block();
+            const auto pass = b.block();
+            auto position = word_test(body, found, pass, pos, word_cursor);
+            if (word_cursor) {
+                const auto start = b.cast(entry, word, C::Reinterpret, bases.front());
+                const auto at = b.cast(found, word, C::Reinterpret, pos);
+                auto delta = b.binary(found, word, B::Subtract, at, start);
+                if (map.bits == 16)
+                    delta = b.binary(found, word, B::ShiftRightLogical, delta, b.constant(pre, word, 1));
+                position = b.binary(found, word, B::Add, position, delta);
+            }
+            if (map.returns_index) return_index(found, position);
+            else resume_scalar(found, position);
+            finish(pass, f.blocks[pass.value].effect);
+            return;
+        }
         if (s.vf == 1) {
             auto incoming = f.blocks[body.value].effect;
             ordered_tests(s.ic, body, incoming, pos);
@@ -4055,12 +4338,15 @@ struct Emit {
     // Execute the prefix in source order. A match resumes before any
     // store or fold in its iteration. The same loop bridges a boundary
     // that cuts through a group of the second input.
-    void peel(ValueId aligned) {
+    void peel(ValueId aligned, std::optional<ValueId> low = {}) {
         const auto first = b.block();
         const auto ready = b.block();
         const auto hit = b.block();
-        const auto any = b.binary(entry, truth, B::UnsignedLess, consumed, aligned);
-        b.branch(entry, {first, ready}, incoming_effect(), any);
+        if (low) b.branch(entry, {first}, incoming_effect());
+        else {
+            const auto any = b.binary(entry, truth, B::UnsignedLess, consumed, aligned);
+            b.branch(entry, {first, ready}, incoming_effect(), any);
+        }
         auto at = first;
         auto effect = f.blocks[at.value].effect;
         const auto position = b.phi(first, word, {{entry, consumed}, {first, {}}});
@@ -4076,30 +4362,7 @@ struct Emit {
         }
         for (const auto& iv : map.inductions)
             values.emplace(iv.phi.value, induction(iv, first, position));
-        const auto copy = [&](BlockId original) {
-            for (auto id : f.blocks[original.value].values) {
-                auto v = map.get(id);
-                if (v.kind == K::Phi) continue;
-                for (auto& operand : v.operands)
-                    if (auto it = values.find(operand.value); it != values.end()) operand = it->second;
-                const auto x = v.effect_input ? b.operation(at, std::move(v), effect) : b.append(at, std::move(v));
-                values.emplace(id.value, x);
-            }
-        };
-        if (!map.sentinel) copy(header);
-        for (auto test : map.exits) {
-            copy(test.block);
-            const auto pass = b.block();
-            std::vector<BlockId> successors{hit, pass};
-            if (!test.stop_on_true) std::swap(successors[0], successors[1]);
-            b.branch(at, successors, effect, values.at(test.predicate.value));
-            at = pass;
-            effect = f.blocks[at.value].effect;
-        }
-        if (map.returns_index) return_index(hit, position);
-        else resume_scalar(hit, position);
-        if (map.update_arm) copy(*map.update_arm);
-        copy(map.latch);
+        scalar_step(at, hit, effect, position, values, true);
         const auto next = b.binary(at, word, B::Add, position, b.constant(pre, word, 1));
         f.values[position.value].incoming.back() = {at, next};
         for (unsigned i = 0; i < states.size(); ++i) {
@@ -4110,7 +4373,13 @@ struct Emit {
             f.values[state.accumulator.value].incoming.back() = {at, x};
             state.accumulator = b.phi(ready, lane, {{entry, initial[i]}, {at, x}});
         }
-        const auto again = b.binary(at, truth, B::UnsignedLess, next, aligned);
+        ValueId again;
+        if (low) {
+            const auto address = b.binary(at, word, B::Add, aligned, next);
+            const auto offset = b.binary(at, word, B::BitAnd, address, *low);
+            again = b.binary(at, truth, B::NotEqual, offset, b.constant(pre, word, 0));
+            aligned = next;
+        } else again = b.binary(at, truth, B::UnsignedLess, next, aligned);
         b.branch(at, {first, ready}, effect, again);
         f.blocks[first.value].copies_priced = true;
         kill_packed_debug_bindings(f, map.loop, first);
@@ -4130,7 +4399,7 @@ struct Emit {
         const auto low = b.constant(pre, word, step - 1);
         const auto size = b.constant(pre, word, step);
         const auto address = [&](unsigned index) {
-            auto x = b.cast(entry, word, C::Reinterpret, bases[map.guarded[index]]);
+            auto x = b.cast(entry, word, C::Reinterpret, bases[plan.words ? index : map.guarded[index]]);
             if (bytes > 1) x = b.binary(entry, word, B::ShiftRightLogical, x,
                                         b.constant(pre, word, static_cast<unsigned>(std::countr_zero(bytes))));
             return x;
@@ -4142,6 +4411,30 @@ struct Emit {
             ordered_tests(1, entry, effect, zero);
         }
         const auto primary = address(0);
+        if (plan.words) {
+            if (plan.words->prefix) {
+                auto effect = incoming_effect();
+                ordered_tests(plan.words->prefix, entry, effect, zero);
+                consumed = b.constant(pre, word, plan.words->prefix);
+            }
+            // The same scalar prefix must align both words. Different
+            // phases keep the original scalar walk.
+            if (bases.size() == 2) {
+                const auto delta = b.binary(entry, word, B::BitXor, primary, address(1));
+                const auto phase = b.binary(entry, word, B::BitAnd, delta, low);
+                require(b.binary(entry, truth, B::Equal, phase, zero));
+            }
+            peel(primary, low);
+            if (map.sentinel && map.extent == UINT64_MAX && map.upper >= mask(m.address_bits)) {
+                stage(s, Stage::Sentinel);
+                return;
+            }
+            const auto span = b.binary(entry, word, B::Subtract, count, consumed);
+            const auto tail = b.binary(entry, word, B::BitAnd, span, low);
+            run_end = b.binary(entry, word, B::Subtract, count, tail);
+            stage(s, Stage::Main);
+            return;
+        }
         std::optional<BlockId> outer;
         std::optional<ValueId> from;
         std::vector<ValueId> totals;
@@ -4253,7 +4546,7 @@ struct Emit {
         }
         guard();
         consumed = b.constant(pre, word, 0);
-        if (map.guarded.empty() || plan.main.vf == 1) {
+        if (!plan.words && (map.guarded.empty() || plan.main.vf == 1)) {
             stage(plan.main, Stage::Main);
             if (plan.cleanup.vf) stage(plan.cleanup, Stage::Cleanup);
         } else guarded_search(plan.main);

@@ -65,6 +65,77 @@ global u32 bounded(u32 x) {
     return j;
 }
 
+[[noinline, runtime_only]]
+global uptr until_zero(const u8 *p) {
+    uptr i = 0;
+    while (p[i] != 0) ++i;
+    return i;
+}
+
+[[noinline, runtime_only]]
+global uptr find_half(const u16 *p, uptr n, u16 key) {
+    for (uptr i = 0; i < n; ++i)
+        if (p[i] == key) return i;
+    return n;
+}
+
+[[noinline, runtime_only]]
+global const u8 *find_char(const u8 *p, uptr n, u8 key) {
+    for (uptr i = 0; i < n; ++i)
+        if (p[i] == key) return p + i;
+    return 0;
+}
+
+[[noinline, runtime_only]]
+global i32 string_order(const u8 *p, const u8 *q) {
+    while (*p && *p == *q) { ++p; ++q; }
+    return (i32)*p - (i32)*q;
+}
+
+[[noinline, runtime_only]]
+global uptr zero_prefix(const u8 *p, uptr n) {
+    uptr i = 0;
+    while (i < n && p[i] == 0) ++i;
+    return i;
+}
+
+[[noinline, runtime_only]]
+global uptr observe(const volatile u8 *p) {
+    uptr i = 0;
+    while (p[i] != 0) ++i;
+    return i;
+}
+
+static u32 word_checks() {
+    u8 a[104], b[104];
+    u16 h[104];
+    for (uptr i = 0; i < 104; ++i) {
+        a[i] = b[i] = 1;
+        h[i] = 0x8100;
+    }
+    // Before a hit, one next to zero exercises the direction of
+    // borrow propagation. For the halfword XOR the difference is one.
+    for (uptr k = 0; k < 8; ++k) {
+        for (uptr hit = 0; hit <= 88; ++hit) {
+            a[k + hit] = 0;
+            h[k + hit] = 0x8101;
+            if (until_zero(a + k) != hit || observe(a + k) != hit) return 9;
+            if (find_half(h + k, 88, 0x8101) != hit || find_half(h + k, hit, 0x8101) != hit) return 10;
+            if (find_char(a + k, 89, 0) != a + k + hit || find_char(a + k, hit, 0)) return 11;
+            if (string_order(a + k, b + k) != -1 || string_order(b + 7 - k, a + k) != 1) return 12;
+            b[k + hit] = 0;
+            if (string_order(a + k, b + k)) return 13;
+            a[k + hit] = b[k + hit] = 1;
+            h[k + hit] = 0x8100;
+        }
+    }
+    for (uptr j = 0; j < 104; ++j) {
+        if (zero_prefix(a, 104) != j) return 14;
+        a[j] = 0;
+    }
+    return 0;
+}
+
 global u32 test_entry() {
     if (first() != 40 || last() != 2 || distinct() != -1 || watch() != 2) return 1;
     for (i32 i = 0; i < 37; ++i) {
@@ -88,7 +159,7 @@ global u32 test_entry() {
         if (byte_end() != i) return 8;
         bytes[i] = 0;
     }
-    return 0;
+    return word_checks();
 }
 
 global u32 test_main() {

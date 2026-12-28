@@ -19023,6 +19023,7 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(shift_count shift-count middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
+    add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop" O3)
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
     add_native_matrix_runtime(inline_discard inline-discard middle "middle;feature.optimization;feature.inline;feature.calls")
@@ -19153,7 +19154,7 @@ if(BUILD_TESTING)
         LABELS check.codegen middle backend.native feature.optimization feature.loop
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/shift_count.x")
     cross_target_tests(cross_zero_scan_codegen "${CMAKE_SOURCE_DIR}/test/middle/zero_scan_codegen.py"
-        ARCHS mips aarch64 x86_64
+        ARCHS mips aarch64 x86_64 arm powerpc
         LABELS check.codegen middle backend.native feature.optimization feature.loop
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/zero_scan.x")
     cross_target_tests(cross_inline_cycle_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_cycle_codegen.py"

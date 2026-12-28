@@ -41668,9 +41668,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::MemoryVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 bool outputs = false;
-                if (!subtarget.vector_widths().empty() &&
-                    options.optimize_for == OptimizationGoal::Speed) {
-                    while ((options.tree_loop_vectorize &&
+                const auto vectors = !subtarget.vector_widths().empty();
+                if ((vectors || options.tree_early_exit_vectorize) && options.optimize_for == OptimizationGoal::Speed) {
+                    while ((vectors && options.tree_loop_vectorize &&
                            (vectorize_interleaved_loops(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.uses()) ||
                            vectorize_output_loops(function, hir_context, subtarget, options,
