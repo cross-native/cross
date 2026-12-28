@@ -1042,9 +1042,9 @@ std::optional<std::uint32_t> FunctionPlanner::storage_id(
 
 // A frame that skips the saves of a function that never returns loses
 // the incoming values of the preserved registers it overwrites, and so
-// does a planned function, which saves only the frame pointer.
+// does a planned function, which saves only the frame pointer. Recorded
+// without debug information too: shared endings compare the lost values.
 void FunctionPlanner::select_entry_unwind(machine::Function& function) {
-    if (!explicit_unwind() && !(options_.debug_info && options_.debug_info->frames)) return;
     const bool planned = hir_.function(function.source).dynamic_registers.has_value();
     if ((!function.frame.elide_incoming_saves && !planned) || !plan_.active_signature) return;
     const auto& clobbers = plan_.active_signature->abi->call_clobbers;
