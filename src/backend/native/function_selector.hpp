@@ -202,7 +202,7 @@ protected:
     // --- What the target supplies: memory and control ---
 
     virtual void load_bytes(Register to, const Address& address, unsigned bytes, bool is_signed,
-                            bool is_volatile) = 0;
+                            bool is_volatile, unsigned alignment = 16) = 0;
     // A store has side effects only where it is volatile.
     virtual void store(Register data, const Address& address, unsigned bytes, unsigned alignment = 16,
                        bool is_volatile = false) = 0;

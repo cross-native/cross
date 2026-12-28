@@ -566,7 +566,7 @@ void fold_updates(machine::Function& f, Encoding encoding) {
     }
 }
 
-// The selector already split unaligned words. A multiple transfer
+// A multiple transfer needs aligned words and
 // visits registers in increasing address order. A32 LDRD/STRD also need
 // an even pair and, before ARMv7, proof of doubleword alignment.
 void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
@@ -585,7 +585,8 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
             if (!load && i.opcode != Op::Str) continue;
             const auto b = load ? 0U : 1U;
             const auto plain = [&](const Instruction& word) {
-                return word.opcode == single && straight_line(word) && word.uses.size() == b + 1 &&
+                return word.opcode == single && !word.may_be_unaligned && straight_line(word) &&
+                       word.uses.size() == b + 1 &&
                        word.operands.size() == b + 2 && std::holds_alternative<machine::ImmediateOperand>(word.operands.back());
             };
             if (!plain(i)) continue;

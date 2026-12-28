@@ -10273,6 +10273,12 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/models")
     set_tests_properties(cross_arm_models PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.model;feature.driver;diagnostics;check.compile")
+    add_test(NAME cross_arm_unaligned
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/unaligned.py" $<TARGET_FILE:cross_cc>
+                $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/unaligned")
+    set_tests_properties(cross_arm_unaligned PROPERTIES SKIP_RETURN_CODE 77
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "arch.arm;isa.a32;isa.t16;isa.t32;endian.little;feature.codegen;feature.records;check.runtime")
     add_test(NAME cross_arm_codegen
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/codegen.py" $<TARGET_FILE:cross_cc>
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/codegen")

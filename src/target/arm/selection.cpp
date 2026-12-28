@@ -333,10 +333,10 @@ private:
             if (a.shift) i.operands.push_back(immediate_operand(a.shift));
         } else i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
     }
-    void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol) override {
+    void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol, unsigned align = 16) override {
         if (encoding.t16 && sign && bytes < 4) {
             auto raw = new_register(32);
-            load_bytes(raw, a, bytes, false, vol);
+            load_bytes(raw, a, bytes, false, vol, align);
             copy(to, extend(raw, bytes * 8, true));
             return;
         }
@@ -344,15 +344,17 @@ private:
         i.defs = {to};
         i.may_load = true;
         i.has_side_effects = vol;
+        i.may_be_unaligned = align < bytes;
         address(i, a);
         emit(std::move(i));
     }
-    void store(Register from, const Address& a, unsigned bytes, unsigned, bool vol) override {
+    void store(Register from, const Address& a, unsigned bytes, unsigned align, bool vol) override {
         auto i = target(floating_register(from) ? Op::Vstr : access(false, bytes));
         i.uses = {from};
         i.operands = {register_operand(from)};
         i.may_store = true;
         i.has_side_effects = vol;
+        i.may_be_unaligned = align < bytes;
         address(i, a);
         emit(std::move(i));
     }
@@ -387,7 +389,9 @@ private:
         return access(false, bits / 8);
     }
     unsigned copy_unit() const override { return 4; }
-    unsigned assumed_alignment(unsigned a) const override { return a; }
+    unsigned assumed_alignment(unsigned a) const override {
+        return subtarget_.has_feature("unaligned-access") ? 4U : a;
+    }
     void fill_copy_loop(const Instruction& i, machine::Block& before, machine::Block& loop, machine::BlockId done) override {
         indexed_copy_loop(i, before, loop, done, Op::Add, Op::Cmp, hard(apsr), Ne);
     }

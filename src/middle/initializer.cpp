@@ -284,22 +284,26 @@ private:
         return result.value;
     }
 
+    // A packed aggregate may put even its first member below the
+    // alignment of that member's type.
+    unsigned entry_alignment(const Selection& selection) const {
+        const auto natural = hir::layout_alignment(module_, selection.type, target_).value_or(1);
+        const auto base = hir::layout_alignment(module_, root_, target_).value_or(1);
+        const auto alignment = std::min(natural, base);
+        return offset_alignment(alignment <= std::numeric_limits<unsigned>::max()
+                                    ? static_cast<unsigned>(alignment) : 1U,
+                                *selection.offset);
+    }
+
     // An entry's value for the object of `node`.
     void item(const Expr& value, const Selection& selection, std::uint32_t node) {
         if (types_only_ || !deferred_indices_.empty())
             result_.type_items.emplace_back(&value, selection.type);
         if (!selection.offset) return;
-        const auto natural_value =
-            hir::layout_alignment(module_, selection.type, target_)
-                .value_or(1);
-        const auto natural = natural_value <=
-                                     std::numeric_limits<unsigned>::max()
-                                 ? static_cast<unsigned>(natural_value)
-                                 : 1U;
         if (evaluated_paths_) evaluated_paths_->push_back(selection.path);
         result_.items.push_back(
             {&value, selection.type, *selection.offset,
-             offset_alignment(natural, *selection.offset),
+             entry_alignment(selection),
              selection.bit_width, selection.bit_offset, selection.unit_bytes});
         item_nodes_.emplace_back(node, destinations_.generation(node));
     }
@@ -686,11 +690,10 @@ private:
         if (types_only_ || !deferred_indices_.empty())
             result_.type_items.emplace_back(&value, selection.type);
         if (!selection.offset) return;
-        const auto natural = hir::layout_alignment(module_, selection.type, target_).value_or(1);
         const bool string = value.kind == Expr::Kind::String && byte_array(selection.type);
         if (evaluated_paths_) evaluated_paths_->push_back(selection.path);
         result_.items.push_back({&value, selection.type, *selection.offset,
-            offset_alignment(static_cast<unsigned>(natural), *selection.offset),
+            entry_alignment(selection),
             std::nullopt, 0, 0, !string, {}});
         item_nodes_.emplace_back(node, destinations_.generation(node));
     }

@@ -906,7 +906,7 @@ private:
         } else if (a.kind == Address::Kind::Symbol) insn.operands.push_back(a.symbol);
         else insn.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
     }
-    void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol) override {
+    void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol, unsigned = 16) override {
         auto insn = target(sign && bytes == 2 ? Opcode::Lha : access(true, floating_register(to), bytes));
         const auto data = sign && bytes == 1 ? new_register(32) : to;
         insn.defs = {data};

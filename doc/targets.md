@@ -91,8 +91,16 @@ Compiler PIC and thread-local storage are unavailable. The
 | `-mvfpv2`, `-mvfpv3-d16` | off | Use hardware floating point with sixteen double registers. |
 | `-midiv` | off | Use `sdiv` and `udiv` in A32 and T32 code and assembly. |
 | `-mmp`, `-msec`, `-mvirt` | off | Accept multiprocessing, security or virtualization instructions. |
+| `-munaligned-access` | off | Enabled by default on ARMv6 and later. Allow ordinary integer word and halfword transfers at any byte address. |
 
 The defaults are those of the `arm7tdmi`. A CPU enables the features it has.
+
+On ARMv6 and later, A32, T32 and T16 code assumes normal memory with
+alignment checking disabled and, on ARMv6, SCTLR.U set. This applies to
+`ldr`, `str`, `ldrh` and `strh`, including copies and merged byte accesses.
+Doubleword, multiple-register, VFP and exclusive transfers still require
+alignment. Use `-mno-unaligned-access` when the system does not provide
+these conditions.
 
 ### ARM interfaces
 

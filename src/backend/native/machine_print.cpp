@@ -449,6 +449,7 @@ private:
         }
         if (value.may_load) out_ << " load";
         if (value.may_store) out_ << " store";
+        if (value.may_be_unaligned) out_ << " unaligned";
         if (value.has_side_effects) out_ << " side-effects";
         if (value.may_trap) out_ << " may-trap";
         if (value.must_tail) out_ << " musttail";

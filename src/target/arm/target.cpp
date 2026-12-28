@@ -42,7 +42,7 @@ std::vector<RegisterEntry> registers() {
 const SubtargetTable subtargets{
     "arm",
     {
-#define X(spelling, description, prerequisites) {spelling, false, true, LIST prerequisites, {}},
+#define X(spelling, description, prerequisites, ...) {spelling, false, true, LIST prerequisites, {}, {}, {__VA_ARGS__}},
 #include "target/arm/features.def"
 #undef X
     },
@@ -101,7 +101,7 @@ TargetInfo make_target() {
          OptionCategory::Target, true, OptionImplementation::Partial,
          "continuous MIR cost position: 0 is RISC-like, 100 is CISC-like"},
     };
-#define X(spelling, description, prerequisites) \
+#define X(spelling, description, prerequisites, ...) \
     result.options.push_back({"m." spelling, {}, OptionValueKind::Boolean, false, {}, 0, 0, \
                               OptionCategory::Target, false, OptionImplementation::Partial, description});
 #include "target/arm/features.def"
@@ -127,7 +127,13 @@ TargetInfo make_target() {
         std::vector<InstructionCostId> path;
         if (op == CostedBitOperation::CountLeadingZeros && bits == 32 && !arm::Encoding(cpu).t16 && cpu.has_feature("v5te"))
             path.push_back(*find_instruction_cost(cpu.target(), "clz"));
+        if (op == CostedBitOperation::ByteSwap && (bits == 16 || bits == 32) && cpu.has_feature("v6"))
+            path.push_back(*find_instruction_cost(cpu.target(), bits == 16 ? "rev16" : "rev"));
         return path;
+    };
+    result.cost_model.memory_access = [](const Subtarget& cpu, const CompilerOptions&, const MemoryAccessCostQuery& q) {
+        if (q.vector || (q.bytes != 1 && q.bytes != 2 && q.bytes != 4)) return 0U;
+        return q.alignment >= q.bytes || cpu.has_feature("unaligned-access") ? q.count : 0U;
     };
     result.cost_model.base_displacement = [](std::uint64_t bytes, std::int64_t n) {
         // This CPU-independent estimate uses the default execution state.

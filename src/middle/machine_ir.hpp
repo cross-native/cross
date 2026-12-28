@@ -539,6 +539,8 @@ struct Instruction {
     bool must_tail : 1 {};
     // A live caller object may be visible to the callee at this call.
     bool may_access_frame : 1 {};
+    // Combining this transfer must not require natural alignment.
+    bool may_be_unaligned : 1 {};
     bool noreturn_call{};
     // Selection has resolved the call as a tail transfer.
     bool tail_transfer{};

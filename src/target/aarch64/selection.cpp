@@ -2291,7 +2291,7 @@ private:
     }
 
     void load_bytes(Register to, const Address& address, unsigned bytes, bool is_signed,
-                    bool is_volatile) override {
+                    bool is_volatile, unsigned = 16) override {
         const auto opcode = bytes == 1   ? (is_signed ? Opcode::LoadS8 : Opcode::LoadU8)
                             : bytes == 2 ? (is_signed ? Opcode::LoadS16 : Opcode::LoadU16)
                             : bytes == 4 ? (is_signed && to.mode.bits > 32 ? Opcode::LoadS32 : Opcode::Load32)

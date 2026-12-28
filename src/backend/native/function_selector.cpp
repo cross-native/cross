@@ -1036,7 +1036,7 @@ void FunctionSelector::lower_wide(const mir::ManagedValue& item) {
 // The halves lie in memory as the target orders bytes.
 void FunctionSelector::load_wide(const mir::ManagedValue& item, const Address& address) {
     const auto bytes = word_bits_ / 8U;
-    const auto alignment = assumed_alignment(access_alignment(item, item.type));
+    const auto alignment = access_alignment(item, item.type);
     const auto base = advanced(address, 0, bytes);
     auto [first, second] = wide_.at(item.id.value);
     if (big_endian_) std::swap(first, second);
@@ -1046,7 +1046,7 @@ void FunctionSelector::load_wide(const mir::ManagedValue& item, const Address& a
 
 void FunctionSelector::store_wide(const mir::ManagedValue& item, mir::ValueId data, const Address& address) {
     const auto bytes = word_bits_ / 8U;
-    const auto alignment = assumed_alignment(access_alignment(item, value(data).type));
+    const auto alignment = access_alignment(item, value(data).type);
     const auto base = advanced(address, 0, bytes);
     auto [first, second] = wide_.at(data.value);
     if (big_endian_) std::swap(first, second);
@@ -1094,6 +1094,7 @@ void FunctionSelector::copy_bytes(const Address& to, const Address& from, std::u
         auto loop = target(facts_.copy_loop);
         loop.uses = {address_register(destination), address_register(source)};
         loop.operands = {immediate_operand(bytes), immediate_operand(count)};
+        loop.may_be_unaligned = alignment < bytes;
         loop.may_load = loop.may_store = loop.has_side_effects = true;
         emit(std::move(loop));
         large_copies_ = true;
@@ -1117,8 +1118,8 @@ void FunctionSelector::copy_bytes(const Address& to, const Address& from, std::u
         const auto bytes = chunk_bytes(size - offset, usable, limit);
         const auto data = bytes * 8U > word_bits_ ? new_floating(bytes * 8U) : new_register(operation_bits(bytes * 8U));
         load_bytes(data, advanced(source, static_cast<std::int64_t>(offset), bytes), bytes,
-                   false, false);
-        store(data, advanced(destination, static_cast<std::int64_t>(offset), bytes), bytes);
+                   false, false, alignment);
+        store(data, advanced(destination, static_cast<std::int64_t>(offset), bytes), bytes, alignment);
         offset += bytes;
     }
 }
@@ -1200,8 +1201,9 @@ void FunctionSelector::indexed_copy_loop(const Instruction& item, machine::Block
                     block_operand(loop.id.value), register_operand(next)};
     emit(std::move(phi));
     const auto data = new_register(32);
-    load_bytes(data, Address::indexed(item.uses[1], current, 0), bytes, false, false);
-    store(data, Address::indexed(item.uses[0], current, 0), bytes);
+    const auto alignment = item.may_be_unaligned ? 1U : bytes;
+    load_bytes(data, Address::indexed(item.uses[1], current, 0), bytes, false, false, alignment);
+    store(data, Address::indexed(item.uses[0], current, 0), bytes, alignment);
     define(add, next, {current}, {bytes});
     define(compare, flags, {next, end});
     Instruction branch;
@@ -1214,13 +1216,14 @@ void FunctionSelector::indexed_copy_loop(const Instruction& item, machine::Block
 Register FunctionSelector::load_piece(const Address& address, unsigned bits, unsigned alignment,
                                       bool is_volatile, unsigned carrier) {
     const auto total = (bits + 7U) / 8U;
+    const auto usable = carrier ? alignment : assumed_alignment(alignment);
     if (carrier == 0) carrier = total * 8U;
     std::optional<Register> value;
     for (unsigned offset = 0; offset < total;) {
-        const auto bytes = chunk_bytes(total - offset, alignment);
+        const auto bytes = chunk_bytes(total - offset, usable);
         const auto distance = big_endian_ ? carrier - (offset + bytes) * 8U : offset * 8U;
         auto part = new_register(word_bits_);
-        load_bytes(part, advanced(address, offset, bytes), bytes, false, is_volatile);
+        load_bytes(part, advanced(address, offset, bytes), bytes, false, is_volatile, alignment);
         if (distance != 0) part = shift_left(part, distance, word_bits_);
         value = value ? either(*value, part, word_bits_) : part;
         offset += bytes;
@@ -1231,12 +1234,13 @@ Register FunctionSelector::load_piece(const Address& address, unsigned bits, uns
 void FunctionSelector::store_piece(Register data, const Address& address, unsigned bits, unsigned alignment,
                                    bool is_volatile, unsigned carrier) {
     const auto total = (bits + 7U) / 8U;
+    const auto usable = carrier ? alignment : assumed_alignment(alignment);
     if (carrier == 0) carrier = total * 8U;
     for (unsigned offset = 0; offset < total;) {
-        const auto bytes = chunk_bytes(total - offset, alignment);
+        const auto bytes = chunk_bytes(total - offset, usable);
         const auto distance = big_endian_ ? carrier - (offset + bytes) * 8U : offset * 8U;
         const auto part = distance == 0 ? data : shift_right(data, distance, word_bits_);
-        store(part, advanced(address, offset, bytes), bytes, bytes, is_volatile);
+        store(part, advanced(address, offset, bytes), bytes, alignment, is_volatile);
         offset += bytes;
     }
 }

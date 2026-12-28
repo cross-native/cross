@@ -1332,6 +1332,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                 x.may_access_frame |= y.may_access_frame;
                 x.may_trap |= y.may_trap;
                 x.is_volatile_access |= y.is_volatile_access;
+                x.may_be_unaligned |= y.may_be_unaligned;
                 if (x.call_probe && (x.call_probe != y.call_probe ||
                     x.inline_site != y.inline_site || x.probe_callee != y.probe_callee))
                     ambiguous_calls.push_back(i);
