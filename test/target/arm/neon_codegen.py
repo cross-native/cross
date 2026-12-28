@@ -86,6 +86,10 @@ for mode in ("-marm", "-mthumb"):
     assert "vmax.f32" not in asm.read_text()
     subprocess.run([*args, "-ffast-math", "-S", loops, "-o", asm], check=True)
     assert "vmax.f32" in asm.read_text()
+    # The instruction propagates a NaN of either input and orders the zeros.
+    for strict in ("-fno-finite-math-only", "-fsigned-zeros"):
+        subprocess.run([*args, "-ffast-math", strict, "-S", loops, "-o", asm], check=True)
+        assert "vmax.f32" not in asm.read_text(), strict
     # Allow both conditionals to become selects before the loop pass,
     # exposing the signed-to-unsigned saturating narrowing operation.
     subprocess.run([*args, "-fif-conversion-limit=12", "-S", loops, "-o", asm], check=True)
