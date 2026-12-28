@@ -2506,7 +2506,7 @@ if(BUILD_TESTING)
 
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         cross_target_tests(cross_compile_instructions "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
-            ARCHS mips aarch64 x86_64 SKIP_RETURN_CODE 77
+            ARCHS mips aarch64 x86_64 arm SKIP_RETURN_CODE 77
             LABELS check.compile feature.compile_time backend.native opt.O2
             MIPS_LABELS isa.vr4300 profile.x32 endian.big
             ARGS $<TARGET_FILE:cross_cc>)

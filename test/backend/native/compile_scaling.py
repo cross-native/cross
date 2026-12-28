@@ -31,6 +31,14 @@ def checksum(n):
     return "global u32 checksum(u32 x, const u32 *p) {\n" + body + "return x;\n}\n"
 
 
+def dot(n):
+    # ARMv4T lowers each soft-float operation to code that includes
+    # several small loops to count leading zeroes.
+    body = "".join(f"s += a[{i}] * b[{i}];\n" for i in range(n))
+    return ("global f32 dot(const f32 *a, const f32 *b, f32 s) {\n"
+            + body + "return s;\n}\n")
+
+
 def dispatch(n):
     # Every handler jumps to all others, with values that merge on the way.
     names = ", ".join(f"op{i}" for i in range(n))
@@ -50,6 +58,10 @@ def main(cc, arch):
     plugin = Path(os.getenv("CROSS_QEMU_INSN_PLUGIN", Path(qemu).with_name("insn.so")))
     if not plugin.is_file():
         return 77
+
+    if arch == "arm":
+        check(qemu, plugin, cc, ["arm-none-eabi", "-ffp-contract=off"], dot, 8, 2.5)
+        return 0
 
     target, generate, limit = {
         "mips": (["mips-unknown-elf", "-march=vr4300", "-mabi=x32"], statements, 2.15),

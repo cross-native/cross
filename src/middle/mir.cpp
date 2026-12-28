@@ -36045,8 +36045,10 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
         std::optional<PeelLayout> batch;
         std::optional<UseLists> uses;
         std::optional<BlockId> previous_header, previous_exit;
+        std::vector<CompletePeel> singles;
         bool edited = false;
         for (const auto& loop : loops) {
+            if (!singles.empty() && loop.blocks.size() != 1) break;
             if (batch && (!dominators.dominates(*previous_header, loop.preheader) ||
                           !dominators.dominates(*previous_exit, loop.preheader))) break;
             const auto inner = forest.innermost_loop(loop.header);
@@ -36058,6 +36060,7 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                 false, inner && forest.loops()[*inner].parent);
             if (!peel) {
                 if (batch) break;
+                if (!singles.empty()) continue;
                 if (phase != ScalarPeelPhase::AfterPacking &&
                     try_nested_complete_peel(function, hir_module, subtarget, options,
                                              objects, dominators, forest, loop, definitions, edges)) {
@@ -36081,6 +36084,13 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                 if (batch) break;
                 continue;
             }
+            // Plan disjoint one-block loops before changing any of them.
+            // Their exact trip counts need no facts from a changed CFG.
+            if (!batch && loop.blocks.size() == 1 && !peel->bounded && peel->early.empty()) {
+                singles.push_back(std::move(*peel));
+                continue;
+            }
+            if (!singles.empty()) break;
             // A top-tested, single-exit chain leaves no cycle in its copies.
             // On paths to later loops, its exit's dominator is now the first
             // copy of the old header (or its last straight-line copy). None
@@ -36128,6 +36138,25 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
             }
             edited = true;
             break;
+        }
+        if (!singles.empty()) {
+            // Rewrite definitions before copying any loop that reads them,
+            // so the original use lists suffice. A header phi can only read
+            // its own backedge or an input from its dedicated preheader.
+            batch.emplace(function.blocks.size());
+            uses.emplace(function);
+            std::vector<const CompletePeel*> plans(function.blocks.size());
+            for (const auto& peel : singles) plans[peel.header.value] = &peel;
+            auto work = dominators.roots();
+            while (!work.empty()) {
+                const auto block = work.back();
+                work.pop_back();
+                if (const auto* peel = plans[block.value])
+                    peel_completely(function, hir_module, *peel, &*batch, &*uses);
+                const auto& children = dominators.children(block);
+                work.insert(work.end(), children.begin(), children.end());
+            }
+            edited = true;
         }
         if (!edited) return changed;
         if (batch) {

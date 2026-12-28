@@ -789,7 +789,25 @@ static u32 check_bounded() {
     return 0u32;
 }
 
+// The second loop reads a result from the first. The two arms of the
+// branch have independent loops and reach a shared exit.
+static u32 shifts(u32 x, u32 side) {
+    u32 step = 4;
+    do { x += step; step >>= 1; } while (step);
+    step = 2;
+    do { x *= 2; } while (--step);
+    if (side) {
+        step = 3;
+        do { x -= step; } while (--step);
+    } else {
+        step = 2;
+        do { x += step; } while (--step);
+    }
+    return x;
+}
+
 global u32 test_entry() {
+    if ($::runtime(shifts(8, 1)) != 54 || $::runtime(shifts(5, 0)) != 51) return 32u32;
     const u32 extent = check_extent_prices();
     if (extent != 0u32) return extent;
     if (check_bounded() != 0u32) return check_bounded();
