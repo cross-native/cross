@@ -2995,16 +2995,21 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
             }
         }
     });
-    // Groups that never meet share a trial. Reloads start in program
-    // order, one round after the highest round still overlapping them.
-    std::priority_queue<std::pair<std::size_t, std::size_t>> active;
+    // Groups that never meet share a trial. Take the lowest free round, so
+    // that there are only as many trials as groups overlap at one place.
+    using Range = std::pair<std::size_t, std::size_t>;
+    std::priority_queue<Range, std::vector<Range>, std::greater<>> ends;
+    std::priority_queue<std::size_t, std::vector<std::size_t>, std::greater<>> vacant;
     std::vector<std::vector<ReloadGroup*>> rounds;
     for (auto& group : groups) {
-        while (!active.empty() && active.top().second < group.begin) active.pop();
-        const auto round = active.empty() ? 0 : active.top().first + 1;
-        if (round == rounds.size()) rounds.emplace_back();
-        rounds[round].push_back(&group);
-        active.emplace(round, group.end);
+        for (; !ends.empty() && ends.top().first < group.begin; ends.pop()) vacant.push(ends.top().second);
+        if (vacant.empty()) {
+            vacant.push(rounds.size());
+            rounds.emplace_back();
+        }
+        rounds[vacant.top()].push_back(&group);
+        ends.emplace(group.end, vacant.top());
+        vacant.pop();
     }
     auto& colors = function_.virtual_register_assignments;
     // Prove some trials impossible without rebuilding interference. A
