@@ -417,3 +417,55 @@ format 3dsx() {
         when(last[index]) { patch32le(headers + 4 * stream[index], (.p - start[index]) / 4); }
     }
 }
+
+fold sum32(u8) {
+    state total = 0;
+    step { total = total + word; }
+    return total & 0xffffffff;
+}
+
+fold n64_6102(u32be, 0x100000) {
+    state sum = 0xf8ca4ddc;
+    state carry = sum;
+    state bits = sum;
+    state rotated = sum;
+    state mix = sum;
+    state total = sum;
+    state rotation = 0;
+    step {
+        sum = (sum + word) & 0xffffffff;
+        carry = carry + (sum < word);
+        bits = bits ^ word;
+        rotation = ((word << (word & 31)) | (word >> (32 - (word & 31)))) & 0xffffffff;
+        rotated = (rotated + rotation) & 0xffffffff;
+        mix = mix ^ (mix > word ? rotation : sum ^ word);
+        total = total + (rotated ^ word);
+    }
+    return ((sum ^ carry ^ bits) << 32) | ((rotated ^ mix ^ total) & 0xffffffff);
+}
+
+format z64(timing = 0x80371240, clock = 15, release = 0,
+           title = "CROSS", code = "NXCE", version = 0) {
+    assert(image.machine == 8 && image.big_endian && image.bits == 32,
+           "Z64 requires big-endian ELF32 MIPS input");
+    assert(image.ipl3.size == 0 || image.ipl3.size == 4032, "expected 4032 bytes in .n64.ipl3");
+    assert(image.program.p == 0x1000 && image.entry == image.program.v && !(image.entry & 3) &&
+           image.program.size && image.program.size <= 0x100000, "invalid Z64 boot block");
+    u32be(timing); u32be(clock); u32be(image.entry); u32be(release);
+    u64be(checksum(n64_6102, 0x1000, 0x101000));
+    pad(0x20); text(title); pad(0x34, 32);
+    pad(0x3b); text(code); pad(0x3f); u8(version);
+    when(!image.ipl3.size) {
+        note("missing .n64.ipl3, using zeros (boot requires 4032 bytes of user-supplied IPL3)");
+    }
+    sections(image, "*.ipl3");
+    pad(0x1000);
+    sections body [[from(image), where(loaded && size && !matches("ipl3"))]];
+    records(body) {
+        assert(load + size <= 0x4000000, "Z64 ROM exceeds 64 MiB");
+        pad(load); contents();
+    }
+    pad(.p <= 0x200000 ? 0x200000 : .p <= 0x400000 ? 0x400000 :
+        .p <= 0x800000 ? 0x800000 : .p <= 0x1000000 ? 0x1000000 :
+        .p <= 0x2000000 ? 0x2000000 : 0x4000000);
+}

@@ -3,11 +3,9 @@
 #include "linker/link.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <charconv>
 #include <fstream>
 #include <limits>
-#include <numeric>
 #include <tuple>
 
 namespace cross::linker {
@@ -35,23 +33,6 @@ bool write_bytes(const std::filesystem::path& path, const Bytes& data, Diagnosti
     if (file) return true;
     diagnostics.command_error("cannot write '" + path.string() + "'");
     return false;
-}
-
-std::uint64_t cic_6102(std::span<const std::uint8_t> data) {
-    constexpr std::uint32_t seed = 0xf8ca4ddc;
-    std::uint32_t sum = seed, carry = seed, bits = seed, rotated = seed, mix = seed, total = seed;
-    for (std::size_t i = 0; i < data.size(); i += 4) {
-        std::uint32_t word = 0;
-        for (auto byte : data.subspan(i, 4)) word = (word << 8U) | byte;
-        sum += word;
-        carry += sum < word;
-        bits ^= word;
-        const auto rotation = std::rotl(word, static_cast<int>(word & 31U));
-        rotated += rotation;
-        mix ^= mix > word ? rotation : sum ^ word;
-        total += rotated ^ word;
-    }
-    return (std::uint64_t{sum ^ carry ^ bits} << 32U) | (rotated ^ mix ^ total);
 }
 
 std::uint32_t crc32(std::span<const std::uint8_t> data) {
@@ -131,6 +112,7 @@ struct Link::OutputState {
     std::vector<Patch> patches;
     Cursor cursor;
     bool checksumming{};
+    std::map<std::string_view, std::uint64_t> fold_state;
 
     bool fail(SourceLocation location, std::string_view message) {
         link.diagnostics_.error(location, message);
@@ -198,6 +180,29 @@ struct Link::OutputState {
         return std::ranges::mismatch(*name, previous).in1 - name->begin();
     }
 
+    std::optional<Value> fold(const script::Fold& algorithm, std::span<const std::uint8_t> data) {
+        const auto assign = [&](const script::Arguments& assignments) {
+            for (const auto& [name, expr] : assignments) {
+                const auto value = link.evaluate(*expr);
+                if (!value) return false;
+                fold_state[name] = value->value;
+            }
+            return true;
+        };
+        if (!assign(algorithm.initial)) return {};
+        auto& word = fold_state["word"];
+        const auto width = algorithm.width;
+        while (!data.empty()) {
+            word = 0;
+            for (unsigned i = 0; i < width; ++i)
+                word = (word << 8) | data[algorithm.big_endian ? i : width - i - 1];
+            if (!assign(algorithm.step)) return {};
+            data = data.subspan(width);
+        }
+        fold_state.erase("word");
+        return link.evaluate(*algorithm.result);
+    }
+
     std::optional<Value> checksum(const Expr& expression) {
         if (!checksumming) return bad(expression, "checksum requires a fixed-width output field");
         const auto& algorithm = *expression.operands[0];
@@ -209,9 +214,6 @@ struct Link::OutputState {
         if (lo->value < base() || lo->value > hi->value || hi->value - base() > bytes.size())
             return bad(expression, "checksum range is outside the output");
         const auto data = std::span<const std::uint8_t>(bytes).subspan(lo->value - base(), hi->value - lo->value);
-        if (algorithm.name == "sum32") {
-            return Value{std::accumulate(data.begin(), data.end(), std::uint32_t{})};
-        }
         if (algorithm.name == "crc16_modbus") {
             std::uint32_t crc = 0xffff;
             for (const auto byte : data) {
@@ -222,10 +224,14 @@ struct Link::OutputState {
             return Value{crc};
         }
         if (algorithm.name == "crc32") return Value{crc32(data)};
-        if (algorithm.name == "n64_6102") {
-            if (data.size() != 0x100000 || lo->value % 4 != 0)
-                return bad(expression, "n64_6102 needs a word-aligned 1 MiB range");
-            return Value{cic_6102(data)};
+        for (const auto& definition : link.script_.folds) {
+            if (definition.name != algorithm.name) continue;
+            if (lo->value % definition.width || data.size() % definition.width ||
+                (definition.size && data.size() != *definition.size))
+                return bad(expression, "invalid range size or alignment for checksum '" + algorithm.name + "'");
+            const auto result = fold(definition, data);
+            fold_state.clear();
+            return result;
         }
         return bad(algorithm, "unknown checksum algorithm '" + algorithm.name + "'");
     }
@@ -293,6 +299,7 @@ struct Link::OutputState {
             return Value{base() + cursor.offset};
         }
         if (expr.kind != Expr::Kind::Symbol) return bad(expr, "expected an integer expression");
+        if (const auto it = fold_state.find(name); it != fold_state.end()) return Value{it->second};
         if (name == ".p") return Value{(container ? container->output->load_address : 0) + cursor.offset};
         if (name == ".v" && container) return Value{base() + cursor.offset};
         if (name == "group.count" && cursor.group_count) return Value{cursor.group_count};

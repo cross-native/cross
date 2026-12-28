@@ -20,7 +20,7 @@ Identifiers and macros can contain `$`. Only `ld` predefines
 `$::source::layout` to 1. In a header shared with `cc` or `cpp`, wrap
 source-only declarations in `#ifndef $::source::layout`.
 
-After preprocessing, any `image`, `format`, `output`, `symbols`, `sections`,
+After preprocessing, any `image`, `fold`, `format`, `output`, `symbols`, `sections`,
 `fixups`, `relocations` or `link` declaration selects the image language.
 The Windows default uses it too. All other scripts, including the ELF
 defaults, use the [GNU language](#gnu-linker-scripts).
@@ -278,6 +278,36 @@ output cartridge {
   script order, with the current field and any later checksum fields
   still zero.
 
+A top-level `fold` defines a checksum over consecutive words. For example
+
+```text
+fold weighted(u16le) {
+    state sum = 0;
+    state weight = 0;
+    step {
+        sum = sum + word;
+        weight = weight + sum;
+    }
+    return weight & 0xffffffff;
+}
+output packet {
+    u32le(checksum(weighted, 4, end));
+    u16le(3); u16le(5); mark(end);
+}
+```
+
+The type is any unsigned field type above. Both bounds must be aligned
+to the word size. An optional second argument is an exact byte count
+(integer literal), as in `fold n64_6102(u32be, 0x100000)`. Each call
+initializes its states in order. For each word in increasing address
+order, `step` assigns those states in statement order. Each assignment
+sees the preceding updates and the current unsigned `word`. The return
+expression sees the final states, or their initial values for an empty
+range. Use integer expressions and mask intermediate results when
+arithmetic should wrap below 64 bits. Fold names must be unique across
+the script and the shipped algorithms. See `model/formats.ld` for
+`sum32` and `n64_6102`.
+
 Declare symbol records before an output uses them. For example
 
 ```text
@@ -378,7 +408,9 @@ In a format, `image` denotes the image being written. Use `image.start_v`,
 `image.SECTION.FIELD` as for a named image. `image.entry` is the link
 entry address unless the image specifies `entry(EXPR)`. `image.machine`
 is the machine number recorded by the inputs (ELF `e_machine` or COFF
-`Machine`). The inputs must agree. The format's file statements work like
+`Machine`). The inputs must agree. `image.bits` is the object
+class in bits (32 or 64) and `image.big_endian` is one for big-endian
+inputs and zero otherwise. The format's file statements work like
 an `output` block,
 including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
@@ -386,7 +418,7 @@ shadow layout names.
 
 The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance),
 [`nds7` and `nds`](targets.md#nintendo-ds), [`3dsx`](targets.md#nintendo-3ds),
-`dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
+[`z64`](targets.md#nintendo-64), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.

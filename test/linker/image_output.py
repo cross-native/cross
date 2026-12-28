@@ -326,7 +326,32 @@ output cartridge {
     assert rom[0x101009:] == struct.pack('<I', zlib.crc32(b'123456789')) + struct.pack('>I', sum(b'123456789'))
 
 
+layout('fold.ld', """
+fold weighted(u16le) {
+    state sum = 0;
+    state weight = 0;
+    step { sum = sum + word; weight = weight + sum; }
+    return weight;
+}
+output packet {
+    u32le(checksum(weighted, 4, end));
+    u16le(0x1234); u16le(5); mark(end);
+    u32le(checksum(weighted, end, end));
+}
+""")
+run(linker, '-T', 'fold.ld', 'part.o', '-o', 'packet=fold.bin')
+assert data('fold.bin') == struct.pack('<IHHI', 0x246d, 0x1234, 5, 0)
+
+for definition, diagnostic in [
+    ('fold foo(u8) { step { x = word; } return 0; }', 'unknown fold state'),
+    ('fold foo(u16be, 3) { step {} return 0; }', 'byte count'),
+    ('fold sum32(u8) { step {} return 1; }', 'duplicate checksum'),
+]:
+    layout('invalid.ld', definition + ' output bad { u8(0); }')
+    run(linker, '-T', 'invalid.ld', 'part.o', '-o', 'bad=invalid.bin', fail=diagnostic)
+
 for statement, diagnostic in [
+    ('u64be(checksum(n64_6102, 0, 8));', 'invalid range'),
     ('u8(256);', 'does not fit'),
     ('u32be(checksum(crc32, 0, 5));', 'range is outside'),
     ('u32be(checksum(missing, 0, 4));', 'unknown checksum'),

@@ -216,6 +216,17 @@ struct Output {
     SourceLocation location;
 };
 
+struct Fold {
+    std::string name;
+    unsigned width{};
+    bool big_endian{};
+    std::optional<std::uint64_t> size;
+    Arguments initial;
+    Arguments step;
+    ExpressionPtr result;
+    SourceLocation location;
+};
+
 struct FormatDefinition {
     std::string name;
     bool replaces{};
@@ -285,6 +296,8 @@ struct Script {
     // The first top-level item that selects the image script language.
     std::optional<SourceLocation> images;
     std::vector<FormatDefinition> formats;
+    std::vector<Fold> folds;
+    bool uses_checksum{};
     std::optional<std::string> entry;
     std::optional<std::string> output;
     bool has_startup{};

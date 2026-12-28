@@ -80,7 +80,7 @@ public:
                 const auto start = pos_;
                 const auto name = symbol_name();
                 if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output" ||
-                                    name == "format" || name == "sections" || name == "fixups" || name == "relocations")) {
+                                    name == "format" || name == "fold" || name == "sections" || name == "fixups" || name == "relocations")) {
                     if (identifier_start(peek(), name == "format")) {
                         image_ = true;
                         if (!script_.images) script_.images = location(start);
@@ -1714,7 +1714,6 @@ private:
             else if (op == "suffix") { emit.kind = Kind::Suffix; min = max = 2; }
             else if (op == "assert") { emit.kind = Kind::Assert; min = max = 2; }
             else {
-                constexpr std::array names{"u8", "u16le", "u16be", "u32le", "u32be", "u64le", "u64be"};
                 emit.kind = Kind::Integer;
                 std::string field = op;
                 if (op.starts_with("patch") || op.starts_with("fill")) {
@@ -1722,9 +1721,8 @@ private:
                     field = "u" + op.substr(emit.kind == Kind::Patch ? 5 : 4);
                     min = max = 2;
                 }
-                const auto it = std::ranges::find(names, field);
-                if (it == names.end()) { error(start, "unknown output statement '" + op + "'"); return false; }
-                emit.width = 1U << ((it - names.begin() + 1) / 2);
+                emit.width = field_width(field);
+                if (!emit.width) { error(start, "unknown output statement '" + op + "'"); return false; }
                 emit.big_endian = op.ends_with("be");
             }
             if (!output_arguments(emit.args, min, max)) return false;
@@ -1815,6 +1813,56 @@ private:
         return true;
     }
 
+    static unsigned field_width(std::string_view name) {
+        constexpr std::array names{"u8", "u16le", "u16be", "u32le", "u32be", "u64le", "u64be"};
+        const auto it = std::ranges::find(names, name);
+        return it == names.end() ? 0 : 1U << ((it - names.begin() + 1) / 2);
+    }
+
+    bool fold_definition(std::size_t start) {
+        auto& fold = script_.folds.emplace_back();
+        fold.location = location(start);
+        fold.name = image_identifier();
+        if (!expect("(")) return false;
+        const auto field = image_identifier();
+        fold.width = field_width(field);
+        fold.big_endian = field.ends_with("be");
+        if (!fold.width) { error(start, "expected an unsigned word type"); return false; }
+        if (consume(",")) {
+            const auto size = expression();
+            if (!size || size->kind != Expression::Kind::Number || size->number % fold.width) {
+                error(start, "expected a byte count divisible by the fold word size");
+                return false;
+            }
+            fold.size = size->number;
+        }
+        if (!expect(")") || !expect("{")) return false;
+        std::set<std::string> names;
+        while (keyword("state")) {
+            auto name = image_identifier();
+            if (name == "word" || !names.insert(name).second) {
+                error(pos_, "invalid or duplicate fold state '" + name + "'");
+                return false;
+            }
+            if (!expect("=")) return false;
+            auto value = expression();
+            if (!value || !expect(";")) return false;
+            fold.initial.emplace_back(std::move(name), std::move(value));
+        }
+        if (!expect("step") || !expect("{")) return false;
+        while (!failed_ && !consume("}")) {
+            auto name = image_identifier();
+            if (!names.contains(name)) { error(pos_, "unknown fold state '" + name + "'"); return false; }
+            if (!expect("=")) return false;
+            auto value = expression();
+            if (!value || !expect(";")) return false;
+            fold.step.emplace_back(std::move(name), std::move(value));
+        }
+        if (!expect("return")) return false;
+        fold.result = expression();
+        return fold.result && expect(";") && expect("}");
+    }
+
     bool format_definition(std::size_t start, bool replace = false) {
         auto& format = script_.formats.emplace_back();
         format.replaces = replace;
@@ -1899,6 +1947,10 @@ private:
             if (image.empty() && consume("[[")) {
                 if (!expect("replaces") || !expect("]]") || !expect("format") ||
                     !format_definition(start, true)) return false;
+                continue;
+            }
+            if (image.empty() && declaration("fold")) {
+                if (!fold_definition(start)) return false;
                 continue;
             }
             if (image.empty() && declaration("format")) {
@@ -2184,7 +2236,7 @@ private:
             unsigned count = 0;
             if (fn == "align" || fn == "prefix" || fn == "sum" || fn == "locate" || fn == "substr") count = 2;
             else if (fn == "matches") count = 1;
-            else if (fn == "checksum") count = 3;
+            else if (fn == "checksum") { count = 3; script_.uses_checksum = true; }
             if (count != 0) {
                 if (!output_arguments(result->operands, count, count)) return nullptr;
                 return result;
@@ -2369,7 +2421,7 @@ bool parse(const SourceFile& file, Script& script,
 
 bool resolve_formats(Script& script, std::string_view shipped, SourceManager& manager, Diagnostics& diagnostics) {
     const auto local = script.formats.size();
-    if (!local && !std::ranges::any_of(script.commands, [](const Command& command) {
+    if (!local && !script.uses_checksum && script.folds.empty() && !std::ranges::any_of(script.commands, [](const Command& command) {
             const auto* image = std::get_if<Image>(&command);
             return image && image->format == Image::Format::Defined;
         })) return true;
@@ -2378,6 +2430,14 @@ bool resolve_formats(Script& script, std::string_view shipped, SourceManager& ma
         const auto* source = manager.add("<shipped formats>", std::string(shipped));
         if (!parse(*source, library, {}, manager, diagnostics)) return false;
         for (auto& format : library.formats) script.formats.push_back(std::move(format));
+        for (auto& fold : library.folds) script.folds.push_back(std::move(fold));
+    }
+    std::set<std::string_view> algorithms{"crc32", "crc16_modbus"};
+    for (const auto& fold : script.folds) {
+        if (!algorithms.insert(fold.name).second) {
+            diagnostics.error(fold.location, "duplicate checksum algorithm '" + fold.name + "'");
+            return false;
+        }
     }
     std::map<std::string, const FormatDefinition*> formats;
     for (std::size_t i = local; i < script.formats.size(); ++i) {

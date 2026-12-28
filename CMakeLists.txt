@@ -460,7 +460,7 @@ function(cross_linker_formats target path)
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
     file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
     set(layouts "")
-    foreach(name windows dol rpx gba nds7 nds 3dsx)
+    foreach(name windows dol rpx gba nds7 nds 3dsx z64)
         set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/${name}.ld")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
         cross_model_text(text "${layout}")
@@ -10388,6 +10388,18 @@ if(BUILD_TESTING)
     endforeach()
     set_property(TEST cross_arm_thumb_fields APPEND PROPERTY LABELS check.compile)
     set_property(TEST cross_arm_thumb_veneers cross_arm_thumb_interworking APPEND PROPERTY LABELS check.runtime)
+
+    function(cross_console arch format emulator labels)
+        add_test(NAME cross_${arch}_${format}
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/target/console/${format}.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    "${CMAKE_CURRENT_BINARY_DIR}/${arch}/console/${format}" "$<$<BOOL:${emulator}>:${emulator}>")
+        set_tests_properties(cross_${arch}_${format} PROPERTIES
+            LABELS "arch.${arch};${labels};feature.linker;feature.model;backend.native;check.runtime"
+            SKIP_RETURN_CODE 77)
+    endfunction()
+    set(CROSS_CEN64 "" CACHE FILEPATH "Optional CEN64 with -window for cartridge tests")
+    cross_console(mips z64 "${CROSS_CEN64}" "isa.vr4300;endian.big;abi.o32")
 
     function(cross_arm_console format emulator)
         add_test(NAME cross_arm_${format}

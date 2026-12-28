@@ -1745,6 +1745,72 @@ linker gives `_gp` before such code runs, and its linker script keeps
         addiu   $gp,$gp,%lo(_gp)        # daddiu with 64-bit addresses
 ```
 
+### Nintendo 64
+
+Use the big-endian `n64` profile and a flash cart or emulator compatible
+with CIC-6102. Save this entry as `start.s`. It assumes a 4 MiB or larger
+machine. It leaves space for o32 argument slots, sets the small-data base,
+clears BSS and calls `global u32 run()`.
+
+```text
+        .section .init,"ax",@progbits
+        .set noreorder
+        .globl _start
+_start:
+        lui     $sp,%hi(__stack_top)
+        addiu   $sp,$sp,%lo(__stack_top)
+        addiu   $sp,$sp,-16
+        lui     $gp,%hi(_gp)
+        addiu   $gp,$gp,%lo(_gp)
+        lui     $8,%hi(__bss_start)
+        addiu   $8,$8,%lo(__bss_start)
+        lui     $9,%hi(__bss_end)
+        addiu   $9,$9,%lo(__bss_end)
+        beq     $8,$9,2f
+        nop
+1:      sw      $zero,0($8)
+        addiu   $8,$8,4
+        bne     $8,$9,1b
+        nop
+2:      jal     run
+        nop
+3:      b       3b
+        nop
+```
+
+Append this section with your own compatible 4,032-byte boot file.
+Without it the linker prints a note and leaves zeros. Such an image
+cannot start through the normal boot sequence.
+
+```text
+        .section .n64.ipl3,"a",@progbits
+        .incbin "ipl3.bin"
+```
+
+```sh
+as -mprofile=n64 start.s -o start.o
+cc -mprofile=n64 -O2 -c main.x -o main.o
+ld --oformat=z64 start.o main.o -o app.z64
+```
+
+In `model/z64.ld`, IPL3 copies 1 MiB from file offset `0x1000` to
+`0x80000400` and enters at that address. The initialized program must
+fit in that block. BSS may extend beyond it. Leave stack space below
+`0x80400000`. Put cartridge data in `.rom` or `.rom.*`. Its symbols
+(including `__rom_start` and the exclusive `__rom_end`) are PI cartridge
+addresses, file offsets plus `0x10000000`. Give these directly to PI for
+DMA. Any bytes incidentally copied into RAM after the program can be
+overwritten at startup. In a custom layout keep `ipl3` and `program`
+and place other loaded sections at their file offsets with `.p`.
+
+The file is big-endian, zero-padded to a power of two from 2 to 64 MiB.
+To change its header, edit the format application in a copy of the layout
+and use `ld -T`. For example, `format(z64, title = "MY GAME", code = "NABE",
+version = 1)` sets a space-padded 20-byte title, four-byte game code
+(including region) and version byte. The other parameters are `timing`
+(the PI bus word), `clock` and `release`. The two checksum words cover
+the full 1 MiB copied by IPL3.
+
 ## AArch64
 
 AArch64 uses little-endian ELF64, 64-bit pointers and GNU A64 assembly.
