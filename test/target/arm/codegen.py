@@ -126,6 +126,8 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             assert "\tumull " in text and "\tsmull " in text
             assert "\tsmlal " in body_of("dot") and "\tumlal " in body_of("accumulate")
             assert ("\tumaal " in body_of("dual")) == (target in ("armv6k", "armv7"))
+            for name in ("table_index", "divide_scale"):
+                assert "bne " not in body_of(name) and body_of(name).count("\n\t") < 30
             assert "subcs " not in text.split("large:")[0]
             for name, op in (("full_product", "umull"), ("signed_product", "smull"), ("scaled", "mla")):
                 body = text.split(name + ":")[1].split(".size")[0]

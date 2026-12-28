@@ -266,6 +266,14 @@ public:
     bool run() {
         if (!uses_wide_values()) return false;
         if (!supported()) return false;
+        // Once division has become a loop, folding its divisor is too
+        // late. Resolve expressions such as a widened (1 << k) first.
+        if (options_.tree_ccp && std::ranges::any_of(function_.values, [&](const auto& v) {
+                return v.kind == ValueKind::Binary && v.binary >= BinaryOperation::SignedDivide &&
+                       v.binary <= BinaryOperation::UnsignedRemainder && wide(v.type) &&
+                       v.operands.size() == 2 && !constant_of(v.operands[1]);
+            }))
+            (void)fold_constants(function_, module_, options_.floating_environment, subtarget_.nan_encoding());
         for (const auto block : block_order()) rebuild(block);
         for (const auto& [id, placeholder] : placeholders_) {
             const auto found = halves_.find(id);
@@ -1079,6 +1087,10 @@ private:
         // A power of two shifts and masks; a signed dividend adds the
         // divisor less one when it is negative.
         if (const auto bit = power_of_two(b); bit && (!is_signed || *bit < 2 * half_bits_ - 1)) {
+            if (!is_signed && remainder) {
+                const auto mask = mask_to(bit_not(UInt128{}), *bit);
+                return bitwise(BinaryOperation::BitAnd, a, constant_pair(mask));
+            }
             auto dividend = a;
             if (is_signed && *bit != 0) {
                 const auto sign = shift_constant(BinaryOperation::ShiftRightArithmetic,
