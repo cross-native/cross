@@ -27693,8 +27693,8 @@ std::string_view manual_tail_call_failure(
     if (popped(caller) != popped(callee)) {
         return "caller and callee stack cleanup differ";
     }
-    if (callee.stack.outgoing_area_size >
-        caller.stack.outgoing_area_size) {
+    if (callee.stack.home_space_size + callee.stack.extent >
+        caller.stack.home_space_size + caller.stack.extent) {
         return "the callee requires more incoming stack space than the caller provides";
     }
     if (caller.x87.has_x87 || callee.x87.has_x87) {
@@ -28002,11 +28002,11 @@ std::string_view tail_call_failure(
     // region exists.  Compare classified extents so user-defined ABI
     // models follow the same rule as shipped ones.
     const auto caller_incoming_size = caller_plan
-        ? caller_plan->call.outgoing_area_size
-        : caller_stable->call.outgoing_area_size;
+        ? caller_plan->call.used_stack_size
+        : caller_stable->call.used_stack_size;
     const auto callee_incoming_size = callee_plan
-        ? callee_plan->call.outgoing_area_size
-        : callee_stable->call.outgoing_area_size;
+        ? callee_plan->call.used_stack_size
+        : callee_stable->call.used_stack_size;
     if (callee_incoming_size > caller_incoming_size) {
         return "the callee requires more incoming stack space than the caller provides";
     }

@@ -322,7 +322,7 @@ public:
         const auto callee = classify_signature(callee_abi, {}, {}, subtarget.enabled_features());
         if (!caller || !callee ||
             caller_abi.return_address_bytes != callee_abi.return_address_bytes ||
-            caller.layout.call.outgoing_area_size < callee.layout.call.outgoing_area_size ||
+            caller.layout.call.used_stack_size < callee.layout.call.used_stack_size ||
             caller.layout.call.outgoing_area_alignment < callee.layout.call.outgoing_area_alignment)
             return false;
 

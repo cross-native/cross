@@ -172,6 +172,30 @@ else:
     if qemu:
         run(qemu, "-cpu", "750", work / "wide")
 
+if abi == "sysv_ppc":
+    # Only the back chain and the link word belong to a register-only
+    # call. The caller can keep a local at offset 8 despite SP alignment.
+    (work / "padding.s").write_text(start.replace("bl test", """li 3,23
+        stw 3,8(1)
+        bl forward
+        lwz 4,8(1)
+        xor 3,3,4"""))
+    (work / "padding.x").write_text("""
+[[noinline]] global i32 ninth(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, i32 g, i32 h, i32 i) {
+    return a + i;
+}
+global i32 forward(i32 a) {
+    return ninth(a - 1, 2, 3, 4, 5, 6, 7, 8, 1);
+}
+""")
+    run(assembler, *target, work / "padding.s", "-o", work / "caller.o")
+    for level in ("O1", "O2", "Os", "Oz"):
+        run(cc, *target, f"-mabi={abi}", f"-{level}", "-fcheck-machine-writes", "-c",
+            work / "padding.x", "-o", work / "padding.o")
+        run(ld, work / "caller.o", work / "padding.o", "-o", work / "padding")
+        if qemu:
+            run(qemu, "-cpu", "750", work / "padding")
+
 for source in sorted(root.glob("*.x")):
     if source.name == "frames.x":
         # One instruction per call, more than a conditional branch can span.

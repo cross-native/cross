@@ -28982,7 +28982,7 @@ void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module
                 }
                 // The private caller keeps no more than its fixed callee and
                 // offers it the incoming stack that it needs.
-                if (preserves() && other->call.outgoing_area_size <= mine->call.outgoing_area_size) continue;
+                if (preserves() && other->call.used_stack_size <= mine->call.used_stack_size) continue;
                 entity.dynamic_registered_abi = true;
                 changed = true;
                 break;

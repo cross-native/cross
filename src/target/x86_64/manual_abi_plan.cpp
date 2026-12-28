@@ -1580,6 +1580,7 @@ RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget
             if (location && *location != "auto" && !retains_variadic_shadows(parameter.input, arg))
                 arg.shadows.clear();
         }
+        result.stack.used_stack_size = plan.stack.home_space_size + plan.stack.extent;
         result.stack.outgoing_area_size = plan.stack.outgoing_area_size;
         result.stack.outgoing_area_alignment = plan.stack.outgoing_area_alignment;
         if (plan.callee_cleanup) result.popped = plan.stack.outgoing_area_size;

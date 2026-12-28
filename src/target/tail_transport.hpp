@@ -33,7 +33,10 @@ inline std::string_view tail_stack_failure(
     if (outgoing.outgoing_area_alignment == 0 ||
         incoming.outgoing_area_alignment % outgoing.outgoing_area_alignment != 0)
         return "caller and callee stack alignments are incompatible";
-    if (outgoing.outgoing_area_size > incoming.outgoing_area_size)
+    // Alignment rounds the frame allocation, not the part owned by the
+    // callee. An external caller can put locals immediately after the
+    // last argument or the mandatory linkage and home area.
+    if (outgoing.used_stack_size > incoming.used_stack_size)
         return "the callee requires more incoming stack space than the caller provides";
     return {};
 }
@@ -117,7 +120,7 @@ struct TailCopyLocation {
 class TailCopyStorage {
 public:
     TailCopyStorage(const CallLayout& incoming, const CallLayout& outgoing)
-        : size_(incoming.outgoing_area_size), alignment_(incoming.outgoing_area_alignment),
+        : size_(incoming.used_stack_size), alignment_(incoming.outgoing_area_alignment),
           next_(outgoing.used_stack_size) {}
 
     void reserve_through(std::size_t end) { next_ = std::max(next_, end); }

@@ -1488,8 +1488,8 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     auto signature = classify_entity(
         callee, call.location, call.call_argument_types);
     if (!signature) return false;
-    if (signature->layout.call.outgoing_area_size >
-            plan_.active_signature->layout.call.outgoing_area_size ||
+    if (signature->layout.call.used_stack_size >
+            plan_.active_signature->layout.call.used_stack_size ||
         signature->abi->return_address_bytes != plan_.active_signature->abi->return_address_bytes ||
         plan_.active_signature->layout.call.outgoing_area_alignment %
             signature->layout.call.outgoing_area_alignment != 0)
