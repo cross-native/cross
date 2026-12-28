@@ -567,13 +567,13 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
     if (options.tree_copy_prop && !function.debug_variables.empty())
         bind_vector_stores(function, module, subtarget);
     if (!needs_lowering(function)) return;
-    // Preserve expressions that the selector already narrows to its own
-    // shapes. With wider results, narrow before choosing the part widths.
+    // Narrow promoted lanes here, while their expression is whole. A later
+    // pass can give one of its comparisons a second reader.
     const auto minimum = subtarget.target().narrow_before_vector_split;
     if (minimum && options.machine_combine) {
         if (auto narrower = narrow_vector_expressions(function, module, minimum)) {
-            if (!needs_lowering(*narrower)) return;
             function = std::move(*narrower);
+            if (!needs_lowering(function)) return;
         }
     }
     for (const auto& v : function.values) {

@@ -87,6 +87,17 @@ static volatile pair small;
     return 0;
 }
 
+// Two selections read one comparison of promoted lanes.
+typedef u8 bytes64 [[ext_vector_type(64)]];
+[[noinline, runtime_only]]
+global void ordered(bytes64 *to, const bytes64 *a, const bytes64 *b) {
+    bytes64 x = *a, y = *b;
+    bytes64 mask = x < y;
+    bytes64 low = (mask & x) | (~mask & y);
+    bytes64 high = (mask & y) | (~mask & x);
+    *to = ((x + high) ^ low) + y;
+}
+
 global i32 test_entry() {
     a = 0xa5;
     b = 0x5a;
@@ -118,6 +129,16 @@ global i32 test_entry() {
     octets raw = view.raw;
     for (u32 j = 0; j < 4; j++)
         if (raw[4 + j] != expected.raw[j]) return 12;
+    bytes64 first, second, both;
+    for (u32 k = 0; k < 64; ++k) {
+        first[k] = (u8)(k * 7);
+        second[k] = (u8)(200 - k * 3);
+    }
+    ordered(&both, &first, &second);
+    for (u32 k = 0; k < 64; ++k) {
+        u8 l = (u8)(k * 7), r = (u8)(200 - k * 3);
+        if (both[k] != (u8)(((l + (l < r ? r : l)) ^ (l < r ? l : r)) + r)) return 13;
+    }
     return compute(3, 2);
 }
 
