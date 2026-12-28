@@ -1309,7 +1309,7 @@ A single top-level image can define the file format.
 | x86-64 | AMD64 COFF | PE32+ |
 | x86-64 | Little-endian ELF64 | ELF executable, static PIE or shared library |
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
-| PowerPC | Big-endian ELF32 | ELF executable, static PIE, DOL or RPX |
+| PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
 | ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
 | MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, Z64, PS-X EXE or PBP |
 
@@ -1358,7 +1358,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
-| `-shared`, `--shared` | Write an x86-64, ARM or AArch64 ELF shared library from PIC objects. |
+| `-shared`, `--shared` | Write an x86-64, ARM, AArch64 or PowerPC ELF shared library from PIC objects. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `nro`, `dol` or `rpx`. |
@@ -2197,7 +2197,7 @@ table's `sh_info` counts only the section symbols.
 
 `ld` applies `R_PPC_ADDR32`, `ADDR16` with its `_LO`, `_HI`, and
 `_HA` forms, `ADDR24`, `ADDR14`, `REL24`, `REL14`, `REL32`, `LOCAL24PC` and
-`PLTREL24`, which calls the function itself, the unaligned `UADDR32` and
+`PLTREL24`, the unaligned `UADDR32` and
 `UADDR16`, the hinted `_BRTAKEN` and `_BRNTAKEN` branches, and
 the small data relocations `SDAREL16`, `EMB_SDA2REL`, and `EMB_SDA21`. The last
 one chooses the base register by the section of its symbol: `r13` for `.sdata`
@@ -2208,8 +2208,10 @@ range-extension thunks for `REL24`, `PLTREL24` and `LOCAL24PC`. A conditional
 branch that does not reach its target is an error. In a static PIE all
 branches must be in range. `REL16` and `GOT16` with their `_LO`, `_HI` and
 `_HA` forms reach PC-relative addresses and GOT slots. Static PIE uses
-`R_PPC_RELATIVE` for pointers in the GOT and data. For dynamic linking,
-pass the objects to GNU ld with `--secure-plt`.
+`R_PPC_RELATIVE` for pointers in the GOT and data. Dynamic links use
+the secure PLT. Writable slots in `.plt` refer to code in `.glink`.
+The default interpreter is `/lib/ld.so.1`. Shared objects can use
+initial-exec TLS through `R_PPC_TPREL32` slots in the GOT.
 
 `PT_TLS` describes the initialized bytes in `.tdata` followed by zeroed
 storage in `.tbss`. TLS symbols hold offsets from the block start.

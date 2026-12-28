@@ -150,7 +150,7 @@ plain = run(cc, *target, "-fPIC", "-fno-PIC", "-O2", "-S", "body.x", "-o", "-")
 assert b"@got" not in plain and b"@plt" not in plain
 run(cc, *target, "-c", "body.x", "-o", "absolute.o")
 reject("absolute address", ld, "-pie", "start.o", "absolute.o", "other.o", "-o", "bad")
-reject("dynamic linking requires", ld, "-shared", "body.o", "-o", "bad.so")
+run(ld, "-shared", "-z", "text", "body.o", "-o", "libbody.so")
 reject("data-bases", cc, "-mprofile=wii", "-fPIC", "-c", "other.x", "-o", "bad.o")
 if not qemu:
     print("skipping: qemu-ppc is not installed")

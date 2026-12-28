@@ -2040,7 +2040,7 @@ through the GOT jumps through CTR after restoring the caller's registers.
 Jump table entries are offsets from the table. A GOT offset must fit a
 signed halfword. Disable small-data bases with `-mdata-bases=none` when
 selecting PIC. Naked functions cannot use the managed GOT setup.
-Use GNU ld with `--secure-plt` for a dynamically linked PIE or shared object.
+Use `ld -pie` for a PIE or `ld -shared` for a shared object. Dynamic links use the secure PLT.
 
 ### Paired singles
 

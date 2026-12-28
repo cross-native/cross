@@ -10295,6 +10295,11 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/ehabi")
     set_tests_properties(cross_arm_ehabi PROPERTIES SKIP_RETURN_CODE 77
         LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.unwind;feature.linker;check.compile")
+    add_test(NAME cross_powerpc_dynamic
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> ppc "${CMAKE_CURRENT_BINARY_DIR}/powerpc/dynamic")
+    set_tests_properties(cross_powerpc_dynamic PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "arch.powerpc;endian.big;feature.linker;feature.tls;check.compile")
     add_test(NAME cross_arm_dynamic
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> arm "${CMAKE_CURRENT_BINARY_DIR}/arm/dynamic")

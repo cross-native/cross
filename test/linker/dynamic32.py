@@ -30,18 +30,27 @@ def compile_unit(name, mode, code):
 
 
 (work / "exports").write_text("LIB_1 { global: data; compute; local: *; };")
-for flags in [["-target", "armv7-unknown-linux-gnueabihf", state] for state in ["-marm", "-mthumb"]]:
+variants = [["-target", "armv7-unknown-linux-gnueabihf", state] for state in ["-marm", "-mthumb"]]
+relocs = ["R_ARM_JUMP_SLOT", "R_ARM_GLOB_DAT", "R_ARM_TLS_DESC", "R_ARM_TLS_TPOFF32"]
+relative = "R_ARM_RELATIVE"
+loader = "ld-linux-armhf.so.3"
+if arch == "ppc":
+    variants = [["-target", "powerpc-unknown-linux-gnu", "-mabi=sysv_ppc"]]
+    relocs = ["R_PPC_JMP_SLOT", "R_PPC_GLOB_DAT", "PPC_GOT", "R_PPC_TPREL32"]
+    relative = "R_PPC_RELATIVE"
+    loader = "ld.so.1"
+for flags in variants:
     compile_unit("lib", "-fPIC", """
 global i32 data = 6;
 [[thread_local]] global i32 count = 2;
 [[thread_local, tls_model("global-dynamic")]] global i32 extra = 1;
 i32 adjust(i32 a);
 global i32 compute(i32 a) { return adjust(a) + count + data + extra; }
-""")
+""".replace(', tls_model("global-dynamic")', '' if arch != "arm" else ', tls_model("global-dynamic")'))
     run(ld, "-shared", "--version-script=exports", "-soname", "libx.so", "lib.o", "-o", "libx.so")
     lib = inspect("libx.so")
     assert "LIB_1" in lib and "INTERP" not in lib
-    for kind in ["R_ARM_JUMP_SLOT", "R_ARM_GLOB_DAT", "R_ARM_TLS_DESC", "R_ARM_TLS_TPOFF32"]:
+    for kind in relocs:
         assert kind in lib
     compile_unit("main", "-fPIE", """
 i32 compute(i32 a);
@@ -51,7 +60,7 @@ global i32 _start() { return compute(1); }
 """)
     run(ld, "-pie", "-z", "now", "main.o", "libx.so", "-o", "pie")
     image = inspect("pie")
-    assert "ld-linux-armhf.so.3" in image
+    assert loader in image
     assert "INTERP" in image and "libx.so" in image and "LIB_1" in image and "BIND_NOW" in image
     compile_unit("local", "-fPIE", """
 global i32 number = 42;
@@ -60,7 +69,7 @@ global i32 _start() { return *pointer; }
 """)
     run(ld, "-pie", "local.o", "-o", "local")
     image = inspect("local")
-    assert "INTERP" not in image and "R_ARM_RELATIVE" in image
+    assert "INTERP" not in image and relative in image
 
     if arch == "arm":
         compile_unit("plain", "-fno-pic", """
