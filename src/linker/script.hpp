@@ -97,7 +97,7 @@ struct Fill {
 
 struct Emit {
     enum class Kind : std::uint8_t {
-        Integer, Text, Decimal, Hex, Fill, Pad, Sections,
+        Integer, Patch, Repeat, Text, Decimal, Hex, Fill, Pad, Sections,
         Records, Mark, Suffix, Assert, Note, Contents, When
     };
     Kind kind{};
@@ -196,6 +196,7 @@ struct SymbolTable {
     ExpressionPtr low;
     ExpressionPtr high;
     ExpressionPtr where;
+    ExpressionPtr order_key;
     ExpressionPtr prefer;
     ExpressionPtr gaps;
     Order sort{};

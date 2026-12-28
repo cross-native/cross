@@ -28,11 +28,11 @@ def start(heading):
     return manual.split("### " + heading + "\n")[1].split("```text\n")[1].split("```")[0]
 
 
-def build(profile, fast, extra, zero, prefix="", main_mode=()):
+def build(profile, fast, extra, zero, main_mode=()):
     flags = [cc, "-mprofile=" + profile, "-O2", "-c", "-fcheck-machine-writes"]
     call(*flags, *main_mode, f'-DEXTRA="{extra}"', f'-DZERO="{zero}"',
-         src / "main.x", "-o", prefix + "main.o")
-    call(*flags, "-marm", f'-DFAST="{fast}"', src / "fast.x", "-o", prefix + "fast.o")
+         src / "main.x", "-o", "main.o")
+    call(*flags, "-marm", f'-DFAST="{fast}"', src / "fast.x", "-o", "fast.o")
 
 
 def expected():

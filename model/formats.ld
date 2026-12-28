@@ -368,3 +368,52 @@ format nds() {
                    end7 <= 0x100000 ? 3 : end7 <= 0x200000 ? 4 : end7 <= 0x400000 ? 5 : 6);
     pad(0x20000 << capacity, 255);
 }
+
+// The loader walks two streams per segment, each starting at word zero.
+format 3dsx() {
+    assert(image.machine == 40, "3DSX requires ARM input");
+    assert(image.entry == 0 && image.code.size, "3DSX entry must be the first A32 instruction");
+    sections parts [[from(image)]];
+    records(parts) {
+        assert(align <= 4096 && !((address | size) & 4095), "invalid 3DSX page alignment");
+    }
+    assert(image.code.v == 0 && image.rodata.v == image.code.size &&
+           image.data.v == image.rodata.v + image.rodata.size &&
+           image.bss.v == image.data.v + image.data.size && image.v < 0x10000000,
+           "invalid 3DSX segment layout");
+    relocations words [[from(image),
+        sort(2 * ((address >= image.rodata.v) + (address >= image.data.v)) +
+             (relocation == 3 || relocation == 41 || relocation == 42 || relocation == 56))]];
+
+    text("3DSX"); u16le(32); u16le(8); fill(8);
+    u32le(image.code.size); u32le(image.rodata.size);
+    u32le(image.data.size + image.bss.size); u32le(image.bss.size);
+    mark(headers); fill(24);
+    mark(body); sections(image);
+    records(words) {
+        mark(relative, relocation == 3 || relocation == 41 || relocation == 42 || relocation == 56);
+        assert(relative[index] || relocation == 2 || relocation == 38 || relocation == 55,
+               "unsupported 3DSX relocation");
+        assert(!(address & 3) && target <= image.v, "invalid 3DSX address field");
+        mark(segment, (address >= image.rodata.v) + (address >= image.data.v));
+        mark(stream, 2 * segment[index] + relative[index]);
+        mark(base, segment[index] == 2 ? image.data.v : segment[index] ? image.rodata.v : 0);
+        mark(word, (address - base[index]) / 4);
+        // PREL31 uses relative sub-type 1. All positions hold image offsets.
+        patch32le(body + address, target | (relocation == 42 ? 0x10000000 : 0));
+    }
+    records(words) {
+        mark(first, !index || stream[index] != stream[index - 1]);
+        mark(start, first[index] ? .p : start[index - 1]);
+        mark(skip, word[index] - (first[index] ? 0 : word[index - 1] + 1));
+        assert(skip[index] < 0x4000000, "overlapping 3DSX relocations");
+        mark(run, first[index] || skip[index] || !(index % 65535) ? index : run[index - 1]);
+        mark(last, index + 1 == words.count || stream[index + 1] != stream[index]);
+        when(last[index] || word[index + 1] != word[index] + 1 || !((index + 1) % 65535)) {
+            fill32le(skip[run[index]] / 65535, 65535);
+            u16le(skip[run[index]] % 65535);
+            u16le(index - run[index] + 1);
+        }
+        when(last[index]) { patch32le(headers + 4 * stream[index], (.p - start[index]) / 4); }
+    }
+}

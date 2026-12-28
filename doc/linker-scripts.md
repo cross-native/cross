@@ -247,6 +247,13 @@ output cartridge {
 - `fill(COUNT[, BYTE])` repeats a byte. `pad(OFFSET[, BYTE])` fills up to
   an absolute file offset. The fill byte defaults to zero. Use
   `pad(align(.p, N))` to align the file position.
+- In file output, `patch32le(OFFSET, VALUE)` replaces four bytes at a
+  previously emitted offset, leaving the cursor in place.
+  `fill32le(COUNT, VALUE)` writes COUNT copies of one word.
+  Replace `32le` by `8`, `16le`, `16be`, `32be`, `64le` or `64be` for
+  other widths and byte orders. The offset and count must be known at
+  that point. Values follow the integer field rules, with later fields
+  in the same pass overwriting earlier ones.
 - `mark(NAME)` saves the current file offset. `mark(NAME, EXPR)` saves
   the value of EXPR evaluated at that point instead. Inside `records`,
   `mark(end, address + size);` lets the next row read `end[index - 1]`.
@@ -356,8 +363,8 @@ Write this image with `ld -T layout.ld -o packet.bin input.o` or
 
 Declare a format at top level with
 `format NAME(PARAM, PARAM = DEFAULT, ...) { ... }`. Apply it with
-`[[format(NAME, PARAM = EXPR, ...)]]` after the image name. Definitions
-can follow their uses. Give arguments by name in any order. Each parameter
+`[[format(NAME, PARAM = EXPR, ...)]]` after the image name. A format
+name can start with a digit. Definitions can follow their uses. Give arguments by name in any order. Each parameter
 without a default requires an argument. Unknown and duplicate arguments
 are errors. Each image evaluates its arguments and the defaults it needs
 in the layout environment at the end of its body, before the format adds
@@ -376,7 +383,8 @@ image. Parameters, table names and marks are local to the application and
 shadow layout names.
 
 The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance),
-[`nds7` and `nds`](targets.md#nintendo-ds), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
+[`nds7` and `nds`](targets.md#nintendo-ds), [`3dsx`](targets.md#nintendo-3ds),
+`dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.
@@ -431,7 +439,12 @@ run address of the field, `width` is its size in bytes, and `kind` is
 It becomes available when the target is placed.
 
 `relocations NAME;` lists fields retained for a loader, in address order.
-This table is available in file output after relocation. PowerPC reports
+This table is available in file output after relocation. Use `sort(EXPR)`
+to sort the filtered rows by unsigned numeric key, preserving address
+order on ties. ARM reports absolute byte, halfword, word and split-address
+fields, words relative to the program counter and the absolute words in
+GOT slots and veneers. Its absolute words also appear in `fixups`.
+PowerPC reports
 absolute word and split-address fields and PC-relative word and halfword
 fields, including the address parts of generated long branches. `address`
 and `width` describe the field, `relocation` is its ELF type number,

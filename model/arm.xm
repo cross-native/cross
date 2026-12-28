@@ -399,3 +399,9 @@ profile "nds9" {
     default_for = [];
     abi = "x";
 }
+
+profile "n3ds" {
+    inherits = "armv6k-eabi";
+    default_for = [];
+    abi = "x";
+}

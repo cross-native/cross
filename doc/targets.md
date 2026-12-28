@@ -62,10 +62,11 @@ On ARMv7-A, `cc -target armv7-none-eabi -mthumb` selects Thumb-2
 inline instructions. The [assembler](assembly.md#arm-assembly) chooses
 between 16-bit and 32-bit forms. On ARMv4T, ARMv5TE and ARMv6K,
 `-mthumb` selects the original Thumb instruction set (T16). The
-default is `-marm` (A32). The [linker](invoke.md#arm)
+default is `-marm` (A32) except on `gba`. The [linker](invoke.md#arm)
 supports calls in both directions and keeps the state bit in function
 pointers and the entry point.
-Position-independent code and thread-local storage are unavailable.
+Compiler PIC and thread-local storage are unavailable. The
+[3DSX format](#nintendo-3ds) supports relocation at load time.
 
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |
@@ -77,6 +78,7 @@ Position-independent code and thread-local storage are unavailable.
 | `gba` | `arm-none-eabi` | `arm7tdmi` (T16) | `x` |
 | `nds7` | `arm-none-eabi` | `arm7tdmi` | `x` |
 | `nds9` | `armv5te-none-eabi` | `arm946e-s` | `x` |
+| `n3ds` | `armv6k-none-eabi` | `arm11mpcore` with VFPv2 | `x` |
 
 ### ARM options
 
@@ -340,6 +342,66 @@ and jump to their entries. The ARM9 block starts at file offset `0x200`,
 before the retail secure area. There is no encrypted area, boot logo,
 banner or file system. Use direct boot in melonDS. Loaders requiring a
 retail cartridge header or secure area cannot boot this image.
+
+### Nintendo 3DS
+
+Use `-mprofile=n3ds` for ARM11 MPCore, ARMv6K and VFPv2. The default
+calling convention is `x`. For a C interface with floating arguments
+and results in VFP registers, use `[[abi("aapcs_vfp")]]` on both sides
+or select `-mabi=aapcs_vfp` for the unit.
+
+Save this entry as `start.s`. It reserves a private 16 KiB stack and
+calls `global u32 run()`. It assumes a homebrew loader that enters
+at the start of code in A32 with VFP available. It does not initialize
+system services.
+
+```text
+        .section .init,"ax",%progbits
+        .arm
+        .global _start
+_start:
+        ldr sp, =stack_end
+        bl run
+halt:   b halt
+        .ltorg
+        .section .bss.stack,"aw",%nobits
+        .balign 8
+        .space 16384
+stack_end:
+```
+
+```sh
+as -mprofile=n3ds start.s -o start.o
+cc -mprofile=n3ds -O2 -c main.x -o main.o
+ld --oformat=3dsx start.o main.o -o main.3dsx
+```
+
+The `model/3dsx.ld` layout links at zero. The three segments (code,
+read-only data and writable data) occupy consecutive 4096-byte pages.
+The data size includes the zero-filled BSS tail omitted from the file.
+Each segment has two relocation streams, absolute and relative. Each
+pair of 16-bit counts skips words and then patches words. The file
+holds target offsets, with subtype 1 in the high nibble for a 31-bit
+relative field. The loader translates the offset to a pointer and, for
+relative words, subtracts the relocated field address. Instruction
+branches within the image stay PC-relative. The executable can move
+at load time without compiler PIC. Use aligned word literals for
+addresses. Split absolute instruction fields and narrow pointers are
+unsupported. There is no extended header, icon or file system.
+
+### Image format operations
+
+See [linker scripts](linker-scripts.md#containers-and-record-outputs)
+for the image language. A format can use `when(EXPR) { note("message"); }`
+to report an omitted input, and `checksum(crc16_modbus, BEGIN, END)`
+for a reflected 16-bit CRC. A format name may start with a digit.
+
+For a relocation directory, use `sort(EXPR)` on a `relocations` table
+to order fields by a numeric key, keeping address order within each key.
+Use `patch32le(OFFSET, VALUE)` to replace a word in bytes already emitted
+without advancing the file position, and `fill32le(COUNT, VALUE)` to
+write a repeated word. The [shipped definitions](../model/formats.ld)
+show how to fill in header counts and emit long skips.
 
 ## Object formats
 

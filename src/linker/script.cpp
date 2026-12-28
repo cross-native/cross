@@ -81,7 +81,7 @@ public:
                 const auto name = symbol_name();
                 if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output" ||
                                     name == "format" || name == "sections" || name == "fixups" || name == "relocations")) {
-                    if (image_name_start(peek())) {
+                    if (identifier_start(peek(), name == "format")) {
                         image_ = true;
                         if (!script_.images) script_.images = location(start);
                         break;
@@ -1420,10 +1420,14 @@ private:
 
     // Expressions, with C precedence.
 
-    std::string image_identifier() {
+    static bool identifier_start(char c, bool format) {
+        return image_name_start(c) || (format && std::isdigit(static_cast<unsigned char>(c)));
+    }
+
+    std::string image_identifier(bool format = false) {
         skip();
         const auto start = pos_;
-        if (pos_ < text_.size() && image_name_start(text_[pos_])) {
+        if (pos_ < text_.size() && identifier_start(text_[pos_], format)) {
             ++pos_;
             while (pos_ < text_.size() && symbol_char(text_[pos_]) && text_[pos_] != '.') ++pos_;
         }
@@ -1449,7 +1453,7 @@ private:
 
     bool output_format(Image::Format& format, Image* image = nullptr) {
         if (!expect("(")) return false;
-        const auto name = image_identifier();
+        const auto name = image_identifier(true);
         using F = Image::Format;
         if (name == "binary") format = F::Binary;
         else if (name == "elf") format = F::Elf;
@@ -1600,12 +1604,14 @@ private:
                 } else if (kind == SymbolTable::Kind::Sections && keyword("inputs")) {
                     table.inputs = true;
                 } else if (kind != SymbolTable::Kind::Symbols) {
-                    if (!keyword("where")) { error(pos_, "unknown table attribute"); return false; }
+                    const bool order = kind == SymbolTable::Kind::Relocations && keyword("sort");
+                    if (!order && !keyword("where")) { error(pos_, "unknown table attribute"); return false; }
                     if (!expect("(")) return false;
                     output_expression_ = true;
-                    table.where = expression();
+                    auto& key = order ? table.order_key : table.where;
+                    key = expression();
                     output_expression_ = false;
-                    if (!table.where || !expect(")")) return false;
+                    if (!key || !expect(")")) return false;
                 } else if (keyword("inputs")) table.inputs = true;
                 else if (keyword("undefined")) table.undefined = true;
                 else if (keyword("defined")) table.undefined = false;
@@ -1709,9 +1715,15 @@ private:
             else if (op == "assert") { emit.kind = Kind::Assert; min = max = 2; }
             else {
                 constexpr std::array names{"u8", "u16le", "u16be", "u32le", "u32be", "u64le", "u64be"};
-                const auto it = std::ranges::find(names, op);
-                if (it == names.end()) { error(start, "unknown output statement '" + op + "'"); return false; }
                 emit.kind = Kind::Integer;
+                std::string field = op;
+                if (op.starts_with("patch") || op.starts_with("fill")) {
+                    emit.kind = op.starts_with("patch") ? Kind::Patch : Kind::Repeat;
+                    field = "u" + op.substr(emit.kind == Kind::Patch ? 5 : 4);
+                    min = max = 2;
+                }
+                const auto it = std::ranges::find(names, field);
+                if (it == names.end()) { error(start, "unknown output statement '" + op + "'"); return false; }
                 emit.width = 1U << ((it - names.begin() + 1) / 2);
                 emit.big_endian = op.ends_with("be");
             }
@@ -1754,7 +1766,7 @@ private:
     bool declaration(std::string_view name) {
         const auto start = pos_;
         if (!keyword(name)) return false;
-        if (image_name_start(peek())) return true;
+        if (identifier_start(peek(), name == "format")) return true;
         pos_ = start;
         return false;
     }
@@ -1807,7 +1819,7 @@ private:
         auto& format = script_.formats.emplace_back();
         format.replaces = replace;
         format.location = location(start);
-        format.name = image_identifier();
+        format.name = image_identifier(true);
         const auto replaces = [&] {
             if (!consume("[[")) return true;
             if (format.replaces || !keyword("replaces")) {

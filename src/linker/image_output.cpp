@@ -80,6 +80,7 @@ struct Link::OutputState {
         unsigned type{};
         const OutputSection* section{};
         const Fixup* fixup{};
+        std::uint64_t order{};
         bool later{};
         const InputSection* input{};
 
@@ -107,6 +108,8 @@ struct Link::OutputState {
         bool big_endian;
         Cursor cursor;
         Placement::Item* native{};
+        std::size_t count{1};
+        std::size_t offset{cursor.offset};
     };
 
     explicit OutputState(Link& output) : link(output) {}
@@ -469,11 +472,20 @@ struct Link::OutputState {
                 if (!include) return false;
                 if (!include->value) continue;
             }
+            if (table.order_key) {
+                cursor.candidate = &row;
+                cursor.index = filtered.size();
+                const auto key = eval(*table.order_key);
+                cursor.candidate = nullptr;
+                if (!key) return false;
+                row.order = key->value;
+            }
             if (row.later)
                 return fail(table.location, "table '" + table.name + "' includes later section '" +
                                             row.section->name + "'");
             filtered.push_back(std::move(row));
         }
+        if (table.order_key) std::ranges::stable_sort(filtered, {}, &Row::order);
         tables.emplace(table.name, std::move(filtered));
         return true;
     }
@@ -878,6 +890,24 @@ struct Link::OutputState {
                 if (!grow(emit.width, 0, emit.location)) return false;
                 continue;
             }
+            if (emit.kind == Kind::Patch || emit.kind == Kind::Repeat) {
+                if (container) return fail(emit.location, "field patches and repeats require file output");
+                const auto arg = eval(*emit.args.front());
+                if (!arg) return false;
+                Patch patch{emit.args.back().get(), emit.width, emit.big_endian, cursor};
+                if (emit.kind == Kind::Patch) {
+                    if (arg->value > position || position - arg->value < emit.width)
+                        return fail(emit.location, "patch is outside the preceding output");
+                    patch.offset = arg->value;
+                } else {
+                    if (arg->value > bytes.max_size() / emit.width)
+                        return fail(emit.location, "output size overflows");
+                    patch.count = arg->value;
+                    if (!grow(patch.count * emit.width, 0, emit.location)) return false;
+                }
+                if (patch.count) patches.push_back(patch);
+                continue;
+            }
             if (emit.kind == Kind::Mark) {
                 auto address = base() + position;
                 if (!emit.args.empty()) {
@@ -983,9 +1013,12 @@ struct Link::OutputState {
                 if (patch.native) patch.native->value = value->value;
                 else if (bits != 64 && value->value >> bits != 0)
                     return fail(expr.location, "integer does not fit in output field");
-                for (unsigned i = 0; i < patch.width; ++i) {
-                    const auto shift = (patch.big_endian ? patch.width - 1 - i : i) * 8U;
-                    bytes[cursor.offset + i] = static_cast<std::uint8_t>(value->value >> shift);
+                auto offset = patch.offset;
+                for (std::size_t repeat = 0; repeat < patch.count; ++repeat) {
+                    for (unsigned i = 0; i < patch.width; ++i) {
+                        const auto shift = (patch.big_endian ? patch.width - 1 - i : i) * 8U;
+                        bytes[offset++] = static_cast<std::uint8_t>(value->value >> shift);
+                    }
                 }
             }
         }

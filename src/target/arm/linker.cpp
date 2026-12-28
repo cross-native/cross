@@ -535,7 +535,11 @@ bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker
 void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) {
     for (auto& [id, slot] : slots_) {
         auto sym = context(*slot.input)->symbol(slot.index);
-        write_word(std::span(got_->data).subspan(slot.offset, 4), static_cast<std::uint32_t>(sym.value));
+        const auto pointer = static_cast<std::uint32_t>(sym.value);
+        write_word(std::span(got_->data).subspan(slot.offset, 4), pointer);
+        auto view = context(*got_);
+        view->absolute(slot.offset, 4, sym, pointer);
+        view->retain(slot.offset, 4, Abs32, sym, pointer);
     }
     for (auto& stub : groups_.stubs) {
         if (!stub->section) continue;
@@ -551,6 +555,10 @@ void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::Cont
             const auto symbol = context(*veneer.caller)->symbol(rel.symbol.value);
             const auto dest = destination(*veneer.caller, rel, static_cast<std::uint32_t>(symbol.value));
             const auto pointer = dest.address | unsigned(dest.thumb);
+            const auto literal = veneer.offset + (thumb_branch(rel.type) ? (thumb2_ ? 4 : 12) : 8);
+            auto view = context(*stub->section);
+            view->absolute(literal, 4, symbol, pointer);
+            view->retain(literal, 4, Abs32, symbol, pointer);
             if (thumb_branch(rel.type)) {
                 if (thumb2_) {
                     // LDR.W PC, [PC] loads both address and state.
@@ -626,6 +634,13 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
             if (!insert(type, delta, field, thumb2_)) error("ARM branch displacement out of range");
             continue;
         }
+        if (type == Abs32 || type == Abs32NoI || type == Target1)
+            context.absolute(rel.offset, 4, symbol, type == Abs32NoI ? sa : sa | t);
+        if (type == Abs32 || type == Abs32NoI || type == Target1 || type == Rel32 || type == Rel32NoI ||
+            type == Target2 || type == Prel31 || type == Abs16 || type == Abs8 || type == Movw || type == Movt ||
+            type == ThumbMovw || type == ThumbMovt)
+            context.retain(rel.offset, width(type), type, symbol,
+                           type == Abs32NoI || type == Rel32NoI ? sa : sa | t);
         std::int64_t value{};
         switch (type) {
         case Abs32:
