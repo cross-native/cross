@@ -22591,9 +22591,10 @@ private:
             native::erase_implicit_defs(current_);
             return;
         }
-        const auto implicit = native::place_implicit_defs(current_, phi_instruction);
+        // The expansion checks still need the start of each undefined
+        // input's live range. Drop the markers after the last check.
+        native::place_implicit_defs(current_, phi_instruction);
         allocate_values();
-        if (implicit) native::erase_implicit_defs(current_);
     }
 
     void share_temporary_homes() {
@@ -29890,6 +29891,7 @@ private:
             audit.enter(block);
             for (auto& op : block.instructions) {
                 audit.step(code);
+                if (op.kind == machine::InstructionKind::ImplicitDef) continue;
                 if (op.opcode == Opcode::Patch) {
                     const bool first = op.patch && selected_patch_cells_.insert(op.patch->identity).second;
                     SimdSelection(function, subtarget_, options_, homes, op, code).patch_cell(first, diagnostics_);

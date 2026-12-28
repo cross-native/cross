@@ -19328,6 +19328,12 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
+    add_test(NAME cross_x86_64_undefined_after_call
+        COMMAND $<TARGET_FILE:cross_cc> -target x86_64-unknown-linux-gnu -mabi=sysv_abi
+            -O2 -fcheck-machine-writes -c "${CMAKE_SOURCE_DIR}/test/backend/machine/undefined_after_call.x"
+            -o "${CMAKE_CURRENT_BINARY_DIR}/x86-64-undefined-after-call.o")
+    set_tests_properties(cross_x86_64_undefined_after_call PROPERTIES
+        LABELS "check.compile;arch.x86_64;backend.native;feature.register_allocation;opt.O2")
     foreach(level O0 O2)
         foreach(abi ms_abi x)
             set(scratch_flags -${level} -mabi=${abi} "-DHOST_ABI=\"${scratch_host_abi}\"")
