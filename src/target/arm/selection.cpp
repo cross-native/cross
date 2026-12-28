@@ -240,7 +240,14 @@ private:
         return extend(from, bits, sign, width);
     }
     Register low_bits(Register from, unsigned kept, unsigned bits) override { return extend(from, kept, false, bits); }
-    Register promoted(mir::ValueId id, bool sign) { return extend(reg(id), bits_of(id), sign); }
+    Register promoted(mir::ValueId id, bool sign) {
+        // Boolean writes a complete zero or one even for a narrow MIR result.
+        const auto& v = value(id);
+        if (!sign && ((v.kind == mir::ValueKind::Binary && mir::is_comparison(v.binary)) ||
+                      (v.kind == mir::ValueKind::Unary && v.unary == mir::UnaryOperation::IsZero)))
+            return reg(id);
+        return extend(reg(id), bits_of(id), sign);
+    }
     void bitwise(B op, Register to, Register a, Register b) override {
         define(op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Orr : Op::Eor, to, {a, b});
     }
@@ -436,6 +443,18 @@ private:
         const bool fused = fused_.contains(id.value);
         if (fused && value(id).kind == mir::ValueKind::Binary) return compare(value(id));
         const auto from = promoted(fused ? value(id).operands[0] : id, false);
+        // Several selects can read one condition, including the two
+        // words of a pair. A32 and T32 can keep the flags between them.
+        if (!encoding.t16 && options_.compare_select_fusion && from.kind == machine::RegisterKind::Virtual) {
+            const auto& code = block_->instructions;
+            for (auto n = code.size(); n && code.size() - n < 16; --n) {
+                const auto& i = code[n - 1];
+                if (i.opcode == Op::Boolean && i.defs.front() == from)
+                    return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands.back()).value) ^ fused;
+                if (i.kind == machine::InstructionKind::Call || i.opcode == Op::Builtin ||
+                    !i.clobbers.empty() || std::ranges::find(i.defs, hard(apsr)) != i.defs.end()) break;
+            }
+        }
         define(Op::Tst, hard(apsr), {from, from});
         return fused ? Eq : Ne;
     }

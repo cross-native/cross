@@ -43,6 +43,13 @@
     return ((u32)x[0] << 16) | x[1];
 }
 
+[[noinline]] global u32 ranked(u32 a, u32 b, u32 x, u32 y) {
+    bool lower = a < b;
+    u32 first = lower ? x : y;
+    u32 last = lower ? b : a;
+    return first + last + (u32)lower;
+}
+
 global u16 halves[2] = {0x8777, 0x4321};
 global volatile u32 input = 0x12345678u32;
 global i32 test_main() {
@@ -59,5 +66,6 @@ global i32 test_main() {
     if (preserve(x, 0xff) != 0xe8000000u32 || cross_byte(x) != 2) return 10;
     if (pack(halves) != 0x87774321u32) return 11;
     if (repeated(x, 5) != 0xb3f7d89du32) return 12;
+    if (ranked(x, x+1, 3, 9) != x+5 || ranked(x, x, 3, 9) != x+9) return 13;
     return different(x, x) != 2 || different(x, 0) != 17;
 }

@@ -63,6 +63,10 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                                     ("clear", "bic", "lsr #11")):
                 assert any("\t" + op + " " in row and "," + shift in row for row in body_of(name).splitlines()), name
             assert "\tcmn " in body_of("negative") and "\tteq " in body_of("different")
+            # Both selects and the returned bit can use one comparison.
+            ranked = body_of("ranked")
+            assert ranked.count("\tcmp ") == 1 and "\ttst " not in ranked
+            assert "\tand " not in ranked and "\tuxtb " not in ranked
             assert "\tmov " in body_of("small") and "\tmvn " in body_of("minus")
             assert "\tldr " in body_of("repeated") and "\tmovt " not in body_of("repeated")
             for name, op in (("wide", "movt"), ("half", "movw"), ("extract", "ubfx"),
