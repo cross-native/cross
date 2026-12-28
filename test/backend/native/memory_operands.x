@@ -46,6 +46,20 @@ struct record {
     return mask + 1u32;
 }
 
+[[noinline]] global void combine_bytes(u8 *outp, u8 *a, u8 *b, iptr i) {
+    outp[i] = (u8)((a[i] + b[i]) & 255);
+}
+
+[[noinline]] global void combine_words(u16 *outp, u16 *a, u16 *b) {
+    *outp = (u16)(*a + *b);
+}
+
+[[noinline]] global u32 keep_sum(u8 *outp, u8 *a, u8 *b) {
+    u32 sum = (u32)*a + *b;
+    *outp = (u8)sum;
+    return sum;
+}
+
 global u32 memory_operands_entry() {
     struct record r;
     r.count = 6u32;
@@ -61,5 +75,13 @@ global u32 memory_operands_entry() {
     if (wide_or(&r, 0x10u64) != 0x100000017u64) return 5u32;
     if (before_store(&r, 9u32) != 15u32 || r.count != 9u32) return 6u32;
     if (aliased(&r, &r.mask) != 0xf0f1u32 || r.mask != 7u32) return 7u32;
+    u8 x[2] = {3, 255}, y[2] = {4, 7};
+    combine_bytes(x, x, y, 1);
+    if (x[1] != 6 || x[0] != 3) return 8u32;
+    u16 p = 65535, q = 2;
+    combine_words(&q, &p, &q);
+    if (q != 1) return 9u32;
+    x[1] = 255;
+    if (keep_sum(&y[1], &x[1], &y[1]) != 262 || y[1] != 6) return 10u32;
     return 0u32;
 }
