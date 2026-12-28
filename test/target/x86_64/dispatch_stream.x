@@ -61,7 +61,27 @@ global void duplicate(Tagged *slots) {
     slots[1] = slots[0];
 }
 
+// The second handler is entered by both dispatch and fallthrough.
+[[noinline, runtime_only]]
+global u32 mixed(const u8 *pc, u32 *sp) {
+    static const label map[4] = {done, twice, add, push};
+    goto map[*pc++ & 3];
+twice:
+    sp[-1] *= 2;
+add:
+    sp[-1] += *pc++;
+    goto map[*pc++ & 3];
+push:
+    *sp++ = *pc++;
+    goto map[*pc++ & 3];
+done:
+    return sp[-1];
+}
+
 global u32 test_main() {
+    u8 bytes[7] = {3, 4, 1, 6, 2, 3, 0};
+    u32 output[1];
+    if (mixed(bytes, output) != 17 || output[0] != 17) return 3;
     Tagged slots[2];
     slots[0].value.word = 0xf123456789abcdefu64;
     slots[0].kind = 27;

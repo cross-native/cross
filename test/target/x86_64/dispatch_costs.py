@@ -134,6 +134,9 @@ fixture = source.with_name("dispatch_stream.x")
 for extra in ([], ["-ffixed-r12", "-ffixed-r13", "-ffixed-r14"]):
     command = [*args, "-O3", *extra]
     asm = subprocess.check_output([*command, "-S", fixture, "-o", "-"], text=True)
+    # A fallthrough into a dispatch target must allow both updated
+    # pointers to live in registers across the indirect jump.
+    assert "(%rsp)" not in body("mixed"), body("mixed")
     # Two nested points can still travel as one packed value.
     assert "%xmm" in body("copy_bounds"), body("copy_bounds")
     # Tail padding does not turn a byte field into a word store.

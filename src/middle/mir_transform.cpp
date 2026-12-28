@@ -2669,7 +2669,7 @@ static bool merge_dispatch_tails(ManagedFunction& f, const hir::Module& module,
 // indirect edges cannot run different phi copies. Join the dispatches while
 // locals still have cells. Promotion can then put copies on the direct edges.
 bool join_indirect_branches(ManagedFunction& function, const hir::Module& module,
-                            const CompilerOptions& options) {
+                            const Subtarget& subtarget, const CompilerOptions& options) {
     if (function.labels.empty() || module.function(function.source).naked ||
         std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
             return label.external || module.label(label.label).is_global;
@@ -2684,14 +2684,22 @@ bool join_indirect_branches(ManagedFunction& function, const hir::Module& module
     if (targets.empty() || std::ranges::any_of(branches, [&](auto id) {
             return function.blocks[id.value].terminator.successors != targets;
         })) return false;
+    bool mixed = false;
     for (const auto id : targets) {
         const auto& target = function.blocks[id.value];
-        if (id == function.entry || target.predecessors.size() != branches.size() ||
+        mixed |= target.predecessors.size() != branches.size();
+        if (id == function.entry ||
             std::ranges::any_of(target.values, [&](ValueId v) {
                 return function.values[v.value].kind == ValueKind::Phi;
             })) return false;
     }
-    if (options.tree_tail_merge) {
+    // A direct edge (including fallthrough between handlers) can bring
+    // another value to a target. Give the label its own entry below, so
+    // promotion can place the copies after the indirect jump. Only pay
+    // for extra entries where the backend can duplicate the dispatch.
+    if (mixed && (options.optimize_for != OptimizationGoal::Speed ||
+                  !subtarget.per_site_indirect_prediction())) return false;
+    if (!mixed && options.tree_tail_merge) {
         if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);
         if (merge_dispatch_tails(function, module, branches)) return true;
     }
@@ -2721,14 +2729,32 @@ bool join_indirect_branches(ManagedFunction& function, const hir::Module& module
         term.value.reset();
         term.successors = {join.id};
     }
+    const auto dispatch = join.id;
     for (const auto id : join.terminator.successors) {
         auto& target = function.blocks[id.value];
-        target.predecessors = {join.id};
-        function.effects[target.effect.value].incoming = {{join.id, effect.id}};
+        auto& incoming = function.effects[target.effect.value].incoming;
+        if (target.predecessors.size() == branches.size()) {
+            target.predecessors = {dispatch};
+            incoming = {{dispatch, effect.id}};
+            continue;
+        }
+        const auto redirected = [&](BlockId pred) {
+            const auto& term = function.blocks[pred.value].terminator;
+            return term.kind == TerminatorKind::Branch && term.successors.front() == dispatch;
+        };
+        std::erase_if(target.predecessors, redirected);
+        std::erase_if(incoming, [&](auto edge) { return redirected(edge.predecessor); });
+        target.predecessors.push_back(dispatch);
+        incoming.push_back({dispatch, effect.id});
     }
     function.blocks.push_back(std::move(join));
     function.effects.push_back(std::move(effect));
     function.values.push_back(std::move(address));
+    if (mixed) for (auto& label : function.labels) {
+        const auto& preds = function.blocks[label.block.value].predecessors;
+        if (preds.size() > 1 && std::ranges::find(preds, dispatch) != preds.end())
+            label.block = insert_edge_block(function, dispatch, label.block);
+    }
     return true;
 }
 

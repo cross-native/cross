@@ -41352,7 +41352,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         FunctionPassManager promotion(options);
         if (options.register_allocation && options.tree_copy_prop)
             promotion.add(PassId::TailMerging, [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return join_indirect_branches(function, hir_context, options)
+                return join_indirect_branches(function, hir_context, subtarget, options)
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
         promotion.add(
