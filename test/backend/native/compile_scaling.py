@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Count the host instructions of cc with QEMU's insn plugin."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,13 @@ def copies(n):
 def locals_taken(n):
     body = "".join(f"u32 t{i} = x; touch(&t{i}); x ^= t{i};\n" for i in range(n))
     return "global void touch(u32 *);\nglobal u32 calls(u32 x) {\n" + body + "return x;\n}\n"
+
+
+def destructive_updates(n):
+    # All XORs can issue together. Each can overwrite the common operand
+    # once all the other readers have issued.
+    body = "".join(f"x = x * 31u32 + (a ^ {i + 1}u32);\n" for i in range(n))
+    return "global u32 updates(u32 a, u32 x) {\n" + body + "return x;\n}\n"
 
 
 def checksum(n):
@@ -51,7 +59,8 @@ def dispatch(n):
             f"goto table[*code++ % {n + 1}u32];\n" + body + "done: return a + b + c;\n}\n")
 
 
-def main(cc, arch):
+def main(cc, *args):
+    *cases, arch = args
     qemu = shutil.which("qemu-x86_64")
     if not qemu:
         return 77
@@ -68,6 +77,9 @@ def main(cc, arch):
         "aarch64": (["aarch64-unknown-linux-gnu"], copies, 2.3),
         "x86_64": (["x86_64-unknown-linux-gnu"], locals_taken, 2.8),
     }[arch]
+    if cases == ["schedule"]:
+        check(qemu, plugin, cc, target, destructive_updates, 48, 2.5, jobs=3)
+        return 0
     check(qemu, plugin, cc, target, generate, 512, limit)
     if arch == "mips":
         # The loads are ready together, unlike the operations of a chain.
@@ -77,9 +89,8 @@ def main(cc, arch):
     return 0
 
 
-def check(qemu, plugin, cc, target, generate, size, limit, level="-O2"):
-    counts = []
-    for n in (size, 2 * size, 4 * size):
+def check(qemu, plugin, cc, target, generate, size, limit, level="-O2", jobs=1):
+    def count(n):
         source = Path(f"{generate.__name__}-{n}.x")
         source.write_text(generate(n))
         run = subprocess.run([qemu, "-plugin", str(plugin) + ",inline=true", "-d", "plugin",
@@ -88,8 +99,11 @@ def check(qemu, plugin, cc, target, generate, size, limit, level="-O2"):
         match = re.search(r"total insns: (\d+)", run.stderr)
         if run.returncode or not match:
             sys.exit(run.stderr)
-        counts.append(int(match[1]))
-        print(source, counts[-1], flush=True)
+        print(source, match[1], flush=True)
+        return int(match[1])
+
+    with ThreadPoolExecutor(jobs) as pool:
+        counts = list(pool.map(count, (size, 2 * size, 4 * size)))
     # Compare increments, so that the fixed cost of a compilation does not
     # count. Twice as many added statements cost twice as much when linear.
     growth = (counts[2] - counts[1]) / (counts[1] - counts[0])

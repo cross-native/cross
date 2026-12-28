@@ -51,6 +51,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <queue>
 #include <ranges>
 #include <set>
 #include <sstream>
@@ -19237,10 +19238,14 @@ private:
         return std::nullopt;
     }
 
+    struct RegionReads {
+        std::size_t uses{}, readers{}, reader_xor{};
+    };
+
     void schedule_region(std::vector<machine::Instruction>& instructions,
                          std::size_t begin, std::size_t end,
                          machine::BlockId owner, const native::LiveSet& live_out,
-                         bool favor_integer_copy) {
+                         bool favor_integer_copy, std::vector<RegionReads>& reads) {
         const auto count = end - begin;
         if (count < 2) return;
         std::unordered_map<std::uint32_t, std::uint32_t>
@@ -19296,26 +19301,42 @@ private:
         }
         std::unordered_map<std::uint32_t, std::size_t> definition;
         for (std::size_t index = 0; index < count; ++index) {
+            for (const auto& reg : instructions[begin + index].uses)
+                if (reg.kind == machine::RegisterKind::Virtual) reads[reg.id] = {};
             for (const auto& reg : instructions[begin + index].defs) {
                 if (reg.kind == machine::RegisterKind::Virtual) {
+                    reads[reg.id] = {};
                     definition.emplace(reg.id, index);
                 }
             }
         }
         std::vector<std::vector<std::size_t>> successors(count);
         std::vector<std::size_t> indegree(count);
-        std::vector<std::size_t> remaining_uses(
-            current_.virtual_registers.size());
+        // Pressure changes on the last reading instruction, but a copy
+        // bonus requires a single operand. Count repeated inputs both ways.
+        const auto each_input = [&](std::size_t index, auto visit) {
+            const auto& uses = instructions[begin + index].uses;
+            for (std::size_t i = 0; i < uses.size(); ++i) {
+                const auto reg = uses[i];
+                if (reg.kind != machine::RegisterKind::Virtual) continue;
+                const bool first = std::ranges::none_of(std::span(uses).first(i),
+                    [&](machine::Register other) {
+                        return other.kind == reg.kind && other.id == reg.id;
+                    });
+                visit(reg, reads[reg.id], first);
+            }
+        };
         for (std::size_t index = 0; index < count; ++index) {
             std::unordered_set<std::size_t> dependencies;
-            for (const auto& reg : instructions[begin + index].uses) {
-                if (reg.kind != machine::RegisterKind::Virtual) continue;
-                if (reg.id < remaining_uses.size()) ++remaining_uses[reg.id];
+            each_input(index, [&](machine::Register reg, RegionReads& input, bool first) {
+                ++input.uses;
+                if (!first) return;
+                ++input.readers;
+                input.reader_xor ^= index;
                 const auto found = definition.find(reg.id);
-                if (found != definition.end() && found->second != index) {
+                if (found != definition.end() && found->second != index)
                     dependencies.insert(found->second);
-                }
-            }
+            });
             indegree[index] = dependencies.size();
             for (const auto dependency : dependencies) {
                 successors[dependency].push_back(index);
@@ -19479,28 +19500,30 @@ private:
             }
         }
 
-        std::vector<bool> emitted(count);
         std::vector<std::size_t> order;
         order.reserve(count);
-        // Whether instruction LATER depends on EARLIER, through the
-        // dependency edges, with EARLIER's dependents found once.
-        std::vector<std::vector<bool>> dependents(count);
-        const auto depends_on = [&](std::size_t later, std::size_t earlier) {
-            auto& reached = dependents[earlier];
-            if (reached.empty()) {
-                reached.assign(count, false);
-                std::vector<std::size_t> pending(successors[earlier].begin(),
-                                                 successors[earlier].end());
-                while (!pending.empty()) {
-                    const auto next = pending.back();
-                    pending.pop_back();
-                    if (reached[next]) continue;
-                    reached[next] = true;
-                    pending.insert(pending.end(), successors[next].begin(),
-                                   successors[next].end());
+        // A dependent cannot have issued yet. Walk only successors and
+        // remember subgraphs already proved free of this source.
+        std::vector<std::optional<machine::Register>> absent(count);
+        std::vector<std::size_t> visited(count);
+        std::size_t search{};
+        std::vector<std::size_t> pending;
+        const auto dependent_read = [&](std::size_t index, machine::Register source) {
+            ++search;
+            pending.clear();
+            pending.push_back(index);
+            for (std::size_t i = 0; i < pending.size(); ++i) {
+                for (const auto next : successors[pending[i]]) {
+                    if (visited[next] == search || absent[next] == source) continue;
+                    visited[next] = search;
+                    const auto& uses = instructions[begin + next].uses;
+                    if (std::ranges::find(uses, source) != uses.end()) return true;
+                    pending.push_back(next);
                 }
             }
-            return static_cast<bool>(reached[later]);
+            for (const auto node : pending)
+                if (node != index) absent[node] = source;
+            return false;
         };
         const bool compact_schedule =
             options_.optimize_for == OptimizationGoal::Size ||
@@ -19556,136 +19579,143 @@ private:
             record_peak();
             if (i - 1 != begin) excess_budget += excess();
         }
-        const auto projected_pressure = [&](const machine::Instruction& candidate) {
-            auto next = pressure;
-            for (std::size_t i = 0; i < candidate.uses.size(); ++i) {
-                const auto reg = candidate.uses[i];
-                const auto bank = scheduling_bank(reg);
-                if (!bank || live_out.contains(reg.id)) continue;
-                const auto same_value = [reg](machine::Register use) {
-                    return use.kind == machine::RegisterKind::Virtual && use.id == reg.id;
-                };
-                const auto earlier = std::span(candidate.uses).first(i);
-                if (std::ranges::none_of(earlier, same_value) &&
-                    std::cmp_equal(remaining_uses[reg.id], std::ranges::count_if(candidate.uses, same_value)))
-                    --next[*bank];
-            }
+        // Nodes with equal pressure changes and copy discounts keep the
+        // same order at any pressure. Only compare their queue heads.
+        using Delta = std::array<int, 2>;
+        struct Ready {
+            Delta delta;
+            std::optional<unsigned> discount;
+            // Higher score, then earlier original position. A new entry
+            // supersedes the old one when an input becomes a last use.
+            std::priority_queue<std::tuple<int, std::size_t, unsigned>> nodes;
+        };
+        std::vector<Ready> ready;
+        std::vector<unsigned> revision(count);
+        const auto enqueue = [&](std::size_t index) {
+            const auto& candidate = instructions[begin + index];
+            Delta delta{};
+            each_input(index, [&](machine::Register reg, const RegionReads& input, bool first) {
+                if (first && input.readers == 1 && !live_out.contains(reg.id))
+                    if (const auto bank = scheduling_bank(reg)) --delta[*bank];
+            });
             for (const auto reg : candidate.defs) {
                 if (const auto bank = scheduling_bank(reg); bank &&
-                    (live_out.contains(reg.id) || remaining_uses[reg.id] != 0))
-                    ++next[*bank];
+                    (live_out.contains(reg.id) || reads[reg.id].uses))
+                    ++delta[*bank];
             }
-            return next;
+            std::optional<unsigned> discount;
+            // Advance the longest remaining dependency chain, then use
+            // last-use pressure as the tie breaker.  This is deliberately
+            // a target-local heuristic: Machine IR itself carries no
+            // architecture latency table.
+            int score = static_cast<int>(
+                            critical_height[index] *
+                            (compact_schedule ? 2U : 8U)) -
+                        static_cast<int>(candidate.defs.size()) *
+                            (compact_schedule ? 2 : 1);
+            const auto candidate_base =
+                binary_base_opcode(candidate.opcode);
+            const bool destructive_update =
+                candidate.opcode == Opcode::Neg ||
+                candidate.opcode == Opcode::Not ||
+                candidate_base == Opcode::Add ||
+                candidate_base == Opcode::Sub ||
+                candidate_base == Opcode::Mul ||
+                candidate_base == Opcode::And ||
+                candidate_base == Opcode::Or ||
+                candidate_base == Opcode::Xor ||
+                candidate_base == Opcode::Shl ||
+                candidate_base == Opcode::ShrS ||
+                candidate_base == Opcode::ShrU ||
+                candidate_base == Opcode::Rotl ||
+                candidate_base == Opcode::Rotr;
+            if (compact_schedule && destructive_update &&
+                !candidate.defs.empty() && !candidate.uses.empty()) {
+                const auto source = candidate.uses.front();
+                if (source.kind == machine::RegisterKind::Virtual &&
+                    source.id < reads.size() &&
+                    reads[source.id].uses > 1) {
+                    // Keep the old value alive only until its other uses
+                    // have run.  The update can then coalesce with that
+                    // source instead of needing a temporary register and
+                    // an extra move in a two-address instruction set.
+                    score -= 32;
+                }
+            }
+            if (!compact_schedule) {
+                // Overwriting a source that later operations of the
+                // region still read costs a copy, which running them
+                // first avoids unless one of them needs this result.
+                bool reusable_now = false;
+                bool reusable_later = false;
+                for (const auto& source : overwritten_sources(candidate)) {
+                    if (!dies_in_region(source)) continue;
+                    if (reads[source.id].uses <= 1) {
+                        reusable_now = true;
+                        continue;
+                    }
+                    reusable_later |= !dependent_read(index, source);
+                }
+                // Saving a destructive copy is secondary to releasing
+                // a register when this bank has reached its capacity.
+                const auto bank = candidate.defs.empty() ? std::nullopt
+                    : scheduling_bank(candidate.defs.front());
+                if (reusable_later && !reusable_now) {
+                    score -= 32;
+                    if (bank && delta[*bank] <= 0) discount = *bank;
+                }
+            }
+            if (prefer_early[index]) score += 64;
+            for (const auto& use : candidate.uses) {
+                if (use.kind == machine::RegisterKind::Virtual &&
+                    use.id < reads.size() &&
+                    reads[use.id].uses == 1 &&
+                    definition.contains(use.id)) {
+                    score += compact_schedule ? 16 : 4;
+                }
+            }
+            if (candidate.opcode == Opcode::Constant ||
+                candidate.opcode == Opcode::LabelAddress ||
+                candidate.opcode == Opcode::StackAddress ||
+                candidate.opcode == Opcode::GlobalAddress) {
+                score -= 2;
+            }
+            auto group = std::ranges::find_if(ready, [&](const Ready& q) {
+                return q.delta == delta && q.discount == discount;
+            });
+            if (group == ready.end()) {
+                ready.push_back({delta, discount, {}});
+                group = std::prev(ready.end());
+            }
+            group->nodes.emplace(score, count - index, ++revision[index]);
         };
-        std::vector<std::size_t> ready;
         for (std::size_t index = 0; index < count; ++index)
-            if (!indegree[index]) ready.push_back(index);
+            if (!indegree[index]) enqueue(index);
         while (order.size() != count) {
             std::optional<std::size_t> best;
             BankPressure best_pressure{};
             int best_score = std::numeric_limits<int>::min();
-            for (const auto index : ready) {
-                const auto& candidate = instructions[begin + index];
-                const auto next_pressure = projected_pressure(candidate);
-                if (next_pressure[0] > limit[0] || next_pressure[1] > limit[1])
-                    continue;
-                // Advance the longest remaining dependency chain, then use
-                // last-use pressure as the tie breaker.  This is deliberately
-                // a target-local heuristic: Machine IR itself carries no
-                // architecture latency table.
-                int score = static_cast<int>(
-                                critical_height[index] *
-                                (compact_schedule ? 2U : 8U)) -
-                            static_cast<int>(candidate.defs.size()) *
-                                (compact_schedule ? 2 : 1);
-                const auto candidate_base =
-                    binary_base_opcode(candidate.opcode);
-                const bool destructive_update =
-                    candidate.opcode == Opcode::Neg ||
-                    candidate.opcode == Opcode::Not ||
-                    candidate_base == Opcode::Add ||
-                    candidate_base == Opcode::Sub ||
-                    candidate_base == Opcode::Mul ||
-                    candidate_base == Opcode::And ||
-                    candidate_base == Opcode::Or ||
-                    candidate_base == Opcode::Xor ||
-                    candidate_base == Opcode::Shl ||
-                    candidate_base == Opcode::ShrS ||
-                    candidate_base == Opcode::ShrU ||
-                    candidate_base == Opcode::Rotl ||
-                    candidate_base == Opcode::Rotr;
-                if (compact_schedule && destructive_update &&
-                    !candidate.defs.empty() && !candidate.uses.empty()) {
-                    const auto source = candidate.uses.front();
-                    if (source.kind == machine::RegisterKind::Virtual &&
-                        source.id < remaining_uses.size() &&
-                        remaining_uses[source.id] > 1) {
-                        // Keep the old value alive only until its other uses
-                        // have run.  The update can then coalesce with that
-                        // source instead of needing a temporary register and
-                        // an extra move in a two-address instruction set.
-                        score -= 32;
-                    }
+            for (auto& [delta, discount, nodes] : ready) {
+                while (!nodes.empty()) {
+                    const auto& [score, position, stamp] = nodes.top();
+                    if (revision[count - position] == stamp) break;
+                    nodes.pop();
                 }
-                if (!compact_schedule) {
-                    // Overwriting a source that later operations of the
-                    // region still read costs a copy, which running them
-                    // first avoids unless one of them needs this result.
-                    bool reusable_now = false;
-                    bool reusable_later = false;
-                    for (const auto& source : overwritten_sources(candidate)) {
-                        if (!dies_in_region(source)) continue;
-                        if (remaining_uses[source.id] <= 1) {
-                            reusable_now = true;
-                            continue;
-                        }
-                        bool independent = true;
-                        for (std::size_t other = 0; other < count && independent;
-                             ++other) {
-                            const auto& reader = instructions[begin + other];
-                            independent = other == index || emitted[other] ||
-                                std::find(reader.uses.begin(), reader.uses.end(),
-                                          source) == reader.uses.end() ||
-                                !depends_on(other, index);
-                        }
-                        reusable_later = reusable_later || independent;
-                    }
-                    // Saving a destructive copy is secondary to releasing
-                    // a register when this bank has reached its capacity.
-                    const auto bank = candidate.defs.empty() ? std::nullopt
-                        : scheduling_bank(candidate.defs.front());
-                    if (reusable_later && !reusable_now) {
-                        if (bank && pressure[*bank] >= ordinary_bank_colors[*bank] &&
-                            next_pressure[*bank] <= pressure[*bank]) {
-                            // At capacity, avoid a copy only to break a tie
-                            // between pressure-neutral schedules.
-                            if (!optimizing_for_size(options_) && (*bank != 0 || favor_integer_copy) &&
-                                next_pressure[*bank] == pressure[*bank])
-                                --score;
-                        } else {
-                            score -= 32;
-                        }
-                    }
+                if (nodes.empty()) continue;
+                const BankPressure next{pressure[0] + static_cast<unsigned>(delta[0]),
+                                        pressure[1] + static_cast<unsigned>(delta[1])};
+                if (next[0] > limit[0] || next[1] > limit[1]) continue;
+                auto [score, position, stamp] = nodes.top();
+                const auto index = count - position;
+                if (discount && pressure[*discount] >= ordinary_bank_colors[*discount]) {
+                    // At capacity a copy only breaks a pressure-neutral tie.
+                    score += 32;
+                    if (!optimizing_for_size(options_) && (*discount != 0 || favor_integer_copy) &&
+                        delta[*discount] == 0) --score;
                 }
-                if (prefer_early[index]) score += 64;
-                for (const auto& use : candidate.uses) {
-                    if (use.kind == machine::RegisterKind::Virtual &&
-                        use.id < remaining_uses.size() &&
-                        remaining_uses[use.id] == 1 &&
-                        definition.contains(use.id)) {
-                        score += compact_schedule ? 16 : 4;
-                    }
-                }
-                if (candidate.opcode == Opcode::Constant ||
-                    candidate.opcode == Opcode::LabelAddress ||
-                    candidate.opcode == Opcode::StackAddress ||
-                    candidate.opcode == Opcode::GlobalAddress) {
-                    score -= 2;
-                }
-                if (!best || score > best_score ||
-                    (score == best_score && index < *best)) {
+                if (!best || score > best_score || (score == best_score && index < *best)) {
                     best = index;
-                    best_pressure = next_pressure;
+                    best_pressure = next;
                     best_score = score;
                 }
             }
@@ -19699,18 +19729,21 @@ private:
                 if (cost > excess_budget) return;
                 excess_budget -= cost;
             }
-            emitted[*best] = true;
+            ++revision[*best];
             order.push_back(*best);
-            for (const auto& use : instructions[begin + *best].uses) {
-                if (use.kind == machine::RegisterKind::Virtual &&
-                    use.id < remaining_uses.size() &&
-                    remaining_uses[use.id] != 0) {
-                    --remaining_uses[use.id];
-                }
-            }
-            std::erase(ready, *best);
+            each_input(*best, [&](machine::Register, RegionReads& input, bool first) {
+                --input.uses;
+                if (!first) return;
+                input.reader_xor ^= *best;
+                --input.readers;
+            });
+            // XOR leaves the identity of the sole remaining reader.
+            each_input(*best, [&](machine::Register, const RegionReads& input, bool first) {
+                if (first && input.readers == 1 && !indegree[input.reader_xor])
+                    enqueue(input.reader_xor);
+            });
             for (const auto successor : successors[*best])
-                if (--indegree[successor] == 0) ready.push_back(successor);
+                if (--indegree[successor] == 0) enqueue(successor);
         }
         bool changed = false;
         for (std::size_t index = 0; index < count; ++index) {
@@ -19805,6 +19838,7 @@ private:
         };
         const auto liveness = native::compute_liveness(
             current_, current_.virtual_registers.size(), identity, phi_instruction);
+        std::vector<RegionReads> region_reads(current_.virtual_registers.size());
         for (auto& block : current_.blocks) {
             block_reads_.clear();
             for (std::size_t index = 0; index < block.instructions.size();
@@ -19846,7 +19880,8 @@ private:
                 });
             for (std::size_t i = 0; i < regions.size(); ++i) {
                 const auto [begin, end] = regions[i];
-                schedule_region(block.instructions, begin, end, block.id, exits[i], favor_integer_copy);
+                schedule_region(block.instructions, begin, end, block.id, exits[i],
+                                favor_integer_copy, region_reads);
             }
         }
     }

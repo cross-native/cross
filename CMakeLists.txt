@@ -2510,6 +2510,11 @@ if(BUILD_TESTING)
             LABELS check.compile feature.compile_time backend.native opt.O2
             MIPS_LABELS isa.vr4300 profile.x32 endian.big
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_compile_schedule "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
+            ARCHS x86_64 SKIP_RETURN_CODE 77
+            LABELS check.compile feature.compile_time feature.scheduling backend.native opt.O2
+            ARGS $<TARGET_FILE:cross_cc> schedule)
+        set_tests_properties(cross_compile_schedule_x86_64 PROPERTIES PROCESSORS 3)
     endif()
 
     add_executable(cross_allocation_loops_test test/backend/native/allocation_loops_test.cpp)
