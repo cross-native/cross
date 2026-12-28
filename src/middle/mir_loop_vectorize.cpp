@@ -1791,6 +1791,7 @@ struct Shape {
     unsigned inputs_per_lane{1};
     std::vector<detail::Transpose> layouts{};
     std::shared_ptr<const RowProducts> products{};
+    unsigned issued{};
     unsigned lanes() const { return vf * inputs_per_lane; }
     unsigned step() const { return lanes() * ic; }
 };
@@ -1819,7 +1820,8 @@ struct Prices {
     const Map& map;
     const Subtarget& target{map.target};
     const CompilerOptions& options{map.options};
-    unsigned arithmetic{}, uniforms{}, scalar_tail{};
+    unsigned arithmetic{}, uniforms{}, scalar_tail{}, ordered_slots{}, term_slots{};
+    unsigned stalls{}, term_stalls{}, tie_trips{};
     unsigned constants{};
     const LoopInstructionBudget budget{loop_instruction_budget(target, options)};
     unsigned registers{}, growth{};
@@ -2202,10 +2204,6 @@ struct Prices {
                 for (auto id : *code) work += std::max(1U, target.instruction_cost(id).issue);
                 s.size += ic * work;
                 s.work += ic * work;
-                // Ordered accumulation keeps the full scalar dependence
-                // chain. Require a saving on the terms and extracts.
-                const auto terms = memory(map.bits / 8, s.step(), false);
-                if (s.work >= terms + arithmetic * s.step() + (map.trips == s.step() ? 0 : control)) return {};
                 continue;
             }
             const bool choice = is_comparison(op);
@@ -2234,6 +2232,16 @@ struct Prices {
             // participates once, except in an idempotent min or max.
             s.setup += 1 + fold.mask_term + (ic - 1) * work + 2U * static_cast<unsigned>(std::bit_width(s.vf - 1));
         }
+        s.issued = s.work;
+        if (tie_trips) {
+            // Compare equal numbers of terms. Saving a latch alone
+            // cannot justify extracting lanes on a latency tie.
+            const auto terms = memory(map.bits / 8, s.step(), false);
+            const auto loop = map.trips == s.step() ? 0U : control;
+            if (s.work >= terms + arithmetic * s.step() + loop) return {};
+        }
+        s.work = std::max({s.work, ordered_slots * s.step(), term_slots * ic});
+        s.work += stalls * s.step() + term_stalls * ic;
         return s;
     }
 
@@ -2311,6 +2319,18 @@ struct Prices {
                 gain += saving(first + i);
         }
         if (gain <= 0) return;
+        // Independent terms can make packing profitable while several
+        // widths all reach the same throughput bound. Among those
+        // profitable plans prefer the one issuing less work per term.
+        if (best && (ordered_slots || term_slots)) {
+            const auto& other = best->main;
+            if (main.work * other.step() == other.work * step &&
+                main.issued * other.step() != other.issued * step) {
+                if (main.issued * other.step() < other.issued * step)
+                    best = Plan{main, cleanup, minimum, added, gain};
+                return;
+            }
+        }
         if (!best || gain > best->saving || (gain == best->saving &&
             std::tie(added, main.ic, main.vf) < std::tie(best->growth, best->main.ic, best->main.vf)))
             best = Plan{main, cleanup, minimum, added, gain};
@@ -2359,6 +2379,57 @@ struct Prices {
             if (n && (accesses || map.streams.empty()) && arithmetic * n + accesses <= options.peel_limit)
                 scalar = std::min(scalar, arithmetic + double(accesses) / n);
         }
+        if (std::ranges::any_of(map.folds, &Fold::ordered)) {
+            // An ordered fold carries one scalar addition per iteration.
+            // Independent folds overlap. Express the longest chain in
+            // issue slots, as in the scalar unroller, on both paths.
+            const auto instructions = target.target().cost_model.floating_instructions;
+            if (!instructions) return {};
+            const auto fp = instructions(target, map.bits);
+            const auto width = std::max(1U, target.issue_width());
+            ordered_slots = width * target.latency(fp.add);
+            // A long dependency path inside a term can also limit issue.
+            // Estimate one independent term in flight per issue slot.
+            // Its latency in cycles then costs that many issue slots
+            // per term, scalar or packed. Sibling paths overlap.
+            std::unordered_map<std::uint32_t, unsigned> ready;
+            unsigned divides = 0;
+            for (const auto& r : map.recipes) {
+                if (r.kind != RecipeKind::Binary || !map.real_width(r.source)) continue;
+                const auto op = r.operation;
+                if (op == O::Divide) ++divides;
+                else if (op != O::Add && op != O::Subtract && op != O::Multiply) continue;
+                const auto latency = target.latency(op == O::Divide ? fp.divide :
+                    op == O::Multiply ? fp.multiply : op == O::Subtract ? fp.subtract : fp.add);
+                unsigned start = 0;
+                for (auto id : map.get(r.source).operands) {
+                    if (const auto it = ready.find(id.value); it != ready.end())
+                        start = std::max(start, it->second);
+                }
+                ready.emplace(r.source.value, start + latency);
+                term_slots = std::max(term_slots, start + latency);
+            }
+            // Independent divides also share a divider.
+            term_slots = std::max(term_slots, divides * width * fp.divide_interval);
+            if (target.in_order()) {
+                // Add uncovered stalls to issue work. Each dependent
+                // add stalls once per element, the independent term
+                // only once per vector. Both already pay for issue.
+                stalls = ordered_slots - std::min(width, ordered_slots);
+                term_stalls = term_slots - std::min(arithmetic, term_slots);
+                scalar += stalls + term_stalls;
+                ordered_slots = term_slots = 0;
+            } else {
+                scalar = std::max(scalar, double(term_slots));
+            }
+            if (scalar <= ordered_slots) {
+                // A faster issue rate cannot shorten this chain. Only
+                // long loops may break the tie on instructions issued.
+                tie_trips = fp.ordered_tie_trips;
+                if (!tie_trips || maximum < tie_trips) return {};
+                ordered_slots = 0;
+            }
+        }
         if (!map.trips && managed.sample_profile && sample_record(managed, map.f, map.m)) {
             auto sampling = map.f;
             assign_discriminators(sampling);
@@ -2368,7 +2439,9 @@ struct Prices {
                 if (entries) observed = counts[map.body.value].executions / entries;
             }
         }
-        scalar_tail = arithmetic + memory(map.bits / 8, 1, false) + 3;
+        if (tie_trips && observed && *observed < tie_trips) return {};
+        scalar_tail = std::max({ordered_slots, term_slots, arithmetic + memory(map.bits / 8, 1, false) + 3});
+        scalar_tail += stalls + term_stalls;
         // The first copy keeps the packed data index, its increment
         // and the carriers live. Each later copy adds its own carriers
         // and loads, which all precede the first computation.
@@ -2419,6 +2492,7 @@ struct Prices {
                 consider(s, c, scalar);
             }
         }
+        if (best && tie_trips && !map.trips) best->minimum = std::max(best->minimum, tie_trips);
         return best;
     }
 };

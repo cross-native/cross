@@ -51,6 +51,34 @@ DEFINE_CHOOSE(f64)
     return result;
 }
 
+[[noinline]] global f32 ordered_series(in const f32 *a, in const f32 *b, in uptr n) {
+    f32 result = -1.0f32;
+    for (uptr i = 0; i < n; ++i) {
+        const f32 v = b[i];
+        result += ((a[i] * v + 1.0f32) * v - 2.0f32) * v + 3.0f32;
+    }
+    return result;
+}
+
+[[noinline]] global f32 ordered_convert(in const i32 *a, in uptr n) {
+    f32 result = -1.0f32;
+    for (uptr i = 0; i < n; ++i)
+        result += (f32)a[i];
+    return result;
+}
+
+[[noinline]] global f32 short_terms(in const i32 *a) {
+    f32 result = 0.0f32;
+    for (uptr i = 0; i < 63; ++i) result += (f32)a[i];
+    return result;
+}
+
+[[noinline]] global f32 long_terms(in const i32 *a) {
+    f32 result = 0.0f32;
+    for (uptr i = 0; i < 64; ++i) result += (f32)a[i];
+    return result;
+}
+
 [[noinline]] global f32 ordered_loads(in const f32 *a, in uptr n) {
     f32 result = -1.0f32;
     for (uptr i = 0; i < n; ++i) result += a[i];
@@ -120,11 +148,13 @@ global i32 test_main() {
         if (n == 157 && exact_sum(words) != total) return 18;
         total += observed[n] ^ n;
     }
+    i32 values[65];
     f32 a[66], b[66], dot_a[65], dot_b[65];
     f64 aa[66], bb[66];
     i32 overlap[66], expected_overlap[66];
     for (uptr i = 0; i < 65; ++i) {
         dot_a[i] = i % 3 == 0 ? 16777216.0f32 : i % 3 == 1 ? 1.0f32 : -16777216.0f32;
+        values[i] = (i32)dot_a[i];
         dot_b[i] = 2.0f32;
     }
     for (uptr c = 0; c < 12; ++c) {
@@ -176,11 +206,16 @@ global i32 test_main() {
         const volatile f32 *y = dot_b;
         f32 expected_dot = -1.0f32;
         f32 expected_sum = -1.0f32;
+        f32 expected_series = -1.0f32;
         for (uptr i = 0; i < n; ++i) {
             expected_dot += x[i] * y[i];
             expected_sum += x[i];
+            const f32 v = y[i];
+            expected_series += ((x[i] * v + 1.0f32) * v - 2.0f32) * v + 3.0f32;
         }
         if (bits_f32(ordered_dot(dot_a, dot_b, n)) != bits_f32(expected_dot)) return 13;
+        if (bits_f32(ordered_series(dot_a, dot_b, n)) != bits_f32(expected_series)) return 20;
+        if (bits_f32(ordered_convert(values, n)) != bits_f32(expected_sum)) return 19;
         if (bits_f32(ordered_loads(dot_a, n)) != bits_f32(expected_sum)) return 14;
     }
     return 0;

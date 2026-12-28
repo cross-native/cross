@@ -2444,6 +2444,7 @@ cpu "vr4300" {
 | `features` | list | `[]` | no |
 | `hazard_stages` | list of distinct `NAME=0..255` settings | `[]` | no |
 | `issue_width` | integer | `1` | no |
+| `in_order` | bool | `false` | no |
 | `schedule` | list of target settings | `[]` | no |
 | `per_site_indirect_prediction` | bool | `false` | no |
 | `function_alignment` | integer | the target's | no |
@@ -2461,12 +2462,15 @@ and `load-interlocks` and PowerPC `dcbst-before-stwcx` are properties of
 the architecture CPU. They have no
 `-m` switch. Both kinds can be queried with `$::has_feature`. Two features
 that conflict, directly or through what they enable, are an error. `issue_width`, from 1 to 65535, is the number of instructions the
-processor starts per cycle. `per_site_indirect_prediction` says whether
-the `-mtune` CPU predicts indirect branch targets separately at different
-branch addresses. `function_alignment`, a power of two from 1 to
-65536, is the alignment in bytes that functions compiled for speed get when
-the entry is the `-mtune` CPU; `-falign-functions` overrides it, and size
-goals keep the target's smaller alignments.
+processor starts per cycle. `in_order` says whether the tuning model
+covers processors that issue instructions in program order or whose
+window is too short to overlap two iterations of a small loop.
+`per_site_indirect_prediction` says whether the `-mtune` CPU predicts
+indirect branch targets separately at different branch addresses.
+`function_alignment`, a power of two from 1 to 65536, is the alignment
+in bytes that functions compiled for speed get when the entry is the
+`-mtune` CPU; `-falign-functions` overrides it, and size goals keep the
+target's smaller alignments.
 
 The tuning CPU's `schedule` supplies scheduling costs independently of
 `instruction` blocks. It replaces the whole inherited list. An empty list

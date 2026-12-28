@@ -1107,8 +1107,13 @@ struct TargetCostModel {
     // Representative arithmetic and edge copies of one floating width.
     struct FloatingInstructions {
         InstructionCostId add, subtract, multiply, divide, move;
+        // Cycles between independent divides on the shared divider.
+        unsigned divide_interval{};
+        // Prefer fewer issued instructions on a latency tie from
+        // this trip count onward. Zero leaves such loops scalar.
+        unsigned ordered_tie_trips{};
     };
-    FloatingInstructions (*floating_instructions)(unsigned bits){};
+    FloatingInstructions (*floating_instructions)(const Subtarget& target, unsigned bits){};
     // Estimated bytes per instruction of growth before instruction selection.
     unsigned inline_instruction_bytes{4};
     // Entry and return instructions for a wrapper that makes a returning call.

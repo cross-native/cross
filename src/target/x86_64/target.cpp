@@ -444,10 +444,12 @@ TargetInfo with_target_properties(TargetInfo info) {
         return bits <= 32 || (bits == 64 && std::in_range<std::int32_t>(static_cast<std::int64_t>(value)));
     };
     info.cost_model.scalar_select_mask = true;
-    info.cost_model.floating_instructions = [](unsigned) {
+    info.cost_model.floating_instructions = [](const Subtarget&, unsigned bits) {
         // The scheduling models price SSE arithmetic by its packed forms.
         using I = x86_64::Instruction;
-        return TargetCostModel::FloatingInstructions{I::Addps, I::Addps, I::Mulps, I::Divps, I::Movsd};
+        // Scalar and packed divider throughput in the Zen 3 scheduling model.
+        const auto interval = bits == 32 ? 3U : 5U;
+        return TargetCostModel::FloatingInstructions{I::Addps, I::Addps, I::Mulps, I::Divps, I::Movsd, interval, 64};
     };
     info.cost_model.indexed_double_literal_select = true;
     info.expand_wide_integer_vector_lanes = true;

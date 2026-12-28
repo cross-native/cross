@@ -3911,7 +3911,7 @@ private:
         const std::vector<AbiNestedBlock>& blocks, unsigned line) {
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
-                               "issue_width", "per_site_indirect_prediction",
+                               "issue_width", "in_order", "per_site_indirect_prediction",
                                "function_alignment", "hazard_stages", "schedule"})) {
             return std::nullopt;
         }
@@ -3986,6 +3986,7 @@ private:
             }
         }
         result.issue_width = cost_property(properties, "issue_width", 1);
+        result.in_order = bool_property(properties, "in_order");
         result.per_site_indirect_prediction = bool_property(properties, "per_site_indirect_prediction");
         result.function_alignment =
             unsigned_property(properties, "function_alignment");
@@ -4914,6 +4915,7 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
         for (const auto& [name, stage] : cpu.hazard_stages) result.hazard_stages[name] = stage;
         if (cpu.schedule) result.schedule = *cpu.schedule;
         if (cpu.issue_width) result.issue_width = *cpu.issue_width;
+        if (cpu.in_order) result.in_order = *cpu.in_order;
         if (cpu.per_site_indirect_prediction)
             result.per_site_indirect_prediction = *cpu.per_site_indirect_prediction;
         if (cpu.function_alignment) {
@@ -5321,6 +5323,7 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             for (const auto& [name, stage] : entry.hazard_stages)
                 result.emplace("hazard stage '" + name + "'", stage);
             if (entry.issue_width) result.emplace("'issue_width'", *entry.issue_width);
+            if (entry.in_order) result.emplace("'in_order'", *entry.in_order);
             if (entry.per_site_indirect_prediction)
                 result.emplace("'per_site_indirect_prediction'", *entry.per_site_indirect_prediction);
             if (entry.function_alignment) {

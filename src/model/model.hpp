@@ -362,6 +362,7 @@ struct CpuEntry {
     std::optional<std::vector<std::string>> features;
     std::optional<std::vector<unsigned>> schedule;
     std::optional<unsigned> issue_width;
+    std::optional<bool> in_order;
     std::optional<bool> per_site_indirect_prediction;
     // Bytes, a power of two.
     std::optional<unsigned> function_alignment;
@@ -406,6 +407,7 @@ struct ResolvedCpu {
     std::vector<std::string> features;
     std::vector<unsigned> schedule;
     unsigned issue_width{1};
+    bool in_order{};
     bool per_site_indirect_prediction{};
     // Unset: the target's choice.
     std::optional<unsigned> function_alignment;

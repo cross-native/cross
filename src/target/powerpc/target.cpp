@@ -153,6 +153,15 @@ TargetInfo make_target() {
     result.native_vectors_available = [](const Subtarget& st) { return powerpc::float_gqr(st).has_value(); };
     result.cost_model.vector_operation = &powerpc::vector_operation;
     result.cost_model.lane_permutation = &powerpc::lane_permutation;
+    result.cost_model.floating_instructions = [](const Subtarget& target, unsigned bits) {
+        const auto cost = [&](std::string_view name) { return *find_instruction_cost(target.target(), name); };
+        const auto divide = cost(bits == 32 ? "fdivs" : "fdiv");
+        // The divider is not pipelined.
+        return bits == 32 ? TargetCostModel::FloatingInstructions{cost("fadds"), cost("fsubs"), cost("fmuls"), divide,
+                                                                  cost("fmr"), target.latency(divide)}
+                          : TargetCostModel::FloatingInstructions{cost("fadd"), cost("fsub"), cost("fmul"), divide,
+                                                                  cost("fmr"), target.latency(divide)};
+    };
     result.cost_model.select = &powerpc::select;
     result.cost_model.memory_access = &powerpc::memory_access;
     result.cost_model.floating_copy_access = [](const Subtarget&, unsigned bytes, unsigned alignment) {

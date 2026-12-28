@@ -845,7 +845,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
         return std::in_range<std::int16_t>(bytes);
     };
     result.cost_model.floating_copy_access = floating_copy_access;
-    result.cost_model.floating_instructions = [](unsigned bits) {
+    result.cost_model.floating_instructions = [](const Subtarget&, unsigned bits) {
         using I = mips::Instruction;
         using F = TargetCostModel::FloatingInstructions;
         return bits == 32 ? F{I::AddS, I::SubS, I::MulS, I::DivS, I::MovS}

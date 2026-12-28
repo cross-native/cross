@@ -20,7 +20,9 @@ static f64 optimized_polynomial(in const f64 *values, in uptr count) {
         f64 value = values[index];
         f64 term = ((value * 0.5f64 + 1.25f64) * value - 0.75f64) *
                    value + 0.125f64;
-        result = result + term;
+        // Two divisions make the term expensive enough to pack even
+        // when the dependent additions must stay in source order.
+        result = result + term / value / value;
         index = index + 1;
     }
     return result;

@@ -428,6 +428,8 @@ cpu "750" {
     inherits = "generic";
     features = ["fp-graphics"];
     issue_width = 2;
+    # The completion queue of six entries holds about one iteration.
+    in_order = true;
     # Gekko manual, chapter 6. Only IU1 multiplies and divides; the
     # double multiply occupies two FPU issue slots.
     schedule = ["integer-units=2", "alu=1", "load=2", "store=2",

@@ -28144,7 +28144,7 @@ bool distribute_floating_operations(ManagedFunction& function, const ManagedModu
                 view.cast == CastOperation::Reinterpret && view.operands.front() == choice &&
                 unqualified_representation_compatible(module, view.type, type));
         };
-        const auto instructions = costs.floating_instructions(bits);
+        const auto instructions = costs.floating_instructions(subtarget, bits);
         const auto move = subtarget.latency(instructions.move);
         std::vector<ValueId> operations;
         std::vector<ValueId> prefix;

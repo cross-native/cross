@@ -965,6 +965,7 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
     result.memories_ = arch_model.memories;
     result.schedule_ = tune_model.schedule;
     result.issue_width_ = tune_model.issue_width;
+    result.in_order_ = tune_model.in_order;
     result.per_site_indirect_prediction_ = tune_model.per_site_indirect_prediction;
     result.function_alignment_ = tune_model.function_alignment;
     result.instruction_costs_ = tune_model.instructions;

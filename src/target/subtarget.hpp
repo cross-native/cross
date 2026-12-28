@@ -168,6 +168,7 @@ public:
     [[nodiscard]] std::span<const CpuMemory> memories() const { return memories_; }
     [[nodiscard]] const std::vector<unsigned>& schedule() const { return schedule_; }
     [[nodiscard]] unsigned issue_width() const { return issue_width_; }
+    [[nodiscard]] bool in_order() const { return in_order_; }
     [[nodiscard]] bool per_site_indirect_prediction() const {
         return per_site_indirect_prediction_;
     }
@@ -204,6 +205,7 @@ private:
     std::vector<CpuMemory> memories_;
     std::vector<unsigned> schedule_;
     unsigned issue_width_{1};
+    bool in_order_{};
     bool per_site_indirect_prediction_{};
     std::optional<unsigned> function_alignment_;
 };

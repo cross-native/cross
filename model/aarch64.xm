@@ -1383,6 +1383,7 @@ cpu "cost-cross-a57" {
 cpu "ext-cortex-a53" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a53" {
     architecture = "aarch64";
+    in_order = true;
     per_site_indirect_prediction = true;
     inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-gcc-cortexa53",
                 "cost-cross-a53"];
@@ -1395,6 +1396,7 @@ cpu "ext-cortex-a55" {
 }
 cpu "cortex-a55" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["armv8.2-a", "ext-cortex-a55", "pipeline-cortex-a55", "cost-gcc-cortexa53", "cost-arm-divide-3-12-20"];
 }
 cpu "ext-cortex-a510" {
@@ -1403,11 +1405,13 @@ cpu "ext-cortex-a510" {
 }
 cpu "cortex-a510" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["armv9-a", "ext-cortex-a510", "cost-gcc-cortexa53", "cost-arm-divide-signed-12-20"];
 }
 cpu "ext-cortex-a520" { architecture = "aarch64"; features = ["armv9.2-a"]; }
 cpu "cortex-a520" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["cortex-a510", "ext-cortex-a520", "cost-gcc-cortexa53", "cost-arm-divide-signed-12-20"];
 }
 cpu "cortex-a520ae" { architecture = "aarch64"; inherits = ["cortex-a520", "cost-gcc-cortexa53"]; }
@@ -1988,26 +1992,32 @@ cpu "phecda" {
 # GCC's big.LITTLE pairs, tuned for their big core.
 cpu "cortex-a57.cortex-a53" {
     architecture = "aarch64";
+    in_order = true;
     inherits = "cortex-a57";
 }
 cpu "cortex-a72.cortex-a53" {
     architecture = "aarch64";
+    in_order = true;
     inherits = "cortex-a72";
 }
 cpu "cortex-a73.cortex-a35" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["cortex-a73", "cost-gcc-cortexa57"];
 }
 cpu "cortex-a73.cortex-a53" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["cortex-a73", "cost-gcc-cortexa57"];
 }
 cpu "cortex-a75.cortex-a55" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["cortex-a75", "cost-gcc-cortexa57"];
 }
 cpu "cortex-a76.cortex-a55" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["cortex-a76", "cost-gcc-cortexa76"];
 }
 
@@ -2016,6 +2026,7 @@ cpu "cortex-a76.cortex-a55" {
 # three-wide pipeline for tuning, including loop address dependencies.
 cpu "generic" {
     architecture = "aarch64";
+    in_order = true;
     inherits = ["armv8-a", "cost-gcc-cortexa57", "cost-cross-a53"];
     # Midpoint of the small and large cores, rounded up.
     instruction "ld2/d" { issue = 2; }

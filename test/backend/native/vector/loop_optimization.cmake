@@ -40,7 +40,7 @@ function(extract_function source_assembly symbol variable)
     string(SUBSTRING "${tail}" 0 ${length} body)
     set(${variable} "${body}" PARENT_SCOPE)
 endfunction()
-foreach(opcode vpaddq vmulpd vzeroupper)
+foreach(opcode vpaddq vmulpd vdivpd vzeroupper)
     string(FIND "${assembly}" "	${opcode}" opcode_position)
     if(opcode_position EQUAL -1)
         message(FATAL_ERROR
@@ -182,8 +182,16 @@ string(REGEX MATCHALL "vextractf128" floating_high_extracts "${assembly}")
 string(REGEX MATCHALL "vunpckhpd" floating_odd_lanes "${assembly}")
 list(LENGTH floating_high_extracts floating_high_extract_count)
 list(LENGTH floating_odd_lanes floating_odd_lane_count)
-math(EXPR floating_halves "2 * ${floating_high_extract_count}")
-if(floating_halves EQUAL 0 OR NOT floating_odd_lane_count EQUAL floating_halves)
+# Each packed term uses two divides. Only the 256-bit terms need a
+# high-half extract. The 128-bit cleanup still needs its odd lane.
+string(REGEX MATCHALL "vdivpd[^\n]*%ymm" wide_divides "${assembly}")
+string(REGEX MATCHALL "vdivpd[^\n]*%xmm" narrow_divides "${assembly}")
+list(LENGTH wide_divides wide_count)
+list(LENGTH narrow_divides narrow_count)
+math(EXPR wide_terms "${wide_count} / 2")
+math(EXPR floating_halves "2 * ${wide_terms} + ${narrow_count} / 2")
+if(wide_terms EQUAL 0 OR NOT floating_high_extract_count EQUAL wide_terms OR
+   NOT floating_odd_lane_count EQUAL floating_halves)
     message(FATAL_ERROR
         "strict floating reduction should extract each high half exactly once\n"
         "${assembly}")

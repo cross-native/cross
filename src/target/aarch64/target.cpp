@@ -244,9 +244,11 @@ TargetInfo make_target() {
     result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t) { return bits == 32 || bits == 64; };
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
-    result.cost_model.floating_instructions = [](unsigned) {
+    result.cost_model.floating_instructions = [](const Subtarget&, unsigned bits) {
         using I = aarch64::Instruction;
-        return TargetCostModel::FloatingInstructions{I::Fadd, I::Fsub, I::Fmul, I::Fdiv, I::Fmov};
+        // Scalar and packed divider throughput in the generic AArch64 scheduling model.
+        const auto interval = bits == 32 ? 10U : 19U;
+        return TargetCostModel::FloatingInstructions{I::Fadd, I::Fsub, I::Fmul, I::Fdiv, I::Fmov, interval};
     };
     result.cost_model.select_size_delta = &aarch64::select_size_delta;
     result.cost_model.cheaper_zero_branch = true;
