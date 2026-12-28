@@ -11,6 +11,12 @@
 
 [[noinline]] global u64 quotient_rest(u64 n, u64 d) { return n / d + n % d; }
 
+[[noinline]] global i64 dot(i32 a, i32 b, i32 c, i32 d) {
+    return (i64)a * b + (i64)c * d;
+}
+[[noinline]] global u64 accumulate(u64 value, u32 a, u32 b) { return value + (u64)a * b; }
+[[noinline]] global u64 dual(u32 a, u32 b, u32 c, u32 d) { return (u64)a * b + c + d; }
+
 global volatile u32 max_word = 0xffffffffu32;
 
 global i32 test_main() {
@@ -22,5 +28,8 @@ global i32 test_main() {
     if (large(((u64)max_word << 32) | max_word) != 1844674407370955161u64) return 5;
     if (rounded(-(i32)(max_word >> 17)) != 0 || rounded(-32769) != -1) return 6;
     if (quotient_rest(0x1122334455667788u64, max_word) != 0x77aade10u64) return 8;
+    if (dot(-3, 17, (i32)(max_word >> 1), -5) != -10737418286i64) return 9;
+    if (accumulate(0x200000000u64, max_word, max_word) != 1) return 10;
+    if (dual(max_word, max_word, max_word, max_word) != 0xffffffffffffffffu64) return 11;
     return 0;
 }

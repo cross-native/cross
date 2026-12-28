@@ -293,6 +293,60 @@ bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& c
     return true;
 }
 
+// Both outputs must feed the same carry chain. Keep the incoming
+// accumulator in SSA until allocation can tie it to the result pair.
+bool accumulate_products(machine::Block& block, const std::vector<unsigned>& uses,
+                         std::vector<const machine::Instruction*>& products,
+                         const std::vector<bool>& zero, bool dual) {
+    auto& code = block.instructions;
+    const auto virt = [&](machine::Register r) {
+        return r.kind == machine::RegisterKind::Virtual && r.id < uses.size();
+    };
+    bool changed = false;
+    for (std::size_t j = 0; j < code.size(); ++j) {
+        auto& hi = code[j];
+        if ((hi.opcode == Op::Smull || hi.opcode == Op::Umull) && virt(hi.defs[0]))
+            products[hi.defs[0].id] = &hi;
+        if (!j || hi.opcode != Op::Adc || hi.uses.size() != 3) continue;
+        auto& lo = code[j - 1];
+        if (lo.opcode != Op::Adds || lo.uses.size() != 2) continue;
+        for (unsigned n : {1U, 0U}) {
+            const auto x = lo.uses[n], y = hi.uses[n];
+            if (!virt(x) || !virt(y) || uses[x.id] != 1 || uses[y.id] != 1) continue;
+            const auto* mul = products[x.id];
+            if (!mul || mul->defs[1] != y) continue;
+            auto low = lo.uses[1 - n], high = hi.uses[1 - n];
+            if (!virt(low) || !virt(high)) continue;
+            auto op = mul->opcode == Op::Smull ? Op::Smlal : Op::Umlal;
+            if (mul->opcode == Op::Umlal) {
+                // UMAAL adds the two old destination words independently.
+                if (!dual || !zero[high.id] || !zero[mul->uses[3].id]) continue;
+                high = mul->uses[2];
+                op = Op::Umaal;
+            }
+            // A word add can use a narrower zero-extended value (such as
+            // a comparison). Tied operands must have the same mode.
+            if (lo.defs[0].mode != low.mode || hi.defs[0].mode != high.mode) continue;
+            hi.opcode = op;
+            hi.defs = {lo.defs[0], hi.defs[0]};
+            hi.uses = {mul->uses[0], mul->uses[1], low, high};
+            hi.operands = mul->operands;
+            hi.ties = {{0, 2}, {1, 3}};
+            if (op == Op::Umlal) products[hi.defs[0].id] = &hi;
+            lo = {};
+            changed = true;
+            break;
+        }
+    }
+    for (const auto& i : code)
+        if ((i.opcode == Op::Smull || i.opcode == Op::Umull || i.opcode == Op::Umlal) && virt(i.defs[0]))
+            products[i.defs[0].id] = nullptr;
+    if (changed) std::erase_if(code, [](const auto& i) {
+        return i.kind == InstructionKind::Target && i.opcode.empty();
+    });
+    return changed;
+}
+
 // Match both results before folding a low product into an accumulator.
 // An ordinary multiply has the same low bits for either signedness.
 bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGoal goal) {
@@ -302,11 +356,14 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
         for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
     const Encoding state(cpu);
     std::vector<unsigned> constants(uses.size());
+    std::vector<bool> zero(uses.size());
     for (const auto& block : f.blocks) for (const auto& i : block.instructions)
         if ((i.opcode == Op::Mov || i.opcode == Op::Literal) && i.uses.empty() &&
             i.defs[0].kind == machine::RegisterKind::Virtual)
-            if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0]))
+            if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0])) {
                 constants[i.defs[0].id] = static_cast<unsigned>(imm->value);
+                zero[i.defs[0].id] = !imm->value;
+            }
     std::vector<const machine::Instruction*> low_products(f.virtual_registers.size());
     for (auto& block : f.blocks) {
         std::map<std::pair<unsigned, unsigned>, machine::Instruction*> products;
@@ -337,6 +394,7 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
         if (state.t16 || !state.thumb)
             changed |= scale_words(f, block, cpu, goal, constants);
         if (state.t16) continue;
+        changed |= accumulate_products(block, uses, low_products, zero, cpu.has_feature("v6"));
         for (auto& i : block.instructions) {
             if (i.opcode == Op::Mul && i.defs[0].kind == machine::RegisterKind::Virtual)
                 low_products[i.defs[0].id] = &i;

@@ -617,10 +617,13 @@ private:
                 i.debug_continuation = true;
             }
             return;
+        case Op::Smlal: case Op::Umlal: case Op::Umaal:
         case Op::Builtin:
             for (auto tie : i.ties) {
                 const auto dst = i.defs[tie.definition], src = i.uses[tie.use];
-                if (dst.id != src.id) word(Op::Mov, {dst}, {src}, {register_operand(src)});
+                if (dst.id == src.id) continue;
+                word(Op::Mov, {dst}, {src}, {register_operand(src)});
+                i.uses[tie.use] = dst;
             }
             return;
         default:

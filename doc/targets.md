@@ -194,6 +194,10 @@ stack adjustment is needed for the state change. A CPU without the
 instead. With `-fmachine-combine` the compiler can also use shifts and
 carry chains for products by small constants.
 
+In A32 and T32, `-fmachine-combine` can accumulate the full product
+of two words with `smlal` or `umlal`. Starting with ARMv6, an unsigned
+product plus two zero-extended words can use `umaal`.
+
 Most T16 arithmetic and memory operands use r0–r7. High registers can
 hold spill values and supply operands to register comparisons, moves and
 two-address additions. When optimizing for speed the compiler estimates
