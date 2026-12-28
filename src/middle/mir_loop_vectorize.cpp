@@ -6,7 +6,6 @@
 #include "middle/mir_lane_width.hpp"
 #include "middle/mir_loop_shuffle.hpp"
 #include "middle/mir_profile.hpp"
-#include "target/memory.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -167,7 +166,7 @@ struct Map {
     bool ordered_only{};
     // Inputs for which only the first read in a group is known valid.
     std::vector<unsigned> guarded{};
-    unsigned protection() const { return minimum_protection_unit(options.target); }
+    unsigned protection() const { return options.minimum_protection_unit; }
     std::optional<BlockId> returns_index{};
     std::uint64_t extent{UINT64_MAX};
     unsigned mask_bits(unsigned width) const {

@@ -446,8 +446,15 @@ profile "masked" {
 execute_process(
     COMMAND "${CC}" "--model=${OUTPUT}/environment.xm" --print-profiles
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-if(NOT status EQUAL 0 OR NOT stdout MATCHES
-   "\ntrapping\n    fp_traps = invalid, divide-by-zero\n    fp_denormal_operand = trap\n    fp_denormal_result = flush\nmasked\n")
+string(CONCAT environment_output
+    "\ntrapping\n"
+    "    minimum_protection_unit = 32\n"
+    "    fp_traps = invalid, divide-by-zero\n"
+    "    fp_denormal_operand = trap\n"
+    "    fp_denormal_result = flush\n"
+    "masked\n"
+    "    minimum_protection_unit = 32\n")
+if(NOT status EQUAL 0 OR NOT stdout MATCHES "${environment_output}")
     message(FATAL_ERROR
         "--print-profiles does not show the floating environment\n${stdout}\n${stderr}")
 endif()

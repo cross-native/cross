@@ -255,6 +255,7 @@ struct CompilerOptions {
     bool signed_zeros{true};
     // From the selected profile's fp_traps, fp_denormal_operand, and
     // fp_denormal_result.
+    unsigned minimum_protection_unit{32};
     floating::Environment floating_environment{};
     bool evaluate_calls{true};
     std::uint64_t eval_byte_limit{16 * 1024 * 1024};

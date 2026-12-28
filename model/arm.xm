@@ -385,6 +385,7 @@ profile "armv7-eabi" {
 }
 profile "armv7-linux" {
     inherits = "armv7-eabi";
+    minimum_protection_unit = 4096;
     default_for = ["arm-*-linux-gnueabihf", "arm-linux-gnueabihf", "armv7-*-linux-gnueabihf",
                    "armv7-linux-gnueabihf", "armv7a-*-linux-gnueabihf", "armv7a-linux-gnueabihf"];
     target = "armv7-unknown-linux-gnueabihf";
@@ -393,6 +394,7 @@ profile "armv7-linux" {
 
 profile "gba" {
     inherits = "arm-eabi";
+    minimum_protection_unit = 4096;
     default_for = [];
     abi = "x";
     m.thumb = true;
@@ -400,6 +402,7 @@ profile "gba" {
 
 profile "nds7" {
     inherits = "arm-eabi";
+    minimum_protection_unit = 4096;
     default_for = [];
     abi = "x";
 }
@@ -412,6 +415,7 @@ profile "nds9" {
 
 profile "n3ds" {
     inherits = "armv6k-eabi";
+    minimum_protection_unit = 4096;
     default_for = [];
     abi = "x";
 }

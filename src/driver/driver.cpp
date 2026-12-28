@@ -372,6 +372,7 @@ void print_profiles() {
         }
         for (const auto& known : profile.known_registers)
             std::cout << "    known_registers: " << known.name << '=' << known.value << '\n';
+        std::cout << "    minimum_protection_unit = " << profile.minimum_protection_unit << '\n';
         using floating::Exception;
         const auto& environment = profile.floating_environment;
         std::string traps;

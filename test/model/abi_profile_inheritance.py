@@ -27,6 +27,16 @@ def reject(body, *fragments):
 
 
 profile = out / "profile.xm"
+for unit, reason in [("0", "power of two"), ("96", "power of two"), ("true", "unsigned integer")]:
+    reject(f'profile "bad" {{ minimum_protection_unit = {unit}; }}', "minimum_protection_unit", reason)
+profile.write_text('''profile "small" { minimum_protection_unit = 128; }
+profile "child" { inherits = "small"; target = "x86_64-unknown-linux-gnu"; }
+profile "bare" { inherits = "small"; remove minimum_protection_unit; }
+''')
+profiles = run(f"--model={profile}", "--print-profiles")
+assert profiles.count(b"minimum_protection_unit = 128\n") == 2
+assert b"minimum_protection_unit = 32\n" in profiles
+assert b"minimum_protection_unit = 4096\n" in profiles
 reject('profile "bad" { tls_models = ["unsupported"]; }', "invalid.xm:1:", "unknown TLS model")
 profile.write_text('profile "tls" { tls_models = ["initial-exec"]; }\nprofile "inherited" { inherits = "tls"; }')
 profiles = run(f"--model={profile}", "--print-profiles")

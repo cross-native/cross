@@ -151,6 +151,7 @@ struct ProfileEntry {
     std::optional<std::string> constructors;
     std::optional<std::string> destructors;
     std::vector<OptionAssignment> options;
+    unsigned minimum_protection_unit{32};
     floating::Environment floating_environment;
 };
 

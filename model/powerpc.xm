@@ -486,6 +486,7 @@ init_table "powerpc-elf-fini" {
 
 # PowerPC GNU/Linux. C interfaces select sysv_ppc explicitly.
 profile "powerpc-linux" {
+    minimum_protection_unit = 4096;
     default_for = ["powerpc-*-linux*", "powerpc-linux*"];
     target = "powerpc-unknown-linux-gnu";
     abi = "x";
@@ -499,12 +500,14 @@ profile "powerpc-linux" {
 # Bare-metal PowerPC ELF.
 profile "powerpc-eabi" {
     inherits = "powerpc-linux";
+    remove minimum_protection_unit;
     default_for = ["powerpc-*"];
     target = "powerpc-none-eabi";
 }
 
 profile "gamecube" {
     inherits = "powerpc-eabi";
+    minimum_protection_unit = 4096;
     default_for = [];
     data_bases = ["ppc-sda", "ppc-sda2"];
     known_registers = ["gqr0=0", "gqr2=0x00040004", "gqr3=0x00050005", "gqr4=0x00060006", "gqr5=0x00070007"];
@@ -519,6 +522,7 @@ profile "wii" {
 
 profile "wiiu" {
     inherits = "powerpc-eabi";
+    minimum_protection_unit = 4096;
     default_for = [];
     data_bases = ["ppc-sda", "ppc-sda2"];
     known_registers = ["gqr0=0"];

@@ -1404,6 +1404,7 @@ profile "x86_64-kernel" {
 | `inherits` | text or list | none | no |
 | `default_for` | list | `[]` | no |
 | `known_registers` | list | `[]` | no |
+| `minimum_protection_unit` | integer | 32 | no |
 | `tls_models` | list | target models | no |
 | `reserved_registers` | list | `[]` | no |
 | `target` | text | none | no |
@@ -1419,6 +1420,19 @@ profile "x86_64-kernel" {
 | `fp_traps` | list | `[]` | no |
 | `fp_denormal_operand` | text | `ieee` | no |
 | `fp_denormal_result` | text | `ieee` | no |
+
+`minimum_protection_unit` is a power of two in bytes. It gives a lower
+bound on the size of a naturally aligned block within which an ordinary
+read licenses a wider fetch (see [the memory rules](spec.md)). The
+platform must guarantee that such a fetch cannot fault. Use a smaller
+value for a board with finer protection regions. The setting follows
+profile inheritance, including `remove minimum_protection_unit;` to
+restore the default. Changing the target of a selected profile leaves
+the setting intact.
+
+Hosted profiles use 4096. So do the console profiles with page-sized
+or coarser protection or contiguous RAM in blocks of that size. The
+generic embedded profiles and `nds9` retain the conservative default.
 
 `tls_models` restricts the target's TLS models to the listed names.
 An empty list means the profile has no thread-pointer contract. It rejects

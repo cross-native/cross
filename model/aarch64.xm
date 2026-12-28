@@ -2084,6 +2084,7 @@ init_table "aarch64-elf-fini" {
 
 # AArch64 GNU/Linux. C interfaces select aapcs64 explicitly.
 profile "aarch64-linux" {
+    minimum_protection_unit = 4096;
     default_for = ["aarch64-*-linux*", "aarch64-linux*"];
     target = "aarch64-unknown-linux-gnu";
     abi = "x";
@@ -2098,6 +2099,7 @@ profile "aarch64-linux" {
 # Bare-metal AArch64 ELF.
 profile "aarch64-elf" {
     inherits = "aarch64-linux";
+    remove minimum_protection_unit;
     default_for = ["aarch64-*"];
     target = "aarch64-none-elf";
 }
@@ -2109,6 +2111,7 @@ profile "aarch64-elf" {
 # describes no thread-local storage model.
 profile "switch" {
     inherits = "aarch64-elf";
+    minimum_protection_unit = 4096;
     default_for = [];
     reserved_registers = ["x18"];
     tls_models = [];

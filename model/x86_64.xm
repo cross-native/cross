@@ -2108,6 +2108,7 @@ profile "x86_64-windows" {
 }
 
 profile "x86_64-elf" {
+    minimum_protection_unit = 4096;
     default_for = ["x86_64", "x86_64-*", "amd64", "amd64-*"];
     target = "x86_64-unknown-linux-gnu";
     abi = "x";

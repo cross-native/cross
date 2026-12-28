@@ -3344,6 +3344,14 @@ private:
         if (const auto value = list_property(properties, "reserved_registers")) {
             result.reserved_registers = *value;
         }
+        if (const auto unit = unsigned_property(properties, "minimum_protection_unit")) {
+            if (!std::has_single_bit(*unit)) {
+                fail(properties.at("minimum_protection_unit").line,
+                     "minimum_protection_unit must be a power of two in bytes");
+                return std::nullopt;
+            }
+            result.minimum_protection_unit = *unit;
+        }
         result.tls_models = list_property(properties, "tls_models");
         if (result.tls_models) {
             for (const auto& model : *result.tls_models) {
@@ -3390,7 +3398,7 @@ private:
             !collect_option_properties(
                 properties,
                 {"default_for", "reserved_registers", "known_registers", "target", "abi", "mangling", "optimization",
-                 "debug", "unwind", "data_bases", "tls_models", "fp_traps", "fp_denormal_operand",
+                 "debug", "unwind", "data_bases", "minimum_protection_unit", "tls_models", "fp_traps", "fp_denormal_operand",
                  "fp_denormal_result", "constructors", "destructors"},
                 result.options)) {
             return std::nullopt;
@@ -5591,6 +5599,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
     if (profile) {
         options.reserved_registers = profile->reserved_registers;
         options.profile = profile->canonical_name;
+        options.minimum_protection_unit = profile->minimum_protection_unit;
         options.floating_environment = profile->floating_environment;
         if (!options.abi_explicit && profile->abi) options.abi = *profile->abi;
         if (!options.mangling_explicit && profile->mangling) {

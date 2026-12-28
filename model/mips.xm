@@ -2766,6 +2766,7 @@ profile "vr4300-o32" {
 # invalid-operation enable set; the VR4300 traps on denormal operands.
 profile "n64" {
     inherits = "vr4300-o32";
+    minimum_protection_unit = 4096;
     mangling = "plain";
     m.tune = "vr4300";
     m.fix4300 = true;
@@ -2776,6 +2777,7 @@ profile "n64" {
 
 profile "psp-allegrex" {
     inherits = "mips-elf";
+    minimum_protection_unit = 4096;
     default_for = ["mipsallegrexel-sony-psp-elf"];
     target = "mipsallegrexel-sony-psp-elf";
     abi = "eabi32";
@@ -2791,6 +2793,7 @@ profile "allegrex-o32" {
 
 profile "ps1" {
     inherits = "mipsel-elf";
+    minimum_protection_unit = 4096;
     default_for = [];
     m.arch = "r3000";
     m.tune = "r3000";
