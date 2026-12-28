@@ -14386,6 +14386,26 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;isa.${scratch_spill_cpu};profile.${scratch_spill_abi};endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    # Threading a loop test after the wide values are split merges copies of a
+    # wide constant.
+    foreach(merge_case "mips32r2,24Kf" "r3000,R4000")
+        string(REPLACE "," ";" merge_fields "${merge_case}")
+        list(GET merge_fields 0 merge_cpu)
+        list(GET merge_fields 1 merge_qemu)
+        set(name cross_mips_wide_merges_${merge_cpu})
+        add_test(NAME ${name}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/wide_merges.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/wide-merges-${merge_cpu}
+                -DMIPS_CPUS=${merge_cpu} "-DMIPS_ENDIANS=b;l"
+                -DQEMU_CPU=${merge_qemu} -DEXPECTED=P
+                "-DCC_FLAGS=-O2;-fno-eval-calls;-fno-tree-ccp;-fno-tree-cfg-cleanup;-fno-ipa-modref;-fno-strict-aliasing;-mabi=o32"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.integers;feature.floating;isa.${merge_cpu};profile.o32;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     # With few registers most values have frame homes. Renaming their short
     # reloads leaves the registers alone that unsigned conversions stage
     # through.

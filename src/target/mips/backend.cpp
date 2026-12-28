@@ -510,6 +510,14 @@ public:
                     boundaries |= mir::expand_wide_integers(function, hir_module, subtarget, diagnostics,
                                                             options, false, true);
                 }
+                // Threading can merge copies of a wide constant after the common expansion.
+                if (word == 32 && std::ranges::any_of(function.values, [&](const auto& v) {
+                        return v.kind == mir::ValueKind::Phi && type_bits(hir_module, v.type) > word &&
+                               hir_module.type(v.type).kind == hir::Type::Kind::Builtin &&
+                               !hir::is_floating(hir_module, v.type);
+                    })) {
+                    boundaries |= mir::expand_wide_integers(function, hir_module, subtarget, diagnostics, options);
+                }
                 if (expand_scalar_conversions(function, hir_module, subtarget)) {
                     boundaries = true;
                     if (!subtarget.has_feature(Feature::Mips2))
