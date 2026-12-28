@@ -4,6 +4,7 @@
 [[noinline]] global u64 product(u64 x, u64 y) { return x * y; }
 [[noinline]] global u64 triple(u64 x) { return x * 3u64; }
 [[noinline]] global u64 decimal(u64 x) { return x * 10u64; }
+[[noinline]] global u64 halfword(u64 x) { return x * 65535u64; }
 [[noinline]] global u64 sparse(u64 x) { return x * 65537u64; }
 [[noinline]] global u64 chain(u32 x, u32 y, u32 z) {
     return ((u64)x * y) ^ ((u64)y * z);
@@ -17,5 +18,7 @@ global i32 test_main() {
     if (decimal(x) != 0x49f49f53f49f49f0u64) return 3;
     if (sparse(x) != 0xca8741feb974ba98u64) return 4;
     if (chain((u32)x, (u32)(x >> 32), 0xffffffffu32) != 0x1ae75701ddb6947u64) return 5;
+    if (halfword(x) != 0xbbbcbbbabbbb4568u64) return 6;
+    if (halfword(0xffffffffffffffffu64) != 0xffffffffffff0001u64) return 7;
     return 0;
 }

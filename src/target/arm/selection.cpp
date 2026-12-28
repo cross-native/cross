@@ -1047,6 +1047,22 @@ private:
         }
         case B::Multiply: define(Op::Mul, to, {a, b}); return;
         case B::SignedMultiplyHigh: case B::UnsignedMultiplyHigh: {
+            if (encoding.t16 && subtarget_.has_feature("v6-m") && op == B::UnsignedMultiplyHigh) {
+                // A halfword multiplier has no upper partial products.
+                // Even for 65535, the high product plus carry fits 32 bits.
+                const bool swap = constant_of(left).value_or(UINT32_MAX) <= 65535;
+                if (swap) std::swap(a, b);
+                if (swap || (imm && n <= 65535)) {
+                    const auto lo = extend(a, 16, false);
+                    const auto hi = compute(Op::Lsr, 32, {a}, {16});
+                    const auto bottom = compute(Op::Mul, 32, {lo, b});
+                    const auto top = compute(Op::Mul, 32, {hi, b});
+                    const auto carry = compute(Op::Lsr, 32, {bottom}, {16});
+                    const auto sum = compute(Op::Add, 32, {top, carry});
+                    define(Op::Lsr, to, {sum}, {16});
+                    return;
+                }
+            }
             if (encoding.t16 && !arm_products) return high_product(to, a, b, op == B::SignedMultiplyHigh);
             const auto low = new_register(32);
             define(op == B::SignedMultiplyHigh ? Op::Smull : Op::Umull, low, {a, b}).defs.push_back(to);

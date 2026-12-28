@@ -201,6 +201,9 @@ def main():
     if args.arch == "arm":
         variants.append(("middle/floating_environment/soft_arithmetic.x", ["-target", "arm-none-eabi"]))
         variants.append(("target/arm/long_products.x", ["-target", "arm-none-eabi", "-mthumb"]))
+        variants.append(("target/arm/long_products.x", ["-target", "thumbv6m-none-eabi"]))
+        for triple in ("thumbv6m-none-eabi", "thumbv7m-none-eabi", "thumbv7em-none-eabihf"):
+            variants.append(("target/arm/m_dispatch.x", ["-target", triple]))
     if args.arch == "powerpc":
         linux = ["-target", "powerpc-unknown-linux-gnu"]
         variants.append(("backend/native/tls_models.x", linux))

@@ -138,3 +138,7 @@ for level in ("-O0", "-O2", "-Os"):
     if level == "-O2":
         assert text.split("product:")[1].split(".size")[0].count("muls") == 5
     check(source / "m_dispatch.x", level)
+
+products = check(source / "long_products.x", "-O2")
+for name in ("triple", "halfword"):
+    assert products.split(name + ":")[1].split(".size")[0].count("muls") == 4
