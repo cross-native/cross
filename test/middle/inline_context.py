@@ -88,15 +88,15 @@ def additions(level, *flags):
                 and row[6] == "taken"})
 
 
-if target.startswith(("x86_64", "aarch64")):
-    for level in ("-Os", "-Oz"):
-        assert (additions(level) == 12) == target.startswith("aarch64")
-        assert additions(level, "-mrisc-cisc-balance=100") < 12
-        risc = "-mrisc-cisc-balance=0"
-        assert additions(level, risc) == 12
-        assert additions(level, risc, "-fno-tree-slp-vectorize") < 12
-        assert additions(level, risc, "-fno-tree-sra") < 12
-        assert additions(level, risc, "-finline-limit=0") == 0
+vectors = target.startswith(("x86_64", "aarch64"))
+for level in ("-Os", "-Oz"):
+    assert (additions(level) == 12) == (not target.startswith("x86_64"))
+    assert additions(level, "-mrisc-cisc-balance=100") < 12
+    risc = "-mrisc-cisc-balance=0"
+    assert additions(level, risc) == 12
+    assert (additions(level, risc, "-fno-tree-slp-vectorize") < 12) == vectors
+    assert additions(level, risc, "-fno-tree-sra") < 12
+    assert additions(level, risc, "-finline-limit=0") == 0
 
 
 def check_state(flags, call, memory):

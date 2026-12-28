@@ -493,18 +493,18 @@ call, argument and result transfers and eliminated local accesses.
 With `-ftree-sra`, fixed field accesses to unescaped by-value record
 parameters count as local accesses after inlining when ranking calls
 for a percentage growth budget. The size goals also use this estimate
-on vector targets with the preset `-finline-limit` and a target balance
-of 50 or less (`-mrisc-cisc-balance`). For an `inline` callee, double
+with the preset `-finline-limit` and a target balance of 50 or less
+(`-mrisc-cisc-balance`). For an `inline` callee, double
 the per-call size and growth limits and
 `-finline-callee-growth`. The ordinary expansion budget per caller is
 at least 12 instructions, otherwise 8 times
 `-finline-limit` for speed, 4 times for size and twice for other goals.
 When a call passes or returns a record by value, inlining the whole
 callee uses none of this budget if its estimated cost is at most the
-cost of the call plus argument and result transfers. This applies on
-vector targets with `-ftree-sra`, `-ftree-slp-vectorize` and the preset
-`-finline-limit` when optimizing for speed. At the size goals it also
-requires a target balance of 50 or less (`-mrisc-cisc-balance`).
+cost of the call plus argument and result transfers. This applies with
+`-ftree-sra` and the preset `-finline-limit` when optimizing for speed.
+The size goals also require a target balance of 50 or less
+(`-mrisc-cisc-balance`) and, on vector targets, `-ftree-slp-vectorize`.
 Other limits still apply.
 Nested calls use their new caller's remaining budget and frequency.
 Without samples, calls against `$::expect` or on paths ending in a trap

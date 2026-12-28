@@ -65,7 +65,6 @@ def check(free, *flags):
     assert decisions["larger", "expansion"] > 0, decisions
 
 
-check(not vr4300)
-if not vr4300:
-    check(False, "-finline-limit=48")
-    check(False, "-fno-tree-slp-vectorize")
+check(True)
+check(True, "-fno-tree-slp-vectorize")
+check(False, "-finline-limit=48")
