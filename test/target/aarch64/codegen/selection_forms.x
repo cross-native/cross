@@ -49,6 +49,11 @@ const u64 expected[6][9] = {
 [[noinline]] static u32 low_bit_mask(in u32 a) { return 0u32 - (a & 1u32); }
 [[noinline]] static u64 shifted_bit_mask(in u64 a) { return 0u64 - ((a >> 19u32) & 1u64); }
 [[noinline]] static u32 two_bit_negation(in u32 a) { return 0u32 - (a & 3u32); }
+[[noinline]] static void masked_bytes(u8 *outp, const u8 *a, const u8 *b, iptr i) {
+    outp[i] = (u8)((a[i] + b[i]) & 255);
+    outp[i + 1] = (u8)((a[i] - b[i]) & 127);
+}
+
 [[noinline]] static u32 add_columns(in u32 *left, in const u32 *right, in u32 count) {
     u32 carry = 0u32;
     for (u32 i = 0; i < count; ++i) {
@@ -219,6 +224,9 @@ global u32 test_main() {
     const u8 complete[4] = {1u8, 1u8, 1u8, 1u8};
     if (carried_length(&partial[0], 5u32 + z, 3u32) != 0x00020001u32) return 28u32;
     if (carried_length(&complete[0], 2u32 + z, 3u32) != 0x00010003u32) return 29u32;
+    u8 high_byte = 255u8, low_byte = 3u8;
+    masked_bytes(&bytes[0], &high_byte, &low_byte, (iptr)z);
+    if (bytes[0] != 2u8 || bytes[1] != 124u8) return 41u32;
     u32 add_to[3] = {0xffffffffu32, 0xffffffffu32, 0xffffffffu32};
     const u32 add_by[3] = {1u32, 0u32, 2u32};
     if (add_columns(&add_to[0], &add_by[0], 3u32 + z) != 1u32 ||

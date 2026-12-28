@@ -82,6 +82,8 @@ reject(plain low_bit_mask "sbfx ")
 # of the two carries, whose 0/1 bound needs no extension.
 expect(combined add_columns "adcs w[0-9]+, w[0-9]+, w[0-9]+\n")
 reject(combined add_columns "uxtb ")
+reject(combined masked_bytes "and w[0-9]+, w[0-9]+, #(255|0xff)\n")
+expect(combined masked_bytes "and w[0-9]+, w[0-9]+, #(127|0x7f)\n")
 expect(size add_columns "orr w[0-9]+, w[0-9]+, w[0-9]+\n")
 reject(size add_columns "uxtb ")
 body("${loop_phi}" carried_length carried)

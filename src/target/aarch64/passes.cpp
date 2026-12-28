@@ -573,7 +573,8 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
         for (auto r : i.defs) {
             if (virtual_register(r)) low_zeros[r.id] = std::min(low_zeros[r.id], zeros);
         }
-        any |= width(decode_opcode(i.opcode)) != 0 || i.opcode == Opcode::VectorExtract || zeros != 0;
+        any |= width(decode_opcode(i.opcode)) != 0 || i.opcode == Opcode::AndImmediate ||
+               i.opcode == Opcode::VectorExtract || zeros != 0;
     }
     if (!any) return false;
 
@@ -661,7 +662,13 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
             i.uses.erase(i.uses.begin());
             removed = true;
         }
-        const auto field = width(decode_opcode(i.opcode));
+        // Like a zero extension, a mask leaves a low field unchanged.
+        // All consumers, including other arms and PHIs, must ignore
+        // every bit it clears.
+        auto field = width(decode_opcode(i.opcode));
+        if (i.opcode == Opcode::AndImmediate && !i.patch && i.uses.size() == 1)
+            field = static_cast<unsigned>(std::countr_one(
+                std::get<machine::ImmediateOperand>(i.operands[1]).value));
         if (!field || bits > field) continue;
         i.kind = machine::InstructionKind::Copy;
         i.opcode = {};
