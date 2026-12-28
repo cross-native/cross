@@ -1382,17 +1382,17 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 
 Raw binary output starts at the lowest load address with allocated,
 loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS` and nonallocated
-sections add no bytes. [GameCube and Wii](targets.md#gamecube-and-wii)
+sections add no bytes. [GameCube and Wii](consoles.md#gamecube-and-wii)
 use `dol` with the embedded `model/dol.ld` or a `-T` image marked
 `[[format(dol)]]`. [Wii U](#rpx-output) uses `rpx` with `model/rpx.ld`.
-For [Game Boy Advance](targets.md#game-boy-advance) use `gba` with `model/gba.ld`.
-For [Nintendo DS](targets.md#nintendo-ds) use `nds7` and `nds` with
+For [Game Boy Advance](consoles.md#game-boy-advance) use `gba` with `model/gba.ld`.
+For [Nintendo DS](consoles.md#nintendo-ds) use `nds7` and `nds` with
 `model/nds7.ld` and `model/nds.ld`, respectively.
-Use `3dsx` for [Nintendo 3DS homebrew](targets.md#nintendo-3ds).
-Use `z64` for [Nintendo 64](targets.md#nintendo-64),
-`psexe` for [PlayStation](targets.md#playstation),
-`pbp` for [PSP](targets.md#playstation-portable) and
-`nro` for [Nintendo Switch](targets.md#nintendo-switch).
+Use `3dsx` for [Nintendo 3DS homebrew](consoles.md#nintendo-3ds).
+Use `z64` for [Nintendo 64](consoles.md#nintendo-64),
+`psexe` for [PlayStation](consoles.md#playstation),
+`pbp` for [PSP](consoles.md#playstation-portable) and
+`nro` for [Nintendo Switch](consoles.md#nintendo-switch).
 NRO selects [static PIE](#static-position-independent-executables)
 automatically.
 
@@ -2357,7 +2357,7 @@ big-endian ELF32 section directory without program headers. The entry
 must be in `.text`. The initial addresses for code, data and loader
 tables are `0x02000000`, `0x10000000` and `0xc0000000`. The loader can
 move these areas separately. Input sections must fit the layout. Use
-`-mprofile=wiiu` to enable the [small-data conventions](targets.md#wii-u).
+`-mprofile=wiiu` to enable the [small-data conventions](consoles.md#wii-u).
 For a different initial stack or heap, use a copy of the layout with
 `[[format(rpx, stack_size = 131072, heap_size = 65536)]]`. The defaults
 are 65536 and 32768 bytes respectively.

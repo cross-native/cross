@@ -418,10 +418,10 @@ including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
 shadow layout names.
 
-The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance),
-[`nds7` and `nds`](targets.md#nintendo-ds), [`3dsx`](targets.md#nintendo-3ds),
-[`z64`](targets.md#nintendo-64), [`psexe`](targets.md#playstation),
-[`pbp`](targets.md#playstation-portable), [`nro`](targets.md#nintendo-switch),
+The linker looks up the shipped `pe`, [`gba`](consoles.md#game-boy-advance),
+[`nds7` and `nds`](consoles.md#nintendo-ds), [`3dsx`](consoles.md#nintendo-3ds),
+[`z64`](consoles.md#nintendo-64), [`psexe`](consoles.md#playstation),
+[`pbp`](consoles.md#playstation-portable), [`nro`](consoles.md#nintendo-switch),
 `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections

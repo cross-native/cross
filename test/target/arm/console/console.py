@@ -24,8 +24,8 @@ def assemble(name, source, triple="arm-none-eabi"):
 
 
 def start(heading):
-    manual = (src.parents[3] / "doc/targets.md").read_text()
-    return manual.split("### " + heading + "\n")[1].split("```text\n")[1].split("```")[0]
+    manual = (src.parents[3] / "doc/consoles.md").read_text()
+    return manual.split("## " + heading + "\n")[1].split("```text\n")[1].split("```")[0]
 
 
 def build(profile, fast, extra, zero, main_mode=()):

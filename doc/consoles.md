@@ -1,0 +1,569 @@
+# Console images
+
+Choose the profile with `cc -mprofile=NAME` and the file format with
+`ld --oformat=FORMAT`. Each layout listed below is embedded in `ld`
+and available in `model/`. Follow the start file link to save your
+own entry assembly. Supply that object and your program at link time.
+
+| Console | CPU | Profile | Format | Layout | Start file | Other user inputs |
+| --- | --- | --- | --- | --- | --- | --- |
+| Nintendo 64 | VR4300 | `n64` | `z64` | `z64.ld` | [start.s](#nintendo-64) | Compatible IPL3 for boot, optional ROM assets |
+| PlayStation | R3000 | `ps1` | `psexe` | `psexe.ld` | [start.s](#playstation) | PS-X EXE loader |
+| PSP | Allegrex | `psp-allegrex` | `pbp` | `pbp.ld` | [start.s](#playstation-portable) | Import stubs, optional artwork |
+| Switch | Cortex-A57 | `switch` | `nro` | `nro.ld` | [start.s](#nintendo-switch) | Optional icon and names |
+| Game Boy Advance | ARM7TDMI | `gba` | `gba` | `gba.ld` | [start.s](#game-boy-advance) | Boot logo for hardware |
+| Nintendo DS (ARM7) | ARM7TDMI | `nds7` | `nds7` | `nds7.ld` | [start.s](#nintendo-ds) | ARM7 program |
+| Nintendo DS (ARM9) | ARM946E-S | `nds9` | `nds` | `nds.ld` | [start9.s](#nintendo-ds) | Linked ARM7 binary |
+| Nintendo 3DS | ARM11 MPCore | `n3ds` | `3dsx` | `3dsx.ld` | [start.s](#nintendo-3ds) | 3DSX loader |
+| GameCube | Gekko | `gamecube` | `dol` | `dol.ld` | [start.s](#gamecube-and-wii) | MEM1 loader |
+| Wii | Broadway | `wii` | `dol` | `dol.ld` | [start.s](#gamecube-and-wii) | Custom layout for MEM2 |
+| Wii U | Espresso | `wiiu` | `rpx` | `rpx.ld` | [User entry](#wii-u) | Import slots and small-data setup |
+
+These images are for homebrew loaders or flash carts. The Nintendo 64,
+PlayStation, PSP and Switch examples ran only in emulators. The
+PlayStation example runs as a RAM payload on a QEMU Malta board. The
+Switch example runs with a test loader under QEMU user mode. Neither
+emulates the console OS. Hardware operation is unverified.
+
+## Nintendo 64
+
+Use the big-endian `n64` profile and a flash cart or emulator compatible
+with CIC-6102. Save this entry as `start.s`. It assumes a 4 MiB or larger
+machine. It leaves space for o32 argument slots, sets the small-data base,
+clears BSS and calls `global u32 run()`.
+
+```text
+        .section .init,"ax",@progbits
+        .set noreorder
+        .globl _start
+_start:
+        lui     $sp,%hi(__stack_top)
+        addiu   $sp,$sp,%lo(__stack_top)
+        addiu   $sp,$sp,-16
+        lui     $gp,%hi(_gp)
+        addiu   $gp,$gp,%lo(_gp)
+        lui     $8,%hi(__bss_start)
+        addiu   $8,$8,%lo(__bss_start)
+        lui     $9,%hi(__bss_end)
+        addiu   $9,$9,%lo(__bss_end)
+        beq     $8,$9,2f
+        nop
+1:      sw      $zero,0($8)
+        addiu   $8,$8,4
+        bne     $8,$9,1b
+        nop
+2:      jal     run
+        nop
+3:      b       3b
+        nop
+```
+
+Append this section with your own compatible 4,032-byte boot file.
+Without it the linker prints a note and leaves zeros. Such an image
+cannot start through the normal boot sequence.
+
+```text
+        .section .n64.ipl3,"a",@progbits
+        .incbin "ipl3.bin"
+```
+
+```sh
+as -mprofile=n64 start.s -o start.o
+cc -mprofile=n64 -O2 -c main.x -o main.o
+ld --oformat=z64 start.o main.o -o app.z64
+```
+
+In `model/z64.ld`, IPL3 copies 1 MiB from file offset `0x1000` to
+`0x80000400` and enters at that address. The initialized program must
+fit in that block. BSS may extend beyond it. Leave stack space below
+`0x80400000`. Put cartridge data in `.rom` or `.rom.*`. Its symbols
+(including `__rom_start` and the exclusive `__rom_end`) are PI cartridge
+addresses, file offsets plus `0x10000000`. Give these directly to PI for
+DMA. Any bytes incidentally copied into RAM after the program can be
+overwritten at startup. In a custom layout keep `ipl3` and `program`
+and place other loaded sections at their file offsets with `.p`.
+
+The file is big-endian, zero-padded to a power of two from 2 to 64 MiB.
+To change its header, edit the format application in a copy of the layout
+and use `ld -T`. For example, `format(z64, title = "MY GAME", code = "NABE",
+version = 1)` sets a space-padded 20-byte title, four-byte game code
+(including region) and version byte. The other parameters are `timing`
+(the PI bus word), `clock` and `release`. The two checksum words cover
+the full 1 MiB copied by IPL3.
+
+## PlayStation
+
+Use `-mprofile=ps1` for little-endian R3000 code with software floating
+point and the `x32` ABI. The registry includes generic COP2 transfers.
+There are no named Geometry Transformation Engine (GTE) registers or
+geometry commands such as RTPS and NCLIP.
+
+Save this as `start.s`. A PS-X EXE loader sets the stack and global
+pointer and can clear the zero range from the header. This entry also
+sets both registers and clears that range for loaders that only copy
+the program and jump. It calls `global u32 run()`.
+
+```text
+        .section .init,"ax",@progbits
+        .set noreorder
+        .globl _start
+_start:
+        lui     $sp,%hi(__stack_top)
+        addiu   $sp,$sp,%lo(__stack_top)
+        lui     $gp,%hi(_gp)
+        addiu   $gp,$gp,%lo(_gp)
+        lui     $8,%hi(__bss_start)
+        addiu   $8,$8,%lo(__bss_start)
+        lui     $9,%hi(__bss_end)
+        addiu   $9,$9,%lo(__bss_end)
+        beq     $8,$9,2f
+        nop
+1:      sw      $zero,0($8)
+        addiu   $8,$8,4
+        bne     $8,$9,1b
+        nop
+2:      jal     run
+        nop
+3:      b       3b
+        nop
+```
+
+```sh
+as -mprofile=ps1 start.s -o start.o
+cc -mprofile=ps1 -O2 -c main.x -o main.o
+ld --oformat=psexe start.o main.o -o app.exe
+```
+
+The 2,048-byte header precedes one contiguous RAM image. The default
+`model/psexe.ld` starts it at `0x80010000`, rounds its size up to a
+whole number of 2,048-byte sectors and puts BSS just above it. Leave
+room for the stack below `0x801fff00`. When changing the layout, keep
+`__stack_top` and `_gp` in agreement with the format's `stack` and
+`gp` parameters. The file is for an executable loader. It contains
+no disc file system.
+
+## PlayStation Portable
+
+Use `-mprofile=psp-allegrex` for EABI32. This `start.s` uses the stack
+and cleared BSS provided by the loader. It calls `global u32 run()`.
+Returning zero exits to the menu, any other result stops in a loop.
+
+```text
+        .section .init,"ax",@progbits
+        .set noreorder
+        .globl _start
+_start:
+        lui     $gp,%hi(_gp)
+        addiu   $gp,$gp,%lo(_gp)
+        jal     run
+        nop
+        bnez    $2,halt
+        nop
+        jal     exit_game
+        nop
+halt:   b       halt
+        nop
+        .text
+exit_game:
+        jr      $ra
+        nop
+        .section .rodata,"a",@progbits
+library:
+        .asciz  "LoadExecForUser"
+        .balign 4
+numbers:
+        .word   0x05572a5f
+        .section .lib.stub,"a",@progbits
+        .word   library
+        .short  0,0
+        .byte   5,0
+        .short  1
+        .word   numbers,exit_game
+```
+
+```sh
+as -mprofile=psp-allegrex start.s -o start.o
+cc -mprofile=psp-allegrex -O2 -c main.x -o main.o
+ld --oformat=pbp start.o main.o -o EBOOT.PBP
+```
+
+The final 20 bytes are a function import descriptor. Its fields give
+the library name address, version and flags, descriptor length in words,
+variable and function counts and addresses of the number and stub tables.
+The loader resolves the numeric ID of `sceKernelExitGame` and replaces the
+two instructions at `exit_game`. For more calls, add IDs and eight-byte
+stubs in matching order, update the count and give each library its own
+descriptor. The layout supplies module information and exports the entry
+and module record.
+
+Use a copy of `model/pbp.ld` with `-T` to set
+`format(pbp, title = "My Game", category = "MG", version = "1.00")`.
+These strings become TITLE, CATEGORY and DISC_VERSION in PARAM.SFO.
+They can occupy up to 127, 3 and 7 bytes respectively before the zero
+terminator. To include menu art, put a PNG in `.pbp.icon0` with
+`.incbin`. The other slots are `.pbp.icon1` (PMF), `.pbp.pic0` and
+`.pbp.pic1` (PNG). Leave unused slots out.
+
+DATA.PSP is a fixed-address ELF at `0x08804000` for PPSSPP and custom
+firmware that accepts unsigned homebrew ELF files. A relocatable PRX
+would also need segment-indexed MIPS jump and paired high/low relocations.
+Those records are unavailable to image formats.
+
+## Nintendo Switch
+
+Use `-mprofile=switch` for position-independent AArch64 code. Save the
+following as `start.s`. It assumes a homebrew loader that maps all three
+segments with one load bias, zeroes BSS, supplies a stack and sets the
+return address. The entry applies the static PIE relocations before
+calling any compiled code. Each store uses the explicit addend, so this
+works even when the loader has already relocated the image. The branch
+to `global u32 run()` lets it return directly to the loader.
+
+```text
+        .section .init,"ax",%progbits
+        .global _start
+_start:
+        adrp    x9, __image_start
+        add     x9, x9, :lo12:__image_start
+        adrp    x10, __rela_start
+        add     x10, x10, :lo12:__rela_start
+        adrp    x11, __rela_end
+        add     x11, x11, :lo12:__rela_end
+1:      cmp     x10, x11
+        b.eq    2f
+        ldr     x12, [x10]
+        ldr     x13, [x10, #16]
+        add     x13, x13, x9
+        str     x13, [x9, x12]
+        add     x10, x10, #24
+        b       1b
+2:      b       run
+```
+
+```sh
+as -mprofile=switch start.s -o start.o
+cc -mprofile=switch -O2 -c main.x -o main.o
+ld --oformat=nro start.o main.o -o app.nro
+```
+
+The first instruction branches over the NRO and MOD0 headers. The
+`model/nro.ld` layout starts at zero. Its RX, read-only and writable
+segments occupy consecutive 4 KiB pages. MOD0 gives signed offsets
+relative to itself for `.dynamic`, the BSS bounds and a reserved module
+object in BSS. The dynamic table describes the `R_AARCH64_RELATIVE`
+entries, including pointers in the GOT. Keep absolute pointers in
+writable data. There is no dynamic symbol lookup or system service
+startup. The 32-byte build ID field holds a little-endian 64-bit FNV-1a
+digest followed by zeros. It covers the mapped file bytes with the ID
+field zero, excluding assets and BSS.
+
+For menu art, include a 256 by 256 JPEG in `.nro.icon` with `.incbin`.
+The linker appends an ASET header, the icon and a NACP with the American
+English name and publisher. To set these strings, edit a copy of the
+layout and use `ld -T`. For example,
+`format(nro, assets = 1, title = "My Game", author = "A. Dev", version = "1.0")`
+also includes metadata without an icon. The three limits are 511, 255
+and 15 bytes before the terminators. Assets are outside the loaded image.
+
+## Game Boy Advance
+
+Compile with `-mprofile=gba` for T16 and software floating point. Use
+`-marm` on a separate translation unit for A32 functions. Put hot code
+in internal RAM with `[[section(".iwram")]]`. Calls from ROM and back
+use veneers, and a Thumb function pointer includes its state bit.
+
+Save the following as `start.s`. The cartridge starts in A32. This entry
+sets the stack below the BIOS workspace, copies the initialized sections,
+clears both zero ranges and calls `global u32 run()`. Leave room for the
+stack above `__bss_end`.
+
+```text
+        .section .init,"ax",%progbits
+        .arm
+        .global _start
+_start:
+        ldr sp, =__stack_top
+        ldr r0, =__iwram_load
+        ldr r1, =__iwram_start
+        ldr r2, =__iwram_end
+        bl copy
+        ldr r0, =__data_load
+        ldr r1, =__data_start
+        ldr r2, =__data_end
+        bl copy
+        ldr r0, =__ewram_load
+        ldr r1, =__ewram_start
+        ldr r2, =__ewram_end
+        bl copy
+        ldr r1, =__bss_start
+        ldr r2, =__bss_end
+        bl clear
+        ldr r1, =__ebss_start
+        ldr r2, =__ebss_end
+        bl clear
+        bl run
+halt:   b halt
+copy:   cmp r1, r2
+        ldrlo r3, [r0], #4
+        strlo r3, [r1], #4
+        blo copy
+        bx lr
+clear:  mov r3, #0
+zero:   cmp r1, r2
+        strlo r3, [r1], #4
+        blo zero
+        bx lr
+        .ltorg
+```
+
+```sh
+as -target arm-none-eabi start.s -o start.o
+cc -mprofile=gba -O2 -c main.x -o main.o
+ld --oformat=gba start.o main.o -o app.gba
+```
+
+The embedded `model/gba.ld` maps the header, code and constants at
+`0x08000000`. It gives `.iwram` and `.data` ROM load addresses and run
+addresses in the 32 KiB starting at `0x03000000`. Use `.ewram` for
+initialized data in the 256 KiB starting at `0x02000000`, and
+`.ewram.bss` for zeroed storage there. Ordinary `.bss` uses internal RAM.
+The start and end symbols delimit half-open ranges of whole words.
+
+The header contains an entry branch, title, game and maker codes and a
+complement checksum. To name your program, link with a copy of the
+layout that gives them:
+
+```text
+image app [[format(gba, title = "MY GAME", code = "ABCD", maker = "01", version = 1)]] (.v = 0x08000004) {
+```
+
+The boot logo is separate. Append the following to `start.s` with your
+own 156-byte file for a console. Without the section, the linker prints
+a note and leaves zeros for emulators that skip the BIOS check.
+
+```text
+        .section .gba.logo,"a",%progbits
+        .incbin "logo.bin"
+```
+
+## Nintendo DS
+
+The ARM7 and ARM9 programs have separate links. Both profiles select
+A32 and software floating point. Use `-mthumb` for T16 units. The first
+link writes a raw ARM7 binary that starts at `0x03800000` in private
+RAM. Its first instruction must be the entry. The second link includes
+that binary in `.nds.arm7` and writes a direct-boot image.
+
+Save this entry as `start.s`. It calls a separate `global u32 run()`
+in each program. It assumes privileged entry with interrupts, caches
+and the protection unit off. On ARM9 it enables a 32 MiB mapping of
+the 32 KiB instruction RAM, uses the mirror at `0x01000000` and puts
+16 KiB of data RAM at `0x03000000`. Use `.itcm` for functions and
+`.dtcm` for data. Both start in the ARM9 load block in main RAM.
+Leave stack space below `__stack_top` after the last data in DTCM on
+ARM9 and after BSS on ARM7.
+
+```text
+        .section .init,"ax",%progbits
+        .arm
+        .global _start
+_start:
+        .ifdef ARM9
+        ldr r0, =0x0300000a
+        mcr p15, 0, r0, c9, c1, 0
+        mov r0, #0x20
+        mcr p15, 0, r0, c9, c1, 1
+        mrc p15, 0, r0, c1, c0, 0
+        bic r0, r0, #0xa0000
+        orr r0, r0, #0x50000
+        mcr p15, 0, r0, c1, c0, 0
+        ldr r0, =__itcm_load
+        ldr r1, =__itcm_start
+        ldr r2, =__itcm_end
+        bl copy
+        ldr r0, =__dtcm_load
+        ldr r1, =__dtcm_start
+        ldr r2, =__dtcm_end
+        bl copy
+        .endif
+        ldr sp, =__stack_top
+        ldr r1, =__bss_start
+        ldr r2, =__bss_end
+        mov r3, #0
+zero:   cmp r1, r2
+        strlo r3, [r1], #4
+        blo zero
+        bl run
+halt:   b halt
+        .ifdef ARM9
+copy:   cmp r1, r2
+        ldrlo r3, [r0], #4
+        strlo r3, [r1], #4
+        blo copy
+        bx lr
+        .ltorg
+        .section .nds.arm7,"a",%progbits
+        .incbin "arm7.bin"
+        .endif
+```
+
+```sh
+as -mprofile=nds7 start.s -o start7.o
+cc -mprofile=nds7 -O2 -c sound.x -o sound.o
+ld --oformat=nds7 start7.o sound.o -o arm7.bin
+printf '.set ARM9, 1\n.include "start.s"\n' > start9.s
+as -mprofile=nds9 start9.s -o start9.o
+cc -mprofile=nds9 -O2 -c main.x -o main.o
+ld --oformat=nds start9.o main.o -o app.nds
+```
+
+A homebrew loader can copy the two blocks to the header's RAM addresses
+and jump to their entries. The ARM9 block starts at file offset `0x200`,
+before the retail secure area. There is no encrypted area, boot logo,
+banner or file system. `format(nds, ...)` takes the same `title`, `code`,
+`maker` and `version` as the GBA format. Use direct boot in melonDS.
+Loaders requiring a retail cartridge header or secure area cannot boot
+this image.
+
+## Nintendo 3DS
+
+Use `-mprofile=n3ds` for ARM11 MPCore, ARMv6K and VFPv2. The default
+calling convention is `x`. For a C interface with floating arguments
+and results in VFP registers, use `[[abi("aapcs_vfp")]]` on both sides
+or select `-mabi=aapcs_vfp` for the unit.
+
+Save this entry as `start.s`. It reserves a private 16 KiB stack and
+calls `global u32 run()`. It assumes a homebrew loader that enters
+at the start of code in A32 with VFP available. It does not initialize
+system services.
+
+```text
+        .section .init,"ax",%progbits
+        .arm
+        .global _start
+_start:
+        ldr sp, =stack_end
+        bl run
+halt:   b halt
+        .ltorg
+        .section .bss.stack,"aw",%nobits
+        .balign 8
+        .space 16384
+stack_end:
+```
+
+```sh
+as -mprofile=n3ds start.s -o start.o
+cc -mprofile=n3ds -O2 -c main.x -o main.o
+ld --oformat=3dsx start.o main.o -o main.3dsx
+```
+
+The `model/3dsx.ld` layout links at zero. The three segments (code,
+read-only data and writable data) occupy consecutive 4096-byte pages.
+The data size includes the zero-filled BSS tail omitted from the file.
+Each segment has two relocation streams, absolute and relative. Each
+pair of 16-bit counts skips words and then patches words. The file
+holds target offsets, with subtype 1 in the high nibble for a 31-bit
+relative field. The loader translates the offset to a pointer and, for
+relative words, subtracts the relocated field address. Instruction
+branches within the image stay PC-relative. The executable can move
+at load time without compiler PIC. Use aligned word literals for
+addresses. Split absolute instruction fields and narrow pointers are
+unsupported. There is no extended header, icon or file system.
+
+## GameCube and Wii
+
+Select `-mprofile=gamecube` for Gekko or `-mprofile=wii` for Broadway.
+Both use the Cross ABI and both small-data bases. The compiler produces
+ELF objects; `ld --oformat=dol` links them into a console executable.
+For example, save this as `main.x`:
+
+```x
+global volatile u32 count = 1u32;
+global void run() { count = count + 1u32; }
+```
+
+Save the following as `start.s`. It assumes a loader with floating point
+enabled, MEM1 mapped at `0x80000000` and room for the stack below
+`0x81800000`. HID2 bits 0 and 2 enable quantized accesses and paired
+singles. The profiles assume FPSCR[NI] (flush denormal results) and
+fixed GQR0, GQR2, GQR3, GQR4 and GQR5 for unscaled `f32`, `u8`, `u16`,
+`i8` and `i16` respectively. Set them before calling compiled code:
+
+```text
+        .text
+        .globl _start
+_start:
+        lis    %r1,0x8180
+        addi   %r1,%r1,-32
+        lis    %r13,_SDA_BASE_@ha
+        addi   %r13,%r13,_SDA_BASE_@l
+        lis    %r2,_SDA2_BASE_@ha
+        addi   %r2,%r2,_SDA2_BASE_@l
+        mfspr  %r3,920
+        oris   %r3,%r3,0xa000
+        mtspr  920,%r3
+        isync
+        li     %r0,0
+        mtspr  912,%r0
+        lis    %r0,4
+        ori    %r0,%r0,4
+        mtspr  914,%r0
+        lis    %r0,5
+        ori    %r0,%r0,5
+        mtspr  915,%r0
+        lis    %r0,6
+        ori    %r0,%r0,6
+        mtspr  916,%r0
+        lis    %r0,7
+        ori    %r0,%r0,7
+        mtspr  917,%r0
+        mtfsb1 29
+        li     %r0,0
+        lis    %r3,__bss_start@ha
+        addi   %r3,%r3,__bss_start@l
+        lis    %r4,_end@ha
+        addi   %r4,%r4,_end@l
+1:      cmplw  %r3,%r4
+        bge    2f
+        stw    %r0,0(%r3)
+        addi   %r3,%r3,4
+        b      1b
+2:      bl     run
+3:      b      3b
+```
+
+```sh
+cc -mprofile=gamecube -O2 -c main.x -o main.o
+as -target powerpc-none-eabi -march=gekko start.s -o start.o
+ld --oformat=dol start.o main.o -o main.dol
+```
+
+For Wii use `wii` and `broadway` in those commands. The embedded
+`model/dol.ld` layout starts code at `0x80003100`, then places constants,
+initialized data and finally the zero range from `__bss_start` up to
+`_end`. To place code in Wii MEM2, use `ld -T wii.ld` with an
+`image app [[format(dol)]]` layout. For example, place a separate
+`.mem2` input section after the zero range with `.v = 0x90000000;`
+and `mem2 { *(.mem2) };`. Calls between these regions use linker thunks.
+Dolphin identifies a Wii DOL by an `mtspr 1011,%r0` instruction in its
+code; a branch can skip this HID4 write.
+
+## Wii U
+
+`-mprofile=wiiu` selects Espresso, including paired singles and the
+`dcbst` sequence before `stwcx.`. It uses the Cross ABI by default.
+Code using paired loads or stores assumes GQR0 is zero. The profile
+does not reserve the other GQRs. Use `[[abi("eabi_ppc")]]` on declarations
+of imported functions that follow the embedded C calling convention.
+
+The linker places both small-data areas in the data mapping. The RPX
+file information gives the offsets of `r13` (writable small data) and
+`r2` (constants) from the start of that mapping, each biased by `0x8000`.
+Code entering a compiled function must preserve those bases. The loader
+must also provide a stack. Cross supplies no start function.
+
+Compile with `cc -mprofile=wiiu -O2 -c main.x -o main.o` and link with
+`ld --oformat=rpx start.o main.o -o app.rpx`. The default entry is
+`_start`. See [RPX output](invoke.md#rpx-output) for import sections and
+the limits of the format.

@@ -22,11 +22,12 @@ global void divide(u32 a, u32 b, out u32 quotient, out u32 remainder) {
 ```
 
 This repository contains the compiler `cc`, the preprocessor `cpp`, the
-assembler `as`, ELF linker `ld`, compiler models, tests, and benchmarks.
-One `cc` build targets x86-64 (ELF, COFF, and Mach-O), MIPS (MIPS I to
-MIPS64, including the VR4300 and Allegrex), AArch64 (ELF), and
-[32-bit big-endian PowerPC](doc/targets.md#powerpc) (ELF). Cross is a
-pre-1.0 draft: the compiler implements
+assembler `as`, ELF linker `ld`, compiler models, tests, and benchmarks. One
+`cc` build targets x86-64 (ELF, COFF, and Mach-O), MIPS (MIPS I to MIPS64,
+including the VR4300 and Allegrex), AArch64 (ELF), [32-bit ARM and
+Thumb](doc/targets.md#arm) (ELF), and [32-bit big-endian
+PowerPC](doc/targets.md#powerpc) (ELF). `ld` also writes [images for ten game
+consoles](doc/consoles.md). Cross is a pre-1.0 draft: the compiler implements
 part of the current specification draft ([doc/spec.md](doc/spec.md), 0.9),
 `cc --version` reports the draft it conforms to, and drafts do not promise
 source or binary compatibility with one another.
@@ -45,10 +46,10 @@ build/bin/cc -c -O2 -target x86_64-unknown-linux-gnu example.x -o example.o
 ```
 
 `cc` produces assembly or object files, or runs a file's `$::eval` items as a
-script ([doc/invoke.md](doc/invoke.md#scripts)), and does not link; `ld` links
-x86-64, MIPS, AArch64, and PowerPC objects with a linker script. `as` and `ld`
-also handle [32-bit ARM](doc/targets.md#arm), for which `cc` generates no code.
-Without `-target`, `cc` compiles for the host it was built on.
+script ([doc/invoke.md](doc/invoke.md#scripts)), and does not link; `ld`
+links x86-64, MIPS, AArch64, ARM, and PowerPC objects, with a linker script
+or a layout of its own. Without `-target`, `cc` compiles for the host it was
+built on.
 
 ## Documentation
 
@@ -60,6 +61,7 @@ Without `-target`, `cc` compiles for the host it was built on.
 - [doc/metaprogramming.md](doc/metaprogramming.md): macros, syntax
   extensions, and embedded files.
 - [doc/targets.md](doc/targets.md): targets, profiles, and ABIs.
+- [doc/consoles.md](doc/consoles.md): console images, from start file to ROM.
 - [doc/models.md](doc/models.md): the model files that define ABIs,
   manglings, option presets, and profiles.
 - [benchmark/x86_64](benchmark/x86_64/README.md),

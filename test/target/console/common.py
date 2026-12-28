@@ -23,7 +23,7 @@ def assemble(profile, name, body):
 
 
 def build(profile, heading, name="run"):
-    doc = (root / "doc/targets.md").read_text().split("### " + heading + "\n")[1]
+    doc = (root / "doc/consoles.md").read_text().split("## " + heading + "\n")[1]
     assemble(profile, "start", doc.split("```text\n")[1].split("```")[0])
     call(cc, "-O2", "-mprofile=" + profile, "-fcheck-machine-writes", "-c",
          "-DENTRY=" + name, Path(__file__).with_name("main.x"), "-o", "main.o")
