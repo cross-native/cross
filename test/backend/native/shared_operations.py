@@ -105,6 +105,17 @@ global u64 second(u64 a, u64 b) { return (a ^ 5) / b; }
                                         "-Os", "-S", source, "-o", "-"], text=True)
         assert "\n__cross_div_u64:" in text and "$f" not in text
 
+    # The core can expand local quad arithmetic even when the ABI has
+    # no direct quad result. Sharing must not introduce an invalid call.
+    source.write_text("""
+global u32 local_quad(u32 x, u32 y) {
+    return (u32)((f128)x + (f128)y + (f128)y);
+}
+""")
+    for triple, cpu, abi in [("mips", "vr4300", "o32"), ("mips64", "mips64r2", "n64")]:
+        subprocess.run([cc, "-target", triple + "-unknown-elf", "-march=" + cpu, "-mabi=" + abi,
+                        "-O1", "-fno-private-abi", "-c", source, "-o", "quad.o"], check=True)
+
 if arch == "x86_64":
     # Put the stronger caller first. Its division helper must never
     # become the baseline caller's implementation.

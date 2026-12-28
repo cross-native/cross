@@ -5,6 +5,7 @@
 
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
+#include "middle/abi_value.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/subtarget.hpp"
@@ -300,6 +301,19 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
     std::vector<bool> changed(module.functions.size());
     for (const auto& [op, sites] : uses) {
         if (sites.size() < 2) continue;
+        // A private interface may fall back to the compilation ABI. Local
+        // arithmetic can support more modes than that ABI can transport
+        // directly (for example, an f128 result on MIPS o32).
+        const auto& abi = target.abi_info();
+        const auto value = [&](std::uint32_t type) {
+            return hir::abi_value_for(hir, {type}, target.target(), abi);
+        };
+        std::vector<AbiValue> arguments;
+        for (auto type : op.arguments) arguments.push_back(value(type));
+        const auto result = value(op.result);
+        const auto layout = classify_signature(abi, arguments, {&result, 1}, target.enabled_features());
+        if (!layout || layout.layout.results.front().indirect ||
+            std::ranges::any_of(layout.layout.call.arguments, &ArgumentAssignment::indirect)) continue;
         const auto* processor = processors[op.processor];
         const auto callee = make_routine(module, hir, sites.front(), symbols, section,
                                          options.group_sections.get(), processor == &target ? nullptr : processor);
