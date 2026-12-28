@@ -90,10 +90,13 @@ struct ComponentTouch {
 // stay outside a shrink-wrapped frame (GCC's prepare_shrink_wrap sinks the
 // same copies after allocation). `splittable` selects the parameter
 // definitions a target can copy; each copy's register takes a copy of the
-// original's spill home. Returns whether the function changed.
+// original's spill home. A target can also split across instructions
+// which keep many registers live in one arm (for example, a packed
+// loop's mask test). Returns whether the function changed.
 bool split_entry_parameters(Function& function,
                             const InstructionPredicate& splittable,
-                            const InstructionPredicate& is_phi);
+                            const InstructionPredicate& is_phi,
+                            const InstructionPredicate& pressure = {});
 
 // Before allocation: a parameter that the entry block's first call reads as
 // an argument and that lives after the call is copied into a new virtual

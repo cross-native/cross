@@ -601,24 +601,50 @@ Register copy_register(Function& function, Register original) {
 
 bool split_entry_parameters(Function& function,
                             const InstructionPredicate& splittable,
-                            const InstructionPredicate& is_phi) {
+                            const InstructionPredicate& is_phi,
+                            const InstructionPredicate& pressure) {
     if (!placeable(function)) return false;
-    const auto entry = function.entry.value;
+    auto entry = function.entry.value;
     const auto& head = function.blocks[entry];
-    const auto is_call = [](const Instruction& instruction) {
-        return instruction.kind == InstructionKind::Call;
-    };
-    if (head.instructions.empty() ||
-        head.instructions.back().kind != InstructionKind::ConditionalBranch ||
-        std::any_of(head.instructions.begin(), head.instructions.end(),
-                    is_call)) {
+    if (head.instructions.empty() || head.instructions.back().kind != InstructionKind::ConditionalBranch)
         return false;
+    const auto call = [](const Instruction& instruction) { return instruction.kind == InstructionKind::Call; };
+    const auto contains = [&](const auto& test) {
+        return std::ranges::any_of(function.blocks, [&](const auto& block) {
+            return std::ranges::any_of(block.instructions, test);
+        });
+    };
+    // Leave the placement around calls alone. A leaf may instead
+    // have long live ranges across a high-pressure instruction.
+    const bool leaf = pressure && !contains(call);
+    if (leaf && !contains(pressure)) return false;
+    const auto barrier = [&](const Instruction& instruction) {
+        return leaf ? pressure(instruction) : call(instruction);
+    };
+    if (std::ranges::any_of(head.instructions, barrier)) return false;
+    // A zero-trip return can precede the scalar test guarding a
+    // packed loop. Keep the argument in its incoming location through
+    // both tests. Do not move a split across a call or a join.
+    if (leaf && head.successors.size() == 2) {
+        for (auto edge : head.successors) {
+            const auto& next = function.blocks[edge.value];
+            if (next.predecessors.size() != 1 || next.instructions.empty() ||
+                next.instructions.back().kind != InstructionKind::ConditionalBranch ||
+                std::ranges::any_of(next.instructions, barrier)) continue;
+            const auto other = head.successors[head.successors[0] == edge ? 1 : 0];
+            if (!function.blocks[other.value].successors.empty()) continue;
+            if (std::ranges::none_of(next.successors, [&](auto arm) {
+                    return function.blocks[arm.value].successors.empty();
+                })) continue;
+            entry = edge.value;
+            break;
+        }
     }
     const auto tree = dominance(function);
     // A successor entered only from the entry owns the blocks it dominates.
     constexpr auto none = std::numeric_limits<std::uint32_t>::max();
     std::vector<std::uint32_t> owner(function.blocks.size(), none);
-    for (const auto successor : head.successors) {
+    for (const auto successor : function.blocks[entry].successors) {
         if (successor.value >= function.blocks.size() ||
             function.blocks[successor.value].predecessors.size() != 1) {
             continue;
@@ -629,23 +655,23 @@ bool split_entry_parameters(Function& function,
             }
         }
     }
-    // Shrink-wrapping can avoid the frame on some path only if every call
-    // lies below one successor; values cross calls only there.
-    std::optional<std::uint32_t> calls;
+    // Shrink-wrapping can avoid the frame on some path only if every barrier
+    // lies below one successor; values cross barriers only there.
+    std::optional<std::uint32_t> region;
     for (const auto& block : function.blocks) {
         if (!std::any_of(block.instructions.begin(), block.instructions.end(),
-                         is_call)) {
+                         barrier)) {
             continue;
         }
         if (owner[block.id.value] == none ||
-            (calls && *calls != owner[block.id.value])) {
+            (region && *region != owner[block.id.value])) {
             return false;
         }
-        calls = owner[block.id.value];
+        region = owner[block.id.value];
     }
-    if (!calls) return false;
+    if (!region) return false;
     const auto below = [&](std::uint32_t block) {
-        return block < owner.size() && owner[block] == *calls;
+        return block < owner.size() && owner[block] == *region;
     };
     const auto only_below = [&](mir::BlockId origin) {
         return std::ranges::none_of(function.blocks, [&](const Block& block) {
@@ -664,7 +690,7 @@ bool split_entry_parameters(Function& function,
     bool changed = false;
     for (const auto parameter : parameters) {
         // Every use outside the entry must lie below one successor, since a
-        // use in a join would keep the original live across the calls. A
+        // use in a join would keep the original live across the barriers. A
         // PHI reads its incoming value at the end of the predecessor.
         std::vector<bool> used(function.blocks.size());
         std::vector<bool> phi_used(function.blocks.size());
@@ -693,7 +719,7 @@ bool split_entry_parameters(Function& function,
                     }
                     continue;
                 }
-                if (block.id.value == entry ||
+                if (block.id.value == entry || block.id == function.entry ||
                     std::none_of(instruction.uses.begin(),
                                  instruction.uses.end(),
                                  [&](const Register& use) {
@@ -707,7 +733,7 @@ bool split_entry_parameters(Function& function,
         }
         if (joined) continue;
 
-        // Liveness below the calling successor, propagated backward from the
+        // Liveness below the selected successor, propagated backward from the
         // uses; nothing there redefines the parameter.
         std::vector<bool> live_out(function.blocks.size());
         std::vector<bool> live_in(function.blocks.size());
@@ -739,7 +765,7 @@ bool split_entry_parameters(Function& function,
             const auto& instructions = function.blocks[block].instructions;
             for (auto item = instructions.rbegin();
                  item != instructions.rend() && !crosses; ++item) {
-                if (is_call(*item) && live) crosses = true;
+                if (barrier(*item) && live) crosses = true;
                 if (!is_phi(*item) &&
                     std::any_of(item->uses.begin(), item->uses.end(),
                                 [&](const Register& use) {
@@ -791,7 +817,7 @@ bool split_entry_parameters(Function& function,
                 if (binding.value && names(*binding.value, parameter.id)) binding.value = copy;
             }
         }
-        auto& top = function.blocks[*calls].instructions;
+        auto& top = function.blocks[*region].instructions;
         auto position = top.begin();
         while (position != top.end() && is_phi(*position)) ++position;
         Instruction move;

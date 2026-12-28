@@ -13416,7 +13416,13 @@ private:
                            (floating_preserved &&
                             kind == machine::VirtualRegisterClass::Floating);
                 },
-                phi_instruction)) {
+                phi_instruction, [&](const machine::Instruction& instruction) {
+                    // A packed loop carries the stream bases across its
+                    // mask test. A long live range here can put even the
+                    // initial scalar probe in a call-preserved register.
+                    return options_.optimize_for == OptimizationGoal::Speed &&
+                           instruction.opcode == Opcode::VpackMask;
+                })) {
             return;
         }
         // A copy to or from a frame home goes through the emitter's scratch;

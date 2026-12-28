@@ -2638,12 +2638,11 @@ struct Prices {
                            4U * static_cast<unsigned>(map.checks.size());
         const auto locate = words ? s.size - s.work : map.replay() || sequential ? 0U : extract + 2 + (map.bits > 8 || density > 1) +
                             (s.ic - 1) * (extract + 3);
-        // A dual-stream run has substantial page arithmetic before its
-        // first comparison. On an unprofiled search, test the first
-        // element before this setup when a hit can return immediately.
-        const bool test_first = guard && pair && !observed && map.ordered_tests();
+        // Avoid a threshold or a pair's page arithmetic on an
+        // immediate hit. A profile can justify skipping this probe.
+        const bool test_first = !sequential && !observed && (pair || !map.trips) && map.ordered_tests();
         const auto probe = test_first ? static_cast<unsigned>(scalar) - 3 : 0U;
-        const auto setup = words ? 1U : !guard ? 0U : masked ? 5U : 7U + 12U * pair + probe;
+        const auto setup = probe + (words ? 1U : !guard ? 0U : masked ? 5U : 7U + 12U * pair);
         const auto added = words ? start + setup + s.size + 3 * (map.streams.size() == 2) +
             words->prefix * (2U + static_cast<unsigned>(map.streams.size() + map.exits.size())) :
             sequential ? start + s.size :
@@ -3054,14 +3053,19 @@ struct Emit {
         return *sum;
     }
 
-    // Preserve the initial PHI values along every failed-check edge.
+    // A failed guard after an index-returning probe resumes at one.
+    // No store or fold has to be replayed on this edge.
+    bool probed{};
+
     void require(ValueId condition) {
         const auto passed = b.block();
         const auto effect = entry == pre ? f.blocks[entry.value].terminator.effect
                                          : f.blocks[entry.value].effect;
         b.branch(entry, {passed, header}, effect, condition);
-        for (auto iv : map.inductions)
-            f.values[iv.phi.value].incoming.push_back({entry, iv.start});
+        for (auto iv : map.inductions) {
+            const auto start = probed ? b.constant(pre, map.get(iv.phi).type, 1) : iv.start;
+            f.values[iv.phi.value].incoming.push_back({entry, start});
+        }
         for (const auto& fold : map.folds)
             f.values[fold.phi.value].incoming.push_back({entry, fold.seed});
         entry = passed;
@@ -3105,7 +3109,7 @@ struct Emit {
             if (map.lower < plan.minimum) {
                 const auto threshold = b.constant(pre, map.get(limit).type, first + plan.minimum);
                 const auto op = map.test == B::SignedLess ? B::SignedGreaterEqual : B::UnsignedGreaterEqual;
-                require(b.binary(pre, truth, op, limit, threshold));
+                require(b.binary(entry, truth, op, limit, threshold));
             }
         }
         if (!map.trips && map.extent != UINT64_MAX) {
@@ -4404,12 +4408,6 @@ struct Emit {
                                         b.constant(pre, word, static_cast<unsigned>(std::countr_zero(bytes))));
             return x;
         };
-        if (plan.test_first) {
-            // Both inputs are ordinary reads. Keep the original group
-            // alignment on a miss, even when that retests lane zero.
-            auto effect = incoming_effect();
-            ordered_tests(1, entry, effect, zero);
-        }
         const auto primary = address(0);
         if (plan.words) {
             if (plan.words->prefix) {
@@ -4528,6 +4526,37 @@ struct Emit {
         }
     }
 
+    // A shared return may select the original bound, the induction
+    // or a constant on the zero-trip edge. Keep this edge separate
+    // from a scalar loop whose first test has already succeeded.
+    void nonempty(ValueId condition) {
+        const auto exit = f.blocks[header.value].terminator.successors[1];
+        const auto& owner = f.blocks[exit.value];
+        auto term = owner.terminator;
+        if (term.kind != TerminatorKind::Return || !term.value || term.in_memory || term.naked_must_tail ||
+            term.effect != owner.effect || std::ranges::any_of(owner.values, [&](auto id) {
+                return map.get(id).kind != K::Phi && !map.constant(id);
+            })) return require(condition);
+        auto result = *term.value;
+        if (map.uses.definition_block(result) == exit && map.get(result).kind == K::Phi)
+            result = *incoming_from(map.get(result), header);
+        if (result == map.index || (result == map.bound && map.test != B::SignedLess &&
+                                   map.get(result).type == map.get(map.initial).type))
+            result = map.initial;
+        if (map.constant(result) && !map.get(result).rare->patch_sink) {
+            auto copy = map.get(result);
+            result = b.append(pre, std::move(copy));
+        } else if (map.inside(result) || map.uses.definition_block(result) == exit)
+            return require(condition);
+        const auto empty = b.block();
+        term.value = result;
+        term.effect = f.blocks[empty.value].effect;
+        f.blocks[empty.value].terminator = std::move(term);
+        const auto next = b.block();
+        b.branch(entry, {next, empty}, incoming_effect(), condition);
+        entry = next;
+    }
+
     void run() {
         const bool complete = finish_at_exit();
         auto& old = f.blocks[header.value];
@@ -4544,8 +4573,24 @@ struct Emit {
             states.push_back({fold, convert(pre, fold.seed, lane)});
             erase_if(f.values[fold.phi.value].incoming, [&](auto e) { return e.predecessor == pre; });
         }
+        if (plan.test_first) {
+            consumed = b.constant(pre, word, 0);
+            // Share lane zero with the scalar remainder. It needs only
+            // the original nonempty test. Threshold and address guards
+            // on a miss resume at lane one. Keeping group alignment may
+            // retest the first ordinary read on the packed path.
+            if (!map.trips && !map.lower) {
+                const auto limit = invariant(map.bound);
+                const auto op = map.test == B::SignedLess ? B::SignedGreater : B::NotEqual;
+                const auto zero = b.constant(pre, map.get(limit).type, 0);
+                nonempty(b.binary(pre, truth, op, limit, zero));
+            }
+            auto effect = incoming_effect();
+            ordered_tests(1, entry, effect, consumed);
+            probed = true;
+        }
         guard();
-        consumed = b.constant(pre, word, 0);
+        if (!probed) consumed = b.constant(pre, word, 0);
         if (!plan.words && (map.guarded.empty() || plan.main.vf == 1)) {
             stage(plan.main, Stage::Main);
             if (plan.cleanup.vf) stage(plan.cleanup, Stage::Cleanup);

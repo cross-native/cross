@@ -161,3 +161,19 @@ global i32 early_exit_entry() {
            (early_exit_local(9, 100, 110) == 9) +
            (early_exit_local(1000, 100, 103) == 3);
 }
+
+// Put one stream in the third argument register. Even with a packed
+// path that uses preserved registers, a first hit needs no frame.
+[[noinline]]
+global uptr early_exit_pair(in uptr unused, in const u8 *a, in const u8 *b) {
+    for (uptr i = 0; i < 1024; ++i)
+        if (a[i] != b[i]) return i;
+    return 1024;
+}
+
+[[noinline]]
+global uptr early_exit_dynamic(in const u8 *p, in uptr n) {
+    for (uptr i = 0; i < n; ++i)
+        if (p[i] == 0) return i;
+    return n;
+}

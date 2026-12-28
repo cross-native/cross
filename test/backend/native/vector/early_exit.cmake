@@ -116,3 +116,20 @@ if(NOT object_status EQUAL 0)
         "early-exit object emission failed (${object_status})\n"
         "${object_stdout}\n${object_stderr}")
 endif()
+
+# The scalar entry reaches a return without setting up the loop frame.
+# The count check still precedes a potentially invalid pointer read.
+compile_assembly("${OUTPUT}.entry.s" -O3 -mabi=sysv_abi -march=x86-64-v3
+                 -fno-unwind-tables -fno-asynchronous-unwind-tables)
+file(READ "${OUTPUT}.entry.s" entry)
+foreach(name early_exit_pair early_exit_dynamic)
+    extract_function("${entry}" "${name}" body)
+    string(FIND "${body}" "retq" ret)
+    if(ret LESS 0 OR NOT body MATCHES "vpmovmskb")
+        message(FATAL_ERROR "${name} lacks either a packed loop or a return")
+    endif()
+    string(SUBSTRING "${body}" 0 ${ret} first)
+    if(first MATCHES "pushq|vpmovmskb" OR NOT first MATCHES "cmpb")
+        message(FATAL_ERROR "${name} sets up the loop before testing the first byte")
+    endif()
+endforeach()

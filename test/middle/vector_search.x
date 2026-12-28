@@ -217,7 +217,18 @@ typedef i64 search_i64x2 [[vector_size(16)]];
     results[5] = x != y;
 }
 
+// The first scalar comparison belongs to both paths. Only a
+// positive bound permits it, and a miss must resume at one.
+[[noinline]] global i32 signed_limit(const u8 *p, i32 n) {
+    for (i32 i = 0; i < n; ++i)
+        if (p[i] == 0) return i;
+    return n;
+}
+
 static i32 check_search() {
+    if (signed_limit(0, -1) != -1 || signed_limit(0, 0) != 0) return 190;
+    u8 small[4] = {1, 1, 0, 1};
+    if (signed_limit(small, 1) != 1 || signed_limit(small, 4) != 2) return 191;
     u8 output[161];
     // A zero immediately before the start must never terminate a scan.
     u8 left[192], right[192];
