@@ -73,10 +73,7 @@ inline bool packed_integer_operation(const Subtarget& subtarget,
                               element_bits == 32 ||
                               element_bits == 64)));
     }
-    if (comparison) {
-        return element_bits <= 32 ||
-               subtarget.has_feature(Feature::Avx2);
-    }
+    if (comparison) return element_bits <= 64;
     if (shift) {
         if (uniform_shift) {
             return element_bits == 16 || element_bits == 32 ||
@@ -311,6 +308,11 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
     case O::BitOr:
     case O::BitXor: return {I::Pand};
     case O::Compare:
+        // SSE2 can recover the order from the sign of a subtraction.
+        // Both domains cost the same. PADDQ stands in for PSUBQ.
+        if (wide && query.vector_bits == 128 && !subtarget.has_feature(Feature::Sse42) &&
+            !subtarget.has_feature(Feature::Avx2))
+            return {I::Paddq, I::Pxor, I::Pxor, I::Pand, I::Pxor, I::Psrad, I::Pshufd};
         // Below AVX-512 the packed order is signed, after flipping signs.
         if (query.unsigned_order && query.vector_bits < 512) return {I::Pxor, I::Pxor, I::Pcmpgtd};
         return {I::Pcmpgtd};

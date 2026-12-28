@@ -10345,6 +10345,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                     value.intrinsic !=
                                         IntrinsicOperation::Expect &&
                                     value.intrinsic != IntrinsicOperation::SelectNonnegative &&
+                                    value.intrinsic != IntrinsicOperation::PackMask &&
                                     value.intrinsic != IntrinsicOperation::PermuteLanes &&
                                     !packed_integer_intrinsic(value.intrinsic) &&
                                     !floating_intrinsic_operation(value.intrinsic) &&
@@ -10688,6 +10689,21 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             if (is_permutation(value)) {
                 if (!valid_permutation(function, hir_module, value))
                     fail(value.location, "invalid vector lane permutation");
+            } else if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::PackMask) {
+                const auto valid_mask = [&] {
+                    if (value.operands.size() != 1 || value.operands.front().value >= function.values.size() ||
+                        value.integer_high || (value.integer != 1 && value.integer != 4)) return false;
+                    const auto& input = hir_module.type(function.values[value.operands.front().value].type);
+                    if (input.kind != hir::Type::Kind::Vector || !input.element || input.scalable ||
+                        !integer_type(hir_module, *input.element) || !input.lanes) return false;
+                    const auto bits = type_bits(hir_module, *input.element);
+                    if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return false;
+                    const auto width = std::uint64_t{bits} * input.lanes;
+                    return value.integer == 1
+                        ? value.type == hir_module.builtin(BuiltinType::U32) && (width == 128 || width == 256)
+                        : value.type == hir_module.builtin(BuiltinType::U64) && width == 128;
+                };
+                if (!valid_mask()) fail(value.location, "invalid packed comparison mask");
             } else if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::MaskedStore) {
                 const auto valid_store = [&] {
                     if (value.operands.size() != 3 || value.type != *hir_module.builtin(BuiltinType::Void) ||
@@ -38558,11 +38574,11 @@ std::optional<BinaryOperation> negated_integer_comparison(
     }
 }
 
-std::optional<EarlyExitLoopPattern> find_early_exit_loop(
+std::optional<EarlyExitLoopPattern> find_zero_scan(
     const ManagedFunction& function, const hir::Module& hir_module,
     const CanonicalLoop& loop,
     const std::vector<std::optional<BlockId>>& definitions,
-    const UseLists& uses, bool fixed_scan = false) {
+    const UseLists& uses) {
     if (loop.blocks.size() != 3 ||
         std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -38578,17 +38594,11 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         return std::nullopt;
     }
     const auto& range = function.values[header.terminator.value->value];
-    const bool down = fixed_scan && (range.binary == BinaryOperation::SignedGreater ||
-                                     range.binary == BinaryOperation::UnsignedGreater);
+    const bool down = range.binary == BinaryOperation::SignedGreater || range.binary == BinaryOperation::UnsignedGreater;
     if (range.kind != ValueKind::Binary ||
         (!down && range.binary != BinaryOperation::UnsignedLess &&
-         !(fixed_scan && range.binary == BinaryOperation::SignedLess)) ||
+         range.binary != BinaryOperation::SignedLess) ||
         range.operands.size() != 2) {
-        return std::nullopt;
-    }
-    const auto bound_definition = definitions[range.operands[1].value];
-    if (!fixed_scan && bound_definition &&
-        loop.blocks.contains(bound_definition->value)) {
         return std::nullopt;
     }
     const auto index_id = range.operands.front();
@@ -38614,7 +38624,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         return std::nullopt;
     }
     const auto& initial = function.values[initial_index->value];
-    if (initial.kind != ValueKind::ConstantInteger || (!fixed_scan && initial.integer != 0) ||
+    if (initial.kind != ValueKind::ConstantInteger ||
         initial.integer_high != 0) {
         return std::nullopt;
     }
@@ -38629,15 +38639,14 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     }
     const auto& test = function.blocks[test_id.value];
     const auto& latch = function.blocks[latch_id.value];
-    const bool flipped = fixed_scan && test.terminator.successors.size() == 2 &&
+    const bool flipped = test.terminator.successors.size() == 2 &&
                          test.terminator.successors.back() == latch_id;
     if (test.predecessors.size() != 1 ||
         test.predecessors.front() != loop.header ||
         test.terminator.kind != TerminatorKind::ConditionalBranch ||
         !test.terminator.value || test.terminator.successors.size() != 2 ||
         test.terminator.successors[flipped] != latch_id ||
-        (fixed_scan ? loop.blocks.contains(test.terminator.successors[!flipped].value)
-                    : test.terminator.successors.back() != exit_id) ||
+        loop.blocks.contains(test.terminator.successors[!flipped].value) ||
         latch.predecessors.size() != 1 ||
         latch.predecessors.front() != test_id ||
         latch.terminator.kind != TerminatorKind::Branch ||
@@ -38657,7 +38666,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     if (!step) return std::nullopt;
     const auto& step_value = function.values[step->value];
     if (step_value.kind != ValueKind::ConstantInteger ||
-        step_value.integer != 1 || (fixed_scan && step_value.rare->patch_sink) || step_value.integer_high != 0) {
+        step_value.integer != 1 || step_value.rare->patch_sink || step_value.integer_high != 0) {
         return std::nullopt;
     }
 
@@ -38676,7 +38685,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         const auto compared = candidate;
         const auto* candidate_value = &function.values[candidate.value];
         // Both integer extensions preserve a test against zero.
-        if (fixed_scan && candidate_value->kind == ValueKind::Cast &&
+        if (candidate_value->kind == ValueKind::Cast &&
             (candidate_value->cast == CastOperation::SignExtend ||
              candidate_value->cast == CastOperation::ZeroExtend)) {
             candidate = candidate_value->operands.front();
@@ -38716,7 +38725,6 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
     const auto element_bits = type_bits(hir_module, compared_type);
     if (!integer_type(hir_module, load.type) ||
         !integer_type(hir_module, compared_type) ||
-        (!fixed_scan && type_bits(hir_module, load.type) != element_bits) ||
         element_bits < 8 ||
         element_bits > 64 || !std::has_single_bit(element_bits) ||
         load.is_volatile_access || !load.effect_input ||
@@ -38724,16 +38732,10 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         function.values[invariant.value].type != compared_type) {
         return std::nullopt;
     }
-    const auto invariant_definition = definitions[invariant.value];
-    if (!fixed_scan && invariant_definition &&
-        loop.blocks.contains(invariant_definition->value)) {
-        return std::nullopt;
-    }
-
     std::optional<ValueId> base;
     ValueId address_index{};
     if (load.kind == ValueKind::IndexedLoad && load.operands.size() == 2 &&
-        is_vector_address_index(function, load.operands[1], index_id, fixed_scan)) {
+        is_vector_address_index(function, load.operands[1], index_id, true)) {
         base = load.operands[0];
         address_index = load.operands[1];
     } else if (load.kind == ValueKind::PointerLoad &&
@@ -38743,7 +38745,7 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         if (address.kind == ValueKind::IndexedAddress &&
             address.operands.size() == 2 &&
             is_vector_address_index(function, address.operands[1],
-                                    index_id, fixed_scan)) {
+                                    index_id, true)) {
             base = address.operands[0];
             address_index = address.operands[1];
         }
@@ -38783,28 +38785,6 @@ std::optional<EarlyExitLoopPattern> find_early_exit_loop(
         range.operands[1], index_next, *base, address_index, *load_id,
         *compared_load_id, invariant,
         flipped ? *negated_integer_comparison(condition.binary) : condition.binary, load_on_left};
-}
-
-// The bytes from BASE to the end of the ordinary slot or defined object that
-// holds it, or zero. A read of them that assumes ALIGNMENT cannot fault, even
-// where the source stops before it.
-std::uint64_t readable_extent(const ManagedFunction& function, const hir::Module& module,
-                              const TargetInfo& target, ValueId base, std::uint64_t alignment) {
-    MemoryAccess access;
-    access.address = AccessAnalysis(function, module, target).decompose(base);
-    const auto& address = access.address;
-    if (!faultless_access(function, module, target, access, alignment)) return 0;
-    hir::TypeId type;
-    if (address.base == MemoryAddress::Base::Slot) {
-        const auto& slot = function.slots[address.id];
-        if (slot.physical_location || slot.result || slot.is_volatile) return 0;
-        type = slot.type;
-    } else {
-        const auto& object = module.object(hir::ObjectId{address.id});
-        if (object.provides_storage) return 0;
-        type = object.type;
-    }
-    return *hir::layout_size(module, type, target) - static_cast<std::uint64_t>(address.offset);
 }
 
 // Skip whole groups of zeros. The original loop decides both exits, including
@@ -38908,367 +38888,6 @@ bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subta
     b.branch(resume, {head}, function.blocks[resume.value].effect);
     kill_packed_debug_bindings(function, p.loop, body);
     return true;
-}
-
-// The loop may stop at any element, so its chunks stay within the ELEMENTS
-// known to be readable from the base, whatever its bound says.
-bool vectorize_early_exit_loop(ManagedFunction& function,
-                               hir::Module& hir_module,
-                               const EarlyExitLoopPattern& pattern,
-                               const std::vector<std::optional<BlockId>>& definitions,
-                               unsigned vector_bits, std::uint64_t elements) {
-    if (pattern.loop.header.value >= function.blocks.size() ||
-        pattern.loop.preheader.value >= function.blocks.size()) {
-        return false;
-    }
-    const auto original_header_effect =
-        function.blocks[pattern.loop.header.value].effect;
-    if (original_header_effect.value >= function.effects.size() ||
-        std::none_of(
-            function.effects[original_header_effect.value].incoming.begin(),
-            function.effects[original_header_effect.value].incoming.end(),
-            [&](const EffectIncoming& incoming) {
-                return incoming.predecessor == pattern.loop.preheader;
-            })) {
-        return false;
-    }
-    const auto scalar_type =
-        function.values[pattern.compared_load.value].type;
-    const auto element_bits = type_bits(hir_module, scalar_type);
-    if (element_bits == 0 || vector_bits % element_bits != 0) return false;
-    const auto lanes = vector_bits / element_bits;
-    if (lanes < 2 || !std::has_single_bit(lanes) || elements < lanes) return false;
-    const auto failure_operation =
-        negated_integer_comparison(pattern.continuation);
-    if (!failure_operation) return false;
-
-    const auto index_type = function.values[pattern.index.value].type;
-    const auto bool_type =
-        function.values[function.blocks[pattern.test.value]
-                            .terminator.value->value]
-            .type;
-    const auto mask_element = element_bits == 8
-        ? hir_module.builtin(BuiltinType::I8)
-        : element_bits == 16
-        ? hir_module.builtin(BuiltinType::I16)
-        : element_bits == 32
-        ? hir_module.builtin(BuiltinType::I32)
-        : hir_module.builtin(BuiltinType::I64);
-    if (!mask_element) return false;
-    const auto vector_type = hir_module.vector_of(scalar_type, lanes);
-    const auto mask_type = hir_module.vector_of(*mask_element, lanes);
-
-    const BlockId vector_header_id{
-        static_cast<std::uint32_t>(function.blocks.size())};
-    const BlockId vector_body_id{vector_header_id.value + 1U};
-    const BlockId vector_exit_id{vector_header_id.value + 2U};
-    ManagedBlock vector_header;
-    vector_header.id = vector_header_id;
-    vector_header.location = function.blocks[pattern.loop.header.value].location;
-    vector_header.predecessors = {pattern.loop.preheader, vector_body_id};
-    ManagedBlock vector_body;
-    vector_body.id = vector_body_id;
-    vector_body.location = function.blocks[pattern.test.value].location;
-    vector_body.predecessors = {vector_header_id};
-    ManagedBlock vector_exit;
-    vector_exit.id = vector_exit_id;
-    vector_exit.location = vector_header.location;
-    vector_exit.predecessors = {vector_header_id, vector_body_id};
-
-    const auto add_phi_effect = [&](SourceLocation location,
-                                    std::vector<EffectIncoming> incoming) {
-        const EffectId id{
-            static_cast<std::uint32_t>(function.effects.size())};
-        ManagedEffect effect;
-        effect.id = id;
-        effect.location = location;
-        effect.kind = EffectKind::Phi;
-        effect.incoming = std::move(incoming);
-        function.effects.push_back(std::move(effect));
-        return id;
-    };
-    const auto preheader_effect =
-        function.blocks[pattern.loop.preheader.value].terminator.effect;
-    const auto vector_header_effect = add_phi_effect(
-        vector_header.location,
-        {{pattern.loop.preheader, preheader_effect}});
-    const auto vector_body_effect = add_phi_effect(
-        vector_body.location, {{vector_header_id, vector_header_effect}});
-    const auto vector_exit_effect = add_phi_effect(
-        vector_exit.location, {{vector_header_id, vector_header_effect}});
-    vector_header.effect = vector_header_effect;
-    vector_body.effect = vector_body_effect;
-    vector_exit.effect = vector_exit_effect;
-
-    const auto append_value = [&](std::vector<ValueId>& destination,
-                                  ManagedValue value) {
-        const ValueId id{
-            static_cast<std::uint32_t>(function.values.size())};
-        value.id = id;
-        function.values.push_back(std::move(value));
-        destination.push_back(id);
-        return id;
-    };
-    auto& preheader_values =
-        function.blocks[pattern.loop.preheader.value].values;
-    const auto add_integer_constant = [&](hir::TypeId type,
-                                          std::uint64_t integer) {
-        ManagedValue value;
-        value.location = vector_header.location;
-        value.type = type;
-        value.kind = ValueKind::ConstantInteger;
-        value.integer = integer;
-        return append_value(preheader_values, std::move(value));
-    };
-    const auto lanes_constant = add_integer_constant(index_type, lanes);
-    const auto index_bits = type_bits(hir_module, index_type);
-    const auto limit_mask = mask_to(
-        bit_not(UInt128{lanes - 1U}), index_bits);
-    ManagedValue mask;
-    mask.location = vector_header.location;
-    mask.type = index_type;
-    mask.kind = ValueKind::ConstantInteger;
-    mask.integer = limit_mask.low;
-    mask.integer_high = limit_mask.high;
-    const auto mask_id = append_value(preheader_values, std::move(mask));
-    auto bound = pattern.bound;
-    const auto& source_bound = function.values[bound.value];
-    const bool within = source_bound.kind == ValueKind::ConstantInteger &&
-        !source_bound.rare->patch_sink && source_bound.integer_high == 0 &&
-        source_bound.integer <= elements;
-    if (!within && (index_bits >= 64 || elements >> index_bits == 0)) {
-        const auto extent = add_integer_constant(index_type, elements);
-        ManagedValue shorter;
-        shorter.location = vector_header.location;
-        shorter.type = bool_type;
-        shorter.kind = ValueKind::Binary;
-        shorter.binary = BinaryOperation::UnsignedLess;
-        shorter.operands = {bound, extent};
-        const auto shorter_id = append_value(preheader_values, std::move(shorter));
-        ManagedValue smaller;
-        smaller.location = vector_header.location;
-        smaller.type = index_type;
-        smaller.kind = ValueKind::Select;
-        smaller.operands = {shorter_id, bound, extent};
-        bound = append_value(preheader_values, std::move(smaller));
-    }
-    ManagedValue limit;
-    limit.location = vector_header.location;
-    limit.type = index_type;
-    limit.kind = ValueKind::Binary;
-    limit.binary = BinaryOperation::BitAnd;
-    limit.operands = {bound, mask_id};
-    const auto vector_limit =
-        append_value(preheader_values, std::move(limit));
-    ManagedValue invariant_splat;
-    invariant_splat.location =
-        function.values[pattern.invariant.value].location;
-    invariant_splat.type = vector_type;
-    invariant_splat.kind = ValueKind::Splat;
-    invariant_splat.operands = {pattern.invariant};
-    const auto vector_invariant =
-        append_value(preheader_values, std::move(invariant_splat));
-    std::vector<ValueId> lane_constants;
-    lane_constants.reserve(lanes);
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-        lane_constants.push_back(add_integer_constant(index_type, lane));
-    }
-
-    ManagedValue vector_index_phi;
-    vector_index_phi.location = vector_header.location;
-    vector_index_phi.type = index_type;
-    vector_index_phi.kind = ValueKind::Phi;
-    vector_index_phi.incoming = {
-        {pattern.loop.preheader, pattern.initial_index},
-        {vector_body_id, ValueId{}}};
-    const auto vector_index =
-        append_value(vector_header.values, std::move(vector_index_phi));
-    ManagedValue vector_range;
-    vector_range.location = vector_header.location;
-    vector_range.type = bool_type;
-    vector_range.kind = ValueKind::Binary;
-    vector_range.binary = BinaryOperation::UnsignedLess;
-    vector_range.operands = {vector_index, vector_limit};
-    const auto vector_range_id =
-        append_value(vector_header.values, std::move(vector_range));
-
-    auto vector_address_index = vector_index;
-    if (pattern.address_index != pattern.index) {
-        auto extension = function.values[pattern.address_index.value];
-        extension.operands = {vector_index};
-        vector_address_index =
-            append_value(vector_body.values, std::move(extension));
-    }
-    EffectId current_effect = vector_body_effect;
-    ManagedValue vector_load;
-    vector_load.location = function.values[pattern.load.value].location;
-    vector_load.type = vector_type;
-    vector_load.kind = ValueKind::IndexedLoad;
-    vector_load.memory_alignment =
-        function.values[pattern.load.value].memory_alignment;
-    vector_load.operands = {pattern.base, vector_address_index};
-    vector_load.effect_input = current_effect;
-    const EffectId load_effect{
-        static_cast<std::uint32_t>(function.effects.size())};
-    vector_load.effect_output = load_effect;
-    const auto vector_load_id =
-        append_value(vector_body.values, std::move(vector_load));
-    ManagedEffect load_operation;
-    load_operation.id = load_effect;
-    load_operation.location =
-        function.values[vector_load_id.value].location;
-    load_operation.kind = EffectKind::Operation;
-    load_operation.input = current_effect;
-    load_operation.operation = vector_load_id;
-    function.effects.push_back(std::move(load_operation));
-    current_effect = load_effect;
-
-    ManagedValue failures;
-    failures.location =
-        function.values[function.blocks[pattern.test.value]
-                            .terminator.value->value]
-            .location;
-    failures.type = mask_type;
-    failures.kind = ValueKind::Binary;
-    failures.binary = *failure_operation;
-    failures.operands = pattern.load_on_left
-        ? std::vector<ValueId>{vector_load_id, vector_invariant}
-        : std::vector<ValueId>{vector_invariant, vector_load_id};
-    const auto failure_mask =
-        append_value(vector_body.values, std::move(failures));
-    ManagedValue first_extract;
-    first_extract.location = vector_body.location;
-    first_extract.type = *mask_element;
-    first_extract.kind = ValueKind::ExtractElement;
-    first_extract.operands = {failure_mask, lane_constants.front()};
-    auto reduced =
-        append_value(vector_body.values, std::move(first_extract));
-    for (unsigned lane = 1; lane < lanes; ++lane) {
-        ManagedValue extract;
-        extract.location = vector_body.location;
-        extract.type = *mask_element;
-        extract.kind = ValueKind::ExtractElement;
-        extract.operands = {failure_mask, lane_constants[lane]};
-        const auto element =
-            append_value(vector_body.values, std::move(extract));
-        ManagedValue combine;
-        combine.location = vector_body.location;
-        combine.type = *mask_element;
-        combine.kind = ValueKind::Binary;
-        combine.binary = BinaryOperation::BitOr;
-        combine.operands = {reduced, element};
-        reduced = append_value(vector_body.values, std::move(combine));
-    }
-    ManagedValue no_failure;
-    no_failure.location = vector_body.location;
-    no_failure.type = bool_type;
-    no_failure.kind = ValueKind::Unary;
-    no_failure.unary = UnaryOperation::IsZero;
-    no_failure.operands = {reduced};
-    const auto no_failure_id =
-        append_value(vector_body.values, std::move(no_failure));
-    ManagedValue vector_index_next;
-    vector_index_next.location =
-        function.values[pattern.index_next.value].location;
-    vector_index_next.type = index_type;
-    vector_index_next.kind = ValueKind::Binary;
-    vector_index_next.binary = BinaryOperation::Add;
-    vector_index_next.operands = {vector_index, lanes_constant};
-    const auto vector_index_next_id =
-        append_value(vector_body.values, std::move(vector_index_next));
-    function.values[vector_index.value].incoming[1].value =
-        vector_index_next_id;
-
-    vector_header.terminator.kind = TerminatorKind::ConditionalBranch;
-    vector_header.terminator.location = vector_header.location;
-    vector_header.terminator.value = vector_range_id;
-    vector_header.terminator.successors = {
-        vector_body_id, vector_exit_id};
-    vector_header.terminator.effect = vector_header_effect;
-    vector_body.terminator.kind = TerminatorKind::ConditionalBranch;
-    vector_body.terminator.location = vector_body.location;
-    vector_body.terminator.value = no_failure_id;
-    vector_body.terminator.successors = {
-        vector_header_id, vector_exit_id};
-    vector_body.terminator.effect = current_effect;
-    vector_exit.terminator.kind = TerminatorKind::Branch;
-    vector_exit.terminator.location = vector_exit.location;
-    vector_exit.terminator.successors = {pattern.loop.header};
-    vector_exit.terminator.effect = vector_exit_effect;
-    function.effects[vector_header_effect.value].incoming.push_back(
-        {vector_body_id, current_effect});
-    function.effects[vector_exit_effect.value].incoming.push_back(
-        {vector_body_id, current_effect});
-
-    auto& preheader = function.blocks[pattern.loop.preheader.value];
-    std::replace(preheader.terminator.successors.begin(),
-                 preheader.terminator.successors.end(),
-                 pattern.loop.header, vector_header_id);
-    auto& header = function.blocks[pattern.loop.header.value];
-    std::replace(header.predecessors.begin(), header.predecessors.end(),
-                 pattern.loop.preheader, vector_exit_id);
-    for (const auto id : header.values) {
-        auto& value = function.values[id.value];
-        if (value.kind != ValueKind::Phi) continue;
-        const auto incoming = std::find_if(
-            value.incoming.begin(), value.incoming.end(),
-            [&](const PhiIncoming& edge) {
-                return edge.predecessor == pattern.loop.preheader;
-            });
-        if (incoming == value.incoming.end()) continue;
-        incoming->predecessor = vector_exit_id;
-        if (id == pattern.index) incoming->value = vector_index;
-    }
-    auto& header_effect = function.effects[header.effect.value];
-    const auto incoming_effect = std::find_if(
-        header_effect.incoming.begin(), header_effect.incoming.end(),
-        [&](const EffectIncoming& edge) {
-            return edge.predecessor == pattern.loop.preheader;
-        });
-    incoming_effect->predecessor = vector_exit_id;
-    incoming_effect->effect = vector_exit_effect;
-
-    copy_debug_bindings(function, pattern.loop.header, vector_header, 0,
-        [&](ValueId id) -> std::optional<ValueId> {
-            if (id == pattern.index) return vector_index;
-            if (definitions[id.value] && !pattern.loop.blocks.contains(definitions[id.value]->value))
-                return id;
-            return {};
-        });
-    kill_packed_debug_bindings(function, pattern.loop, vector_body_id);
-    function.blocks.push_back(std::move(vector_header));
-    function.blocks.push_back(std::move(vector_body));
-    function.blocks.push_back(std::move(vector_exit));
-    return true;
-}
-
-bool vectorize_early_exit_loops(ManagedFunction& function,
-                                hir::Module& hir_module,
-                                const Subtarget& subtarget,
-                                const CompilerOptions& options,
-                                std::span<const CanonicalLoop> loops,
-                                const UseLists& uses) {
-    bool changed = false;
-    const auto definitions = value_definition_blocks(function);
-    for (const auto& loop : loops) {
-        const auto pattern = find_early_exit_loop(
-            function, hir_module, loop, definitions, uses);
-        if (!pattern) continue;
-        const auto element_bits = type_bits(
-            hir_module, function.values[pattern->load.value].type);
-        const auto width = preferred_vector_bits(
-            subtarget, options, false, element_bits);
-        const auto& pointer = hir_module.type(function.values[pattern->base.value].type);
-        if (width == 0 || !pointer.pointee || pointer.address_space != 0 ||
-            type_bits(hir_module, *pointer.pointee) != element_bits) continue;
-        const auto alignment = assumed_alignment(function, hir_module, subtarget.target(),
-                                                 function.values[pattern->load.value]);
-        const auto elements = readable_extent(function, hir_module, subtarget.target(),
-                                              pattern->base, alignment) / (element_bits / 8U);
-        changed |= vectorize_early_exit_loop(function, hir_module, *pattern, definitions,
-                                             width, elements);
-    }
-    return changed;
 }
 
 // Whether two addresses are equal, where their names settle it: those of one
@@ -41972,7 +41591,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 const auto definitions = value_definition_blocks(function);
                 bool changed = false;
                 for (const auto& loop : loops) {
-                    const auto scan = find_early_exit_loop(function, hir_module, loop, definitions, uses, true);
+                    const auto scan = find_zero_scan(function, hir_module, loop, definitions, uses);
                     if (scan) changed |= widen_zero_scan(function, hir_context, subtarget, options, *scan);
                 }
                 return changed ? PassResult::changed_cfg() : PassResult::unchanged();
@@ -42001,17 +41620,18 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     : PassResult::unchanged();
             });
     }
-    if (options.tree_loop_vectorize) {
+    if (options.tree_loop_vectorize || options.tree_early_exit_vectorize) {
         pipeline.add_serial(
             PassId::MemoryVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 bool outputs = false;
                 if (!subtarget.vector_widths().empty() &&
                     options.optimize_for == OptimizationGoal::Speed) {
-                    while (vectorize_interleaved_loops(function, hir_context, subtarget, options,
+                    while ((options.tree_loop_vectorize &&
+                           (vectorize_interleaved_loops(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.uses()) ||
                            vectorize_output_loops(function, hir_context, subtarget, options,
-                               analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses()) ||
+                               analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses()))) ||
                            vectorize_loop_maps(function, hir_context, subtarget, options,
                                analyses.loops().canonical_loops(), analyses.uses(), module)) {
                         // A constant count can rule out the scalar remainder.
@@ -42020,21 +41640,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         outputs = true;
                     }
                 }
-                return vectorize_memory_loops(function, hir_context, subtarget,
-                                               options, analyses.loops().canonical_loops()) || outputs
+                return (options.tree_loop_vectorize && vectorize_memory_loops(function, hir_context, subtarget,
+                                               options, analyses.loops().canonical_loops())) || outputs
                     ? PassResult::changed_cfg() : PassResult::unchanged();
-            });
-    }
-    if (options.tree_early_exit_vectorize) {
-        pipeline.add_serial(
-            PassId::EarlyExitVectorization,
-            [&](ManagedFunction& function,
-                FunctionAnalysisManager& analyses) {
-                const bool changed = vectorize_early_exit_loops(
-                    function, hir_context, subtarget, options,
-                    analyses.loops().canonical_loops(), analyses.uses());
-                return changed ? PassResult::changed_cfg()
-                               : PassResult::unchanged();
             });
     }
     // After vectorization, which keeps its loops, and before unrolling, which

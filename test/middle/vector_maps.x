@@ -1214,6 +1214,7 @@ static i32 check_rows() {
 #include "vector_conversions.x"
 #include "vector_bits.x"
 #include "vector_flat.x"
+#include "vector_search.x"
 
 global i32 test_main() {
     i32 widths = check_widths();
@@ -1224,6 +1225,8 @@ global i32 test_main() {
     if (bits) return bits;
     i32 flat = check_flat();
     if (flat) return flat;
+    i32 search = check_search();
+    if (search) return search;
     u8 actual[344];
     volatile u8 reference[344];
     u32 a[201], b[201], d[201];

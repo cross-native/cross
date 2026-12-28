@@ -244,6 +244,9 @@ TargetInfo make_target() {
     result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t) { return bits == 32 || bits == 64; };
     result.cost_model.integer_register_bits = &aarch64::integer_register_bits;
     result.cost_model.select = &aarch64::select_instructions;
+    result.cost_model.packed_mask_bits = [](const Subtarget& target, unsigned width) {
+        return width == 128 && target.has_feature("simd") ? 4U : 0U;
+    };
     result.cost_model.floating_instructions = [](const Subtarget&, unsigned bits) {
         using I = aarch64::Instruction;
         // Scalar and packed divider throughput in the generic AArch64 scheduling model.

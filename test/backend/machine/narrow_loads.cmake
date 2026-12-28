@@ -12,7 +12,8 @@ foreach(mode O2 O3 no-fold no-fusion)
     elseif(mode STREQUAL "no-fusion")
         list(APPEND flags -fno-compare-branch-fusion)
     endif()
-    execute_process(COMMAND "${CC}" -S ${flags} -fno-eval-calls
+    # The scalar search loops are what these forms are about.
+    execute_process(COMMAND "${CC}" -S ${flags} -fno-eval-calls -fno-tree-early-exit-vectorize
         -target x86_64-unknown-linux-gnu "${SOURCE}" -o "${OUTPUT}-${mode}.s"
         RESULT_VARIABLE status ERROR_VARIABLE error)
     if(NOT status EQUAL 0)

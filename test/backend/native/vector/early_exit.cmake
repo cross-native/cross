@@ -42,48 +42,25 @@ endfunction()
 compile_assembly("${OUTPUT}" -O3 -march=x86-64-v3)
 file(READ "${OUTPUT}" optimized)
 extract_function("${optimized}" early_exit_less less_body)
-foreach(opcode vpxor vpcmpgtq vptest)
-    if(NOT less_body MATCHES "[	 ]${opcode}[	 ]")
+# The first nonempty comparison mask gives the stopping byte.
+# An unsigned comparison uses the sign bias on AVX2.
+foreach(opcode vpxor vpcmpgtq vpmovmskb tzcntl)
+    if(NOT less_body MATCHES "[\t ]${opcode}[\t ]")
         message(FATAL_ERROR
             "early-exit loop did not select ${opcode}\n${less_body}")
     endif()
 endforeach()
-if(NOT less_body MATCHES "vpxor[\t ]+\\(")
-    message(FATAL_ERROR
-        "early-exit loop did not fold its vector load into VPXOR\n${less_body}")
-endif()
-if(NOT less_body MATCHES
-   "addq[\t ]+\\$4,[^\n]*\n[\t ]+vpcmpgtq")
-    message(FATAL_ERROR
-        "early-exit loop did not advance its induction register before the "
-        "vector test\n${less_body}")
-endif()
-if(NOT less_body MATCHES
-   "vptest[^\n]*\n[\t ]+jb[\t ]+\\.Lcross\\.machine")
-    message(FATAL_ERROR
-        "early-exit loop did not use a direct conditional backedge\n"
-        "${less_body}")
-endif()
-if(NOT less_body MATCHES "subq[\t ]+\\$4,")
-    message(FATAL_ERROR
-        "early-exit loop did not restore its speculative advance on exit\n"
-        "${less_body}")
-endif()
-if(less_body MATCHES "leaq[\t ]+4\\(")
-    message(FATAL_ERROR
-        "early-exit loop retained a separate induction result\n${less_body}")
-endif()
 if(less_body MATCHES
    "vmovdqu[	 ]+[^\n]*%rsp|vmovdqu[	 ]+%ymm[0-9]+,[	 ]+[^\n]*%rsp")
     message(FATAL_ERROR
-        "fused early-exit vector comparison retained a stack spill\n${less_body}")
+        "early-exit vector comparison retained a stack spill\n${less_body}")
 endif()
 
 extract_function("${optimized}" early_exit_not_equal not_equal_body)
 extract_function("${optimized}" early_exit_reversed reversed_body)
 extract_function("${optimized}" early_exit_signed signed_body)
 foreach(body not_equal_body reversed_body signed_body)
-    if(NOT ${body} MATCHES "[	 ]vptest[	 ]")
+    if(NOT ${body} MATCHES "[	 ]v?pmovmskb[	 ]")
         message(FATAL_ERROR
             "${body} did not use vector early-exit lowering\n${${body}}")
     endif()
@@ -93,15 +70,16 @@ if(NOT less_body MATCHES "cmpq[\t ]+\\$9,[^\n]*\n[\t ]+cmovb")
     message(FATAL_ERROR
         "early-exit loop does not limit its chunks to the array\n${less_body}")
 endif()
-foreach(function early_exit_volatile early_exit_pointer)
-    extract_function("${optimized}" ${function} scalar_body)
-    if(scalar_body MATCHES "[	 ]vptest[	 ]|%ymm")
-        message(FATAL_ERROR
-            "${function} was illegally vectorized\n${scalar_body}")
-    endif()
-endforeach()
+extract_function("${optimized}" early_exit_volatile scalar_body)
+if(scalar_body MATCHES "[\t ]v?pmovmskb[\t ]|%ymm")
+    message(FATAL_ERROR "volatile search was vectorized\n${scalar_body}")
+endif()
+extract_function("${optimized}" early_exit_pointer pointer_body)
+if(NOT pointer_body MATCHES "[\t ]v?pmovmskb[\t ]")
+    message(FATAL_ERROR "missing guarded pointer search\n${pointer_body}")
+endif()
 extract_function("${optimized}" early_exit_local local_body)
-if(NOT local_body MATCHES "[	 ]vptest[	 ]")
+if(NOT local_body MATCHES "[	 ]v?pmovmskb[	 ]")
     message(FATAL_ERROR
         "a search of a local array was not vectorized\n${local_body}")
 endif()
@@ -110,9 +88,9 @@ compile_assembly("${OUTPUT}.disabled.s" -O3 -march=x86-64-v3
                  -fno-tree-early-exit-vectorize)
 file(READ "${OUTPUT}.disabled.s" disabled)
 extract_function("${disabled}" early_exit_less disabled_less)
-if(disabled_less MATCHES "[	 ]vptest[	 ]")
+if(disabled_less MATCHES "[	 ]v?pmovmskb[	 ]")
     message(FATAL_ERROR
-        "-fno-tree-early-exit-vectorize did not disable its pass\n"
+        "-fno-tree-early-exit-vectorize did not disable packed tests\n"
         "${disabled_less}")
 endif()
 
@@ -120,9 +98,9 @@ compile_assembly("${OUTPUT}.independent.s" -O3 -march=x86-64-v3
                  -fno-tree-loop-vectorize)
 file(READ "${OUTPUT}.independent.s" independent)
 extract_function("${independent}" early_exit_less independent_less)
-if(NOT independent_less MATCHES "[\t ]vptest[\t ]")
+if(NOT independent_less MATCHES "[\t ]v?pmovmskb[\t ]")
     message(FATAL_ERROR
-        "ordinary and early-exit loop vectorizers are not independently selectable\n"
+        "ordinary and early-exit loop plans are not independently selectable\n"
         "${independent_less}")
 endif()
 

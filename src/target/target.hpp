@@ -1113,6 +1113,9 @@ struct TargetCostModel {
         // this trip count onward. Zero leaves such loops scalar.
         unsigned ordered_tie_trips{};
     };
+    // Bits contributed by each byte of a comparison mask in a GPR.
+    // Zero where no such operation exists for the vector width.
+    unsigned (*packed_mask_bits)(const Subtarget&, unsigned width){};
     FloatingInstructions (*floating_instructions)(const Subtarget& target, unsigned bits){};
     // Estimated bytes per instruction of growth before instruction selection.
     unsigned inline_instruction_bytes{4};

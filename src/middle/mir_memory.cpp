@@ -2872,6 +2872,37 @@ bool faultless_access(const ManagedFunction& function, const hir::Module& hir_mo
            aligned % alignment == 0 && offset % alignment == 0;
 }
 
+// The bytes from BASE to the end of the ordinary slot or defined object that
+// holds it, or zero. A read of them that assumes ALIGNMENT cannot fault, even
+// where the source stops before it.
+std::uint64_t readable_extent(const ManagedFunction& function, const hir::Module& module,
+                              const TargetInfo& target, ValueId base, std::uint64_t alignment) {
+    MemoryAccess access;
+    access.address = AccessAnalysis(function, module, target).decompose(base);
+    const auto& address = access.address;
+    if (!faultless_access(function, module, target, access, alignment)) return 0;
+    hir::TypeId type;
+    if (address.base == MemoryAddress::Base::Slot) {
+        const auto& slot = function.slots[address.id];
+        if (slot.physical_location || slot.result || slot.is_volatile) return 0;
+        type = slot.type;
+    } else {
+        const auto& object = module.object(hir::ObjectId{address.id});
+        if (object.provides_storage) return 0;
+        type = object.type;
+    }
+    // A wider read must not reach a qualified subobject hidden in
+    // a record or a different address space.
+    const auto storage = type;
+    while (true) {
+        const auto& t = module.type(type);
+        if (t.is_atomic || t.is_volatile || t.kind == hir::Type::Kind::Record) return 0;
+        if (t.kind != hir::Type::Kind::Array) break;
+        type = *t.element;
+    }
+    return *hir::layout_size(module, storage, target) - static_cast<std::uint64_t>(address.offset);
+}
+
 bool faultless_indexed_load(const ManagedFunction& function, const hir::Module& hir_module,
                             const TargetInfo& target, const MemoryAccess& access,
                             std::uint64_t required_alignment) {

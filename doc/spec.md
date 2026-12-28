@@ -1353,6 +1353,13 @@ Dereferencing a pointer is valid only when all of the following hold:
 - the address space permits the requested read, write, or instruction fetch;
 - the access follows the effective-type and qualifier rules below.
 
+An implementation may fetch more bytes than an ordinary read names when
+they lie in the same naturally aligned block and that block is no larger
+than the smallest unit of memory protection of the target. Such a fetch
+is not an access: it cannot fault, it takes no part in a data race, and
+the values of the additional bytes do not affect the program. Device
+registers need volatile accesses, which cover exactly their object.
+
 Thus forming a pointer such as `(volatile u32 *)0x40001000` is defined; whether
 reading it is valid is a property of the selected platform. Forming or
 comparing an invalid address is not itself an access. Null representations and

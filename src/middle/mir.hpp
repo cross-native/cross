@@ -228,6 +228,9 @@ enum class IntrinsicOperation : std::uint8_t {
     // One integer vector in and out. Counts (including clz/ctz of
     // zero) fit in the input lane. Rotation amounts are reduced.
     LaneClz, LaneCtz, LanePopcount, LaneBswap, LaneRotateLeft, LaneRotateRight,
+    // A byte's sign bit (integer = 1), or bits 4..11 of each
+    // halfword (4). A true comparison contributes 1 or 4 bits per byte.
+    PackMask,
     MaskedStore,
     // One or two vectors of the result type. Byte i of integer:integer_high
     // followed by rare->lanes16/24 (low bytes first) selects lane i from the concatenated operands.

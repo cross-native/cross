@@ -3497,6 +3497,12 @@ private:
         case ValueKind::Cast: lower_vector_cast(item); return;
         case ValueKind::Select: lower_vector_select(item); return;
         case ValueKind::Intrinsic:
+            if (item.intrinsic == mir::IntrinsicOperation::PackMask) {
+                const auto bytes = VectorShape{128, 8, 16}.arrangement();
+                const auto low = compute_floating(Opcode::VectorShrn, 64, {reg(item.operands.front())}, {bytes, 4});
+                define(Opcode::FmovToGeneral, reg(item.id), {low});
+                return;
+            }
             if (mir::is_permutation(item)) return lower_permutation(item);
             if (mir::lane_width_intrinsic(item.intrinsic)) return lower_lane_width(item);
             if (mir::packed_integer_intrinsic(item.intrinsic)) {

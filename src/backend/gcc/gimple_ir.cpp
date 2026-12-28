@@ -1381,6 +1381,7 @@ private:
             case mir::IntrinsicOperation::LaneBswap:
             case mir::IntrinsicOperation::LaneRotateLeft:
             case mir::IntrinsicOperation::LaneRotateRight:
+            case mir::IntrinsicOperation::PackMask:
             case mir::IntrinsicOperation::MaskedStore:
             case mir::IntrinsicOperation::PermuteLanes:
             case mir::IntrinsicOperation::SignedAbsoluteDifference:

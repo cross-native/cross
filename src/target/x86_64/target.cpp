@@ -445,6 +445,9 @@ TargetInfo with_target_properties(TargetInfo info) {
     };
     info.cost_model.integer_spill_operand = true;
     info.cost_model.scalar_select_mask = true;
+    info.cost_model.packed_mask_bits = [](const Subtarget& target, unsigned width) {
+        return width == 128 || (width == 256 && target.has_feature("avx2")) ? 1U : 0U;
+    };
     info.cost_model.floating_instructions = [](const Subtarget&, unsigned bits) {
         // The scheduling models price SSE arithmetic by its packed forms.
         using I = x86_64::Instruction;

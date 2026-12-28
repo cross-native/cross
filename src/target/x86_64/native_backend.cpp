@@ -1879,6 +1879,13 @@ public:
             compare(shape);
         } else if (value_.opcode == Op::Vbswap16 || value_.opcode == Op::Vbswap16Mask) {
             shuffle();
+        } else if (value_.opcode == Op::VpackMask) {
+            const auto input = value_.uses.front();
+            const auto source = load_vector(input, 0, 0, input.mode.bits);
+            const auto target = value_.defs.front();
+            const auto dest = color(target).value_or(gpr("rax", 32));
+            form(avx() ? Op::SimdVpmovmskb : Op::SimdPmovmskb, {r(source)}, r(dest));
+            store_integer(target, dest);
         } else if (value_.opcode == Op::VsignMask) {
             sign_mask(shape);
         } else if (value_.opcode == Op::VmulWordsSigned || value_.opcode == Op::VmulWordsUnsigned) {
@@ -4479,7 +4486,9 @@ private:
                 store_vector(target, xmm(0, 512), chunk);
                 continue;
             }
-            if (unsigned_compare) {
+            const bool split = !shape.floating && !vex && bits == 64 &&
+                               !subtarget_.has_feature(equal ? Feature::Sse41 : Feature::Sse42);
+            if (unsigned_compare && !split) {
                 if (!supplied_mask) sign_bias(bias, bits, vex);
                 const auto x0 = xmm(0, width);
                 const auto x1 = xmm(1, width);
@@ -4498,7 +4507,33 @@ private:
             if (swap) std::swap(left, right);
             const auto color = branch ? std::optional<Reg>{} : resident(target, width);
             auto destination = color.value_or(xmm(shape.floating ? 2 : 0, width));
-            if (vex) {
+            if (split) {
+                // The scratch numbers follow the loads, even after a swap.
+                const auto x = xmm(swap ? 1 : 0);
+                const auto y = xmm(swap ? 0 : 1);
+                move(Op::SimdMovdqa, left, x);
+                if (equal) {
+                    form(Op::SimdPcmpeqd, {r(right)}, r(x), true);
+                    form(Op::SimdPshufd, {imm(0xb1), r(x)}, r(scratch));
+                    form(Op::SimdPand, {r(scratch)}, r(x), true);
+                    destination = x;
+                } else {
+                    // With equal signs, x > y iff y - x is negative.
+                    // Otherwise take the sign of x (unsigned) or y
+                    // (signed). Broadcast the selected high bit.
+                    move(Op::SimdMovdqa, right, y);
+                    move(Op::SimdMovdqa, y, scratch);
+                    form(Op::SimdPsubq, {r(x)}, r(scratch), true);
+                    const auto sign = unsigned_compare ? x : y;
+                    destination = unsigned_compare ? y : x;
+                    form(Op::SimdPxor, {r(sign)}, r(destination), true);
+                    form(Op::SimdPxor, {r(scratch)}, r(sign), true);
+                    form(Op::SimdPand, {r(sign)}, r(destination), true);
+                    form(Op::SimdPxor, {r(scratch)}, r(destination), true);
+                    form(Op::SimdPsrad, {imm(31)}, r(destination), true);
+                    form(Op::SimdPshufd, {imm(0xf5), r(destination)}, r(destination));
+                }
+            } else if (vex) {
                 if (shape.floating)
                     form(packed_compare, {imm(predicate), r(right), r(left)}, r(destination)).may_trap = value_.may_trap;
                 else
@@ -11875,6 +11910,17 @@ private:
             return instruction;
         }
         if (mir::is_permutation(value)) return lower_permutation(value, before);
+        if (value.kind == ValueKind::Intrinsic && value.intrinsic == mir::IntrinsicOperation::PackMask) {
+            auto instruction = target_instruction(Opcode::VpackMask, value.location);
+            const auto id = value.operands.front();
+            instruction.uses.push_back(reg(id));
+            instruction.operands.push_back(register_operand(reg(id)));
+            instruction.operands.push_back(vector_metadata(source_->values[id.value].type));
+            instruction.defs.push_back(reg(value.id));
+            append_fixed_clobber(instruction, "xmm0", machine::i128);
+            append_fixed_clobber(instruction, "rax", machine::i64);
+            return instruction;
+        }
         if (value.kind == ValueKind::Intrinsic && mir::lane_width_intrinsic(value.intrinsic)) {
             const auto& type = hir_.type(value.type);
             const auto bits = type_bits(hir_, *type.element);
@@ -21987,7 +22033,7 @@ private:
                     Opcode::VmulDwordsSigned, Opcode::VmulDwordsUnsigned,
                     Opcode::VmulWordsSigned, Opcode::VmulWordsUnsigned, Opcode::VwordLowProduct,
                     Opcode::VwordSignedHigh, Opcode::VwordUnsignedHigh, Opcode::VwordZipLow, Opcode::VwordZipHigh,
-                    Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpermuteLanes, Opcode::VpackSignedToFloat,
+                    Opcode::VpackMask, Opcode::VwordHalf, Opcode::Vsplice, Opcode::VshuffleSingles, Opcode::VpermuteLanes, Opcode::VpackSignedToFloat,
                     Opcode::Vbswap16, Opcode::Vbswap16Mask, Opcode::VsignMask,
                     Opcode::Vselect, Opcode::VselectSign, Opcode::Vextremum, Opcode::VandNot,
                     Opcode::VsumBytes, Opcode::Vsad, Opcode::VcountBytes, Opcode::VdotPairs,

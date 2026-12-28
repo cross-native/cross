@@ -26,7 +26,7 @@ def run(*command):
 
 
 arch, required, forms = {
-    "sse2": ("x86-64", set(), ("pcmpgtd", "setb", "cmpps", "addsd")),
+    "sse2": ("x86-64", set(), ("pcmpgtd", "psubq", "psrad", "pshufd", "cmpps", "addsd")),
     "avx2": ("x86-64-v3", {"avx2", "fma"},
              ("vpcmpgtd", "vcmpps", "vpshufb.literal", "vbroadcastss.address",
               "vextracti128", "vaddsd")),
@@ -44,7 +44,7 @@ if compound:
     forms += ("movdqu.address",) if args.isa == "sse2" else ("vmovdqu.address",)
     forms += ("comisd",) if args.isa == "sse2" else ("vcomisd",)
     if args.isa == "avx2":
-        forms += ("vptest", "vpmuludq", "vblendvpd")
+        forms += ("vpmovmskb", "vpmuludq", "vblendvpd")
 else:
     forms += ("movss.frame.load", "movss.frame.store", "unpcklpd")
     if args.isa != "sse2":
@@ -97,8 +97,6 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
         assert not re.search(r"x86\.(vcast|vselect|vneg|vnot|vindexed\.|vglobal\.|vpointer\.)", dump), dump
     if compound and mode == "colored":
         assert "x86.simd.cmpl.address" in dump, dump
-        if args.isa == "avx2":
-            assert re.search(r"x86\.flags\.backedge\.(eq|ult)", dump), dump
     check_result(mode, obj)
 
 if compound and args.isa == "sse2" and args.abi == "sysv_abi":

@@ -672,6 +672,10 @@ enum class LoadPlacement : std::uint8_t {
                                     const TargetInfo& target, const MemoryAccess& access,
                                     std::uint64_t alignment);
 
+// Bytes remaining in a plain slot or a defined object, zero if unknown.
+[[nodiscard]] std::uint64_t readable_extent(const ManagedFunction& function, const hir::Module& module,
+                                            const TargetInfo& target, ValueId base, std::uint64_t alignment);
+
 // A load with a bounded subscript from identified storage and sufficient
 // alignment may execute even on a path that skipped the original read.
 [[nodiscard]] bool faultless_indexed_load(const ManagedFunction& function,

@@ -87,13 +87,18 @@ expect(O3 vf_count "\tcmeq v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n\tsub v${r}\\.4s,
 expect(O3 vf_clamp "\tcmhi v${r}\\.2d, v${r}\\.2d, v${r}\\.2d\n")
 expect(O3 vf_clamp "\t(bsl|bit|bif) v${r}\\.16b, v${r}\\.16b, v${r}\\.16b\n")
 reject(O3 vf_clamp "\teor v")
-# A search tests whether any lane matched in the bits of umaxp. Its chunks may
-# not read past the match where nothing says that those elements exist.
+# The low set bit in the packed comparison mask gives the first
+# matching lane. The loop cannot search past the backing object.
 expect(O3 vf_find "\tcmeq v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
-expect(O3 vf_find "\tumaxp v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n\tfmov x${r}, d${r}\n\tcbn?z x${r}, ")
+expect(O3 vf_find "\tshrn v${r}\\.8b, v${r}\\.8h, #4\n")
+expect(O3 vf_find "\tfmov x${r}, d${r}\n")
+expect(O3 vf_find "\trbit x${r}, x${r}\n")
+expect(O3 vf_find "\tclz x${r}, x${r}\n")
 expect(O3 vf_find "\tcmp x${r}, #256\n")
-reject(scalar vf_find "umaxp")
-reject(O3 vf_find_pointer "v${r}\\.")
+reject(scalar vf_find "shrn")
+expect(O3 vf_find_pointer "\tshrn v${r}\\.8b, v${r}\\.8h, #4\n")
+reject(scalar vf_find_pointer "shrn")
+reject(nosimd vf_find_pointer "v${r}\\.")
 reject(nosimd vf_find "v${r}\\.")
 # A shift right by lanes shifts left by their negation.
 expect(O3 vf_shift "\tneg v${r}\\.4s, v${r}\\.4s\n\tushl v${r}\\.4s, v${r}\\.4s, v${r}\\.4s\n")
