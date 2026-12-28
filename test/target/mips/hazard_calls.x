@@ -1,7 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-[[noinline]] global void private_line(u32 *p) {
+// The two identical bodies deliberately have different incoming hazards.
+[[unique_address, noinline]] global void private_line(u32 *p) {
     $::_cache(17, *p);
 }
 

@@ -168,7 +168,7 @@ private:
                     std::string_view target_name, bool weak,
                     hir::SymbolVisibility visibility, bool function,
                     unsigned object_size, bool retain,
-                    SourceLocation location) {
+                    SourceLocation location, bool global = true) {
         if (weak && format_ == ObjectFormat::MachO) {
             diagnostics_.error(
                 location,
@@ -186,7 +186,7 @@ private:
         const auto target = assembly_symbol(format_, target_name);
         std::string error;
         const auto directives = assembly_symbol_directives(
-            format_, {alias, true, true, weak,
+            format_, {alias, global, true, weak,
                       assembly_visibility(visibility)},
             error);
         if (!directives) {
@@ -202,7 +202,7 @@ private:
                 out_ << ".size " << alias << ", " << object_size << '\n';
             }
         } else if (format_ == ObjectFormat::Coff) {
-            out_ << ".def " << alias << "; .scl 2; .type "
+            out_ << ".def " << alias << "; .scl " << (global ? 2 : 3) << "; .type "
                  << (function ? "32" : "0") << "; .endef\n";
         }
         if (retain && format_ == ObjectFormat::Coff) {
@@ -240,7 +240,7 @@ private:
                 emit_alias(
                     function.link_symbol, *function.alias_target,
                     function.weak, function.visibility, true, 0,
-                    function.retain, function.location);
+                    function.retain, function.location, function.linkage == Linkage::Global);
             } else if (function.weakref_target) {
                 emit_weak_reference(*function.weakref_target,
                                     function.location);

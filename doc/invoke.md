@@ -442,6 +442,7 @@ arithmetic by a copy requires a denormal-operand trap and `ignore`.
 | `-fdirect-access-external-data` | off | Allow direct references to external data on x86-64 where position-independent code would use the global offset table (GOT). |
 | `-foperation-section=NAME` | empty | Put shared operations in the named code section. |
 | `-ffunction-sections` | off | Give each function its own section. Its jump tables and ordinary constant pools use a corresponding read-only section. |
+| `-fmerge-functions=MODE` off, proven, all | off / proven O1 O2 O3 Os Oz | Share equal native function bodies. `-fmerge-functions` selects `proven` and `-fno-merge-functions` selects `off`. |
 | `-fmerge-constants` | Og O1 O2 O3 Os Oz | Share equal strings within a source unit and emit mergeable ELF literal pools. COFF and Mach-O keep ordinary literal storage. |
 | `-fpic`, `-fPIC` | off | Generate position-independent code for shared libraries. |
 | `-fpie`, `-fPIE` | off | Generate position-independent code for an executable. Link it with `ld -pie`. |
@@ -475,6 +476,18 @@ required. A naked caller can inline only `[[raw_inline]]` and
 `[[always_inline]]` functions. At minimum size, ordinary and called-once
 inlining together can eliminate a private wrapper called several times
 by one caller.
+
+With `-fmerge-functions=proven`, the compiler preserves exported entry
+addresses. It can merge private functions whose address is never taken.
+With `-fwhole-program` it can also merge private callbacks that only reach
+calls and null checks, including through private tables. Use
+`-fmerge-functions=all` only if your program does not depend on different
+functions having different addresses. Declare a function
+`[[unique_address]]` to keep its own address in either mode. A routine
+that returns a value can serve a caller that ignores it when the ABI
+permits this. Surviving symbols can be aliases of one implementation.
+Debug information gives the names the same code range. Stack traces
+can show the representative's name for any of them.
 
 With the size preset (`-Os`) and no sample profile, the source-order
 inliner expands required calls first. With constant and copy propagation

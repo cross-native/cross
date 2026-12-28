@@ -315,6 +315,7 @@ add_library(cross_middle
     src/middle/mir_output_vectorize.cpp
     src/middle/mir_pass.cpp
     src/middle/mir_fit_cache.cpp
+    src/middle/mir_merge.cpp
     src/middle/mir_profile.cpp
     src/middle/mir_ranges.cpp
     src/middle/mir_transform.cpp
@@ -575,6 +576,11 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc>)
     endif()
     if(Python3_Interpreter_FOUND AND CROSS_TEST_CLANG)
+        cross_target_tests(cross_merge_functions "${CMAKE_SOURCE_DIR}/test/backend/native/merge_functions.py"
+            ARCHS x86_64 aarch64 mips powerpc arm
+            LABELS feature.merge_functions feature.attributes feature.whole_program backend.native check.runtime
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
         cross_target_tests(cross_soft_transport "${CMAKE_SOURCE_DIR}/test/backend/native/soft_transport.py"
             ARCHS arm powerpc mips
             LABELS feature.floating feature.abi feature.variadic check.runtime

@@ -44,6 +44,7 @@ struct DependencyTarget {
 enum class OptimizationGoal { Debug, Speed, Size, MinimumSize };
 enum class CodeModel { Small, Kernel, Medium, Large, Tiny };
 enum class FpContractMode { Off, On, Fast };
+enum class MergeFunctions { Off, Proven, All };
 // -fstack-reuse: which automatic objects may share frame storage.
 enum class StackReuse { None, NamedVariables, All };
 struct UnwindEntry;
@@ -230,6 +231,7 @@ struct CompilerOptions {
     bool function_sections{};
     bool data_sections{};
     bool merge_constants{};
+    MergeFunctions merge_functions{};
     bool position_independent{};
     bool pie{};
     bool use_plt{true};

@@ -1890,6 +1890,25 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto name = path.back();
         path.pop_back();
         Die die{dw::tag_subprogram, {}, {}};
+        if (const auto it = managed_.merged_functions.find(function.source.value);
+            it != managed_.merged_functions.end()) {
+            for (const auto id : it->second) {
+                const auto& alias = module_.function(id);
+                auto names = name_components(source_name(alias));
+                Die entry_die{dw::tag_subprogram, {}, {}};
+                add_ranges(entry_die, code_ranges(function));
+                add_identity(entry_die, alias, names.back());
+                if (entry.variables) {
+                    for (const auto& p : alias.parameters) {
+                        Die item{dw::tag_formal_parameter, {}, {}};
+                        describe_variable(item, p.name, p.location, p.type);
+                        entry_die.children.push_back(std::move(item));
+                    }
+                }
+                names.pop_back();
+                scopes.add(names, std::move(entry_die));
+            }
+        }
         if (call_origins.contains(function.source.value)) die.label = subprogram_label(function.source);
         add_ranges(die, code_ranges(function));
         if (function.frame) {

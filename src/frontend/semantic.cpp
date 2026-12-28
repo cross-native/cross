@@ -51,7 +51,7 @@ std::span<const std::string_view> core_attribute_names() {
         "exhaustive", "export", "ext_vector_type", "fallthrough", "fp_exceptions",
         "hot", "interrupt", "likely", "link_name", "macro", "may_alias", "maybe_unused",
         "musttail", "naked", "no_sanitize", "no_stack_protector", "noinit",
-        "noinline", "noreturn", "operator", "packed", "raw_inline",
+        "noinline", "unique_address", "noreturn", "operator", "packed", "raw_inline",
         "retain", "returns_twice", "runtime_only", "scalable_vector",
         "section", "stack_cleanup", "storage", "syntax_expander", "target", "thread_local", "tls_model",
         "underlying", "unlikely", "used", "variadic", "vector_size", "visibility",
@@ -277,7 +277,7 @@ void merge_declaration_attributes(Program& program, Diagnostics& diagnostics) {
             const bool unique_string = name == "section" || name == "link_name" ||
                                        (!function && name == "tls_model");
             if (!unique_string && name != "used" && name != "retain" &&
-                !(function ? name == "always_inline" || name == "noinline" ||
+                !(function ? name == "always_inline" || name == "noinline" || name == "unique_address" ||
                              name == "hot" || name == "cold" || name == "no_sanitize" ||
                              name == "no_stack_protector" || name == "runtime_only" ||
                              name == "eval_only"
@@ -342,7 +342,7 @@ std::optional<std::string> attribute_argument_error(const Attribute& attribute) 
         "always_inline", "atomic", "cold", "eval_only", "exhaustive", "export",
         "fallthrough", "hot", "likely", "macro",
         "may_alias", "maybe_unused", "musttail",
-        "naked", "no_stack_protector", "noinit", "noinline", "noreturn", "packed",
+        "naked", "no_stack_protector", "noinit", "noinline", "unique_address", "noreturn", "packed",
         "raw_inline", "retain", "returns_twice", "runtime_only", "storage", "syntax_expander",
         "thread_local", "unlikely", "used", "weak",
     };

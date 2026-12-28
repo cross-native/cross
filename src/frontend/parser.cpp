@@ -5804,7 +5804,7 @@ void Parser::apply_region_attributes(std::vector<Attribute>& attributes, const R
         const bool global = target.linkage == Linkage::Global;
         switch (target.subject) {
         case RegionSubject::Function:
-            if (among({"target", "abi", "clobber", "stack_cleanup", "always_inline", "noinline", "hot",
+            if (among({"target", "abi", "clobber", "stack_cleanup", "always_inline", "noinline", "unique_address", "hot",
                        "cold", "noreturn", "returns_twice", "interrupt", "naked", "raw_inline",
                        "runtime_only", "no_stack_protector", "no_sanitize", "section",
                        "link_name", "check", "expand", "effects", "maybe_unused"})) return true;

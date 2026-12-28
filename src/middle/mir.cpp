@@ -901,6 +901,7 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
             attribute.name != "weakref" &&
             attribute.name != "no_stack_protector" &&
             attribute.name != "no_sanitize" &&
+            attribute.name != "unique_address" &&
             attribute.name != "noinline" &&
             attribute.name != "noreturn" &&
             attribute.name != "returns_twice" &&

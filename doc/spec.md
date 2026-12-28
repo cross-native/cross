@@ -76,6 +76,10 @@ These rules override any less-specific text:
     explicitly named, dependency-tracked host file, and `$::io::write` the sole
     operation with an effect: it writes standard output or an output that the
     command declares, and only while an evaluation item runs.
+12. **Generated code layout.** The compiler may reorder or share blocks
+    and function tails and give equivalent functions one body whenever
+    the program cannot observe the difference. Only an explicit option
+    can waive an observable distinction. A `naked` body stays as written.
 
 ### Terms
 
@@ -3940,6 +3944,16 @@ condition-code resource.
 
 ### Function pointers
 
+A function has one stable address for its lifetime. Under the
+[code layout rule](#core-invariants), distinct functions may share an
+entry address when the program cannot tell them apart. Calling through
+a pointer and testing it for null alone do not observe identity.
+Comparing non-null pointers, examining their representation, or
+passing them to code outside the program can observe it. An explicit
+option can let the programmer waive this distinction. A function
+declared with `unique_address` keeps a distinct entry address even under
+such an option. A declared symbol alias still designates the same function.
+
 A function pointer always has a stable interface. A dynamic function whose
 address becomes a pointer with the selected registered ABI takes that ABI as
 its own, so the pointer designates the function itself and the function is
@@ -5026,6 +5040,7 @@ The following function and statement attributes are normative:
 | `target("feature", ...)` | Selects processor features for this function. |
 | `always_inline` | Every call that can legally be inlined must be inlined; otherwise diagnose. |
 | `noinline` | Calls to the function are not inlined. |
+| `unique_address` | Keep the function's entry address distinct from every other function's. |
 | `cold` / `hot` | Supplies a layout and optimization-frequency hint. |
 | `interrupt("name")` | Selects a registered interrupt ABI of the target. |
 | `no_stack_protector` | Suppresses stack-protector instrumentation for this function. |

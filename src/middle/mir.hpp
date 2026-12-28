@@ -9,6 +9,7 @@
 #include "common/compact.hpp"
 #include "common/patch_address.hpp"
 #include "common/probe_map.hpp"
+#include "common/sample_profile.hpp"
 
 #include <algorithm>
 #include <array>
@@ -649,6 +650,9 @@ struct ManagedModule {
     std::unordered_set<std::uint32_t> object_definitions;
     // The counts of -fprofile-sample-use, which sample_block_counts reads.
     std::shared_ptr<const sample::Profile> sample_profile;
+    // Indexed by the surviving body. Names keep their own source identities.
+    std::map<std::uint32_t, std::vector<hir::FunctionId>> merged_functions;
+    std::map<std::uint32_t, std::vector<sample::BlockCount>> merged_counts;
     // Keep the capture summaries until record results have homes.
     std::shared_ptr<const GroupEffects> record_effects;
     std::vector<sample::ProbeFunction> probe_functions;

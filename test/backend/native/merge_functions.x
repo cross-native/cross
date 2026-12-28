@@ -1,0 +1,26 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+typedef i32 (*Operation)(i32);
+struct Action { Operation run; };
+[[noinline]] static i32 increment(i32 n) { return n + 1; }
+[[noinline]] static i32 advance(i32 x) { return x + 1; }
+[[noinline]] static i32 left(i32 n) { return n - 1; }
+[[noinline]] static i32 right(i32 x) { return x - 1; }
+[[unique_address, noinline]] static i32 separate(i32 x) { return x + 1; }
+static struct Action actions[] = { { increment }, { advance }, { separate } };
+static struct Action others[] = { { left }, { right } };
+[[noinline]] static i32 same(Operation a, Operation b) { return a == b; }
+[[noinline, export]] global i32 run(i32 i, i32 n) {
+    if (same(others[i & 1].run, others[(i ^ 1) & 1].run)) return -1;
+    return actions[i].run(n);
+}
+[[noinline, export]] global i32 empty_result() { return 0; }
+[[noinline, export]] global void empty_action() {}
+[[noinline, export]] global i32 duplicate() { return 0; }
+[[noinline, export]] global i32 distinct() { return 1; }
+
+[[export]] global i32 test_main() {
+    empty_action();
+    return run(0, 2) + run(1, 3) + run(2, 5) + empty_result() + duplicate() + distinct() - 14;
+}

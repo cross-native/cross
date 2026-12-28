@@ -86,6 +86,7 @@ optimization "O0" {
     f.ipa-modref = false;
     f.strict-aliasing = false;
     f.merge-constants = false;
+    f.merge-functions = "off";
     f.code-hoisting = false;
     f.ipa-reference-addressable = false;
     f.private-abi = false;
@@ -120,6 +121,7 @@ optimization "Og" {
 # O1 enables what Og enables, and more.
 optimization "O1" {
     inherits = "Og";
+    f.merge-functions = "proven";
     f.optimize-for = "speed";
     f.delayed-branch = true;
     f.loop-bounds-from-extents = true;

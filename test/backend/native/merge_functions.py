@@ -1,0 +1,126 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check address policy in the symbol table and in a running program."""
+from pathlib import Path
+import re
+import shutil
+import subprocess as sp
+import sys
+
+cc, clang, arch = sys.argv[1:]
+source = Path(__file__).with_suffix(".x")
+machine, abi, options, emu, entry = {
+    "x86_64": ("x86_64-linux-gnu", "sysv_abi", [], "x86_64",
+               "call test_main\nmov %eax,%edi\nmov $60,%eax\nsyscall"),
+    "aarch64": ("aarch64-linux-gnu", "aapcs64", [], "aarch64", "bl test_main\nmov x8,#93\nsvc #0"),
+    "mips": ("mips-linux-gnu", "o32", ["-march=vr4300"], "mips",
+             ".set noreorder\njal test_main\naddiu $sp,$sp,-32\nmove $4,$2\nli $2,4001\nsyscall"),
+    "arm": ("arm-linux-gnueabihf", "aapcs_vfp", [], "arm", "bl test_main\nmov r7,#1\nsvc #0"),
+    "powerpc": ("powerpc-linux-gnu", "sysv_ppc", [], "ppc", "stwu 1,-32(1)\nbl test_main\nli 0,1\nsc"),
+}[arch]
+flags = [cc, "-target", machine, "-mabi=" + abi, *options, "-fno-eval-calls", str(source)]
+for extra, table, exported in [
+        (["-O0"], False, False), (["-O2"], False, False),
+        (["-Os", "-fwhole-program", "-fno-merge-functions"], False, False),
+        (["-O1", "-fwhole-program"], True, False),
+        (["-O2", "-fwhole-program", "-g"], True, False),
+        (["-Os", "-fmerge-functions=all"], True, True)]:
+    text = sp.check_output([*flags, *extra, "-S", "-o", "-"], text=True)
+    def alias(name):
+        return re.search(r"^\.set\s+(?:__cross_static_\d+_)?" + name + r"\s*,", text, re.M) is not None
+    assert (alias("advance") or alias("increment")) == table, extra
+    assert (alias("right") or alias("left")) == exported, extra
+    assert not alias("separate") and not alias("distinct"), extra
+    assert alias("duplicate") == exported and alias("empty_action") == exported, extra
+
+observe = """\
+typedef i32 (*Callback)(i32);
+struct Slot { Callback f; };
+[[noinline]] static i32 first(i32 x) { return x * 13; }
+[[noinline]] static i32 second(i32 y) { return y * 13; }
+[[noinline]] static i32 third(i32 z) { return z * 13; }
+[[noinline]] static i32 fourth(i32 y) { return y * 13; }
+static struct Slot local[] = { { first }, { second } };
+[[export]] global struct Slot public_table[] = { { third }, { fourth } };
+[[noinline]] static uptr erase(Callback a) { return (uptr)a; }
+global i32 outside(Callback arg);
+[[export]] global uptr inspect(u32 i) {
+  return erase(local[i & 1].f) + (uptr)outside(second);
+}
+"""
+
+cascade = """\
+typedef i32 (*Unary)(i32);
+struct Pair { Unary a; Unary b; };
+[[noinline]] static i32 a(i32 x) {return x ^ 531;}
+[[noinline]] static i32 b(i32 x) {return x ^ 531;}
+[[noinline]] static i32 c(i32 x) {return a(x) + x;}
+[[noinline]] static i32 d(i32 x) {return b(x) + x;}
+[[export]] global i32 combine(i32 x) {return c(x)+d(x+1);}
+[[noinline]] static i32 f(i32 n){ return n + 5; }
+[[noinline]] static i32 g(i32 n){ return n + 5; }
+[[noinline]] static i32 h(i32 n){ return n + 5; }
+[[noinline]] static i32 i(i32 n){ return n + 5; }
+[[noinline]] static i32 j(i32 n){ return n + 5; }
+[[noinline]] static i32 k(i32 n){ return n + 5; }
+static struct Pair bad = {f,g};
+static struct Pair good = {h,i};
+static struct Pair ok = {j,k};
+[[noinline]] static i32 invoke(Unary a,i32 x) { return a ? a(x) : 4; }
+[[noinline]] static i32 comp(struct Pair pair){return pair.a==pair.b;}
+[[export]] global i32 run(i32 x) { return comp(bad)+invoke(x ? good.a : good.b,x)+invoke(x ? ok.a : ok.b,x); }
+"""
+
+stored = """\
+typedef i32 (*Unary)(i32);
+struct Pair { Unary a; Unary b; };
+[[noinline]] static i32 red(i32 x) { return x + 23; }
+[[noinline]] static i32 blue(i32 x) { return x + 23; }
+[[noinline]] static i32 left(i32 x) { return x + 23; }
+[[noinline]] static i32 right(i32 x) { return x + 23; }
+[[noinline]] static i32 check(struct Pair *p) { return p->a == p->b; }
+[[noinline]] static i32 use(struct Pair *p, i32 x) { return p->a(x) + p->b(x); }
+[[export]] global i32 test(i32 x) {
+    struct Pair a;
+    struct Pair b;
+    a.a = red;
+    a.b = blue;
+    b.a = left;
+    b.b = right;
+    return use(&a, x) + check(&b);
+}
+"""
+
+# The comparison is inside a callee taking a record by value. Call-only
+# tables of the very same type may still be folded. Equal calls reveal
+# another pair at the next iteration.
+for name, body, positive in (("observe", observe, ()), ("cascade", cascade, ("b", "d", "i")),
+                             ("stored", stored, ("blue",))):
+    trial = Path(name + ".x")
+    trial.write_text(body)
+    result = sp.run([*flags[:-1], str(trial), "-O2", "-fwhole-program", "-v", "-S", "-o", name + ".s"],
+                    check=True, text=True, capture_output=True)
+    merged = re.findall(r"cc: merged __cross_static_\d+_(\w+) into ", result.stderr)
+    assert all(label in merged for label in positive), merged
+    assert not ({"first", "second", "third", "fourth", "f", "g", "left", "right"} & set(merged)), merged
+
+# The register class and signedness match. The width depends on the ABI.
+Path("width.x").write_text("""\
+[[noinline]] static u32 fixed_width(u32 x) { return x ^ 493; }
+[[noinline]] static uptr native_width(uptr x) { return x ^ 493; }
+[[export]] global uptr both(uptr x) { return (uptr)fixed_width((u32)x) + native_width(x); }
+""")
+width = sp.run([*flags[:-1], "width.x", "-O2", "-fwhole-program", "-v", "-c", "-o", "width.o"],
+               check=True, text=True, capture_output=True)
+assert ("cc: merged " in width.stderr) == (arch in ("arm", "mips", "powerpc"))
+
+qemu = shutil.which("qemu-" + emu) or shutil.which("qemu-" + emu + "-static")
+if not qemu or not shutil.which("ld.lld") or not shutil.which(clang):
+    sys.exit(77)
+Path("start.s").write_text(".text\n.globl _start\n_start:\n" + entry + "\n")
+sp.run([clang, "-target", machine, *(["-march=mips3", "-mabi=32", "-mno-abicalls", "-fno-pic"] if arch == "mips" else []),
+        "-c", "start.s", "-o", "start.o"], check=True)
+for opt in ("-Os", "-O2"):
+    sp.run([*flags, opt, "-g", "-c", "-fwhole-program", "-o", "body.o"], check=True)
+    sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start.o", "body.o", "-o", "test"], check=True)
+    sp.run([qemu, "./test"], check=True, timeout=10)

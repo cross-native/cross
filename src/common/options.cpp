@@ -355,6 +355,9 @@ std::optional<OptionValue> coerce_value(const OptionDefinition& definition,
     }
     case OptionValueKind::Enumeration:
     case OptionValueKind::Text: {
+        if (definition.name == "f.merge-functions")
+            if (const auto* flag = std::get_if<bool>(&input))
+                return std::string(*flag ? "proven" : "off");
         const auto* value = std::get_if<std::string>(&input);
         if (!value) {
             reason = "expects a value after '='";
@@ -972,6 +975,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.function-sections", {}, OptionValueKind::Boolean, false, {}, 0,
          0, OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented, "one section per function"},
+        {"f.merge-functions", {}, OptionValueKind::Enumeration, std::string("off"),
+         {"off", "proven", "all"}, 0, 0, OptionCategory::Optimization, true,
+         OptionImplementation::Implemented, "share equal function bodies under the selected address policy"},
         {"f.merge-constants", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Implemented,
          "share identical strings and emit mergeable ELF literal pools"},
@@ -1545,6 +1551,9 @@ bool resolve_registered_options(
     options.function_sections =
         resolved_bool(options, "f.function-sections");
     options.merge_constants = resolved_bool(options, "f.merge-constants");
+    const auto merging = resolved_text(options, "f.merge-functions", "off");
+    options.merge_functions = merging == "all" ? MergeFunctions::All :
+        merging == "proven" ? MergeFunctions::Proven : MergeFunctions::Off;
     options.data_sections = resolved_bool(options, "f.data-sections");
     options.pie = resolved_bool(options, "f.pie");
     options.position_independent = resolved_bool(options, "f.pic") ||

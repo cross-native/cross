@@ -792,6 +792,9 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                                                const hir::Module& hir_module,
                                                bool renumber) {
     if (!module.sample_profile) return {};
+    if (const auto it = module.merged_counts.find(function.source.value);
+        it != module.merged_counts.end() && it->second.size() == function.blocks.size())
+        return it->second;
     const auto count = function.blocks.size();
     for (std::size_t block = 0; block < count; ++block) {
         if (function.blocks[block].id.value != block) return {};

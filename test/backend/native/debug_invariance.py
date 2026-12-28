@@ -218,6 +218,7 @@ def main():
         variants.append(("target/aarch64/codegen/frame_addresses.x",
                          [*flags, "-fno-ipa-ra", *(f"-ffixed-x{i}" for i in range(19, 29))]))
         variants.append(("target/aarch64/codegen/small_frames.x", [*flags, "-fno-ipa-ra"]))
+    variants.append(("backend/native/merge_functions.x", [*flags, "-fwhole-program", "-fno-eval-calls"]))
     variants.append(("backend/native/debug_invariance.x", [*flags, "-fpeel-loops", "-fpeel-limit=300"]))
     if args.arch == "mips":
         variants.append(("target/mips/atomic_doubleword.x", flags))

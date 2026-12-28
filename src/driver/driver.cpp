@@ -40,6 +40,7 @@
 #include "middle/mir.hpp"
 #include "middle/mir_fit_cache.hpp"
 #include "middle/mir_profile.hpp"
+#include "middle/mir_merge.hpp"
 #include "model/model.hpp"
 #include "target/backend.hpp"
 #include "target/assembly_format.hpp"
@@ -2487,6 +2488,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             group_options.emit == EmitKind::Object || group_options.emit == EmitKind::Link;
         const auto costs = backend->dispatch_costs(*subtarget, group_options, hir_module.address_bits);
         mir::NativeTables tables{data_module, costs};
+        const auto identities = native_output ? mir::observable_functions(
+            managed_mir, hir_module, data_module, raw_mir, group_options) : std::vector<bool>{};
         mir::optimize(
             managed_mir, hir_module, *subtarget, group_options, messages,
             &data_module, [&](const hir::Function& callee) {
@@ -2503,7 +2506,13 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         // the discriminators of the optimized MIR.
         if ((group_options.debug_info && group_options.debug_info->lines) || sample_profile)
             mir::assign_discriminators(managed_mir, group_options.jobs);
+        if (native_output)
+            mir::merge_functions(managed_mir, hir_module, identities, *subtarget, group_options);
         if (group_options.verbose) {
+            for (const auto& [leader, names] : managed_mir.merged_functions)
+                for (const auto id : names)
+                    std::cerr << "cc: merged " << hir_module.function(id).link_symbol << " into "
+                              << hir_module.function({leader}).link_symbol << '\n';
             std::cerr << "cc: validating target ABI plans and managed legality\n";
         }
         {
