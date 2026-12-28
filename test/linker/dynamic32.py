@@ -39,7 +39,22 @@ if arch == "ppc":
     relocs = ["R_PPC_JMP_SLOT", "R_PPC_GLOB_DAT", "PPC_GOT", "R_PPC_TPREL32"]
     relative = "R_PPC_RELATIVE"
     loader = "ld.so.1"
+if arch == "mips":
+    variants = [["-target", cpu + "-unknown-linux-gnu", "-march=mips32r2", "-mabi=32"]
+                for cpu in ["mips", "mipsel"]]
+    relative = "R_MIPS_REL32"
 for flags in variants:
+    compile_unit("local", "-fPIE", """
+global i32 number = 42;
+global i32 *const pointer = &number;
+global i32 _start() { return *pointer; }
+""")
+    run(ld, "-pie", "local.o", "-o", "local")
+    image = inspect("local")
+    assert "INTERP" not in image and relative in image
+    if arch == "mips":
+        assert "MIPS_LOCAL_GOTNO" in image and "MIPS_GOTSYM" in image
+        continue
     compile_unit("lib", "-fPIC", """
 global i32 data = 6;
 [[thread_local]] global i32 count = 2;
@@ -62,14 +77,6 @@ global i32 _start() { return compute(1); }
     image = inspect("pie")
     assert loader in image
     assert "INTERP" in image and "libx.so" in image and "LIB_1" in image and "BIND_NOW" in image
-    compile_unit("local", "-fPIE", """
-global i32 number = 42;
-global i32 *const pointer = &number;
-global i32 _start() { return *pointer; }
-""")
-    run(ld, "-pie", "local.o", "-o", "local")
-    image = inspect("local")
-    assert "INTERP" not in image and relative in image
 
     if arch == "arm":
         compile_unit("plain", "-fno-pic", """

@@ -457,6 +457,10 @@ std::string Link::runtime_script(std::string script) const {
         for (const std::string name : {".interp", ".note.gnu.build-id", ".hash", ".gnu.hash", ".dynsym", ".dynstr",
                                       ".gnu.version", ".gnu.version_d", ".gnu.version_r"})
             result += "  " + name + " : { *(" + name + ") }\n";
+        if (object_.machine == 8) result += R"(
+  .MIPS.abiflags : { *(.MIPS.abiflags) }
+  .reginfo : { *(.reginfo) }
+)";
         for (const auto suffix : {".dyn", ".plt"})
             result += "  " + rel + suffix + " : { *(" + rel + suffix + ") }\n";
         result += R"(
@@ -495,6 +499,7 @@ std::string Link::runtime_script(std::string script) const {
   .data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) }
   .dynamic : { *(.dynamic) }
 )";
+        if (object_.machine == 8) result += "  HIDDEN(_gp = ALIGN(16) + 0x7ff0);\n";
         if (ppc) result += "  .got2 : { *(.got2) }\n";
         result += "  .got : { *(.got) }\n";
         const std::string plt = ppc ? "  .plt : { *(.plt) }\n" : "  .got.plt : { *(.got.plt .igot.plt) }\n";

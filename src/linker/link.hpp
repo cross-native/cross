@@ -241,6 +241,7 @@ private:
     void prune_records();
     bool check_undefined();
     // Position-independent executables (dynamic.cpp).
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> mips_tags() const;
     void create_dynamic_sections();
     void size_dynamic_relocations(std::size_t count);
     void write_dynamic_sections();

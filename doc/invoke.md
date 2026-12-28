@@ -1311,7 +1311,7 @@ A single top-level image can define the file format.
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
 | ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
-| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, Z64, PS-X EXE or PBP |
+| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 static PIE, Z64, PS-X EXE or PBP |
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
 Supply shared libraries explicitly. x86-64 ELF handles static address,
@@ -2011,7 +2011,7 @@ relative relocations may also target read-only sections and the dynamic
 table advertises text relocations. `-z text` restores the default. The
 linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
-`PT_PHDR` when a load segment maps the header table. ARM, AArch64, PowerPC and x86-64 objects link this way.
+`PT_PHDR` when a load segment maps the header table. ARM, AArch64, MIPS o32, PowerPC and x86-64 objects link this way.
 
 ### Dynamic ELF linking
 
@@ -2128,6 +2128,11 @@ whole, with a warning, and the header then omits its table. `-r` edits
 unwind tables the same way, without sharing CIEs.
 
 ### MIPS
+
+For an o32 static PIE, compile with `-fPIE` and link with `-pie`.
+The startup code adds the load bias to `R_MIPS_REL32` words and to
+the local GOT entries counted by `DT_MIPS_LOCAL_GOTNO`. The GOT base
+is in `DT_PLTGOT`. TLS slots lie beyond that range.
 
 `ld` applies `R_MIPS_16`, `_32`, `_64`, `_26`, `_HI16`, `_LO16`,
 `_GPREL16`, `_GPREL32`, `_LITERAL`, `_PC16`, `_PC32`, the Release 6

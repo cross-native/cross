@@ -34,6 +34,20 @@ constexpr std::size_t dynamic_tags = 13;
 
 } // namespace
 
+// MIPS relocates local GOT words as a range. The global entries follow
+// in dynamic symbol order, beginning at DT_MIPS_GOTSYM.
+std::vector<std::pair<std::uint64_t, std::uint64_t>> Link::mips_tags() const {
+    const auto* got = output_named(".got");
+    const auto count = dynamic_symbols_->size / dynamic_symbols_->entry_size;
+    return {{3, got ? got->address : 0},                       // DT_PLTGOT
+            {0x70000001, 1},                                   // RLD_VERSION
+            {0x70000005, 0},                                   // FLAGS
+            {0x70000006, position_independent() ? 0 : 0x10000}, // BASE_ADDRESS
+            {0x7000000a, target_->local_got_entries()},        // LOCAL_GOTNO
+            {0x70000011, count},                               // SYMTABNO
+            {0x70000013, 1}};                                  // GOTSYM
+}
+
 void Link::create_dynamic_sections() {
     // The sections belong to the first object, GNU ld's dynamic object.
     InputFile* owner = nullptr;
@@ -76,7 +90,7 @@ void Link::create_dynamic_sections() {
     for (unsigned offset : {0U, 4U, 8U}) gnu_hash_->data[offset + low_byte] = 1;
     dynamic_relocations_ = object_.rela ? make(".rela.dyn", elf::sht_rela, alloc, wide ? 24 : 12, 0)
                                         : make(".rel.dyn", elf::sht_rel, alloc, wide ? 16 : 8, 0);
-    dynamic_ = make(".dynamic", sht_dynamic, alloc | elf::shf_write, tag_size, tag_size * (dynamic_tags + (options_.allow_textrel ? 2 : 0)));
+    dynamic_ = make(".dynamic", sht_dynamic, alloc | elf::shf_write, tag_size, tag_size * (dynamic_tags + (object_.machine == 8 ? 7 : 0) + (options_.allow_textrel ? 2 : 0)));
 }
 
 void Link::size_dynamic_relocations(std::size_t count) {
@@ -87,7 +101,7 @@ void Link::size_dynamic_relocations(std::size_t count) {
         return;
     }
     const auto* iplt = target_->iplt_relocations();
-    dynamic_->size = dynamic_->entry_size * (dynamic_tags + (options_.allow_textrel ? 2 : 0) +
+    dynamic_->size = dynamic_->entry_size * (dynamic_tags + (object_.machine == 8 ? 7 : 0) + (options_.allow_textrel ? 2 : 0) +
                                               (iplt && iplt->size ? 3 : 0));
     dynamic_->data.resize(dynamic_->size);
     relative_count_ = count;
@@ -162,6 +176,10 @@ void Link::write_dynamic_sections() {
         {4, address_of(sysv_hash_)}, // DT_HASH
         {0x6ffffef5, address_of(gnu_hash_)}, // DT_GNU_HASH
     };
+    if (object_.machine == 8) {
+        const auto extra = mips_tags();
+        tags.insert(tags.end(), extra.begin(), extra.end());
+    }
     if (options_.allow_textrel) {
         tags.emplace_back(22, 0); // DT_TEXTREL
         tags.emplace_back(30, 4); // DT_FLAGS, DF_TEXTREL

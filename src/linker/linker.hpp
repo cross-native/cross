@@ -381,6 +381,8 @@ public:
     [[nodiscard]] virtual bool uses_rela(bool elf64) const { return elf64; }
     // The type of relative dynamic relocations, which position-independent
     // executables need; 0 when the target has none.
+    // GOT words relocated implicitly by the loader (including its header).
+    [[nodiscard]] virtual std::size_t local_got_entries() const { return 0; }
     [[nodiscard]] virtual std::uint32_t relative_relocation() const { return 0; }
     // How many relative dynamic relocations relocate() and fill_sections()
     // report with the current addresses.

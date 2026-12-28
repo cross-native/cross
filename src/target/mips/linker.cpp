@@ -442,6 +442,24 @@ public:
         return output_.elf64 ? r_mips_64 : r_mips_32;
     }
 
+    std::uint32_t relative_relocation() const override { return output_.elf64 ? 0 : r_mips_rel32; }
+    std::size_t local_got_entries() const override { return got_.local; }
+    static bool relative(const linker::SymbolValue& symbol) {
+        return !symbol.undefined && !symbol.absolute && !symbol.removed;
+    }
+    std::size_t relative_relocations(std::span<InputSection* const> sections,
+                                     const linker::ContextFactory& context) const override {
+        std::size_t count = 0;
+        for (auto* input : sections) {
+            if (!input->alloc() || input->nobits() || input->relocations.empty() ||
+                (input->output && input->output->nobits())) continue;
+            const auto view = context(*input);
+            for (const auto& r : input->relocations)
+                if (r.type == r_mips_32 && relative(view->symbol(r.symbol.value))) ++count;
+        }
+        return count;
+    }
+
     [[nodiscard]] std::uint64_t page_size() const override {
         return output_.elf64 ? 0x10000 : 0x1000;
     }
@@ -1778,6 +1796,14 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             break;
         }
         if (store_type != type && standard_relocation(second) == r_mips_sub) value = ~value + 1;
+        if (context.position_independent() && section.alloc() && relative(symbol)) {
+            if (relocation.type == r_mips_32)
+                context.relative(offset, mask(value), "a MIPS pointer");
+            if (type == r_mips_26 || type == r_mips_hi16 || type == r_mips_64) {
+                context.error(offset, "absolute MIPS relocation requires non-PIE output");
+                continue;
+            }
+        }
         if ((type == r_mips_32 || type == r_mips_64) && (store_type == r_mips_32 || store_type == r_mips_64))
             context.absolute(offset, store_size, symbol, value);
         if (!wide && store_type != r_mips_64) value &= 0xffffffffU;
