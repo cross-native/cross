@@ -1607,6 +1607,50 @@ bool home_register_effect_test() {
     ok &= expect(f.virtual_register_assignments[1] == PhysicalRegisterId{1} &&
                  f.virtual_register_assignments[2] == PhysicalRegisterId{2},
                  "whole-function coloring moves a neighbor to free a replacement color");
+
+    // Each newly spilled value forces the next one to give up unit 0.
+    // Reversed order exposes one conflict per withdrawal scan. Unrelated
+    // values, and a value whose neighbor changes color, share these trials.
+    constexpr unsigned n = 32;
+    native::AllocationProblem chain;
+    f.virtual_registers.assign(2 * n, machine::i64);
+    f.virtual_register_classes.assign(2 * n, machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments.assign(2 * n, PhysicalRegisterId{0});
+    f.virtual_register_assignments[0].reset();
+    chain.values.resize(2 * n);
+    chain.copies_of.resize(2 * n);
+    for (unsigned i = 1; i < 2 * n; ++i) {
+        auto& value = chain.values[i];
+        value.active = true;
+        value.forbidden = native::DenseSet(3);
+        value.candidates = {{0}};
+        if (i >= n) value.candidates.push_back({1});
+    }
+    for (unsigned i = n - 1; i; --i) {
+        auto& effect = chain.home_effects.emplace_back();
+        effect.units = native::DenseSet(3);
+        effect.units.insert(0);
+        effect.affected.insert(i);
+        effect.triggers.push_back({i - 1});
+    }
+    chain.values[n - 1].neighbors = {n};
+    chain.values[n].neighbors = {n - 1};
+    f.virtual_register_assignments[n] = PhysicalRegisterId{1};
+    unsigned priced = 0;
+    policy.priority = native::AllocationPriority::Degree;
+    policy.prioritize_spill_cost = true;
+    policy.encoding_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
+        // The final encoding pass also prices each winner. Count only alternatives.
+        if (id > n && color.first == 1) ++priced;
+        return 0U;
+    };
+    native::settle_home_register_effects(f, file, own, policy, chain);
+    for (unsigned i = 0; i < 2 * n; ++i) {
+        const auto color = f.virtual_register_assignments[i];
+        ok &= expect(i < n ? !color : color == PhysicalRegisterId{0},
+                     "withdrawal frees the old neighbor's color");
+    }
+    ok &= expect(priced && priced <= 2 * n, "a chain of withdrawals reprices only changed choices");
     return ok;
 }
 

@@ -63,6 +63,15 @@ def wide_lanes(n):
             "global void f(V *p, const V *q, const V *r) { *p = (*q ^ *r) + *p; }\n")
 
 
+def home_retries(n):
+    # Staging spilled lanes can withdraw colors repeatedly. The independent
+    # scalar chain should keep its choices across those retries.
+    body = "".join(f"x = (x ^ {i}u32) * 33u32;\n" for i in range(8 * n))
+    return (f"typedef u32 V [[ext_vector_type({n})]];\n"
+            "global u32 f(V *p, const V *q, const V *r, u32 x) {\n"
+            "*p = (*q ^ *r) + *p;\n" + body + "return x;\n}\n")
+
+
 def ranked_calls(n):
     # Many calls at the end of a large caller. Each splice adds a branch.
     return ("static u32 step(u32 x, u32 y) { return x < y ? x + y : x ^ y; }\n"
@@ -120,6 +129,9 @@ def main(cc, *args):
     }[arch]
     if cases == ["schedule"]:
         check(qemu, plugin, cc, target, destructive_updates, 48, 2.5, jobs=3)
+        return 0
+    if cases == ["homes"]:
+        check(qemu, plugin, cc, target, home_retries, 32, 2.65, "-O3", jobs=3)
         return 0
     if cases == ["ranked"]:
         check(qemu, plugin, cc, target, ranked_calls, 16, 2.6, jobs=3)

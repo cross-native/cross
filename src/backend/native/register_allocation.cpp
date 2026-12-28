@@ -593,6 +593,22 @@ RegisterCandidate candidate_for(const AllocationValue& value, std::uint32_t firs
 
 enum class DegreeOrder { Endpoints, Density, Traffic };
 
+// Home conflicts only add forbidden units. The degree and density
+// orders survive each retry on the same interference graph.
+struct DegreeTrial {
+    struct Choice {
+        std::uint64_t busy{}, saved{};
+        std::uint8_t affinity{}, tied{};
+        RegisterCandidate color{}; // A zero count records a spill.
+        bool valid{};
+    };
+    std::vector<std::uint32_t> order;
+    std::vector<Choice> choices;
+};
+struct DegreeTrials {
+    DegreeTrial endpoints, density;
+};
+
 // What the values that hold a register weigh together.
 struct Occupants {
     std::uint64_t weight{}, split_weight{};
@@ -608,7 +624,7 @@ struct Occupants {
 
 std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy,
-    const AllocationProblem& problem, DegreeOrder priority = DegreeOrder::Endpoints,
+    const AllocationProblem& problem, DegreeTrials* trials, DegreeOrder priority = DegreeOrder::Endpoints,
     std::span<const std::uint64_t> traffic = {},
     std::span<const std::uint64_t> preserved_benefit = {}) {
     const auto count = problem.values.size();
@@ -766,9 +782,11 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         return std::any_of(problem.values[id].affinities.begin(), problem.values[id].affinities.end(),
             [&](auto other) { return !problem.values[other].endpoints.empty(); });
     };
-    std::vector<std::uint32_t> order(count);
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+    DegreeTrial local;
+    const bool reuse = trials && priority != DegreeOrder::Traffic && traffic.empty() && preserved_benefit.empty();
+    auto& trial = !reuse ? local : priority == DegreeOrder::Endpoints ? trials->endpoints : trials->density;
+    auto& order = trial.order;
+    const auto earlier = [&](auto a, auto b) {
         const auto& x = problem.values[a]; const auto& y = problem.values[b];
         if (x.active != y.active) return x.active;
         if (x.unspillable != y.unspillable) return x.unspillable;
@@ -788,7 +806,14 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         if (x.neighbors.size() != y.neighbors.size()) return x.neighbors.size() > y.neighbors.size();
         if (x.uses != y.uses) return x.uses > y.uses;
         return a < b;
-    });
+    };
+    if (order.empty()) {
+        order.resize(count);
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), earlier);
+        if (reuse && !policy.evict && !policy.evict_splits && !policy.amortize_register_saves)
+            trial.choices.resize(count);
+    }
     std::vector<Occupants> covering, starting;
     std::vector<std::optional<std::uint64_t>> splits;
     std::vector<RegisterCandidate> preferred, split_colors;
@@ -798,6 +823,43 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
     const auto color_value = [&](std::uint32_t id, std::vector<std::uint32_t>& evicted) {
         const auto& value = problem.values[id];
         if (!value.active || assignments[id]) return;
+        // Exclude decisions that reserve or move other colors, price
+        // copies, or depend on a partner's own interference graph.
+        // For a plain greedy choice only the occupied units, paid saves
+        // and partner colors can change its ranking. More exclusions
+        // cannot promote a different choice while the winner stays legal.
+        DegreeTrial::Choice* record = nullptr;
+        if (!trial.choices.empty() && value.backedges.empty() && value.ranked_endpoints.empty() &&
+            value.calls.empty() && problem.copies_of[id].empty() &&
+            value.affinities.size() <= 1 && value.destructive.size() <= 1) {
+            std::uint64_t busy = 0, saved = 0;
+            bool fits = true;
+            const auto include = [&](std::uint64_t& mask, std::size_t unit) {
+                if (unit < 64) mask |= std::uint64_t{1} << unit;
+                else fits = false;
+            };
+            for (auto other : value.neighbors) if (assignments[other])
+                file.each_unit(views[other], [&](unsigned unit) { include(busy, unit); });
+            saves.each([&](std::size_t unit) { include(saved, unit); });
+            const auto partner = [&](const auto& ids) -> std::uint8_t {
+                if (ids.empty() || !assignments[ids.front()]) return 0;
+                const auto first = views[ids.front()].first;
+                if (first >= 64) fits = false;
+                return static_cast<std::uint8_t>(first + 1);
+            };
+            const auto affinity = partner(value.affinities), tied = partner(value.destructive);
+            if (fits) {
+                auto& last = trial.choices[id];
+                if (last.valid && last.busy == busy && last.saved == saved &&
+                    last.affinity == affinity && last.tied == tied &&
+                    (!last.color.count || !file.intersects(value.forbidden, last.color))) {
+                    if (last.color.count) assign(id, last.color);
+                    return;
+                }
+                last = {busy, saved, affinity, tied, {0, 0}, true};
+                record = &last;
+            }
+        }
         // One walk over the neighbors answers for every color: which of
         // them cover each unit, and which start there.
         const auto settle = [&] {
@@ -976,6 +1038,7 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
         // In the traffic trial, leave it in its home if saving and restoring
         // the register at every call costs more than its actual accesses.
         if (!traffic.empty() && !value.unspillable && splits[selected->first].value_or(0) > traffic[id]) return;
+        if (record) record->color = *selected;
         assign(id, *selected);
         // Reserve a selected endpoint for the connected part of its copy
         // web before an unrelated range can take it.
@@ -1186,6 +1249,10 @@ bool AllocationProblem::needs_call_split(std::uint32_t id, RegisterCandidate col
     });
 }
 
+static std::size_t color_trials(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
+    DegreeTrials* trials);
+
 void settle_home_register_effects(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, AllocationProblem& problem,
     std::optional<std::uint16_t> withdrawal_bank) {
@@ -1220,10 +1287,11 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
         }
         return changed;
     };
+    DegreeTrials trials;
     for (unsigned round = 0; round < 4; ++round) {
         if (!scan(problem, false)) return;
         std::ranges::fill(assignments, std::nullopt);
-        (void)color_registers(function, file, own, policy, problem);
+        (void)color_trials(function, file, own, policy, problem, &trials);
     }
     if (!scan(problem, true)) return;
 
@@ -1231,6 +1299,7 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
     // other effects, so keep withdrawing until the assignments are safe.
     std::optional<AllocationProblem> bank;
     if (withdrawal_bank) {
+        trials = {};
         bank = problem;
         for (std::size_t id = 0; id < bank->values.size(); ++id) {
             if (file.class_for(function.virtual_register_classes[id], function.virtual_registers[id].bits) ==
@@ -1245,7 +1314,7 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
         const auto previous = assignments;
         for (std::size_t id = 0; id < assignments.size(); ++id)
             if (retry.values[id].active) assignments[id].reset();
-        (void)color_registers(function, file, own, policy, retry);
+        (void)color_trials(function, file, own, policy, retry, &trials);
         if (bank) for (std::size_t id = 0; id < assignments.size(); ++id)
             if (!retry.values[id].active) assignments[id] = previous[id];
     } while (scan(retry, true));
@@ -1773,9 +1842,15 @@ static void split_dispatch_path(machine::Function& function, const RegisterFile&
 
 std::size_t color_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
+    return color_trials(function, file, own, policy, problem, nullptr);
+}
+
+static std::size_t color_trials(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
+    DegreeTrials* trials) {
     const bool by_weight = policy.priority == AllocationPriority::Weight;
     if (!by_weight && !policy.prioritize_spill_cost)
-        return color_degree(function, file, own, policy, problem);
+        return color_degree(function, file, own, policy, problem, trials);
     LiveSet dispatch;
     if (by_weight && policy.dispatch_load_cost) dispatch = dispatch_values(function, problem);
     auto& assignments = function.virtual_register_assignments;
@@ -1790,7 +1865,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
     }
     const auto uncolored = by_weight
         ? color_weighted(function, file, own, policy, problem, {}, {}, weights, dispatch, order_ids)
-        : color_degree(function, file, own, policy, problem);
+        : color_degree(function, file, own, policy, problem, trials);
     const auto finish = [&](std::size_t remaining) {
         if (!remaining && retry_path)
             split_dispatch_path(function, file, own, problem, policy, weights);
@@ -1928,7 +2003,7 @@ std::size_t color_registers(machine::Function& function, const RegisterFile& fil
                 (void)color_weighted(function, file, own, trial_policy, problem, traffic, benefit,
                                      weights, dispatch, trial_order);
             } else
-                (void)color_degree(function, file, own, policy, problem, order,
+                (void)color_degree(function, file, own, policy, problem, trials, order,
                                    degree_traffic.empty() ? traffic : degree_traffic, benefit);
             auto trial = cost();
             for (std::size_t bank = 0; bank < best.size(); ++bank) {
