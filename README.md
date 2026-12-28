@@ -83,6 +83,10 @@ their invaluable contributions:
 - Fable 5.1
 - Opus 5.5
 
+Cross also owes a lot to GCC, Clang and LLVM, and GNU Binutils. Many of its
+options, diagnostics, and file formats follow theirs, and its tests and
+benchmarks compare Cross with them.
+
 ## Support
 
 Developing Cross with language models costs a lot of tokens. If Cross is
