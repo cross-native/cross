@@ -793,6 +793,11 @@ private:
         const bool size = options.optimize_for == OptimizationGoal::Size ||
                           options.optimize_for == OptimizationGoal::MinimumSize;
         policy.forward_spilled_phis = speed && options.register_allocation && !lowering.entity.naked;
+        // Thumb-1 can keep a hot home in a high register. In the other
+        // states compare the tune's load and ALU latencies.
+        const auto& schedule = lowering.subtarget.schedule();
+        policy.price_loop_spills = speed && options.register_allocation && !lowering.entity.naked &&
+            !state.t16 && !schedule.empty() && schedule[1] > schedule[0];
         policy.keep_region_reloads = speed ||
             (size && options.peephole2 && options.register_allocation && !lowering.entity.naked);
         // The state shared by the arms of a switch can stay live across

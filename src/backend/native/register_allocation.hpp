@@ -63,6 +63,9 @@ struct AllocationPolicy {
     bool price_loop_phi_copies{};
     // Keep a forwarding loop join in the spilled header's frame slot.
     bool forward_spilled_phis{};
+    // Price loop state and call splits by path and retain repeated
+    // reloads in colors already paid for by the function.
+    bool price_loop_spills{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
     // At speed, try to keep dispatch values in registers. Price the
@@ -130,7 +133,7 @@ struct AllocationValue {
     // target's weighted frame accesses; zero when the target does not say.
     std::uint64_t split_weight{}, spill_cost{};
     std::size_t length{}, uses{};
-    bool active{}, unspillable{}, rematerializable{}, dispatch_base{};
+    bool active{}, unspillable{}, rematerializable{}, dispatch_priority{};
     // Cost of going to the home, in the units save_cost uses.
     std::optional<std::uint64_t> fresh_save_budget;
 };
@@ -173,9 +176,12 @@ struct AllocationResult {
 };
 
 [[nodiscard]] DenseSet required_allocation_homes(const machine::Function& function);
+// Optional indexed block frequencies for loop spills. Spill rewriting
+// preserves the CFG, so all rounds can use the same estimates.
 [[nodiscard]] AllocationProblem build_allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
-    const std::vector<bool>& spilled = {}, const std::vector<bool>& unspillable = {});
+    const std::vector<bool>& spilled = {}, const std::vector<bool>& unspillable = {},
+    std::span<const std::uint64_t> frequencies = {});
 [[nodiscard]] std::vector<std::optional<std::uint32_t>> color_spill_homes(
     const machine::Function& function, const AllocationProblem& problem,
     std::vector<std::uint32_t> spill_order, std::uint32_t base, bool weight_edge_copies);

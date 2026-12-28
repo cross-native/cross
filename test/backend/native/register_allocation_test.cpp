@@ -844,6 +844,59 @@ bool rare_loop_use_test() {
     return true;
 }
 
+bool loop_reload_test() {
+    bool ok = true;
+    for (bool barrier : {false, true}) {
+        auto f = pressure_function(2, true);
+        const auto call = f.blocks.front().instructions[2];
+        const auto value = f.blocks.front().instructions[0];
+        f.layout = {{0}, {1}, {2}};
+        f.blocks.resize(3);
+        auto& entry = f.blocks[0];
+        auto& loop = f.blocks[1];
+        auto& exit = f.blocks[2];
+        entry.successors = {{1}};
+        loop.id = {1};
+        loop.predecessors = {{0}, {1}};
+        loop.successors = {{1}, {2}};
+        exit.id = {2};
+        exit.predecessors = {{1}};
+        machine::Instruction jump, fixed, read, branch, ret;
+        jump.kind = machine::InstructionKind::Branch;
+        jump.operands = {machine::BlockOperand{{1}}};
+        entry.instructions = {call, jump};
+        fixed.opcode = 2;
+        fixed.clobbers = {phys(0), phys(1)};
+        read.opcode = 3;
+        read.uses = {reg(0)};
+        branch.kind = machine::InstructionKind::ConditionalBranch;
+        branch.operands = {machine::BlockOperand{{1}}, machine::BlockOperand{{2}}};
+        // The clobbers force a home for the local. Its two reads
+        // can use one free register unless a call separates them.
+        loop.instructions = {value, fixed, read};
+        if (barrier) loop.instructions.push_back(call);
+        loop.instructions.push_back(read);
+        loop.instructions.push_back(branch);
+        ret.kind = machine::InstructionKind::Return;
+        exit.instructions = {ret};
+
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        policy.keep_region_reloads = true;
+        policy.price_loop_spills = true;
+        policy.call_split = [](const auto&) { return false; };
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        if (!native::allocate_registers(f, tiny_file(2), {{0, 0}}, policy, diagnostics).valid)
+            return expect(false, "allocate a short spill in a loop");
+        const auto loads = std::ranges::count_if(f.blocks[1].instructions, [](const auto& op) {
+            return op.spill_value && op.may_load;
+        });
+        ok &= expect(loads == (barrier ? 2 : 1), "reuse a local reload only across a call-free interval");
+    }
+    return ok;
+}
+
 bool spilled_join_test() {
     bool ok = true;
     for (bool read : {false, true}) {
@@ -965,6 +1018,13 @@ bool phi_entry_cost_test() {
     if (!expect(first.weight == first.call_weight && first.weight == 2 * first.use_weight &&
                 first.weight < flow.values[2].weight, "price the initial PHI input once per entry")) return false;
     loop.prediction.reset();
+    const std::uint64_t visits[] = {5, 80, 5};
+    priced.prioritize_spill_cost = true;
+    const auto paths = native::build_allocation_problem(function, file, priced, {}, {}, visits);
+    const auto& input = paths.values[0];
+    if (!expect(input.spill_cost == 10 && input.weight == 10 && input.call_weight == 10 &&
+                paths.values[2].spill_cost == 240 && paths.values[2].dispatch_priority,
+                "use path weights for dispatch state, incoming copies and calls")) return false;
     auto problem = native::build_allocation_problem(function, file, policy);
     const auto& initial = problem.values[0];
     if (!expect(initial.use_weight == 1 && initial.hottest_use == 1 &&
@@ -1818,4 +1878,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

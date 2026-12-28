@@ -122,6 +122,9 @@ protected:
             const auto& cpu = lowering.subtarget;
             const auto load = cpu.instruction_cost(*find_instruction_cost(cpu.target(), "lwz"));
             policy.dispatch_load_cost = load.latency / std::max(1U, load.issue);
+            // PowerPC already prices loop copies and hinted forks.
+            // Reorder ranges for the dispatch trial only.
+            policy.price_loop_spills = options.register_allocation && !entity.naked && load.latency > load.issue;
         }
         // Compare a save and restore at each call with a home reloaded at each use.
         policy.call_split = [speed](const native::CallSplitCosts& costs) {

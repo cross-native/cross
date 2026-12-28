@@ -116,7 +116,8 @@ static bool indexed_blocks(const machine::Function& function);
 
 AllocationProblem build_allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
-    const std::vector<bool>& spilled, const std::vector<bool>& unspillable) {
+    const std::vector<bool>& spilled, const std::vector<bool>& unspillable,
+    std::span<const std::uint64_t> frequencies) {
     AllocationProblem result;
     const auto count = function.virtual_registers.size();
     result.live = compute_liveness(function, count, [&](Register reg) -> std::optional<std::size_t> {
@@ -157,13 +158,17 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         std::ranges::any_of(function.blocks, [](const auto& block) {
             return block.prediction && block.prediction->hinted;
         });
-    const auto loop = hinted
-        ? LoopInfo{estimated_block_frequencies(function, 64), allocation_dominance(function, result.live)}
-        : loops(function, result.live);
+    const auto loop = [&]() -> LoopInfo {
+        if (!frequencies.empty()) return {{}, allocation_dominance(function, result.live)};
+        if (hinted) return {estimated_block_frequencies(function, 64), allocation_dominance(function, result.live)};
+        return loops(function, result.live);
+    }();
+    const std::span<const std::uint64_t> weights = frequencies.empty() ? loop.weights : frequencies;
     const auto required_homes = required_allocation_homes(function);
     const bool stack_homes = policy.stack_home_interference;
-    const bool price_phi_splits = hinted || (weighted && policy.call_split && policy.dispatch_load_cost &&
-        std::ranges::any_of(function.blocks, multiway_dispatch));
+    const bool price_phi_splits = !frequencies.empty() || hinted ||
+        (weighted && policy.call_split && policy.dispatch_load_cost &&
+         std::ranges::any_of(function.blocks, multiway_dispatch));
     std::vector<bool> uses_register(count);
     result.values.resize(count);
     result.copies_of.resize(count);
@@ -253,6 +258,10 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     };
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
+        // The arms of a dispatch are mutually exclusive. Dividing a
+        // common input's price by its full length counts all those arms.
+        if (!frequencies.empty() && multiway_dispatch(block))
+            result.live.blocks[b].out.each([&](std::size_t id) { result.values[id].dispatch_priority = true; });
         // A shared dispatch can use the same base on every iteration.
         // Density divides its one use by live points in all the arms.
         // Prefer it to shorter ranges if the load feeds the branch and
@@ -269,7 +278,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     for (auto reg : op.uses) {
                         if (virtual_reg(reg) && live.in.contains(reg.id) && live.out.contains(reg.id) &&
                             function.virtual_register_classes[reg.id] == machine::VirtualRegisterClass::Integer)
-                            result.values[reg.id].dispatch_base = true;
+                            result.values[reg.id].dispatch_priority = true;
                     }
                 }
             }
@@ -319,8 +328,9 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     value.active = true;
                     // With flow weights a PHI input costs at most its incoming
                     // block's frequency, even when the join is hot.
-                    if (weighted) value.weight += hinted ? split_use_weight : loop.weights[b];
-                    if (policy.prioritize_spill_cost) value.spill_cost += loop.weights[b];
+                    const auto price = frequencies.empty() ? weights[b] : split_use_weight;
+                    if (weighted) value.weight += hinted ? split_use_weight : price;
+                    if (policy.prioritize_spill_cost) value.spill_cost += price;
                     if (use) {
                         ++value.uses;
                         if (weighted) {
@@ -329,9 +339,9 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         }
                     }
                 };
-                for (auto reg : instruction.defs) charge(reg, false, loop.weights[b]);
+                for (auto reg : instruction.defs) charge(reg, false, weights[b]);
                 if (!phi || !price_phi_splits)
-                    for (auto reg : instruction.uses) charge(reg, true, loop.weights[b]);
+                    for (auto reg : instruction.uses) charge(reg, true, weights[b]);
                 if (weighted || policy.prioritize_spill_cost)
                     before.each([&](std::size_t id) { ++result.values[id].length; });
                 if (!phi) for (std::size_t i = 0; i < instruction.uses.size(); ++i) {
@@ -434,7 +444,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     result.calls.push_back({b, index, instruction_preservation(file, instruction)});
                     across.each([&](std::size_t id) {
                         result.values[id].calls.push_back(call);
-                        if (weighted) result.values[id].call_weight += loop.weights[b];
+                        if (weighted) result.values[id].call_weight += weights[b];
                         result.values[id].forbidden.unite(physical_after[index]);
                     });
                 } else {
@@ -470,7 +480,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         const auto from = result.live.index(predecessor);
                         // A PHI reads its initial input only on entry. Paying the
                         // inner loop rate can justify splits throughout the dispatch.
-                        if (price_phi_splits) charge(incoming, true, std::min(loop.weights[b], loop.weights[from]));
+                        if (price_phi_splits) charge(incoming, true, std::min(weights[b], weights[from]));
                         affinity(target, incoming, loop.dominates(b, from));
                         if (policy.parallel_exchange_cost && target != incoming && seen.insert(from).second)
                             copies[from].push_back({copy_endpoint(incoming), copy_endpoint(target),
@@ -504,8 +514,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             // Divide a branching block's weight across its arms. A loop
             // exit cannot execute more often than the block it reaches.
             const auto weight = std::max<std::uint64_t>(1,
-                std::min(entry_edge_weight * loop.weights[from] / successors,
-                         entry_edge_weight * loop.weights[b]));
+                std::min(entry_edge_weight * weights[from] / successors,
+                         entry_edge_weight * weights[b]));
             for (const auto& move : moves) for (const auto* end : {&move.source, &move.target}) {
                 if (!end->value) continue;
                 auto& groups = result.copies_of[*end->value];
@@ -2216,7 +2226,7 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         const auto& x = problem.values[a]; const auto& y = problem.values[b];
         if (x.unspillable != y.unspillable) return x.unspillable;
         if (endpoint_rank(x) != endpoint_rank(y)) return endpoint_rank(x) > endpoint_rank(y);
-        if (x.dispatch_base != y.dispatch_base) return x.dispatch_base;
+        if (x.dispatch_priority != y.dispatch_priority) return x.dispatch_priority;
         if (!benefit.empty() && benefit[a] != benefit[b]) return benefit[a] > benefit[b];
         if (!traffic.empty() && traffic[a] != traffic[b]) return traffic[a] > traffic[b];
         // A dispatch can span all the handlers in a loop. Its hot
@@ -2749,7 +2759,7 @@ private:
     std::vector<std::optional<machine::StackSlotId>> preferred_homes_;
     void rewrite_spills(const std::vector<bool>& newly_spilled);
     void keep_region_reloads(bool across_blocks, const AllocationProblem& original);
-    std::unordered_set<std::uint32_t> call_spills_;
+    std::unordered_set<std::uint32_t> reusable_spills_;
     void add_phi_scratches();
     void materialize_splits();
     void finish();
@@ -2887,7 +2897,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
     add_phi_scratches();
 }
 
-// A spilled call-crossing value already has a home. Try keeping its first
+// A spilled value already has a home. Try keeping its first
 // reload in each call-free straight region. Color only the longer ranges;
 // all other assignments, including the hot loop's, stay fixed.
 void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem& original) {
@@ -2927,7 +2937,7 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
                 for (auto def : instruction.defs) if (virtual_reg(def)) current.erase(def.id);
             if (instruction.kind == InstructionKind::Call) current.clear();
             const auto owner = instruction.spill_value;
-            if (!owner || !call_spills_.contains(owner->value)) continue;
+            if (!owner || !reusable_spills_.contains(owner->value)) continue;
             if (instruction.may_store) current.erase(owner->value);
             if (!instruction.may_load || instruction.defs.size() != 1 ||
                 !virtual_reg(instruction.defs.front())) continue;
@@ -3023,12 +3033,20 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
             while (first != groups.end() && first->block == b) ++first;
         }
     }
+    // Using an opened preserved register costs no additional prologue
+    // or epilogue access. Never open one for a reload.
+    DenseSet opened(file_.units.size());
+    if (policy_.price_loop_spills)
+        for (const auto color : colors) if (color) opened.insert(color->value);
+    const auto paid = [&](RegisterCandidate candidate) {
+        return candidate.count == 1 && file_.available(candidate) &&
+               (!own_.preserved_bits[candidate.first] || opened.contains(candidate.first));
+    };
     // Merging adds constraints to the first reload, so its original
     // candidates include every color the trial can choose.
     const auto possible = [&](const ReloadGroup* group) {
         return std::ranges::any_of(original.values[group->first.id].candidates, [&](auto candidate) {
-            return candidate.count == 1 && file_.available(candidate) &&
-                   !own_.preserved_bits[candidate.first] && !group->busy.contains(candidate.first);
+            return paid(candidate) && !group->busy.contains(candidate.first);
         });
     };
     const auto merge = [](machine::Function& function, const ReloadGroup& group) {
@@ -3062,8 +3080,7 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
                     if (candidate.first == colors[other]->value) file_.insert_units(busy, candidate);
             }
             const auto color = std::find_if(range.candidates.begin(), range.candidates.end(), [&](auto candidate) {
-                return candidate.count == 1 && file_.available(candidate) &&
-                       !own_.preserved_bits[candidate.first] && !file_.intersects(busy, candidate);
+                return paid(candidate) && !file_.intersects(busy, candidate);
             });
             if (color == range.candidates.end()) continue;
             merge(function_, group);
@@ -3240,6 +3257,29 @@ void Allocator::finish() {
     color_homes();
 }
 
+// In a flat loop, spending a register on a short update often
+// coalesces the return copy. Reprice paths when mutually exclusive
+// arms or an inner loop compete with that update. Two natural loop
+// headers in one strongly connected component imply nesting.
+static bool competing_paths(const machine::Function& function) {
+    const auto& blocks = function.blocks;
+    if (std::ranges::any_of(blocks, multiway_dispatch)) return true;
+    const auto successors = [&](std::uint32_t b) -> const auto& { return blocks[b].successors; };
+    const Dominance tree(blocks.size(), function.entry.value, successors,
+        [&](std::uint32_t b) -> const auto& { return blocks[b].predecessors; });
+    const auto components = strongly_connected_components(blocks.size(), successors);
+    std::vector<bool> seen(blocks.size());
+    for (const auto& block : blocks) {
+        const auto b = block.id.value;
+        if (!tree.reachable(b) || std::ranges::none_of(block.predecessors, [&](auto pred) {
+                return tree.reachable(pred.value) && tree.dominates(b, pred.value);
+            })) continue;
+        if (seen[components[b]]) return true;
+        seen[components[b]] = true;
+    }
+    return false;
+}
+
 AllocationResult Allocator::run() {
     if (!split_critical_edges()) { result_.valid = false; return result_; }
     const auto initial = function_.virtual_registers.size();
@@ -3309,8 +3349,22 @@ AllocationResult Allocator::run() {
         for (std::size_t i = 0; i < initial; ++i) spilled_[i] = !unspillable_[i];
         rewrite_spills(spilled_);
     }
+    // A call on a cold arm should pay for its own split, not a spill
+    // in the header. The CFG stays fixed during spill rewriting.
+    std::vector<std::uint64_t> frequencies;
+    bool reuse_locals = false;
+    if (policy_.price_loop_spills && indexed_blocks(function_)) {
+        bool cycle = false, calls = false;
+        for (const auto& block : function_.blocks) {
+            for (auto to : block.successors) cycle |= to.value <= block.id.value;
+            for (const auto& op : block.instructions) calls |= op.kind == InstructionKind::Call;
+        }
+        reuse_locals = cycle && calls;
+        if (reuse_locals && competing_paths(function_))
+            frequencies = estimated_block_frequencies(function_, 65536);
+    }
     for (std::size_t round = 0; round <= initial + 1; ++round) {
-        const auto problem = build_allocation_problem(function_, file_, policy_, spilled_, unspillable_);
+        const auto problem = build_allocation_problem(function_, file_, policy_, spilled_, unspillable_, frequencies);
         // Split cheap ranges before committing any neighbors to memory.
         // Rebuild interference with the short ranges at the reads.
         if (!round && policy_.enabled && policy_.rematerialize_across_calls) {
@@ -3333,7 +3387,7 @@ AllocationResult Allocator::run() {
         }
         const auto uncolored = color_registers(function_, file_, own_, policy_, problem);
         if (!uncolored) {
-            if (!call_spills_.empty()) {
+            if (!reusable_spills_.empty()) {
                 keep_region_reloads(false, problem);
                 keep_region_reloads(true, problem);
             }
@@ -3353,8 +3407,8 @@ AllocationResult Allocator::run() {
             if (const auto recipe = recipes_.find(static_cast<std::uint32_t>(id));
                 recipe != recipes_.end() && !keep_recipe(recipe->first, value.uses, recipe->second))
                 recipes_.erase(recipe);
-            if (policy_.keep_region_reloads && !value.calls.empty())
-                call_spills_.insert(static_cast<std::uint32_t>(id));
+            if (policy_.keep_region_reloads && (!value.calls.empty() || (reuse_locals && value.uses > 1)))
+                reusable_spills_.insert(static_cast<std::uint32_t>(id));
             spilled_[id] = newly_spilled[id] = true;
             progress = true;
         }
