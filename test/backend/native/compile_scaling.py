@@ -110,7 +110,10 @@ def main(cc, *args):
         return 77
 
     if cases == ["lanes"]:
-        if arch == "powerpc":
+        if arch == "mips":
+            target = ["mips-unknown-linux-gnu", "-march=mips32r2", "-mabi=32"]
+            check(qemu, plugin, cc, target, wide_lanes, 32, 2.54, jobs=3)
+        elif arch == "powerpc":
             check(qemu, plugin, cc, ["powerpc-unknown-linux-gnu"], wide_lanes, 32, 2.35, "-O0", jobs=3)
         else:
             check(qemu, plugin, cc, ["arm-linux-gnueabihf"], wide_lanes, 32, 2.35, jobs=3)

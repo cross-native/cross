@@ -2536,12 +2536,12 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc> reloads)
         set_tests_properties(cross_compile_reloads_arm PROPERTIES PROCESSORS 3)
         cross_target_tests(cross_compile_lanes "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
-            ARCHS arm powerpc SKIP_RETURN_CODE 77
+            ARCHS arm mips powerpc SKIP_RETURN_CODE 77
             LABELS check.compile feature.compile_time feature.register_allocation backend.native
             ARGS $<TARGET_FILE:cross_cc> lanes)
-        set_property(TEST cross_compile_lanes_arm APPEND PROPERTY LABELS opt.O2)
+        set_property(TEST cross_compile_lanes_arm cross_compile_lanes_mips APPEND PROPERTY LABELS opt.O2)
         set_property(TEST cross_compile_lanes_powerpc APPEND PROPERTY LABELS opt.O0)
-        set_tests_properties(cross_compile_lanes_arm cross_compile_lanes_powerpc PROPERTIES PROCESSORS 3)
+        set_tests_properties(cross_compile_lanes_arm cross_compile_lanes_mips cross_compile_lanes_powerpc PROPERTIES PROCESSORS 3)
     endif()
 
     add_executable(cross_allocation_loops_test test/backend/native/allocation_loops_test.cpp)

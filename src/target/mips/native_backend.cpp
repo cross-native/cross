@@ -9862,9 +9862,21 @@ private:
             [&](std::uint32_t block) -> const std::vector<machine::BlockId>& {
                 return function.blocks[block].predecessors;
             });
-        for (std::uint32_t id = 0; id < count; ++id) {
-            interference[id].insert(problem.values[id].neighbors.begin(), problem.values[id].neighbors.end());
-        }
+        // Most rows need no extra conflicts. Search the allocator's
+        // sorted vector until a delay slot or call view extends a row.
+        const auto interferes = [&](std::uint32_t a, std::uint32_t b) {
+            return interference[a].empty()
+                ? std::ranges::binary_search(problem.values[a].neighbors, b)
+                : interference[a].contains(b);
+        };
+        const auto add_conflict = [&](std::uint32_t a, std::uint32_t b) {
+            auto& row = interference[a];
+            if (row.empty()) {
+                const auto& original = problem.values[a].neighbors;
+                row.insert(original.begin(), original.end());
+            }
+            row.insert(b);
+        };
         // A conditional branch whose own block offers nothing for its delay
         // slot and whose taken edge starts with a branch may run the first
         // operation of the block it falls through to in its slot, when that
@@ -9958,8 +9970,8 @@ private:
                 }
                 for (const auto other : edge) {
                     if (other == *result || other >= count) continue;
-                    interference[*result].insert(other);
-                    interference[other].insert(*result);
+                    add_conflict(*result, other);
+                    add_conflict(other, *result);
                 }
             }
         }
@@ -9971,15 +9983,15 @@ private:
                 const auto source = virtual_id(instruction.uses.front());
                 const auto target = virtual_id(instruction.defs.front());
                 if (*source == *target ||
-                    interference[*source].contains(*target)) {
+                    interferes(*source, *target)) {
                     continue;
                 }
                 if (separate_call_views &&
                     std::ranges::any_of(problem.values[*source].calls, [&](auto call) {
                         return std::ranges::binary_search(problem.values[*target].calls, call);
                     })) {
-                    interference[*target].insert(*source);
-                    interference[*source].insert(*target);
+                    add_conflict(*target, *source);
+                    add_conflict(*source, *target);
                     continue;
                 }
                 affinity[*target].insert(*source);
@@ -9997,7 +10009,7 @@ private:
                 const auto base = virtual_id(instruction.uses.front());
                 const auto target = virtual_id(instruction.defs.front());
                 if (!base || !target || *base == *target ||
-                    interference[*base].contains(*target)) {
+                    interferes(*base, *target)) {
                     continue;
                 }
                 affinity[*target].insert(*base);
@@ -10031,7 +10043,7 @@ private:
                     // still be read after this incoming value is defined in
                     // the predecessor.  Single-use of the incoming value is
                     // not enough to prove coalescing safe.
-                    if (interference[*source].contains(*target)) continue;
+                    if (interferes(*source, *target)) continue;
                     affinity[*target].insert(*source);
                     affinity[*source].insert(*target);
                     if (options_.cprop_registers && predecessor &&
@@ -10060,7 +10072,7 @@ private:
                 if (phi_values.contains(id) == phi_values.contains(other)) continue;
                 const auto overlaps_partner = [&](auto value, auto partner) {
                     return std::ranges::any_of(backedge_affinity[value], [&](auto member) {
-                        return interference[member].contains(partner);
+                        return interferes(member, partner);
                     });
                 };
                 if (overlaps_partner(id, other) || overlaps_partner(other, id)) continue;
@@ -10070,7 +10082,11 @@ private:
         }
         for (std::uint32_t id = 0; id < count; ++id) {
             auto& value = problem.values[id];
-            value.neighbors.assign(interference[id].begin(), interference[id].end());
+            // Eviction visits neighbors in set order. Recover that
+            // order one row at a time instead of keeping two graphs.
+            auto row = std::move(interference[id]);
+            if (row.empty()) row.insert(value.neighbors.begin(), value.neighbors.end());
+            value.neighbors.assign(row.begin(), row.end());
             value.affinities.assign(affinity[id].begin(), affinity[id].end());
             value.backedges.assign(backedge_affinity[id].begin(), backedge_affinity[id].end());
         }
@@ -11309,7 +11325,16 @@ private:
         const auto paths = machine::return_paths(function);
         const auto diverging = frame_values || paths.all()
             ? returning : spill_register_file(function, scratch_temporaries, local_splits, false);
-        const auto live = native::virtual_liveness(function, phi_instruction);
+        // Only values backed by registers can occupy a scratch unit or
+        // require a split. Filter once at the operands instead of looking
+        // up every live stack home at every instruction it spans.
+        const auto virtual_id =
+            [&](machine::Register reg) -> std::optional<std::size_t> {
+            if (reg.kind == machine::RegisterKind::Virtual &&
+                machine::storage_register(function, reg.id)) return reg.id;
+            return std::nullopt;
+        };
+        const auto live = native::compute_liveness(function, count, virtual_id, phi_instruction);
         const auto physical = native::unit_liveness(
             function, returning.units.size(), phi_instruction);
         const auto occupy = [&](native::DenseSet& set, machine::Register reg) {
@@ -11395,11 +11420,6 @@ private:
                 machine::VirtualRegisterClass::Floating;
             return spill_access(*homes[old.id], reg, floating, load, near, {old.id});
         };
-        const auto virtual_id =
-            [](machine::Register reg) -> std::optional<std::size_t> {
-            if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
-            return std::nullopt;
-        };
         const auto physical_id =
             [](machine::Register reg) -> std::optional<std::size_t> {
             if (reg.kind == machine::RegisterKind::Physical) return reg.id;
@@ -11440,8 +11460,7 @@ private:
                 [&](std::size_t i, const auto& before, const auto& after) {
                     for (const auto* set : {&before, &after}) {
                         set->each([&](std::size_t id) {
-                            if (local_splits && set == &before && after.contains(id) &&
-                                machine::storage_register(function, static_cast<std::uint32_t>(id))) {
+                            if (local_splits && set == &before && after.contains(id)) {
                                 live_values[i].push_back(machine::Register::virtual_register(
                                     {static_cast<std::uint32_t>(id)}, function.virtual_registers[id]));
                             }
