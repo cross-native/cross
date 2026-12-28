@@ -480,206 +480,15 @@ abi "aapcs64" {
 # extends if LLVM schedules both alike, and an ext- entry holds the
 # features it adds.
 
-# GCC AArch64 RTL extra costs, in instruction units, plus the instruction
-# itself. Sources: gcc/config/aarch64/aarch64-cores.def, tuning_models/*.h,
-# aarch64-cost-tables.h and gcc/config/arm/aarch-cost-tables.h
-# (GCC revision 9d7cb9e553b).
-# These are compiler cost estimates for arithmetic, logic, FP and SIMD.
-# GCC's memory costs also price RTL address forms and are not used here.
-# A shared mnemonic takes the cost of
-# the 64-bit integer form or the more expensive scalar FP precision.
-# CPUs absent from GCC inherit the costs of their existing model bases.
+# Costs of arithmetic, logic, floating-point and SIMD instructions, in
+# cycles, from the documents and measurements named at each group. A shared
+# mnemonic takes the cost of the 64-bit integer form or of double precision,
+# and a range its upper end. A group lists what differs from the Neoverse N1
+# or from another group of its processors. Memory instructions keep the
+# defaults.
 
-cpu "cost-gcc-a64fx" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "madd" { latency = 6; }
-    instruction "msub" { latency = 6; }
-    instruction "smull" { latency = 5; }
-    instruction "umull" { latency = 5; }
-    instruction "smaddl" { latency = 6; }
-    instruction "umaddl" { latency = 6; }
-    instruction "smsubl" { latency = 6; }
-    instruction "umsubl" { latency = 6; }
-    instruction "sdiv" { latency = 27; }
-    instruction "udiv" { latency = 27; }
-    instruction "fabs" { latency = 2; }
-    instruction "fneg" { latency = 2; }
-    instruction "fcmp" { latency = 2; }
-    instruction "fcmpe" { latency = 2; }
-    instruction "fccmp" { latency = 2; }
-    instruction "fccmpe" { latency = 2; }
-    instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 3; }
-    instruction "fcvtzu" { latency = 3; }
-    instruction "scvtf" { latency = 3; }
-    instruction "ucvtf" { latency = 3; }
-}
-
-cpu "cost-gcc-ampere1" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "lslv" { latency = 2; }
-    instruction "lsrv" { latency = 2; }
-    instruction "asrv" { latency = 2; }
-    instruction "rorv" { latency = 2; }
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 4; }
-    instruction "umulh" { latency = 4; }
-    instruction "smulh" { latency = 4; }
-    instruction "smull" { latency = 4; }
-    instruction "umull" { latency = 4; }
-    instruction "smaddl" { latency = 5; }
-    instruction "umaddl" { latency = 5; }
-    instruction "smsubl" { latency = 5; }
-    instruction "umsubl" { latency = 5; }
-    instruction "fdiv" { latency = 35; }
-    instruction "fsqrt" { latency = 35; }
-    instruction "fmul" { latency = 6; }
-    instruction "fmadd" { latency = 6; }
-    instruction "fmsub" { latency = 6; }
-    instruction "fnmadd" { latency = 6; }
-    instruction "fnmsub" { latency = 6; }
-    instruction "fadd" { latency = 6; }
-    instruction "fsub" { latency = 6; }
-    instruction "fabs" { latency = 6; }
-    instruction "fneg" { latency = 6; }
-    instruction "fcmp" { latency = 6; }
-    instruction "fcmpe" { latency = 6; }
-    instruction "fccmp" { latency = 6; }
-    instruction "fccmpe" { latency = 6; }
-    instruction "fcvt" { latency = 6; }
-    instruction "fcvtzs" { latency = 7; }
-    instruction "fcvtzu" { latency = 7; }
-    instruction "scvtf" { latency = 7; }
-    instruction "ucvtf" { latency = 7; }
-    instruction "movi" { latency = 2; }
-}
-
-cpu "cost-gcc-ampere1a" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "lslv" { latency = 2; }
-    instruction "lsrv" { latency = 2; }
-    instruction "asrv" { latency = 2; }
-    instruction "rorv" { latency = 2; }
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 4; }
-    instruction "umulh" { latency = 4; }
-    instruction "smulh" { latency = 4; }
-    instruction "smull" { latency = 4; }
-    instruction "umull" { latency = 4; }
-    instruction "smaddl" { latency = 5; }
-    instruction "umaddl" { latency = 5; }
-    instruction "smsubl" { latency = 5; }
-    instruction "umsubl" { latency = 5; }
-    instruction "sdiv" { latency = 36; }
-    instruction "udiv" { latency = 36; }
-    instruction "fdiv" { latency = 35; }
-    instruction "fsqrt" { latency = 35; }
-    instruction "fmul" { latency = 6; }
-    instruction "fmadd" { latency = 6; }
-    instruction "fmsub" { latency = 6; }
-    instruction "fnmadd" { latency = 6; }
-    instruction "fnmsub" { latency = 6; }
-    instruction "fadd" { latency = 6; }
-    instruction "fsub" { latency = 6; }
-    instruction "fabs" { latency = 6; }
-    instruction "fneg" { latency = 6; }
-    instruction "fcmp" { latency = 6; }
-    instruction "fcmpe" { latency = 6; }
-    instruction "fccmp" { latency = 6; }
-    instruction "fccmpe" { latency = 6; }
-    instruction "fcvt" { latency = 6; }
-    instruction "fcvtzs" { latency = 7; }
-    instruction "fcvtzu" { latency = 7; }
-    instruction "scvtf" { latency = 7; }
-    instruction "ucvtf" { latency = 7; }
-    instruction "movi" { latency = 2; }
-}
-
-cpu "cost-gcc-ampere1b" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "lslv" { latency = 2; }
-    instruction "lsrv" { latency = 2; }
-    instruction "asrv" { latency = 2; }
-    instruction "rorv" { latency = 2; }
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 3; }
-    instruction "umulh" { latency = 3; }
-    instruction "smulh" { latency = 3; }
-    instruction "madd" { latency = 4; }
-    instruction "msub" { latency = 4; }
-    instruction "smaddl" { latency = 4; }
-    instruction "umaddl" { latency = 4; }
-    instruction "smsubl" { latency = 4; }
-    instruction "umsubl" { latency = 4; }
-    instruction "sdiv" { latency = 19; }
-    instruction "udiv" { latency = 19; }
-    instruction "fdiv" { latency = 19; }
-    instruction "fsqrt" { latency = 19; }
-    instruction "fmul" { latency = 4; }
-    instruction "fmadd" { latency = 4; }
-    instruction "fmsub" { latency = 4; }
-    instruction "fnmadd" { latency = 4; }
-    instruction "fnmsub" { latency = 4; }
-    instruction "fadd" { latency = 3; }
-    instruction "fsub" { latency = 3; }
-    instruction "fabs" { latency = 3; }
-    instruction "fneg" { latency = 3; }
-    instruction "fcmp" { latency = 3; }
-    instruction "fcmpe" { latency = 3; }
-    instruction "fccmp" { latency = 3; }
-    instruction "fccmpe" { latency = 3; }
-    instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 7; }
-    instruction "fcvtzu" { latency = 7; }
-    instruction "scvtf" { latency = 5; }
-    instruction "ucvtf" { latency = 5; }
-    instruction "dup" { latency = 1; }
-    instruction "umov" { latency = 1; }
-}
-
-cpu "cost-gcc-cortexa53" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "lsl" { latency = 2; }
-    instruction "lsr" { latency = 2; }
-    instruction "asr" { latency = 2; }
-    instruction "ror" { latency = 2; }
-    instruction "sxtb" { latency = 2; }
-    instruction "sxth" { latency = 2; }
-    instruction "sxtw" { latency = 2; }
-    instruction "uxtb" { latency = 2; }
-    instruction "uxth" { latency = 2; }
-    instruction "ubfx" { latency = 2; }
-    instruction "sbfx" { latency = 2; }
-    instruction "mul" { latency = 3; }
-    instruction "umulh" { latency = 3; }
-    instruction "smulh" { latency = 3; }
-    instruction "madd" { latency = 3; }
-    instruction "msub" { latency = 3; }
-    instruction "smull" { latency = 2; }
-    instruction "umull" { latency = 2; }
-    instruction "smaddl" { latency = 2; }
-    instruction "umaddl" { latency = 2; }
-    instruction "smsubl" { latency = 2; }
-    instruction "umsubl" { latency = 2; }
-    instruction "sdiv" { latency = 16; }
-    instruction "udiv" { latency = 16; }
-    instruction "fdiv" { latency = 11; }
-    instruction "fsqrt" { latency = 11; }
-    instruction "fabs" { latency = 2; }
-    instruction "fneg" { latency = 2; }
-}
-
-cpu "cost-gcc-cortexa57" {
+# Arm Neoverse N1 Software Optimization Guide, issue 5.0, section 3.
+cpu "cost-neoverse-n1" {
     architecture = "aarch64";
     instruction "add" { latency = 1; }
     instruction "adds" { latency = 1; }
@@ -715,357 +524,740 @@ cpu "cost-gcc-cortexa57" {
     instruction "sxtw" { latency = 1; }
     instruction "uxtb" { latency = 1; }
     instruction "uxth" { latency = 1; }
-    instruction "bfi" { latency = 2; }
-    instruction "bfxil" { latency = 2; }
     instruction "ubfx" { latency = 1; }
     instruction "sbfx" { latency = 1; }
     instruction "clz" { latency = 1; }
     instruction "rev" { latency = 1; }
     instruction "rev16" { latency = 1; }
-    instruction "mul" { latency = 5; }
+    instruction "bfi" { latency = 2; }
+    instruction "bfxil" { latency = 2; }
+    instruction "mul" { latency = 4; }
+    instruction "madd" { latency = 4; }
+    instruction "msub" { latency = 4; }
     instruction "umulh" { latency = 5; }
     instruction "smulh" { latency = 5; }
+    instruction "smull" { latency = 2; }
+    instruction "umull" { latency = 2; }
+    instruction "smaddl" { latency = 2; }
+    instruction "umaddl" { latency = 2; }
+    instruction "smsubl" { latency = 2; }
+    instruction "umsubl" { latency = 2; }
+    instruction "sdiv" { latency = 20; }
+    instruction "udiv" { latency = 20; }
+    instruction "fdiv" { latency = 15; }
+    instruction "fsqrt" { latency = 17; }
+    instruction "fmul" { latency = 3; }
+    instruction "fmadd" { latency = 4; }
+    instruction "fmsub" { latency = 4; }
+    instruction "fnmadd" { latency = 4; }
+    instruction "fnmsub" { latency = 4; }
+    instruction "fadd" { latency = 2; }
+    instruction "fsub" { latency = 2; }
+    instruction "fabs" { latency = 2; }
+    instruction "fneg" { latency = 2; }
+    instruction "fcmp" { latency = 2; }
+    instruction "fcmpe" { latency = 2; }
+    instruction "fccmp" { latency = 2; }
+    instruction "fccmpe" { latency = 2; }
+    instruction "fcvt" { latency = 3; }
+    instruction "fcvtzs" { latency = 4; }
+    instruction "fcvtzu" { latency = 4; }
+    instruction "scvtf" { latency = 6; }
+    instruction "ucvtf" { latency = 6; }
+    instruction "movi" { latency = 2; }
+    instruction "dup" { latency = 3; }
+    instruction "umov" { latency = 2; }
+}
+
+# Arm Cortex-A77 Software Optimization Guide, issue 4.0, section 3.
+cpu "cost-cortex-a77" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "mul" { latency = 2; }
+    instruction "madd" { latency = 2; }
+    instruction "msub" { latency = 2; }
+    instruction "umulh" { latency = 3; }
+    instruction "smulh" { latency = 3; }
+    instruction "fsqrt" { latency = 17; }
+    instruction "fcvtzs" { latency = 4; }
+    instruction "fcvtzu" { latency = 4; }
+    instruction "scvtf" { latency = 6; }
+    instruction "ucvtf" { latency = 6; }
+}
+
+# Arm Cortex-A78C Software Optimization Guide, issue 4.0, section 3. The
+# guides of the Cortex-A710 through A725 and X925, C1-Pro, and Neoverse N2
+# through V3AE differ by a cycle or two.
+cpu "cost-cortex-a78" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "mul" { latency = 2; }
+    instruction "madd" { latency = 2; }
+    instruction "msub" { latency = 2; }
+    instruction "umulh" { latency = 3; }
+    instruction "smulh" { latency = 3; }
+    instruction "fsqrt" { latency = 16; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "scvtf" { latency = 3; }
+    instruction "ucvtf" { latency = 3; }
+}
+
+# Integer cycles from Arm UAN 0015B, sections 3.5 and 3.7, also for the
+# Cortex-A72, whose guide lists the same, and the Cortex-A73. Floating point
+# keeps the Neoverse N1's cycles, which unroll less.
+cpu "cost-cortex-a57" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 2; }
+    instruction "bfxil" { latency = 2; }
+    instruction "mul" { latency = 5; }
     instruction "madd" { latency = 5; }
     instruction "msub" { latency = 5; }
+    instruction "umulh" { latency = 6; }
+    instruction "smulh" { latency = 6; }
     instruction "smull" { latency = 3; }
     instruction "umull" { latency = 3; }
     instruction "smaddl" { latency = 3; }
     instruction "umaddl" { latency = 3; }
     instruction "smsubl" { latency = 3; }
     instruction "umsubl" { latency = 3; }
-    instruction "sdiv" { latency = 35; }
-    instruction "udiv" { latency = 35; }
-    instruction "fdiv" { latency = 12; }
-    instruction "fsqrt" { latency = 12; }
-    instruction "fmul" { latency = 2; }
-    instruction "fmadd" { latency = 3; }
-    instruction "fmsub" { latency = 3; }
-    instruction "fnmadd" { latency = 3; }
-    instruction "fnmsub" { latency = 3; }
-    instruction "fadd" { latency = 2; }
-    instruction "fsub" { latency = 2; }
-    instruction "fabs" { latency = 1; }
-    instruction "fneg" { latency = 1; }
-    instruction "fcmp" { latency = 1; }
-    instruction "fcmpe" { latency = 1; }
-    instruction "fccmp" { latency = 1; }
-    instruction "fccmpe" { latency = 1; }
-    instruction "fcvt" { latency = 2; }
-    instruction "fcvtzs" { latency = 2; }
-    instruction "fcvtzu" { latency = 2; }
-    instruction "scvtf" { latency = 2; }
-    instruction "ucvtf" { latency = 2; }
-    instruction "movi" { latency = 1; }
-    instruction "dup" { latency = 2; }
-    instruction "umov" { latency = 2; }
-}
-
-cpu "cost-gcc-cortexa76" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "mul" { latency = 4; }
-    instruction "umulh" { latency = 4; }
-    instruction "smulh" { latency = 4; }
-    instruction "madd" { latency = 4; }
-    instruction "msub" { latency = 4; }
-    instruction "smull" { latency = 2; }
-    instruction "umull" { latency = 2; }
-    instruction "smaddl" { latency = 2; }
-    instruction "umaddl" { latency = 2; }
-    instruction "smsubl" { latency = 2; }
-    instruction "umsubl" { latency = 2; }
-    instruction "sdiv" { latency = 11; }
-    instruction "udiv" { latency = 11; }
-    instruction "fdiv" { latency = 16; }
-    instruction "fsqrt" { latency = 16; }
-    instruction "fmul" { latency = 3; }
-    instruction "fmadd" { latency = 4; }
-    instruction "fmsub" { latency = 4; }
-    instruction "fnmadd" { latency = 4; }
-    instruction "fnmsub" { latency = 4; }
-}
-
-cpu "cost-gcc-exynosm1" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 4; }
-    instruction "umulh" { latency = 4; }
-    instruction "smulh" { latency = 4; }
-    instruction "madd" { latency = 4; }
-    instruction "msub" { latency = 4; }
-    instruction "smull" { latency = 5; }
-    instruction "umull" { latency = 5; }
-    instruction "smaddl" { latency = 5; }
-    instruction "umaddl" { latency = 5; }
-    instruction "smsubl" { latency = 5; }
-    instruction "umsubl" { latency = 5; }
     instruction "sdiv" { latency = 36; }
     instruction "udiv" { latency = 36; }
-    instruction "fdiv" { latency = 35; }
-    instruction "fsqrt" { latency = 35; }
-    instruction "fmul" { latency = 4; }
+    instruction "lsl" { latency = 1; }
+    instruction "lsr" { latency = 1; }
+    instruction "asr" { latency = 1; }
+    instruction "ror" { latency = 1; }
+    instruction "sxtb" { latency = 1; }
+    instruction "sxth" { latency = 1; }
+    instruction "sxtw" { latency = 1; }
+    instruction "uxtb" { latency = 1; }
+    instruction "uxth" { latency = 1; }
+    instruction "ubfx" { latency = 1; }
+    instruction "sbfx" { latency = 1; }
+}
+
+# Arm Cortex-A75 Software Optimization Guide, issue 3.0, section 3.
+cpu "cost-cortex-a75" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "clz" { latency = 2; }
+    instruction "mul" { latency = 4; }
+    instruction "madd" { latency = 4; }
+    instruction "msub" { latency = 4; }
+    instruction "umulh" { latency = 6; }
+    instruction "smulh" { latency = 6; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smaddl" { latency = 3; }
+    instruction "umaddl" { latency = 3; }
+    instruction "smsubl" { latency = 3; }
+    instruction "umsubl" { latency = 3; }
+    instruction "fsqrt" { latency = 18; }
     instruction "fmadd" { latency = 5; }
     instruction "fmsub" { latency = 5; }
     instruction "fnmadd" { latency = 5; }
     instruction "fnmsub" { latency = 5; }
     instruction "fadd" { latency = 3; }
     instruction "fsub" { latency = 3; }
-    instruction "fcmp" { latency = 4; }
-    instruction "fcmpe" { latency = 4; }
-    instruction "fccmp" { latency = 4; }
-    instruction "fccmpe" { latency = 4; }
-    instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 13; }
-    instruction "fcvtzu" { latency = 13; }
-    instruction "scvtf" { latency = 8; }
-    instruction "ucvtf" { latency = 8; }
-}
-
-cpu "cost-gcc-generic" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "lslv" { latency = 2; }
-    instruction "lsrv" { latency = 2; }
-    instruction "asrv" { latency = 2; }
-    instruction "rorv" { latency = 2; }
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 1; }
-    instruction "umulh" { latency = 1; }
-    instruction "smulh" { latency = 1; }
-    instruction "madd" { latency = 1; }
-    instruction "msub" { latency = 1; }
-    instruction "smaddl" { latency = 4; }
-    instruction "umaddl" { latency = 4; }
-    instruction "smsubl" { latency = 4; }
-    instruction "umsubl" { latency = 4; }
-    instruction "sdiv" { latency = 1; }
-    instruction "udiv" { latency = 1; }
-    instruction "fdiv" { latency = 16; }
-    instruction "fsqrt" { latency = 16; }
-    instruction "fmul" { latency = 6; }
-    instruction "fmadd" { latency = 8; }
-    instruction "fmsub" { latency = 8; }
-    instruction "fnmadd" { latency = 8; }
-    instruction "fnmsub" { latency = 8; }
-    instruction "fadd" { latency = 4; }
-    instruction "fsub" { latency = 4; }
-    instruction "fcvt" { latency = 1; }
-    instruction "fcvtzs" { latency = 1; }
-    instruction "fcvtzu" { latency = 1; }
-    instruction "scvtf" { latency = 1; }
-    instruction "ucvtf" { latency = 1; }
-}
-
-cpu "cost-gcc-hip12" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 3; }
-    instruction "umulh" { latency = 3; }
-    instruction "smulh" { latency = 3; }
-    instruction "madd" { latency = 4; }
-    instruction "msub" { latency = 4; }
-    instruction "smull" { latency = 2; }
-    instruction "umull" { latency = 2; }
-    instruction "sdiv" { latency = 8; }
-    instruction "udiv" { latency = 8; }
-    instruction "fdiv" { latency = 8; }
-    instruction "fsqrt" { latency = 8; }
-    instruction "fmul" { latency = 3; }
-    instruction "fmadd" { latency = 4; }
-    instruction "fmsub" { latency = 4; }
-    instruction "fnmadd" { latency = 4; }
-    instruction "fnmsub" { latency = 4; }
-    instruction "fcmp" { latency = 2; }
-    instruction "fcmpe" { latency = 2; }
-    instruction "fccmp" { latency = 2; }
-    instruction "fccmpe" { latency = 2; }
-    instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 3; }
-    instruction "fcvtzu" { latency = 3; }
-    instruction "scvtf" { latency = 4; }
-    instruction "ucvtf" { latency = 4; }
-    instruction "movi" { latency = 2; }
-}
-
-cpu "cost-gcc-qdf24xx" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 4; }
-    instruction "umulh" { latency = 4; }
-    instruction "smulh" { latency = 4; }
-    instruction "madd" { latency = 4; }
-    instruction "msub" { latency = 4; }
-    instruction "sdiv" { latency = 10; }
-    instruction "udiv" { latency = 10; }
-    instruction "fmul" { latency = 7; }
-    instruction "fmadd" { latency = 7; }
-    instruction "fmsub" { latency = 7; }
-    instruction "fnmadd" { latency = 7; }
-    instruction "fnmsub" { latency = 7; }
-    instruction "fadd" { latency = 4; }
-    instruction "fsub" { latency = 4; }
-    instruction "fabs" { latency = 2; }
-    instruction "fneg" { latency = 2; }
     instruction "fcmp" { latency = 3; }
     instruction "fcmpe" { latency = 3; }
     instruction "fccmp" { latency = 3; }
     instruction "fccmpe" { latency = 3; }
-    instruction "fcvt" { latency = 5; }
     instruction "fcvtzs" { latency = 5; }
     instruction "fcvtzu" { latency = 5; }
-    instruction "scvtf" { latency = 5; }
-    instruction "ucvtf" { latency = 5; }
+    instruction "movi" { latency = 3; }
+    instruction "dup" { latency = 8; }
+    instruction "umov" { latency = 4; }
+    instruction "sdiv" { latency = 20; }
+    instruction "udiv" { latency = 20; }
 }
 
-cpu "cost-gcc-thunderx" {
+# Arm Cortex-A55 Software Optimization Guide, issue 4.0, section 4.
+cpu "cost-cortex-a55" {
     architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "clz" { latency = 6; }
-    instruction "mul" { latency = 4; }
-    instruction "umulh" { latency = 4; }
-    instruction "smulh" { latency = 4; }
-    instruction "madd" { latency = 1; }
-    instruction "msub" { latency = 1; }
-    instruction "smull" { latency = 1; }
-    instruction "umull" { latency = 1; }
-    instruction "smaddl" { latency = 2; }
-    instruction "umaddl" { latency = 2; }
-    instruction "smsubl" { latency = 2; }
-    instruction "umsubl" { latency = 2; }
-    instruction "sdiv" { latency = 38; }
-    instruction "udiv" { latency = 38; }
+    inherits = "cost-neoverse-n1";
+    instruction "lsl" { latency = 2; }
+    instruction "lsr" { latency = 2; }
+    instruction "asr" { latency = 2; }
+    instruction "ror" { latency = 2; }
+    instruction "sxtw" { latency = 2; }
+    instruction "ubfx" { latency = 2; }
+    instruction "sbfx" { latency = 2; }
+    instruction "bfi" { latency = 2; }
+    instruction "bfxil" { latency = 2; }
+    instruction "mul" { latency = 5; }
+    instruction "madd" { latency = 5; }
+    instruction "msub" { latency = 5; }
+    instruction "umulh" { latency = 6; }
+    instruction "smulh" { latency = 6; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smaddl" { latency = 3; }
+    instruction "umaddl" { latency = 3; }
+    instruction "smsubl" { latency = 3; }
+    instruction "umsubl" { latency = 3; }
     instruction "fdiv" { latency = 22; }
     instruction "fsqrt" { latency = 22; }
+    instruction "fmul" { latency = 4; }
+    instruction "fmadd" { latency = 4; }
+    instruction "fmsub" { latency = 4; }
+    instruction "fnmadd" { latency = 4; }
+    instruction "fnmsub" { latency = 4; }
+    instruction "fadd" { latency = 4; }
+    instruction "fsub" { latency = 4; }
+    instruction "fabs" { latency = 4; }
+    instruction "fneg" { latency = 4; }
+    instruction "fcmp" { latency = 1; }
+    instruction "fcmpe" { latency = 1; }
+    instruction "fccmp" { latency = 1; }
+    instruction "fccmpe" { latency = 1; }
+    instruction "fcvt" { latency = 4; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "scvtf" { latency = 5; }
+    instruction "ucvtf" { latency = 5; }
+    instruction "movi" { latency = 1; }
+    instruction "dup" { latency = 3; }
+    instruction "umov" { latency = 2; }
+    instruction "sxtb" { latency = 1; }
+    instruction "sxth" { latency = 1; }
+    instruction "uxtb" { latency = 1; }
+    instruction "uxth" { latency = 1; }
+}
+
+# Shifts, fields and products as Cross measured them on a Cortex-A53, other
+# integer cycles from the Cortex-A55. Floating point keeps the Neoverse N1's
+# cycles, which unroll less.
+cpu "cost-cortex-a53" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "lsl" { latency = 2; }
+    instruction "lsr" { latency = 2; }
+    instruction "asr" { latency = 2; }
+    instruction "ror" { latency = 2; }
+    instruction "sxtb" { latency = 2; }
+    instruction "sxth" { latency = 2; }
+    instruction "sxtw" { latency = 2; }
+    instruction "uxtb" { latency = 2; }
+    instruction "uxth" { latency = 2; }
+    instruction "ubfx" { latency = 2; }
+    instruction "sbfx" { latency = 2; }
+    instruction "bfi" { latency = 2; }
+    instruction "bfxil" { latency = 2; }
+    instruction "mul" { latency = 4; }
+    instruction "madd" { latency = 4; }
+    instruction "msub" { latency = 4; }
+    instruction "umulh" { latency = 6; }
+    instruction "smulh" { latency = 6; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smaddl" { latency = 3; }
+    instruction "umaddl" { latency = 3; }
+    instruction "smsubl" { latency = 3; }
+    instruction "umsubl" { latency = 3; }
+    instruction "sdiv" { latency = 20; }
+    instruction "udiv" { latency = 20; }
+}
+
+# Dougall Johnson's measurements of the M1's Firestorm cores,
+# dougallj.github.io/applecpu.
+cpu "cost-apple-m1" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "mul" { latency = 3; }
+    instruction "madd" { latency = 3; }
+    instruction "msub" { latency = 3; }
+    instruction "umulh" { latency = 3; }
+    instruction "smulh" { latency = 3; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smaddl" { latency = 3; }
+    instruction "umaddl" { latency = 3; }
+    instruction "smsubl" { latency = 3; }
+    instruction "umsubl" { latency = 3; }
+    instruction "sdiv" { latency = 9; }
+    instruction "udiv" { latency = 9; }
+    instruction "fdiv" { latency = 10; }
+    instruction "fsqrt" { latency = 13; }
+    instruction "fmul" { latency = 4; }
+    instruction "fmadd" { latency = 4; }
+    instruction "fmsub" { latency = 4; }
+    instruction "fnmadd" { latency = 4; }
+    instruction "fnmsub" { latency = 4; }
+    instruction "fadd" { latency = 3; }
+    instruction "fsub" { latency = 3; }
+    instruction "fcvtzs" { latency = 13; }
+    instruction "fcvtzu" { latency = 13; }
+    instruction "scvtf" { latency = 13; }
+    instruction "ucvtf" { latency = 13; }
+    instruction "dup" { latency = 12; }
+    instruction "umov" { latency = 10; }
+    instruction "sdiv/w" { latency = 8; issue = 2; minimum_latency = 7; }
+    instruction "sdiv/x" { latency = 9; issue = 2; minimum_latency = 7; }
+    instruction "udiv/w" { latency = 8; issue = 2; minimum_latency = 7; }
+    instruction "udiv/x" { latency = 9; issue = 2; minimum_latency = 7; }
+}
+
+# Fujitsu A64FX Microarchitecture Manual 1.6, tables 16-1 and 16-2.
+cpu "cost-a64fx" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "lslv" { latency = 2; }
+    instruction "lsrv" { latency = 2; }
+    instruction "asrv" { latency = 2; }
+    instruction "rorv" { latency = 2; }
+    instruction "clz" { latency = 2; }
+    instruction "bfi" { latency = 4; }
+    instruction "bfxil" { latency = 4; }
+    instruction "mul" { latency = 5; }
+    instruction "madd" { latency = 5; }
+    instruction "msub" { latency = 5; }
+    instruction "umulh" { latency = 5; }
+    instruction "smulh" { latency = 5; }
+    instruction "smull" { latency = 5; }
+    instruction "umull" { latency = 5; }
+    instruction "smaddl" { latency = 5; }
+    instruction "umaddl" { latency = 5; }
+    instruction "smsubl" { latency = 5; }
+    instruction "umsubl" { latency = 5; }
+    instruction "sdiv" { latency = 42; }
+    instruction "udiv" { latency = 42; }
+    instruction "fdiv" { latency = 43; }
+    instruction "fsqrt" { latency = 43; }
+    instruction "fmul" { latency = 9; }
+    instruction "fmadd" { latency = 9; }
+    instruction "fmsub" { latency = 9; }
+    instruction "fnmadd" { latency = 9; }
+    instruction "fnmsub" { latency = 9; }
+    instruction "fadd" { latency = 9; }
+    instruction "fsub" { latency = 9; }
+    instruction "fabs" { latency = 4; }
+    instruction "fneg" { latency = 4; }
+    instruction "fcmp" { latency = 4; }
+    instruction "fcmpe" { latency = 4; }
+    instruction "fccmp" { latency = 4; }
+    instruction "fccmpe" { latency = 4; }
+    instruction "fcvt" { latency = 9; }
+    instruction "fcvtzs" { latency = 15; }
+    instruction "fcvtzu" { latency = 15; }
+    instruction "scvtf" { latency = 13; }
+    instruction "ucvtf" { latency = 13; }
+    instruction "movi" { latency = 4; }
+    instruction "dup" { latency = 10; }
+    instruction "umov" { latency = 25; }
+    instruction "sdiv/w" { latency = 26; issue = 26; minimum_latency = 9; minimum_issue = 9; }
+    instruction "sdiv/x" { latency = 42; issue = 42; minimum_latency = 9; minimum_issue = 9; }
+    instruction "udiv/w" { latency = 25; issue = 25; minimum_latency = 9; minimum_issue = 9; }
+    instruction "udiv/x" { latency = 41; issue = 41; minimum_latency = 9; minimum_issue = 9; }
+}
+
+# No published latencies: estimates, as GCC tunes for the Ampere-1.
+cpu "cost-ampere1" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "lslv" { latency = 2; }
+    instruction "lsrv" { latency = 2; }
+    instruction "asrv" { latency = 2; }
+    instruction "rorv" { latency = 2; }
+    instruction "dup" { latency = 2; }
+    instruction "umulh" { latency = 4; }
+    instruction "smulh" { latency = 4; }
+    instruction "smull" { latency = 4; }
+    instruction "umull" { latency = 4; }
+    instruction "madd" { latency = 5; }
+    instruction "msub" { latency = 5; }
+    instruction "smaddl" { latency = 5; }
+    instruction "umaddl" { latency = 5; }
+    instruction "smsubl" { latency = 5; }
+    instruction "umsubl" { latency = 5; }
     instruction "fmul" { latency = 6; }
     instruction "fmadd" { latency = 6; }
     instruction "fmsub" { latency = 6; }
     instruction "fnmadd" { latency = 6; }
     instruction "fnmsub" { latency = 6; }
-    instruction "fadd" { latency = 4; }
-    instruction "fsub" { latency = 4; }
-    instruction "fabs" { latency = 2; }
-    instruction "fneg" { latency = 2; }
+    instruction "fadd" { latency = 6; }
+    instruction "fsub" { latency = 6; }
+    instruction "fabs" { latency = 6; }
+    instruction "fneg" { latency = 6; }
+    instruction "fcmp" { latency = 6; }
+    instruction "fcmpe" { latency = 6; }
+    instruction "fccmp" { latency = 6; }
+    instruction "fccmpe" { latency = 6; }
     instruction "fcvt" { latency = 6; }
-    instruction "fcvtzs" { latency = 6; }
-    instruction "fcvtzu" { latency = 6; }
-    instruction "scvtf" { latency = 6; }
-    instruction "ucvtf" { latency = 6; }
+    instruction "fcvtzs" { latency = 7; }
+    instruction "fcvtzu" { latency = 7; }
+    instruction "scvtf" { latency = 7; }
+    instruction "ucvtf" { latency = 7; }
+    instruction "sdiv" { latency = 35; }
+    instruction "udiv" { latency = 35; }
+    instruction "fdiv" { latency = 35; }
+    instruction "fsqrt" { latency = 35; }
 }
 
-cpu "cost-gcc-thunderx2t99" {
+# No published latencies: estimates, as GCC tunes for the Ampere-1A.
+cpu "cost-ampere1a" {
     architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
+    inherits = "cost-neoverse-n1";
     instruction "bfi" { latency = 1; }
     instruction "bfxil" { latency = 1; }
-    instruction "clz" { latency = 4; }
-    instruction "madd" { latency = 6; }
-    instruction "msub" { latency = 6; }
-    instruction "smull" { latency = 5; }
-    instruction "umull" { latency = 5; }
-    instruction "smaddl" { latency = 6; }
-    instruction "umaddl" { latency = 6; }
-    instruction "smsubl" { latency = 6; }
-    instruction "umsubl" { latency = 6; }
-    instruction "sdiv" { latency = 27; }
-    instruction "udiv" { latency = 27; }
-    instruction "fdiv" { latency = 7; }
-    instruction "fsqrt" { latency = 7; }
-    instruction "fmadd" { latency = 2; }
-    instruction "fmsub" { latency = 2; }
-    instruction "fnmadd" { latency = 2; }
-    instruction "fnmsub" { latency = 2; }
-    instruction "fabs" { latency = 2; }
-    instruction "fneg" { latency = 2; }
-    instruction "fcmp" { latency = 2; }
-    instruction "fcmpe" { latency = 2; }
-    instruction "fccmp" { latency = 2; }
-    instruction "fccmpe" { latency = 2; }
-    instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 3; }
-    instruction "fcvtzu" { latency = 3; }
-    instruction "scvtf" { latency = 3; }
-    instruction "ucvtf" { latency = 3; }
-}
-
-cpu "cost-gcc-thunderx3t110" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "clz" { latency = 4; }
-    instruction "madd" { latency = 6; }
-    instruction "msub" { latency = 6; }
-    instruction "smull" { latency = 5; }
-    instruction "umull" { latency = 5; }
-    instruction "smaddl" { latency = 6; }
-    instruction "umaddl" { latency = 6; }
-    instruction "smsubl" { latency = 6; }
-    instruction "umsubl" { latency = 6; }
-    instruction "sdiv" { latency = 27; }
-    instruction "udiv" { latency = 27; }
-    instruction "fdiv" { latency = 7; }
-    instruction "fsqrt" { latency = 7; }
-    instruction "fmadd" { latency = 2; }
-    instruction "fmsub" { latency = 2; }
-    instruction "fnmadd" { latency = 2; }
-    instruction "fnmsub" { latency = 2; }
-    instruction "fabs" { latency = 2; }
-    instruction "fneg" { latency = 2; }
-    instruction "fcmp" { latency = 2; }
-    instruction "fcmpe" { latency = 2; }
-    instruction "fccmp" { latency = 2; }
-    instruction "fccmpe" { latency = 2; }
-    instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 3; }
-    instruction "fcvtzu" { latency = 3; }
-    instruction "scvtf" { latency = 3; }
-    instruction "ucvtf" { latency = 3; }
-}
-
-cpu "cost-gcc-tsv110" {
-    architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "mul" { latency = 4; }
+    instruction "lslv" { latency = 2; }
+    instruction "lsrv" { latency = 2; }
+    instruction "asrv" { latency = 2; }
+    instruction "rorv" { latency = 2; }
+    instruction "dup" { latency = 2; }
     instruction "umulh" { latency = 4; }
     instruction "smulh" { latency = 4; }
+    instruction "smull" { latency = 4; }
+    instruction "umull" { latency = 4; }
+    instruction "madd" { latency = 5; }
+    instruction "msub" { latency = 5; }
+    instruction "smaddl" { latency = 5; }
+    instruction "umaddl" { latency = 5; }
+    instruction "smsubl" { latency = 5; }
+    instruction "umsubl" { latency = 5; }
+    instruction "fmul" { latency = 6; }
+    instruction "fmadd" { latency = 6; }
+    instruction "fmsub" { latency = 6; }
+    instruction "fnmadd" { latency = 6; }
+    instruction "fnmsub" { latency = 6; }
+    instruction "fadd" { latency = 6; }
+    instruction "fsub" { latency = 6; }
+    instruction "fabs" { latency = 6; }
+    instruction "fneg" { latency = 6; }
+    instruction "fcmp" { latency = 6; }
+    instruction "fcmpe" { latency = 6; }
+    instruction "fccmp" { latency = 6; }
+    instruction "fccmpe" { latency = 6; }
+    instruction "fcvt" { latency = 6; }
+    instruction "fcvtzs" { latency = 7; }
+    instruction "fcvtzu" { latency = 7; }
+    instruction "scvtf" { latency = 7; }
+    instruction "ucvtf" { latency = 7; }
+    instruction "fdiv" { latency = 35; }
+    instruction "fsqrt" { latency = 35; }
+    instruction "sdiv" { latency = 36; }
+    instruction "udiv" { latency = 36; }
+}
+
+# No published latencies: estimates, as GCC tunes for the Ampere-1B.
+cpu "cost-ampere1b" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "movi" { latency = 1; }
+    instruction "dup" { latency = 1; }
+    instruction "umov" { latency = 1; }
+    instruction "lslv" { latency = 2; }
+    instruction "lsrv" { latency = 2; }
+    instruction "asrv" { latency = 2; }
+    instruction "rorv" { latency = 2; }
+    instruction "mul" { latency = 3; }
+    instruction "umulh" { latency = 3; }
+    instruction "smulh" { latency = 3; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "fadd" { latency = 3; }
+    instruction "fsub" { latency = 3; }
+    instruction "fabs" { latency = 3; }
+    instruction "fneg" { latency = 3; }
+    instruction "fcmp" { latency = 3; }
+    instruction "fcmpe" { latency = 3; }
+    instruction "fccmp" { latency = 3; }
+    instruction "fccmpe" { latency = 3; }
+    instruction "smaddl" { latency = 4; }
+    instruction "umaddl" { latency = 4; }
+    instruction "smsubl" { latency = 4; }
+    instruction "umsubl" { latency = 4; }
+    instruction "fmul" { latency = 4; }
+    instruction "scvtf" { latency = 5; }
+    instruction "ucvtf" { latency = 5; }
+    instruction "fcvtzs" { latency = 7; }
+    instruction "fcvtzu" { latency = 7; }
+    instruction "sdiv" { latency = 19; }
+    instruction "udiv" { latency = 19; }
+    instruction "fdiv" { latency = 19; }
+    instruction "fsqrt" { latency = 19; }
+}
+
+# Floating-point sums and products from Samsung's slides for Hot Chips 28;
+# the others are estimates, as GCC tunes for the Exynos M1.
+cpu "cost-exynos-m1" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "fabs" { latency = 1; }
+    instruction "fneg" { latency = 1; }
+    instruction "movi" { latency = 1; }
+    instruction "dup" { latency = 2; }
+    instruction "fadd" { latency = 3; }
+    instruction "fsub" { latency = 3; }
+    instruction "umulh" { latency = 4; }
+    instruction "smulh" { latency = 4; }
+    instruction "fmul" { latency = 4; }
+    instruction "fcmp" { latency = 4; }
+    instruction "fcmpe" { latency = 4; }
+    instruction "fccmp" { latency = 4; }
+    instruction "fccmpe" { latency = 4; }
+    instruction "smull" { latency = 5; }
+    instruction "umull" { latency = 5; }
+    instruction "smaddl" { latency = 5; }
+    instruction "umaddl" { latency = 5; }
+    instruction "smsubl" { latency = 5; }
+    instruction "umsubl" { latency = 5; }
+    instruction "fmadd" { latency = 5; }
+    instruction "fmsub" { latency = 5; }
+    instruction "fnmadd" { latency = 5; }
+    instruction "fnmsub" { latency = 5; }
+    instruction "scvtf" { latency = 8; }
+    instruction "ucvtf" { latency = 8; }
+    instruction "fcvtzs" { latency = 13; }
+    instruction "fcvtzu" { latency = 13; }
+    instruction "fdiv" { latency = 35; }
+    instruction "fsqrt" { latency = 35; }
+    instruction "sdiv" { latency = 36; }
+    instruction "udiv" { latency = 36; }
+    instruction "mul" { latency = 4; }
     instruction "madd" { latency = 4; }
     instruction "msub" { latency = 4; }
-    instruction "sdiv" { latency = 20; }
-    instruction "udiv" { latency = 20; }
-    instruction "fdiv" { latency = 18; }
-    instruction "fsqrt" { latency = 18; }
-    instruction "fmul" { latency = 5; }
+}
+
+# No published latencies: estimates, as GCC tunes for the Falkor.
+cpu "cost-falkor" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "movi" { latency = 1; }
+    instruction "dup" { latency = 2; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smaddl" { latency = 3; }
+    instruction "umaddl" { latency = 3; }
+    instruction "smsubl" { latency = 3; }
+    instruction "umsubl" { latency = 3; }
+    instruction "fcmp" { latency = 3; }
+    instruction "fcmpe" { latency = 3; }
+    instruction "fccmp" { latency = 3; }
+    instruction "fccmpe" { latency = 3; }
+    instruction "umulh" { latency = 4; }
+    instruction "smulh" { latency = 4; }
+    instruction "fadd" { latency = 4; }
+    instruction "fsub" { latency = 4; }
+    instruction "fcvt" { latency = 5; }
+    instruction "fcvtzs" { latency = 5; }
+    instruction "fcvtzu" { latency = 5; }
+    instruction "scvtf" { latency = 5; }
+    instruction "ucvtf" { latency = 5; }
+    instruction "fmul" { latency = 7; }
     instruction "fmadd" { latency = 7; }
     instruction "fmsub" { latency = 7; }
     instruction "fnmadd" { latency = 7; }
     instruction "fnmsub" { latency = 7; }
-    instruction "fadd" { latency = 5; }
-    instruction "fsub" { latency = 5; }
-    instruction "fabs" { latency = 2; }
-    instruction "fneg" { latency = 2; }
-    instruction "fcmp" { latency = 2; }
-    instruction "fcmpe" { latency = 2; }
-    instruction "fccmp" { latency = 2; }
-    instruction "fccmpe" { latency = 2; }
-    instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 3; }
-    instruction "fcvtzu" { latency = 3; }
+    instruction "sdiv" { latency = 10; }
+    instruction "udiv" { latency = 10; }
+    instruction "fdiv" { latency = 12; }
+    instruction "fsqrt" { latency = 12; }
+    instruction "mul" { latency = 4; }
+    instruction "madd" { latency = 4; }
+    instruction "msub" { latency = 4; }
 }
 
-cpu "cost-gcc-xgene1" {
+# No published latencies: estimates, as GCC tunes for the HIP12.
+cpu "cost-hip12" {
     architecture = "aarch64";
-    inherits = "cost-gcc-cortexa57";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "fabs" { latency = 1; }
+    instruction "fneg" { latency = 1; }
+    instruction "dup" { latency = 2; }
+    instruction "mul" { latency = 3; }
+    instruction "umulh" { latency = 3; }
+    instruction "smulh" { latency = 3; }
+    instruction "smaddl" { latency = 3; }
+    instruction "umaddl" { latency = 3; }
+    instruction "smsubl" { latency = 3; }
+    instruction "umsubl" { latency = 3; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "scvtf" { latency = 4; }
+    instruction "ucvtf" { latency = 4; }
+    instruction "sdiv" { latency = 8; }
+    instruction "udiv" { latency = 8; }
+    instruction "fdiv" { latency = 8; }
+    instruction "fsqrt" { latency = 8; }
+}
+
+# No published latencies: estimates, as GCC tunes for the Saphira.
+cpu "cost-saphira" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "mul" { latency = 1; }
+    instruction "madd" { latency = 1; }
+    instruction "msub" { latency = 1; }
+    instruction "umulh" { latency = 1; }
+    instruction "smulh" { latency = 1; }
+    instruction "sdiv" { latency = 1; }
+    instruction "udiv" { latency = 1; }
+    instruction "fabs" { latency = 1; }
+    instruction "fneg" { latency = 1; }
+    instruction "fcmp" { latency = 1; }
+    instruction "fcmpe" { latency = 1; }
+    instruction "fccmp" { latency = 1; }
+    instruction "fccmpe" { latency = 1; }
+    instruction "fcvt" { latency = 1; }
+    instruction "fcvtzs" { latency = 1; }
+    instruction "fcvtzu" { latency = 1; }
+    instruction "scvtf" { latency = 1; }
+    instruction "ucvtf" { latency = 1; }
+    instruction "movi" { latency = 1; }
+    instruction "lslv" { latency = 2; }
+    instruction "lsrv" { latency = 2; }
+    instruction "asrv" { latency = 2; }
+    instruction "rorv" { latency = 2; }
+    instruction "dup" { latency = 2; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smaddl" { latency = 4; }
+    instruction "umaddl" { latency = 4; }
+    instruction "smsubl" { latency = 4; }
+    instruction "umsubl" { latency = 4; }
+    instruction "fadd" { latency = 4; }
+    instruction "fsub" { latency = 4; }
+    instruction "fmul" { latency = 6; }
+    instruction "fmadd" { latency = 8; }
+    instruction "fmsub" { latency = 8; }
+    instruction "fnmadd" { latency = 8; }
+    instruction "fnmsub" { latency = 8; }
+    instruction "fdiv" { latency = 16; }
+    instruction "fsqrt" { latency = 16; }
+}
+
+# No published latencies: estimates, as GCC tunes for the ThunderX.
+cpu "cost-thunderx" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "madd" { latency = 1; }
+    instruction "msub" { latency = 1; }
+    instruction "smull" { latency = 1; }
+    instruction "umull" { latency = 1; }
+    instruction "fcmp" { latency = 1; }
+    instruction "fcmpe" { latency = 1; }
+    instruction "fccmp" { latency = 1; }
+    instruction "fccmpe" { latency = 1; }
+    instruction "movi" { latency = 1; }
+    instruction "dup" { latency = 2; }
+    instruction "umulh" { latency = 4; }
+    instruction "smulh" { latency = 4; }
+    instruction "fadd" { latency = 4; }
+    instruction "fsub" { latency = 4; }
+    instruction "clz" { latency = 6; }
+    instruction "fmul" { latency = 6; }
+    instruction "fmadd" { latency = 6; }
+    instruction "fmsub" { latency = 6; }
+    instruction "fnmadd" { latency = 6; }
+    instruction "fnmsub" { latency = 6; }
+    instruction "fcvt" { latency = 6; }
+    instruction "fcvtzs" { latency = 6; }
+    instruction "fcvtzu" { latency = 6; }
+    instruction "fdiv" { latency = 22; }
+    instruction "fsqrt" { latency = 22; }
+    instruction "sdiv" { latency = 38; }
+    instruction "udiv" { latency = 38; }
+    instruction "mul" { latency = 4; }
+    instruction "smaddl" { latency = 2; }
+    instruction "umaddl" { latency = 2; }
+    instruction "smsubl" { latency = 2; }
+    instruction "umsubl" { latency = 2; }
+}
+
+# No published latencies: estimates, as GCC tunes for the ThunderX2 and
+# ThunderX3.
+cpu "cost-thunderx2t99" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "movi" { latency = 1; }
+    instruction "fmul" { latency = 2; }
+    instruction "fmadd" { latency = 2; }
+    instruction "fmsub" { latency = 2; }
+    instruction "fnmadd" { latency = 2; }
+    instruction "fnmsub" { latency = 2; }
+    instruction "dup" { latency = 2; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "scvtf" { latency = 3; }
+    instruction "ucvtf" { latency = 3; }
+    instruction "clz" { latency = 4; }
+    instruction "mul" { latency = 5; }
+    instruction "smull" { latency = 5; }
+    instruction "umull" { latency = 5; }
+    instruction "madd" { latency = 6; }
+    instruction "msub" { latency = 6; }
+    instruction "smaddl" { latency = 6; }
+    instruction "umaddl" { latency = 6; }
+    instruction "smsubl" { latency = 6; }
+    instruction "umsubl" { latency = 6; }
+    instruction "fdiv" { latency = 7; }
+    instruction "fsqrt" { latency = 7; }
+    instruction "sdiv" { latency = 27; }
+    instruction "udiv" { latency = 27; }
+}
+
+# Products and floating-point sums as Chips and Cheese measured them
+# ("Huawei's Kunpeng 920 and TaiShan v110 CPU Architecture"); the others are
+# estimates, as GCC tunes for the TSV110.
+cpu "cost-tsv110" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "movi" { latency = 1; }
+    instruction "scvtf" { latency = 2; }
+    instruction "ucvtf" { latency = 2; }
+    instruction "dup" { latency = 2; }
+    instruction "smull" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smaddl" { latency = 3; }
+    instruction "umaddl" { latency = 3; }
+    instruction "smsubl" { latency = 3; }
+    instruction "umsubl" { latency = 3; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "umulh" { latency = 4; }
+    instruction "smulh" { latency = 4; }
+    instruction "fmul" { latency = 5; }
+    instruction "fadd" { latency = 5; }
+    instruction "fsub" { latency = 5; }
+    instruction "fmadd" { latency = 7; }
+    instruction "fmsub" { latency = 7; }
+    instruction "fnmadd" { latency = 7; }
+    instruction "fnmsub" { latency = 7; }
+    instruction "fdiv" { latency = 18; }
+    instruction "fsqrt" { latency = 18; }
+}
+
+# No published latencies: estimates, as GCC tunes for the X-Gene 1.
+cpu "cost-xgene1" {
+    architecture = "aarch64";
+    inherits = "cost-neoverse-n1";
+    instruction "bfi" { latency = 1; }
+    instruction "bfxil" { latency = 1; }
+    instruction "movi" { latency = 1; }
     instruction "lsl" { latency = 2; }
     instruction "lsr" { latency = 2; }
     instruction "asr" { latency = 2; }
@@ -1074,20 +1266,14 @@ cpu "cost-gcc-xgene1" {
     instruction "lsrv" { latency = 2; }
     instruction "asrv" { latency = 2; }
     instruction "rorv" { latency = 2; }
-    instruction "bfi" { latency = 1; }
-    instruction "bfxil" { latency = 1; }
-    instruction "madd" { latency = 6; }
-    instruction "msub" { latency = 6; }
+    instruction "dup" { latency = 2; }
+    instruction "mul" { latency = 5; }
     instruction "smull" { latency = 5; }
     instruction "umull" { latency = 5; }
     instruction "smaddl" { latency = 5; }
     instruction "umaddl" { latency = 5; }
     instruction "smsubl" { latency = 5; }
     instruction "umsubl" { latency = 5; }
-    instruction "sdiv" { latency = 22; }
-    instruction "udiv" { latency = 22; }
-    instruction "fdiv" { latency = 28; }
-    instruction "fsqrt" { latency = 28; }
     instruction "fmul" { latency = 5; }
     instruction "fmadd" { latency = 5; }
     instruction "fmsub" { latency = 5; }
@@ -1097,15 +1283,23 @@ cpu "cost-gcc-xgene1" {
     instruction "fsub" { latency = 5; }
     instruction "fabs" { latency = 5; }
     instruction "fneg" { latency = 5; }
-    instruction "fcmp" { latency = 10; }
-    instruction "fcmpe" { latency = 10; }
-    instruction "fccmp" { latency = 10; }
-    instruction "fccmpe" { latency = 10; }
     instruction "fcvt" { latency = 5; }
     instruction "fcvtzs" { latency = 5; }
     instruction "fcvtzu" { latency = 5; }
     instruction "scvtf" { latency = 5; }
     instruction "ucvtf" { latency = 5; }
+    instruction "madd" { latency = 6; }
+    instruction "msub" { latency = 6; }
+    instruction "fcmp" { latency = 10; }
+    instruction "fcmpe" { latency = 10; }
+    instruction "fccmp" { latency = 10; }
+    instruction "fccmpe" { latency = 10; }
+    instruction "sdiv" { latency = 22; }
+    instruction "udiv" { latency = 22; }
+    instruction "fdiv" { latency = 28; }
+    instruction "fsqrt" { latency = 28; }
+    instruction "umulh" { latency = 5; }
+    instruction "smulh" { latency = 5; }
 }
 
 # Scheduling models: one pipeline- entry for each of LLVM's, with its issue
@@ -1113,48 +1307,48 @@ cpu "cost-gcc-xgene1" {
 # inherit its entry. The
 # Cortex-A57 entry has the 16-byte function alignment of GCC's cortexa57
 # tuning and LLVM's A57 subtarget.
-cpu "pipeline-a64fx" { architecture = "aarch64"; inherits = "cost-gcc-a64fx"; issue_width = 6; }
-cpu "pipeline-ampere1" { architecture = "aarch64"; inherits = "cost-gcc-ampere1"; issue_width = 4; }
-cpu "pipeline-ampere1b" { architecture = "aarch64"; inherits = "cost-gcc-ampere1b"; issue_width = 12; }
-cpu "pipeline-c1-nano" { architecture = "aarch64"; inherits = "cost-gcc-cortexa53"; issue_width = 3; }
-cpu "pipeline-c1-premium" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 10; }
-cpu "pipeline-c1-ultra" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 10; }
-cpu "pipeline-cortex-a320" { architecture = "aarch64"; inherits = "cost-gcc-cortexa53"; issue_width = 1; }
-cpu "pipeline-cortex-a510" { architecture = "aarch64"; inherits = "cost-gcc-cortexa53"; issue_width = 3; }
-cpu "pipeline-cortex-a53" { architecture = "aarch64"; inherits = "cost-gcc-cortexa53"; issue_width = 2; }
-cpu "pipeline-cortex-a55" { architecture = "aarch64"; inherits = "cost-gcc-cortexa53"; issue_width = 2; }
+cpu "pipeline-a64fx" { architecture = "aarch64"; inherits = "cost-a64fx"; issue_width = 6; }
+cpu "pipeline-ampere1" { architecture = "aarch64"; inherits = "cost-ampere1"; issue_width = 4; }
+cpu "pipeline-ampere1b" { architecture = "aarch64"; inherits = "cost-ampere1b"; issue_width = 12; }
+cpu "pipeline-c1-nano" { architecture = "aarch64"; inherits = "cost-cortex-a55"; issue_width = 3; }
+cpu "pipeline-c1-premium" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
+cpu "pipeline-c1-ultra" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
+cpu "pipeline-cortex-a320" { architecture = "aarch64"; inherits = "cost-cortex-a55"; issue_width = 1; }
+cpu "pipeline-cortex-a510" { architecture = "aarch64"; inherits = "cost-cortex-a53"; issue_width = 3; }
+cpu "pipeline-cortex-a53" { architecture = "aarch64"; inherits = "cost-cortex-a53"; issue_width = 2; }
+cpu "pipeline-cortex-a55" { architecture = "aarch64"; inherits = "cost-cortex-a55"; issue_width = 2; }
 cpu "pipeline-cortex-a57" {
-    architecture = "aarch64"; inherits = "cost-gcc-cortexa57";
+    architecture = "aarch64"; inherits = "cost-cortex-a57";
     issue_width = 3;
     function_alignment = 16;
 }
-cpu "pipeline-cyclone" { architecture = "aarch64"; inherits = "cost-gcc-cortexa57"; issue_width = 6; }
-cpu "pipeline-exynos-m3" { architecture = "aarch64"; inherits = "cost-gcc-cortexa57"; issue_width = 6; }
-cpu "pipeline-exynos-m4" { architecture = "aarch64"; inherits = "cost-gcc-cortexa57"; issue_width = 6; }
-cpu "pipeline-exynos-m5" { architecture = "aarch64"; inherits = "cost-gcc-cortexa57"; issue_width = 6; }
-cpu "pipeline-falkor" { architecture = "aarch64"; inherits = "cost-gcc-qdf24xx"; issue_width = 8; }
-cpu "pipeline-hip12" { architecture = "aarch64"; inherits = "cost-gcc-hip12"; issue_width = 8; }
-cpu "pipeline-kryo" { architecture = "aarch64"; inherits = "cost-gcc-cortexa57"; issue_width = 5; }
-cpu "pipeline-neoverse-n1" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 3; }
-cpu "pipeline-neoverse-n2" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 5; }
-cpu "pipeline-neoverse-n3" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 5; }
-cpu "pipeline-neoverse-v1" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 8; }
-cpu "pipeline-neoverse-v2" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 6; }
-cpu "pipeline-neoverse-v3" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 10; }
-cpu "pipeline-neoverse-v3ae" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 10; }
-cpu "pipeline-olympus" { architecture = "aarch64"; inherits = "cost-gcc-cortexa76"; issue_width = 10; }
-cpu "pipeline-oryon" { architecture = "aarch64"; inherits = "cost-gcc-cortexa57"; issue_width = 14; }
-cpu "pipeline-thunderx" { architecture = "aarch64"; inherits = "cost-gcc-thunderx"; issue_width = 2; }
-cpu "pipeline-thunderx2t99" { architecture = "aarch64"; inherits = "cost-gcc-thunderx2t99"; issue_width = 4; }
-cpu "pipeline-thunderx3t110" { architecture = "aarch64"; inherits = "cost-gcc-thunderx3t110"; issue_width = 4; }
-cpu "pipeline-tsv110" { architecture = "aarch64"; inherits = "cost-gcc-tsv110"; issue_width = 4; }
+cpu "pipeline-cyclone" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
+cpu "pipeline-exynos-m3" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
+cpu "pipeline-exynos-m4" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
+cpu "pipeline-exynos-m5" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
+cpu "pipeline-falkor" { architecture = "aarch64"; inherits = "cost-falkor"; issue_width = 8; }
+cpu "pipeline-hip12" { architecture = "aarch64"; inherits = "cost-hip12"; issue_width = 8; }
+cpu "pipeline-kryo" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 5; }
+cpu "pipeline-neoverse-n1" { architecture = "aarch64"; inherits = "cost-neoverse-n1"; issue_width = 3; }
+cpu "pipeline-neoverse-n2" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 5; }
+cpu "pipeline-neoverse-n3" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 5; }
+cpu "pipeline-neoverse-v1" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 8; }
+cpu "pipeline-neoverse-v2" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 6; }
+cpu "pipeline-neoverse-v3" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
+cpu "pipeline-neoverse-v3ae" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
+cpu "pipeline-olympus" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
+cpu "pipeline-oryon" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 14; }
+cpu "pipeline-thunderx" { architecture = "aarch64"; inherits = "cost-thunderx"; issue_width = 2; }
+cpu "pipeline-thunderx2t99" { architecture = "aarch64"; inherits = "cost-thunderx2t99"; issue_width = 4; }
+cpu "pipeline-thunderx3t110" { architecture = "aarch64"; inherits = "cost-thunderx2t99"; issue_width = 4; }
+cpu "pipeline-tsv110" { architecture = "aarch64"; inherits = "cost-tsv110"; issue_width = 4; }
 
 # Architecture levels, as -march names them. They tune like LLVM's generic
 # CPU, whose model is the Cortex-A510's; GCC's generic tunings also issue
 # three instructions per cycle.
 cpu "armv8-a" {
     architecture = "aarch64";
-    inherits = ["pipeline-cortex-a510", "cost-gcc-cortexa57"];
+    inherits = ["pipeline-cortex-a510", "cost-cortex-a57"];
     features = ["armv8-a"];
 }
 cpu "armv8.1-a" {
@@ -1385,11 +1579,11 @@ cpu "cortex-a53" {
     architecture = "aarch64";
     in_order = true;
     per_site_indirect_prediction = true;
-    inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-gcc-cortexa53",
+    inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-cortex-a53",
                 "cost-cross-a53"];
 }
-cpu "cortex-a35" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-gcc-cortexa53"]; schedule = []; }
-cpu "cortex-a34" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-gcc-cortexa53"]; schedule = []; }
+cpu "cortex-a35" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-cortex-a53"]; schedule = []; }
+cpu "cortex-a34" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-cortex-a53"]; schedule = []; }
 cpu "ext-cortex-a55" {
     architecture = "aarch64";
     features = ["dotprod", "fp16", "rcpc"];
@@ -1397,7 +1591,7 @@ cpu "ext-cortex-a55" {
 cpu "cortex-a55" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["armv8.2-a", "ext-cortex-a55", "pipeline-cortex-a55", "cost-gcc-cortexa53", "cost-arm-divide-3-12-20"];
+    inherits = ["armv8.2-a", "ext-cortex-a55", "pipeline-cortex-a55", "cost-cortex-a55", "cost-arm-divide-3-12-20"];
 }
 cpu "ext-cortex-a510" {
     architecture = "aarch64";
@@ -1406,22 +1600,22 @@ cpu "ext-cortex-a510" {
 cpu "cortex-a510" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["armv9-a", "ext-cortex-a510", "cost-gcc-cortexa53", "cost-arm-divide-signed-12-20"];
+    inherits = ["armv9-a", "ext-cortex-a510", "cost-cortex-a55", "cost-arm-divide-signed-12-20"];
 }
 cpu "ext-cortex-a520" { architecture = "aarch64"; features = ["armv9.2-a"]; }
 cpu "cortex-a520" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["cortex-a510", "ext-cortex-a520", "cost-gcc-cortexa53", "cost-arm-divide-signed-12-20"];
+    inherits = ["cortex-a510", "ext-cortex-a520", "cost-cortex-a55", "cost-arm-divide-signed-12-20"];
 }
-cpu "cortex-a520ae" { architecture = "aarch64"; inherits = ["cortex-a520", "cost-gcc-cortexa53"]; }
+cpu "cortex-a520ae" { architecture = "aarch64"; inherits = ["cortex-a520", "cost-cortex-a55"]; }
 cpu "ext-cortex-a320" {
     architecture = "aarch64";
     features = ["sve2-bitperm", "memtag"];
 }
 cpu "cortex-a320" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-cortex-a320", "pipeline-cortex-a320", "cost-gcc-cortexa53", "cost-arm-divide-12-20"];
+    inherits = ["armv9.2-a", "ext-cortex-a320", "pipeline-cortex-a320", "cost-cortex-a55", "cost-arm-divide-12-20"];
 }
 cpu "ext-c1-nano" {
     architecture = "aarch64";
@@ -1429,7 +1623,7 @@ cpu "ext-c1-nano" {
 }
 cpu "c1-nano" {
     architecture = "aarch64";
-    inherits = ["armv9.3-a", "ext-c1-nano", "pipeline-c1-nano", "cost-gcc-cortexa53", "cost-arm-divide-12-20"];
+    inherits = ["armv9.3-a", "ext-c1-nano", "pipeline-c1-nano", "cost-cortex-a55", "cost-arm-divide-12-20"];
 }
 
 # Arm Cortex-A big cores.
@@ -1437,7 +1631,7 @@ cpu "ext-cortex-a57" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a57" {
     architecture = "aarch64";
     per_site_indirect_prediction = true;
-    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57",
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-cortex-a57",
                 "cost-cross-a57"];
     # Arm UAN0015, table 4-5.
     instruction "sdiv/w" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
@@ -1449,7 +1643,7 @@ cpu "cortex-a57" {
 cpu "cortex-a72" {
     instruction "tbl/q" { issue = 3; }
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57",
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-cortex-a57",
                 "cost-cross-structures"];
     # Arm Cortex-A72 Software Optimization Guide, table 4-5.
     instruction "sdiv/w" { latency = 12; issue = 12; minimum_latency = 4; minimum_issue = 4; }
@@ -1458,14 +1652,14 @@ cpu "cortex-a72" {
     instruction "udiv/x" { latency = 20; issue = 20; minimum_latency = 4; minimum_issue = 4; }
     instruction "umulh" { latency = 6; issue = 4; }
 }
-cpu "cortex-a73" { architecture = "aarch64"; inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-gcc-cortexa57"]; }
+cpu "cortex-a73" { architecture = "aarch64"; inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-cortex-a57"]; }
 cpu "ext-cortex-a75" {
     architecture = "aarch64";
     features = ["armv8.2-a", "dotprod", "fp16", "rcpc"];
 }
 cpu "cortex-a75" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "ext-cortex-a75", "cost-gcc-cortexa57", "cost-arm-divide-4-12-20"];
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "ext-cortex-a75", "cost-cortex-a75", "cost-arm-divide-4-12-20"];
 }
 cpu "ext-cortex-a76" {
     architecture = "aarch64";
@@ -1476,12 +1670,12 @@ cpu "cortex-a76" {
     # Arm Cortex-A76 TRM 100798_0401_00_en, A6.1 (fixed L1 geometry).
     cache "l1i" { level = 1; kind = "instruction"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
-    inherits = ["armv8.2-a", "ext-cortex-a76", "pipeline-neoverse-n1", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv8.2-a", "ext-cortex-a76", "pipeline-neoverse-n1", "cost-neoverse-n1", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-a76ae" { architecture = "aarch64"; features = ["ssbs"]; }
 cpu "cortex-a76ae" {
     architecture = "aarch64";
-    inherits = ["cortex-a76", "ext-cortex-a76ae", "cost-gcc-cortexa76"];
+    inherits = ["cortex-a76", "ext-cortex-a76ae", "cost-neoverse-n1"];
 }
 cpu "ext-cortex-a77" {
     architecture = "aarch64";
@@ -1489,21 +1683,21 @@ cpu "ext-cortex-a77" {
 }
 cpu "cortex-a77" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-cortex-a77", "pipeline-neoverse-n2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv8.2-a", "ext-cortex-a77", "pipeline-neoverse-n2", "cost-cortex-a77", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-a78" { architecture = "aarch64"; features = ["profile"]; }
 cpu "cortex-a78" {
     architecture = "aarch64";
-    inherits = ["cortex-a77", "ext-cortex-a78", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["cortex-a77", "ext-cortex-a78", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
-cpu "cortex-a78ae" { architecture = "aarch64"; inherits = ["cortex-a78", "cost-gcc-cortexa76"]; }
+cpu "cortex-a78ae" { architecture = "aarch64"; inherits = ["cortex-a78", "cost-cortex-a78"]; }
 cpu "ext-cortex-a78c" {
     architecture = "aarch64";
     features = ["flagm", "pauth"];
 }
 cpu "cortex-a78c" {
     architecture = "aarch64";
-    inherits = ["cortex-a78", "ext-cortex-a78c", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["cortex-a78", "ext-cortex-a78c", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-a710" {
     architecture = "aarch64";
@@ -1511,25 +1705,25 @@ cpu "ext-cortex-a710" {
 }
 cpu "cortex-a710" {
     architecture = "aarch64";
-    inherits = ["cortex-a77", "ext-cortex-a710", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["cortex-a77", "ext-cortex-a710", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
-cpu "cortex-a715" { architecture = "aarch64"; inherits = ["cortex-a710", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"]; }
+cpu "cortex-a715" { architecture = "aarch64"; inherits = ["cortex-a710", "cost-cortex-a78", "cost-arm-divide-5-12-20"]; }
 cpu "ext-cortex-a720" {
     architecture = "aarch64";
     features = ["armv9.2-a", "profile"];
 }
 cpu "cortex-a720" {
     architecture = "aarch64";
-    inherits = ["cortex-a710", "ext-cortex-a720", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["cortex-a710", "ext-cortex-a720", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
-cpu "cortex-a720ae" { architecture = "aarch64"; inherits = ["cortex-a720", "cost-gcc-cortexa76"]; }
+cpu "cortex-a720ae" { architecture = "aarch64"; inherits = ["cortex-a720", "cost-cortex-a78"]; }
 cpu "ext-cortex-a725" {
     architecture = "aarch64";
     features = ["sve2-bitperm", "memtag", "profile"];
 }
 cpu "cortex-a725" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-cortex-a725", "pipeline-neoverse-n3", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv9.2-a", "ext-cortex-a725", "pipeline-neoverse-n3", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-c1-pro" {
     architecture = "aarch64";
@@ -1537,7 +1731,7 @@ cpu "ext-c1-pro" {
 }
 cpu "c1-pro" {
     architecture = "aarch64";
-    inherits = ["cortex-a725", "ext-c1-pro", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["cortex-a725", "ext-c1-pro", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
 cpu "c2-pro" { architecture = "aarch64"; inherits = "c1-pro"; }
 
@@ -1551,12 +1745,12 @@ cpu "cortex-x1" {
     # Arm Cortex-X1 TRM 101433_0102_06_en, A6.1 (fixed L1 geometry).
     cache "l1i" { level = 1; kind = "instruction"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 65536; line = 64; ways = 4; replacement = "pseudo-lru"; }
-    inherits = ["armv8.2-a", "ext-cortex-x1", "pipeline-neoverse-v1", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv8.2-a", "ext-cortex-x1", "pipeline-neoverse-v1", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-cortex-x1c" { architecture = "aarch64"; features = ["pauth"]; }
 cpu "cortex-x1c" {
     architecture = "aarch64";
-    inherits = ["cortex-x1", "ext-cortex-x1c", "cost-gcc-cortexa76"];
+    inherits = ["cortex-x1", "ext-cortex-x1c", "cost-cortex-a78"];
 }
 cpu "ext-cortex-x2" {
     architecture = "aarch64";
@@ -1564,30 +1758,30 @@ cpu "ext-cortex-x2" {
 }
 cpu "cortex-x2" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-cortex-x2", "pipeline-neoverse-v2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv9-a", "ext-cortex-x2", "pipeline-neoverse-v2", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
-cpu "cortex-x3" { architecture = "aarch64"; inherits = ["cortex-x2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"]; }
+cpu "cortex-x3" { architecture = "aarch64"; inherits = ["cortex-x2", "cost-cortex-a78", "cost-arm-divide-5-12-20"]; }
 cpu "ext-cortex-x4" {
     architecture = "aarch64";
     features = ["sve2-bitperm", "memtag", "profile"];
 }
 cpu "cortex-x4" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-cortex-x4", "pipeline-neoverse-v3", "cost-gcc-cortexa76"];
+    inherits = ["armv9.2-a", "ext-cortex-x4", "pipeline-neoverse-v3", "cost-cortex-a78"];
 }
-cpu "cortex-x925" { architecture = "aarch64"; inherits = ["cortex-x4", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"]; }
+cpu "cortex-x925" { architecture = "aarch64"; inherits = ["cortex-x4", "cost-cortex-a78", "cost-arm-divide-5-12-20"]; }
 cpu "ext-gb10" {
     architecture = "aarch64";
     features = ["crypto", "sve2-aes", "sve2-sha3", "sve2-sm4"];
 }
-cpu "gb10" { architecture = "aarch64"; inherits = ["cortex-x4", "ext-gb10", "cost-gcc-cortexa76"]; }
+cpu "gb10" { architecture = "aarch64"; inherits = ["cortex-x4", "ext-gb10", "cost-cortex-a78"]; }
 cpu "ext-c1-premium" {
     architecture = "aarch64";
     features = ["rcpc3", "sve2-bitperm", "memtag", "profile", "sme2"];
 }
 cpu "c1-premium" {
     architecture = "aarch64";
-    inherits = ["armv9.3-a", "ext-c1-premium", "pipeline-c1-premium", "cost-gcc-cortexa76"];
+    inherits = ["armv9.3-a", "ext-c1-premium", "pipeline-c1-premium", "cost-cortex-a78"];
 }
 cpu "ext-c1-ultra" {
     architecture = "aarch64";
@@ -1595,7 +1789,7 @@ cpu "ext-c1-ultra" {
 }
 cpu "c1-ultra" {
     architecture = "aarch64";
-    inherits = ["armv9.3-a", "ext-c1-ultra", "pipeline-c1-ultra", "cost-gcc-cortexa76"];
+    inherits = ["armv9.3-a", "ext-c1-ultra", "pipeline-c1-ultra", "cost-cortex-a78"];
 }
 cpu "c2-ultra" { architecture = "aarch64"; inherits = "c1-ultra"; }
 
@@ -1606,22 +1800,22 @@ cpu "ext-cortex-a65" {
 }
 cpu "cortex-a65" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-cortex-a65", "pipeline-cortex-a53", "cost-gcc-cortexa57"];
+    inherits = ["armv8.2-a", "ext-cortex-a65", "pipeline-cortex-a53", "cost-cortex-a55"];
     # Arm Cortex-A65 Software Optimization Guide, table 3-8.
     instruction "sdiv/w" { latency = 11; issue = 14; minimum_latency = 5; minimum_issue = 8; }
     instruction "sdiv/x" { latency = 19; issue = 22; minimum_latency = 5; minimum_issue = 8; }
     instruction "udiv/w" { latency = 10; issue = 13; minimum_latency = 5; minimum_issue = 8; }
     instruction "udiv/x" { latency = 18; issue = 21; minimum_latency = 5; minimum_issue = 8; }
 }
-cpu "cortex-a65ae" { architecture = "aarch64"; inherits = ["cortex-a65", "cost-gcc-cortexa57"]; }
-cpu "neoverse-e1" { architecture = "aarch64"; inherits = ["cortex-a65", "cost-gcc-cortexa57"]; }
+cpu "cortex-a65ae" { architecture = "aarch64"; inherits = ["cortex-a65", "cost-cortex-a55"]; }
+cpu "neoverse-e1" { architecture = "aarch64"; inherits = ["cortex-a65", "cost-cortex-a55"]; }
 
 # Arm Cortex-R82: Armv8-R.
 cpu "cortex-r82" {
     architecture = "aarch64";
-    inherits = ["armv8-r", "pipeline-cortex-a55", "cost-gcc-cortexa53", "cost-arm-divide-3-12-20"];
+    inherits = ["armv8-r", "pipeline-cortex-a55", "cost-cortex-a55", "cost-arm-divide-3-12-20"];
 }
-cpu "cortex-r82ae" { architecture = "aarch64"; inherits = ["cortex-r82", "cost-gcc-cortexa53"]; }
+cpu "cortex-r82ae" { architecture = "aarch64"; inherits = ["cortex-r82", "cost-cortex-a55"]; }
 
 # Arm Neoverse N.
 cpu "ext-neoverse-n1" {
@@ -1630,25 +1824,25 @@ cpu "ext-neoverse-n1" {
 }
 cpu "neoverse-n1" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-neoverse-n1", "pipeline-neoverse-n1", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv8.2-a", "ext-neoverse-n1", "pipeline-neoverse-n1", "cost-neoverse-n1", "cost-arm-divide-5-12-20"];
 }
-cpu "ares" { architecture = "aarch64"; inherits = ["neoverse-n1", "cost-gcc-cortexa76"]; }
+cpu "ares" { architecture = "aarch64"; inherits = ["neoverse-n1", "cost-neoverse-n1"]; }
 cpu "ext-neoverse-n2" {
     architecture = "aarch64";
     features = ["i8mm", "bf16", "sve2-bitperm", "memtag"];
 }
 cpu "neoverse-n2" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-neoverse-n2", "pipeline-neoverse-n2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv9-a", "ext-neoverse-n2", "pipeline-neoverse-n2", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
-cpu "cobalt-100" { architecture = "aarch64"; inherits = ["neoverse-n2", "cost-gcc-cortexa76"]; }
+cpu "cobalt-100" { architecture = "aarch64"; inherits = ["neoverse-n2", "cost-cortex-a78"]; }
 cpu "ext-neoverse-n3" {
     architecture = "aarch64";
     features = ["rng", "sve2-bitperm", "memtag", "profile"];
 }
 cpu "neoverse-n3" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-neoverse-n3", "pipeline-neoverse-n3", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv9.2-a", "ext-neoverse-n3", "pipeline-neoverse-n3", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
 
 # Arm Neoverse V and NVIDIA Grace.
@@ -1658,19 +1852,19 @@ cpu "ext-neoverse-v1" {
 }
 cpu "neoverse-v1" {
     architecture = "aarch64";
-    inherits = ["armv8.4-a", "ext-neoverse-v1", "pipeline-neoverse-v1", "cost-gcc-cortexa76"];
+    inherits = ["armv8.4-a", "ext-neoverse-v1", "pipeline-neoverse-v1", "cost-cortex-a78"];
 }
-cpu "zeus" { architecture = "aarch64"; inherits = ["neoverse-v1", "cost-gcc-cortexa76"]; }
-cpu "neoverse-512tvb" { architecture = "aarch64"; inherits = ["neoverse-v1", "cost-gcc-cortexa76"]; }
+cpu "zeus" { architecture = "aarch64"; inherits = ["neoverse-v1", "cost-cortex-a78"]; }
+cpu "neoverse-512tvb" { architecture = "aarch64"; inherits = ["neoverse-v1", "cost-cortex-a78"]; }
 cpu "ext-neoverse-v2" {
     architecture = "aarch64";
     features = ["rng", "i8mm", "bf16", "sve2-bitperm", "memtag", "profile"];
 }
 cpu "neoverse-v2" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-neoverse-v2", "pipeline-neoverse-v2", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv9-a", "ext-neoverse-v2", "pipeline-neoverse-v2", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
-cpu "demeter" { architecture = "aarch64"; inherits = ["neoverse-v2", "cost-gcc-cortexa76"]; }
+cpu "demeter" { architecture = "aarch64"; inherits = ["neoverse-v2", "cost-cortex-a78"]; }
 cpu "ext-grace" {
     architecture = "aarch64";
     features = ["crypto", "i8mm", "bf16", "sve2-aes", "sve2-bitperm",
@@ -1678,7 +1872,7 @@ cpu "ext-grace" {
 }
 cpu "grace" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "ext-grace", "pipeline-neoverse-v2", "cost-gcc-cortexa76"];
+    inherits = ["armv9-a", "ext-grace", "pipeline-neoverse-v2", "cost-cortex-a78"];
 }
 cpu "ext-neoverse-v3" {
     architecture = "aarch64";
@@ -1686,7 +1880,7 @@ cpu "ext-neoverse-v3" {
 }
 cpu "neoverse-v3" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-neoverse-v3", "pipeline-neoverse-v3", "cost-gcc-cortexa76", "cost-arm-divide-5-12-20"];
+    inherits = ["armv9.2-a", "ext-neoverse-v3", "pipeline-neoverse-v3", "cost-cortex-a78", "cost-arm-divide-5-12-20"];
 }
 cpu "ext-neoverse-v3ae" {
     architecture = "aarch64";
@@ -1694,9 +1888,9 @@ cpu "ext-neoverse-v3ae" {
 }
 cpu "neoverse-v3ae" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-neoverse-v3ae", "pipeline-neoverse-v3ae", "cost-gcc-cortexa76"];
+    inherits = ["armv9.2-a", "ext-neoverse-v3ae", "pipeline-neoverse-v3ae", "cost-cortex-a78"];
 }
-cpu "armagicpu" { architecture = "aarch64"; inherits = ["neoverse-v3ae", "cost-gcc-cortexa76"]; }
+cpu "armagicpu" { architecture = "aarch64"; inherits = ["neoverse-v3ae", "cost-cortex-a78"]; }
 
 # Apple. GCC lists apple-a12 and the M series with their architecture levels
 # only, so these entries, and those of the CPUs that LLVM names with them,
@@ -1724,7 +1918,7 @@ cpu "apple-a11" {
 }
 cpu "apple-a12" {
     architecture = "aarch64";
-    inherits = ["armv8.3-a", "pipeline-cyclone", "cost-gcc-cortexa76"];
+    inherits = ["armv8.3-a", "pipeline-cyclone", "cost-apple-m1"];
 }
 cpu "apple-s4" { architecture = "aarch64"; inherits = "apple-a12"; }
 cpu "apple-s5" { architecture = "aarch64"; inherits = "apple-a12"; }
@@ -1747,15 +1941,15 @@ cpu "apple-a14" {
     architecture = "aarch64";
     inherits = ["apple-a12", "ext-apple-a14"];
 }
-cpu "apple-m1" { architecture = "aarch64"; inherits = ["apple-a14", "cost-gcc-cortexa76"]; }
+cpu "apple-m1" { architecture = "aarch64"; inherits = ["apple-a14", "cost-apple-m1"]; }
 cpu "ext-apple-a15" { architecture = "aarch64"; features = ["armv8.6-a"]; }
 cpu "apple-a15" {
     architecture = "aarch64";
     inherits = ["apple-a14", "ext-apple-a15"];
 }
-cpu "apple-m2" { architecture = "aarch64"; inherits = ["apple-a15", "cost-gcc-cortexa76"]; }
+cpu "apple-m2" { architecture = "aarch64"; inherits = ["apple-a15", "cost-apple-m1"]; }
 cpu "apple-a16" { architecture = "aarch64"; inherits = "apple-a15"; }
-cpu "apple-m3" { architecture = "aarch64"; inherits = ["apple-a16", "cost-gcc-cortexa76"]; }
+cpu "apple-m3" { architecture = "aarch64"; inherits = ["apple-a16", "cost-apple-m1"]; }
 cpu "apple-s9" { architecture = "aarch64"; inherits = "apple-a16"; }
 cpu "apple-s10" { architecture = "aarch64"; inherits = "apple-a16"; }
 cpu "ext-apple-a17" {
@@ -1769,29 +1963,29 @@ cpu "apple-a17" {
 cpu "ext-apple-m4" { architecture = "aarch64"; features = ["armv8.7-a"]; }
 cpu "apple-m4" {
     architecture = "aarch64";
-    inherits = ["apple-a15", "ext-apple-m4", "cost-gcc-cortexa76"];
+    inherits = ["apple-a15", "ext-apple-m4", "cost-apple-m1"];
 }
 cpu "apple-a18" { architecture = "aarch64"; inherits = "apple-m4"; }
-cpu "apple-m5" { architecture = "aarch64"; inherits = ["apple-m4", "cost-gcc-cortexa76"]; }
+cpu "apple-m5" { architecture = "aarch64"; inherits = ["apple-m4", "cost-apple-m1"]; }
 cpu "apple-a19" { architecture = "aarch64"; inherits = "apple-m5"; }
 cpu "apple-latest" { architecture = "aarch64"; inherits = "apple-m5"; }
 
 # Applied Micro and Ampere.
-cpu "xgene1" { architecture = "aarch64"; inherits = ["armv8-a", "cost-gcc-xgene1"]; }
+cpu "xgene1" { architecture = "aarch64"; inherits = ["armv8-a", "cost-xgene1"]; }
 cpu "ext-emag" { architecture = "aarch64"; features = ["crc", "crypto"]; }
-cpu "emag" { architecture = "aarch64"; inherits = ["armv8-a", "ext-emag", "cost-gcc-xgene1"]; }
+cpu "emag" { architecture = "aarch64"; inherits = ["armv8-a", "ext-emag", "cost-xgene1"]; }
 cpu "ext-ampere1" {
     architecture = "aarch64";
     features = ["rng", "crypto", "sha3", "fp16"];
 }
 cpu "ampere1" {
     architecture = "aarch64";
-    inherits = ["armv8.6-a", "ext-ampere1", "pipeline-ampere1", "cost-gcc-ampere1"];
+    inherits = ["armv8.6-a", "ext-ampere1", "pipeline-ampere1", "cost-ampere1"];
 }
 cpu "ext-ampere1a" { architecture = "aarch64"; features = ["sm4", "memtag"]; }
 cpu "ampere1a" {
     architecture = "aarch64";
-    inherits = ["ampere1", "ext-ampere1a", "cost-gcc-ampere1a"];
+    inherits = ["ampere1", "ext-ampere1a", "cost-ampere1a"];
 }
 cpu "ext-ampere1b" {
     architecture = "aarch64";
@@ -1799,7 +1993,7 @@ cpu "ext-ampere1b" {
 }
 cpu "ampere1b" {
     architecture = "aarch64";
-    inherits = ["armv8.7-a", "ext-ampere1b", "pipeline-ampere1b", "cost-gcc-ampere1b"];
+    inherits = ["armv8.7-a", "ext-ampere1b", "pipeline-ampere1b", "cost-ampere1b"];
 }
 cpu "ext-ampere1c" {
     architecture = "aarch64";
@@ -1808,37 +2002,37 @@ cpu "ext-ampere1c" {
 }
 cpu "ampere1c" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-ampere1c", "pipeline-neoverse-n3", "cost-gcc-cortexa76"];
+    inherits = ["armv9.2-a", "ext-ampere1c", "pipeline-neoverse-n3", "cost-cortex-a78"];
 }
 
 # Cavium and Marvell.
 cpu "ext-thunderx" { architecture = "aarch64"; features = ["crc", "crypto"]; }
 cpu "thunderx" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-thunderx", "pipeline-thunderx", "cost-gcc-thunderx"];
+    inherits = ["armv8-a", "ext-thunderx", "pipeline-thunderx", "cost-thunderx"];
 }
-cpu "octeontx" { architecture = "aarch64"; inherits = ["thunderx", "cost-gcc-thunderx"]; }
-cpu "thunderxt88" { architecture = "aarch64"; inherits = ["thunderx", "cost-gcc-thunderx"]; }
-cpu "thunderxt88p1" { architecture = "aarch64"; inherits = ["thunderxt88", "cost-gcc-thunderx"]; }
-cpu "thunderxt81" { architecture = "aarch64"; inherits = ["thunderx", "cost-gcc-thunderx"]; }
-cpu "octeontx81" { architecture = "aarch64"; inherits = ["thunderxt81", "cost-gcc-thunderx"]; }
-cpu "thunderxt83" { architecture = "aarch64"; inherits = ["thunderx", "cost-gcc-thunderx"]; }
-cpu "octeontx83" { architecture = "aarch64"; inherits = ["thunderxt83", "cost-gcc-thunderx"]; }
+cpu "octeontx" { architecture = "aarch64"; inherits = ["thunderx", "cost-thunderx"]; }
+cpu "thunderxt88" { architecture = "aarch64"; inherits = ["thunderx", "cost-thunderx"]; }
+cpu "thunderxt88p1" { architecture = "aarch64"; inherits = ["thunderxt88", "cost-thunderx"]; }
+cpu "thunderxt81" { architecture = "aarch64"; inherits = ["thunderx", "cost-thunderx"]; }
+cpu "octeontx81" { architecture = "aarch64"; inherits = ["thunderxt81", "cost-thunderx"]; }
+cpu "thunderxt83" { architecture = "aarch64"; inherits = ["thunderx", "cost-thunderx"]; }
+cpu "octeontx83" { architecture = "aarch64"; inherits = ["thunderxt83", "cost-thunderx"]; }
 cpu "ext-thunderx2t99p1" { architecture = "aarch64"; features = ["crypto"]; }
 cpu "thunderx2t99p1" {
     architecture = "aarch64";
-    inherits = ["armv8.1-a", "ext-thunderx2t99p1", "cost-gcc-thunderx2t99"];
+    inherits = ["armv8.1-a", "ext-thunderx2t99p1", "cost-thunderx2t99"];
 }
-cpu "vulcan" { architecture = "aarch64"; inherits = ["thunderx2t99p1", "cost-gcc-thunderx2t99"]; }
+cpu "vulcan" { architecture = "aarch64"; inherits = ["thunderx2t99p1", "cost-thunderx2t99"]; }
 cpu "ext-thunderx2t99" { architecture = "aarch64"; features = ["crypto"]; }
 cpu "thunderx2t99" {
     architecture = "aarch64";
-    inherits = ["armv8.1-a", "ext-thunderx2t99", "pipeline-thunderx2t99", "cost-gcc-thunderx2t99"];
+    inherits = ["armv8.1-a", "ext-thunderx2t99", "pipeline-thunderx2t99", "cost-thunderx2t99"];
 }
 cpu "ext-thunderx3t110" { architecture = "aarch64"; features = ["crypto"]; }
 cpu "thunderx3t110" {
     architecture = "aarch64";
-    inherits = ["armv8.3-a", "ext-thunderx3t110", "pipeline-thunderx3t110", "cost-gcc-thunderx3t110"];
+    inherits = ["armv8.3-a", "ext-thunderx3t110", "pipeline-thunderx3t110", "cost-thunderx2t99"];
 }
 cpu "ext-octeontx2" {
     architecture = "aarch64";
@@ -1846,14 +2040,14 @@ cpu "ext-octeontx2" {
 }
 cpu "octeontx2" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-octeontx2", "cost-gcc-cortexa57"];
+    inherits = ["armv8.2-a", "ext-octeontx2", "cost-cortex-a57"];
 }
-cpu "octeontx2t98" { architecture = "aarch64"; inherits = ["octeontx2", "cost-gcc-cortexa57"]; }
-cpu "octeontx2t96" { architecture = "aarch64"; inherits = ["octeontx2", "cost-gcc-cortexa57"]; }
-cpu "octeontx2t93" { architecture = "aarch64"; inherits = ["octeontx2t96", "cost-gcc-cortexa57"]; }
-cpu "octeontx2f95" { architecture = "aarch64"; inherits = ["octeontx2", "cost-gcc-cortexa57"]; }
-cpu "octeontx2f95n" { architecture = "aarch64"; inherits = ["octeontx2", "cost-gcc-cortexa57"]; }
-cpu "octeontx2f95mm" { architecture = "aarch64"; inherits = ["octeontx2", "cost-gcc-cortexa57"]; }
+cpu "octeontx2t98" { architecture = "aarch64"; inherits = ["octeontx2", "cost-cortex-a57"]; }
+cpu "octeontx2t96" { architecture = "aarch64"; inherits = ["octeontx2", "cost-cortex-a57"]; }
+cpu "octeontx2t93" { architecture = "aarch64"; inherits = ["octeontx2t96", "cost-cortex-a57"]; }
+cpu "octeontx2f95" { architecture = "aarch64"; inherits = ["octeontx2", "cost-cortex-a57"]; }
+cpu "octeontx2f95n" { architecture = "aarch64"; inherits = ["octeontx2", "cost-cortex-a57"]; }
+cpu "octeontx2f95mm" { architecture = "aarch64"; inherits = ["octeontx2", "cost-cortex-a57"]; }
 
 # Qualcomm.
 cpu "ext-falkor" {
@@ -1862,19 +2056,13 @@ cpu "ext-falkor" {
 }
 cpu "falkor" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-falkor", "pipeline-falkor", "cost-gcc-qdf24xx"];
+    inherits = ["armv8-a", "ext-falkor", "pipeline-falkor", "cost-falkor"];
 }
-cpu "qdf24xx" { architecture = "aarch64"; inherits = ["falkor", "cost-gcc-qdf24xx"]; }
+cpu "qdf24xx" { architecture = "aarch64"; inherits = ["falkor", "cost-falkor"]; }
 cpu "ext-saphira" { architecture = "aarch64"; features = ["armv8.4-a"]; }
 cpu "saphira" {
     architecture = "aarch64";
-    inherits = ["falkor", "ext-saphira", "cost-gcc-generic"];
-    instruction "fabs" { latency = 1; }
-    instruction "fneg" { latency = 1; }
-    instruction "fcmp" { latency = 1; }
-    instruction "fcmpe" { latency = 1; }
-    instruction "fccmp" { latency = 1; }
-    instruction "fccmpe" { latency = 1; }
+    inherits = ["falkor", "ext-saphira", "cost-saphira"];
 }
 cpu "ext-kryo" { architecture = "aarch64"; features = ["crc", "crypto"]; }
 cpu "kryo" {
@@ -1887,14 +2075,14 @@ cpu "ext-oryon-1" {
 }
 cpu "oryon-1" {
     architecture = "aarch64";
-    inherits = ["armv8.6-a", "ext-oryon-1", "pipeline-oryon", "cost-gcc-cortexa57"];
+    inherits = ["armv8.6-a", "ext-oryon-1", "pipeline-oryon", "cost-cortex-a57"];
 }
 
 # Samsung.
 cpu "ext-exynos-m1" { architecture = "aarch64"; features = ["crc", "crypto"]; }
 cpu "exynos-m1" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-exynos-m1", "cost-gcc-exynosm1"];
+    inherits = ["armv8-a", "ext-exynos-m1", "cost-exynos-m1"];
 }
 cpu "ext-exynos-m3" { architecture = "aarch64"; features = ["crc", "crypto"]; }
 cpu "exynos-m3" {
@@ -1922,7 +2110,7 @@ cpu "exynos-m5" {
 cpu "ext-a64fx" { architecture = "aarch64"; features = ["sve"]; }
 cpu "a64fx" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-a64fx", "pipeline-a64fx", "cost-gcc-a64fx"];
+    inherits = ["armv8.2-a", "ext-a64fx", "pipeline-a64fx", "cost-a64fx"];
 }
 cpu "ext-fujitsu-monaka" {
     architecture = "aarch64";
@@ -1932,27 +2120,15 @@ cpu "ext-fujitsu-monaka" {
 }
 cpu "fujitsu-monaka" {
     architecture = "aarch64";
-    inherits = ["a64fx", "ext-fujitsu-monaka", "cost-gcc-cortexa76"];
-    instruction "bfi" { latency = 2; }
-    instruction "bfxil" { latency = 2; }
-    instruction "fabs" { latency = 1; }
-    instruction "fneg" { latency = 1; }
-    instruction "fcmp" { latency = 1; }
-    instruction "fcmpe" { latency = 1; }
-    instruction "fccmp" { latency = 1; }
-    instruction "fccmpe" { latency = 1; }
-    instruction "fcvt" { latency = 2; }
-    instruction "fcvtzs" { latency = 2; }
-    instruction "fcvtzu" { latency = 2; }
-    instruction "scvtf" { latency = 2; }
-    instruction "ucvtf" { latency = 2; }
+    inherits = ["armv8.2-a", "ext-a64fx", "ext-fujitsu-monaka", "cost-cortex-a78"];
+    issue_width = 6;
 }
 
 # HiSilicon.
 cpu "ext-tsv110" { architecture = "aarch64"; features = ["crypto", "fp16"]; }
 cpu "tsv110" {
     architecture = "aarch64";
-    inherits = ["armv8.2-a", "ext-tsv110", "pipeline-tsv110", "cost-gcc-tsv110"];
+    inherits = ["armv8.2-a", "ext-tsv110", "pipeline-tsv110", "cost-tsv110"];
 }
 cpu "ext-hip12" {
     architecture = "aarch64";
@@ -1961,7 +2137,7 @@ cpu "ext-hip12" {
 }
 cpu "hip12" {
     architecture = "aarch64";
-    inherits = ["armv8.7-a", "ext-hip12", "pipeline-hip12", "cost-gcc-hip12"];
+    inherits = ["armv8.7-a", "ext-hip12", "pipeline-hip12", "cost-hip12"];
 }
 
 # NVIDIA.
@@ -1978,7 +2154,7 @@ cpu "ext-olympus" {
 }
 cpu "olympus" {
     architecture = "aarch64";
-    inherits = ["armv9.2-a", "ext-olympus", "pipeline-olympus", "cost-gcc-cortexa76"];
+    inherits = ["armv9.2-a", "ext-olympus", "pipeline-olympus", "cost-cortex-a78"];
 }
 cpu "rigel" { architecture = "aarch64"; inherits = "olympus"; }
 
@@ -1986,7 +2162,7 @@ cpu "rigel" { architecture = "aarch64"; inherits = "olympus"; }
 cpu "ext-phecda" { architecture = "aarch64"; features = ["crc", "crypto"]; }
 cpu "phecda" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-phecda", "cost-gcc-qdf24xx"];
+    inherits = ["armv8-a", "ext-phecda", "cost-falkor"];
 }
 
 # GCC's big.LITTLE pairs, tuned for their big core.
@@ -2003,22 +2179,22 @@ cpu "cortex-a72.cortex-a53" {
 cpu "cortex-a73.cortex-a35" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["cortex-a73", "cost-gcc-cortexa57"];
+    inherits = ["cortex-a73", "cost-cortex-a57"];
 }
 cpu "cortex-a73.cortex-a53" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["cortex-a73", "cost-gcc-cortexa57"];
+    inherits = ["cortex-a73", "cost-cortex-a57"];
 }
 cpu "cortex-a75.cortex-a55" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["cortex-a75", "cost-gcc-cortexa57"];
+    inherits = ["cortex-a75", "cost-cortex-a75"];
 }
 cpu "cortex-a76.cortex-a55" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["cortex-a76", "cost-gcc-cortexa76"];
+    inherits = ["cortex-a76", "cost-neoverse-n1"];
 }
 
 # Generic CPUs.
@@ -2027,7 +2203,7 @@ cpu "cortex-a76.cortex-a55" {
 cpu "generic" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["armv8-a", "cost-gcc-cortexa57", "cost-cross-a53"];
+    inherits = ["armv8-a", "cost-cortex-a57", "cost-cross-a53"];
     # Midpoint of the small and large cores, rounded up.
     instruction "ld2/d" { issue = 2; }
     instruction "ld3/d" { issue = 3; }
@@ -2055,12 +2231,12 @@ cpu "generic" {
 }
 cpu "generic-armv8-a" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "cost-gcc-cortexa76"];
+    inherits = ["armv8-a", "cost-neoverse-n1"];
     per_site_indirect_prediction = true;
 }
 cpu "generic-armv9-a" {
     architecture = "aarch64";
-    inherits = ["armv9-a", "cost-gcc-cortexa76"];
+    inherits = ["armv9-a", "cost-cortex-a78"];
     per_site_indirect_prediction = true;
 }
 

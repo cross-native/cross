@@ -1,328 +1,328 @@
 // name, command/model spelling, description, prerequisites, implications,
 // explicit-on, explicit-off
 X(Rng, "rng",
-  "enable Random Number generation instructions",
+  "enable random numbers from the RNDR and RNDRRS registers",
   (), (), (), ())
 X(Flagm, "flagm",
-  "enable Armv8.4-A Flag Manipulation instructions",
+  "enable direct edits of the condition flags (CFINV, RMIF, SETF8, SETF16)",
   (), (), (), ())
 X(Flagm2, "flagm2",
-  "enable alternative NZCV format for floating point comparisons",
+  "enable conversion between the two flag layouts of floating comparisons (AXFLAG, XAFLAG)",
   ("flagm"), (), (), ())
 X(Lse, "lse",
-  "enable Armv8.1-A Large System Extension (LSE) atomic instructions",
+  "enable atomic read-modify-write operations in one instruction (CAS, SWP, LDADD)",
   (), (), (), ())
 X(Fp, "fp",
-  "enable Armv8.0-A Floating Point Extensions",
+  "enable scalar floating-point registers and arithmetic",
   (), (), (), ())
 X(Simd, "simd",
-  "enable Advanced SIMD instructions",
+  "enable fixed-width vector arithmetic on the V registers",
   ("fp"), (), (), ())
 X(Dotprod, "dotprod",
-  "enable dot product support",
+  "enable sums of four byte products per 32-bit lane (SDOT, UDOT)",
   ("simd"), (), (), ())
 X(Sm4, "sm4",
-  "enable SM3 and SM4 support",
+  "enable the SM3 hash and the SM4 cipher",
   ("simd"), (), (), ())
 X(Rdma, "rdma",
-  "enable Armv8.1-A Rounding Double Multiply Add/Subtract instructions",
+  "enable rounded doubling products added to or taken from a lane (SQRDMLAH, SQRDMLSH)",
   (), (), ("simd"), ())
 X(Crc, "crc",
-  "enable Armv8.0-A CRC-32 checksum instructions",
+  "enable CRC-32 and CRC-32C steps over one to eight bytes",
   (), (), (), ())
 X(Sha2, "sha2",
-  "enable SHA1 and SHA256 support",
+  "enable SHA-1 and SHA-256 rounds",
   ("simd"), (), (), ())
 X(Aes, "aes",
-  "enable AES support",
+  "enable AES rounds and the 64-bit carry-less product",
   ("simd"), (), (), ())
 X(Crypto, "crypto",
-  "enable aes and sha2; disabling it also disables sm4",
+  "enable aes and sha2 together; turning it off also turns off sm4",
   ("aes", "sha2"), (), (), ("aes", "sha2", "sm4"))
 X(Sha3, "sha3",
-  "enable SHA512 and SHA3 support",
+  "enable SHA-512 rounds and the SHA-3 bit operations (EOR3, RAX1, XAR, BCAX)",
   ("sha2"), (), (), ())
 X(Fp16, "fp16",
-  "enable half-precision floating-point data processing",
+  "enable arithmetic on half-precision values",
   ("fp"), (), (), ("fp16fml"))
 X(Fp16fml, "fp16fml",
-  "enable FP16 FML instructions",
+  "enable half-precision products added into single-precision lanes (FMLAL, FMLSL)",
   (), (), ("fp16"), ())
 X(Jscvt, "jscvt",
-  "enable Armv8.3-A JavaScript FP conversion instructions",
+  "enable the JavaScript conversion of a double to a 32-bit integer (FJCVTZS)",
   ("fp"), (), (), ())
 X(Fcma, "fcma",
-  "enable Armv8.3-A Floating-point complex number support",
+  "enable complex addition and multiply-add on pairs of lanes (FCADD, FCMLA)",
   ("simd"), (), (), ())
 X(Rcpc, "rcpc",
-  "enable support for RCPC extension",
+  "enable acquire loads that may pass an earlier release store (LDAPR)",
   (), (), (), ())
 X(Rcpc2, "rcpc2",
-  "enable Armv8.4-A RCPC instructions with Immediate Offsets",
+  "enable ordered loads and stores with a signed offset (LDAPUR, STLUR)",
   ("rcpc"), (), (), ())
 X(Rcpc3, "rcpc3",
-  "enable Armv8.9-A RCPC instructions for A64 and Advanced SIMD and floating-point instruction set",
+  "enable ordered accesses of register pairs and vector registers (LDIAPP, STILP)",
   ("rcpc2"), (), (), ())
 X(Frintts, "frintts",
-  "enable FRInt[32|64][Z|X] instructions that round a floating-point number to an integer (in FP format) forcing it to fit into a 32- or 64-bit int",
+  "enable rounding to an integral value that a signed word or doubleword can hold",
   ("fp"), (), (), ())
 X(I8mm, "i8mm",
-  "enable Matrix Multiply Int8 Extension",
+  "enable matrix products of bytes and dot products of mixed signedness (SMMLA, USDOT)",
   ("simd"), (), (), ())
 X(Bf16, "bf16",
-  "enable BFloat16 Extension",
+  "enable bfloat16 conversions, dot products and matrix products",
   ("fp"), (), ("simd"), ())
 X(Sve, "sve",
-  "enable Scalable Vector Extension (SVE) instructions",
+  "enable vectors of scalable length with predicates",
   ("simd", "fp16", "fcma"), (), (), ())
 X(SveB16b16, "sve-b16b16",
-  "enable SVE2 non-widening and SME2 Z-targeting non-widening BFloat16 instructions",
+  "enable bfloat16 arithmetic in scalable vectors without widening",
   (), (), (), ())
 X(F32mm, "f32mm",
-  "enable Matrix Multiply FP32 Extension",
+  "enable single-precision matrix products in scalable vectors",
   ("sve"), (), (), ())
 X(F64mm, "f64mm",
-  "enable Matrix Multiply FP64 Extension",
+  "enable double-precision matrix products in scalable vectors",
   ("sve"), (), (), ())
 X(Sve2, "sve2",
-  "enable Scalable Vector Extension 2 (SVE2) instructions",
+  "enable the second set of scalable vector operations, for integer and fixed-point code",
   ("sve"), (), (), ())
 X(SveAes, "sve-aes",
-  "enable SVE AES and quadword SVE polynomial multiply instructions",
+  "enable AES rounds and 128-bit carry-less products in scalable vectors",
   ("aes"), (), (), ())
 X(Sve2Aes, "sve2-aes",
-  "enable sve2 and sve-aes",
+  "enable sve2 and sve-aes together",
   ("sve2", "sve-aes"), (), (), ("sve-aes"))
 X(SveBitperm, "sve-bitperm",
-  "enable bit permutation SVE2 instructions",
+  "enable bit deposit, extract and group in scalable vectors (BDEP, BEXT, BGRP)",
   (), (), (), ())
 X(Sve2Bitperm, "sve2-bitperm",
-  "enable sve2 and sve-bitperm",
+  "enable sve2 and sve-bitperm together",
   ("sve2", "sve-bitperm"), (), (), ("sve-bitperm"))
 X(SveSha3, "sve-sha3",
-  "enable SVE SHA3 instructions",
+  "enable the SHA-3 rotation in scalable vectors (RAX1)",
   ("sha3"), (), (), ())
 X(Sve2Sha3, "sve2-sha3",
-  "enable sve2 and sve-sha3",
+  "enable sve2 and sve-sha3 together",
   ("sve2", "sve-sha3"), (), (), ("sve-sha3"))
 X(SveSm4, "sve-sm4",
-  "enable SVE SM4 instructions",
+  "enable SM4 rounds and key expansion in scalable vectors",
   ("sm4"), (), (), ())
 X(Sve2Sm4, "sve2-sm4",
-  "enable sve2 and sve-sm4",
+  "enable sve2 and sve-sm4 together",
   ("sve2", "sve-sm4"), (), (), ("sve-sm4"))
 X(Sve2p1, "sve2p1",
-  "enable Scalable Vector Extension 2.1 instructions",
+  "enable version 2.1 of the scalable vector operations",
   ("sve2"), (), (), ())
 X(Sme, "sme",
-  "enable Scalable Matrix Extension (SME)",
+  "enable matrix tiles in the ZA array and streaming vectors",
   ("bf16", "fcma", "fp16", "fp16fml"), (), (), ())
 X(Memtag, "memtag",
-  "enable Memory Tagging Extension",
+  "enable allocation tags on pointers and memory (MTE)",
   (), (), (), ())
 X(Sb, "sb",
-  "enable Armv8.5-A Speculation Barrier",
+  "enable the SB barrier against speculation",
   (), (), (), ())
 X(Predres, "predres",
-  "enable Armv8.5-A execution and data prediction invalidation instructions",
+  "enable invalidation of what earlier contexts left in the predictors (CFP, DVP, CPP)",
   (), (), (), ())
 X(Ssbs, "ssbs",
-  "enable Speculative Store Bypass Safe bit",
+  "enable control over speculative bypassing of stores (PSTATE.SSBS)",
   (), (), (), ())
 X(Profile, "profile",
-  "enable Statistical Profiling extension",
+  "enable the registers and barrier of the statistical profiling unit",
   (), (), (), ())
 X(Tme, "tme",
-  "enable the Transactional Memory Extension",
+  "enable hardware transactions (TSTART, TCOMMIT, TCANCEL)",
   (), (), (), ())
 X(Pauth, "pauth",
-  "enable Armv8.3-A Pointer Authentication extension",
+  "enable signatures in the unused bits of pointers (PAC and AUT instructions)",
   (), (), (), ())
 X(PauthLR, "pauth-lr",
-  "enable pointer authentication with a PC diversification value",
+  "enable return addresses signed with the address of the signing instruction too",
   (), (), (), ())
 X(Ls64, "ls64",
-  "enable Armv8.7-A LD64B/ST64B Accelerator Extension",
+  "enable loads and stores of 64 bytes as one access (LD64B, ST64B)",
   (), (), (), ())
 X(Wfxt, "wfxt",
-  "enable Armv8.7-A WFET and WFIT instruction",
+  "enable waiting for an event or interrupt with a time limit (WFET, WFIT)",
   (), (), (), ())
 X(Xs, "xs",
-  "enable Armv8.7-A limited-TLB-maintenance instruction",
+  "enable maintenance that need not wait for accesses to slow devices (nXS forms)",
   (), (), (), ())
 X(SmeF64f64, "sme-f64f64",
-  "enable Scalable Matrix Extension (SME) F64F64 instructions",
+  "enable double-precision outer products into ZA",
   ("sme"), (), (), ())
 X(SmeI16i64, "sme-i16i64",
-  "enable Scalable Matrix Extension (SME) I16I64 instructions",
+  "enable products of 16-bit integers summed into 64-bit elements of ZA",
   ("sme"), (), (), ())
 X(Sme2, "sme2",
-  "enable Scalable Matrix Extension 2 (SME2) instructions",
+  "enable the second set of matrix operations, on groups of vectors and the ZT0 table",
   ("sme"), (), (), ())
 X(Sme2p1, "sme2p1",
-  "enable Scalable Matrix Extension 2.1 instructions",
+  "enable version 2.1 of the matrix operations",
   ("sme2"), (), (), ())
 X(SmeB16b16, "sme-b16b16",
-  "enable SME2.1 ZA-targeting non-widening BFloat16 instructions",
+  "enable bfloat16 arithmetic on ZA without widening",
   ("sme2", "sve-b16b16"), (), (), ())
 X(SmeF16f16, "sme-f16f16",
-  "enable SME non-widening Float16 instructions",
+  "enable half-precision arithmetic on ZA without widening",
   ("sme2"), (), (), ())
 X(Mops, "mops",
-  "enable Armv8.8-A memcpy and memset acceleration instructions",
+  "enable memory copies and fills as short instruction sequences (CPYP, SETP)",
   (), (), (), ())
 X(Cssc, "cssc",
-  "enable Common Short Sequence Compression (CSSC) instructions",
+  "enable short integer helpers on general registers (ABS, CNT, CTZ, MIN, MAX)",
   (), (), (), ())
 X(Cmpbr, "cmpbr",
-  "enable Armv9.6-A base compare and branch instructions",
+  "enable comparison and branch in one instruction (CBGT, CBHI and the other conditions)",
   (), (), (), ())
 X(Lse128, "lse128",
-  "enable Armv9.4-A 128-bit Atomic instructions",
+  "enable atomic exchange, set and clear of 128 bits (SWPP, LDSETP, LDCLRP)",
   ("lse"), (), (), ())
 X(D128, "d128",
-  "enable Armv9.4-A 128-bit Page Table Descriptors, System Registers and instructions",
+  "enable translation table entries and system registers of 128 bits",
   ("lse128"), (), (), ())
 X(The, "the",
-  "enable Armv8.9-A Translation Hardening Extension",
+  "enable guarded updates of translation tables (RCW instructions)",
   (), (), (), ())
 X(Gcs, "gcs",
-  "enable Armv9.4-A Guarded Call Stack Extension",
+  "enable a second stack of return addresses that the hardware checks",
   (), (), (), ())
 X(Fp8, "fp8",
-  "enable FP8 instructions",
+  "enable 8-bit floating-point conversions and the FPMR register",
   ("simd"), (), (), ())
 X(Fp8fma, "fp8fma",
-  "enable Armv9.5-A FP8 multiply-add instructions",
+  "enable 8-bit floating-point products added into wider lanes",
   ("fp8"), (), (), ())
 X(SsveFp8fma, "ssve-fp8fma",
-  "enable SVE2 FP8 multiply-add instructions",
+  "enable the widening 8-bit floating-point multiply-add in streaming mode",
   ("sme2", "fp8"), (), (), ())
 X(Faminmax, "faminmax",
-  "enable FAMIN and FAMAX instructions",
+  "enable minimum and maximum by magnitude (FAMIN, FAMAX)",
   ("simd"), (), (), ())
 X(Fp8dot4, "fp8dot4",
-  "enable FP8 4-way dot instructions",
+  "enable sums of four 8-bit floating-point products per 32-bit lane",
   ("fp8"), (), (), ())
 X(SsveFp8dot4, "ssve-fp8dot4",
-  "enable SVE2 FP8 4-way dot product instructions",
+  "enable the four-way 8-bit floating-point dot product in streaming mode",
   ("sme2", "fp8"), (), (), ())
 X(Fp8dot2, "fp8dot2",
-  "enable FP8 2-way dot instructions",
+  "enable sums of two 8-bit floating-point products per 16-bit lane",
   ("fp8"), (), (), ())
 X(SsveFp8dot2, "ssve-fp8dot2",
-  "enable SVE2 FP8 2-way dot product instructions",
+  "enable the two-way 8-bit floating-point dot product in streaming mode",
   ("sme2", "fp8"), (), (), ())
 X(Lut, "lut",
-  "enable Lookup Table instructions",
+  "enable vector table lookups with 2- and 4-bit indices (LUTI2, LUTI4)",
   ("simd"), (), (), ())
 X(SmeLutv2, "sme-lutv2",
-  "enable Scalable Matrix Extension (SME) LUTv2 instructions",
+  "enable byte lookups in ZT0 with 4-bit indices",
   ("sme2"), (), (), ())
 X(SmeF8f16, "sme-f8f16",
-  "enable Scalable Matrix Extension (SME) F8F16 instructions",
+  "enable 8-bit floating-point products summed into half-precision elements of ZA",
   ("sme2", "fp8"), (), (), ())
 X(SmeF8f32, "sme-f8f32",
-  "enable Scalable Matrix Extension (SME) F8F32 instructions",
+  "enable 8-bit floating-point products summed into single-precision elements of ZA",
   ("sme2", "fp8"), (), (), ())
 X(Cpa, "cpa",
-  "enable Armv9.5-A Checked Pointer Arithmetic",
+  "enable pointer arithmetic that catches a carry into the upper address bits",
   (), (), (), ())
 X(Fprcvt, "fprcvt",
-  "enable Armv9.6-A base convert instructions for SIMD&FP scalar register operands of different input and output sizes",
+  "enable scalar conversions inside the vector registers between types of different size",
   ("fp"), (), (), ())
 X(Lsfe, "lsfe",
-  "enable Armv9.6-A base Atomic floating-point in-memory instructions",
+  "enable atomic floating-point updates of memory (LDFADD, LDFMAX, LDFMIN)",
   ("fp"), (), (), ())
 X(F8f32mm, "f8f32mm",
-  "enable Armv9.6-A FP8 to Single-Precision Matrix Multiplication",
+  "enable 8-bit floating-point matrix products summed into single precision",
   ("simd", "fp8"), (), (), ())
 X(F8f16mm, "f8f16mm",
-  "enable Armv9.6-A FP8 to Half-Precision Matrix Multiplication",
+  "enable 8-bit floating-point matrix products summed into half precision",
   ("simd", "fp8"), (), (), ())
 X(Sme2p2, "sme2p2",
-  "enable Armv9.6-A Scalable Matrix Extension 2.2 instructions",
+  "enable version 2.2 of the matrix operations",
   ("sme2p1"), (), (), ())
 X(Sve2p2, "sve2p2",
-  "enable Armv9.6-A Scalable Vector Extension 2.2 instructions",
+  "enable version 2.2 of the scalable vector operations",
   ("sve2p1"), (), (), ())
 X(SveAes2, "sve-aes2",
-  "enable Armv9.6-A SVE multi-vector AES and multi-vector quadword polynomial multiply instructions",
+  "enable AES rounds and carry-less products on groups of scalable vectors",
   (), (), (), ())
 X(SveF16f32mm, "sve-f16f32mm",
-  "enable Armv9.6-A FP16 to FP32 Matrix Multiply instructions",
+  "enable half-precision matrix products summed into single precision, in scalable vectors",
   ("sve"), (), (), ())
 X(SveBfscale, "sve-bfscale",
-  "enable Armv9.6-A SVE BFloat16 scaling instructions",
+  "enable bfloat16 values scaled by powers of two (BFSCALE)",
   (), (), (), ())
 X(SsveAes, "ssve-aes",
-  "enable Armv9.6-A SVE AES support in streaming SVE mode",
+  "enable the scalable AES instructions in streaming mode",
   ("sme2", "sve-aes"), (), (), ())
 X(SsveBitperm, "ssve-bitperm",
-  "enable Armv9.6-A SVE BitPerm support in streaming SVE mode",
+  "enable the scalable bit permutations in streaming mode",
   ("sme2", "sve-bitperm"), (), (), ())
 X(SsveFexpa, "ssve-fexpa",
-  "enable SVE FEXPA instruction in Streaming SVE mode",
+  "enable the FEXPA step of an exponential in streaming mode",
   ("sme2"), (), (), ())
 X(SmeMop4, "sme-mop4",
-  "enable SME Quarter-tile outer product instructions",
+  "enable outer products that each fill a quarter of a tile",
   ("sme2"), (), (), ())
 X(SmeTmop, "sme-tmop",
-  "enable SME Structured sparsity outer product instructions.",
+  "enable outer products of sparse matrices",
   ("sme2"), (), (), ())
 X(Lsui, "lsui",
-  "enable Armv9.6-A unprivileged load/store instructions",
+  "enable loads, stores and atomics with user rights from a privileged level",
   (), (), (), ())
 X(Occmo, "occmo",
-  "enable Armv9.6-A Outer cacheable cache maintenance operations",
+  "enable cache maintenance to the outer cacheable level",
   (), (), (), ())
 X(Pcdphint, "pcdphint",
-  "enable the producer-consumer data placement hints (FEAT_PCDPHINT)",
+  "enable hints about where the consumer of stored data runs (STSHH)",
   (), (), (), ())
 X(Pops, "pops",
-  "enable Armv9.6-A Point Of Physical Storage (PoPS) DC instructions",
+  "enable cache maintenance to the point of physical storage",
   (), (), (), ())
 X(Poe2, "poe2",
-  "enable Stage 1 Permission Overlays Extension 2 instructions",
+  "enable the second form of permission overlays in stage 1 translation",
   (), (), (), ())
 X(Tev, "tev",
-  "enable TIndex Exception-like Vector instructions",
+  "enable handlers entered and left through a TIndex value (TENTER, TEXIT)",
   (), (), (), ())
 X(Tlbid, "tlbid",
-  "enable Armv9.7-A TLBI Domains extension",
+  "enable TLB invalidation within a domain of processors",
   (), (), (), ())
 X(Gcie, "gcie",
-  "enable GICv5 (Generic Interrupt Controller) CPU Interface Extension",
+  "enable the processor interface of the GICv5 interrupt controller",
   (), (), (), ())
 X(Mpamv2, "mpamv2",
-  "enable MPAMv2 system registers",
+  "enable version 2 of memory partitioning and monitoring",
   (), (), (), ())
 X(Lscp, "lscp",
-  "enable Armv9.7-A Load-acquire and store-release pair extension",
+  "enable acquire loads and release stores of register pairs (LDAP, STLP)",
   (), (), (), ())
 X(MopsGo, "mops-go",
-  "enable memset acceleration granule only",
+  "enable memory fills that set only allocation tags (SETGOP)",
   ("mops", "memtag"), (), (), ())
 X(Sve2p3, "sve2p3",
-  "enable Armv9.7-A Scalable Vector Extension 2.3 instructions",
+  "enable version 2.3 of the scalable vector operations",
   ("sve2p2"), (), (), ())
 X(Sme2p3, "sme2p3",
-  "enable Armv9.7-A Scalable Matrix Extension 2.3 instructions",
+  "enable version 2.3 of the matrix operations",
   ("sme2p2"), (), (), ())
 X(F16f32dot, "f16f32dot",
-  "enable Armv9.7-A Advanced SIMD half-precision dot product accumulate to single-precision",
+  "enable sums of two half-precision products per single-precision lane",
   ("simd", "fp16"), (), (), ())
 X(SveB16mm, "sve-b16mm",
-  "enable Armv9.7-A SVE non-widening BFloat16 matrix multiply-accumulate",
+  "enable bfloat16 matrix products without widening, in scalable vectors",
   ("sve"), (), (), ())
 X(Mtetc, "mtetc",
-  "enable Virtual Memory Tagging Extension",
+  "enable the virtual form of memory tagging",
   ("memtag"), (), (), ())
 X(F16f32mm, "f16f32mm",
-  "enable Armv9.7-A Advanced SIMD half-precision matrix multiply-accumulate to single-precision",
+  "enable half-precision matrix products summed into single precision",
   ("simd", "fp16"), (), (), ())
 X(F16mm, "f16mm",
-  "enable Armv9.7-A non-widening half-precision matrix multiply-accumulate",
+  "enable half-precision matrix products without widening",
   ("simd", "fp16"), (), (), ())
 X(Armv8A, "armv8-a",
   "enable the Armv8-A architecture and the extensions it implies",

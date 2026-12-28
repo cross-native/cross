@@ -1586,8 +1586,9 @@ cpu "mips64r5" {
     inherits = ["mips64r2", "isa-release5"];
 }
 
-# Scalar reservations from GCC 16, gcc/config/mips/i6400.md.
-# GCC tunes both generic Release 6 ISA names for I6400.
+# MIPS I6500-F Data Sheet 1.10, tables 3 and 4. The I6500 has the I6400's
+# pipeline. Divisions add two quotient bits per cycle to the five cycles
+# listed for them, as the radix-4 divider works.
 cpu "pipeline-i6400" {
     architecture = "mips";
     issue_width = 2;
@@ -1613,14 +1614,14 @@ cpu "pipeline-i6400" {
     instruction "dmulu" { latency = 4; }
     instruction "dmuh" { latency = 4; }
     instruction "dmuhu" { latency = 4; }
-    instruction "div" { latency = 32; issue = 32; }
-    instruction "divu" { latency = 32; issue = 32; }
-    instruction "mod" { latency = 32; issue = 32; }
-    instruction "modu" { latency = 32; issue = 32; }
-    instruction "ddiv" { latency = 32; issue = 32; }
-    instruction "ddivu" { latency = 32; issue = 32; }
-    instruction "dmod" { latency = 32; issue = 32; }
-    instruction "dmodu" { latency = 32; issue = 32; }
+    instruction "div" { latency = 21; issue = 21; }
+    instruction "divu" { latency = 21; issue = 21; }
+    instruction "mod" { latency = 21; issue = 21; }
+    instruction "modu" { latency = 21; issue = 21; }
+    instruction "ddiv" { latency = 37; issue = 37; }
+    instruction "ddivu" { latency = 37; issue = 37; }
+    instruction "dmod" { latency = 37; issue = 37; }
+    instruction "dmodu" { latency = 37; issue = 37; }
     instruction "add.s" { latency = 4; }
     instruction "add.d" { latency = 4; }
     instruction "sub.s" { latency = 4; }
@@ -1633,10 +1634,10 @@ cpu "pipeline-i6400" {
     instruction "maddf.d" { latency = 8; }
     instruction "msubf.s" { latency = 8; }
     instruction "msubf.d" { latency = 8; }
-    instruction "div.s" { latency = 22; issue = 22; }
-    instruction "sqrt.s" { latency = 22; issue = 22; }
-    instruction "div.d" { latency = 30; issue = 30; }
-    instruction "sqrt.d" { latency = 30; issue = 30; }
+    instruction "div.s" { latency = 17; issue = 17; }
+    instruction "sqrt.s" { latency = 17; issue = 17; }
+    instruction "div.d" { latency = 32; issue = 32; }
+    instruction "sqrt.d" { latency = 32; issue = 32; }
     instruction "cmp.un.s" { latency = 2; }
     instruction "cmp.un.d" { latency = 2; }
     instruction "cmp.eq.s" { latency = 2; }
@@ -1657,8 +1658,6 @@ cpu "pipeline-i6400" {
     instruction "mina.d" { latency = 2; }
     instruction "maxa.s" { latency = 2; }
     instruction "maxa.d" { latency = 2; }
-    instruction "class.s" { latency = 2; }
-    instruction "class.d" { latency = 2; }
 }
 
 cpu "mips32r6" {
@@ -2523,7 +2522,8 @@ cpu "i6500" {
     inherits = "i6400";
 }
 
-# Reservations differing from I6400, from GCC 16, gcc/config/mips/p6600.md.
+# No published latencies: estimates, as GCC tunes for the P6600, where they
+# differ from the I6400's.
 cpu "p6600" {
     architecture = "mips";
     inherits = ["mips64r6", "extension-crc-ginv"];
@@ -2568,6 +2568,8 @@ cpu "p6600" {
     instruction "mthc1" { latency = 7; }
     instruction "dmfc1" { latency = 7; }
     instruction "dmtc1" { latency = 7; }
+    instruction "class.s" { latency = 2; }
+    instruction "class.d" { latency = 2; }
 }
 
 # Other spellings that GCC and GNU as accept.

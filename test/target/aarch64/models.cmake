@@ -182,10 +182,10 @@ run(tune -target aarch64-none-elf -march=armv8-a -mtune=neoverse-v2 --print-cost
 expect(tune "${stdout}" "^cpu: armv8-a  tune: neoverse-v2  issue_width: 6\n")
 run(march -target aarch64-none-elf -march=cortex-a57 --print-costs)
 expect(march "${stdout}" "^cpu: cortex-a57  tune: cortex-a57  issue_width: 3\n")
-expect(a57-udiv "${stdout}" "\nudiv  latency: 35  issue: 1  available: yes\n")
+expect(a57-udiv "${stdout}" "\nudiv  latency: 36  issue: 1  available: yes\n")
 expect(a57-udiv-word "${stdout}" "\nudiv/w  latency: 4-20  issue: 4-20  available: yes\n")
 run(a53-tune -target aarch64-none-elf -march=armv8-a -mtune=cortex-a53 --print-costs)
-expect(a53-udiv "${stdout}" "\nudiv  latency: 16  issue: 1  available: yes\n")
+expect(a53-udiv "${stdout}" "\nudiv  latency: 20  issue: 1  available: yes\n")
 expect(a53-load "${stdout}" "\nldr  latency: 1  issue: 1  available: yes\n")
 set(model "${OUTPUT}/schedule.xm")
 set(a57_schedule [=[schedule = ["alu=1", "shift=2", "rotate=1", "variable=1", "multiply=5", "multiply.issue=3", "fadd=5", "load=4", "load.address=5", "load.store=4", "address.extra=0", "pair.alu=1", "pair.memory=1", "pair.branch=1", "pair.compare=1", "pair.multiply=1"];]=])
@@ -220,15 +220,15 @@ cpu "ambiguous" { architecture = "aarch64"; inherits = ["plain", "cost-cross-a53
 reject(conflict "inherits different values of 'schedule'"
        -target aarch64-none-elf "--model=${model}" -mtune=ambiguous --print-costs)
 run(a72-tune -target aarch64-none-elf -march=armv8-a -mtune=cortex-a72 --print-costs)
-expect(a72-udiv "${stdout}" "\nudiv  latency: 35  issue: 1  available: yes\n")
+expect(a72-udiv "${stdout}" "\nudiv  latency: 36  issue: 1  available: yes\n")
 expect(a72-udiv-word "${stdout}" "\nudiv/w  latency: 4-12  issue: 4-12  available: yes\n")
 
 # Every architecture level and CPU name: its features, issue width, and,
 # for the Cortex-A57 line, the function alignment of its tuning.
 run(cpus -target aarch64-none-elf --print-cpus)
 set(cpus "${stdout}")
-expect(cpus "${cpus}" "(^|\n)cortex-a57  inherits: armv8-a, ext-cortex-a57, pipeline-cortex-a57, cost-gcc-cortexa57, cost-cross-a57  features: armv8-a,crc  issue_width: 3  function_alignment: 16  source: shipped:aarch64[.]xm:[0-9]+\n")
-expect(cpus "${cpus}" "\ncortex-a76  inherits: armv8[.]2-a, ext-cortex-a76, pipeline-neoverse-n1, cost-gcc-cortexa76, cost-arm-divide-5-12-20  features: armv8[.]2-a,dotprod,fp16,rcpc  issue_width: 3  source:")
+expect(cpus "${cpus}" "(^|\n)cortex-a57  inherits: armv8-a, ext-cortex-a57, pipeline-cortex-a57, cost-cortex-a57, cost-cross-a57  features: armv8-a,crc  issue_width: 3  function_alignment: 16  source: shipped:aarch64[.]xm:[0-9]+\n")
+expect(cpus "${cpus}" "\ncortex-a76  inherits: armv8[.]2-a, ext-cortex-a76, pipeline-neoverse-n1, cost-neoverse-n1, cost-arm-divide-5-12-20  features: armv8[.]2-a,dotprod,fp16,rcpc  issue_width: 3  source:")
 file(STRINGS "${CATALOG}" entries REGEX "^[^#]")
 set(listed)
 foreach(entry IN LISTS entries)
