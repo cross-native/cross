@@ -418,7 +418,8 @@ shadow layout names.
 
 The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance),
 [`nds7` and `nds`](targets.md#nintendo-ds), [`3dsx`](targets.md#nintendo-3ds),
-[`z64`](targets.md#nintendo-64), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
+[`z64`](targets.md#nintendo-64), [`psexe`](targets.md#playstation),
+`dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.

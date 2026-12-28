@@ -2789,6 +2789,14 @@ profile "allegrex-o32" {
     abi = "o32";
 }
 
+profile "ps1" {
+    inherits = "mipsel-elf";
+    default_for = [];
+    m.arch = "r3000";
+    m.tune = "r3000";
+    m.soft-float = true;
+}
+
 profile "r3000-o32" {
     inherits = "vr4300-o32";
     m.arch = "r3000";

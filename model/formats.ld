@@ -469,3 +469,19 @@ format z64(timing = 0x80371240, clock = 15, release = 0,
         .p <= 0x800000 ? 0x800000 : .p <= 0x1000000 ? 0x1000000 :
         .p <= 0x2000000 ? 0x2000000 : 0x4000000);
 }
+
+format psexe(stack = __stack_top, gp = _gp) {
+    assert(image.machine == 8 && !image.big_endian && image.bits == 32,
+           "PS-X EXE requires little-endian ELF32 MIPS input");
+    assert(!(image.program.v & 3) && !(image.program.size & 2047) &&
+           !(image.entry & 3) && image.entry >= image.program.v &&
+           image.entry < image.program.v + image.program.size, "invalid PS-X EXE program");
+    assert(image.bss.v >= image.program.v + image.program.size &&
+           !((image.bss.v | image.bss.size) & 3), "invalid PS-X EXE zero range");
+    text("PS-X EXE"); fill(8);
+    u32le(image.entry); u32le(gp); u32le(image.program.v); u32le(image.program.size);
+    fill(8);
+    u32le(image.bss.v); u32le(image.bss.size); u32le(stack); u32le(0);
+    pad(2048);
+    sections(image, "*.program");
+}

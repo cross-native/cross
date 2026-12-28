@@ -968,6 +968,7 @@ Native MIPS by-value record interfaces support records through 8,191 bytes.
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |
 | `mips-elf`, `mipsel-elf` | `mips-unknown-elf`, `mipsel-unknown-elf` | `generic` | `x32` |
+| `ps1` | `mipsel-unknown-elf` | `r3000` (MIPS I), `-msoft-float` | `x32` |
 | `r3000-o32` | `mips-unknown-elf` | `r3000` (MIPS I) | `o32` |
 | `r6000-eabi` | `mips-unknown-elf` | `r6000` (MIPS II) | `eabi32` |
 | `vr4300-o32` | `mips-unknown-elf` | `vr4300` (MIPS III) | `o32` |
@@ -1810,6 +1811,57 @@ version = 1)` sets a space-padded 20-byte title, four-byte game code
 (including region) and version byte. The other parameters are `timing`
 (the PI bus word), `clock` and `release`. The two checksum words cover
 the full 1 MiB copied by IPL3.
+
+### PlayStation
+
+Use `-mprofile=ps1` for little-endian R3000 code with software floating
+point and the `x32` ABI. The registry includes generic COP2 transfers.
+There are no named Geometry Transformation Engine (GTE) registers or
+geometry commands such as RTPS and NCLIP.
+
+Save this as `start.s`. A PS-X EXE loader sets the stack and global
+pointer and can clear the zero range from the header. This entry also
+sets both registers and clears that range for loaders that only copy
+the program and jump. It calls `global u32 run()`.
+
+```text
+        .section .init,"ax",@progbits
+        .set noreorder
+        .globl _start
+_start:
+        lui     $sp,%hi(__stack_top)
+        addiu   $sp,$sp,%lo(__stack_top)
+        lui     $gp,%hi(_gp)
+        addiu   $gp,$gp,%lo(_gp)
+        lui     $8,%hi(__bss_start)
+        addiu   $8,$8,%lo(__bss_start)
+        lui     $9,%hi(__bss_end)
+        addiu   $9,$9,%lo(__bss_end)
+        beq     $8,$9,2f
+        nop
+1:      sw      $zero,0($8)
+        addiu   $8,$8,4
+        bne     $8,$9,1b
+        nop
+2:      jal     run
+        nop
+3:      b       3b
+        nop
+```
+
+```sh
+as -mprofile=ps1 start.s -o start.o
+cc -mprofile=ps1 -O2 -c main.x -o main.o
+ld --oformat=psexe start.o main.o -o app.exe
+```
+
+The 2,048-byte header precedes one contiguous RAM image. The default
+`model/psexe.ld` starts it at `0x80010000`, rounds its size up to a
+whole number of 2,048-byte sectors and puts BSS just above it. Leave
+room for the stack below `0x801fff00`. When changing the layout, keep
+`__stack_top` and `_gp` in agreement with the format's `stack` and
+`gp` parameters. The file is for an executable loader. It contains
+no disc file system.
 
 ## AArch64
 
