@@ -205,6 +205,15 @@ struct Link::OutputState {
         if (algorithm.name == "sum32") {
             return Value{std::accumulate(data.begin(), data.end(), std::uint32_t{})};
         }
+        if (algorithm.name == "crc16_modbus") {
+            std::uint32_t crc = 0xffff;
+            for (const auto byte : data) {
+                crc ^= byte;
+                for (int bit = 0; bit < 8; ++bit)
+                    crc = (crc >> 1) ^ ((crc & 1) ? 0xa001 : 0);
+            }
+            return Value{crc};
+        }
         if (algorithm.name == "crc32") return Value{crc32(data)};
         if (algorithm.name == "n64_6102") {
             if (data.size() != 0x100000 || lo->value % 4 != 0)

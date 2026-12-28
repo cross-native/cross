@@ -262,7 +262,8 @@ output cartridge {
   `sections` statement appends its own range at the next byte.
 - `checksum(ALGORITHM, BEGIN, END)` in an integer field computes over
   the half-open range of file offsets `[BEGIN, END)`. Algorithms are
-  `sum32` (byte sum modulo 2^32), `crc32` (CRC-32/ISO-HDLC as used by
+  `sum32` (byte sum modulo 2^32), `crc16_modbus` (reflected polynomial
+  `0xa001`, initial value `0xffff`, no final XOR), `crc32` (CRC-32/ISO-HDLC as used by
   ZIP), and `n64_6102` (CIC-6102 over a word-aligned 1 MiB range of
   big-endian words, with CRC1 in the upper 32 bits and CRC2 in the lower
   32). Use `u64be` for the adjacent N64 fields. Integer fields without
@@ -374,7 +375,8 @@ including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
 shadow layout names.
 
-The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
+The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance),
+[`nds7` and `nds`](targets.md#nintendo-ds), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.

@@ -387,3 +387,15 @@ profile "gba" {
     abi = "x";
     m.thumb = true;
 }
+
+profile "nds7" {
+    inherits = "arm-eabi";
+    default_for = [];
+    abi = "x";
+}
+
+profile "nds9" {
+    inherits = "armv5te-eabi";
+    default_for = [];
+    abi = "x";
+}

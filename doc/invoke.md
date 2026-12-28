@@ -1356,7 +1356,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
-| `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `dol` or `rpx`. |
+| `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `dol` or `rpx`. |
 | `-Ttext=ADDR`, `-Tdata=ADDR`, `-Tbss=ADDR`, `--Ttext`, `--Tdata`, `--Tbss` | Place the named section at a hexadecimal address. |
 | `--section-start=NAME=ADDR` | Set the hexadecimal address of output section NAME. |
 | `--gc-sections`, `--no-gc-sections` | Discard unreachable sections or keep them (default). With `-r`, give a defined root with `-e` or `-u` or use `--gc-keep-exported`. |
@@ -1382,6 +1382,8 @@ sections add no bytes. [GameCube and Wii](targets.md#gamecube-and-wii)
 use `dol` with the embedded `model/dol.ld` or a `-T` image marked
 `[[format(dol)]]`. [Wii U](#rpx-output) uses `rpx` with `model/rpx.ld`.
 For [Game Boy Advance](targets.md#game-boy-advance) use `gba` with `model/gba.ld`.
+For [Nintendo DS](targets.md#nintendo-ds) use `nds7` and `nds` with
+`model/nds7.ld` and `model/nds.ld`, respectively.
 
 ### Shared library options
 

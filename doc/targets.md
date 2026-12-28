@@ -75,6 +75,8 @@ Position-independent code and thread-local storage are unavailable.
 | `armv7-eabi` | `armv7-none-eabi` | `cortex-a9` with VFPv3-D16 | `aapcs` |
 | `armv7-linux` | `armv7-unknown-linux-gnueabihf` | `cortex-a9` with VFPv3-D16 | `aapcs_vfp` |
 | `gba` | `arm-none-eabi` | `arm7tdmi` (T16) | `x` |
+| `nds7` | `arm-none-eabi` | `arm7tdmi` | `x` |
+| `nds9` | `armv5te-none-eabi` | `arm946e-s` | `x` |
 
 ### ARM options
 
@@ -261,6 +263,83 @@ skip the BIOS check.
         .section .gba.logo,"a",%progbits
         .incbin "logo.bin"
 ```
+
+### Nintendo DS
+
+The ARM7 and ARM9 programs have separate links. Both profiles select
+A32 and software floating point. Use `-mthumb` for T16 units. The first
+link writes a raw ARM7 binary that starts at `0x03800000` in private
+RAM. Its first instruction must be the entry. The second link includes
+that binary in `.nds.arm7` and writes a direct-boot image.
+
+Save this entry as `start.s`. It calls a separate `global u32 run()`
+in each program. It assumes privileged entry with interrupts, caches
+and the protection unit off. On ARM9 it enables a 32 MiB mapping of
+the 32 KiB instruction RAM, uses the mirror at `0x01000000` and puts
+16 KiB of data RAM at `0x03000000`. Use `.itcm` for functions and
+`.dtcm` for data. Both start in the ARM9 load block in main RAM.
+Leave stack space below `__stack_top` after the last data in DTCM on
+ARM9 and after BSS on ARM7.
+
+```text
+        .section .init,"ax",%progbits
+        .arm
+        .global _start
+_start:
+        .ifdef ARM9
+        ldr r0, =0x0300000a
+        mcr p15, 0, r0, c9, c1, 0
+        mov r0, #0x20
+        mcr p15, 0, r0, c9, c1, 1
+        mrc p15, 0, r0, c1, c0, 0
+        bic r0, r0, #0xa0000
+        orr r0, r0, #0x50000
+        mcr p15, 0, r0, c1, c0, 0
+        ldr r0, =__itcm_load
+        ldr r1, =__itcm_start
+        ldr r2, =__itcm_end
+        bl copy
+        ldr r0, =__dtcm_load
+        ldr r1, =__dtcm_start
+        ldr r2, =__dtcm_end
+        bl copy
+        .endif
+        ldr sp, =__stack_top
+        ldr r1, =__bss_start
+        ldr r2, =__bss_end
+        mov r3, #0
+zero:   cmp r1, r2
+        strlo r3, [r1], #4
+        blo zero
+        bl run
+halt:   b halt
+        .ifdef ARM9
+copy:   cmp r1, r2
+        ldrlo r3, [r0], #4
+        strlo r3, [r1], #4
+        blo copy
+        bx lr
+        .ltorg
+        .section .nds.arm7,"a",%progbits
+        .incbin "arm7.bin"
+        .endif
+```
+
+```sh
+as -mprofile=nds7 start.s -o start7.o
+cc -mprofile=nds7 -O2 -c sound.x -o sound.o
+ld --oformat=nds7 start7.o sound.o -o arm7.bin
+printf '.set ARM9, 1\n.include "start.s"\n' > start9.s
+as -mprofile=nds9 start9.s -o start9.o
+cc -mprofile=nds9 -O2 -c main.x -o main.o
+ld --oformat=nds start9.o main.o -o app.nds
+```
+
+A homebrew loader can copy the two blocks to the header's RAM addresses
+and jump to their entries. The ARM9 block starts at file offset `0x200`,
+before the retail secure area. There is no encrypted area, boot logo,
+banner or file system. Use direct boot in melonDS. Loaders requiring a
+retail cartridge header or secure area cannot boot this image.
 
 ## Object formats
 

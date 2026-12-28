@@ -337,3 +337,34 @@ format gba() {
         contents();
     }
 }
+
+format nds7() {
+    assert(image.machine == 40, "DS requires ARM input");
+    assert(image.entry == 0x03800000 && image.program.size, "DS ARM7 entry must be at 0x03800000");
+    sections(image);
+}
+
+format nds() {
+    assert(image.machine == 40, "DS requires ARM input");
+    assert(image.arm7.size && !(image.arm7.size & 3) && image.arm7.size <= 0xfd80,
+           "expected a word-aligned ARM7 program in .nds.arm7");
+    assert(image.entry >= image.program.v && image.entry < image.program.v + image.program.size &&
+           !(image.entry & 3), "DS ARM9 entry must be an A32 address in the program");
+
+    text("CROSS"); pad(12); text("####00");
+    pad(0x14); u8(capacity);
+    pad(0x20);
+    u32le(file9); u32le(image.entry); u32le(image.program.v); u32le(end9 - file9);
+    u32le(file7); u32le(image.arm7.v); u32le(image.arm7.v); u32le(image.arm7.size);
+    pad(0x80); u32le(end7); u32le(file9);
+    pad(0x15c);
+    u16le(checksum(crc16_modbus, 0xc0, 0x15c));
+    u16le(checksum(crc16_modbus, 0, 0x15e));
+    pad(0x200);
+    mark(file9); sections(image, "*.program", "*.itcm", "*.dtcm"); mark(end9);
+    pad(align(.p, 512));
+    mark(file7); sections(image, "*.arm7"); mark(end7);
+    mark(capacity, end7 <= 0x20000 ? 0 : end7 <= 0x40000 ? 1 : end7 <= 0x80000 ? 2 :
+                   end7 <= 0x100000 ? 3 : end7 <= 0x200000 ? 4 : end7 <= 0x400000 ? 5 : 6);
+    pad(0x20000 << capacity, 255);
+}
