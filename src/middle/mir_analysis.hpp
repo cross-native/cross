@@ -344,6 +344,10 @@ public:
     [[nodiscard]] bool captured(SlotId slot, ValueId point) const {
         return captured(slot.value, point);
     }
+    // Whether an argument or an earlier capture may expose this local
+    // to the call, independently of the bytes the callee reads or writes.
+    [[nodiscard]] bool call_may_reach(const ManagedValue& call,
+                                      const MemoryAccess& access) const;
     // Whether `call` may write a byte of `access`.
     [[nodiscard]] bool call_may_write(const ManagedValue& call,
                                       const MemoryAccess& access) const;

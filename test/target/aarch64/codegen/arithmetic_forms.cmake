@@ -6,7 +6,8 @@ file(MAKE_DIRECTORY "${OUTPUT}")
 foreach(name join_fields packed_arithmetic record_frame)
     set(dump)
     if(name STREQUAL record_frame)
-        set(dump --print-machine-after=final)
+        # Without call summaries the result of a call is copied into its record.
+        set(dump --print-machine-after=final -fno-ipa-modref)
     endif()
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -ffp-contract=off
                     -fno-eval-calls -fcheck-machine-writes ${dump} -S "${CMAKE_CURRENT_LIST_DIR}/${name}.x"

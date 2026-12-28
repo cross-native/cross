@@ -625,6 +625,7 @@ struct ObjectOffset {
 class FitCache;
 struct FitCacheVerificationFailure { hir::FunctionId function; };
 
+struct GroupEffects;
 struct ManagedModule {
     [[nodiscard]] bool owns(hir::FunctionId id) const {
         return definitions.contains(id.value);
@@ -639,6 +640,8 @@ struct ManagedModule {
     std::unordered_set<std::uint32_t> object_definitions;
     // The counts of -fprofile-sample-use, which sample_block_counts reads.
     std::shared_ptr<const sample::Profile> sample_profile;
+    // Keep the capture summaries until record results have homes.
+    std::shared_ptr<const GroupEffects> record_effects;
     std::vector<sample::ProbeFunction> probe_functions;
     // The fingerprints of each function's probes, by probe ID less one.
     std::vector<std::vector<std::uint32_t>> probe_fingerprints;

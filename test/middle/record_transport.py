@@ -26,7 +26,7 @@ def matching(pattern, *flags):
     text = subprocess.check_output([cc, "-S", "-O2", *FLAGS[arch], *flags, source, "-o", "-"], text=True)
     found, name = set(), None
     for line in text.splitlines():
-        if label := re.match(r"([a-z]\w*):", line):
+        if label := re.match(r"([a-z_]\w*):", line):
             name = label[1]
         elif re.search(pattern, line):
             found.add(name)
@@ -45,3 +45,9 @@ assert KEPT & framed("-fno-tree-sra")
 if arch != "mips":
     jumps = matching(r"\t(?:jmp\t|b )_*scale(?:@PLT)?$")
     assert {"pass_on", "pass_twice"} <= jumps, jumps
+
+# A later borrow cannot reach the next producer. Without capture
+# summaries the compiler must keep the temporary across that loop.
+if arch in {"x86_64", "aarch64"}:
+    assert "borrowed_result" not in framed()
+    assert "borrowed_result" in framed("-fno-ipa-modref")

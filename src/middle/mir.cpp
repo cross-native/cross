@@ -42692,6 +42692,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     }
     if (!options.tree_dce)
         for (auto& function : module.functions) compact_managed_values(function);
+    module.record_effects = group_effects && options.tree_sra
+        ? std::make_shared<GroupEffects>(std::move(group_effects_table)) : nullptr;
 }
 
 void optimize(ManagedModule& module, hir::Module& hir_context,

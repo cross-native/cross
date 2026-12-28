@@ -1355,6 +1355,12 @@ bool AccessAnalysis::call_may_read(const ManagedValue& call,
              !captured(at.id, call.id)))
             return call_accesses(call, access, false, true);
     }
+    return call_may_reach(call, access);
+}
+
+bool AccessAnalysis::call_may_reach(const ManagedValue& call,
+                                    const MemoryAccess& access) const {
+    const auto& at = access.address;
     if (at.base != MemoryAddress::Base::Slot || captured(at.id, call.id)) return true;
     const auto root = [&](SlotId slot) { return storage_.empty() ? slot.value : storage_[slot.value]; };
     if (call.slot && root(*call.slot) == at.id) return true;

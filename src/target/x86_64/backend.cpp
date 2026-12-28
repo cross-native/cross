@@ -424,7 +424,7 @@ public:
                 boundaries = lower_register_record_values(function, hir_module, dynamic_plans,
                                                             subtarget, options, diagnostics, returns) || boundaries;
                 boundaries = mir::lower_record_boundaries(function, hir_module, target,
-                                                          reads) ||
+                                                          managed_module.record_effects.get(), reads) ||
                              boundaries;
                 boundaries = lower_register_record_arguments(function, hir_module, subtarget,
                                                              options, diagnostics) || boundaries;

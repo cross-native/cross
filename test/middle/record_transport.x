@@ -85,6 +85,78 @@ struct large { u64 v[6]; };
     return a;
 }
 
+// A hidden result cannot be shared with any address the producer can
+// reach. Read the old first word after filling the new record.
+static const u64 *remembered;
+
+[[noinline]] static void remember(const u64 *p) { remembered = p; }
+[[noinline]] static u64 observe(const u64 *p) { return *p; }
+
+[[noinline]] static struct large fresh(u64 x) {
+    return (struct large){ { x, x + 1, x + 2, x + 3, x + 4, x + 5 } };
+}
+
+[[noinline]] static struct large through_argument(u64 x, const u64 *old) {
+    struct large r = fresh(x);
+    r.v[5] = observe(old);
+    return r;
+}
+
+[[noinline]] static struct large through_saved(u64 x) {
+    struct large r = fresh(x);
+    r.v[5] = observe(remembered);
+    return r;
+}
+
+[[noinline]] static struct large through_cell(inout u64 old) {
+    struct large r = fresh(71);
+    r.v[5] = old;
+    old = 99;
+    return r;
+}
+
+// Only the call after the producer sees the local. The next iteration
+// is safe too since observe does not retain the address.
+[[noinline]] global u64 borrowed_result(u64 n) {
+    u64 sum = 0;
+    for (u64 i = 0; i < n; ++i) {
+        struct large r = fresh(i);
+        sum += observe(&r.v[1]);
+    }
+    return sum;
+}
+
+[[noinline]] static u64 reuse_result(u64 n) {
+    u64 first = 3;
+    remember(&first);
+    struct large r;
+    u64 sum = 0;
+    for (u64 i = 0; i < n; ++i) {
+        r = through_saved(10 + i);
+        sum += r.v[5];
+        remember(&r.v[0]);
+    }
+    return sum;
+}
+
+[[noinline]] static u64 overlapping_result(u32 choose_old) {
+    struct large r = fresh(21);
+    const u64 another = 58;
+    const u64 *p = choose_old ? &r.v[0] : &another;
+    r = through_argument(41, p);
+    return r.v[5];
+}
+
+// Lowering a by-value argument to a memory read must not turn it
+// into an alias of the newly selected result slot.
+[[noinline]] static u64 copied_argument(u32 same_slot) {
+    struct large r = fresh(17);
+    struct large other = fresh(23);
+    const struct large *p = same_slot ? &r : &other;
+    r = bump(*p, 3);
+    return observe(&r.v[0]) + r.v[5];
+}
+
 global i32 test_entry() {
     struct quad q = { 1, 2, 3, 4 }, r[2];
     memory_quad(&q, &q, 2);
@@ -112,6 +184,14 @@ global i32 test_entry() {
     if (r[0].x != 9 || r[0].w != 6 || r[1].x != 2 || r[1].w != 8) return 10;
     if (choose(p, &o, 0).a != 5 || choose(p, &o, 1).a != 6 || choose(p, &o, 2).b != 5) return 11;
     if (changing(q, 2, r).y != 2 || r[0].y != 8 || r[1].y != 4 || r[1].w != 16) return 12;
+    if (borrowed_result(4) != 10) return 13;
+    if (overlapping_result(0) != 58 || overlapping_result(1) != 21) return 14;
+    if (reuse_result(3) != 24) return 15;
+    n = through_argument(38, &n.v[0]);
+    if (n.v[5] != 1) return 16;
+    n = through_cell(n.v[0]);
+    if (n.v[0] != 71 || n.v[5] != 38) return 17;
+    if (copied_argument(0) != 54 || copied_argument(1) != 42) return 18;
     return 0;
 }
 

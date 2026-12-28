@@ -424,6 +424,9 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
                 changed = true;
             }
         }
+        if (managed.record_effects)
+            changed = mir::deliver_borrowed_results(function, module, subtarget.target(),
+                                                     *managed.record_effects) || changed;
         changed = mir::lower_record_parameter_storage(function, module, subtarget, options,
                                                       classify, bank) || changed;
         changed = mir::pack_records(function, module, subtarget, options, returns) || changed;

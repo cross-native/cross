@@ -468,8 +468,12 @@ bool lower_record_parameter_storage(ManagedFunction& function, hir::Module& modu
 // ManagedValue::slot on a call, ManagedTerminator::in_memory,
 // ManagedSlot::result).
 bool lower_record_boundaries(ManagedFunction& function, hir::Module& module,
-                             const TargetInfo& target,
+                             const TargetInfo& target, const GroupEffects* effects,
                              const RecordArgumentFilter& reads = {});
+// Selectors that transport other records themselves can still deliver
+// a hidden result straight into a local borrowed by a later call.
+bool deliver_borrowed_results(ManagedFunction& function, hir::Module& module,
+                              const TargetInfo& target, const GroupEffects& effects);
 
 // Value replacements collected by one sweep and applied to every use at once,
 // instead of rescanning the function per replaced value. Chains resolve to

@@ -1601,7 +1601,9 @@ void FunctionSelector::create_registers() {
         const bool memory_vector = type.kind == hir::Type::Kind::Vector && !type.scalable &&
             target_.select_vector && !target_.select_vector(subtarget_, type_bits(hir_, *type.element),
                                                             type.lanes, is_floating(hir_, *type.element));
-        if (memory_vector || is_aggregate(hir_, item.type)) {
+        if (item.kind == mir::ValueKind::Call && item.slot) {
+            aggregates_.emplace(item.id.value, machine::StackSlotId{item.slot->value});
+        } else if (memory_vector || is_aggregate(hir_, item.type)) {
             aggregates_.emplace(item.id.value,
                                 temporary_slot(aggregate_bytes(item.type), std::max(facts_.stack_alignment, aggregate_alignment(item.type)),
                                                "$aggregate." + std::to_string(item.id.value), item.location));

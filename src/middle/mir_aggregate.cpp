@@ -2097,7 +2097,7 @@ public:
         return run();
     }
 
-    bool run() {
+    bool run(const GroupEffects* effects = nullptr, bool borrowed_only = false) {
         const auto& entity = module_.function(function_.source);
         if (entity.naked || hir::manual_interface(entity)) return false;
         const UseLists uses(function_);
@@ -2111,7 +2111,11 @@ public:
                 module_.function(*value.callee).returns_twice())
                 returns_twice_ = true;
         }
-        if (!parameters_only_) deliver_results(uses, analysis);
+        if (!parameters_only_) deliver_results(uses, analysis, effects, borrowed_only);
+        if (borrowed_only) {
+            if (changed_) remove_effectful_values(function_, removed_);
+            return changed_;
+        }
         read_arguments(uses, analysis);
         read_returns(uses, analysis);
         if (!parameters_only_) place_result(analysis);
@@ -2298,7 +2302,9 @@ private:
     // the call delivers its record into the slot, so that a hidden result
     // pointer addresses the slot itself. `return f();` is planned for the
     // result object.
-    void deliver_results(const UseLists& uses, const AccessAnalysis& analysis) {
+    void deliver_results(const UseLists& uses, const AccessAnalysis& analysis,
+                         const GroupEffects* effects, bool borrowed_only) {
+        std::optional<AccessAnalysis> captures;
         for (const auto& block : function_.blocks) {
             for (std::size_t position = 0; position < block.values.size(); ++position) {
                 const auto id = block.values[position];
@@ -2308,7 +2314,7 @@ private:
                 if (list.size() != 1) continue;
                 const auto& use = list.front();
                 if (use.kind == UseKind::Terminator) {
-                    if (block.terminator.kind != TerminatorKind::Return ||
+                    if (borrowed_only || block.terminator.kind != TerminatorKind::Return ||
                         use.block != block.id ||
                         !same_record(call.type, function_.result_type) ||
                         !std::all_of(block.values.begin() + static_cast<std::ptrdiff_t>(position) + 1,
@@ -2328,8 +2334,19 @@ private:
                     continue;
                 const auto& slot = function_.slots[store.slot->value];
                 if (slot.is_volatile || slot.physical_location || slot.live_on_return ||
-                    !same_record(slot.type, call.type) || analysis.addressed(slot.id))
+                    !same_record(slot.type, call.type))
                     continue;
+                if (analysis.addressed(slot.id)) {
+                    // A later borrow need not expose the destination to
+                    // the producer. Check all arguments, even read-only
+                    // ones, and captures reaching this trip of the loop.
+                    if (!effects || slot.source_parameter || slot.result || slot.provides_storage ||
+                        slot.rounded_alignment || slot.variadic_binding || !function_.labels.empty() ||
+                        store.partial_update_read || store.copy_out_read) continue;
+                    if (!captures) captures.emplace(function_, module_, target_, effects);
+                    const auto access = captures->access(store);
+                    if (!access || captures->call_may_reach(call, *access)) continue;
+                } else if (borrowed_only) continue;
                 function_.values[id.value].slot = slot.id;
                 removed_.insert(store.id.value);
                 changed_ = true;
@@ -2364,9 +2381,16 @@ private:
                         }) > 1) continue;
                     const auto load = function_.values[found->load.value];
                     const auto at = *positions_[found->load.value];
-                    // A call's result slot is no argument it reads.
+                    // An argument cannot be read in place from the
+                    // result slot, including through a borrowed pointer.
+                    if (const auto dest = function_.values[id.value].slot) {
+                        if (load.slot == dest) continue;
+                        if (analysis.addressed(*dest)) {
+                            const auto access = analysis.access(load);
+                            if (!access || analysis.may_touch(*dest, *access)) continue;
+                        }
+                    }
                     if (at.block != block.id || at.index >= position ||
-                        (load.slot && load.slot == function_.values[id.value].slot) ||
                         !consumed_by(*found, uses, [&](const ValueUse& use) {
                             return use.user == id;
                         }) ||
@@ -5269,8 +5293,18 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
 }
 
 bool lower_record_boundaries(ManagedFunction& function, hir::Module& module,
-                             const TargetInfo& target, const RecordArgumentFilter& reads) {
-    return RecordBoundaries(function, module, target, reads).run();
+                             const TargetInfo& target, const GroupEffects* effects,
+                             const RecordArgumentFilter& reads) {
+    return RecordBoundaries(function, module, target, reads).run(effects);
+}
+
+bool deliver_borrowed_results(ManagedFunction& function, hir::Module& module,
+                              const TargetInfo& target, const GroupEffects& effects) {
+    if (std::ranges::none_of(function.slots, &ManagedSlot::address_taken) ||
+        std::ranges::none_of(function.values, [&](const ManagedValue& v) {
+            return v.kind == ValueKind::Call && copied_record(module, v.type);
+        })) return false;
+    return RecordBoundaries(function, module, target, {}).run(&effects, true);
 }
 
 } // namespace cross::mir
