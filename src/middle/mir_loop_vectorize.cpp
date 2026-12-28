@@ -1858,8 +1858,10 @@ struct Map {
             if (uses.definition_block(s.access) != exits.front().block) {
                 // A scalar word plan can keep the second test behind
                 // the first. Never speculate its first active read.
-                if (target.target().cost_model.packed_mask_bits || exits.size() != 2 ||
-                    streams.size() != 2 || j != 1 ||
+                // A target can register a mask operation even when
+                // this CPU has no vector registers.
+                if ((target.target().cost_model.packed_mask_bits && !target.vector_widths().empty()) ||
+                    exits.size() != 2 || streams.size() != 2 || j != 1 ||
                     uses.definition_block(s.access) != exits[1].block) return sequential_only();
                 deferred_read = true;
             }
