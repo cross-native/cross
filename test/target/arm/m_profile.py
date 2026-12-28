@@ -88,6 +88,11 @@ for triple, cpu, arch in [(m0, "cortex-m0", "armv6-m"), (m3, "cortex-m3", "armv7
         lines.append((2, "mov r8,r8"))
     check_forms(triple, cpu, arch, lines, "fpv4-sp-d16" if triple == m4f else None)
 
+for unit, precision, regs in [("fpv5-sp-d16", "f32", "s0,s1,s2"), ("fpv5-d16", "f64", "d0,d1,d2")]:
+    lines = [(4, f"{op}.{precision} {regs}") for op in ("vadd", "vsub", "vmul", "vdiv", "vfma", "vfnma")]
+    lines += [(4, "vmov r0,r1,d4"), (4, "vmov d7,r2,r3")]
+    check_forms(m4f, "cortex-m7", "armv7e-m", lines, unit)
+
 illegal = [".arm", ".code 32", "blx label", "ldrexd r0,r1,[r2]", "setend be", "mrs r0,cpsr"]
 dsp = ["umaal r0,r1,r2,r3", "sadd16 r0,r1,r2", "smlad r0,r1,r2,r3", "uxtab r1,r2,r3", "msr apsr_g,r0"]
 for triple, more in [(m0, dsp + ["it eq\nmoveq r0,r1", "cbz r0,label", "clz r0,r1", "umull r1,r2,r3,r4",
