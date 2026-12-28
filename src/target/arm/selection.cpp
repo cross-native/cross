@@ -1074,7 +1074,10 @@ private:
             return;
         case B::ShiftLeft: case B::ShiftRightLogical: case B::ShiftRightArithmetic:
             if (op != B::ShiftLeft) a = promoted(left, op == B::ShiftRightArithmetic);
-            if (imm) shift(op, to, a, n);
+            // A guarded count can become constant even on a path whose
+            // result is discarded (e.g. software float-to-integer below
+            // one). Preserve a register shift for unencodable counts.
+            if (imm && n <= (op == B::ShiftLeft ? 31U : 32U)) shift(op, to, a, n);
             else define(shift_op(op), to, {a, b});
             return;
         case B::RotateLeft: case B::RotateRight:

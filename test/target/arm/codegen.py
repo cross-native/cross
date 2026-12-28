@@ -38,6 +38,19 @@ def check(target, cpu, path, level, extra=()):
         assert (work / "debug.bin").read_bytes() == (work / "plain.bin").read_bytes()
 
 
+# A discarded shift from a guarded conversion may see a constant count
+# outside the immediate range, before simplification removes that path.
+guarded_shift = work / "guarded_shift.x"
+guarded_shift.write_text("""
+global u32 guard(u32 x) {
+    u32 n = 158;
+    return n < 32 ? x >> n : 0;
+}
+""")
+run(cc, "-target", "arm-none-eabi", "-O1", "-fno-tree-ccp", "-c", guarded_shift,
+    "-o", work / "guarded_shift.o")
+
+
 for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11mpcore"), ("armv7", "cortex-a9")]:
     for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
         check(target, cpu, source / "integer.x", level)
