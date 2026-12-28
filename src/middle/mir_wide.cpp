@@ -861,12 +861,22 @@ private:
                high.operands[0] == x.low && is_constant(high.operands[1], UInt128{half_bits_ - 1});
     }
 
+    bool signed_high_product() const {
+        constexpr auto op = CostedIntegerOperation::MultiplyHigh;
+        if (subtarget_.integer_operation_cost(op, {half_bits_, true, {}, true})) return true;
+        // A word product synthesized by the selector can incorporate the
+        // sign for free. Wider products are themselves split by this pass.
+        if (half_bits_ != 32) return false;
+        const auto cost = subtarget_.integer_operation_cost(op, {half_bits_, true});
+        const auto other = subtarget_.integer_operation_cost(op, {half_bits_, false});
+        return cost && other && *cost <= *other;
+    }
+
     Pair product(Pair a, Pair b) {
         const auto low = binary(BinaryOperation::Multiply, half_, a.low, b.low);
         // If both high words only repeat the sign, the signed high product
         // includes both cross terms. Keep the low product unsigned.
-        if (sign_extended(a) && sign_extended(b) &&
-            subtarget_.integer_operation_cost(CostedIntegerOperation::MultiplyHigh, {half_bits_, true, {}, true}))
+        if (sign_extended(a) && sign_extended(b) && signed_high_product())
             return {low, binary(BinaryOperation::SignedMultiplyHigh, half_, a.low, b.low)};
         const auto carry = multiply_high(a.low, b.low);
         const auto low_high = binary(BinaryOperation::Multiply, half_, a.low, b.high);

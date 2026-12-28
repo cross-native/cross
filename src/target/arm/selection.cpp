@@ -996,17 +996,22 @@ private:
         // then the other to the low half of that sum. Neither can wrap.
         const auto xl = extend(x, 16, false);
         const auto yl = extend(y, 16, false);
-        const auto high = [&](Register v) { return compute(Op::Lsr, 32, {v}, {16}); };
+        // On M0, take the upper halves with their sign. Each cross
+        // product lies between -32768*65535 and 32767*65535, so adding
+        // an unsigned half still fits a signed word. Only ll is unsigned.
+        const bool signed_halves = sign && subtarget_.has_feature("v6-m");
+        const auto high = [&](Register v) { return compute(signed_halves ? Op::Asr : Op::Lsr, 32, {v}, {16}); };
         const auto xh = high(x), yh = high(y);
         const auto ll = compute(Op::Mul, 32, {xl, yl});
         const auto hl = compute(Op::Mul, 32, {xh, yl});
-        const auto mid = compute(Op::Add, 32, {hl, high(ll)});
+        const auto carry = compute(Op::Lsr, 32, {ll}, {16});
+        const auto mid = compute(Op::Add, 32, {hl, carry});
         const auto lh = compute(Op::Mul, 32, {xl, yh});
         const auto sum = compute(Op::Add, 32, {lh, extend(mid, 16, false)});
         const auto hh = compute(Op::Mul, 32, {xh, yh});
         const auto top = compute(Op::Add, 32, {hh, high(mid)});
         auto result = compute(Op::Add, 32, {top, high(sum)});
-        if (sign) {
+        if (sign && !signed_halves) {
             for (auto [a, b] : {std::pair{x, y}, std::pair{y, x}}) {
                 const auto mask = compute(Op::Asr, 32, {a}, {31});
                 const auto correction = compute(Op::And, 32, {b, mask});

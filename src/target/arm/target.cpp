@@ -84,7 +84,7 @@ std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedInt
         if (query.native_only) return {};
         // Four halfword products plus their shifts and carries.
         std::vector<InstructionCostId> path(4, cost("mul"));
-        path.resize(query.is_signed ? 24 : 18, cost("add"));
+        path.resize(query.is_signed && !cpu.has_feature("v6-m") ? 24 : 18, cost("add"));
         return path;
     }
     switch (op) {

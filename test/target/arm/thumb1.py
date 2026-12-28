@@ -118,3 +118,22 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
         atom = work / "atom.x"
         atom.write_text("[[atomic]] global u32 x; global u32 read() { return x; }\n")
         reject(atom, "atomic operations in Thumb-1")
+
+# On ARMv6-M there is no other state in which to issue SMULL. Test
+# extrema of the signed upper halves and carry from both cross products.
+arch, cpu = "armv6-m", "cortex-m0"
+target = ("-target", "thumbv6m-none-eabi")
+(work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
+run(assembler, *target, work / "start.s", "-o", work / "start.o")
+values = [-2147483648, -2147418113, -65537, -1, 0, 65535, 65536, 2147483647]
+cases = "".join(f"if (product((i32){a}i64, (i32){b}i64) != {a*b}i64) return 1;\n"
+                for a in values for b in values)
+signed = work / "signed.x"
+signed.write_text("[[noinline]] global i64 product(i32 a, i32 b) { return (i64)a * b; }\n"
+                  "global i32 test_main() {\n" + cases + "return 0; }\n")
+for level in ("-O0", "-O2", "-Os"):
+    check(source / "products.x", level)
+    text = check(signed, level)
+    assert ".arm\n" not in text
+    if level == "-O2":
+        assert text.split("product:")[1].split(".size")[0].count("muls") == 5
