@@ -342,6 +342,17 @@ output packet {
 run(linker, '-T', 'fold.ld', 'part.o', '-o', 'packet=fold.bin')
 assert data('fold.bin') == struct.pack('<IHHI', 0x246d, 0x1234, 5, 0)
 
+# Both checksum destinations start at zero. The second sees the first.
+layout('patch.ld', """
+output packet {
+    fill8(8, 255); u8(3); mark(end);
+    patch32le(0, checksum(sum32, 0, end));
+    patch16be(4, checksum(sum32, 0, end));
+}
+""")
+run(linker, '-T', 'patch.ld', 'part.o', '-o', 'packet=patch.bin')
+assert data('patch.bin') == struct.pack('<I', 513) + struct.pack('>HBBB', 516, 255, 255, 3)
+
 for definition, diagnostic in [
     ('fold foo(u8) { step { x = word; } return 0; }', 'unknown fold state'),
     ('fold foo(u16be, 3) { step {} return 0; }', 'byte count'),

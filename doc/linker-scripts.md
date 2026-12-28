@@ -274,9 +274,9 @@ output cartridge {
   ZIP), and `n64_6102` (CIC-6102 over a word-aligned 1 MiB range of
   big-endian words, with CRC1 in the upper 32 bits and CRC2 in the lower
   32). Use `u64be` for the adjacent N64 fields. Integer fields without
-  checksums are written first. Checksum fields are then evaluated in
-  script order, with the current field and any later checksum fields
-  still zero.
+  checksums are written first. The linker then clears all checksum
+  fields, including patches over previously written bytes, and writes
+  their values in script order.
 
 A top-level `fold` defines a checksum over consecutive words. For example
 

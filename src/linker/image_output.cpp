@@ -91,6 +91,7 @@ struct Link::OutputState {
         Placement::Item* native{};
         std::size_t count{1};
         std::size_t offset{cursor.offset};
+        bool checksum{uses_checksum(*expression)};
     };
 
     explicit OutputState(Link& output) : link(output) {}
@@ -1014,9 +1015,16 @@ struct Link::OutputState {
     bool patch_fields() {
         for (bool checksum : {false, true}) {
             checksumming = checksum;
+            // A patch can put a checksum over bytes already written.
+            // Clear all such fields before evaluating the first one.
+            if (checksum) {
+                for (const auto& patch : patches)
+                    if (patch.checksum)
+                        std::fill_n(bytes.data() + patch.offset, patch.count * patch.width, 0);
+            }
             for (const auto& patch : patches) {
                 const auto& expr = *patch.expression;
-                if (uses_checksum(expr) != checksum) continue;
+                if (patch.checksum != checksum) continue;
                 cursor = patch.cursor;
                 const auto value = eval(expr);
                 if (!value) return false;
