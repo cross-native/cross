@@ -523,15 +523,19 @@ private:
 
     // The explicit integer bit contributes one unit to the exponent.
     // Add half an ulp minus one, plus the retained low bit for ties.
-    ValueId round(ValueId sig, ValueId field, Format f, unsigned drop = 2) {
+    // A discarded low product breaks a halfway tie just as an odd
+    // retained bit does. Neither needs to be jammed into a wide word.
+    ValueId round(ValueId sig, ValueId field, Format f, unsigned drop = 2,
+                  std::optional<ValueId> sticky = {}, std::optional<ValueId> sign = {}) {
         const auto low = resize(count_, sig);
-        const auto kept = shr(low, n(drop));
+        auto kept = shr(low, n(drop));
+        if (sticky) kept = bor(kept, resize(count_, *sticky));
         const auto odd = band(kept, n(1));
         const auto increment = add(odd, n((1U << (drop - 1)) - 1));
         const auto incremented = add(sig, resize(work_, increment));
         const auto retained = shr(incremented, n(drop));
         const auto exponent = align(work_, field, f.fraction);
-        return add(exponent, retained);
+        return add(sign ? bor(*sign, exponent) : exponent, retained);
     }
 
     ValueId flush(ValueId magnitude, Format f) {
@@ -1194,10 +1198,9 @@ private:
         }
         const auto carry = resize(count_, shr(high, n(point)));
         const auto raised = shl(high, n(1));
-        auto sig = choose(eq(carry, n(0)), raised, high);
-        if (sticky) sig = bor(sig, flag(*sticky));
+        const auto sig = choose(eq(carry, n(0)), raised, high);
         const auto field = add(base, carry);
-        return bor(sign, round(sig, field, f, point - f.fraction));
+        return round(sig, field, f, point - f.fraction, sticky, sign);
     }
 
     // Add a signed, aligned significand directly to the encoding of the
