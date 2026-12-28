@@ -12054,6 +12054,23 @@ std::vector<KnownArgument> known_arguments(const ManagedFunction& caller,
     return known;
 }
 
+// At speed goals the inliner can expose repeated uses of a software
+// operation. Charge for the resulting call and moves in that case,
+// without replicating the whole private routine in the growth budget.
+std::size_t inline_float_instructions(const ManagedFunction& function, const hir::Module& module,
+                                     const Subtarget& target, const CompilerOptions& options,
+                                     const ManagedValue& value) {
+    const auto size = software_float_instructions(function, module, target, value);
+    if (!size || value.kind != ValueKind::Binary || is_comparison(value.binary) ||
+        options.optimize_for != OptimizationGoal::Speed || !resolved_bool(options, "f.share-operations"))
+        return size;
+    const auto width = type_bits(module, value.type);
+    const auto word = target.integer_register_bits();
+    const auto words = (width + word - 1) / word;
+    const auto traffic = 2 + 3 * words;
+    return size > 5 * traffic ? traffic : size;
+}
+
 // The instructions that the target emits for `function` once it is inlined
 // with the constant `arguments` and cleaned up. What promotion, folding, and
 // value numbering remove costs nothing: the blocks that branches on
@@ -12176,7 +12193,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     std::set<std::tuple<ValueKind, unsigned, std::uint64_t, std::uint64_t>> materialized;
     std::set<std::pair<ValueKind, std::uint32_t>> symbols;
     const auto software = [&](const ManagedValue& value) {
-        return software_float_instructions(function, hir_module, subtarget, value);
+        return inline_float_instructions(function, hir_module, subtarget, options, value);
     };
     const auto cost = [&](ValueId id) -> std::size_t {
         const auto& value = values[id.value];
@@ -13676,7 +13693,8 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (added) {
             for (const auto& block : body.blocks) {
                 for (const auto id : block.values) {
-                    const auto size = software_float_instructions(body, hir_module, body.processor(subtarget), body.values[id.value]);
+                    const auto size = inline_float_instructions(body, hir_module, body.processor(subtarget),
+                                                                options, body.values[id.value]);
                     if (size) found->second += size - 1;
                 }
             }
