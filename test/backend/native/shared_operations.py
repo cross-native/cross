@@ -121,6 +121,24 @@ global u64 next(u64 a, u64 b) { return (a / b) + 1; }
             body = text.split("\n" + wrapper + ":")[1].split(".size")[0]
             assert re.search(r"^\s*(?:j|b)\s+__cross_" + operation, body, re.M), (cpu, wrapper)
 
+    # Tail jumps at several exits would duplicate the restores. Keep
+    # the one return sequence for the whole function at size goals.
+    source.write_text("""
+global f64 choose_sum(f64 a, f64 b, f64 c, u32 n) {
+    f64 x = a + b;
+    f64 y = b + c;
+    f64 z = a + c;
+    if (n == 1) return x + y;
+    if (n == 2) return y + z;
+    if (n == 3) return x + z;
+    return (x + y) + z;
+}
+""")
+    for level in ("-Os", "-Oz"):
+        text = compile_source(level, "-mabi=o32")
+        body = text.split("\nchoose_sum:")[1].split(".size")[0]
+        assert len(re.findall(r"\blw\s+\$ra,", body)) == 1
+
     # The core can expand local quad arithmetic even when the ABI has
     # no direct quad result. Sharing must not introduce an invalid call.
     source.write_text("""

@@ -1520,7 +1520,10 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     // A private transport changes register assignments, but the
     // registered ABI and any actual stack pieces determine the entry
     // alignment, just as for a mandatory tail transfer.
-    const bool routine = mir::shared_operation(callee);
+    // At size goals keep the same limit as prepare_tail_returns:
+    // each new jump can duplicate all the callee-saved reloads.
+    const bool routine = mir::shared_operation(callee) &&
+        (options_.optimize_for == OptimizationGoal::Speed || function.callee_saved_registers.empty());
     const auto incoming = routine ? function.frame.stack_alignment
                                   : plan_.active_signature->layout.call.outgoing_area_alignment;
     const auto alignment = routine
