@@ -11747,7 +11747,11 @@ private:
                             });
                             if (color != colors.end()) file.insert_units(borrowed, *color);
                         }
-                        if (color == colors.end() && local_splits && branch && &selected == &reads) {
+                        // A computed jump can also reload into a declared
+                        // scratch. Its unknown destinations preclude the
+                        // live-through borrowing used for direct branches.
+                        if (color == colors.end() && local_splits && &selected == &reads &&
+                            (branch || instruction.kind == machine::InstructionKind::IndirectBranch)) {
                             // Some full-pressure branches already reserve both input
                             // registers. Publish that load at the end of this block.
                             const bool fp = function.virtual_register_classes[old.id] ==

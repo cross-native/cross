@@ -6309,6 +6309,19 @@ if(BUILD_TESTING)
     set_tests_properties(cross_mips_split_loop_views PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.calls;profile.o32;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    foreach(level Os Oz)
+        set(name cross_mips_indirect_jump_spill_${level})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/indirect_jump.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+            -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P
+            "-DCC_FLAGS=-${level};-fcheck-machine-writes;-ffixed-s0;-ffixed-s1;-ffixed-s2;-ffixed-s3;-ffixed-s4;-ffixed-s5;-ffixed-s6;-ffixed-s7;-ffixed-t7;-ffixed-t6;-ffixed-t5;-ffixed-t4;-ffixed-t3;-ffixed-t2;-ffixed-t1"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.register_allocation;feature.branch;profile.o32;isa.mips32r2;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     add_test(NAME cross_mips_split_join_views
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
