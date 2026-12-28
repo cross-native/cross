@@ -62,6 +62,10 @@ result = subprocess.run([cc, *target, "-march=armv6t2", "-mthumb", "-S", source 
                          "-o", work / "invalid.s"], text=True, capture_output=True)
 assert result.returncode and "requires ARMv7-A" in result.stderr
 
+records = source.parents[1] / "backend/native/word_copies.x"
+check(records, "-Os")
+check(records, "-Os", "-g", *(f"-ffixed-r{r}" for r in range(4, 12)))
+
 for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
     check(source / "integer.x", level)
     check(source / "machine.x", level)

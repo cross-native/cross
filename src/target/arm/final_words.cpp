@@ -386,8 +386,59 @@ private:
             word(Op::Label, {}, {}, {done});
         }
     }
+    void word_copy(Instruction& i) {
+        debug_anchor();
+        keep_ = false;
+        auto left = std::get<machine::ImmediateOperand>(i.operands[0]).value;
+        const auto update = std::get<machine::ImmediateOperand>(i.operands[1]).value;
+        auto to = i.uses[0], from = i.uses[1];
+        auto& regs = i.defs;
+        // A base still live on exit needs a private cursor for repeated
+        // lists. Do not spend the last pair on cursors.
+        if (left > regs.size() && regs.size() >= static_cast<unsigned>(4 - std::popcount(update))) {
+            for (unsigned k : {0U, 1U}) {
+                if (update & (1U << k)) continue;
+                auto& base = k ? from : to;
+                const auto temp = regs.back();
+                regs.pop_back();
+                word(Op::Mov, {temp}, {base}, {register_operand(base)});
+                base = temp;
+            }
+        }
+        const bool advance = (to != i.uses[0] || (update & 1)) && (from != i.uses[1] || (update & 2));
+        while (left >= 2 && regs.size() >= 2 && (advance || left <= regs.size())) {
+            const auto count = static_cast<unsigned>(std::min<std::size_t>(left, regs.size()));
+            left -= count;
+            auto& load = word(Op::Ldm, {}, {from}, {register_operand(from), imm(0), imm(count)});
+            load.may_load = true;
+            load.defs.assign(regs.begin(), regs.begin() + count);
+            if (left) load.defs.push_back(from);
+            auto& store = word(Op::Stm, {}, {}, {register_operand(to), imm(0), imm(count)});
+            store.may_store = true;
+            store.uses.assign(regs.begin(), regs.begin() + count);
+            store.uses.push_back(to);
+            if (left) store.defs.push_back(to);
+        }
+        // With no room for two cursors, T32 pairs still reach both
+        // arrays by displacement. Otherwise use the guaranteed scratch.
+        for (unsigned off = 0; left; ) {
+            const auto r = regs.front();
+            if (encoding.thumb && left >= 2 && regs.size() >= 2) {
+                word(Op::Ldrd, {r, regs[1]}, {from}, {register_operand(from), imm(off)}).may_load = true;
+                word(Op::Strd, {}, {r, regs[1], to}, {register_operand(to), imm(off)}).may_store = true;
+                left -= 2;
+                off += 8;
+            } else {
+                word(Op::Ldr, {r}, {from}, {register_operand(from), imm(off)}).may_load = true;
+                word(Op::Str, {}, {r, to}, {register_operand(r), register_operand(to), imm(off)}).may_store = true;
+                --left;
+                off += 4;
+            }
+        }
+    }
     void select_target(Instruction& i) override {
         switch (opcode(i.opcode)) {
+        case Op::WordCopy: word_copy(i); return;
         case Op::Boolean: case Op::Select: {
             debug_anchor();
             const auto to = i.defs.front();

@@ -88,6 +88,11 @@ protected:
         const CompilerOptions& options, Diagnostics& diagnostics, unsigned frame_base,
         machine::TargetOpcodeId exchange_xor, const SelectConstraints& constraints) const;
 
+    // Complete a word copy's temporary list once edge moves are in place.
+    void assign_copy_registers(machine::Function& function, const RegisterFile& file,
+        const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
+        machine::TargetOpcodeId transfer, unsigned first, unsigned end) const;
+
     const TargetFacts& facts_;
 
 private:

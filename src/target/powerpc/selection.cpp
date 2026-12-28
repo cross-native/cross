@@ -1020,6 +1020,9 @@ private:
         if (floating(unit) && !subtarget_.has_feature("hard-float")) return {};
         return access(false, floating(unit), bits / 8);
     }
+    unsigned word_copy_limit() const override { return 12; }
+    unsigned word_copy_minimum() const override { return 6; }
+    machine::TargetOpcodeId word_copy_opcode() const override { return Opcode::WordCopy; }
     unsigned copy_unit() const override { return 4; }
     unsigned assumed_alignment(unsigned) const override { return 4; }
     void fill_copy_loop(const Instruction& item, machine::Block& before, machine::Block& loop,

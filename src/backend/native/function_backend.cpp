@@ -6,6 +6,7 @@
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/interfaces.hpp"
+#include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pipeline.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/preservation.hpp"
@@ -812,6 +813,54 @@ bool FunctionBackend::finish_allocation(machine::Function& function, RegisterFil
                 return code;
             }, diagnostics)) return false;
     return true;
+}
+
+
+void FunctionBackend::assign_copy_registers(machine::Function& f, const RegisterFile& file,
+    const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
+    machine::TargetOpcodeId transfer, unsigned first, unsigned end) const {
+    const auto copies = [&](const auto& b) {
+        return std::ranges::find(b.instructions, transfer, &machine::Instruction::opcode) != b.instructions.end();
+    };
+    if (std::ranges::none_of(f.blocks, copies)) return;
+    // finish_allocation has already reserved registers promised to
+    // private callers. Do not introduce new saves or use part-time saves.
+    const auto own = preserved_by_function(file, cpu, options, module, module.function(f.source), facts_);
+    auto forbidden = file.reserved;
+    const bool whole = !f.frame.regional() && f.frame.components.empty() &&
+        (!f.frame.prologue_block || f.frame.prologue_block == f.entry);
+    for (auto r = first; r < end; ++r) {
+        if (own.preserved_bits[r] && (!whole ||
+            std::ranges::find(f.callee_saved_registers, r, &machine::PhysicalRegisterId::value) ==
+                f.callee_saved_registers.end())) forbidden.insert(r);
+    }
+    const auto live = unit_liveness(f, file.units.size(), [](const auto&) { return false; });
+    for (auto& block : f.blocks) {
+        if (!copies(block)) continue;
+        auto out = live.blocks[live.index(block.id)].out;
+        for (auto n = block.instructions.size(); n; --n) {
+            auto& i = block.instructions[n - 1];
+            if (i.opcode == transfer) {
+                // A dead cursor can advance in place. Never change a
+                // fixed input or advance the same cursor twice.
+                unsigned update = 0;
+                for (auto k : {0U, 1U}) {
+                    const auto id = i.uses[k].id;
+                    if (id >= first && id < end && !forbidden.contains(id) &&
+                        !out.contains(id) && id != i.uses[1 - k].id) update |= 1U << k;
+                }
+                i.operands.push_back(immediate_operand(update));
+                for (auto r = first; r < end; ++r) {
+                    if (forbidden.contains(r) || out.contains(r) || r == i.uses[0].id ||
+                        r == i.uses[1].id || r == i.defs.front().id) continue;
+                    i.defs.push_back(hard_register(r, 32));
+                }
+                std::ranges::sort(i.defs, {}, &machine::Register::id);
+            }
+            for (auto r : i.defs) out.erase(r.id);
+            for (auto r : i.uses) out.insert(r.id);
+        }
+    }
 }
 
 } // namespace cross::native

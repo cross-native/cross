@@ -391,6 +391,8 @@ private:
     std::optional<machine::TargetOpcodeId> variadic_save(std::uint32_t, unsigned bits, SourceLocation) override {
         return access(false, bits / 8);
     }
+    unsigned word_copy_limit() const override { return encoding.t16 ? 0 : 32; }
+    machine::TargetOpcodeId word_copy_opcode() const override { return Op::WordCopy; }
     unsigned copy_unit() const override { return 4; }
     unsigned assumed_alignment(unsigned a) const override {
         return subtarget_.has_feature("unaligned-access") ? 4U : a;

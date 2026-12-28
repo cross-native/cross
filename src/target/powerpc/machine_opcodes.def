@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 X(Phi, "phi")
 X(StackAddress, "stackaddress")
+X(Lmw, "lmw")
+X(Stmw, "stmw")
+X(WordCopy, "wordcopy")
 X(RecordCopyLoop, "recordcopyloop")
 X(Builtin, "builtin")
 X(PatchLoad, "patchload")

@@ -81,6 +81,10 @@ private:
         const auto op = decode_opcode(i.opcode);
         auto text = std::string(opcode_name(i.opcode));
         switch (op) {
+        case Opcode::Lmw: case Opcode::Stmw:
+            line(text + " " + register_name((op == Opcode::Lmw ? i.defs : i.uses).front().id) +
+                 "," + operand(i.operands[1]) + "(" + operand(i.operands[0]) + ")");
+            return;
         case Opcode::Builtin: builtin(i); return;
         case Opcode::GetPc:
             line("bcl 20,31," + own_label("pc"));

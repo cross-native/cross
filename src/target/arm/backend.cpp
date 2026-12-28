@@ -644,6 +644,8 @@ void optimize(native::FunctionLowering& lowering) {
 
 native::InstructionConstraints constraints(const machine::Instruction& i) {
     native::InstructionConstraints result;
+    if (i.opcode == Op::WordCopy)
+        for (auto base : i.uses) result.distinct.emplace_back(i.defs.front(), base);
     // Before ARMv6, Rm must differ from the destination(s) of a multiply.
     if (i.opcode == Op::Mul || i.opcode == Op::Mla || i.opcode == Op::Smull ||
         i.opcode == Op::Umull || i.opcode == Op::LongProduct)
@@ -890,6 +892,26 @@ private:
             }
             native::settle_resolved_locations(f);
             native::physicalize_registers(f);
+            if (options.crossjumping && options.register_allocation &&
+                (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize)) {
+                // Share repeated record returns before expanding their
+                // copies. Price only the transfer, not its setup or exit.
+                native::CrossjumpPolicy policy;
+                policy.is_phi = [](const auto& i) { return i.opcode == Op::Phi; };
+                policy.shares = [&](auto id) {
+                    const auto& code = f.blocks[id.value].instructions;
+                    return !code.empty() && code.back().kind == InstructionKind::Return &&
+                        std::ranges::find(code, Op::WordCopy, &machine::Instruction::opcode) != code.end();
+                };
+                policy.eligible = [](const auto& i) {
+                    return i.kind == InstructionKind::Return || i.kind == InstructionKind::Copy ||
+                           i.opcode == Op::StackAddress || i.opcode == Op::WordCopy;
+                };
+                policy.instruction_cost = [](const auto& i) { return i.opcode == Op::WordCopy ? 2U : 0U; };
+                policy.condition_is_pure = [](const auto&) { return false; };
+                (void)native::crossjump_allocated_tails(f, policy);
+            }
+            assign_copy_registers(f, file, hir, cpu, options, Op::WordCopy, 0, ip + 1);
             final_words(f, cpu, options, diagnostics);
         }
         return !diagnostics.errors();

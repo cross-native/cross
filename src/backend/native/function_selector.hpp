@@ -223,6 +223,11 @@ protected:
     }
     // The widest access that copies records, and the alignment to assume
     // for memory that is `alignment` aligned.
+    // Maximum words to leave as one transfer through allocation, or
+    // zero if the target has no multiple-transfer instruction.
+    virtual unsigned word_copy_limit() const { return 0; }
+    virtual unsigned word_copy_minimum() const { return 3; }
+    virtual machine::TargetOpcodeId word_copy_opcode() const { return {}; }
     [[nodiscard]] virtual unsigned copy_unit() const = 0;
     [[nodiscard]] virtual unsigned assumed_alignment(unsigned alignment) const = 0;
     // Fills the loop that copies a large record: the instructions of
@@ -349,6 +354,9 @@ protected:
                     unsigned alignment);
     // The copy can occur during entry capture as well as in a selected
     // MIR block. Split the complete machine CFG after both are placed.
+    void fold_record_homes();
+    bool compact_copies_{};
+    bool fold_homes_{};
     void expand_record_copy_loops();
     // The `bits` at `address`, which is `alignment` aligned, in a register
     // whose other bits are zero: a value of that width, or with `carrier`

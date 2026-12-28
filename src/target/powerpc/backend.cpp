@@ -148,6 +148,8 @@ private:
     static native::InstructionConstraints allocation_constraints(const machine::Function& body,
                                                                 const machine::Instruction& instruction) {
         native::InstructionConstraints result;
+        if (instruction.opcode == Opcode::WordCopy)
+            for (auto base : instruction.uses) result.distinct.emplace_back(instruction.defs.front(), base);
         // GPR copies of byte, halfword and word values use the
         // same register. Source and result may both stay live.
         const auto word = [&](machine::Register r) {
@@ -186,6 +188,7 @@ private:
             if (options.cprop_registers && options.register_allocation) elide_copies(function);
             if (options.crossjumping && options.register_allocation && !entity.naked)
                 share_tails(function, options.optimize_for == OptimizationGoal::Speed);
+            assign_copy_registers(function, file, hir_module, subtarget, options, Opcode::WordCopy, 14, 32);
             select_final_words(function, subtarget, options.debug_info.has_value(), diagnostics, *abi);
             if (diagnostics.errors()) return false;
             if (options.peephole2 && options.register_allocation) fold_updates(function);

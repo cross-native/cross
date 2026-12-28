@@ -80,6 +80,17 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
                           machine::frame_slot_alias_roots(function, source.slots.size()));
     }
     prepare(entity);
+    compact_copies_ = word_copy_opcode().valid() && !entity.naked && options_.machine_combine &&
+        options_.register_allocation && (options_.optimize_for == OptimizationGoal::Size ||
+                                         options_.optimize_for == OptimizationGoal::MinimumSize);
+    if (compact_copies_ && !aggregates_.empty()) {
+        // A second return can resume in the middle of a block with the
+        // original arguments and locals. Keep separate snapshots there.
+        fold_homes_ = std::ranges::none_of(source.values, [&](const auto& item) {
+            return item.kind == mir::ValueKind::Call && item.callee && hir_.function(*item.callee).returns_twice();
+        });
+        if (fold_homes_) fold_record_homes();
+    }
     DebugBindingSelection debug(source, function);
     debug_selection_ = debug.active() ? &debug : nullptr;
     for (const auto& block : source.blocks) lower_block(block);
@@ -1074,6 +1085,63 @@ unsigned FunctionSelector::offset_alignment(std::uint64_t offset) {
     return offset == 0 ? 16U : std::min<unsigned>(16, static_cast<unsigned>(offset & (~offset + 1U)));
 }
 
+// A whole local read immediately consumed by another whole local store
+// or by the return needs no snapshot. The slots either have separate
+// storage or coincide exactly. Keep snapshots for pointer stores, where
+// a destination inside the source could overwrite bytes still to read.
+void FunctionSelector::fold_record_homes() {
+    using K = mir::ValueKind;
+    for (const auto& block : source_->blocks) {
+        for (std::size_t n = 0; n < block.values.size(); ++n) {
+            const auto id = block.values[n];
+            const auto& read = value(id);
+            if (!aggregates_.contains(id.value) || uses_[id.value] != 1 ||
+                !is_aggregate(hir_, read.type)) continue;
+            if (read.kind == K::Call && !read.slot && !read.must_tail && n + 1 < block.values.size()) {
+                const auto& store = value(block.values[n + 1]);
+                if (!accesses_ || store.kind != K::Store || store.operands.front() != id ||
+                    store.is_volatile_access || store.partial_update_read || store.copy_out_read ||
+                    read.effect_output != store.effect_input || !read.callee) continue;
+                const auto& callee = hir_.function(*read.callee);
+                const auto& slot = source_->slots[store.slot->value];
+                if (callee.naked || hir::manual_interface(callee) || callee.returns_twice() ||
+                    slot.type != read.type || slot.result || slot.source_parameter || slot.live_on_return ||
+                    slot.physical_location || slot.provides_storage || slot.rounded_alignment ||
+                    slot.is_volatile || slot.variadic_binding || !source_->labels.empty()) continue;
+                // A call exposed by late inlining can still deliver into
+                // a local. Check all aliases, including shared frame homes.
+                const auto access = accesses_->access(store);
+                if (!access || accesses_->call_may_reach(read, *access)) continue;
+                auto& home = aggregates_.at(id.value);
+                result_.function.stack_slots[home.value].elided = true;
+                home = {slot.id.value};
+                vanishing_values_.insert(store.id.value);
+                continue;
+            }
+            if (read.kind != K::Load || read.is_volatile_access) continue;
+            const auto& slot = source_->slots[read.slot->value];
+            if (slot.result || slot.physical_location || slot.is_volatile || slot.type != read.type ||
+                aggregate_alignment(read.type) < 4) continue;
+            auto next = n + 1;
+            // Lifetime markers emit no instructions. A read at return
+            // still precedes any reuse or destruction of the frame.
+            while (next < block.values.size() && value(block.values[next]).kind == K::LifetimeEnd) ++next;
+            if (next < block.values.size()) {
+                const auto& store = value(block.values[next]);
+                if (store.kind != K::Store || store.is_volatile_access || store.operands.front() != id) continue;
+            } else {
+                const auto& end = block.terminator;
+                if (end.kind != mir::TerminatorKind::Return || end.in_memory || end.value != id ||
+                    layout_->results.size() != 1 || !layout_->results.front().indirect) continue;
+            }
+            auto& home = aggregates_.at(id.value);
+            result_.function.stack_slots[home.value].elided = true;
+            home = {slot.id.value};
+            vanishing_values_.insert(id.value);
+        }
+    }
+}
+
 void FunctionSelector::copy_bytes(const Address& to, const Address& from, std::uint64_t size,
                                   unsigned alignment) {
     auto destination = to;
@@ -1088,17 +1156,30 @@ void FunctionSelector::copy_bytes(const Address& to, const Address& from, std::u
     const auto limit = copy_unit();
     const auto usable = assumed_alignment(alignment);
     std::uint64_t offset = 0;
-    if (size > large_record_copy_threshold) {
-        const auto bytes = chunk_bytes(size, usable, limit);
-        const auto count = size / bytes;
+    const auto words = word_copy_limit();
+    const auto unit = chunk_bytes(size, usable, limit);
+    const bool multiple = compact_copies_ && words && alignment >= 4 && size / 4 >= word_copy_minimum();
+    if (size > large_record_copy_threshold ||
+        (compact_copies_ && size / unit > (multiple ? words : 12U))) {
+        const auto count = size / unit;
         auto loop = target(facts_.copy_loop);
         loop.uses = {address_register(destination), address_register(source)};
-        loop.operands = {immediate_operand(bytes), immediate_operand(count)};
-        loop.may_be_unaligned = alignment < bytes;
+        loop.operands = {immediate_operand(unit), immediate_operand(count)};
+        loop.may_be_unaligned = alignment < unit;
         loop.may_load = loop.may_store = loop.has_side_effects = true;
         emit(std::move(loop));
         large_copies_ = true;
-        offset = count * bytes;
+        offset = count * unit;
+    } else if (multiple) {
+        // One allocated scratch guarantees progress even when nothing
+        // else is free. The final list is chosen with physical liveness.
+        auto transfer = target(word_copy_opcode());
+        transfer.uses = {address_register(destination), address_register(source)};
+        transfer.defs = {new_register(32)};
+        transfer.operands = {immediate_operand(size / 4)};
+        transfer.may_load = transfer.may_store = transfer.has_side_effects = true;
+        emit(std::move(transfer));
+        offset = size & ~std::uint64_t{3};
     }
     // An incoming stack argument has its own storage. Load two wide
     // units before storing either so targets can combine each pair.
@@ -1428,6 +1509,14 @@ Register FunctionSelector::slot_address(machine::StackSlotId slot, std::int32_t 
 }
 
 void FunctionSelector::flush_phi_copies() {
+    if (fold_homes_ && pending_phi_copies_.size() == 1) {
+        // No parallel exchange to protect, even on a self edge.
+        const auto& copy = pending_phi_copies_.front();
+        result_.function.stack_slots[copy.temporary.value].elided = true;
+        copy_bytes(Address::in_slot(copy.destination), Address::at(copy.source), copy.size, 16);
+        pending_phi_copies_.clear();
+        return;
+    }
     for (const auto& copy : pending_phi_copies_) {
         copy_bytes(Address::in_slot(copy.temporary), Address::at(copy.source), copy.size, 16);
     }
@@ -2978,9 +3067,23 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
     const auto alignment = argument.in_memory ? aggregate_alignment(argument.type) : 16U;
     std::optional<machine::StackSlotId> copy_slot;
     if (assignment.indirect && !call.must_tail) {
-        copy_slot = temporary_slot(size, std::max(facts_.stack_alignment, aggregate_alignment(argument.type)),
-                                   "$argument.copy", call.location);
-        copy_bytes(Address::in_slot(*copy_slot), source, size, alignment);
+        // Passing a fresh snapshot by address gives the callee its
+        // private copy. It must be rebuilt on every execution of the
+        // call and have no other readers. MIR counts the operand and
+        // its logical call argument separately.
+        const auto id = *argument.value;
+        if (fold_homes_ && !argument.in_memory && buffers.empty() &&
+            whole_indirect(assignment, size * 8U) && source.kind == Address::Kind::Slot &&
+            source.slot.value >= source_->slots.size() && !source.offset &&
+            aggregates_.contains(id.value) && uses_[id.value] == 2 &&
+            std::ranges::count(call.operands, id) == 1 && block_of(id) == block_of(call.id) &&
+            value(id).kind != mir::ValueKind::Parameter && value(id).kind != mir::ValueKind::Phi) {
+            copy_slot = source.slot;
+        } else {
+            copy_slot = temporary_slot(size, std::max(facts_.stack_alignment, aggregate_alignment(argument.type)),
+                                       "$argument.copy", call.location);
+            copy_bytes(Address::in_slot(*copy_slot), source, size, alignment);
+        }
     }
     for (const auto* part : argument_pieces(assignment)) {
         const auto& piece = *part;

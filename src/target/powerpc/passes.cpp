@@ -903,6 +903,12 @@ void optimize_selected(native::FunctionLowering& lowering) {
     // A zero RA field substitutes zero for r0. Constrain only that input.
     for (auto& block : function.blocks) for (auto& i : block.instructions) {
         const auto op = decode_opcode(i.opcode);
+        if (op == Opcode::WordCopy) {
+            using C = machine::OperandConstraint;
+            for (std::uint16_t n = 0; n < 2; ++n)
+                i.constraints.push_back({C::Role::Use, n, C::Kind::Subset, 1, {}});
+            continue;
+        }
         if (op != Opcode::Addi && op != Opcode::Addis && op != Opcode::PatchLoad &&
             op != Opcode::InitialExec && op != Opcode::GotLoad && !memory(op) && !reversed_memory(op)) continue;
         const std::uint16_t base = i.may_store ? 1 : 0;

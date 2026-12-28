@@ -195,6 +195,8 @@ def main():
                     "target/powerpc/codegen/dispatch_order.x", "target/powerpc/codegen/memory.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
+    if args.arch in ("arm", "powerpc"):
+        variants.append(("backend/native/word_copies.x", flags))
     if args.arch == "arm":
         variants.append(("middle/floating_environment/soft_arithmetic.x", ["-target", "arm-none-eabi"]))
         variants.append(("target/arm/long_products.x", ["-target", "arm-none-eabi", "-mthumb"]))

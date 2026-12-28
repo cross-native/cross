@@ -64,6 +64,7 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
     for level in ("-O0", "-O2", "-Os"):
         for name in ("thumb1", "integer", "division", "products", "thumb_narrow"):
             check(source / (name + ".x"), level, "-ffunction-sections")
+    check(source.parents[1] / "backend/native/word_copies.x", "-Os", "-g")
     hot = source / "hot_homes.x"
     limited = ("-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r10")
     check(hot, "-O2", *limited)

@@ -52,7 +52,10 @@ private:
         else if (op.starts_with("vcmp")) writes.insert(fpscr);
         else if (op.starts_with("stm") || op.starts_with("ldm") || op == "vstmdb" || op == "vldmia" ||
                  op == "push" || op == "pop") {
-            if (op == "push" || op == "pop" || args.find('!') != args.npos) writes.insert(sp);
+            if (op == "push" || op == "pop") writes.insert(sp);
+            else if (const auto mark = args.find('!'); mark != args.npos) {
+                if (auto base = unit(args.substr(0, mark))) writes.insert(*base);
+            }
             args.remove_prefix(args.find('{') + 1);
             if (op.starts_with("ldm") || op == "vldmia" || op == "pop") while (!args.empty()) take();
         } else if (op.starts_with("cmp") || op == "tst" || op == "cmn" || op == "teq") writes.insert(apsr);
@@ -194,7 +197,8 @@ private:
             const auto offset = static_cast<std::int64_t>(immediate_at(i, 1));
             if (offset > 0) text.replace(3, 2, "ib");
             if (offset < 0) text.replace(3, 2, offset == -4 * static_cast<int>(count) ? "db" : "da");
-            text += " " + arg(0) + ",{" + name(data[0]);
+            const bool advance = i.defs.size() > (op == Op::Ldm ? count : 0U);
+            text += " " + arg(0) + (advance ? "!,{" : ",{") + name(data[0]);
             for (unsigned n = 1; n < count; ++n) text += "," + name(data[n]);
             line(text + "}");
             return;

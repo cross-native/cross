@@ -191,6 +191,37 @@ private:
     void select_target(Instruction& i) override {
         const auto op = decode_opcode(i.opcode);
         switch (op) {
+        case Opcode::WordCopy: {
+            debug_anchor();
+            keep_ = false;
+            const auto to = i.uses[0], from = i.uses[1];
+            auto left = std::get<machine::ImmediateOperand>(i.operands[0]).value;
+            // LMW/STMW can only name a consecutive suffix ending at r31.
+            std::size_t run = 0;
+            for (auto it = i.defs.rbegin(); it != i.defs.rend() && it->id == 31 - run; ++it) ++run;
+            for (unsigned off = 0; left; ) {
+                if (left >= 2 && run >= 2) {
+                    const auto count = static_cast<unsigned>(std::min<std::size_t>(left, run));
+                    const auto first = i.defs.end() - count;
+                    auto& load = word(Opcode::Lmw, {}, {from}, {register_operand(from), imm(off)});
+                    load.may_load = true;
+                    load.defs.assign(first, i.defs.end());
+                    auto& store = word(Opcode::Stmw, {}, {}, {register_operand(to), imm(off)});
+                    store.may_store = true;
+                    store.uses.assign(first, i.defs.end());
+                    store.uses.push_back(to);
+                    left -= count;
+                    off += 4 * count;
+                } else {
+                    const auto r = i.defs.front();
+                    word(Opcode::Lwz, {r}, {from}, {register_operand(from), imm(off)}).may_load = true;
+                    word(Opcode::Stw, {}, {r, to}, {register_operand(r), register_operand(to), imm(off)}).may_store = true;
+                    --left;
+                    off += 4;
+                }
+            }
+            return;
+        }
         case Opcode::Stwcx:
             // Insert after allocation so no spill can separate these words.
             if (flush_reservation_)
