@@ -2316,69 +2316,109 @@ bool narrow_bitwise_values(ManagedFunction& function,
 }
 
 bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module& module) {
-    std::vector<std::optional<UInt128>> possible(function.values.size());
     const auto bits_of = [&](ValueId id) {
         return scalar_integer_bits(module, function.values[id.value].type);
     };
-    const auto mask_of = [&](ValueId id) { return mask_to(bit_not(UInt128{}), bits_of(id)); };
-    const auto nonzero = [&](auto&& self, ValueId id, unsigned depth) -> UInt128 {
-        if (possible[id.value]) return *possible[id.value];
-        const auto& value = function.values[id.value];
-        const auto bits = bits_of(id);
-        const auto all = mask_of(id);
-        if (depth == 64) return all;
-        // A cycle contributes no facts. All later refinements remain safe.
-        possible[id.value] = all;
-        auto result = all;
-        const auto input = [&](std::size_t index) { return self(self, value.operands[index], depth + 1U); };
-        if (value.kind == ValueKind::ConstantInteger) {
-            result = {value.integer, value.integer_high};
-        } else if (value.kind == ValueKind::Cast && value.operands.size() == 1 &&
-                   bits_of(value.operands[0]) != 0) {
-            const auto source_bits = bits_of(value.operands[0]);
-            if (value.cast == CastOperation::Truncate || value.cast == CastOperation::ZeroExtend ||
-                value.cast == CastOperation::Reinterpret || value.cast == CastOperation::SignExtend) {
-                result = input(0);
-                if (value.cast == CastOperation::SignExtend && bits > source_bits &&
-                    bit(result, source_bits - 1U))
-                    result = bit_or(result, bit_not(mask_to(bit_not(UInt128{}), source_bits)));
+    // A sign width of N says that every bit above bit N-1 is a copy
+    // of that bit, even when its value is unknown. Start with all
+    // zero and sign-copy facts and lose them only on evidence from an
+    // input. This proves the invariant around a PHI cycle without
+    // assuming anything about an incoming value from outside the loop.
+    struct Facts {
+        UInt128 possible{};
+        unsigned sign{1};
+    };
+    std::optional<UseLists> uses;
+    std::vector<Facts> known;
+    const auto solve = [&] {
+        if (!uses) uses.emplace(function);
+        known.resize(function.values.size());
+        std::vector<ValueId> work;
+        std::vector<bool> pending(known.size());
+        const auto enqueue = [&](ValueId id) {
+            if (pending[id.value] || !bits_of(id)) return;
+            pending[id.value] = true;
+            work.push_back(id);
+        };
+        for (auto b = function.blocks.rbegin(); b != function.blocks.rend(); ++b)
+            for (auto i = b->values.rbegin(); i != b->values.rend(); ++i) enqueue(*i);
+        while (!work.empty()) {
+            const auto id = work.back();
+            work.pop_back();
+            pending[id.value] = false;
+            const auto& value = function.values[id.value];
+            const auto bits = bits_of(id);
+            const auto all = mask_to(bit_not(UInt128{}), bits);
+            Facts next{all, bits};
+            const auto input = [&](unsigned i) { return known[value.operands[i].value]; };
+            const auto join = [](Facts a, Facts b) {
+                return Facts{bit_or(a.possible, b.possible), std::max(a.sign, b.sign)};
+            };
+            if (value.kind == ValueKind::ConstantInteger) {
+                next.possible = {value.integer, value.integer_high};
+                while (next.sign > 1 && bit(next.possible, next.sign - 1) == bit(next.possible, next.sign - 2))
+                    --next.sign;
+            } else if (value.kind == ValueKind::Cast && value.operands.size() == 1 &&
+                       bits_of(value.operands[0]) != 0) {
+                const auto width = bits_of(value.operands[0]);
+                if (value.cast == CastOperation::Truncate || value.cast == CastOperation::Reinterpret) {
+                    next = input(0);
+                } else if (value.cast == CastOperation::ZeroExtend) {
+                    next = {input(0).possible, width + 1};
+                } else if (value.cast == CastOperation::SignExtend) {
+                    next = input(0);
+                    if (bit(next.possible, width - 1))
+                        next.possible = bit_or(next.possible, bit_not(mask_to(all, width)));
+                }
+            } else if (value.kind == ValueKind::Binary && value.operands.size() == 2 &&
+                       bits_of(value.operands[0]) == bits) {
+                switch (value.binary) {
+                case BinaryOperation::BitAnd:
+                case BinaryOperation::BitOr:
+                case BinaryOperation::BitXor:
+                    next = join(input(0), input(1));
+                    if (value.binary == BinaryOperation::BitAnd)
+                        next.possible = bit_and(input(0).possible, input(1).possible);
+                    break;
+                case BinaryOperation::ShiftLeft:
+                case BinaryOperation::ShiftRightLogical:
+                case BinaryOperation::ShiftRightArithmetic: {
+                    const auto& amount = function.values[value.operands[1].value];
+                    if (amount.kind != ValueKind::ConstantInteger || amount.integer_high || amount.integer >= bits) break;
+                    const auto shift = static_cast<unsigned>(amount.integer);
+                    const auto source = input(0);
+                    next.possible = value.binary == BinaryOperation::ShiftLeft
+                        ? shift_left(source.possible, shift) : shift_right(source.possible, shift);
+                    if (value.binary == BinaryOperation::ShiftRightArithmetic) {
+                        next.sign = std::max(source.sign, shift + 1) - shift;
+                        if (bit(source.possible, bits - 1))
+                            next.possible = bit_or(next.possible, bit_not(shift_right(all, shift)));
+                    }
+                    break;
+                }
+                default: break;
+                }
+            } else if (value.kind == ValueKind::Select && value.operands.size() == 3) {
+                next = join(input(1), input(2));
+            } else if (value.kind == ValueKind::Phi && !value.incoming.empty()) {
+                next = {};
+                for (const auto& incoming : value.incoming) next = join(next, known[incoming.value.value]);
             }
-        } else if (value.kind == ValueKind::Binary && value.operands.size() == 2) {
-            switch (value.binary) {
-            case BinaryOperation::BitAnd: result = bit_and(input(0), input(1)); break;
-            case BinaryOperation::BitOr:
-            case BinaryOperation::BitXor: result = bit_or(input(0), input(1)); break;
-            case BinaryOperation::ShiftLeft:
-            case BinaryOperation::ShiftRightLogical:
-            case BinaryOperation::ShiftRightArithmetic: {
-                const auto& amount = function.values[value.operands[1].value];
-                if (amount.kind != ValueKind::ConstantInteger || amount.integer_high != 0 ||
-                    amount.integer >= bits) break;
-                const auto shift = static_cast<unsigned>(amount.integer);
-                const auto source = input(0);
-                result = value.binary == BinaryOperation::ShiftLeft
-                    ? shift_left(source, shift) : shift_right(source, shift);
-                if (value.binary == BinaryOperation::ShiftRightArithmetic &&
-                    bit(source, bits - 1U))
-                    result = bit_or(result, bit_not(shift_right(all, shift)));
-                break;
-            }
-            default: break;
-            }
-        } else if (value.kind == ValueKind::Select && value.operands.size() == 3) {
-            result = bit_or(input(1), input(2));
-        } else if (value.kind == ValueKind::Phi) {
-            result = {};
-            for (const auto& incoming : value.incoming)
-                result = bit_or(result, self(self, incoming.value, depth + 1U));
+            next.possible = bit_and(next.possible, all);
+            next.sign = std::min(next.sign, bits);
+            auto& old = known[id.value];
+            if (old.possible == next.possible && old.sign == next.sign) continue;
+            old = next;
+            for (const auto& use : uses->uses(id))
+                if (use.user) enqueue(*use.user);
         }
-        result = bit_and(result, all);
-        possible[id.value] = result;
-        return result;
+    };
+    const auto facts = [&](ValueId id) {
+        if (known.empty()) solve();
+        return known[id.value];
     };
     ValueReplacements replacements;
     bool changed = false;
-    std::optional<UseLists> uses;
     // A comparison of two narrow integers needs neither extension.
     const auto compared_narrow = [&](ValueId extension, unsigned narrow) {
         if (!uses) uses.emplace(function);
@@ -2401,14 +2441,16 @@ bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module&
             if (cut.kind != ValueKind::Cast || cut.cast != CastOperation::Truncate || cut.rare->patch_sink ||
                 !bits || !narrow || !bits_of(cut.operands.front())) continue;
             const auto source = cut.operands.front();
-            const auto low = mask_to(bit_not(UInt128{}), narrow - (value.cast == CastOperation::SignExtend));
-            if (bit_and(nonzero(nonzero, source, 0), bit_not(low)) != UInt128{} ||
-                compared_narrow(value.id, narrow)) continue;
+            const bool sign = value.cast == CastOperation::SignExtend;
+            const auto low = mask_to(bit_not(UInt128{}), narrow - sign);
+            const auto input = facts(source);
+            if (bit_and(input.possible, bit_not(low)) != UInt128{} && !(sign && input.sign <= narrow)) continue;
+            if (compared_narrow(value.id, narrow)) continue;
             if (function.values[source.value].type == value.type) {
                 replacements.add(value.id, source);
                 continue;
             }
-            value.cast = bits_of(source) < bits ? CastOperation::ZeroExtend
+            value.cast = bits_of(source) < bits ? value.cast
                          : bits_of(source) > bits ? CastOperation::Truncate : CastOperation::Reinterpret;
             value.operands = {source};
             changed = true;
@@ -2420,7 +2462,7 @@ bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module&
             const auto& mask = function.values[value.operands[side].value];
             if (mask.kind != ValueKind::ConstantInteger) continue;
             const auto source = value.operands[1U - side];
-            if (bit_and(nonzero(nonzero, source, 0), bit_not(UInt128{mask.integer, mask.integer_high})) == UInt128{}) {
+            if (bit_and(facts(source).possible, bit_not(UInt128{mask.integer, mask.integer_high})) == UInt128{}) {
                 replacements.add(value.id, source);
                 break;
             }

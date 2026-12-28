@@ -19,17 +19,20 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
     const Subtarget& subtarget, CostedIntegerOperation operation,
     const IntegerOperationCostQuery& query) {
     if (query.bits != 32 && query.bits != 64 &&
-        !(operation == CostedIntegerOperation::Load && (query.bits == 8 || query.bits == 16))) return {};
+        !((operation == CostedIntegerOperation::Load || operation == CostedIntegerOperation::SignExtend) &&
+          (query.bits == 8 || query.bits == 16))) return {};
     if (!query.native_only && operation != CostedIntegerOperation::Divide &&
         operation != CostedIntegerOperation::MultiplyHigh) return {};
     using I = Instruction;
     switch (operation) {
     case CostedIntegerOperation::Load:
-        if (query.bits == 8) return {I::Ldrb};
-        if (query.bits == 16) return {I::Ldrh};
+        if (query.bits == 8) return {query.is_signed ? I::Ldrsb : I::Ldrb};
+        if (query.bits == 16) return {query.is_signed ? I::Ldrsh : I::Ldrh};
         // Scalar, floating and vector LDR share the mnemonic price.
         return {find_instruction_cost(subtarget.target(), "ldr").value_or(I::Ldr)};
     case CostedIntegerOperation::SignExtend:
+        if (query.bits == 8) return {I::Sxtb};
+        if (query.bits == 16) return {I::Sxth};
         if (query.bits != 32) return {};
         if (query.index_scale) {
             // Indexed accesses and ADD (extended register) absorb SXTW.

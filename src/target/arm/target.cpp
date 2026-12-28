@@ -77,6 +77,20 @@ std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedInt
     // Wide legalization builds the upper doubleword from four full products.
     if (query.bits == 64 && !query.native_only && op == O::MultiplyHigh)
         return std::vector<InstructionCostId>(4, cost("umull"));
+    if (query.bits == 8 || query.bits == 16) {
+        const bool byte = query.bits == 8;
+        if (op == O::Load) {
+            if (!query.is_signed) return {cost(byte ? "ldrb" : "ldrh")};
+            // Thumb-1 signed loads require a register offset. The general
+            // addressing form loads unsigned and extends separately.
+            if (arm::Encoding(cpu).t16) return {};
+            return {cost(byte ? "ldrsb" : "ldrsh")};
+        }
+        if (op == O::SignExtend) {
+            if (cpu.has_feature("v6")) return {cost(byte ? "sxtb" : "sxth")};
+            return {cost("mov"), cost("mov")};
+        }
+    }
     if (query.bits != 32) return {};
     if (arm::Encoding(cpu).t16 && op == O::MultiplyHigh) {
         if (arm::Encoding(cpu).interwork_product(cpu)) {

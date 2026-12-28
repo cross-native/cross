@@ -52,6 +52,10 @@
     return first + last + (u32)lower;
 }
 
+[[noinline]] global i32 half_load(const i16 *p) { return *p; }
+[[noinline]] global i32 byte_load(const i8 *p) { return *p; }
+global i16 signed_half = -1234;
+global i8 signed_byte = -71;
 global u16 halves[2] = {0x8777, 0x4321};
 global volatile u32 input = 0x12345678u32;
 global i32 test_main() {
@@ -72,5 +76,6 @@ global i32 test_main() {
     if (rotate_xor(3, x) != 0xf02468afu32) return 14;
     if (rotate_left(x, 0) != x || rotate_left(x, 32) != x) return 15;
     if (rotate_left(x, 31) != 0x091a2b3c || rotate_left(x, 33) != 0x2468acf0) return 16;
+    if (half_load(&signed_half) != -1234 || byte_load(&signed_byte) != -71) return 17;
     return different(x, x) != 2 || different(x, 0) != 17;
 }

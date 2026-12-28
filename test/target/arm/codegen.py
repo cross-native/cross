@@ -77,6 +77,8 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                                     ("shifted", "orr", "lsl r"), ("invert", "mvn", "lsl #5"),
                                     ("clear", "bic", "lsr #11"), ("rotate_xor", "eor", "ror #7")):
                 assert any("\t" + op + " " in row and "," + shift in row for row in body_of(name).splitlines()), name
+            for name, load, extend in (("half_load", "ldrsh", "sxth"), ("byte_load", "ldrsb", "sxtb")):
+                assert "\t" + load + " " in body_of(name) and extend not in body_of(name)
             assert "\tcmn " in body_of("negative") and "\tteq " in body_of("different")
             # Both selects and the returned bit can use one comparison.
             ranked = body_of("ranked")

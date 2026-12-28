@@ -16838,8 +16838,8 @@ bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
 void fold_quotient_comparisons(ManagedFunction& function,
                                const hir::Module& hir_module, bool size_goal,
                                const Subtarget& subtarget, const CompilerOptions& options);
-void simplify_demanded_bits(ManagedFunction& function,
-                            const hir::Module& hir_module);
+bool simplify_demanded_bits(ManagedFunction& function, const hir::Module& hir_module,
+                            const Subtarget* native = nullptr);
 std::optional<UInt128> folded_integer_constant(
     const ManagedFunction& function, const hir::Module& hir_module,
     ValueId id);
@@ -18660,6 +18660,111 @@ UInt128 low_demanded_bits(UInt128 demanded) {
     return result;
 }
 
+// Native arithmetic is modular. When every reader needs at most the
+// low N bits, carry the register value past an N-bit assignment. For
+// a recurrence keep a word PHI fed directly by the arithmetic. A read
+// of the narrow value still sees its truncation, including at loop exit.
+bool carry_low_bits(ManagedFunction& function, const hir::Module& module, const Subtarget& cpu,
+                    std::span<const unsigned> widths, std::span<const UInt128> demanded) {
+    using K = ValueKind;
+    using C = CastOperation;
+    ValueReplacements replacements;
+    std::optional<UseLists> uses;
+    std::vector<ValueId> changed;
+    const auto append = [&](ManagedValue value) {
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        function.values.push_back(std::move(value));
+        return function.values.back().id;
+    };
+    const auto original = widths.size();
+    for (std::size_t i = 0; i < original; ++i) {
+        const auto& cast = function.values[i];
+        if (cast.kind != K::Cast || (cast.cast != C::SignExtend && cast.cast != C::ZeroExtend) ||
+            widths[i] != 32 || cast.rare->patch_sink || demanded[i] == UInt128{}) continue;
+        const auto input = cast.operands.front();
+        const auto width = widths[input.value];
+        if ((width != 8 && width != 16) || mask_to(demanded[i], width) != demanded[i]) continue;
+        if (cast.cast == C::SignExtend &&
+            !cpu.integer_operation_cost(CostedIntegerOperation::SignExtend, {width, true, {}, true})) continue;
+        const auto& cut = function.values[input.value];
+        if (cut.rare->patch_sink) continue;
+        const auto id = cast.id;
+        const auto type = cast.type;
+        const auto uncut = [&](const ManagedValue& value) {
+            return value.kind == K::Cast && value.cast == C::Truncate && !value.rare->patch_sink &&
+                   function.values[value.operands.front().value].type == type;
+        };
+        if (uncut(cut)) {
+            replacements.add(id, cut.operands.front());
+        } else if (cut.kind == K::Phi && !cut.incoming.empty()) {
+            // An unsigned subregister PHI can require another mask on
+            // each backedge. Only carry it at a full register width.
+            if (cast.cast == C::ZeroExtend && widths[i] < cpu.integer_register_bits()) continue;
+            if (!uses) uses.emplace(function);
+            const auto block = uses->definition_block(input);
+            if (!block) continue;
+            bool arithmetic = false;
+            const bool valid = std::ranges::all_of(cut.incoming, [&](const PhiIncoming& edge) {
+                const auto& from = function.values[edge.value.value];
+                if (from.kind == K::ConstantInteger && !from.rare->patch_sink) return true;
+                if (!uncut(from)) return false;
+                arithmetic |= function.values[from.operands.front().value].kind == K::Binary;
+                return true;
+            });
+            if (!valid || !arithmetic) continue;
+            auto phi = cut;
+            phi.type = type;
+            const auto operation = cast.cast;
+            for (auto& edge : phi.incoming) {
+                const auto& from = function.values[edge.value.value];
+                if (from.kind != K::ConstantInteger) {
+                    edge.value = from.operands.front();
+                    continue;
+                }
+                auto literal = make_cast(function, module, type, operation, edge.value);
+                literal.location = from.location;
+                literal.inline_site = from.inline_site;
+                edge.value = append(std::move(literal));
+                function.blocks[edge.predecessor.value].values.push_back(edge.value);
+            }
+            const auto wide = append(std::move(phi));
+            auto& values = function.blocks[block->value].values;
+            *std::ranges::find(values, input) = wide;
+            const auto first = std::ranges::find_if(values, [&](ValueId v) {
+                return function.values[v.value].kind != K::Phi;
+            });
+            values.insert(first, input);
+            auto& narrow = function.values[input.value];
+            narrow.kind = K::Cast;
+            narrow.incoming.clear();
+            narrow.cast = C::Truncate;
+            narrow.operands = {wide};
+            replacements.add(id, wide);
+        } else continue;
+        changed.push_back(id);
+    }
+    if (changed.empty()) return false;
+    // A partial result no longer describes all the source variable's bits.
+    if (!function.debug_bindings.empty()) {
+        if (!uses) uses.emplace(function);
+        std::vector<bool> affected(original);
+        while (!changed.empty()) {
+            const auto id = changed.back();
+            changed.pop_back();
+            if (affected[id.value]) continue;
+            affected[id.value] = true;
+            for (const auto& use : uses->uses(id)) {
+                if (!use.user || use.user->value >= original) continue;
+                const auto u = use.user->value;
+                if (demanded[u] != mask_to(bit_not(UInt128{}), widths[u])) changed.push_back(*use.user);
+            }
+        }
+        discard_debug_values(function, [&](ValueId id) { return id.value < original && affected[id.value]; });
+    }
+    replacements.apply(function);
+    return true;
+}
+
 // Removes masking, setting, and offsetting that no user observes. A
 // backward pass over the SSA graph, through phis, finds which bits of each
 // integer value its users read; an operand then skips a bitwise operation
@@ -18667,8 +18772,8 @@ UInt128 low_demanded_bits(UInt128 demanded) {
 // leaves those bits unchanged: `(x + 16384) & 16383` reads `x & 16383`,
 // and a 16-bit counter `(h + t) & 65535` whose users read only its low 16
 // bits carries `h + t`. Lineage: LLVM SimplifyDemandedBits and BDCE.
-void simplify_demanded_bits(ManagedFunction& function,
-                            const hir::Module& hir_module) {
+bool simplify_demanded_bits(ManagedFunction& function, const hir::Module& hir_module,
+                            const Subtarget* native) {
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
     const auto count = function.values.size();
     std::vector<unsigned> widths(count);
@@ -18830,6 +18935,8 @@ void simplify_demanded_bits(ManagedFunction& function,
         }
     }
 
+    if (native) return carry_low_bits(function, hir_module, *native, widths, demanded);
+
     // Signed arithmetic may not overflow in GIMPLE serialized without
     // -fwrapv, so only unsigned values skip their masks.
     const auto skipped = [&](ValueId id, UInt128 bits) -> std::optional<ValueId> {
@@ -18874,10 +18981,13 @@ void simplify_demanded_bits(ManagedFunction& function,
     const auto partial = [&](ValueId id) {
         return widths[id.value] && demanded[id.value] != all_bits(id);
     };
+    bool simplified = false;
     const auto bypass = [&](ValueId user, ValueId& operand, UInt128 bits) {
         const auto old = operand;
         while (const auto next = skipped(operand, bits)) operand = *next;
-        if (operand != old && partial(user)) changed.push_back(user);
+        if (operand == old) return;
+        simplified = true;
+        if (partial(user)) changed.push_back(user);
     };
     const auto signed_arithmetic = [&](const ManagedValue& value) {
         if (!signed_type(hir_module, value.type)) return false;
@@ -18964,6 +19074,7 @@ void simplify_demanded_bits(ManagedFunction& function,
                 ? BinaryOperation::ShiftRightLogical
                 : BinaryOperation::ShiftRightArithmetic;
             rewritten.operands = {narrow, distance};
+            simplified = true;
             changed.push_back(id);
             block.values.insert(
                 block.values.begin() + static_cast<std::ptrdiff_t>(position),
@@ -18985,6 +19096,7 @@ void simplify_demanded_bits(ManagedFunction& function,
         }
         discard_debug_values(function, [&](ValueId id) { return affected[id.value]; });
     }
+    return simplified;
 }
 
 } // namespace
@@ -42547,6 +42659,19 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return expose_floating_branch_conditions(function, hir_module, analyses) || repeated
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
+    }
+    if (native && options.tree_bit_ccp && options.tree_dce) {
+        pipeline.add(PassId::BitwiseValueNarrowing, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            if (!std::ranges::any_of(function.values, [&](const ManagedValue& v) {
+                    if (v.kind != ValueKind::Cast ||
+                        (v.cast != CastOperation::ZeroExtend && v.cast != CastOperation::SignExtend)) return false;
+                    const auto& input = function.values[v.operands.front().value];
+                    return input.kind == ValueKind::Phi ||
+                           (input.kind == ValueKind::Cast && input.cast == CastOperation::Truncate);
+                }) || !simplify_demanded_bits(function, hir_module, &subtarget)) return PassResult::unchanged();
+            eliminate_dead_values(function, hir_module, options.floating_environment);
+            return PassResult::changed_values();
+        });
     }
     if (native && options.peephole2) {
         pipeline.add(PassId::ShiftCount, [&](ManagedFunction& function, FunctionAnalysisManager&) {

@@ -75,3 +75,13 @@ has(narrowed_shift "\tshrl\t[$]16,")
 lacks(narrowed_shift "\tshrq\t")
 has(wide_shift "\tshrq\t[$]16,")
 lacks(narrowed_signed "\t(shr|sar)q\t")
+# Only the returned value of the chain and the invariant step and
+# returned value of the loop need sign extensions.
+foreach(function half_chain half_steps half_join)
+    body(${function} code)
+    string(REGEX MATCHALL "\tmovswl\t" extensions "${code}")
+    list(LENGTH extensions count)
+    if(count GREATER 2 OR (function STREQUAL "half_chain" AND count GREATER 1))
+        message(FATAL_ERROR "${function} extends intermediate halfwords\n${code}")
+    endif()
+endforeach()

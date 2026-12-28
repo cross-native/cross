@@ -76,6 +76,7 @@ private:
             !register_reserved(subtarget_.target(), options_, subtarget_.abi_info(), "r12");
         count_uses();
         find_fused_comparisons(true);
+        if (!entity.naked) find_extending_loads();
     }
     bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value); }
     bool compared_type(hir::TypeId type) const override { return !vector(type); }

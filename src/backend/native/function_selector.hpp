@@ -310,6 +310,8 @@ protected:
     // --- Uses ---
 
     void count_uses();
+    void find_extending_loads();
+    void scalar_load(const mir::ManagedValue& item, const Address& address, unsigned bytes);
     [[nodiscard]] std::optional<std::uint32_t> block_of(mir::ValueId id);
     // Comparisons whose only use is a select or branch of their own block,
     // which are emitted with it.
@@ -529,6 +531,7 @@ protected:
     DebugBindingSelection* debug_selection_{};
 
     std::vector<std::uint32_t> uses_;
+    std::unordered_map<std::uint32_t, mir::ValueId> extending_loads_;
     std::vector<std::uint32_t> value_blocks_;
     // Comparisons, and other operations, that their user's instruction
     // computes; and the calls before each value in its block.

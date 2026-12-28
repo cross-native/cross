@@ -591,7 +591,7 @@ Zero for either prevents cloning.
 | `-fdiv-by-constant` | Og O1 O2 O3 Os Oz | Replace integer division and remainder by constants with cheaper arithmetic. Floating division by a power of two can use an exact normal reciprocal. |
 | `-ffold-constant-additions` | on | Combine successive additions and subtractions, as in `(x + 12) - 5`. Turning this off leaves other constant and address folding available. |
 | `-fstore-merging` | O2 O3 Os Oz | Combine adjacent stores **and loads** into wider accesses in either byte order. The member offset and the alignment of the enclosing object can prove that a wider access meets the target’s alignment rules. Atomic and volatile widths stay fixed. |
-| `-ftree-bit-ccp` | Og O1 O2 O3 Os Oz | Track known bits to remove masks, extensions and unused parts of integer operations. |
+| `-ftree-bit-ccp` | Og O1 O2 O3 Os Oz | Track zero bits and sign copies across joins and loops. Remove redundant masks and extensions and carry narrow sums and products in registers when only the low bits matter. |
 | `-ftree-ccp` | Og O1 O2 O3 Os Oz | Propagate constants, fold expressions and branches and resolve known indirect calls. See [Floating point](#floating-point) for identities. |
 | `-ftree-copy-prop` | Og O1 O2 O3 Os Oz | Replace copies by their original values. |
 | `-ftree-dce` | Og O1 O2 O3 Os Oz | Remove unused computations without side effects. |
@@ -756,7 +756,7 @@ with `-ffixed-REG` leaves fewer available.
 | `-fdelayed-branch` | O1 O2 O3 Os Oz | Fill MIPS branch, call and return delay slots with useful work. Independent of latency scheduling. |
 | `-ffold-frame-offsets` | on | Fold constant offsets into stack addresses after frame layout with `-fcombine-addresses`. Other address folding is independent. |
 | `-ffold-memory-operands` | O2 O3 Os Oz | Use an x86-64 memory operand in place of a separate load. |
-| `-fmachine-combine` | Og O1 O2 O3 Os Oz | Combine operations into cheaper target instructions. |
+| `-fmachine-combine` | Og O1 O2 O3 Os Oz | Combine operations into cheaper target instructions, including loads that extend a narrow value for its readers. |
 | `-fmachine-cse` | O2 O3 Os Oz | Reuse repeated machine computations. |
 | `-fmachine-dce` | Og O1 O2 O3 Os Oz | Delete unused machine computations. |
 | `-fmachine-load-cse` | O2 O3 Os Oz | Reuse repeated nonvolatile loads after instruction selection. |

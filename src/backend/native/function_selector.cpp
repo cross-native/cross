@@ -434,11 +434,68 @@ std::pair<mir::ValueId, mir::ValueId> FunctionSelector::ordered_operands(const m
     return {left, right};
 }
 
+// Select a narrow MIR load and its extension together, defining the
+// wide register at the load. In particular a spill between them must
+// preserve all the bits of the result. Leave target folds in place.
+void FunctionSelector::find_extending_loads() {
+    if (!options_.machine_combine || !options_.register_allocation) return;
+    using K = mir::ValueKind;
+    using C = mir::CastOperation;
+    using O = CostedIntegerOperation;
+    const auto price = [&](O op, unsigned width, bool sign) {
+        const IntegerOperationCostQuery query{width, sign, {}, true};
+        return options_.optimize_for == OptimizationGoal::Speed
+            ? subtarget_.integer_operation_cost(op, query)
+            : subtarget_.integer_operation_instructions(op, query);
+    };
+    for (const auto& cast : source_->values) {
+        // Ordinary narrow loads already clear the upper bits. Only
+        // change the register when selecting a different instruction.
+        if (cast.kind != K::Cast || cast.cast != C::SignExtend || bits_of(cast.id) != 32 ||
+            cast.rare->patch_sink || absorbed(cast.id) ||
+            !registers_[cast.id.value] || vanishing_values_.contains(cast.id.value)) continue;
+        const auto id = cast.operands.front();
+        const auto& load = value(id);
+        if (load.kind != K::Load && load.kind != K::GlobalLoad &&
+            load.kind != K::IndexedLoad && load.kind != K::PointerLoad) continue;
+        const auto width = bits_of(id);
+        if ((width != 8 && width != 16) || absorbed(id) ||
+            !registers_[id.value] || !is_general_scalar(hir_, load.type) ||
+            load.is_volatile_access || load.partial_update_read || load.copy_out_read ||
+            load.rare->patch_sink || access_alignment(load, load.type) < width / 8 ||
+            (load.slot && hard_slots_.contains(load.slot->value)) ||
+            cell_loads_.contains(id.value) || vanishing_values_.contains(id.value) ||
+            (load.kind == K::PointerLoad && returned_channels_.contains(load.operands.front().value))) continue;
+        // Other local readers can still take a narrow copy when the
+        // load retains its signedness. Keep their original mode for
+        // spills, comparisons and transport across calls.
+        if (uses_[id.value] != 1 &&
+            (!is_signed_integer(hir_, load.type) || block_of(id) != block_of(cast.id))) continue;
+        const auto plain = price(O::Load, width, false);
+        const auto read = price(O::Load, width, true);
+        const auto extend = price(O::SignExtend, width, true);
+        if (!plain || !read || !extend || *read >= *plain + *extend) continue;
+        extending_loads_.emplace(id.value, cast.id);
+        if (uses_[id.value] == 1) registers_[id.value] = registers_[cast.id.value];
+    }
+}
+
+void FunctionSelector::scalar_load(const mir::ManagedValue& item, const Address& at, unsigned bytes) {
+    const auto found = extending_loads_.find(item.id.value);
+    if (found == extending_loads_.end()) return load(item, reg(item.id), at, bytes);
+    load_bytes(reg(found->second), at, bytes, true, false, access_alignment(item, item.type));
+    if (uses_[item.id.value] != 1) copy(reg(item.id), reg(found->second));
+}
+
 // --- Values ---
 
 void FunctionSelector::lower_value(const mir::ManagedValue& item) {
     using mir::ValueKind;
     if (item.parameter_unused) return;
+    if (item.kind == ValueKind::Cast && !extending_loads_.empty()) {
+        const auto it = extending_loads_.find(item.operands.front().value);
+        if (it != extending_loads_.end() && it->second == item.id) return;
+    }
     if (item.slot) {
         if (const auto hard = hard_slots_.find(item.slot->value); hard != hard_slots_.end()) {
             if (item.kind == ValueKind::Load) {
@@ -494,7 +551,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
             if (item.kind == ValueKind::IndexedLoad) {
                 const auto bytes = (bits_of(item.id) + 7U) / 8U;
                 const auto address = object_address(path->object, path->bytes, bytes);
-                load(item, reg(item.id), address, bytes);
+                scalar_load(item, address, bytes);
             } else {
                 const auto& object = hir_.object(path->object);
                 symbol_address(reg(item.id), {object.link_symbol, path->bytes, false, path->object}, {});
@@ -576,7 +633,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
             return;
         }
         const auto bytes = (bits_of(item.id) + 7U) / 8U;
-        load(item, reg(item.id), Address::in_slot({item.slot->value}), bytes);
+        scalar_load(item, Address::in_slot({item.slot->value}), bytes);
         return;
     }
     case ValueKind::Store:
@@ -590,7 +647,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
             return;
         }
         const auto bytes = (bits_of(item.id) + 7U) / 8U;
-        load(item, reg(item.id), address_of(item.operands.front(), bytes), bytes);
+        scalar_load(item, address_of(item.operands.front(), bytes), bytes);
         return;
     }
     case ValueKind::PointerStore: {
@@ -603,8 +660,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
         // A vector's lanes start at an element of the pointer.
         const auto scale = is_vector(hir_, item.type) ? element_size(value(item.operands[0]))
                                                        : storage_size(hir_, item.type, target_);
-        load(item, reg(item.id), indexed_address(item.operands[0], item.operands[1], scale, bytes),
-             bytes);
+        scalar_load(item, indexed_address(item.operands[0], item.operands[1], scale, bytes), bytes);
         return;
     }
     case ValueKind::GlobalLoad:
@@ -614,7 +670,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
         const auto bytes = (bits_of(data) + 7U) / 8U;
         const auto address = object_address(*item.object, 0, bytes);
         if (loads) {
-            load(item, reg(item.id), address, bytes);
+            scalar_load(item, address, bytes);
         } else {
             store_value(item, data, address);
         }

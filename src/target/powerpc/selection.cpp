@@ -196,6 +196,7 @@ private:
             if (options_.compare_branch_fusion && block.terminator.kind == mir::TerminatorKind::ConditionalBranch)
                 consume(*block.terminator.value);
         }
+        if (!entity.naked) find_extending_loads();
     }
     bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value); }
     bool compared_type(hir::TypeId) const override { return true; }

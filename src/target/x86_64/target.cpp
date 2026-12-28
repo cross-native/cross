@@ -124,13 +124,16 @@ std::vector<InstructionCostId> integer_operation_instructions(
     const bool wide = query.bits == 64;
     switch (operation) {
     case CostedIntegerOperation::Load: {
-        const auto name = query.bits == 8 ? "movzbl.2" : query.bits == 16 ? "movzwl.2" :
+        const auto name = query.bits == 8 ? (query.is_signed ? "movsbl.2" : "movzbl.2") :
+                          query.bits == 16 ? (query.is_signed ? "movswl.2" : "movzwl.2") :
                           wide ? "movq.2" : "movl.2";
         const auto form = find_instruction_cost(subtarget.target(), name);
         if (!form || !subtarget.latency(*form)) return {};
         return {*form};
     }
     case CostedIntegerOperation::SignExtend:
+        if (query.bits == 8 || query.bits == 16)
+            return {*find_instruction_cost(subtarget.target(), query.bits == 8 ? "movsbl.2" : "movswl.2")};
         if (query.bits != 32) return {};
         return {Instruction::Movslq};
     case CostedIntegerOperation::Add:

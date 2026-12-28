@@ -75,12 +75,15 @@ inline std::vector<InstructionCostId> integer_operation(const Subtarget& subtarg
         const auto low = *find_instruction_cost(subtarget.target(), "mullw");
         return {high, low, high, low, high, low, high};
     }
+    if (op == O::SignExtend && (query.bits == 8 || query.bits == 16))
+        return {*find_instruction_cost(subtarget.target(), query.bits == 8 ? "extsb" : "extsh")};
     if (query.bits != 32 && op != O::Load) return {};
     std::string_view name;
     switch (op) {
     case O::Load:
         if (query.bits > 32) return {};
-        name = query.bits == 8 ? "lbz" : query.bits == 16 ? "lhz" : "lwz";
+        if (query.is_signed && query.bits == 8) return {};
+        name = query.bits == 8 ? "lbz" : query.bits == 16 ? (query.is_signed ? "lha" : "lhz") : "lwz";
         break;
     case O::Add: name = "add"; break;
     case O::Subtract: name = "subf"; break;

@@ -35,6 +35,11 @@ static volatile u32 source_word;
     return input + (u64)(i64)(i16)sum;
 }
 
+// Both the comparison and conversion read the same signed load.
+[[noinline, link_name("mixed_half")]] global u32 mixed_half(in const i16 *p) {
+    return *p != -1 ? (u32)*p : 1u32;
+}
+
 [[noinline, link_name("limited_step")]] global i32 limited_step(in i16 *p, in i16 v, in i16 *saved) {
     if (v > *p) v = *p;
     else if ((i32)v < -(i32)*p) v = (i16)(-(i32)*p);
@@ -188,5 +193,9 @@ global u32 test_main() {
     if (offset_residue(input, 1 != 0) != 0x7fcau16 || offset_residue(input, 0 != 0) != 0x8037u16) return 22;
     if (wide_residue(input, 1 != 0, &half) != 0x0ed87fc9u32 || half != 0x7fc9u16) return 23;
     if (wide_residue(input, 0 != 0, &half) != input || half != 0x8037u16) return 24;
+    limit = -13;
+    if (mixed_half(&limit) != 0xfffffff3u32) return 25;
+    limit = -1;
+    if (mixed_half(&limit) != 1u32) return 26;
     return 0;
 }

@@ -102,6 +102,37 @@ static const u32 probes[] = {
     2147483647u32, 2147483648u32, 4294967295u32, 2654435769u32, 123456789u32,
 };
 
+// Only the exit needs the sign of the accumulated halfword. These
+// signed products and sums fit in i32 even without wrapping.
+[[noinline]] global i32 half_steps(i16 step, u32 n) {
+    i16 x = -7;
+    for (u32 i = 0; i < n; ++i) x = (i16)(x * 3 + step);
+    return x;
+}
+
+[[noinline]] global i32 half_chain(i32 a, i32 b, i32 c) {
+    return (i16)((i16)((i16)a * 3 + (i16)b) + (i16)c);
+}
+
+// A PHI joining sign copies preserves them. A single full-width
+// input invalidates the fact, even if the next iteration just copies.
+[[noinline]] global i32 half_join(i16 x, i16 y, u32 n) {
+    i32 v = x;
+    for (u32 i = 0; i < n; ++i) if (i & 1) v ^= (i32)y;
+    return (i16)v;
+}
+
+[[noinline]] global i32 full_join(i16 x, i32 y, u32 n) {
+    i32 v = x;
+    for (u32 i = 0; i < n; ++i) if (i & 1) v ^= y;
+    return (i16)v;
+}
+
+[[noinline]] global i32 read_high(i16 x, i16 y) {
+    i16 sum = (i16)(x + y);
+    return sum < 0 ? sum * 3 : sum;
+}
+
 global u32 test_entry() {
     if (headings(12345u32, 4321u32, 1000) !=
         headings_reference(12345u32, 4321u32, 1000)) {
@@ -112,6 +143,16 @@ global u32 test_entry() {
     }
     for (uptr k = 0; k < sizeof(probes) / sizeof(probes[0]); ++k) {
         const u32 x = probes[k];
+        i32 reference = -7;
+        for (u32 i = 0; i < 19; ++i) {
+            if (half_steps((i16)x, i) != reference) return 29u32;
+            reference = (i16)plus((u32)reference * 3u32, x);
+        }
+        if (half_chain((i32)x, 65535, 7) != (i16)plus(x * 3u32, 6u32)) return 30u32;
+        if (half_join(-7, (i16)x, 7) != (i16)flip((u32)-7, x)) return 31u32;
+        if (full_join(-7, (i32)x, 7) != (i16)flip((u32)-7, x)) return 32u32;
+        const i32 sum = (i16)plus(x, 32767u32);
+        if (read_high((i16)x, 32767) != (sum < 0 ? sum * 3 : sum)) return 33u32;
         if (skipped_xor(x) != right(flip(plus(x, 17u32), 255u32), 13u32)) return 10u32;
         if (skipped_or(x) != mask(set(x, 240u32), 15u32)) return 11u32;
         if (skipped_add(x) != mask(plus(x, 256u32), 255u32)) return 12u32;

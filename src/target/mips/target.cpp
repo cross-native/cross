@@ -299,9 +299,15 @@ std::vector<InstructionCostId> integer_operation_instructions(
     }
     switch (operation) {
     case CostedIntegerOperation::Load:
-        return {query.bits == 8 ? Instruction::Lbu : query.bits == 16 ? Instruction::Lhu :
+        return {query.bits == 8 ? (query.is_signed ? Instruction::Lb : Instruction::Lbu) :
+                query.bits == 16 ? (query.is_signed ? Instruction::Lh : Instruction::Lhu) :
                 wide ? Instruction::Ld : Instruction::Lw};
     case CostedIntegerOperation::SignExtend:
+        if (query.bits == 8 || query.bits == 16) {
+            if (mips::selects_sign_extension(subtarget))
+                return {query.bits == 8 ? Instruction::Seb : Instruction::Seh};
+            return {Instruction::Sll, Instruction::Sra};
+        }
         // Word results are already sign-canonical in doubleword GPRs.
         return {};
     case CostedIntegerOperation::Add:
