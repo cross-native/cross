@@ -699,11 +699,11 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
             const auto guard = encoding.thumb && predicate_condition(i) ? 2 : 0;
             auto width = call ? 8 : facts().emits_word(i) ? 4 + guard : 0;
             if (encoding.t16) width = static_cast<int>(thumb1_max_bytes(i));
-            else if (encoding.thumb) {
-                if (auto table = native::jump_table_index(i)) {
-                    i.opcode = Op::Tbh;
-                    width = 6 + 6 * static_cast<int>(f.jump_tables[*table].entries.size());
-                }
+            else if (auto index = native::jump_table_index(i)) {
+                const auto& table = f.jump_tables[*index];
+                const auto count = static_cast<int>(table.entries.size());
+                i.opcode = encoding.thumb ? Op::Tbh : Op::PcTable;
+                width = encoding.thumb ? 6 + 6 * count : (table.bounded ? 12 : 8) + 4 * count;
             }
             const bool last = id == f.layout.back() && &i == &block.instructions.back();
             if (!pool.empty() && (here + width + 4 > deadline || last)) {

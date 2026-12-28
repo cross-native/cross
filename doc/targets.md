@@ -472,6 +472,9 @@ function has a section of its own named after its link name `NAME`
 (`-ffunction-sections`, `[[hot]]`, `[[cold]]`, `[[retain]]`, or a `global`
 generic instance), in `.rodata.NAME` (COFF `.rdata$NAME`), which joins an
 instance's COMDAT group and holds the function's own copy of each constant.
+On ARM, a PC-relative jump table instead follows the instruction sequence
+that indexes it in the text section. A32 uses this form at speed goals
+and T32 uses it for tables that fit its offset range.
 On Mach-O, a global generic instance's jump tables follow its code within
 the same weak definition's atom and are marked as 32-bit jump-table data.
 The cold part of a function that `-freorder-blocks-and-partition` splits is

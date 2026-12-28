@@ -52,6 +52,8 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             check(target, cpu, source / "dispatch.x", level)
             dispatch = (work / "plain.s").read_text().split("\ndispatch:")[1].split(".size")[0]
             assert ".jump.table." in dispatch and dispatch.count("[r13") <= 2
+            if level == "-O2":
+                assert "ldrcc r15,[r15," in dispatch
             check(target, cpu, source / "operands.x", level)
             text = (work / "plain.s").read_text()
 

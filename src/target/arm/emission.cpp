@@ -102,6 +102,7 @@ private:
         case Op::Cbz: case Op::Cbnz:
             line(text + " " + arg(0) + "," + branch_target(i.operands[1]), false);
             return;
+        case Op::PcTable: pc_table(i); return;
         case Op::Tbb: case Op::Tbh: inline_table(i, op == Op::Tbb); return;
         case Op::Label: out_ << branch_target(i.operands[0]) << ":\n"; return;
         case Op::PoolWord: {
@@ -323,8 +324,23 @@ private:
             line("b " + block_label({id}));
         }
     }
+    void pc_table(const Instruction& i) {
+        const auto index = immediate_at(i, 1);
+        const auto& table = function_->jump_tables[index];
+        const auto key = name(i.uses.front());
+        // In A32 the load reads its own address plus eight as PC.
+        if (table.bounded) line("cmp " + key + ",#" + std::to_string(table.entries.size()));
+        line(std::string(table.bounded ? "ldrcc" : "ldr") + " r15,[r15," + key + ",lsl #2]", false);
+        if (table.bounded) line("b " + block_label(table.fallback));
+        else out_ << "\t.long 0\n";
+        table_words(*function_, index);
+    }
     void emit_jump_table(const machine::Function& f, std::size_t index) override {
-        if (encoding.table_branch(f.jump_tables[index].entries.size())) return;
+        if (encoding.table_branch(f.jump_tables[index].entries.size()) ||
+            (!encoding.thumb && options_.optimize_for == OptimizationGoal::Speed)) return;
+        table_words(f, index);
+    }
+    void table_words(const machine::Function& f, std::size_t index) {
         out_ << ".p2align 2\n" << table_name(hir_, f, index) << ":\n";
         for (const auto entry : f.jump_tables[index].entries)
             out_ << "\t.long " << block_label(entry) << (encoding.thumb ? "+1" : "") << '\n';

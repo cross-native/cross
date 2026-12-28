@@ -18,7 +18,7 @@ using machine::InstructionKind;
 using native::register_operand;
 using native::immediate_operand;
 
-native::JumpTableCosts costs(const Subtarget& cpu) {
+native::JumpTableCosts costs(const Subtarget& cpu, OptimizationGoal goal) {
     // Original Thumb scales the index separately and reads an absolute
     // target. Include the pool word that holds the table address.
     const Encoding state(cpu);
@@ -26,6 +26,10 @@ native::JumpTableCosts costs(const Subtarget& cpu) {
     // T32 dispatch loads its unsigned halfword offset relative to PC.
     // Layout can still shrink that to a byte for near destinations.
     if (state.thumb) return {{2, 4}, {6, 10}, {2, 4}, {1, 4}, {1, 2}, {5, 12}, {2, 8}, 2, 2};
+    // A32 can guard the PC load itself. Its PC bias leaves a word
+    // for the default branch even when the index needs no check.
+    if (goal == OptimizationGoal::Speed)
+        return {{2, 8}, {6, 12}, {1, 4}, {1, 4}, {1, 4}, {5, 12}, {2, 8}, 4, 4};
     return {{2, 8}, {9, 24}, {2, 8}, {1, 4}, {1, 4}, {5, 12}, {2, 8}, 4, 4};
 }
 
@@ -45,8 +49,8 @@ std::optional<native::EqualityBranch> equality_branch(const machine::Block& bloc
 }
 
 void dispatch(machine::Function& f, const hir::Module& module, machine::Block& head, std::size_t index,
-              Encoding encoding) {
-    const auto& table = f.jump_tables[index];
+              Encoding encoding, OptimizationGoal goal) {
+    auto& table = f.jump_tables[index];
     auto jump = std::move(head.instructions.back());
     head.instructions.pop_back();
     auto* block = &head;
@@ -79,6 +83,18 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
     std::vector<machine::BlockId> destinations;
     for (auto entry : table.entries)
         if (std::ranges::find(destinations, entry) == destinations.end()) destinations.push_back(entry);
+    const bool pc_load = !encoding.thumb && goal == OptimizationGoal::Speed;
+    // A fallback that merges values needs an ordinary conditional
+    // edge for the allocator to split and populate with copies.
+    if (pc_load && table.bounded && encoding.immediate(Op::Cmp, static_cast<unsigned>(table.entries.size())) &&
+        std::ranges::none_of(f.blocks[table.fallback.value].instructions,
+                            [](const auto& i) { return i.opcode == Op::Phi; })) {
+        jump.clobbers = {hard(apsr)};
+        jump.uses = {key};
+        jump.operands.front() = register_operand(key);
+        head.instructions.push_back(std::move(jump));
+        return;
+    }
     if (table.bounded) {
         immediate(Op::Cmp, hard(apsr), static_cast<unsigned>(table.entries.size()));
         machine::Instruction check;
@@ -86,8 +102,9 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
         check.uses = {hard(apsr)};
         check.operands = {immediate_operand(Cs)};
         block = &native::checked_dispatch(f, head, table, destinations, std::move(check));
+        if (pc_load) table.bounded = false; // The guard is now separate.
     }
-    if (encoding.table_branch(table.entries.size())) {
+    if (pc_load || encoding.table_branch(table.entries.size())) {
         jump.uses = {key};
         jump.operands = {register_operand(key), immediate_operand(index)};
         for (auto id : destinations) jump.operands.push_back(native::block_operand(id.value));
@@ -317,7 +334,7 @@ void optimize(native::FunctionLowering& lowering) {
         if (!options.jump_tables || lowering.entity.naked) return false;
         native::JumpTablePolicy policy;
         policy.goal = options.optimize_for;
-        policy.costs = costs(lowering.subtarget);
+        policy.costs = costs(lowering.subtarget, options.optimize_for);
         policy.equality_branch = equality_branch;
         policy.is_phi = phi;
         policy.is_addressable = [&](auto id) {
@@ -329,7 +346,7 @@ void optimize(native::FunctionLowering& lowering) {
             auto& block = f.blocks[n];
             if (block.instructions.empty()) continue;
             if (auto index = native::jump_table_index(block.instructions.back()))
-                dispatch(f, lowering.module, block, *index, Encoding(lowering.subtarget));
+                dispatch(f, lowering.module, block, *index, state, options.optimize_for);
         }
         return true;
     });
@@ -409,8 +426,8 @@ public:
             return name(hard(id.value, mode.bits));
         }};
     }
-    native::JumpTableCosts dispatch_costs(const Subtarget& cpu, const CompilerOptions&, unsigned) const override {
-        return costs(cpu);
+    native::JumpTableCosts dispatch_costs(const Subtarget& cpu, const CompilerOptions& options, unsigned) const override {
+        return costs(cpu, options.optimize_for);
     }
     void format_directives(std::string& text, const Subtarget& cpu) const override {
         // GNU ARM uses @ for comments and % for ELF directive arguments.
