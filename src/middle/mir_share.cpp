@@ -139,8 +139,8 @@ std::string name(const ManagedValue& v) {
     }
 }
 
-// A pair of doublewords fits in a single scalar result. For two
-// 128-bit values pass the address of a private remainder slot instead.
+// Pack two doublewords where the ABI can transport the scalar result.
+// Otherwise pass the address of a private remainder slot.
 struct Divmod {
     ManagedFunction& function;
     hir::Module& hir;
@@ -187,12 +187,12 @@ struct Divmod {
         sequence.push_back(id);
     }
 
-    void call(Site site, ManagedValue call) {
+    void call(Site site, ManagedValue call, bool remainder_slot) {
         auto q = site.value;
         auto r = *site.other;
         if (division_result(function.values[q.value]) == Remainder) std::swap(q, r);
         const auto type = call.type;
-        if (type_bits(hir, type) == 64) {
+        if (!remainder_slot) {
             call.type = *hir.builtin(BuiltinType::U128);
             const auto pair = append(std::move(call));
             const auto rest = shift(Binary::ShiftRightLogical, pair);
@@ -231,7 +231,7 @@ struct Divmod {
 
 hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
-                             const GroupSections* group, const Subtarget* processor) {
+                             const GroupSections* group, const Subtarget* processor, bool remainder_slot) {
     const auto& caller = module.functions[site.function];
     const auto& owner = hir.function(caller.source);
     const auto& original = caller.values[site.value.value];
@@ -295,20 +295,19 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         block.values.push_back(arg.id);
     };
     for (const auto operand : original.operands) parameter_value(caller.values[operand.value].type);
-    const bool indirect = site.other && type_bits(hir, original.type) > 64;
-    if (indirect) parameter_value(hir.pointer_to(original.type));
+    if (remainder_slot) parameter_value(hir.pointer_to(original.type));
     Divmod builder{body, hir, block.values, original.location};
     ManagedValue operation = original;
     operation.inline_site.reset();
     operation.operands = body.parameters;
-    if (indirect) operation.operands.pop_back();
+    if (remainder_slot) operation.operands.pop_back();
     const bool sign = original.binary == Binary::SignedDivide || original.binary == Binary::SignedRemainder;
     if (site.other) operation.binary = sign ? Binary::SignedDivide : Binary::UnsignedDivide;
     auto result = builder.append(std::move(operation));
     if (site.other) {
         const auto rem = sign ? Binary::SignedRemainder : Binary::UnsignedRemainder;
         const auto rest = builder.binary(rem, body.parameters[0], body.parameters[1]);
-        if (!indirect) {
+        if (!remainder_slot) {
             result = builder.pack(result, rest);
             entity.result_type = body.result_type = *hir.builtin(BuiltinType::U128);
         } else {
@@ -455,20 +454,23 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         };
         std::vector<AbiValue> arguments;
         for (auto type : op.arguments) arguments.push_back(value(type));
-        auto output = op.result;
-        if (op.both) {
-            if (type_bits(hir, {op.result}) == 64)
-                output = hir.builtin(BuiltinType::U128)->value;
-            else
-                arguments.push_back(value(hir.pointer_to({op.result}).value));
-        }
-        const auto result = value(output);
-        const auto layout = classify_signature(abi, arguments, {&result, 1}, target.enabled_features());
-        if (!layout || layout.layout.results.front().indirect ||
-            std::ranges::any_of(layout.layout.call.arguments, &ArgumentAssignment::indirect)) continue;
+        const auto direct = [&](std::uint32_t output) {
+            const auto result = value(output);
+            const auto layout = classify_signature(abi, arguments, {&result, 1}, target.enabled_features());
+            return layout && !layout.layout.results.front().indirect &&
+                   std::ranges::none_of(layout.layout.call.arguments, &ArgumentAssignment::indirect);
+        };
+        // Some ABIs return two words directly but require a memory
+        // result for four. Keep the quotient in the normal registers.
+        const bool packed = op.both && type_bits(hir, {op.result}) == 64 &&
+                            direct(hir.builtin(BuiltinType::U128)->value);
+        const bool remainder_slot = op.both && !packed;
+        if (remainder_slot) arguments.push_back(value(hir.pointer_to({op.result}).value));
+        if (!packed && !direct(op.result)) continue;
         const auto* processor = processors[op.processor];
         const auto callee = make_routine(module, hir, sites.front(), symbols, section,
-                                         options.group_sections.get(), processor == &target ? nullptr : processor);
+                                         options.group_sections.get(), processor == &target ? nullptr : processor,
+                                         remainder_slot);
         for (const auto site : sites) {
             auto& function = module.functions[site.function];
             auto& v = function.values[site.value.value];
@@ -484,7 +486,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                 call.call_arguments.push_back({arg, {}, function.values[arg.value].type, false});
             if (site.other) {
                 std::vector<ValueId> sequence;
-                Divmod{function, hir, sequence, call.location}.call(site, std::move(call));
+                Divmod{function, hir, sequence, call.location}.call(site, std::move(call), remainder_slot);
             } else {
                 v = std::move(call);
             }

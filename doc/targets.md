@@ -60,8 +60,10 @@ The cost includes moving argument and result words. At speed goals a short
 operation in a frequently executed block can stay inline. At size goals
 repeated pairs of a wide integer quotient and remainder can use one call
 per pair when both operations have the same operands in the same block.
-Two 64-bit results share a 128-bit return value. For 128-bit operands the
-caller supplies a temporary slot for the remainder.
+Two 64-bit results share a 128-bit return value where the ABI supports
+it. Otherwise the caller supplies a temporary slot for the remainder.
+The operations stay inline if the ABI cannot pass the operands or return
+the quotient directly.
 
 Each object supplies its own local routines. As for other private functions,
 separately compiled groups packaged in one object keep their own copies

@@ -185,5 +185,10 @@ global NUM right(NUM a, NUM b) { return (a % b) - (a / b); }
             text = compile_source(level)
             assert text.count("\n__cross_divmod_" + ty + ":") == 1, (arch, level, ty)
             assert "__cross_div_" not in text and "__cross_rem_" not in text
+            if arch == "powerpc" and width == 64:
+                # The System V ABI can return a doubleword but cannot
+                # return the packed pair. Share via a remainder slot.
+                sysv = compile_source(level, "-mabi=sysv_ppc")
+                assert sysv.count("\n__cross_divmod_" + ty + ":") == 1
         assert "__cross_divmod_" not in compile_source("-O2")
         assert "__cross_divmod_" not in compile_source("-Os", "-fno-share-operations")
