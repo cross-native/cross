@@ -24,15 +24,15 @@ machine::Operand imm(std::int64_t n) { return immediate_operand(static_cast<std:
 class Words final : public native::WordSelector {
 public:
     Words(machine::Function& f, bool debug, Diagnostics& diagnostics, Encoding state, unsigned temp,
-          bool speed, bool clz)
+          bool speed, bool clz, bool single)
         : WordSelector(f, facts(), debug, diagnostics), encoding(state), scratch(hard(temp)),
-          short_divide(speed), has_clz(clz) {}
+          short_divide(speed), has_clz(clz), single_only(single) {}
     unsigned next_label{};
 
 private:
     const Encoding encoding;
     const Register scratch;
-    const bool short_divide, has_clz;
+    const bool short_divide, has_clz, single_only;
     void thumb_bump(Register to, std::int64_t offset) {
         while (offset > 0) {
             const auto step = std::min<std::int64_t>(offset, 255);
@@ -156,6 +156,16 @@ private:
             debug_anchor();
             keep_ = false;
         } else {
+            // D registers carry ABI values even on single-precision units.
+            // VMOV.F64 is absent, but each D aliases two adjacent S registers.
+            if (single_only && floating(i.defs[0].id) && floating(i.uses[0].id) && i.defs[0].mode.bits == 64) {
+                debug_anchor();
+                const auto from = hard(i.uses[0].id);
+                word(Op::Vcopy, {hard(i.defs[0].id)}, {from}, {register_operand(from)});
+                i.defs[0] = hard(i.defs[0].id + 1);
+                i.uses[0] = hard(i.uses[0].id + 1);
+                i.debug_continuation = true;
+            }
             if ((high_lane(i.defs.front()) || high_lane(i.uses.front())) &&
                 floating(i.defs.front().id) && floating(i.uses.front().id)) {
                 debug_anchor();
@@ -534,7 +544,14 @@ private:
             for (unsigned n : {0U, 1U}) {
                 if (i.opcode == Op::Boolean)
                     word(Op::MovCc, {to}, {hard(apsr), to}, {imm(1 - n), immediate_operand(test ^ n)});
-                else if (i.uses[n].id != to.id)
+                else if (i.uses[n].id == to.id) continue;
+                else if (single_only && floating(to.id) && to.mode.bits == 64) {
+                    for (unsigned lane : {0U, 1U}) {
+                        const auto dest = hard(to.id + lane);
+                        const auto src = hard(i.uses[n].id + lane);
+                        word(Op::Vselect, {dest}, {hard(apsr), dest, src}, {register_operand(src), immediate_operand(test ^ n)});
+                    }
+                } else
                     word(floating(to.id) ? Op::Vselect : Op::MovCc, {to}, {hard(apsr), to, i.uses[n]}, {i.operands[n], immediate_operand(test ^ n)});
             }
             keep_ = false;
@@ -1173,7 +1190,8 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     const Encoding encoding(cpu);
     const unsigned temp = encoding.t16 ? thumb_scratch(cpu, options) : ip;
     Words words(f, options.debug_info.has_value(), diagnostics, encoding, temp,
-                options.optimize_for == OptimizationGoal::Speed, !encoding.t16 && cpu.has_feature("v5te"));
+                options.optimize_for == OptimizationGoal::Speed, !encoding.t16 && cpu.has_feature("v5te"),
+                Encoding::single_only(cpu));
     if (options.peephole2 && options.register_allocation && encoding.vfp(cpu) &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize))
         floating_transfers(f, encoding);

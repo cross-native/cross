@@ -113,7 +113,7 @@ for name, text in docs.items():
 profiles = {}
 for name, target, abi in re.findall(r"^(\S+)  target: (\S+)  abi: (\S+)",
                                     output(cc, "--print-profiles"), re.MULTILINE):
-    if target.startswith(arch):
+    if target.startswith(arch) or (arch == "arm" and target.startswith("thumb")):
         rows = options("-mprofile=" + name, target=target)
         profiles[name] = target, rows["-march"][1], abi
 
@@ -264,7 +264,7 @@ for flag, (kind, _, detail) in baseline.items():
 # directives in the format notes belong to other command languages.
 for name, text in docs.items():
     for number, line in enumerate(text.splitlines(), 1):
-        if line.startswith("awk "):
+        if line.startswith(("awk ", "qemu-system-arm ")):
             continue
         for flag in spelling.findall(line):
             if flag in mentioned or positive(flag) in mentioned or flag in families:

@@ -22,7 +22,11 @@ def run(*args):
 
 def check(arch, cpu, thumb, flags, enabled):
     target = ("-target", arch + "-none-eabi")
-    run(assembler, *target, source / "start.s", "-o", work / "start.o")
+    start = source / "start.s"
+    if arch.startswith("thumb"):
+        start = work / "start.s"
+        start.write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
+    run(assembler, *target, start, "-o", work / "start.o")
     obj = work / "test.o"
     run(cc, *target, *thumb, *flags, "-O2", "-fcheck-machine-writes", "-save-temps",
         "-c", source / "unaligned.x", "-o", obj)
@@ -51,3 +55,9 @@ for arch, cpu in (("arm", "arm926"), ("armv5te", "arm926"),
         check(arch, cpu, thumb, (), modern)
         if modern:
             check(arch, cpu, thumb, ("-mno-unaligned-access",), False)
+
+for arch, cpu in (("thumbv6m", "cortex-m0"), ("thumbv7m", "cortex-m3"), ("thumbv7em", "cortex-m4")):
+    flags = ("-mfpv4-sp-d16",) if cpu == "cortex-m4" else ()
+    check(arch, cpu, (), flags, cpu != "cortex-m0")
+    if cpu != "cortex-m0":
+        check(arch, cpu, (), (*flags, "-mno-unaligned-access"), False)

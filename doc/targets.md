@@ -95,6 +95,10 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 | `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
 | `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
 | `-mv7-a` | off | Select ARMv7-A, which includes both extensions. |
+| `-mv7-m`, `-mv7e-m` | off | Enable ARMv7-M instructions, or ARMv7E-M including DSP. |
+| `-mfpv4-sp-d16`, `-mfpv5-sp-d16` | off | Select the single-precision FPv4 or FPv5 unit on ARMv7E-M. |
+| `-mfpv5-d16` | off | Select FPv5 with double precision on ARMv7E-M. |
+| `-mvfp-abi` | off | ARMv6K and ARMv7-M enable VFP argument passing when the unit is present and the ABI is `aapcs_vfp`. |
 | `-mvfpv3` | off | Enable all 32 double registers of VFPv3. |
 | `-mneon` | off | Enable ARMv7-A Advanced SIMD and VFPv3. |
 | `-mneon-fp16` | off | Enable Advanced SIMD with half-precision conversion. |

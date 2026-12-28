@@ -190,3 +190,34 @@ for target, cpu, arch, abi, fp in [
                     "-c", work / "peer.x", "-o", work / "x.o")
                 run(ld, work / "start.o", work / "c.o", work / "x.o", "-o", work / "check")
                 run(qemu, "-cpu", cpu, work / "check")
+
+# Hard-float calling conventions still use d registers for doubles on
+# FPv4-SP. The integer comes first to catch a hidden result pointer.
+opts = ["-target", "thumbv7em-none-eabihf"]
+(work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl check\nmovs r7,#1\nsvc #0\n")
+run(assembler, *opts, work / "start.s", "-o", work / "start.o")
+shared = """
+struct Quad { f32 x, y, z, w; };
+"""
+(work / "peer.c").write_text("typedef float f32;\n" + shared + """
+extern struct Quad bump(unsigned, struct Quad, double);
+int check(void) {
+    struct Quad q = bump(21, (struct Quad){ 3, 4, 5, 6 }, 2.5);
+    return q.x != 24 || q.y != 4 || q.z != 5 || q.w != 8.5;
+}
+""")
+(work / "peer.x").write_text(shared + """
+global struct Quad bump(u32 n, struct Quad q, f64 d) {
+    q.x += (f32)n;
+    q.w += (f32)d;
+    return q;
+}
+""")
+for compiler in compilers:
+    clang = ["--target=thumbv7em-none-eabihf"] if compiler == "clang" else []
+    run(compiler, *clang, "-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard",
+        "-O2", "-ffreestanding", "-c", work / "peer.c", "-o", work / "c.o")
+    for level in ("-O0", "-O2", "-Os"):
+        run(cc, *opts, level, "-fcheck-machine-writes", "-c", work / "peer.x", "-o", work / "x.o")
+        run(ld, work / "start.o", work / "c.o", work / "x.o", "-o", work / "check")
+        run(qemu, "-cpu", "cortex-m4", work / "check")

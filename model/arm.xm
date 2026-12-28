@@ -202,7 +202,7 @@ abi "aapcs_vfp" {
         unit_bits = 64;
         cursor_alignment = "value";
         before = "vector-64-core";
-        requires_features = ["v6k", "vfpv2"];
+        requires_features = ["vfp-abi", "vfpv2"];
         variadic_functions = false;
     }
     rule "vector-128" {
@@ -214,7 +214,7 @@ abi "aapcs_vfp" {
         unit_bits = 64;
         cursor_alignment = 4;
         before = "vector-64-core";
-        requires_features = ["v6k", "vfpv2"];
+        requires_features = ["vfp-abi", "vfpv2"];
         variadic_functions = false;
     }
     rule "single" {
@@ -224,7 +224,7 @@ abi "aapcs_vfp" {
         bank = "single";
         action = "direct";
         variadic_functions = false;
-        requires_features = ["v6k", "vfpv2"];
+        requires_features = ["vfp-abi", "vfpv2"];
     }
     rule "double" {
         match = ["floating"];
@@ -233,14 +233,14 @@ abi "aapcs_vfp" {
         bank = "double";
         action = "direct";
         variadic_functions = false;
-        requires_features = ["v6k", "vfpv2"];
+        requires_features = ["vfp-abi", "vfpv2"];
     }
     rule "homogeneous" {
         match = ["aggregate", "array"];
         action = "flatten";
         uniform_members = true;
         variadic_functions = false;
-        requires_features = ["v6k", "vfpv2"];
+        requires_features = ["vfp-abi", "vfpv2"];
         max_members = 4;
         member_banks = ["single", "double"];
     }
