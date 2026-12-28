@@ -6048,3 +6048,558 @@ instruction "msr/t32/m" {
     writes = ["status", "apsr"];
     builtin = false;
 }
+
+# FPv5, DDI 0403E.c A7.7.224, 228, 234 and 250-253. The directed
+# rounding, numeric extrema and selection forms are outside IT blocks.
+
+instruction "vrinta.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrinta.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1000 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvta.u32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvta.u32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1100 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvta.s32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvta.s32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1100 vd[4:1] 1010 11 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintn.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintn.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1001 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtn.u32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtn.u32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1101 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtn.s32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtn.s32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1101 vd[4:1] 1010 11 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintp.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintp.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1010 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtp.u32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtp.u32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1110 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtp.s32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtp.s32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1110 vd[4:1] 1010 11 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintm.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintm.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1011 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtm.u32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtm.u32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1111 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtm.s32.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtm.s32.f32";
+    operands = ["cc:outside", "vd:sreg", "vm:sreg"];
+    encoding = "1111 11101 vd[0] 11 1111 vd[4:1] 1010 11 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintr.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintr.f32";
+    operands = ["cc:itcond", "vd:sreg", "vm:sreg"];
+    encoding = "1110 11101 vd[0] 11 0110 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintz.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintz.f32";
+    operands = ["cc:itcond", "vd:sreg", "vm:sreg"];
+    encoding = "1110 11101 vd[0] 11 0110 vd[4:1] 1010 11 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintx.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintx.f32";
+    operands = ["cc:itcond", "vd:sreg", "vm:sreg"];
+    encoding = "1110 11101 vd[0] 11 0111 vd[4:1] 1010 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vmaxnm.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vmaxnm.f32";
+    operands = ["cc:outside", "vd:sreg", "vn:sreg", "vm:sreg"];
+    encoding = "1111 1110 1 vd[0] 00 vn[4:1] vd[4:1] 1010 vn[0] 0 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vn", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vminnm.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vminnm.f32";
+    operands = ["cc:outside", "vd:sreg", "vn:sreg", "vm:sreg"];
+    encoding = "1111 1110 1 vd[0] 00 vn[4:1] vd[4:1] 1010 vn[0] 1 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["fpscr", "vn", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vseleq.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vseleq.f32";
+    operands = ["cc:outside", "vd:sreg", "vn:sreg", "vm:sreg"];
+    encoding = "1111 1110 0 vd[0] 00 vn[4:1] vd[4:1] 1010 vn[0] 0 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vselvs.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vselvs.f32";
+    operands = ["cc:outside", "vd:sreg", "vn:sreg", "vm:sreg"];
+    encoding = "1111 1110 0 vd[0] 01 vn[4:1] vd[4:1] 1010 vn[0] 0 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vselge.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vselge.f32";
+    operands = ["cc:outside", "vd:sreg", "vn:sreg", "vm:sreg"];
+    encoding = "1111 1110 0 vd[0] 10 vn[4:1] vd[4:1] 1010 vn[0] 0 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vselgt.f32/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vselgt.f32";
+    operands = ["cc:outside", "vd:sreg", "vn:sreg", "vm:sreg"];
+    encoding = "1111 1110 0 vd[0] 11 vn[4:1] vd[4:1] 1010 vn[0] 0 vm[0] 0 vm[4:1]";
+    features = ["fpv5-sp-d16", "fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vrinta.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrinta.f64";
+    operands = ["cc:outside", "vd:dreg", "vm:dreg"];
+    encoding = "1111 11101 vd[4] 11 1000 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvta.u32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvta.u32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1100 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvta.s32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvta.s32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1100 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintn.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintn.f64";
+    operands = ["cc:outside", "vd:dreg", "vm:dreg"];
+    encoding = "1111 11101 vd[4] 11 1001 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtn.u32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtn.u32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1101 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtn.s32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtn.s32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1101 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintp.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintp.f64";
+    operands = ["cc:outside", "vd:dreg", "vm:dreg"];
+    encoding = "1111 11101 vd[4] 11 1010 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtp.u32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtp.u32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1110 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtp.s32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtp.s32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1110 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintm.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintm.f64";
+    operands = ["cc:outside", "vd:dreg", "vm:dreg"];
+    encoding = "1111 11101 vd[4] 11 1011 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtm.u32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtm.u32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1111 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtm.s32.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtm.s32.f64";
+    operands = ["cc:outside", "vd:sreg", "vm:dreg"];
+    encoding = "1111 11101 vd[0] 11 1111 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintr.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintr.f64";
+    operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
+    encoding = "1110 11101 vd[4] 11 0110 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintz.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintz.f64";
+    operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
+    encoding = "1110 11101 vd[4] 11 0110 vd[3:0] 1011 11 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vrintx.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vrintx.f64";
+    operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
+    encoding = "1110 11101 vd[4] 11 0111 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vmaxnm.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vmaxnm.f64";
+    operands = ["cc:outside", "vd:dreg", "vn:dreg", "vm:dreg"];
+    encoding = "1111 1110 1 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vn", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vminnm.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vminnm.f64";
+    operands = ["cc:outside", "vd:dreg", "vn:dreg", "vm:dreg"];
+    encoding = "1111 1110 1 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["fpscr", "vn", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vseleq.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vseleq.f64";
+    operands = ["cc:outside", "vd:dreg", "vn:dreg", "vm:dreg"];
+    encoding = "1111 1110 0 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vselvs.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vselvs.f64";
+    operands = ["cc:outside", "vd:dreg", "vn:dreg", "vm:dreg"];
+    encoding = "1111 1110 0 vd[4] 01 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vselge.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vselge.f64";
+    operands = ["cc:outside", "vd:dreg", "vn:dreg", "vm:dreg"];
+    encoding = "1111 1110 0 vd[4] 10 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vselgt.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vselgt.f64";
+    operands = ["cc:outside", "vd:dreg", "vn:dreg", "vm:dreg"];
+    encoding = "1111 1110 0 vd[4] 11 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "vn", "vm"];
+    writes = ["vd"];
+    builtin = false;
+}
+
+instruction "vcvtb.f64.f16/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtb.f64.f16";
+    operands = ["cc:itcond", "vd:dreg", "vm:sreg"];
+    encoding = "1110 11101 vd[4] 11 0010 vd[3:0] 1011 01 vm[0] 0 vm[4:1]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtb.f16.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtb.f16.f64";
+    operands = ["cc:itcond", "vd:sreg", "vm:dreg"];
+    encoding = "1110 11101 vd[0] 11 0011 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "fpscr", "vd", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtt.f64.f16/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtt.f64.f16";
+    operands = ["cc:itcond", "vd:dreg", "vm:sreg"];
+    encoding = "1110 11101 vd[4] 11 0010 vd[3:0] 1011 11 vm[0] 0 vm[4:1]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "fpscr", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}
+
+instruction "vcvtt.f16.f64/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "vcvtt.f16.f64";
+    operands = ["cc:itcond", "vd:sreg", "vm:dreg"];
+    encoding = "1110 11101 vd[0] 11 0011 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
+    features = ["fpv5-d16"];
+    reads = ["apsr", "fpscr", "vd", "vm"];
+    writes = ["vd", "fpscr"];
+    builtin = false;
+}

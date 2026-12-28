@@ -437,7 +437,12 @@ mask and `msr primask,r0` to restore it. Other special registers include
 and `iepsr`. ARMv7-M adds `basepri`, `basepri_max`, `faultmask` and the
 `f` mask for CPS. ARMv7E-M adds packed arithmetic, DSP multiplies and
 the GE flags. Select the optional unit with `.fpu fpv4-sp-d16`,
-`.fpu fpv5-sp-d16` or `.fpu fpv5-d16`.
+`.fpu fpv5-sp-d16` or `.fpu fpv5-d16`. FPv5 adds rounding to an
+integral value, directed conversions, `vmaxnm`, `vminnm` and conditional
+selection. Use `vseleq`, `vselvs`, `vselge` or `vselgt` outside IT blocks.
+For example, `vselge.f32 s0,s1,s2` copies s1 to s0 if the integer flags
+satisfy GE and copies s2 otherwise. The double-precision unit also
+converts between half and double precision with `vcvtb` and `vcvtt`.
 
 IT blocks cannot nest. A branch or other write to PC must end the block.
 `bkpt` occupies one position but always executes and takes no condition.
