@@ -1143,6 +1143,91 @@ private:
         return source && to && (!analysis.may_alias(*source, *to) || source->address == to->address);
     }
 
+    // Initializers and short memory moves may already be vector transfers.
+    // Look through the record copies just planned: their units, not the
+    // aggregate types, are the accesses scalar replacement will see.
+    void lane_copies(const AccessAnalysis& analysis, const UseLists& uses,
+                     std::span<const std::optional<BlockId>> placed,
+                     const std::array<unsigned, 2>& limits) {
+        struct Transfer { ValueId load, store; MemoryAccess from, to; };
+        std::vector<Transfer> transfers;
+        std::unordered_map<std::uint32_t, LocalRecord> layouts;
+        const auto local = [&](const std::optional<MemoryAccess>& access) {
+            if (!access || access->address.base != MemoryAddress::Base::Slot ||
+                access->address.index || access->address.offset < 0) return false;
+            const auto& slot = function_.slots[access->address.id];
+            return local_scalar_record(module_, slot, analysis) &&
+                static_cast<std::uint64_t>(access->address.offset) + access->size <=
+                    module_.record(*module_.type(slot.type).record).size;
+        };
+        for (const auto& load : function_.values) {
+            if (!load_kind(load.kind) || !load.effect_output || !placed[load.id.value] ||
+                module_.type(load.type).kind != hir::Type::Kind::Vector) continue;
+            const auto users = uses.uses(load.id);
+            if (users.size() != 1 || !users[0].user || users[0].kind != UseKind::Operand) continue;
+            const auto& store = function_.values[users[0].user->value];
+            if (store.kind != ValueKind::PointerStore || users[0].index != 1 ||
+                !placed[store.id.value] || !store.effect_output) continue;
+            const auto from = analysis.access(load), to = analysis.access(store);
+            if (!local(from) || !local(to) || from->size != to->size) continue;
+            transfers.push_back({load.id, store.id, *from, *to});
+            layouts[from->address.id].splits = layouts[to->address.id].splits = true;
+        }
+        if (transfers.empty()) return;
+        for (const auto& v : function_.values) {
+            if (!placed[v.id.value] || (!load_kind(v.kind) && !store_kind(v.kind))) continue;
+            const auto access = analysis.access(v);
+            if (!access || access->address.base != MemoryAddress::Base::Slot ||
+                !layouts.contains(access->address.id)) continue;
+            auto& layout = layouts.at(access->address.id);
+            const auto offset = static_cast<std::uint64_t>(access->address.offset);
+            const auto& plans = load_kind(v.kind) ? loads_ : stores_;
+            if (access->address.index || access->address.offset < 0) {
+                layout.splits = false;
+            } else if (const auto it = plans.find(v.id.value); it != plans.end()) {
+                for (auto unit : copies_[it->second].units) {
+                    unit.offset += offset;
+                    if (!unit.vector) add_field(layout, unit);
+                }
+            } else {
+                const auto type = load_kind(v.kind) ? v.type :
+                    function_.values[v.operands[stored_operand(v)].value].type;
+                if (module_.type(type).kind == hir::Type::Kind::Builtin &&
+                    std::has_single_bit(access->size) && access->size <= 8)
+                    add_field(layout, field_unit(offset, access->size, type));
+            }
+        }
+        const auto partition = [&](const MemoryAccess& access) {
+            std::vector<MemoryUnit> units;
+            const auto& layout = layouts.at(access.address.id);
+            if (!layout.splits) return units;
+            auto start = static_cast<std::uint64_t>(access.address.offset);
+            for (auto field : layout.fields) {
+                if (field.offset + field.bytes <= start || field.offset >= start + access.size) continue;
+                field.offset -= start;
+                units.push_back(field);
+            }
+            std::ranges::sort(units, {}, &MemoryUnit::offset);
+            return units;
+        };
+        for (const auto& [load, store, from, to] : transfers) {
+            auto fields = partition(from);
+            if (fields.size() < 2 || fields.size() * fields.front().bytes != from.size ||
+                fields.size() > (fields.front().floating ? std::max(8U, limits[1]) : limits[0])) continue;
+            const auto complete = [&](const auto& units) {
+                if (units.size() != fields.size()) return false;
+                for (std::size_t i = 0; i < units.size(); ++i)
+                    if (units[i].bytes != fields.front().bytes || units[i].offset != i * fields.front().bytes ||
+                        units[i].floating != fields.front().floating) return false;
+                return true;
+            };
+            if (!complete(fields) || !complete(partition(to))) continue;
+            // A byte copy need not obey the overlap rule for assignments.
+            loads_[load.value] = stores_[store.value] = copies_.size();
+            copies_.push_back({load, {store}, std::move(fields), Strategy::Gather});
+        }
+    }
+
     void plan() {
         const auto& entity = module_.function(function_.source);
         if (entity.naked) return;
@@ -1158,11 +1243,13 @@ private:
             MemoryUnit unit;
             BlockId block;
         };
+        bool vector_reads = false;
         std::vector<bool> scalar_reads(function_.slots.size());
         std::vector<std::vector<FloatingRead>> floating_fields(function_.slots.size());
         for (const auto& value : function_.values) {
             if (!placed[value.id.value] || !load_kind(value.kind)) continue;
             const auto kind = module_.type(value.type).kind;
+            vector_reads |= kind == hir::Type::Kind::Vector;
             if (kind != hir::Type::Kind::Builtin && kind != hir::Type::Kind::Pointer) continue;
             const auto access = analysis.access(value);
             if (!access || access->address.base != MemoryAddress::Base::Slot ||
@@ -1313,6 +1400,7 @@ private:
             loads_[id.value] = copies_.size();
             copies_.push_back(std::move(copy));
         }
+        if (vector_reads && function_.labels.empty()) lane_copies(analysis, uses, placed, limits);
     }
 
     // ---- Rewriting ----

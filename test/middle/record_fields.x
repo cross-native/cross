@@ -136,6 +136,39 @@ struct row { u32 v[11]; };
     queue[(*count)++] = e;
 }
 
+struct Quartet { f32 a, b, c, d; };
+struct Wrapped { struct Quartet first; f32 last; };
+
+[[always_inline]] static struct Quartet make_quartet(f32 x, f32 y) {
+    return (struct Quartet){ x + y, x - y, y - x, x * y };
+}
+
+[[noinline]] global f32 read_lanes(f32 x, f32 y) {
+    struct Wrapped row = { make_quartet(x, y), y };
+    return (row.first.a + row.first.b) * (row.first.c + row.first.d) + row.last;
+}
+
+[[noinline]] global f32 shift_lanes(f32 a, f32 b, f32 c, f32 d, f32 e) {
+    struct Wrapped row = { { a, b, c, d }, e };
+    $::memmove((u8 *)&row + 4, &row, 16uptr);
+    return row.first.a + row.first.b * 2.0f32 + row.first.c * 3.0f32 +
+           row.first.d * 4.0f32 + row.last * 5.0f32;
+}
+
+// A byte consumer can see what lies between two fields.
+struct Padded { u8 mark; u32 key; u64 amount; };
+
+[[noinline]] static u8 read_gap(const struct Padded *p) {
+    return ((const u8 *)p)[2];
+}
+
+[[noinline]] global u8 keep_gap(u8 tag) {
+    struct Padded a = { tag, 3, 9 }, b;
+    ((u8 *)&a)[2] = tag + 1;
+    $::memcpy(&b, &a, 16uptr);
+    return read_gap(&b);
+}
+
 global i32 test_entry() {
     struct quad a = { 1, 2, 3, 4 }, b = { 5, 6, 7, 8 }, c;
     multiply_fields(&c, &a, &b);
@@ -190,6 +223,9 @@ global i32 test_entry() {
     add_event(queue, &count, 4, 5, 6);
     if (count != 2 || queue[0].type != 1 || queue[0].id != 2 || queue[1].flags != 3) return 21;
     if (queue[1].type != 4 || queue[1].id != 5 || queue[1].tag != 7 || queue[1].value != 6) return 22;
+    if (read_lanes(3, 2) != 32) return 24;
+    if (shift_lanes(1, 2, 3, 4, 5) != 41) return 25;
+    if (keep_gap(29) != 30) return 26;
     return 0;
 }
 

@@ -31,6 +31,6 @@ KEPT = {"multiply_fields", "dot_fields", "edit_fields", "element_fields", "carri
 if arch != "powerpc":  # Its unaligned floats reach the floating registers through the frame.
     KEPT.add("loose_fields")
 if arch in {"x86_64", "aarch64"}:
-    KEPT.add("exchange_fields")
+    KEPT.update(("exchange_fields", "read_lanes"))
 assert not KEPT & framed(), framed()
 assert KEPT & framed("-fno-tree-sra")
