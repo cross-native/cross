@@ -57,6 +57,12 @@ def reloads(n):
             + loads + "x = barrier(x);\n" + reads * 2 + "return x;\n}\n")
 
 
+def wide_lanes(n):
+    # The input lanes must stay available until the vector operations.
+    return (f"typedef u32 V [[ext_vector_type({n})]];\n"
+            "global void f(V *p, const V *q, const V *r) { *p = (*q ^ *r) + *p; }\n")
+
+
 def dot(n):
     # ARMv4T lowers each soft-float operation to code that includes
     # several small loops to count leading zeroes.
@@ -86,6 +92,12 @@ def main(cc, *args):
     if not plugin.is_file():
         return 77
 
+    if cases == ["lanes"]:
+        if arch == "powerpc":
+            check(qemu, plugin, cc, ["powerpc-unknown-linux-gnu"], wide_lanes, 32, 2.35, "-O0", jobs=3)
+        else:
+            check(qemu, plugin, cc, ["arm-linux-gnueabihf"], wide_lanes, 32, 2.35, jobs=3)
+        return 0
     if cases == ["reloads"]:
         check(qemu, plugin, cc, ["arm-linux-gnueabihf"], reloads, 16, 2.7, jobs=3)
         return 0
