@@ -120,6 +120,31 @@ if not qemu or not shutil.which("ld.lld") or not shutil.which(clang):
 Path("start.s").write_text(".text\n.globl _start\n_start:\n" + entry + "\n")
 sp.run([clang, "-target", machine, *(["-march=mips3", "-mabi=32", "-mno-abicalls", "-fno-pic"] if arch == "mips" else []),
         "-c", "start.s", "-o", "start.o"], check=True)
+if arch == "x86_64":
+    def run_size_case(name, program):
+        path = Path(name + ".x")
+        path.write_text(program)
+        sp.run([*flags[:-1], str(path), "-Os", "-c", "-o", "body.o"], check=True)
+        sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start.o", "body.o", "-o", "test"],
+               check=True)
+        sp.run([qemu, "./test"], check=True, timeout=10)
+
+    # The division expansion jumps around a sign correction. Both
+    # incoming paths must reach the return after sharing an ending.
+    run_size_case("division", """\
+#define MINIMUM ((i128)0x80000000000000000000000000000000u128)
+[[noinline]] global i128 by_four(i128 x) { return x / 4i128; }
+[[noinline]] global i128 by_min(i128 x) { return x / MINIMUM; }
+[[noinline]] global i128 mod_four(i128 x) { return x % 4i128; }
+[[noinline]] global i128 mod_min(i128 x) { return x % MINIMUM; }
+global i32 test_main() {
+    if (by_min(MINIMUM) != 1i128 || by_min(5i128) != 0i128) return 1;
+    if (mod_min(-7i128) != -7i128 || mod_min(9i128) != 9i128) return 2;
+    if (by_four(-9i128) != -2i128 || mod_four(9i128) != 1i128) return 3;
+    return 0;
+}
+""")
+
 for opt in ("-Os", "-O2"):
     sp.run([*flags, opt, "-g", "-c", "-fwhole-program", "-o", "body.o"], check=True)
     sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start.o", "body.o", "-o", "test"], check=True)

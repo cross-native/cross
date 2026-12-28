@@ -35108,6 +35108,7 @@ private:
                     frame_labels_[id + static_cast<unsigned>(index)] =
                         private_label(function, names[id + static_cast<unsigned>(index)]);
             } else if (value.opcode == Opcode::FrameLabel) {
+                endings_.barrier();
                 output_ << frame_labels_[id] << ":\n";
             } else {
                 const auto op = value.condition_predicate;
@@ -35119,9 +35120,12 @@ private:
         if (value.opcode == Opcode::LateLabel || value.opcode == Opcode::LateJump) {
             const auto id = std::get<machine::ImmediateOperand>(value.operands.front()).value;
             const auto label = label_prefix(function) + ".split." + std::to_string(id);
-            if (value.opcode == Opcode::LateLabel)
+            if (value.opcode == Opcode::LateLabel) {
+                // A jump inside the expansion can bypass part of the
+                // suffix. Its target must still lead to the return.
+                endings_.barrier();
                 output_ << label << ":\n";
-            else
+            } else
                 instruction(value.condition_predicate == Opcode::None ? "jmp" :
                     "j" + condition_code(value.condition_predicate), label);
             return;
