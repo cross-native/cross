@@ -403,8 +403,9 @@ instructions are available in each state. ARMv4T has the original Thumb
 instructions including `bl`, ARMv5T adds `blx`, and ARMv6T2 and ARMv7-A
 have Thumb-2. See the [instruction tables](models.md#arm-instructions)
 for the encodings. `-march`, `.cpu`, `.arch`, `.arch_extension` and `.fpu`
-select the features. Division requires `idiv`. Scalar VFP extends through
-VFPv3-D16. NEON and the exception unwinding directives are unavailable.
+select the features. Division requires `idiv`. VFP extends through VFPv3,
+and `.fpu neon`, `neon-fp16` or `neon-vfpv4` adds Advanced SIMD. The
+exception unwinding directives are unavailable.
 
 `@` starts a comment and `#` an immediate. A condition follows the operation
 and its flag suffix and precedes a floating type, as in `addseq` and

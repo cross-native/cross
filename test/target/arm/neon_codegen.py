@@ -35,6 +35,12 @@ for mode in ("-marm", "-mthumb"):
         ]:
             assert bool(re.search(pattern, text)) == expected, (mode, flags, pattern, text)
 
+# The banks that only vectors use do not make a hard-float convention.
+for abi, hard in (("aapcs", False), ("x", False), ("aapcs_vfp", True)):
+    text = subprocess.check_output([cc, "-target", "arm-linux-gnueabihf", "-mabi=" + abi, "-O2", "-mneon",
+                                    "-S", src, "-o", "-"], text=True)
+    assert (".eabi_attribute 28,1" in text) == hard, abi
+
 # A variable trip count can need a masked first block. The mask
 # fits two core registers, but its prefix shift would be a wide op.
 loops = work / "loops.x"

@@ -134,10 +134,13 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
     block->instructions.push_back(std::move(jump));
 }
 
+// Whether a floating scalar can arrive in a floating register. Banks
+// that only vectors use do not make a hard-float convention.
 bool floating_arguments(const AbiEntry& abi) {
-    if (abi.canonical_name == "x") return false; // Only the optional NEON rules use the floating banks.
-    return std::ranges::any_of(abi.banks, [](const auto& bank) {
-        return bank.register_class == "floating" && !bank.arguments.empty();
+    return std::ranges::any_of(abi.rules, [&](const AbiRule& rule) {
+        if (!rule.arguments || std::ranges::find(rule.matches, AbiValueKind::Floating) == rule.matches.end()) return false;
+        const auto bank = std::ranges::find(abi.banks, rule.bank, &AbiRegisterBank::canonical_name);
+        return bank != abi.banks.end() && bank->register_class == "floating";
     });
 }
 
