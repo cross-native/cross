@@ -36155,7 +36155,8 @@ unsigned packed_peel_lanes(const ManagedFunction& function, const hir::Module& m
             const auto& value = function.values[id.value];
             if (!slp_operation(value, module)) continue;
             const auto bits = type_bits(module, value.type);
-            if (bits && bits <= width.lane_bits) lanes = std::max(lanes, width.bits / bits);
+            if (bits && bits <= width.floating_lane_bits && bits <= width.lane_bits)
+                lanes = std::max(lanes, width.bits / bits);
         }
     }
     return lanes;
@@ -37691,6 +37692,8 @@ struct SlpTree {
 
 struct SlpCost {
     const UseLists* users{};
+    unsigned required_width{};
+    bool legal{true};
     unsigned scalar{};
     unsigned vector{};
     unsigned operations{};
@@ -37923,15 +37926,22 @@ SlpTree build_slp_tree(
     const auto weight = slp_operation_cost(first);
     auto scalar_cost = weight;
     auto packed_cost = weight;
-    if (vector_bits && first.kind == ValueKind::Binary) {
+    const auto packed_bits = vector_bits ? vector_bits : cost.required_width;
+    if (packed_bits && first.kind == ValueKind::Binary) {
         using O = CostedVectorOperation;
         const auto op = first.binary == BinaryOperation::Add ? O::Add :
             first.binary == BinaryOperation::Subtract ? O::Subtract :
             first.binary == BinaryOperation::Multiply ? O::Multiply : O::Divide;
         const auto bits = type_bits(hir_module, first.type);
         const auto scalar = subtarget.vector_operation({op, bits, bits, true});
-        const auto packed = subtarget.vector_operation({op, bits, vector_bits, true});
-        if (scalar && !scalar->empty() && packed && !packed->empty()) {
+        const auto packed = subtarget.vector_operation({op, bits, packed_bits, true});
+        // SLP runs after fixed-vector legalization. A legal lane width
+        // alone does not imply that a packed operation exists.
+        if (cost.required_width && (!packed || packed->empty())) {
+            cost.legal = false;
+            return result;
+        }
+        if (vector_bits && scalar && !scalar->empty() && packed && !packed->empty()) {
             // Independent lanes share execution resources. Amortize
             // latency over the instructions the tuned CPU can issue.
             const auto cost_of = [&](const auto& instructions) {
@@ -38296,7 +38306,6 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
     const auto* width_entry = slp_width(subtarget);
     if (!width_entry) return false;
     const auto vector_bits = width_entry->bits;
-    const auto lane_bits = width_entry->lane_bits;
     const bool native_pair = std::ranges::any_of(subtarget.vector_widths(),
         [&](const auto& width) {
             return width.bits == 64 && width.supports(subtarget, true, 32);
@@ -38358,7 +38367,7 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
             }
             const auto element_bits =
                 type_bits(hir_module, function.values[root.value].type);
-            if (element_bits == 0 || element_bits > lane_bits ||
+            if (element_bits == 0 || !width_entry->supports(subtarget, true, element_bits) ||
                 vector_bits % element_bits != 0) {
                 return;
             }
@@ -38457,12 +38466,13 @@ bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
                 } else conversions.clear();
             }
             std::unordered_set<std::uint32_t> nodes;
+            if (subtarget.target().legalize_vector_arithmetic) cost.required_width = width;
             const auto tree = build_slp_tree(
                 function, hir_module, definitions, block.id,
                 roots, claimed, cost, loop, subtarget, scalar_lane ? width : 0U, nodes, divides);
             // Scalar users read each root from the packed result.
             cost.vector += static_cast<unsigned>(roots.size()) - (scalar_lane ? 1U : 0U);
-            if (!tree.operation || cost.operations < 2 ||
+            if (!cost.legal || !tree.operation || cost.operations < 2 ||
                 cost.scalar <= cost.vector + 1U ||
                 (scalar_lane && std::any_of(nodes.begin(), nodes.end(), [&](auto id) {
                     return traps_where_speculated(function.values[id], function, hir_module,
