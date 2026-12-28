@@ -27727,8 +27727,7 @@ private:
     // Whether the callers of a function read its exact clobbers
     // (record_private_clobbers).
     bool private_clobbers(const hir::Function& entity) const {
-        return options_.ipa_ra && options_.private_abi && summarized(entity) &&
-            subtarget_.has_feature(Feature::Mips3);
+        return options_.ipa_ra && options_.private_abi && summarized(entity);
     }
 
     AllocatedInterface allocated_interface(
@@ -27906,6 +27905,14 @@ private:
                 append(*physical);
             }
         };
+        // A double in FR=0 mode also changes the odd half of its pair.
+        const auto append_value = [&](machine::Register value, bool home) {
+            allocated_register_units(subtarget_, function, value, home, [&](auto unit) { append({unit}); });
+        };
+        const auto append_wide = [&](std::string_view name, bool wide) {
+            if (const auto physical = physical_register_id(name))
+                append_value(machine::Register::physical_register(*physical, wide ? machine::i64 : machine::i32), false);
+        };
 
         // These registers are reserved from allocation because emitter
         // expansions may use them as scratch. Advertising them is harmless
@@ -27914,14 +27921,14 @@ private:
         for (unsigned slot = 0; slot < 4; ++slot) append(staging_gpr(function, slot));
         for (const auto name : {"at", "ra"}) append_name(name);
         if (uses_floating_registers(function))
-            for (const auto name : {"f0", "f2", "f4"}) append_name(name);
+            for (const auto name : {"f0", "f2", "f4"}) append_wide(name, paired_fprs(subtarget_));
         if (release6(subtarget_)) append_name(release6_condition_fpr(subtarget_));
         if (pic_ != PicModel::None && hir_.address_bits > 32) append_name("t9");
         if (include_calls) {
             const auto written = machine::virtual_writes(function, paths);
             for (std::uint32_t id = 0; id < function.virtual_register_assignments.size(); ++id) {
                 if (!written[id]) continue;
-                if (auto assignment = function.virtual_register_assignments[id]) append(*assignment);
+                append_value(machine::Register::virtual_register({id}, function.virtual_registers[id]), false);
                 if (homes) if (auto home = machine::home_register(function, id)) append(*home);
             }
         }
@@ -27932,14 +27939,9 @@ private:
                 // callee's preservation contract.
                 if (instruction.frame_effect ||
                     (!include_calls && instruction.kind == machine::InstructionKind::Call)) continue;
-                for (const auto& definition : instruction.defs) {
-                    if (definition.kind == machine::RegisterKind::Physical) {
-                        append({definition.id});
-                    } else if (!include_calls) {
-                        allocated_register_units(subtarget_, function, definition, homes,
-                            [&](auto unit) { append({unit}); });
-                    }
-                }
+                for (const auto& definition : instruction.defs)
+                    if (!include_calls || definition.kind == machine::RegisterKind::Physical)
+                        append_value(definition, homes);
                 for (const auto& clobber : instruction.clobbers) {
                     if (clobber.kind == machine::RegisterKind::Physical) {
                         append({clobber.id});
@@ -27966,7 +27968,7 @@ private:
                 for (const auto& result : signature->results) {
                     for (const auto& piece : result.pieces) {
                         if (piece.location.kind == LocationKind::Register) {
-                            append_name(piece.location.reg);
+                            append_wide(piece.location.reg, piece.carrier_bits > 32);
                         }
                     }
                 }
@@ -29074,7 +29076,7 @@ void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module
                 if (fixed) {
                     // Without an allocated summary the entire private
                     // contract must fit the fixed caller's promises.
-                    const bool exact = options.ipa_ra && subtarget.has_feature(Feature::Mips3) &&
+                    const bool exact = options.ipa_ra &&
                         summarized(callee, pic_model(subtarget, options) != PicModel::None);
                     if ((exact || preserves()) && std::ranges::equal(mine->results, other->results, [](const auto& a, const auto& b) {
                             return a.indirect == b.indirect && compatible_result_pieces(a.pieces, b.pieces);

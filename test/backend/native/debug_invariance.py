@@ -109,7 +109,7 @@ def check_locations(cc, arch, flags, tests, directory):
         # The unsigned load no longer holds the signed intermediate.
         wide = variables("middle/narrow_shifts.x", [*flags, "-O2"])["wide"]
         assert "DW_AT_location" not in wide and "DW_AT_const_value" not in wide, wide
-        tied = variables(source, [*MIPS32R2, "-O2"])
+        tied = variables(source, [*MIPS32R2, "-O2", "-fno-ipa-ra"])
         # The incoming argument is still in a0 before INS. Its replacement
         # travels across the call in a saved register, never via the staging copy.
         registers = [int(reg) for reg in re.findall(r"DW_OP_reg(\d+)", tied["inserted"])]

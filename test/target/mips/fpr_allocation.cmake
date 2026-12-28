@@ -190,8 +190,9 @@ if(NOT assembly MATCHES "\n\t[a-z]+[.]d\t[^\n]*[$]f[0-9]*[13579][,\n]")
     message(FATAL_ERROR "n64 VR4300 doubles kept to even registers\n${assembly}")
 endif()
 
-compile(mips1 "${SOURCE}" -target mips-unknown-elf -mabi=o32 -march=r3000)
-# A preserved double's odd half has its own save.
+# A preserved double's odd half has its own save. The callee's exact registers
+# would leave the caller enough volatile ones.
+compile(mips1 "${SOURCE}" -target mips-unknown-elf -mabi=o32 -march=r3000 -fno-ipa-ra)
 function_body("${assembly}" across_o32 body)
 string(REGEX MATCHALL "\n\t[a-z]+[.]d\t[$]f(2[02468]|30)," doubles "${body}")
 if(NOT doubles)

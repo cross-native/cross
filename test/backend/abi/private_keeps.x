@@ -49,6 +49,22 @@ static bool busy(f32 *p) {
            x == 9 && y == 10 && z == 11;
 }
 
+global volatile f32 singles[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+global volatile f64 doubles[2] = {40, 2};
+
+// Where a double takes a pair of registers, its odd half changes too, which
+// a caller may have given to a float.
+[[noinline]]
+static i32 sum_doubles() { return (i32)(doubles[0] + doubles[1]); }
+
+[[noinline]]
+static i32 across_pairs() {
+    f32 a = singles[0], b = singles[1], c = singles[2], d = singles[3];
+    f32 e = singles[4], f = singles[5], g = singles[6], h = singles[7];
+    i32 sum = sum_doubles();
+    return sum + (i32)(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h);
+}
+
 global i32 test_entry() {
     f32 *p = lane;
     for (u32 i = 0; i < 8; ++i)
@@ -57,6 +73,7 @@ global i32 test_entry() {
     // Two full rotations added sixteen to the first eight values.
     if (weighted(p, p+1, p+2, p+3, p+4, p+5, p+6, p+7, p+8, p+9) != 961) return 2;
     if (walk_keys(4) != 29) return 3;
+    if (across_pairs() != 246) return 4;
     return 0;
 }
 

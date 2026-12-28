@@ -164,12 +164,13 @@ file(READ "${OUTPUT}/o32-be-frames-O2-g.s" assembly)
 string(REGEX MATCH "\nearly:\n.*\n[.]end early\n" early "${assembly}")
 # The uncovered early exit either precedes the prologue and runs in the
 # entry state, or follows the body and resets to it.
-string(FIND "${early}" "\n.cfi_def_cfa_offset 32\n" prologue)
+string(REGEX MATCH "\n[.]cfi_def_cfa_offset [1-9][0-9]*\n" prologue "${early}")
+string(FIND "${early}" "${prologue}" prologue)
 string(FIND "${early}" "\n\tjr\t$ra\n" uncovered)
 if(uncovered EQUAL -1 OR prologue EQUAL -1 OR uncovered GREATER prologue)
     expect("shrink-wrapped early" "${early}"
         "\n[.]Lcross[.]mips[.][0-9_]+[.]bb[.][0-9]+:\n[.]cfi_def_cfa_offset 0\n[.]cfi_restore 31\n"
-        "\n[.]Lcross[.]mips[.][0-9_]+[.]return:\n[.]cfi_def_cfa_offset 32\n[.]cfi_offset 31, -[0-9]+\n")
+        "\n[.]Lcross[.]mips[.][0-9_]+[.]return:\n[.]cfi_def_cfa_offset [1-9][0-9]*\n[.]cfi_offset 31, -[0-9]+\n")
 else()
     reject("shrink-wrapped early" "${early}" "[.]cfi_def_cfa_offset 0\n")
 endif()

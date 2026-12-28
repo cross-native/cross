@@ -13763,10 +13763,20 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DSOURCE=${keeps_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/private-keeps-mips-${mode}
-                -DEXPECTED=P "-DCC_FLAGS=-fcheck-machine-writes;-f${mode}" -DMIPS_CPUS=vr4300
+                -DEXPECTED=P "-DCC_FLAGS=-fcheck-machine-writes;-f${mode}" "-DMIPS_CPUS=vr4300;r3000"
                 -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set_tests_properties(cross_private_keeps_mips_${mode} PROPERTIES
-            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;isa.vr4300;endian.big;endian.little;opt.O2"
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;isa.vr4300;isa.r3000;endian.big;endian.little;opt.O2"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        # Floats also take odd registers here, next to doubles in pairs.
+        add_test(NAME cross_private_keeps_mips32r2_${mode}
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${keeps_source} -DSTARTUP=${CMAKE_SOURCE_DIR}/test/target/mips/call_pressure_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/private-keeps-mips32r2-${mode}
+                -DEXPECTED=P "-DCC_FLAGS=-fcheck-machine-writes;-f${mode}" -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_private_keeps_mips32r2_${mode} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.abi;feature.calls;isa.mips32r2;endian.big;endian.little;opt.O2"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
     set(call_range_source ${CMAKE_SOURCE_DIR}/test/middle/private_call_ranges.x)

@@ -83,7 +83,7 @@ endforeach()
 # the block, each before the instruction that writes its register.
 set(path "${OUTPUT}.r3000-o32.frame.s")
 execute_process(COMMAND "${CC}" -O2 -fno-eval-calls -mprofile=r3000-o32
-                        -fno-omit-frame-pointer -S "${SOURCE}" -o "${path}"
+                        -fno-ipa-ra -fno-omit-frame-pointer -S "${SOURCE}" -o "${path}"
                 RESULT_VARIABLE status ERROR_VARIABLE error)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "r3000-o32 frame: ${error}")

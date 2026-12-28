@@ -94,6 +94,7 @@ compile_variant(fix4300_no_schedule -mfix4300 -fno-schedule-insns -fno-schedule-
 compile_variant(r4000 -march=r4000 -mtune=r4000)
 compile_variant(r4000_no_schedule -march=r4000 -mtune=r4000 -fno-schedule-insns)
 compile_variant(r3000 -march=r3000 -mtune=r3000)
+compile_variant(r3000_saves -march=r3000 -mtune=r3000 -fno-ipa-ra)
 compile_variant(r3000_no_delay -march=r3000 -mtune=r3000 -fno-delayed-branch)
 compile_variant(no_cprop -fno-cprop-registers)
 compile_variant(no_bit_ccp -fno-tree-bit-ccp)
@@ -797,7 +798,7 @@ endif()
 # MIPS I: the epilogue reloads $ra first and its restores fill each
 # other's load delays; a load whose register the next instruction reads
 # keeps its NOP.
-function_body("${OUTPUT}.r3000.s" mips_successor_call_compare
+function_body("${OUTPUT}.r3000_saves.s" mips_successor_call_compare
               r3000_restores)
 function_body("${OUTPUT}.r3000.s" mips_load_use r3000_load_use)
 string(REGEX MATCH "\\.return:\n.*\n[\t ]+jr[\t ]+\\$ra\n" r3000_epilogue

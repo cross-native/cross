@@ -67,8 +67,9 @@ if(TEST_ARCH STREQUAL "mips")
     expect(vr4300-O2 quotient_810 ".end" "\tdmult\t" TRUE)
 
     # sample's fifth argument occupies t0 in x32. Its callers still need the
-    # conditional colors of the staging palette inside the quotient loops.
-    compile(x32-pressure -target mips-unknown-elf -march=mips32r2 -mabi=x32 -O2 -g)
+    # conditional colors of the staging palette inside the quotient loops. With
+    # exact private registers the quotients would leave them volatile ones.
+    compile(x32-pressure -target mips-unknown-elf -march=mips32r2 -mabi=x32 -O2 -g -fno-ipa-ra)
     body(check_701 ".end")
     string(REGEX MATCHALL "\tlw\t" loads "${text}")
     string(REGEX MATCHALL "\tsw\t" stores "${text}")

@@ -64,10 +64,11 @@ function(reject label text)
 endfunction()
 
 if(TEST_ARCH STREQUAL "mips")
-    # MIPS also loses the incoming $ra at the first call.
-    spin_rows(mips -O2 -target mips-unknown-elf)
+    # MIPS also loses the incoming $ra at the first call. The callee's exact
+    # registers would leave spin enough volatile ones.
+    spin_rows(mips -O2 -fno-ipa-ra -target mips-unknown-elf)
     expect("MIPS" "${rows}" "DW_CFA_undefined: S0_64\n" "S0_64=undefined, RA_64=undefined")
-    spin_rows(mips_o32 -O2 -DO32 -target mips-unknown-elf)
+    spin_rows(mips_o32 -O2 -fno-ipa-ra -DO32 -target mips-unknown-elf)
     # Realigning once keeps the incoming FP recoverable when FP anchors the CFA.
     expect("MIPS o32" "${rows}"
         "S0_64=undefined, GP_64=undefined, (FP_64=(undefined|[[]CFA-[0-9]+[]]), )?RA_64=undefined, D20_64=undefined"
