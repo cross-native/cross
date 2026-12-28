@@ -78,16 +78,40 @@ native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& 
     if (encoding.vfp(cpu)) {
         file.part_bits = 32;
         file.copies_between_classes = false;
-        native::RegisterClass singles, doubles;
+        native::RegisterClass singles, doubles, quads;
         for (std::uint16_t id = 16; id < 48; ++id) {
             file.units[id].bits = 32;
             singles.order.push_back({id});
-            if (!(id & 1)) doubles.order.push_back({id, 2});
+        }
+        // The high D bank has no single-register names. Keep the same
+        // allocation unit for it so every Q overlaps two consecutive Ds.
+        const bool high = cpu.has_feature("vfpv3");
+        const bool simd = cpu.has_feature("neon");
+        for (std::uint16_t id = 48; high && id < apsr; ++id) {
+            file.units[id].id = {id};
+            file.units[id].bits = 32;
+            file.units[id].register_class = "floating";
+        }
+        for (const auto* names : {&options.fixed_registers, &options.reserved_registers, &abi.reserved_registers})
+            for (const auto& text : *names)
+                if (auto first = unit(text); first && text.starts_with("q"))
+                    for (unsigned i = 0; i < 4; ++i) file.reserved.insert(*first + i);
+        for (unsigned start : {16U, 48U, 32U}) {
+            if (start == 48 && !high) continue;
+            for (unsigned i = start; i < (start == 48 ? apsr : start + 16); i += 2) {
+                const auto id = static_cast<std::uint16_t>(i);
+                doubles.order.push_back({id, 2});
+                if (simd && !(id & 3)) quads.order.push_back({id, 4});
+            }
         }
         file.classes.push_back(std::move(singles));
         file.classes.push_back(std::move(doubles));
         file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 32, 32, 1});
         file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 64, 64, 2});
+        if (simd) {
+            file.classes.push_back(std::move(quads));
+            file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 128, 128, 3});
+        }
     }
     native::DenseSet tails(file.units.size());
     for (unsigned i = 0; i <= ip; ++i) tails.insert(i);
@@ -103,7 +127,7 @@ const native::TargetFacts& facts() {
         .allocation_scratch = {ip, 3, apsr}, .cell_registers = {"r0", "r1", "r2", "r3"},
         .unit = unit, .floating = floating,
         .transports = [](std::uint32_t id) { return id < ip || floating(id); },
-        .dwarf_register = [](std::uint32_t id) { return floating(id) ? 64 + id - 16 : id; },
+        .dwarf_register = [](std::uint32_t id) { return !floating(id) ? id : id < 48 ? 64 + id - 16 : 256 + (id - 16) / 2; },
         .needs_symbol_quotes = [](std::string_view s) { return unit(s).has_value() || s.find('@') != s.npos; },
         .data_directives = {".byte", ".short", ".long", ".quad"},
         .phi = Op::Phi, .stack_address = Op::StackAddress, .copy_loop = Op::CopyLoop, .builtin = Op::Builtin,

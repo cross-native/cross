@@ -1397,6 +1397,10 @@ struct TargetInfo {
     // Shapes the selector accepts as a whole, including its own multi-register
     // forms. Split other shapes using native_vector_widths, down to scalars.
     bool (*select_vector)(const Subtarget&, unsigned lane_bits, unsigned lanes, bool floating){};
+    // A native register shape can still lack a packed operation (e.g.
+    // integer division). Legalize those operations lane by lane in MIR.
+    bool legalize_vector_arithmetic{};
+    bool vector_float_requires_fast_math{};
     unsigned narrow_before_vector_split{};
     SoftwareFloatExpansion (*software_float_expansion)(const Subtarget&, bool native_output){};
     bool reusable_native_fit_results{};

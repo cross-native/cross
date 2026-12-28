@@ -122,6 +122,15 @@ private:
             keep_ = false;
             return;
         }
+        if (i.opcode == Op::Nload || i.opcode == Op::Nstore) {
+            if (offset) {
+                add(hard(ip), base, offset);
+                base = hard(ip);
+            }
+            i.uses.push_back(base);
+            i.operands = {register_operand(base)};
+            return;
+        }
         if (!encoding.displacement(opcode(i.opcode), offset)) {
             add(hard(ip), base, offset);
             base = hard(ip);
@@ -136,13 +145,21 @@ private:
         if (i.defs.empty() || i.uses.empty()) {
             const bool load = !i.defs.empty();
             const auto data = load ? i.defs.front() : i.uses.front();
-            i.opcode = floating(data.id) ? (load ? Op::Vldr : Op::Vstr) : access(load, (data.mode.bits + 7U) / 8);
+            i.opcode = data.mode.bits == 128 || high_lane(data) ? (load ? Op::Nload : Op::Nstore) :
+                       floating(data.id) ? (load ? Op::Vldr : Op::Vstr) : access(load, (data.mode.bits + 7U) / 8);
             if (!load) i.operands.insert(i.operands.begin(), register_operand(data));
             frame_access(i);
         } else if (i.defs.front().id == i.uses.front().id) {
             debug_anchor();
             keep_ = false;
         } else {
+            if ((high_lane(i.defs.front()) || high_lane(i.uses.front())) &&
+                floating(i.defs.front().id) && floating(i.uses.front().id)) {
+                debug_anchor();
+                word(Op::Vmov, {hard(ip)}, {i.uses[0]}, {register_operand(i.uses[0])});
+                i.uses[0] = hard(ip);
+                i.debug_continuation = true;
+            }
             i.opcode = floating(i.defs.front().id) != floating(i.uses.front().id) ? Op::Vmov :
                        floating(i.defs.front().id) ? Op::Vcopy : Op::Mov;
             i.operands = {register_operand(i.uses.front())};
@@ -489,6 +506,15 @@ private:
                 i.debug_continuation = true;
             }
             return;
+        case Op::Ninsert: case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
+            if (i.defs[0] != i.uses[0]) {
+                debug_anchor();
+                word(Op::Vcopy, {i.defs[0]}, {i.uses[0]}, {register_operand(i.uses[0])});
+                i.uses[0] = i.defs[0];
+                i.operands[0] = register_operand(i.defs[0]);
+                i.debug_continuation = true;
+            }
+            return;
         case Op::Builtin:
             for (auto tie : i.ties) {
                 const auto dst = i.defs[tie.definition], src = i.uses[tie.use];
@@ -618,6 +644,44 @@ void restrict_range(machine::Function& f, std::span<Instruction> code, std::size
     if (f.debug_states.empty()) return;
     const auto range = code.subspan(first, last - first + 1);
     native::restrict_locations(f, std::span(&range, 1));
+}
+
+// Parallel copies resolve overlaps at single-register granularity.
+// Rejoin aligned runs after resolving cycles. A later lane can move up
+// through another copy only if its source and destination are untouched.
+void group_lanes(machine::Function& f, bool quads) {
+    const auto single = [](const Instruction& i) {
+        return i.kind == machine::InstructionKind::Copy && i.defs.size() == 1 && i.uses.size() == 1 &&
+               floating(i.defs[0].id) && floating(i.uses[0].id) &&
+               i.defs[0].mode.bits == 32 && i.uses[0].mode.bits == 32;
+    };
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            auto& i = code[n];
+            if (!single(i)) continue;
+            const auto to = i.defs[0].id, from = i.uses[0].id;
+            if ((to | from) & 1) continue;
+            const auto width = quads && !((to | from) & 3) ? 4U : 2U;
+            std::size_t match[4] = {n};
+            unsigned count = 1;
+            for (auto k = n + 1; k < code.size() && count < width; ++k) {
+                const auto& j = code[k];
+                if (!single(j)) break;
+                auto dst = j.defs[0].id, src = j.uses[0].id;
+                if (dst == to + count && src == from + count) match[count++] = k;
+                else if (dst - from < width || dst - to < width || src - to < width) break;
+            }
+            if (count < 2) continue;
+            if (count == 3) count = 2;
+            restrict_range(f, code, n, match[count - 1]);
+            for (unsigned j = 1; j < count; ++j) code[match[j]] = {};
+            i.uses[0].mode.bits = i.defs[0].mode.bits = static_cast<std::uint16_t>(count * 32);
+        }
+        std::erase_if(code, [](const auto& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
 }
 
 void fold_updates(machine::Function& f, Encoding encoding) {
@@ -865,6 +929,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     if (options.peephole2 && options.register_allocation && encoding.vfp(cpu) &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize))
         floating_transfers(f, encoding);
+    if (cpu.has_feature("vfpv3")) group_lanes(f, cpu.has_feature("neon"));
     words.run();
     if (encoding.t16) {
         thumb1_words(f, words.next_label, cpu, options, diagnostics);

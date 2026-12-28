@@ -137,13 +137,22 @@ base convention for fixed arguments, unnamed arguments and results.
 A record may occupy both core registers and the stack if no earlier
 argument needed stack space.
 
-ARM computes fixed vectors with scalar instructions. The 64- and 128-bit
+With `-mneon`, A32 and T32 keep 64-bit vectors in D registers and
+128-bit vectors in Q registers. Q0 overlaps D0 and D1, or S0–S3. The
+upper sixteen D registers have no S views. Other lengths split into
+native widths and scalar lanes. Integer lanes can use Advanced SIMD
+without changing arithmetic options. Packed `f32` arithmetic requires
+`-ffast-math` because NEON flushes subnormals and rounds to nearest.
+The compiler uses scalar operations for `f64` lanes.
+
+The 64- and 128-bit
 containerized vectors of `aapcs` return in r0–r1 and r0–r3. For a
 nonvariadic `aapcs_vfp` call they use one double register or an aligned
 pair of double registers, subject to the same overflow rule as floating
-arguments.
+arguments. With NEON, nonvariadic `x` calls also use D and Q registers
+for these vectors. Enable NEON consistently on both sides of an `x` call.
 
-The `x` ABI keeps core arguments across all four CPUs and returns
+The `x` ABI uses core registers for integer arguments and returns
 records of up to four words in r0–r3. All three conventions preserve
 r9 and allow calls to clobber r12. As a Cross extension, 128-bit
 integers can travel in four words, with results in r0–r3.
@@ -226,7 +235,9 @@ ARMv6K and ARMv6T2 extend ARMv6 separately. ARMv7-A includes both.
 
 The processor names include `arm926ej-s`, `arm1176jzf-s`, `mpcore` (an
 alias of `arm11mpcore`), `cortex-a5`, `cortex-a7`, `cortex-a8`, `cortex-a9`
-and `cortex-a15`. Cortex-A7 and Cortex-A15 enable integer division by
+and `cortex-a15`. Advanced SIMD is opt-in. Use `-mneon` on a CPU
+that implements the extension, or select `-march=cortex-a9-neon`.
+Cortex-A7 and Cortex-A15 enable integer division by
 default. The compiler shares the quotient of a division and a remainder
 in the same block and computes the remainder with `mls`. Without the
 extension, variable division uses a restoring loop. Constant divisors

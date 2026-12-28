@@ -36,7 +36,9 @@ abi "aapcs" {
     call_clobbers = [
         "r0", "r1", "r2", "r3", "r12", "r14", "apsr", "fpscr",
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
-        "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15", "memory"
+        "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+        "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23",
+        "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31", "memory"
     ];
 
     bank "integer" {
@@ -172,6 +174,25 @@ abi "aapcs_vfp" {
         arguments = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
         results = ["d0", "d1", "d2", "d3"];
     }
+    bank "quad" {
+        class = "floating";
+        cursor = "vfp";
+        register_bits = 128;
+        backfill_units = 4;
+        arguments = ["q0", "q1", "q2", "q3"];
+        results = ["q0", "q1"];
+    }
+    rule "simd-128" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "quad";
+        min_bits = 128;
+        max_bits = 128;
+        unit_bits = 128;
+        before = "vector-64-core";
+        requires_features = ["neon"];
+        variadic_functions = false;
+    }
     rule "vector-64" {
         match = ["vector"];
         action = "coerce";
@@ -231,6 +252,45 @@ abi "x" {
     llvm_calling_convention = "";
     remove rule "vector-64-core";
     remove rule "vector-128-core";
+    bank "double" {
+        class = "floating";
+        cursor = "vfp";
+        register_bits = 64;
+        backfill_units = 2;
+        arguments = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+        results = ["d0", "d1", "d2", "d3"];
+    }
+    bank "quad" {
+        class = "floating";
+        cursor = "vfp";
+        register_bits = 128;
+        backfill_units = 4;
+        arguments = ["q0", "q1", "q2", "q3"];
+        results = ["q0", "q1"];
+    }
+    rule "vector-64" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "double";
+        min_bits = 64;
+        max_bits = 64;
+        unit_bits = 64;
+        cursor_alignment = "value";
+        before = "record-result";
+        requires_features = ["neon"];
+        variadic_functions = false;
+    }
+    rule "simd-128" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "quad";
+        min_bits = 128;
+        max_bits = 128;
+        unit_bits = 128;
+        before = "record-result";
+        requires_features = ["neon"];
+        variadic_functions = false;
+    }
     rule "record-result" {
         applies_to = ["results"];
         match = ["aggregate", "array", "vector"];

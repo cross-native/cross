@@ -385,7 +385,12 @@ private:
     // A software float can need pairs on a target that still selects
     // whole wide integers. Keep its other native numeric casts at that
     // boundary and legalize their integer inputs and outputs as needed.
-    bool native_wide_float_cast(const ManagedValue& value) const {
+    bool native_numeric_boundary(const ManagedValue& value) const {
+        // A native vector can have a lane wider than a core register.
+        // Join a pair at insertion and split it again at extraction.
+        if (value.kind == ValueKind::Splat || value.kind == ValueKind::InsertElement ||
+            value.kind == ValueKind::ExtractElement)
+            return subtarget_.target().select_pair_arithmetic && half_bits_ == subtarget_.selected_integer_bits();
         if (value.kind != ValueKind::Cast) return false;
         const auto selected = subtarget_.selected_integer_bits();
         switch (value.cast) {
@@ -414,7 +419,7 @@ private:
         for (const auto& block : function_.blocks) {
             for (const auto id : block.values) {
                 const auto& value = function_.values[id.value];
-                if ((!wide(value.type) && !wide_operand(value)) || native_wide_float_cast(value)) continue;
+                if ((!wide(value.type) && !wide_operand(value)) || native_numeric_boundary(value)) continue;
                 switch (value.kind) {
                 case ValueKind::Parameter:
                 case ValueKind::Undefined:
@@ -2036,7 +2041,7 @@ private:
             wide(function_.values[value.operands[0].value].type) &&
             (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract ||
              is_comparison(value.binary));
-        if (pair_arithmetic || value.kind == ValueKind::Atomic || native_wide_float_cast(value) || larger(value.type) ||
+        if (pair_arithmetic || value.kind == ValueKind::Atomic || native_numeric_boundary(value) || larger(value.type) ||
             std::any_of(value.operands.begin(), value.operands.end(),
                         [&](ValueId source) { return larger(function_.values[source.value].type); }) ||
             (!split_floating_ && value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&

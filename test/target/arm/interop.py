@@ -157,8 +157,12 @@ for target, cpu, arch, abi, fp in [
     ("armv6k", "arm11mpcore", "armv6k", "aapcs_vfp", ["-mfloat-abi=hard", "-mfpu=vfpv2"]),
     ("armv7", "cortex-a9", "armv7-a", "aapcs", ["-mfloat-abi=softfp", "-mfpu=vfpv3-d16"]),
     ("armv7", "cortex-a9", "armv7-a", "aapcs_vfp", ["-mfloat-abi=hard", "-mfpu=vfpv3-d16"]),
+    ("armv7", "cortex-a9", "armv7-a", "aapcs", ["-mfloat-abi=softfp", "-mfpu=neon"]),
+    ("armv7", "cortex-a9", "armv7-a", "aapcs_vfp", ["-mfloat-abi=hard", "-mfpu=neon"]),
 ]:
     opts = ["-target", target + "-none-eabi"]
+    if "-mfpu=neon" in fp:
+        opts.append("-mneon")
     peer_c, peer_x = c, x
     if target in ("armv6k", "armv7"):
         peer_c = c.replace(records, records + c_extra).replace(
@@ -168,7 +172,7 @@ for target, cpu, arch, abi, fp in [
     (work / "peer.c").write_text("typedef unsigned u32; typedef unsigned long long u64;\n"
                                  "typedef float f32; typedef double f64;\n" + peer_c)
     (work / "peer.x").write_text(peer_x)
-    run(assembler, *opts, Path(__file__).with_name("start.s"), "-o", work / "start.o")
+    run(assembler, *opts[:2], Path(__file__).with_name("start.s"), "-o", work / "start.o")
     for compiler in compilers:
         clang = ["--target=arm-none-eabi"] if compiler == "clang" else []
         # Clang uses the core-register convention for vector arguments

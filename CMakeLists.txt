@@ -10380,6 +10380,11 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/encodings" "${CROSS_LLVM_MC}")
     set_tests_properties(cross_arm_encodings PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.model;check.compile")
+    add_test(NAME cross_arm_neon_codegen
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/neon_codegen.py" $<TARGET_FILE:cross_cc>
+                "${CMAKE_CURRENT_BINARY_DIR}/arm/neon-codegen")
+    set_tests_properties(cross_arm_neon_codegen PROPERTIES
+        LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.vector;feature.codegen;backend.native;check.compile")
     add_test(NAME cross_arm_neon_encodings
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/neon.py" $<TARGET_FILE:cross_as>
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/neon" "${CROSS_LLVM_MC}")

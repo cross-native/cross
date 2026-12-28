@@ -135,6 +135,7 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
 }
 
 bool floating_arguments(const AbiEntry& abi) {
+    if (abi.canonical_name == "x") return false; // Only the optional NEON rules use the floating banks.
     return std::ranges::any_of(abi.banks, [](const auto& bank) {
         return bank.register_class == "floating" && !bank.arguments.empty();
     });
@@ -680,6 +681,14 @@ bool frame_needs_ip(const machine::Function& f, Encoding encoding) {
         if (!slot.elided && slot.name == "$phi.cycle" && *slot.frame_offset > 1020) return true;
     for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
         if (i.opcode == Op::StackAddress) continue;
+        if (phi(i) || i.kind == InstructionKind::Scratch) {
+            const auto upper = [&](machine::Register r) {
+                if (r.kind == machine::RegisterKind::Physical) return floating(r.id) && r.id >= 48;
+                const auto id = f.virtual_register_assignments[r.id];
+                return id && id->value >= 48 && floating(id->value);
+            };
+            if (std::ranges::any_of(i.defs, upper) || std::ranges::any_of(i.uses, upper)) return true;
+        }
         for (const auto& operand : i.operands) {
             const auto* at = std::get_if<machine::StackSlotOperand>(&operand);
             if (!at) continue;
@@ -689,6 +698,7 @@ bool frame_needs_ip(const machine::Function& f, Encoding encoding) {
                 const auto data = i.defs.empty() ? i.uses.front() : i.defs.front();
                 const bool vfp = data.kind == machine::RegisterKind::Virtual
                     ? f.virtual_register_classes[data.id] == machine::VirtualRegisterClass::Floating : floating(data.id);
+                if (data.mode.bits == 128 && offset) return true;
                 op = vfp ? Op::Vldr : access(true, (data.mode.bits + 7U) / 8);
             }
             if (!encoding.displacement(op, offset)) return true;
@@ -833,8 +843,19 @@ private:
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };
         if (state.t16) constrain_thumb1(f, policy);
+        else if (lowering.subtarget.has_feature("neon"))
+            policy.destructive = [](const auto& i) {
+                return std::vector<machine::OperandTie>(i.ties.begin(), i.ties.end());
+            };
         auto& file = lowering.file;
         if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) file.reserved.insert(fp);
+        // Parallel copies with no SIMD lane load/store can only use
+        // doubles that have addressable S aliases.
+        if (lowering.subtarget.has_feature("vfpv3") && !lowering.subtarget.has_feature("neon"))
+            machine::for_each_instruction(f, [&](const auto& i) {
+                if (phi(i) && f.virtual_register_classes[i.defs.front().id] == machine::VirtualRegisterClass::Floating)
+                    for (unsigned id = 48; id < apsr; ++id) file.reserved.insert(id);
+            });
         auto own = lowering.own;
         bool link = false, tail = false, read_link = false;
         for (auto& block : f.blocks) for (auto& i : block.instructions) {

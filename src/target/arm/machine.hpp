@@ -16,6 +16,11 @@ inline machine::Register hard(unsigned unit, unsigned bits = 32) {
     return machine::Register::physical_register({unit}, {static_cast<std::uint16_t>(bits)});
 }
 inline bool floating(unsigned unit) { return unit >= 16 && unit < apsr; }
+// Parallel copies between overlapping S, D and Q values are resolved
+// in 32-bit pieces. There is no S spelling for either half of D16-D31.
+inline bool high_lane(machine::Register r) {
+    return floating(r.id) && r.id >= 48 && r.mode.bits == 32;
+}
 inline bool anchored(Op op) { return op >= Op::Relative && op <= Op::TlsDescriptor; }
 inline unsigned address_bytes(Op op, bool t16) {
     if (op == Op::ThreadPointer) return t16 ? 18 : 4;

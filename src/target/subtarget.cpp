@@ -137,6 +137,7 @@ std::optional<unsigned> Subtarget::select_cost(
 }
 
 bool VectorWidthEntry::supports(const Subtarget& subtarget, bool floating, unsigned element_bits) const {
+    if (floating && !subtarget.vector_float_allowed()) return false;
     const auto feature = floating ? floating_feature : integer_feature;
     return (floating || integer_lanes) && element_bits <= lane_bits &&
            (feature.empty() || subtarget.has_feature(feature));
@@ -986,6 +987,7 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
                 std::uint64_t{1} << (index % 64U);
         }
     }
+    result.vector_float_allowed_ = !target.vector_float_requires_fast_math || floating_reassociation(options);
     if (!target.native_vectors_available || target.native_vectors_available(result))
         result.vector_widths_ = target.native_vector_widths;
     return result;

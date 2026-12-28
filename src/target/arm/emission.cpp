@@ -46,7 +46,16 @@ private:
         auto args = text.substr(space + 1);
         const auto take = [&] {
             const auto end = args.find_first_of(",}");
-            if (auto id = unit(args.substr(0, end))) writes.insert(*id);
+            const auto reg = args.substr(0, end);
+            const auto lane = reg.find('[');
+            if (auto id = unit(reg.substr(0, lane))) {
+                // A lane in the upper D of a Q updates that Q.
+                if (lane != reg.npos && !emitted_->defs.empty() && emitted_->defs[0].mode.bits == 128)
+                    *id &= ~3U;
+                if (lane != reg.npos && reg.substr(lane) == "[1]" && *id >= 48 &&
+                    !emitted_->defs.empty() && high_lane(emitted_->defs[0])) ++*id;
+                writes.insert(*id);
+            }
             args = end == args.npos ? std::string_view{} : args.substr(end + 1);
         };
         if ((op.starts_with("ldr") || op.starts_with("str")) &&
@@ -54,7 +63,10 @@ private:
             const auto start = args.find('[') + 1;
             if (auto id = unit(args.substr(start, args.find_first_of(",]", start) - start))) writes.insert(*id);
         }
-        if (op == "mrc") {
+        if (op == "vld1") {
+            args.remove_prefix(1);
+            take();
+        } else if (op == "mrc") {
             args.remove_prefix(args.find(',', args.find(',') + 1) + 1);
             take();
         } else if (op == "bl" || op == "blx") writes.insert(lr);
@@ -70,7 +82,7 @@ private:
             if (op.starts_with("ldm") || op == "vldmia" || op == "pop") while (!args.empty()) take();
         } else if (op.starts_with("cmp") || op == "tst" || op == "cmn" || op == "teq") writes.insert(apsr);
         else if (op != "b" && op != "bx" && !(op.size() == 3 && op[0] == 'b' && op != "bic" && op != "bfi") &&
-                 (!op.starts_with("str") || op.starts_with("strex")) && op != "vstr" && op != ".inst") {
+                 (!op.starts_with("str") || op.starts_with("strex")) && !op.starts_with("vst") && op != ".inst") {
             if (op == "ldrd" && !encoding.thumb) {
                 if (auto id = unit(args.substr(0, args.find(',')))) writes.insert(*id + 1);
             } else if (op == "ldrd") take();
@@ -103,6 +115,9 @@ private:
         const std::string suffix(mnemonic(i.condition_predicate));
         text += suffix;
         const auto arg = [&](unsigned n) { return operand(i.operands[n]); };
+        const auto lane_name = [](machine::Register r) {
+            return name(hard(r.id, 64)) + (r.id % 2 ? "[1]" : "[0]");
+        };
         switch (op) {
         case Op::None: case Op::DebugAnchor: case Op::DebugExit: return;
         case Op::ArmBegin:
@@ -246,6 +261,37 @@ private:
         case Op::Bcc: line(std::string("b") + conditions[immediate_at(i, 0)] + " " + branch_target(i.operands[1])); return;
         case Op::ReturnCc: line(text + conditions[immediate_at(i, 0)] + " r14"); return;
         case Op::Return: line("bx r14"); return;
+        case Op::Vmov:
+            if (high_lane(i.defs[0])) return line("vmov.32 " + lane_name(i.defs[0]) + "," + arg(0));
+            if (high_lane(i.uses[0])) return line("vmov.32 " + name(i.defs[0]) + "," + lane_name(i.uses[0]));
+            break;
+        case Op::Nload: case Op::Nstore: {
+            const auto data = op == Op::Nload ? i.defs[0] : i.uses[0];
+            if (high_lane(data)) text.replace(text.find('.'), 2, ".32");
+            line(text + " {" + (high_lane(data) ? lane_name(data) : name(data)) + "},[" + arg(0) + "]");
+            return;
+        }
+        case Op::Ndup:
+            line(text + "." + std::to_string(immediate_at(i, 1)) + " " + name(i.defs[0]) + "," + arg(0));
+            return;
+        case Op::Nextract: case Op::Ninsert: case Op::Nlane: {
+            const unsigned n = op == Op::Ninsert ? 2 : 1;
+            const auto bits = immediate_at(i, n), index = immediate_at(i, n + 1);
+            auto data = op == Op::Ninsert ? i.defs.front() : i.uses.front();
+            const auto offset = index * bits;
+            data.mode.bits = 64;
+            if (offset >= 64) data.id += 2;
+            const auto lane = name(data) + "[" + std::to_string(offset % 64 / bits) + "]";
+            text += ".";
+            if (op == Op::Nextract && bits != 32) text += immediate_at(i, 3) ? "s" : "u";
+            text += std::to_string(bits) + " ";
+            line(text + (op == Op::Ninsert ? lane + "," + arg(1) : name(i.defs[0]) + "," + lane));
+            return;
+        }
+        case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
+            if (op == Op::Nmla || op == Op::Nmls) text += std::to_string(immediate_at(i, 3));
+            line(text + " " + name(i.defs[0]) + "," + arg(1) + "," + arg(2));
+            return;
         case Op::Vmrs: line("vmrs apsr_nzcv,fpscr"); return;
         case Op::Vcmp: line(text + ".f" + std::to_string(i.uses[0].mode.bits) + " " + arg(0) + "," + arg(1)); return;
         case Op::Vselect:
@@ -254,7 +300,7 @@ private:
             return;
         case Op::Vcopy: case Op::Vadd: case Op::Vsub: case Op::Vmul: case Op::Vdiv:
         case Op::Vabs: case Op::Vneg: case Op::Vsqrt:
-            text += ".f" + std::to_string(i.defs[0].mode.bits);
+            if (i.defs[0].mode.bits != 128) text += ".f" + std::to_string(i.defs[0].mode.bits);
             break;
         case Op::Vcvt: case Op::Vsigned: case Op::Vunsigned: case Op::VtoSigned: case Op::VtoUnsigned:
             text += op == Op::VtoSigned ? ".s32" : op == Op::VtoUnsigned ? ".u32" : ".f" + std::to_string(i.defs[0].mode.bits);
@@ -305,6 +351,14 @@ private:
             patch_cells_.try_emplace(i.patch->identity, &i);
             return;
         default: break;
+        }
+        if ((op >= Op::Nadd && op <= Op::Nrev64) || (op >= Op::Npadd && op <= Op::Nclz)) {
+            const auto n = unsigned(i.uses.size());
+            text += std::to_string(immediate_at(i, n)) + " " + name(i.defs[0]);
+            for (unsigned k = 0; k < i.operands.size(); ++k)
+                if (k != n) text += "," + arg(k);
+            line(text);
+            return;
         }
         if (memory(op)) {
             const auto n = i.may_store ? 1U : 0U;

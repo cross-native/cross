@@ -78,7 +78,7 @@ public:
             effect_ = block.effect;
             for (auto id : original) {
                 const auto& value = f_.values[id.value];
-                if (!divided(id) && !std::ranges::any_of(value.operands, [&](ValueId v) { return divided(v); })) {
+                if (!divided(id) && !needs_expansion(value) && !std::ranges::any_of(value.operands, [&](ValueId v) { return divided(v); })) {
                     keep(id);
                     continue;
                 }
@@ -346,6 +346,14 @@ private:
         return binary(B::Subtract, element, constant(element, 0), bit);
     }
 
+    // Operations on already-native shapes can still need scalar lanes.
+    // Leave native transfers, phis and ABI endpoints completely intact.
+    bool needs_expansion(const ManagedValue& v) const {
+        if (!target_.target().legalize_vector_arithmetic || !fixed(m_, v.type)) return false;
+        if (v.kind != K::Binary && v.kind != K::Cast) return false;
+        return !packed(v, parts_[v.id.value].front());
+    }
+
     bool packed(const ManagedValue& v, const Part& p) const {
         if (p.count == 1 || is_permutation(v)) return false;
         for (auto id : v.operands) {
@@ -354,6 +362,8 @@ private:
             const auto& input = containing(id, p.first);
             if (input.first != p.first || input.count != p.count) return false;
         }
+        if (v.kind == K::Cast && target_.target().legalize_vector_arithmetic &&
+            v.cast != C::Reinterpret) return false;
         if (v.kind != K::Binary) return true;
         using Op = CostedVectorOperation;
         const auto element = *m_.type(type(v.operands[0])).element;
@@ -562,7 +572,9 @@ void bind_vector_stores(ManagedFunction& f, const hir::Module& m, const Subtarge
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
     const auto needs_lowering = [&](const ManagedFunction& f) {
-        return std::ranges::any_of(f.values, [&](const auto& v) { return split(module, subtarget, v.type); });
+        return std::ranges::any_of(f.values, [&](const auto& v) { return split(module, subtarget, v.type) ||
+            (subtarget.target().legalize_vector_arithmetic && fixed(module, v.type) &&
+             (v.kind == K::Binary || v.kind == K::Cast)); });
     };
     if (options.tree_copy_prop && !function.debug_variables.empty())
         bind_vector_stores(function, module, subtarget);
@@ -570,7 +582,8 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
     // Narrow promoted lanes here, while their expression is whole. A later
     // pass can give one of its comparisons a second reader.
     const auto minimum = subtarget.target().narrow_before_vector_split;
-    if (minimum && options.machine_combine) {
+    if (minimum && options.machine_combine &&
+        (!subtarget.target().legalize_vector_arithmetic || !subtarget.vector_widths().empty())) {
         if (auto narrower = narrow_vector_expressions(function, module, minimum)) {
             function = std::move(*narrower);
             if (!needs_lowering(function)) return;

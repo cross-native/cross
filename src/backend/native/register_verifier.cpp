@@ -173,6 +173,9 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
     } while (changed);
     const auto physical_candidate = [&](Register reg) {
         if (policy.physical_span) return policy.physical_span(reg);
+        // The same physical start can denote S0, D0 or Q0. A D input
+        // occupies exactly two allocation units even when Q is available.
+        if (file.part_bits) return file.view(reg.id, reg.mode.bits);
         RegisterCandidate result{static_cast<std::uint16_t>(reg.id)};
         if (reg.mode.bits > file.units[reg.id].bits) for (const auto& cls : file.classes) for (auto candidate : cls.order) {
             if (candidate.first == reg.id && candidate.count > result.count) result = candidate;

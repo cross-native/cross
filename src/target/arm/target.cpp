@@ -97,6 +97,37 @@ std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedInt
     }
 }
 
+// NEON arithmetic is lane-wise. Integer division and double-precision
+// arithmetic have no packed form. A variable right shift negates the
+// per-lane counts and uses the signed shift-count form of VSHL.
+std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const VectorOperationCostQuery& q) {
+    using O = CostedVectorOperation;
+    const auto bits = q.element_bits;
+    if (!cpu.has_feature("neon") || (q.vector_bits != 64 && q.vector_bits != 128) ||
+        (bits != 8 && bits != 16 && bits != 32 && bits != 64) ||
+        (q.floating && (bits != 32 || !cpu.vector_float_allowed()))) return {};
+    const auto kind = q.floating ? ".f" : ".i";
+    const auto type = kind + std::to_string(bits);
+    const auto order = (q.floating ? ".f" : q.unsigned_order ? ".u" : ".s") + std::to_string(bits);
+    std::string op;
+    switch (q.operation) {
+    case O::Add: op = "vadd" + type; break;
+    case O::Subtract: op = "vsub" + type; break;
+    case O::Multiply: if (bits == 64) return {}; op = "vmul" + type; break;
+    case O::BitAnd: op = "vand"; break;
+    case O::BitOr: op = "vorr"; break;
+    case O::BitXor: op = "veor"; break;
+    case O::ShiftLeft: op = "vshl" + type; break;
+    case O::ShiftRightArithmetic: op = "vshr.s" + std::to_string(bits); break;
+    case O::ShiftRightLogical: op = "vshr.u" + std::to_string(bits); break;
+    case O::Compare: if (bits == 64) return {}; op = "vcgt" + order; break;
+    case O::Select: op = "vbsl"; break;
+    default: return {};
+    }
+    if (const auto cost = find_instruction_cost(cpu.target(), op)) return {*cost};
+    return {};
+}
+
 TargetInfo make_target() {
     TargetInfo result;
     result.architecture = "arm";
@@ -151,7 +182,8 @@ TargetInfo make_target() {
         return arm::Encoding(cpu).t16 ? 8U : 0U;
     };
     result.cost_model.memory_access = [](const Subtarget& cpu, const CompilerOptions&, const MemoryAccessCostQuery& q) {
-        if (q.vector || (q.bytes != 1 && q.bytes != 2 && q.bytes != 4)) return 0U;
+        if (q.vector) return cpu.has_feature("neon") && (q.bytes == 8 || q.bytes == 16) ? q.count : 0U;
+        if ((q.bytes != 1 && q.bytes != 2 && q.bytes != 4)) return 0U;
         return q.alignment >= q.bytes || cpu.has_feature("unaligned-access") ? q.count : 0U;
     };
     result.cost_model.base_displacement = [](std::uint64_t bytes, std::int64_t n) {
@@ -172,7 +204,17 @@ TargetInfo make_target() {
         return !arm::Encoding::thumb1(options) && options.peephole2 && options.register_allocation && bytes <= 4 && step &&
                state.update(bytes == 4 ? arm::Op::Ldr : arm::Op::Ldrh, step) && (!offset || offset == step);
     };
-    result.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
+    result.native_vector_widths = {{64, "neon", "neon", 32}, {128, "neon", "neon", 32}};
+    result.native_vectors_available = [](const Subtarget& cpu) { return cpu.has_feature("neon"); };
+    result.vector_float_requires_fast_math = true;
+    result.legalize_vector_arithmetic = true;
+    result.narrow_before_vector_split = 64;
+    result.cost_model.vector_operation = vector_operation;
+    result.select_vector = [](const Subtarget& cpu, unsigned bits, unsigned lanes, bool fp) {
+        if (!cpu.has_feature("neon") || (bits * lanes != 64 && bits * lanes != 128)) return false;
+        return fp ? bits == 32 && cpu.vector_float_allowed() :
+                    bits == 8 || bits == 16 || bits == 32 || (bits == 64 && lanes == 2);
+    };
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.floating_copy_access = [](const Subtarget& cpu, unsigned bytes, unsigned alignment) {

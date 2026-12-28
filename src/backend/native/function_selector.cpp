@@ -1602,6 +1602,16 @@ bool FunctionSelector::vector_register_pieces(mir::ValueId id, const auto& assig
     if constexpr (requires { assignment.shadows; })
         if (!assignment.shadows.empty()) return false;
     const auto bits = bits_of(id);
+    // A whole register wider than the usual transfer unit (ARM Q).
+    // A pair of narrower locations still needs the ABI staging slot.
+    const auto& parts = vector_parts_.at(id.value);
+    if (parts.size() == 1 && bits > facts_.vector_bits && parts.front().mode.bits == bits) {
+        if (assignment.pieces.size() != 1) return false;
+        const auto& piece = assignment.pieces.front();
+        const auto unit = facts_.unit(piece.location.reg);
+        return piece.location.kind == LocationKind::Register && unit && facts_.floating(*unit) &&
+               piece.value_bit_offset == 0 && piece.value_bits == bits;
+    }
     return !assignment.pieces.empty() && std::ranges::all_of(assignment.pieces, [&](const ValuePiece& piece) {
         const auto offset = piece.value_bit_offset;
         const auto unit = facts_.unit(piece.location.reg);
@@ -2539,7 +2549,9 @@ bool FunctionSelector::floating_piece(const ValuePiece& piece, unsigned alignmen
     const auto physical = facts_.unit(piece.location.reg);
     return physical && facts_.floating(*physical) &&
            (piece.value_bits == 32 || piece.value_bits == 64 || piece.value_bits == 128) &&
-           alignment >= piece.value_bits / 8U;
+           (alignment >= piece.value_bits / 8U ||
+            (piece.value_bits == 128 && facts_.vector_bits == 64 &&
+             subtarget_.memory_access_instructions(options_, {16, alignment, false, true})));
 }
 
 Register FunctionSelector::load_transported(const Address& address, const ValuePiece& piece,

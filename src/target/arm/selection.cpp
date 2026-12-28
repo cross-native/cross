@@ -63,7 +63,7 @@ private:
                (is_floating(hir_, type) && !lives_in_floating(type)));
     }
     std::string_view unsupported_type(hir::TypeId type) const override {
-        if (is_void(hir_, type) || native::interfaces::is_aggregate(hir_, type) ||
+        if (is_void(hir_, type) || vector(type) || native::interfaces::is_aggregate(hir_, type) ||
             native::interfaces::is_general_scalar(hir_, type) || wide_integer(type) ||
             (is_floating(hir_, type) && (type_bits(hir_, type) == 32 || type_bits(hir_, type) == 64))) return {};
         return "this scalar or vector type";
@@ -76,7 +76,7 @@ private:
         find_fused_comparisons(true);
     }
     bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value); }
-    bool compared_type(hir::TypeId) const override { return true; }
+    bool compared_type(hir::TypeId type) const override { return !vector(type); }
 
     void constant(Register to, std::uint64_t n) override {
         const auto bits = static_cast<std::uint32_t>(n);
@@ -105,7 +105,200 @@ private:
         if (pieces.size() == 1 && pieces.front().second->value_bits == 64) move(to, pieces.front().first);
         else unsupported(location_, "vector arguments");
     }
-    void vector_memory(mir::ValueId, Address, bool, unsigned, bool) override { unsupported(location_, "vectors"); }
+    bool vector(hir::TypeId type) const { return native::interfaces::is_vector(hir_, type); }
+    bool create_special_registers(const V& item) override {
+        if (!vector(item.type)) return false;
+        vector_parts_[item.id.value] = {new_floating(bits_of(item.id))};
+        return true;
+    }
+    Register simd(mir::ValueId id) const { return vector_parts_.at(id.value).front(); }
+    void simd_memory(Register data, const Address& a, bool read, unsigned alignment, bool vol) {
+        // A structure load with 8-bit elements has no alignment requirement.
+        // The ordinary D transfer can absorb an aligned displacement.
+        if (data.mode.bits == 64 && alignment >= 4 && a.kind != Address::Kind::Indexed &&
+            encoding.displacement(Op::Vldr, a.offset)) {
+            if (read) load_bytes(data, a, 8, false, vol, alignment);
+            else store(data, a, 8, alignment, vol);
+            return;
+        }
+        const auto base = address_register(a);
+        auto i = target(read ? Op::Nload : Op::Nstore);
+        if (read) i.defs.push_back(data);
+        else i.uses.push_back(data);
+        i.uses.push_back(base);
+        i.operands = {register_operand(base)};
+        i.may_load = read;
+        i.may_store = !read;
+        i.has_side_effects = vol;
+        i.may_be_unaligned = alignment < data.mode.bits / 8U;
+        emit(std::move(i));
+    }
+    void vector_memory(mir::ValueId id, Address a, bool read, unsigned alignment, bool vol) override {
+        simd_memory(simd(id), a, read, alignment, vol);
+    }
+    void insert_lane(Register to, Register from, Register scalar, unsigned bits, unsigned lane) {
+        define(Op::Ninsert, to, {from, scalar}, {bits, lane}).ties.push_back({0, 0});
+    }
+    void vector_lane(const V& item, bool insert) {
+        const auto id = item.operands[0], index = item.operands[1];
+        const auto input = simd(id);
+        const auto element = *hir_.type(value(id).type).element;
+        const auto bits = type_bits(hir_, element);
+        const auto x = insert ? item.operands[2] : item.id;
+        const auto lane = constant_of(index);
+        if (!lane) {
+            // NEON only encodes a constant lane. A variable index visits
+            // exactly one scalar in a private copy, in memory order.
+            const auto slot = temporary_slot(input.mode.bits / 8, 8, "$lane", item.location);
+            const auto base = slot_address(slot, 0);
+            simd_memory(input, Address::at(base), false, 8, false);
+            const auto at = Address::indexed(base, promoted(index, false), unsigned(std::countr_zero(bits / 8U)));
+            if (bits == 64) {
+                const auto word = address_register(at);
+                const auto [lo, hi] = wide_.at(x.value);
+                if (insert) {
+                    store(lo, Address::at(word), 4, 4, false);
+                    store(hi, Address::at(word, 4), 4, 4, false);
+                } else {
+                    load_bytes(lo, Address::at(word), 4, false, false);
+                    load_bytes(hi, Address::at(word, 4), 4, false, false);
+                }
+            } else if (insert) store(reg(x), at, bits / 8, bits / 8, false);
+            else load_bytes(reg(x), at, bits / 8, is_signed_integer(hir_, element), false);
+            if (insert) simd_memory(simd(item.id), Address::at(base), true, 8, false);
+            return;
+        }
+        const auto n = unsigned(*lane % hir_.type(value(id).type).lanes);
+        if (bits == 64) {
+            const auto [lo, hi] = wide_.at(x.value);
+            if (insert) {
+                const auto tmp = new_floating(128);
+                insert_lane(tmp, input, lo, 32, 2 * n);
+                insert_lane(simd(item.id), tmp, hi, 32, 2 * n + 1);
+            } else {
+                define(Op::Nextract, lo, {input}, {32, 2 * n, 0});
+                define(Op::Nextract, hi, {input}, {32, 2 * n + 1, 0});
+            }
+        } else if (insert) insert_lane(simd(item.id), input, general(reg(x)), bits, n);
+        else {
+            const auto out = reg(x);
+            const auto dest = floating_register(out) ? new_register(32) : out;
+            define(Op::Nextract, dest, {input}, {bits, n, is_signed_integer(hir_, element)});
+            if (dest != out) move(out, dest);
+        }
+    }
+    void simd_binary(const V& item, Register to) {
+        using K = mir::ValueKind;
+        auto left = item.operands[0], right = item.operands[1];
+        const auto element = *hir_.type(value(left).type).element;
+        const auto bits = type_bits(hir_, element);
+        const bool fp = is_floating(hir_, element);
+        auto op = item.binary;
+        if (op == B::SignedLess || op == B::UnsignedLess ||
+            op == B::SignedLessEqual || op == B::UnsignedLessEqual) {
+            std::swap(left, right);
+            op = mir::swapped_comparison(op);
+        }
+        const auto a = simd(left);
+        if (op == B::ShiftLeft || op == B::ShiftRightLogical || op == B::ShiftRightArithmetic) {
+            const auto& count = value(right);
+            const bool shl = op == B::ShiftLeft, sign = op == B::ShiftRightArithmetic;
+            const auto amount = count.kind == K::Splat ? constant_of(count.operands[0]) : constant_of(right);
+            if (amount && *amount < bits) {
+                if (!*amount) copy(to, a);
+                else define(shl ? Op::Nshl : sign ? Op::Nasr : Op::Nshr, to, {a}, {bits, *amount});
+                return;
+            }
+            auto shift = vector(count.type) ? simd(right) :
+                compute_floating(Op::Ndup, to.mode.bits, {reg(right)}, {bits});
+            if (!shl) {
+                if (bits == 64) {
+                    auto zero = compute_floating(Op::Nzero, to.mode.bits, {}, {0});
+                    shift = compute_floating(Op::Nsub, to.mode.bits, {zero, shift}, {64});
+                } else shift = compute_floating(Op::Nneg, to.mode.bits, {shift}, {bits});
+            }
+            define(sign ? Op::Nashift : Op::Nshift, to, {a, shift}, {bits});
+            return;
+        }
+        const auto b = simd(right);
+        Op code{};
+        switch (op) {
+        case B::Add: code = fp ? Op::Nfadd : Op::Nadd; break;
+        case B::Subtract: code = fp ? Op::Nfsub : Op::Nsub; break;
+        case B::Multiply: code = fp ? Op::Nfmul : Op::Nmul; break;
+        case B::BitAnd: define(Op::Nand, to, {a, b}); return;
+        case B::BitOr: define(Op::Nor, to, {a, b}); return;
+        case B::BitXor: define(Op::Nxor, to, {a, b}); return;
+        case B::Equal: case B::NotEqual: code = fp ? Op::Nfeq : Op::Neq; break;
+        case B::SignedGreater: code = fp ? Op::Nfgt : Op::Ngt; break;
+        case B::SignedGreaterEqual: code = fp ? Op::Nfge : Op::Nge; break;
+        case B::UnsignedGreater: code = Op::Nugt; break;
+        case B::UnsignedGreaterEqual: code = Op::Nuge; break;
+        default: return unsupported(item.location, "this packed binary operation");
+        }
+        if (op == B::NotEqual)
+            define(Op::Nnot, to, {compute_floating(code, to.mode.bits, {a, b}, {bits})});
+        else define(code, to, {a, b}, {bits});
+    }
+    void lower_vector_parts(const V& item) override {
+        using K = mir::ValueKind;
+        if (lower_vector_transfer(item)) return;
+        if (item.kind == K::ExtractElement || item.kind == K::InsertElement)
+            return vector_lane(item, item.kind == K::InsertElement);
+        if (!vector(item.type)) return unsupported(item.location, "this operation on vector lanes");
+        const auto to = simd(item.id);
+        const auto element = *hir_.type(item.type).element;
+        const auto bits = type_bits(hir_, element);
+        const auto input = [&](unsigned i) { return simd(item.operands[i]); };
+        switch (item.kind) {
+        case K::Undefined: emit(machine::implicit_def(to, item.location)); return;
+        case K::Cast: copy(to, input(0)); return;
+        case K::Binary: return simd_binary(item, to);
+        case K::Splat: {
+            const auto arg = item.operands.front();
+            if (constant_of(arg) == 0) define(Op::Nzero, to, {}, {0});
+            else if (bits == 64) {
+                const auto [lo, hi] = wide_.at(arg.value);
+                auto low = compute_floating(Op::Ndup, 128, {lo}, {32});
+                const auto first = new_floating(128);
+                insert_lane(first, low, hi, 32, 1);
+                insert_lane(to, first, hi, 32, 3);
+            } else define(Op::Ndup, to, {general(reg(arg))}, {bits});
+            return;
+        }
+        case K::Unary: {
+            const auto a = input(0);
+            const auto fp = is_floating(hir_, *hir_.type(value(item.operands[0]).type).element);
+            if (item.unary == mir::UnaryOperation::BitNot) define(Op::Nnot, to, {a});
+            else if (item.unary == mir::UnaryOperation::IsZero)
+                define(fp ? Op::Nfeq : Op::Neq, to, {a}, {bits, 0});
+            else if (bits == 64) define(Op::Nsub, to, {compute_floating(Op::Nzero, 128, {}, {0}), a}, {64});
+            else define(fp ? Op::Nfneg : Op::Nneg, to, {a}, {bits});
+            return;
+        }
+        case K::Select: {
+            const auto cond = item.operands[0];
+            Register mask;
+            if (vector(value(cond).type)) mask = input(0);
+            else {
+                auto test = new_register(32);
+                boolean(test, flags(cond));
+                auto all = compute(Op::Rsb, 32, {test}, {0});
+                mask = compute_floating(Op::Ndup, to.mode.bits, {all}, {32});
+            }
+            define(Op::Nselect, to, {mask, input(1), input(2)}).ties.push_back({0, 0});
+            return;
+        }
+        case K::Intrinsic:
+            if (item.intrinsic == mir::IntrinsicOperation::Fabs) {
+                define(Op::Nabs, to, {input(0)}, {32});
+                return;
+            }
+            break;
+        default: break;
+        }
+        unsupported(item.location, "this packed operation");
+    }
     void atomic_pair(const V& item) {
         using A = mir::AtomicOperation;
         const auto op = item.atomic;
@@ -370,6 +563,7 @@ private:
         } else i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
     }
     void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol, unsigned align = 16) override {
+        if (bytes == 16) return simd_memory(to, a, true, align, vol);
         if (encoding.t16 && sign && bytes < 4) {
             auto raw = new_register(32);
             load_bytes(raw, a, bytes, false, vol, align);
@@ -385,6 +579,7 @@ private:
         emit(std::move(i));
     }
     void store(Register from, const Address& a, unsigned bytes, unsigned align, bool vol) override {
+        if (bytes == 16) return simd_memory(from, a, false, align, vol);
         auto i = target(floating_register(from) ? Op::Vstr : access(false, bytes));
         i.uses = {from};
         i.operands = {register_operand(from)};

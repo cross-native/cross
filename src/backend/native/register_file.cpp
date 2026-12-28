@@ -79,22 +79,24 @@ CallPreservation call_preservation(const RegisterFile& file, const TargetInfo& t
             ? preserved_integer_bits(abi, unit.bits) : unit.bits;
         result.preserved_bits.push_back(static_cast<std::uint16_t>(bits));
     }
-    for (const auto* names : {&abi.call_clobbers, &abi.pic_call_clobbers}) {
-        if (names == &abi.pic_call_clobbers && !pic) continue;
-        for (const auto& name : *names) {
-            if (auto id = identity(name); id && file.units[id->value].writable) result.preserved_bits[id->value] = 0;
-        }
-    }
+    // Some wide views have no names for their individual parts (ARM
+    // D16-D31). Clobber all their allocation units.
+    const auto clobber = [&](std::string_view name) {
+        const auto id = identity(name);
+        if (!id || !file.units[id->value].writable) return;
+        const auto* view = file.part_bits ? find_register(target, name) : nullptr;
+        const auto span = file.view(id->value, view ? view->bits : file.units[id->value].bits);
+        file.each_unit(span, [&](unsigned unit) { result.preserved_bits[unit] = 0; });
+    };
+    for (const auto& name : abi.call_clobbers) clobber(name);
+    if (pic) for (const auto& name : abi.pic_call_clobbers) clobber(name);
     for (const auto& name : abi.call_preserved_views) {
         if (auto id = identity(name)) {
             result.preserved_bits[id->value] = static_cast<std::uint16_t>(find_register(target, name)->bits);
         }
     }
-    for (const auto& bank : abi.banks) {
-        for (const auto& name : bank.results) {
-            if (auto id = identity(name); id && file.units[id->value].writable) result.preserved_bits[id->value] = 0;
-        }
-    }
+    for (const auto& bank : abi.banks)
+        for (const auto& name : bank.results) clobber(name);
     return result;
 }
 CallPreservation instruction_preservation(const RegisterFile& file,

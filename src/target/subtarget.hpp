@@ -133,6 +133,7 @@ public:
     // An identity has an empty recipe. No recipe means the mask is unsupported.
     [[nodiscard]] std::optional<PermutationRecipe> lane_permutation(const LanePermutation&) const;
     [[nodiscard]] unsigned integer_register_bits() const;
+    [[nodiscard]] bool vector_float_allowed() const { return vector_float_allowed_; }
     [[nodiscard]] std::span<const VectorWidthEntry> vector_widths() const { return vector_widths_; }
     [[nodiscard]] std::optional<std::uint64_t> known_register(std::string_view name) const;
     [[nodiscard]] unsigned selected_integer_bits() const;
@@ -196,6 +197,7 @@ private:
     std::string tune_;
     std::vector<std::string> enabled_features_;
     std::span<const VectorWidthEntry> vector_widths_;
+    bool vector_float_allowed_{true};
     std::vector<std::pair<std::string_view, std::uint64_t>> known_registers_;
     std::vector<std::uint64_t> enabled_feature_words_;
     HazardStages hazard_stages_;
