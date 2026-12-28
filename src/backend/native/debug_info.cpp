@@ -54,6 +54,7 @@ constexpr unsigned at_byte_size = 0x0b;
 constexpr unsigned at_bit_size = 0x0d;
 constexpr unsigned at_stmt_list = 0x10;
 constexpr unsigned at_low_pc = 0x11;
+constexpr unsigned at_entry_pc = 0x52;
 constexpr unsigned at_high_pc = 0x12;
 constexpr unsigned at_language = 0x13;
 constexpr unsigned at_comp_dir = 0x1b;
@@ -1320,6 +1321,21 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
     return end;
 }
 
+void DebugInfo::shared_entry(hir::FunctionId id) {
+    const auto f = std::ranges::find(functions_, id, &Function::source);
+    if (f == functions_.end()) return;
+    std::erase_if(line_sequences_, [&](const auto& seq) { return seq.end == f->end_label; });
+    f->end_label.clear();
+    f->frame = false;
+    f->homes.clear();
+    f->parameter_homes.clear();
+    f->base.reset();
+    for (auto& scope : f->scopes.nodes) scope.ranges.clear();
+    f->calls.clear();
+    f->placements.clear();
+    f->entry_end = {};
+}
+
 void DebugInfo::end_line_sequence(const std::string& end) {
     if (line_rows_.empty()) return;
     line_sequences_.push_back({std::move(line_rows_), end});
@@ -1387,6 +1403,7 @@ std::string DebugInfo::finish(std::string assembly) {
     const bool line_table = rows_ || (lines() && files_.separate_program());
     // A split function's code is its hot part and its cold part.
     const auto code_ranges = [](const Function& function) {
+        if (function.end_label.empty()) return std::vector<Range>{};
         if (function.cold_symbol.empty())
             return std::vector<Range>{{{function.symbol}, {function.end_label, function.end_instruction}}};
         return std::vector<Range>{{{function.symbol}, {function.hot_end, function.split_instruction}},
@@ -1890,13 +1907,21 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto name = path.back();
         path.pop_back();
         Die die{dw::tag_subprogram, {}, {}};
+        // An interior entry has a PC, but the containing subprogram
+        // owns the range and the line rows. Avoid partially overlapping
+        // sibling ranges, which debuggers cannot disambiguate.
+        const auto describe_code = [&](Die& node) {
+            if (function.end_label.empty())
+                node.attributes.push_back({dw::at_entry_pc, dw::form_addr, writer.address(function.symbol)});
+            else add_ranges(node, code_ranges(function));
+        };
         if (const auto it = managed_.merged_functions.find(function.source.value);
             it != managed_.merged_functions.end()) {
             for (const auto id : it->second) {
                 const auto& alias = module_.function(id);
                 auto names = name_components(source_name(alias));
                 Die entry_die{dw::tag_subprogram, {}, {}};
-                add_ranges(entry_die, code_ranges(function));
+                describe_code(entry_die);
                 add_identity(entry_die, alias, names.back());
                 if (entry.variables) {
                     for (const auto& p : alias.parameters) {
@@ -1910,7 +1935,7 @@ std::string DebugInfo::finish(std::string assembly) {
             }
         }
         if (call_origins.contains(function.source.value)) die.label = subprogram_label(function.source);
-        add_ranges(die, code_ranges(function));
+        describe_code(die);
         if (function.frame) {
             die.attributes.push_back({dw::at_frame_base, dw::form_exprloc,
                                       expression({static_cast<std::uint8_t>(dw::op_call_frame_cfa)})});

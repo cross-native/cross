@@ -15,6 +15,10 @@ public:
     using FunctionEmitter::FunctionEmitter;
 
 private:
+    void begin_endings(const machine::Function& f, unsigned alignment) override {
+        endings_.begin(f, hir_.function(f.source), options_, alignment,
+                       1U << 25, 4, "\tb\t");
+    }
     native::DenseSet reserved_units(const machine::Function& f) const override {
         const auto* abi = native::interfaces::abi_model(f.abi, subtarget_.target());
         return allocation_register_file(subtarget_, options_, *abi).reserved;
@@ -88,6 +92,7 @@ private:
         case Opcode::Builtin: builtin(i); return;
         case Opcode::GetPc:
             line("bcl 20,31," + own_label("pc"));
+            endings_.barrier();
             out_ << own_label("pc") << ":\n";
             return;
         case Opcode::GotHigh: case Opcode::GotLow:
@@ -119,7 +124,7 @@ private:
         }
         case Opcode::None: case Opcode::DebugAnchor: case Opcode::DebugExit: return;
         case Opcode::LocalLabel: out_ << branch_target(i.operands[0]) << ":\n"; return;
-        case Opcode::ExitLabel: out_ << own_label("exit") << ":\n"; return;
+        case Opcode::ExitLabel: endings_.barrier(); out_ << own_label("exit") << ":\n"; return;
         case Opcode::BExit: {
             const auto id = hir::FunctionId{static_cast<std::uint32_t>(immediate_at(i, 0))};
             line("b .Lcross.ppc." + hir::label_stem(hir_.function(id)) + ".exit");

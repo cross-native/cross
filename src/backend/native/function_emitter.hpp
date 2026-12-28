@@ -3,6 +3,7 @@
 #pragma once
 
 #include "backend/native/debug_info.hpp"
+#include "backend/native/shared_endings.hpp"
 #include "backend/native/frame_cfi.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/target_facts.hpp"
@@ -107,6 +108,9 @@ protected:
     const TargetFacts& facts_;
     DebugInfo* debug_;
     ObjectFormat format_;
+    virtual void begin_endings(const machine::Function&, unsigned alignment) = 0;
+    EndingRecorder endings_;
+    unsigned minimum_bytes_{4};
     std::ostringstream out_;
     const machine::Function* function_{};
     const Instruction* emitted_{};

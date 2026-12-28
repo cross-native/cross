@@ -17,6 +17,7 @@
 #include "backend/native/machine_pipeline.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/stack_usage.hpp"
+#include "backend/native/shared_endings.hpp"
 #include "backend/native/unwind_records.hpp"
 #include "common/allocation.hpp"
 #include "common/code_address.hpp"
@@ -2445,6 +2446,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     };
     const auto append_extent = [&](const hir::Function& entity, const mir::FunctionAssembly& body,
                                    std::vector<assembler::SymbolExtent>& sizes) {
+        // A secondary entry into another function has no bytes of its own.
+        if (body.text.empty()) return;
         const auto& name = entity.link_symbol;
         const auto format = subtarget->object_format();
         if (format == ObjectFormat::Elf) {
@@ -2597,6 +2600,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto functions = std::move(managed.functions);
         functions.insert(functions.end(), raw_assembly.functions.begin(),
                          raw_assembly.functions.end());
+        native::share_endings(functions, hir_module, group_options, subtarget->object_format(), debug);
         for (auto& body : functions)
             if (const auto* cpu = hir_module.function(body.function).target_override)
                 backend->function_directives(body.text, *cpu);

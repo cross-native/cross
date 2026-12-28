@@ -23,7 +23,8 @@ function(count_matches assembly function pattern expected)
 endfunction()
 
 function(check_target name captures positive negative and_masks)
-    execute_process(COMMAND "${CC}" -Oz -fno-eval-calls -S ${ARGN} "${SOURCE}"
+    # Count the masks in the function that selected them.
+    execute_process(COMMAND "${CC}" -Oz -fno-eval-calls -fno-merge-function-tails -S ${ARGN} "${SOURCE}"
                             -o "${OUTPUT}-${name}.s"
         RESULT_VARIABLE status ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)

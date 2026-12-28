@@ -3,6 +3,7 @@
 #pragma once
 
 #include "middle/mir.hpp"
+#include "middle/code_ending.hpp"
 #include "target/target.hpp"
 
 #include <cstdint>
@@ -123,6 +124,7 @@ struct FunctionAssembly {
     StackUsage stack{};
     // The function draws on its unit's shared literal pool.
     bool unit_literals{};
+    Endings endings{};
 };
 
 // Managed functions, after directives that precede every definition.

@@ -88,6 +88,7 @@ public:
 
     // Starts `function`: its first row is printed even if it repeats the
     // last row of the previous function.
+    void shared_entry(hir::FunctionId function);
     void begin_function(hir::FunctionId function, std::span<const mir::DebugFragment> fragments = {});
     // Record the actual ABI of this function and of its direct callees.
     void parameter_layouts(const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
@@ -230,6 +231,7 @@ private:
     struct Function {
         hir::FunctionId source;
         std::string symbol;
+        // Empty for an entry in the interior of another subprogram.
         std::string end_label;
         // A split function's hot part ends at `hot_end`, and its cold part
         // runs from `cold_symbol` to `end_label`.

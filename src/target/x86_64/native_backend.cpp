@@ -9,6 +9,7 @@
 #include "middle/mir_transform.hpp"
 #include "backend/native/shrink_wrap.hpp"
 #include "backend/native/symbols.hpp"
+#include "backend/native/shared_endings.hpp"
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/block_profile.hpp"
 #include "backend/native/debug_info.hpp"
@@ -28688,7 +28689,7 @@ public:
             if (literal_pool_.emit(output_, format_, options_, diagnostics_, tables_in_pool) && tables_in_pool)
                 emit_jump_tables(function, false);
             result.functions.push_back({function.source, output_.str(), stack_usage_,
-                                        literal_pool_.uses_shared_literals()});
+                                        literal_pool_.uses_shared_literals(), endings_.take()});
             output_.str({});
         }
         return result;
@@ -32671,6 +32672,7 @@ private:
         // stalls), so such a function spells its SSE instructions with VEX.
         if (uses_wide_vectors_) {
             if (const auto vex = vex_spelling(opcode, operands)) {
+                endings_.barrier();
                 verify_preserved_vector_encoding(vex->first, vex->second);
                 if (audit_writes_ || requested_staging_.count())
                     check_writes(vex->first, vex->second, opcode);
@@ -32681,9 +32683,18 @@ private:
         }
         verify_preserved_vector_encoding(opcode, operands);
         if (audit_writes_ || requested_staging_.count()) check_writes(opcode, operands);
+        const auto start = endings_.active() ? output_.tellp() : std::streampos{};
         output_ << '\t' << opcode;
         if (!operands.empty()) output_ << '\t' << operands;
         output_ << '\n';
+        if (endings_.active()) {
+            const bool transfer = opcode.starts_with("j") || opcode.starts_with("call") ||
+                opcode.starts_with("loop") || opcode.starts_with(".") || opcode == "ud2";
+            const bool single = opcode == "popq" || opcode == "pushq" || opcode == "leave" ||
+                                opcode == "retq" || opcode == "nop";
+            endings_.word(start, output_.tellp(), transfer ? 0 : single ? 1 : 2);
+            if (opcode == "retq") endings_.finish();
+        }
         if (debug_) debug_->instruction_end(output_);
     }
 
@@ -33187,6 +33198,7 @@ private:
             return assembly_local_prefix(format_) + "cross.patch.value." + std::to_string(identity) + ".end";
         };
         if (value.opcode == Opcode::PatchFieldEnd) {
+            endings_.barrier();
             output_ << end_label(std::get<machine::ImmediateOperand>(value.operands.front()).value) << ":\n";
             return;
         }
@@ -34697,7 +34709,7 @@ private:
                 ? block_label(function, std::get<machine::BlockOperand>(target).target)
                 : label_prefix(function) + ".edge." +
                     std::to_string(std::get<machine::ImmediateOperand>(target).value);
-            if (value.opcode == Opcode::LayoutLabel) output_ << label << ":\n";
+            if (value.opcode == Opcode::LayoutLabel) { endings_.barrier(); output_ << label << ":\n"; }
             else instruction(value.opcode == Opcode::LayoutJump ? "jmp" :
                 "j" + std::string(flags_condition(value.condition_predicate)), label);
             break;
@@ -34978,6 +34990,7 @@ private:
         };
         const auto anchor = [&](unsigned id) { return label_prefix(function) + ".reloc." + std::to_string(id); };
         if (value.opcode == Opcode::RelocLabel) {
+            endings_.barrier();
             output_ << anchor(static_cast<unsigned>(integer(0))) << ":\n";
             return;
         }
@@ -35310,6 +35323,7 @@ private:
                 output_ << symbol << ":\n";
             }
         }
+        endings_.block(value);
         frame_active_ = framed_[value.id.value];
         cfi_enter_block(function, value.id);
         if (function.frame.begins_at(value.id)) {
@@ -35522,6 +35536,7 @@ private:
         alignment_power = std::max(
             alignment_power,
             static_cast<unsigned>(std::countr_zero(entity.minimum_alignment)));
+        endings_.begin(function, entity, options_, 1U << alignment_power, 1U << 31, 5, "\tjmp\t", nullptr, 1);
         output_ << ".p2align " << alignment_power << "\n";
         std::string symbol_error;
         const auto symbol_directives = assembly_symbol_directives(
@@ -35723,6 +35738,7 @@ private:
     std::unordered_set<std::string_view> audited_mnemonics_;
     // The stack the function being emitted uses.
     mir::StackUsage stack_usage_;
+    native::EndingRecorder endings_;
     // The source position of the instructions being printed, and the
     // innermost inlined call they come from.
     SourceLocation pending_location_;

@@ -442,6 +442,8 @@ arithmetic by a copy requires a denormal-operand trap and `ignore`.
 | `-fdirect-access-external-data` | off | Allow direct references to external data on x86-64 where position-independent code would use the global offset table (GOT). |
 | `-foperation-section=NAME` | empty | Put shared operations in the named code section. |
 | `-ffunction-sections` | off | Give each function its own section. Its jump tables and ordinary constant pools use a corresponding read-only section. |
+| `-fmerge-function-tails` | O2 O3 Os Oz | Share identical return sequences across functions in the same text section. |
+| `-fmerge-frames` | Os Oz | Try a common alignment for small frames and save areas when sharing return sequences on ARM and MIPS. |
 | `-fmerge-functions=MODE` off, proven, all | off / proven O1 O2 O3 Os Oz | Share equal native function bodies. `-fmerge-functions` selects `proven` and `-fno-merge-functions` selects `off`. |
 | `-fmerge-constants` | Og O1 O2 O3 Os Oz | Share equal strings within a source unit and emit mergeable ELF literal pools. COFF and Mach-O keep ordinary literal storage. |
 | `-fpic`, `-fPIC` | off | Generate position-independent code for shared libraries. |
@@ -488,6 +490,23 @@ that returns a value can serve a caller that ignores it when the ABI
 permits this. Surviving symbols can be aliases of one implementation.
 Debug information gives the names the same code range. Stack traces
 can show the representative's name for any of them.
+
+`-fmerge-function-tails` lets a function branch into a matching return
+sequence in another function. On ELF a whole function can start inside another
+at a suitably aligned instruction. These entry points remain distinct.
+At speed goals only cold exits can be redirected. A shared exit can
+appear under its owner's name in a stack trace. The compiler compares
+the fixed frame and restore layout so the owner's unwind information
+applies on either path. SEH, custom unwind records, dynamic frames, explicit
+sections and independently placed functions stay separate.
+
+`-ffunction-sections` disables cross-function return sharing. This keeps
+function cache entries and independently ordered or garbage-collected
+sections self-contained. Equal functions can still be aliases of the
+same section. Profile-based ordering uses the surviving definitions.
+The linker's temporal profile moves an entire input section as one unit.
+Use `-fno-merge-functions -fno-merge-function-tails` to turn off both
+optimizations, including frame rounding.
 
 With the size preset (`-Os`) and no sample profile, the source-order
 inliner expands required calls first. With constant and copy propagation

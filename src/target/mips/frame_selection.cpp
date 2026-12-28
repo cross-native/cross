@@ -1292,8 +1292,36 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     }
     // A callee variadic home area ends at the incoming arguments.
     const auto alignment = function.frame.stack_alignment;
-    const auto frame_size = (std::uint64_t{offset} + home + alignment - 1) &
-                            ~(std::uint64_t{alignment} - 1);
+    auto frame_size = (std::uint64_t{offset} + home + alignment - 1) &
+                      ~(std::uint64_t{alignment} - 1);
+    if (plan_.saves_ra && !home && !save_order && !plan_.realignment &&
+        !function.frame.has_frame_pointer && frame_size <= 128 && native::merge_frames(options_)) {
+        // Pack the save area down from its caller's SP, independent of
+        // holes among locals. Keep the original placement if it fits better.
+        const auto rounded = (frame_size + 15) & ~std::uint64_t{15};
+        auto next = static_cast<std::uint32_t>(rounded - pointer_bytes);
+        std::vector<machine::StackSlot*> saves;
+        std::uint32_t lower = function.frame.outgoing_argument_size;
+        for (auto& s : function.stack_slots) {
+            if (s.elided || !s.frame_offset) continue;
+            if (s.saved_register && !s.frame_color && s.kind == machine::StackSlotKind::CalleeSave)
+                saves.push_back(&s);
+            else
+                lower = std::max(lower, static_cast<std::uint32_t>(*s.frame_offset) + s.size);
+        }
+        std::ranges::sort(saves, {}, [](auto s) { return s->saved_register->id; });
+        std::vector<std::int32_t> places;
+        for (const auto* s : saves) {
+            if (s->size > next) break;
+            next = (next - s->size) & ~(s->alignment - 1U);
+            places.push_back(static_cast<std::int32_t>(next));
+        }
+        if (next >= lower && places.size() == saves.size()) {
+            frame_size = rounded;
+            plan_.saved_ra_offset = static_cast<std::uint32_t>(rounded - pointer_bytes);
+            for (std::size_t i = 0; i < saves.size(); ++i) saves[i]->frame_offset = places[i];
+        }
+    }
     if (!std::in_range<std::int32_t>(frame_size)) {
         diagnostics_.error(function.location, "MIPS fixed frame exceeds the 32-bit frame-offset range");
         return false;

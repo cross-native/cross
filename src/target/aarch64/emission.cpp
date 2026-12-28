@@ -84,6 +84,10 @@ private:
 
     // --- Output ---
 
+    void begin_endings(const machine::Function& f, unsigned alignment) override {
+        endings_.begin(f, hir_.function(f.source), options_, alignment,
+                       1U << 27, 4, "\tb\t");
+    }
     native::DenseSet reserved_units(const machine::Function& function) const override {
         return allocation_register_file(subtarget_, options_, *abi_model(hir_.function(function.source).abi)).reserved;
     }

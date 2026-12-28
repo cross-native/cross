@@ -352,6 +352,7 @@ add_library(cross_native_backend
     src/backend/native/interfaces.cpp
     src/backend/native/branch_relaxation.cpp
     src/backend/native/function_backend.cpp
+    src/backend/native/shared_endings.cpp
     src/backend/native/function_emitter.cpp
     src/backend/native/function_selector.cpp
     src/backend/native/preservation.cpp

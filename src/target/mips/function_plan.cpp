@@ -242,12 +242,25 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
         }
     }
     std::ostringstream out;
-    print_function_code(out, std::move(plan_.directives).str(), plan_.hazards.code(), numeric_gprs_);
+    native::EndingRecorder endings;
+    if (release6(subtarget_))
+        endings.begin(function, entity, options_, plan_.entry_alignment, 1U << 27, 4, "\tbc\t");
+    else if (!may_end_short_loop(function))
+        endings.begin(function, entity, options_, plan_.entry_alignment, 1U << 17, 8,
+                      "\tbeq\t$0,$0,", "\tnop\n");
+    print_function_code(out, std::move(plan_.directives).str(), plan_.hazards.code(), numeric_gprs_,
+                        function, endings);
     plan_.directives.str({});
     emit_literal_pools(function, out);
     emit_jump_tables(function, out);
+    auto recorded = endings.take();
+    // Short R5900 back edges need an empty slot. Keep a nop even
+    // when a backward transfer into another function would fit.
+    if (subtarget_.has_feature(Feature::FixR5900))
+        for (auto& exit : recorded.exits)
+            for (auto& word : exit.words) word.slot = false;
     return mir::FunctionAssembly{function.source, std::move(out).str(), plan_.stack_usage,
-                                 plan_.used_shared_literals};
+                                 plan_.used_shared_literals, std::move(recorded)};
 }
 
 // The assembler temporary is outside allocation. A source or ABI can

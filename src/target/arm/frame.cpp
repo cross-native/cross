@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "backend/native/shared_endings.hpp"
 #include "model/unwind.hpp"
 
 #include "backend/native/register_allocation.hpp"
@@ -190,7 +191,10 @@ bool frame(native::FunctionLowering& lowering) {
     program.target_stack_effects = padding != 0;
     const auto total = static_cast<std::uint64_t>(frame.local_size) + padding + 4 * saves.size() +
                        (home ? home->size : 0);
-    const auto size = (total + program.entry_alignment - 1) & ~std::uint64_t(program.entry_alignment - 1);
+    const bool common = !home && !padding && !frame.has_frame_pointer && !saves.empty() &&
+        frame.local_size && total <= 128 && native::merge_frames(lowering.options);
+    const auto quantum = common ? std::max(16U, program.entry_alignment) : program.entry_alignment;
+    const auto size = (total + quantum - 1) & ~std::uint64_t(quantum - 1);
     if (size > INT32_MAX) return error("ARM frame exceeds the signed offset range");
     program.stack_size = static_cast<unsigned>(size);
     for (auto [id, offset] : lowering.selected.incoming_arguments)

@@ -78,7 +78,8 @@ void check_fill(const Subtarget& subtarget, FillCase kind) {
     mips::detail::fill_issued_load_delays(pass, subtarget);
     debug.finish(directives, pass.records());
     std::ostringstream output;
-    mips::detail::print_function_code(output, directives.view(), pass.code(), false);
+    native::EndingRecorder endings;
+    mips::detail::print_function_code(output, directives.view(), pass.code(), false, {}, endings);
     std::string expected;
     if (kind == FillCase::DebugFrame) {
         expected = "\tlwc1\t$f20,0($a0)\n.cfi_restore 52\n\taddiu\t$v1,$v1,1\n";

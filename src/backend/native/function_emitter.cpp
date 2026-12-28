@@ -50,7 +50,8 @@ void FunctionEmitter::append(mir::ManagedAssembly& result, const machine::Functi
     result.functions.push_back(
         {function.source, out_.str(),
          {function.frame.program ? function.frame.program->stack_size + function.frame.program->body_alignment -
-                                   function.frame.program->entry_alignment : 0U, function.frame.dynamic_stack}});
+                                   function.frame.program->entry_alignment : 0U, function.frame.dynamic_stack},
+         false, endings_.take()});
 }
 
 std::uint32_t FunctionEmitter::physical(const Register& value) {
@@ -107,7 +108,21 @@ void FunctionEmitter::line(const std::string& text, bool check) {
     if (records_) records_->instruction(out_, cfi_state_);
     ++emitted_instructions_;
     if (audit_writes_ && check) check_writes(text);
+    const auto start = endings_.active() ? out_.tellp() : std::streampos{};
     out_ << '\t' << text << '\n';
+    if (endings_.active() && emitted_) {
+        const auto& i = *emitted_;
+        const bool leave = i.opcode == facts_.leave;
+        const bool plain = i.kind == machine::InstructionKind::Target &&
+            i.opcode != facts_.jump && i.opcode != facts_.jump_register &&
+            i.opcode != facts_.call && i.opcode != facts_.call_register &&
+            i.condition_predicate.empty() && !i.local_program && !i.patch &&
+            std::ranges::none_of(i.operands, [](const auto& op) {
+                return std::holds_alternative<machine::BlockOperand>(op);
+            });
+        endings_.word(start, out_.tellp(), check && (plain || leave) ? minimum_bytes_ : 0);
+        if (leave) endings_.finish();
+    }
     if (debug_) debug_->instruction_end(out_);
 }
 
@@ -197,6 +212,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     }
     alignment = std::max(alignment,
                          static_cast<unsigned>(std::countr_zero(entity.minimum_alignment)));
+    begin_endings(function, 1U << alignment);
     out_ << ".p2align " << alignment << '\n';
     const auto directives = assembly_symbol_directives(
         format_,
@@ -350,6 +366,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             block_profile.begin(out_, profile_label + ".cold");
             cold_part = true;
         }
+        endings_.block(*found);
         block_profile.block(block_label(id), *found);
         out_ << block_label(id) << ":\n";
         for (const auto& label : function.labels) {
@@ -379,6 +396,10 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
                 if (debug_) debug_->row(out_, instruction.location, instruction.inline_site);
             }
             emitted_ = &instruction;
+            if (instruction.opcode == facts_.label ||
+                (!facts_.emits_word(instruction) && instruction.opcode != facts_.debug_anchor &&
+                 instruction.opcode != facts_.debug_exit))
+                endings_.barrier();
             if (!block_cfi.empty() && instruction.opcode == facts_.label &&
                 instruction.operands.size() == 2) {
                 if (const auto* target = std::get_if<machine::BlockOperand>(&instruction.operands[1])) {

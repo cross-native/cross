@@ -77,7 +77,8 @@ foreach(cpu r3000 vr4300)
     # share one branch; at size the arithmetic is shorter.
     expect(${cpu}_forced pick "${branch}")
     expect(${cpu}_forced pick_two "${branch}")
-    compile(${cpu}_forced_size -Os -mprofile=${cpu}-o32 -fif-conversion
+    # Only count branches chosen by if-conversion, before sharing returns.
+    compile(${cpu}_forced_size -Os -fno-merge-function-tails -mprofile=${cpu}-o32 -fif-conversion
             -fif-conversion-limit=12)
     reject(${cpu}_forced_size pick "${branch}")
     reject(${cpu}_forced_size pick_two "${branch}")

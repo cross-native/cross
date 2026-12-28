@@ -62,6 +62,8 @@ optimization "O0" {
     f.reorder-blocks = false;
     f.reorder-blocks-and-partition = false;
     f.crossjumping = false;
+    f.merge-function-tails = false;
+    f.merge-frames = false;
     f.register-allocation = false;
     f.rematerialize = false;
     f.spill-to-registers = false;
@@ -166,6 +168,7 @@ optimization "O2" {
     f.inline-unit-growth = 30;
     f.inline-hot-limit = 72;
     f.crossjumping = true;
+    f.merge-function-tails = true;
     f.reorder-blocks-and-partition = true;
     f.ipa-ra = true;
     f.ipa-vrp = true;
@@ -222,6 +225,7 @@ optimization "O3" {
 optimization "Os" {
     inherits = "O2";
     f.optimize-for = "size";
+    f.merge-frames = true;
     f.unroll-factor = 2;
     f.vector-interleave = 2;
     f.thread-jumps-limit = 0;

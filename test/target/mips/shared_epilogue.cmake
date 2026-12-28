@@ -15,7 +15,8 @@ endforeach()
 
 function(epilogues result level profile symbol)
     set(output "${OUTPUT}-${profile}-${level}.s")
-    execute_process(COMMAND "${CC}" -S -fno-eval-calls -${level} -mprofile=${profile}
+    # Count exits shared within this function before cross-function sharing.
+    execute_process(COMMAND "${CC}" -S -fno-eval-calls -fno-merge-function-tails -${level} -mprofile=${profile}
                             "${SOURCE}" -o "${output}"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)

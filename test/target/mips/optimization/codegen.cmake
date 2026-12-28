@@ -23,7 +23,7 @@ endfunction()
 function(compile_size_variant name)
     execute_process(
         COMMAND "${CC}" -S -Oz -funwind-tables -mprofile=vr4300-o32 -fno-unroll-loops
-                ${ARGN} "${SOURCE}" -o "${OUTPUT}.${name}.s"
+                -fno-merge-function-tails ${ARGN} "${SOURCE}" -o "${OUTPUT}.${name}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR

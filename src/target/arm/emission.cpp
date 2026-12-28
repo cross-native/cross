@@ -48,6 +48,13 @@ private:
             out_ << ".type " << hir::local_label_symbol(hir_, entity) << ",%function\n";
         }
     }
+    void begin_endings(const machine::Function& f, unsigned alignment) override {
+        minimum_bytes_ = encoding.thumb ? 2 : 4;
+        endings_.begin(f, hir_.function(f.source), options_, alignment,
+                       encoding.t16 ? 2048U : encoding.thumb ? 1U << 24 : 1U << 25,
+                       encoding.t16 ? 2 : 4, encoding.thumb && !encoding.t16 ? "\tb.w\t" : "\tb\t",
+                       nullptr, minimum_bytes_);
+    }
     native::DenseSet reserved_units(const machine::Function& f) const override {
         return register_file(subtarget_, options_, *native::interfaces::abi_model(f.abi, subtarget_.target())).reserved;
     }
@@ -130,6 +137,12 @@ private:
         line(text);
     }
     void emit_target(const Instruction& i) override {
+        print_target(i);
+        // Explicit condition operands (MovCc, Vselect, ...) are IT
+        // slots too. Never enter or replace a suffix inside the bundle.
+        if (encoding.thumb && endings_.active() && predicate_condition(i)) endings_.barrier();
+    }
+    void print_target(const Instruction& i) {
         const auto op = opcode(i.opcode);
         std::string text(mnemonic(i.opcode));
         const std::string suffix(mnemonic(i.condition_predicate));
@@ -150,6 +163,7 @@ private:
             line("add r12,pc,#1");
             line("bx r12");
             out_ << ".thumb\n";
+            endings_.barrier();
             return;
         case Op::LongProduct: {
             // Read the cross terms before either destination is written.
@@ -185,6 +199,7 @@ private:
                 line("add r12,pc,#1");
                 line("bx r12");
                 out_ << ".thumb\n";
+                endings_.barrier();
             }
             return;
         case Op::Relative: case Op::GotAddress: case Op::TlsGot: case Op::TlsOffset: case Op::TlsDescriptor: {
@@ -199,13 +214,16 @@ private:
                 out_ << "\t.reloc ., " << (encoding.thumb ? "R_ARM_THM_TLS_CALL" : "R_ARM_TLS_CALL")
                      << ", " << descriptor_symbol(i.operands[1]) << '\n';
                 line(encoding.thumb ? ".inst.w 0xf000f800" : ".inst 0xeb000000");
+                endings_.barrier();
                 return;
             }
             line(encoding.thumb ? "add " + reg + ",pc" : "add " + reg + ",pc," + reg);
+            endings_.barrier();
             if (op != Op::Relative) line("ldr " + reg + ",[" + reg + "]");
             return;
         }
         case Op::PoolWord: {
+            endings_.barrier();
             if (i.operands.size() == 3) {
                 const auto form = static_cast<Op>(immediate_at(i, 2));
                 const auto pool = branch_target(i.operands.front());

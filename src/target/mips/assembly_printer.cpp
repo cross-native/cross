@@ -207,16 +207,51 @@ static void print_word(std::ostream& out, const IssuedInstruction& word, bool nu
 }
 
 void print_function_code(std::ostream& output, std::string_view directives,
-                         std::span<const PlannedCode> code, bool numeric_gprs) {
+                         std::span<const PlannedCode> code, bool numeric_gprs,
+                         const machine::Function& function, native::EndingRecorder& endings) {
+    bool delay = false, returning = false;
+    std::optional<machine::BlockId> block;
     std::size_t printed = 0;
     for (const auto& record : code) {
         const auto* word = std::get_if<IssuedInstruction>(&record);
         const auto* label = std::get_if<PlannedLabel>(&record);
-        if (!word && !label) continue;
+        if (!word && !label) {
+            endings.barrier();
+            continue;
+        }
         const auto offset = static_cast<std::size_t>(word ? word->directive_offset : label->directive_offset);
         output << directives.substr(printed, offset - printed);
-        if (word) print_word(output, *word, numeric_gprs);
-        else output << label->name << ":\n";
+        if (word) {
+            const auto at = endings.active() ? output.tellp() : std::streampos{};
+            print_word(output, *word, numeric_gprs);
+            if (endings.active()) {
+                if (block != word->block && word->block.value < function.blocks.size() && !delay) {
+                    endings.block(function.blocks[word->block.value]);
+                    block = word->block;
+                }
+                const bool ret = word->opcode == InstructionCostId{Instruction::Jr} &&
+                    word->effects.reads.test(31) && word->flow == WordFlow::Jump;
+                const bool compact_return = word->flow == WordFlow::Exit && word->mnemonic == "jrc" &&
+                    word->effects.reads.test(31);
+                const bool plain = word->flow == WordFlow::Next && word->width == 1 &&
+                    word->targets.empty() && word->jalr_hint.empty() &&
+                    // Keep both halves of a paired REL relocation in the original section order.
+                    word->operands.find('%') == std::string::npos;
+                const bool slot = plain && !word->effects.delayed_result && !word->effects.transfer_delay &&
+                    !word->effects.reads_hilo && !word->effects.writes_hilo && !word->effects.fp_multiply;
+                endings.word(at, output.tellp(), ret || compact_return || (plain && (!delay || returning)) ? 4 : 0, slot);
+                if (returning || compact_return) endings.finish();
+                returning = ret;
+                // A compact conditional's following word cannot become a
+                // transfer either (the Release 6 forbidden slot).
+                delay = word->flow == WordFlow::Jump || word->flow == WordFlow::Conditional ||
+                    word->flow == WordFlow::Annulled || word->flow == WordFlow::Call ||
+                    word->flow == WordFlow::CompactConditional;
+            }
+        } else {
+            endings.barrier();
+            output << label->name << ":\n";
+        }
         printed = offset;
     }
     output << directives.substr(printed);

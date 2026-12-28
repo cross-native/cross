@@ -124,3 +124,28 @@ for opt in ("-Os", "-O2"):
     sp.run([*flags, opt, "-g", "-c", "-fwhole-program", "-o", "body.o"], check=True)
     sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start.o", "body.o", "-o", "test"], check=True)
     sp.run([qemu, "./test"], check=True, timeout=10)
+
+for extra, shared in [(["-Os"], True), (["-O2"], False),
+                      (["-Os", "-ffunction-sections"], False),
+                      (["-Os", "-fno-merge-function-tails"], False)]:
+    text = sp.check_output([*flags, *extra, "-S", "-o", "-"], text=True)
+    assert (".Lcross.tail." in text) == shared, extra
+    if arch == "mips" and shared:
+        # The paired relocation before this return belongs to the host.
+        # A second stub with an observable address needs its own entry.
+        host = text.split("\nhost:\n", 1)[1].split(".size host", 1)[0]
+        assert "\nempty_result:\n" in host and "\nduplicate:\n" not in host, extra
+
+if arch == "arm":
+    # A move can encode its own predicate. The second slot of an ITE
+    # must not be replaced by an unconditional branch.
+    Path("predicates.x").write_text("""\
+[[noinline, export]] global i32 above_three(i32 x) { return x > 3; }
+[[noinline, export]] global i32 above_five(i32 x) { return x > 5; }
+""")
+    sp.run([cc, "-target", "armv7-unknown-linux-gnueabihf", "-mabi=aapcs_vfp", "-mthumb",
+            "-Os", "-c", "predicates.x", "-o", "predicates.o"], check=True)
+if arch == "mips":
+    for cpu in ("mips32r6", "r5900"):
+        sp.run([*flags[:4], "-march=" + cpu, "-fno-eval-calls", str(source),
+                "-Os", "-c", "-o", cpu + ".o"], check=True)
