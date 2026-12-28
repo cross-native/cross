@@ -20,6 +20,11 @@ bool fixed(const hir::Module& module, TypeId type) {
     return t.kind == hir::Type::Kind::Vector && !t.scalable;
 }
 
+bool checked_operation(const ManagedValue& v) {
+    return v.kind == K::Binary || v.kind == K::Cast ||
+           (v.kind == K::Unary && v.unary == UnaryOperation::IsZero);
+}
+
 bool split(const hir::Module& module, const Subtarget& target, TypeId type) {
     if (!fixed(module, type)) return false;
     const auto& t = module.type(type);
@@ -350,7 +355,7 @@ private:
     // Leave native transfers, phis and ABI endpoints completely intact.
     bool needs_expansion(const ManagedValue& v) const {
         if (!target_.target().legalize_vector_arithmetic || !fixed(m_, v.type)) return false;
-        if (v.kind != K::Binary && v.kind != K::Cast) return false;
+        if (!checked_operation(v)) return false;
         return !packed(v, parts_[v.id.value].front());
     }
 
@@ -373,12 +378,17 @@ private:
             const auto code = target_.vector_operation({op, bits, bits * p.count, false});
             return code && !code->empty();
         }
-        if (v.kind != K::Binary) return true;
+        // A logical negation compares every lane to zero. Some ISAs
+        // support arithmetic in lanes too wide for their comparisons.
+        const bool zero = target_.target().legalize_vector_arithmetic && v.kind == K::Unary &&
+                          v.unary == UnaryOperation::IsZero;
+        if (v.kind != K::Binary && !zero) return true;
         using Op = CostedVectorOperation;
         const auto element = *m_.type(type(v.operands[0])).element;
         const auto bits = type_bits(m_, element);
         VectorOperationCostQuery q{Op::Compare, bits, bits * p.count, is_floating(m_, element)};
-        switch (v.binary) {
+        const auto op = zero ? B::Equal : v.binary;
+        switch (op) {
         case B::Add: q.operation = Op::Add; break;
         case B::Subtract: q.operation = Op::Subtract; break;
         case B::Multiply: q.operation = Op::Multiply; break;
@@ -390,8 +400,8 @@ private:
         case B::ShiftRightLogical: q.operation = Op::ShiftRightLogical; break;
         case B::ShiftRightArithmetic: q.operation = Op::ShiftRightArithmetic; break;
         default:
-            if (!is_comparison(v.binary)) return false;
-            q.unsigned_order = v.binary >= B::UnsignedLess;
+            if (!is_comparison(op)) return false;
+            q.unsigned_order = op >= B::UnsignedLess;
             break;
         }
         const auto instructions = target_.vector_operation(q);
@@ -581,9 +591,10 @@ void bind_vector_stores(ManagedFunction& f, const hir::Module& m, const Subtarge
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
     const auto needs_lowering = [&](const ManagedFunction& f) {
-        return std::ranges::any_of(f.values, [&](const auto& v) { return split(module, subtarget, v.type) ||
-            (subtarget.target().legalize_vector_arithmetic && fixed(module, v.type) &&
-             (v.kind == K::Binary || v.kind == K::Cast)); });
+        return std::ranges::any_of(f.values, [&](const auto& v) {
+            return split(module, subtarget, v.type) ||
+                   (subtarget.target().legalize_vector_arithmetic && fixed(module, v.type) && checked_operation(v));
+        });
     };
     if (options.tree_copy_prop && !function.debug_variables.empty())
         bind_vector_stores(function, module, subtarget);

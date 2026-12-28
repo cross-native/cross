@@ -16,6 +16,8 @@ typedef u32 W [[vector_size(16)]];
 typedef u8 B [[vector_size(8)]];
 typedef f32 F [[vector_size(16)]];
 typedef f64 D [[vector_size(16)]];
+typedef u64 U [[vector_size(16)]];
+global U is_zero(U a) { return !a; }
 global W add_words(W a, W b) { return a + b; }
 global B add_bytes(B a, B b) { return a + b; }
 global F product(F a, F b) { return a * b; }
@@ -28,6 +30,8 @@ for mode in ("-marm", "-mthumb"):
         asm = work / ("vectors" + mode + "".join(flags) + ".s")
         subprocess.run([cc, "-target", "arm-linux-gnueabihf", "-mabi=aapcs_vfp", mode, "-O2",
                         "-fcheck-machine-writes", *flags, "-S", src, "-o", asm], check=True)
+        subprocess.run([cc, "-target", "arm-linux-gnueabihf", "-mabi=aapcs_vfp", mode, "-O2",
+                        "-fcheck-machine-writes", *flags, "-c", src, "-o", asm.with_suffix(".o")], check=True)
         text = asm.read_text()
         for pattern, expected in [
             (r"vadd\.i32\s+q", bool(flags)), (r"vadd\.i8\s+d", bool(flags)),
