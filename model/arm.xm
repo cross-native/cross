@@ -380,3 +380,10 @@ profile "armv7-linux" {
     target = "armv7-unknown-linux-gnueabihf";
     abi = "aapcs_vfp";
 }
+
+profile "gba" {
+    inherits = "arm-eabi";
+    default_for = [];
+    abi = "x";
+    m.thumb = true;
+}

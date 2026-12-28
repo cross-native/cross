@@ -98,7 +98,7 @@ struct Fill {
 struct Emit {
     enum class Kind : std::uint8_t {
         Integer, Text, Decimal, Hex, Fill, Pad, Sections,
-        Records, Mark, Suffix, Assert, Contents, When
+        Records, Mark, Suffix, Assert, Note, Contents, When
     };
     Kind kind{};
     std::string name;

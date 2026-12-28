@@ -15,6 +15,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -44,17 +45,20 @@ constexpr std::array emulations{
 // The layout shipped for an image format that --oformat can name.
 std::optional<std::string> shipped_layout(std::string_view format) {
     using namespace std::string_view_literals;
-    std::string layout;
-    if (format == "dol") {
-        for (const auto part : {
-#include "dol_layout.inc"
-        }) layout += part;
-    } else if (format == "rpx") {
-        for (const auto part : {
-#include "rpx_layout.inc"
-        }) layout += part;
-    } else return std::nullopt;
-    return layout;
+    struct Layout {
+        std::string_view name;
+        std::initializer_list<std::string_view> parts;
+    };
+    const Layout layouts[] = {
+#include "shipped_layouts.inc"
+    };
+    for (const auto& layout : layouts) {
+        if (layout.name != format) continue;
+        std::string text;
+        for (const auto part : layout.parts) text += part;
+        return text;
+    }
+    return std::nullopt;
 }
 
 void print_help() {
@@ -126,7 +130,7 @@ void print_help() {
   --major-os-version N, --minor-os-version N
                           set PE version fields
   --no-insert-timestamp   set the PE timestamp to zero (default)
-  --oformat=FORMAT        select the output by BFD name, binary, dol, or rpx
+  --oformat=FORMAT        select a BFD format, binary or a shipped image layout
                           or elf64-x86-64
   -G N                    set the MIPS small common size limit (default 8)
   -EB, -EL                select big- or little-endian output

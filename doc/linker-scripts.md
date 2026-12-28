@@ -251,6 +251,9 @@ output cartridge {
   the value of EXPR evaluated at that point instead. Inside `records`,
   `mark(end, address + size);` lets the next row read `end[index - 1]`.
 - `assert(EXPR, "message")` checks an expression at its position.
+- `note("message")` emits a diagnostic without failing the link. It runs
+  when writing the output and occupies no bytes. Use `when` to make it
+  conditional.
 - `sections(IMAGE[, "SECTION-GLOB", ...])` places the selected loaded
   sections of an already linked image or link scope at the current file
   offset. It starts with the lowest selected load address and preserves
@@ -371,7 +374,7 @@ including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
 shadow layout names.
 
-The linker looks up the shipped `pe`, `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
+The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.

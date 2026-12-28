@@ -904,6 +904,13 @@ struct Link::OutputState {
                 } else if (!contents(*row->section, emit.location)) return false;
                 continue;
             }
+            if (emit.kind == Kind::Note) {
+                if (sizing) continue;
+                const auto message = string(*emit.args.front());
+                if (!message) return false;
+                link.diagnostics_.note(emit.location, *message);
+                continue;
+            }
             if (sizing && emit.kind == Kind::Assert) continue;
             if (emit.kind == Kind::Text) {
                 const auto value = string(*emit.args[0]);

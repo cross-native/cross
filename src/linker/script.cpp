@@ -1083,7 +1083,7 @@ private:
                 items.emplace_back(std::move(*check));
                 continue;
             }
-            constexpr std::array statements{"assert", "when", "records", "sections", "contents", "text", "decimal", "hex",
+            constexpr std::array statements{"assert", "note", "when", "records", "sections", "contents", "text", "decimal", "hex",
                                             "mark", "fill", "pad", "suffix", "u16le", "u16be",
                                             "u32le", "u32be", "u64le", "u64be"};
             if (std::ranges::any_of(statements, [&](auto name) { return input_keyword(name); })) {
@@ -1700,6 +1700,7 @@ private:
             unsigned min = 1, max = 1;
             if (op == "contents") { emit.kind = Kind::Contents; min = 0; }
             else if (op == "text") { emit.kind = Kind::Text; max = 2; }
+            else if (op == "note") emit.kind = Kind::Note;
             else if (op == "decimal") emit.kind = Kind::Decimal;
             else if (op == "hex") { emit.kind = Kind::Hex; max = 2; }
             else if (op == "fill") { emit.kind = Kind::Fill; max = 2; }

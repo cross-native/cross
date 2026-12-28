@@ -315,3 +315,25 @@ format rpx(stack_size = 65536, heap_size = 32768) {
     }
     mark(relend);
 }
+
+format gba() {
+    sections body [[from(image), where(size && loaded && !matches("logo"))]];
+    assert(image.machine == 40, "GBA requires ARM input");
+    assert(image.entry >= 0x080000c0 && image.entry < 0x08000000 + image.size + 4 &&
+           !(image.entry & 3), "GBA entry must be an A32 address in ROM");
+    assert(image.logo.size == 0 || image.logo.size == 156, "expected 156 bytes in .gba.logo");
+    u32le(0xea000000 | ((image.entry - 0x08000008) >> 2));
+    when(!image.logo.size) {
+        note("missing .gba.logo, using zeros (a console needs the 156-byte boot logo)");
+    }
+    sections(image, "*.logo");
+    pad(0xa0);
+    text("CROSS"); pad(0xac); text("XCRE"); text("00"); u8(0x96);
+    pad(0xbd); u8((0 - 0x19 - checksum(sum32, 0xa0, 0xbd)) & 255);
+    pad(0xc0);
+    records(body) {
+        assert(load >= 0x080000c0 && load + size <= 0x0a000000, "GBA ROM overflow");
+        pad(load - 0x08000000);
+        contents();
+    }
+}

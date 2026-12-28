@@ -459,12 +459,18 @@ function(cross_linker_formats target path)
     cross_model_text(formats "${path}")
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
     file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
-    foreach(name windows dol rpx)
+    set(layouts "")
+    foreach(name windows dol rpx gba)
         set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/${name}.ld")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
         cross_model_text(text "${layout}")
-        file(GENERATE OUTPUT "${dir}/${name}_layout.inc" CONTENT "${text}")
+        if(name STREQUAL "windows")
+            file(GENERATE OUTPUT "${dir}/windows_layout.inc" CONTENT "${text}")
+        else()
+            string(APPEND layouts "{\"${name}\", {${text}}},\n")
+        endif()
     endforeach()
+    file(GENERATE OUTPUT "${dir}/shipped_layouts.inc" CONTENT "${layouts}")
     target_include_directories(${target} PRIVATE "${dir}")
 endfunction()
 
@@ -10343,6 +10349,18 @@ if(BUILD_TESTING)
     endforeach()
     set_property(TEST cross_arm_thumb_fields APPEND PROPERTY LABELS check.compile)
     set_property(TEST cross_arm_thumb_veneers cross_arm_thumb_interworking APPEND PROPERTY LABELS check.runtime)
+
+    function(cross_arm_console format emulator)
+        add_test(NAME cross_arm_${format}
+            COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/console/${format}.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    "${CMAKE_CURRENT_BINARY_DIR}/arm/console/${format}" "$<$<BOOL:${emulator}>:${emulator}>")
+        set_tests_properties(cross_arm_${format} PROPERTIES
+            LABELS "arch.arm;isa.a32;isa.t16;endian.little;feature.model;feature.linker;backend.native;check.runtime"
+            SKIP_RETURN_CODE 77)
+    endfunction()
+    find_program(MGBA_ROM_TEST mgba-rom-test)
+    cross_arm_console(gba "${MGBA_ROM_TEST}")
 
     set(powerpc_tests ${CMAKE_SOURCE_DIR}/test/target/powerpc)
     find_program(DOLPHIN_EXECUTABLE dolphin-emu-nogui)

@@ -74,6 +74,7 @@ Position-independent code and thread-local storage are unavailable.
 | `armv6k-eabi` | `armv6k-none-eabi` | `arm11mpcore` with VFPv2 | `aapcs` |
 | `armv7-eabi` | `armv7-none-eabi` | `cortex-a9` with VFPv3-D16 | `aapcs` |
 | `armv7-linux` | `armv7-unknown-linux-gnueabihf` | `cortex-a9` with VFPv3-D16 | `aapcs_vfp` |
+| `gba` | `arm-none-eabi` | `arm7tdmi` (T16) | `x` |
 
 ### ARM options
 
@@ -185,6 +186,81 @@ default. The compiler shares the quotient of a division and a remainder
 in the same block and computes the remainder with `mls`. Without the
 extension, variable division uses a restoring loop. Constant divisors
 can still use shifts or multiply-high when cheaper.
+
+### Game Boy Advance
+
+Compile with `-mprofile=gba` for T16 and software floating point. Use
+`-marm` on a separate translation unit for A32 functions. Put hot code
+in internal RAM with `[[section(".iwram")]]`. Calls from ROM and back
+use veneers, and a Thumb function pointer includes its state bit.
+
+Save the following as `start.s`. The cartridge starts in A32. This entry
+sets the stack below the BIOS workspace, copies the initialized sections,
+clears both zero ranges and calls `global u32 run()`. Leave room for the
+stack above `__bss_end`.
+
+```text
+        .section .init,"ax",%progbits
+        .arm
+        .global _start
+_start:
+        ldr sp, =__stack_top
+        ldr r0, =__iwram_load
+        ldr r1, =__iwram_start
+        ldr r2, =__iwram_end
+        bl copy
+        ldr r0, =__data_load
+        ldr r1, =__data_start
+        ldr r2, =__data_end
+        bl copy
+        ldr r0, =__ewram_load
+        ldr r1, =__ewram_start
+        ldr r2, =__ewram_end
+        bl copy
+        ldr r1, =__bss_start
+        ldr r2, =__bss_end
+        bl clear
+        ldr r1, =__ebss_start
+        ldr r2, =__ebss_end
+        bl clear
+        bl run
+halt:   b halt
+copy:   cmp r1, r2
+        ldrlo r3, [r0], #4
+        strlo r3, [r1], #4
+        blo copy
+        bx lr
+clear:  mov r3, #0
+zero:   cmp r1, r2
+        strlo r3, [r1], #4
+        blo zero
+        bx lr
+        .ltorg
+```
+
+```sh
+as -target arm-none-eabi start.s -o start.o
+cc -mprofile=gba -O2 -c main.x -o main.o
+ld --oformat=gba start.o main.o -o app.gba
+```
+
+The embedded `model/gba.ld` maps the header, code and constants at
+`0x08000000`. It gives `.iwram` and `.data` ROM load addresses and run
+addresses in the 32 KiB starting at `0x03000000`. Use `.ewram` for
+initialized data in the 256 KiB starting at `0x02000000`, and
+`.ewram.bss` for zeroed storage there. Ordinary `.bss` uses internal RAM.
+The start and end symbols delimit half-open ranges of whole words.
+
+The header contains an entry branch, title, game and maker codes and a
+complement checksum. The boot logo is separate. Append the following
+to `start.s` with your own 156-byte file for a console. Without the
+section, the linker prints a note and leaves zeros for emulators that
+skip the BIOS check.
+
+```text
+        .section .gba.logo,"a",%progbits
+        .incbin "logo.bin"
+```
 
 ## Object formats
 
