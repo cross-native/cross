@@ -145,6 +145,17 @@ global i32 test_main() {
 }
 """)
 
+    # The shorter definition owns the constant used by both functions.
+    run_size_case("literal", """\
+[[noinline]] global f64 add_one(f64 x) { return x + 1.0; }
+[[noinline]] global f64 product_plus_one(f64 x, f64 y) { return x * y + 1.0; }
+global i32 test_main() {
+    if (add_one(2.0) != 3.0) return 1;
+    if (product_plus_one(2.0, 4.0) != 9.0) return 2;
+    return 0;
+}
+""")
+
 for opt in ("-Os", "-O2"):
     sp.run([*flags, opt, "-g", "-c", "-fwhole-program", "-o", "body.o"], check=True)
     sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start.o", "body.o", "-o", "test"], check=True)

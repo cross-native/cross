@@ -183,8 +183,12 @@ void share_endings(std::vector<mir::FunctionAssembly>& functions, const hir::Mod
                 std::string_view(host->body->endings.jump) != plan.jump) continue;
             const auto target = static_cast<unsigned>(host->ending->words.size() - path.size());
             const auto distance = std::max(exit.position, host->position) - std::min(exit.position, host->position);
+            // Removing the definition also removes the pool printed after
+            // it. Other functions in this unit may use its literals even
+            // when their owner can enter the middle of this host.
             const bool entry = format == ObjectFormat::Elf && i == 0 && exit.ending->whole &&
-                (target || host->ending->preceded) && !occupied.contains({host, target});
+                !exit.body->unit_literals && (target || host->ending->preceded) &&
+                !occupied.contains({host, target});
             if (!entry && (distance >= plan.reach / 2 ||
                            bytes + (plan.delay && i && words[i - 1].slot ? 4 : 0) <= plan.jump_bytes)) continue;
             best = host;
