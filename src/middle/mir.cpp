@@ -10171,6 +10171,22 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             definition_order[id.value] = order;
         }
     }
+    // Between compactions the table may keep values that left their block.
+    std::vector<bool> read(function.values.size());
+    const auto mark = [&](ValueId id) {
+        if (id.value < read.size()) read[id.value] = true;
+    };
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            if (id.value >= function.values.size()) continue;
+            const auto& value = function.values[id.value];
+            for (const auto operand : value.operands) mark(operand);
+            for (const auto& argument : value.call_arguments)
+                if (argument.value) mark(*argument.value);
+            for (const auto& incoming : value.incoming) mark(incoming.value);
+        }
+        if (block.terminator.value) mark(*block.terminator.value);
+    }
     for (std::size_t index = 0; index < function.values.size(); ++index) {
         if (function.values[index].id.value != index) {
             fail(function.values[index].location, "non-canonical value id");
@@ -10178,7 +10194,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
         if (function.values[index].type.value >= hir_module.types.size()) {
             fail(function.values[index].location, "value type is out of range");
         }
-        if (definition_count[index] == 0) {
+        if (definition_count[index] == 0 && read[index]) {
             fail(function.values[index].location, "value has no definition block");
         }
     }
@@ -29048,6 +29064,8 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
         for (const auto& value : function.values) {
             for (const auto operand : value.operands)
                 if (operand.value < update_uses.size()) ++update_uses[operand.value];
+            for (const auto& argument : value.call_arguments)
+                if (argument.value && argument.value->value < update_uses.size()) ++update_uses[argument.value->value];
             for (const auto& incoming : value.incoming)
                 if (incoming.value.value < update_uses.size()) ++update_uses[incoming.value.value];
         }
