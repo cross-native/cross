@@ -170,3 +170,20 @@ global f64 narrow(f64 a, f64 b) { return a + b; }
         body = text.split("\n" + caller + ":")[1].split(".size")[0]
         assert "__cross_add_f64" in body and "bx pc" not in body
     compile_source("-Os", "-mthumb", "-ma32", "-g", obj=True)
+
+# Both source orders must call the same operation. Two words of
+# quotient and two of remainder travel as one 128-bit result. Two
+# 128-bit results need a separate remainder home.
+for width in sorted({2 * half, 128}):
+    for prefix in ("i", "u"):
+        ty = prefix + str(width)
+        source.write_text("""
+global NUM left(NUM a, NUM b) { return (a / b) ^ (a % b); }
+global NUM right(NUM a, NUM b) { return (a % b) - (a / b); }
+""".replace("NUM", ty))
+        for level in ("-Os", "-Oz"):
+            text = compile_source(level)
+            assert text.count("\n__cross_divmod_" + ty + ":") == 1, (arch, level, ty)
+            assert "__cross_div_" not in text and "__cross_rem_" not in text
+        assert "__cross_divmod_" not in compile_source("-O2")
+        assert "__cross_divmod_" not in compile_source("-Os", "-fno-share-operations")

@@ -57,7 +57,11 @@ With `-fshare-operations`, the compiler can put long software floating-point
 operations and divisions wider than its integer registers in private
 functions. It counts uses after inlining and constant simplification.
 The cost includes moving argument and result words. At speed goals a short
-operation in a frequently executed block can stay inline.
+operation in a frequently executed block can stay inline. At size goals
+repeated pairs of a wide integer quotient and remainder can use one call
+per pair when both operations have the same operands in the same block.
+Two 64-bit results share a 128-bit return value. For 128-bit operands the
+caller supplies a temporary slot for the remainder.
 
 Each object supplies its own local routines. As for other private functions,
 separately compiled groups packaged in one object keep their own copies

@@ -30,6 +30,7 @@ struct Operation {
     std::uint32_t result;
     std::vector<std::uint32_t> arguments;
     std::size_t processor{};
+    bool both{};
 
     auto operator<=>(const Operation&) const = default;
 };
@@ -37,6 +38,8 @@ struct Operation {
 struct Site {
     std::size_t function;
     ValueId value;
+    std::optional<ValueId> other{};
+    BlockId block{};
 };
 
 // The wide expander obtains both results from the same division when
@@ -52,11 +55,16 @@ unsigned division_result(const ManagedValue& value) {
     }
 }
 
-using DivisionResults = std::map<std::pair<std::uint32_t, std::uint32_t>, unsigned>;
+struct Division {
+    unsigned results{};
+    ValueId first{}, last{};
+    unsigned count{};
+};
+using DivisionResults = std::map<std::pair<std::uint32_t, std::uint32_t>, Division>;
 
 std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
                          const hir::Module& hir, const Subtarget& target, bool speed,
-                         const ManagedBlock& block, DivisionResults& results) {
+                         const ManagedBlock& block, DivisionResults& results, Site& site) {
     if (v.kind != ValueKind::Binary && v.kind != ValueKind::Cast && v.kind != ValueKind::Intrinsic)
         return 0;
     if (const auto cost = software_float_instructions(function, hir, target, v)) return cost;
@@ -91,11 +99,24 @@ std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
     if (results.empty()) {
         for (const auto other : block.values) {
             const auto& value = function.values[other.value];
-            if (const auto result = division_result(value))
-                results[{value.operands[0].value, value.operands[1].value}] |= result;
+            if (const auto result = division_result(value)) {
+                auto& division = results[{value.operands[0].value, value.operands[1].value}];
+                division.results |= result;
+                if (!division.count++) division.first = other;
+                division.last = other;
+            }
         }
     }
-    if (results.at({v.operands[0].value, v.operands[1].value}) == (Quotient | Remainder)) return 0;
+    const auto& division = results.at({v.operands[0].value, v.operands[1].value});
+    if (division.results == (Quotient | Remainder)) {
+        if (speed || division.count != 2 || division.first != v.id) return 0;
+        const auto& other = function.values[division.last.value];
+        if (other.effect_output || other.type != v.type ||
+            (v.binary == Binary::SignedDivide || v.binary == Binary::SignedRemainder) !=
+            (other.binary == Binary::SignedDivide || other.binary == Binary::SignedRemainder)) return 0;
+        site.other = other.id;
+        site.block = block.id;
+    }
 
     // The restoring loop shifts both pairs, compares and conditionally
     // subtracts. Digit division also needs a word quotient and correction.
@@ -118,6 +139,96 @@ std::string name(const ManagedValue& v) {
     }
 }
 
+// A pair of doublewords fits in a single scalar result. For two
+// 128-bit values pass the address of a private remainder slot instead.
+struct Divmod {
+    ManagedFunction& function;
+    hir::Module& hir;
+    std::vector<ValueId>& sequence;
+    SourceLocation location;
+
+    ValueId append(ManagedValue v) {
+        v.location = location;
+        v.id = {static_cast<std::uint32_t>(function.values.size())};
+        sequence.push_back(v.id);
+        function.values.push_back(std::move(v));
+        return sequence.back();
+    }
+
+    ValueId binary(Binary op, ValueId a, ValueId b) {
+        ManagedValue v;
+        v.kind = ValueKind::Binary;
+        v.binary = op;
+        v.type = function.values[a.value].type;
+        v.operands = {a, b};
+        return append(std::move(v));
+    }
+
+    ValueId shift(Binary op, ValueId x) {
+        ManagedValue amount;
+        amount.type = function.values[x.value].type;
+        amount.integer = 64;
+        return binary(op, x, append(std::move(amount)));
+    }
+
+    ValueId pack(ValueId quotient, ValueId remainder) {
+        const auto wide = *hir.builtin(BuiltinType::U128);
+        const auto q = append(make_cast(function, hir, wide, CastOperation::ZeroExtend, quotient));
+        const auto r = append(make_cast(function, hir, wide, CastOperation::ZeroExtend, remainder));
+        return binary(Binary::BitOr, q, shift(Binary::ShiftLeft, r));
+    }
+
+    void replace(ValueId id, ManagedValue v) {
+        v.id = id;
+        const auto& original = function.values[id.value];
+        v.location = original.location;
+        v.inline_site = original.inline_site;
+        function.values[id.value] = std::move(v);
+        sequence.push_back(id);
+    }
+
+    void call(Site site, ManagedValue call) {
+        auto q = site.value;
+        auto r = *site.other;
+        if (division_result(function.values[q.value]) == Remainder) std::swap(q, r);
+        const auto type = call.type;
+        if (type_bits(hir, type) == 64) {
+            call.type = *hir.builtin(BuiltinType::U128);
+            const auto pair = append(std::move(call));
+            const auto rest = shift(Binary::ShiftRightLogical, pair);
+            replace(q, make_cast(function, hir, type, CastOperation::Truncate, pair));
+            replace(r, make_cast(function, hir, type, CastOperation::Truncate, rest));
+        } else {
+            const auto pointer = hir.pointer_to(type);
+            auto& slot = function.slots.emplace_back();
+            slot.id = {static_cast<std::uint32_t>(function.slots.size() - 1)};
+            slot.type = type;
+            slot.location = location;
+            slot.name = "$remainder";
+            slot.address_taken = true;
+            ManagedValue address;
+            address.kind = ValueKind::SlotAddress;
+            address.type = pointer;
+            address.slot = slot.id;
+            const auto out = append(std::move(address));
+            call.operands.push_back(out);
+            call.call_arguments.push_back({out, {}, pointer, false});
+            replace(q, std::move(call));
+            ManagedValue load;
+            load.kind = ValueKind::PointerLoad;
+            load.type = type;
+            load.operands = {out};
+            replace(r, std::move(load));
+        }
+        // Put both projections at the earlier operation, even when
+        // the source computes the remainder first.
+        auto& values = function.blocks[site.block.value].values;
+        const auto pos = std::ranges::find(values, site.value);
+        values.erase(std::find(pos + 1, values.end(), *site.other));
+        values.insert(values.erase(pos), sequence.begin(), sequence.end());
+    }
+};
+
 hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
                              const GroupSections* group, const Subtarget* processor) {
@@ -135,7 +246,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         if (f.unit_index == owner.unit_index)
             entity.unit_ordinal = std::max(entity.unit_ordinal, f.unit_ordinal + 1);
     const auto input = caller.values[original.operands.front().value].type;
-    std::string stem = "__cross_" + name(original) + "_" + type_name(hir, input);
+    std::string stem = "__cross_" + (site.other ? "divmod" : name(original)) + "_" + type_name(hir, input);
     if (input != original.type) stem += "_" + type_name(hir, original.type);
     for (auto& ch : stem)
         if (!(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9')) ch = '_';
@@ -169,8 +280,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
     block.id = body.entry;
     block.effect = entry.id;
     block.location = original.location;
-    for (const auto operand : original.operands) {
-        const auto type = caller.values[operand.value].type;
+    const auto parameter_value = [&](hir::TypeId type) {
         auto& parameter = entity.parameters.emplace_back();
         parameter.location = original.location;
         parameter.name = "x" + std::to_string(body.parameters.size());
@@ -183,16 +293,38 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         arg.location = original.location;
         body.parameters.push_back(arg.id);
         block.values.push_back(arg.id);
-    }
-    auto& operation = body.values.emplace_back(original);
-    operation.id = {static_cast<std::uint32_t>(body.parameters.size())};
+    };
+    for (const auto operand : original.operands) parameter_value(caller.values[operand.value].type);
+    const bool indirect = site.other && type_bits(hir, original.type) > 64;
+    if (indirect) parameter_value(hir.pointer_to(original.type));
+    Divmod builder{body, hir, block.values, original.location};
+    ManagedValue operation = original;
     operation.inline_site.reset();
     operation.operands = body.parameters;
-    block.values.push_back(operation.id);
+    if (indirect) operation.operands.pop_back();
+    const bool sign = original.binary == Binary::SignedDivide || original.binary == Binary::SignedRemainder;
+    if (site.other) operation.binary = sign ? Binary::SignedDivide : Binary::UnsignedDivide;
+    auto result = builder.append(std::move(operation));
+    if (site.other) {
+        const auto rem = sign ? Binary::SignedRemainder : Binary::UnsignedRemainder;
+        const auto rest = builder.binary(rem, body.parameters[0], body.parameters[1]);
+        if (!indirect) {
+            result = builder.pack(result, rest);
+            entity.result_type = body.result_type = *hir.builtin(BuiltinType::U128);
+        } else {
+            ManagedValue store;
+            store.kind = ValueKind::PointerStore;
+            store.type = *hir.builtin(BuiltinType::Void);
+            store.operands = {body.parameters.back(), rest};
+            builder.append(std::move(store));
+            entity.effects->writes.arguments = true;
+        }
+    }
     block.terminator.kind = TerminatorKind::Return;
     block.terminator.location = original.location;
-    block.terminator.value = operation.id;
+    block.terminator.value = result;
     block.terminator.effect = entry.id;
+    if (site.other) chain_effects(body);
     hir.functions.push_back(std::move(entity));
     module.definitions.insert(id.value);
     module.functions.push_back(std::move(body));
@@ -257,12 +389,20 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             DivisionResults results;
             for (const auto id : block.values) {
                 const auto& v = function.values[id.value];
-                const auto cost = instructions(v, function, hir, cpu, speed, block, results);
+                Site site{i, id};
+                const auto cost = instructions(v, function, hir, cpu, speed, block, results, site);
                 if (!cost || v.effect_output ||
                     traps_where_speculated(v, function, hir, options.floating_environment)) continue;
                 Operation op{v.kind, v.kind == ValueKind::Binary ? v.binary : Binary::Add,
                              v.kind == ValueKind::Intrinsic ? v.intrinsic : IntrinsicOperation::Expect,
                              v.kind == ValueKind::Cast ? v.cast : CastOperation::Reinterpret, v.type.value, {}};
+                if (site.other) {
+                    const auto& other = function.values[site.other->value];
+                    if (!options.tree_fre || options.optimize_for == OptimizationGoal::Debug ||
+                        traps_where_speculated(other, function, hir, options.floating_environment)) continue;
+                    op.both = true;
+                    if (division_result(v) == Remainder) op.binary = other.binary;
+                }
                 unsigned traffic = 2 + words(v.type);
                 bool constant = true;
                 for (const auto operand : v.operands) {
@@ -291,7 +431,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                     if (!processor) return;
                 }
                 op.processor = *processor;
-                uses[std::move(op)].push_back({i, id});
+                uses[std::move(op)].push_back(site);
             }
         }
     }
@@ -312,7 +452,14 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         };
         std::vector<AbiValue> arguments;
         for (auto type : op.arguments) arguments.push_back(value(type));
-        const auto result = value(op.result);
+        auto output = op.result;
+        if (op.both) {
+            if (type_bits(hir, {op.result}) == 64)
+                output = hir.builtin(BuiltinType::U128)->value;
+            else
+                arguments.push_back(value(hir.pointer_to({op.result}).value));
+        }
+        const auto result = value(output);
         const auto layout = classify_signature(abi, arguments, {&result, 1}, target.enabled_features());
         if (!layout || layout.layout.results.front().indirect ||
             std::ranges::any_of(layout.layout.call.arguments, &ArgumentAssignment::indirect)) continue;
@@ -332,7 +479,12 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             call.operands = std::move(v.operands);
             for (const auto arg : call.operands)
                 call.call_arguments.push_back({arg, {}, function.values[arg.value].type, false});
-            v = std::move(call);
+            if (site.other) {
+                std::vector<ValueId> sequence;
+                Divmod{function, hir, sequence, call.location}.call(site, std::move(call));
+            } else {
+                v = std::move(call);
+            }
             changed[site.function] = true;
         }
     }
