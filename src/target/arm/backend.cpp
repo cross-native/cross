@@ -679,7 +679,7 @@ void optimize(native::FunctionLowering& lowering) {
     manager.add(passes[4], [&](auto& f) {
         if (!options.machine_combine || !options.register_allocation || lowering.entity.naked) return false;
         bool changed = !lowering.subtarget.has_feature("v5t") && fold_words(f, state);
-        if (lowering.subtarget.has_feature("v6-m")) changed |= narrow_comparisons(f, state);
+        changed |= narrow_comparisons(f, state);
         if (!state.t16) changed |= fold_operands(f, lowering.subtarget);
         return changed;
     });
