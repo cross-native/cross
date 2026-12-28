@@ -336,6 +336,19 @@ void optimize(native::FunctionLowering& lowering) {
         policy.goal = options.optimize_for;
         policy.costs = costs(lowering.subtarget, options.optimize_for);
         policy.equality_branch = equality_branch;
+        if (!state.thumb && policy.goal == OptimizationGoal::Speed) {
+            policy.max_padded_entries_per_case = 2;
+            policy.selector_maximum = [](const auto& block, auto key) -> std::optional<std::uint64_t> {
+                for (const auto& i : block.instructions) {
+                    if (i.defs.size() != 1 || i.defs.front() != key) continue;
+                    if (i.opcode == Op::Uxtb || i.opcode == Op::Ldrb) return 255;
+                    if (i.opcode == Op::And && i.uses.size() == 1 && i.operands.size() == 2)
+                        if (const auto* mask = std::get_if<machine::ImmediateOperand>(&i.operands[1]))
+                            return mask->value;
+                }
+                return {};
+            };
+        }
         policy.is_phi = phi;
         policy.is_addressable = [&](auto id) {
             return std::ranges::any_of(f.labels, [&](const auto& label) { return label.block == id; });

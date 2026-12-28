@@ -104,6 +104,12 @@ foreach(case
     endif()
     file(READ "${base}.s" assembly)
     function_body("${assembly}" ${function} body)
+    if(level STREQUAL "O2")
+        function_body("${assembly}" masked_step masked)
+        if(masked MATCHES "\tsltiu\t" OR NOT masked MATCHES "[.]jump[.]table[.]")
+            message(FATAL_ERROR "${name}: expected a direct dispatch on the masked index")
+        endif()
+    endif()
     if(NOT body MATCHES "\tsltiu\t[^\n]*,(9|16)\n" OR
        NOT body MATCHES "\\(\\.Lcross\\.mips\\.[0-9_]+\\.jump\\.table\\.0\\)")
         message(FATAL_ERROR "${name}: ${function} does not dispatch through a table\n${body}")

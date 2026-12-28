@@ -605,7 +605,7 @@ Zero for either prevents cloning.
 | `-fif-conversion` | O2 O3 Os Oz | Replace branches with conditional values or combine short-circuit tests. This can execute more instructions on a predictable path. |
 | `-fif-conversion-limit=N` 0..1024 | 6 / 12 O3 / 2 Os Oz | Limit the cost of operations made unconditional, including selects. |
 | `-fif-conversion-memory-limit=N` 0..1024 | 6 / 12 O2 O3 Os Oz | For unpredictable tests of loaded data, allow the larger of the two limits. |
-| `-fjump-tables` | Og O1 O2 O3 Os Oz | Dispatch a switch or chain of equality tests by an indirect jump through a read-only table. Disable this to avoid such jumps. |
+| `-fjump-tables` | Og O1 O2 O3 Os Oz | Dispatch a switch or chain of equality tests by an indirect jump through a read-only table. At speed goals, A32, MIPS and PowerPC can fill the remaining entries up to a known selector bound with the default destination to omit the range check. Disable this option to avoid table jumps. |
 | `-fthread-jumps` | O2 O3 Os Oz | Bypass branches whose outcome is known on a particular path. This can duplicate code. |
 | `-fthread-jumps-limit=N` 0..1024 | 0 / 6 O2 O3 | Limit work copied per path, counting live results. Zero allows threading without estimated growth. |
 | `-ftree-cfg-cleanup` | Og O1 O2 O3 Os Oz | Remove unreachable blocks and unnecessary transfers. |

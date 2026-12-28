@@ -42,7 +42,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
     for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
         check(target, cpu, source / "integer.x", level)
         if level == "-O2":
-            assert ".jump.table." in (work / "plain.s").read_text()
+            assert "ldrcc r15,[r15," in (work / "plain.s").read_text()
             # Trial assemblies use ARM directive syntax too.
             check(target, cpu, source / "integer.x", level,
                   ("-finline-group-growth=64", "-finline-group-seed=0"))
@@ -53,7 +53,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             dispatch = (work / "plain.s").read_text().split("\ndispatch:")[1].split(".size")[0]
             assert ".jump.table." in dispatch and dispatch.count("[r13") <= 2
             if level == "-O2":
-                assert "ldrcc r15,[r15," in dispatch
+                assert "ldr r15,[r15," in dispatch
             if level == "-Os":
                 check(target, cpu, source / "spills.x", level)
                 body = (work / "plain.s").read_text().split("\npressure:")[1].split(".size")[0]

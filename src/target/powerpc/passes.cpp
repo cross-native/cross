@@ -826,7 +826,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
         policy.goal = options.optimize_for;
         policy.costs = table_costs();
         policy.equality_branch = equality_branch;
-        policy.pad_to_bound = true;
+        policy.max_padded_entries_per_case = 8;
         policy.selector_maximum = [](const auto& block, auto r) -> std::optional<std::uint64_t> {
             for (const auto& i : block.instructions)
                 if (i.opcode == Opcode::Rlwinm && i.defs.front() == r) return rotate_mask(i);

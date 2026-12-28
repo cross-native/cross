@@ -344,8 +344,9 @@ private:
                     if (span == 0 || span > maximum_entries) continue;
                     // The unguarded form appends one final fallback
                     // entry at index span. Charge the other holes here.
-                    if (policy_.pad_to_bound && policy_.goal == OptimizationGoal::Speed && !base &&
-                        bound && *bound > span && *bound < maximum_entries && *bound < speed_growth * seen.size() &&
+                    const auto padding_limit = policy_.max_padded_entries_per_case * seen.size();
+                    if (policy_.goal == OptimizationGoal::Speed && !base &&
+                        bound && *bound > span && *bound < maximum_entries && *bound < padding_limit &&
                         !unreachable(fallback))
                         span = *bound;
                     const bool bounded =

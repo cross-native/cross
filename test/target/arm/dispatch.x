@@ -14,7 +14,7 @@
     while (n) {
         u32 x = *ops++;
         --n;
-        switch (x & 31) {
+        switch (x & 15) {
             case 0: result = t0 + (result ^ (x >> 1)); break;
             case 1: result = t1 + combine(result + 1, x); break;
             case 2: result = t2 + (result ^ (x >> 3)) + 2; break;

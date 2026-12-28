@@ -25470,6 +25470,7 @@ private:
         };
         policy.goal = options_.optimize_for;
         policy.costs = jump_table_costs(subtarget_, options_, hir_.address_bits);
+        policy.max_padded_entries_per_case = 2;
         if (!native::form_jump_tables(function, policy)) return false;
         for (std::size_t index = 0; index < function.blocks.size(); ++index) {
             if (function.blocks[index].instructions.empty()) continue;
