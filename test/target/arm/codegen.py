@@ -165,6 +165,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         if target in ("armv6k", "armv7"):
             check(target, cpu, fp, level)
             check(target, cpu, fp, level, ("-mabi=aapcs_vfp",))
+            if level == "-O2":
+                check(target, cpu, source / "vfp_constants.x", level)
+                assert "vldr d" in (work / "plain.s").read_text()
             check(target, cpu, source / "machine.x", level)
         else:
             check(target, cpu, fp, level)

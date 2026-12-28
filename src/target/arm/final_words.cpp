@@ -1087,7 +1087,8 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
     std::vector<machine::Block*> blocks(f.blocks.size());
     for (auto& block : f.blocks) blocks[block.id.value] = &block;
     std::int64_t here = 0, deadline = INT64_MAX;
-    struct Entry { machine::Operand value; unsigned id; Op form; };
+    struct Entry { machine::Operand value; unsigned id; Op form; unsigned offset; };
+    unsigned pool_bytes = 0;
     std::vector<Entry> pool;
     for (auto id : f.layout) {
         auto& block = *blocks[id.value];
@@ -1114,30 +1115,43 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
                 width = encoding.thumb ? 6 + 6 * count : (table.bounded ? 12 : 8) + 4 * count;
             }
             const bool last = id == f.layout.back() && &i == &block.instructions.back();
-            if (!pool.empty() && (here + width + 4 > deadline || last)) {
+            // A VLDR reaches at most 1020 bytes. Even a new use might
+            // already be too far from the end of a pool of core words.
+            const bool vfp = i.opcode == Op::Vliteral;
+            if (!pool.empty() && (here + width + 4 > deadline || last || (vfp && pool_bytes > 1008))) {
                 const auto resume = imm(label++);
                 insert(Op::B, {resume});
                 here += 4;
                 for (const auto& e : pool) {
+                    if (e.form == Op::Vliteral) {
+                        const auto bits = std::get<machine::ImmediateOperand>(e.value).value;
+                        insert(Op::PoolWord, {imm(e.id), imm(static_cast<unsigned>(bits))});
+                        insert(Op::PoolWord, {imm(label++), imm(bits >> 32)});
+                        here += 8;
+                        continue;
+                    }
                     auto& entry = insert(Op::PoolWord, {imm(e.id), e.value});
                     if (anchored(e.form)) entry.operands.push_back(imm(static_cast<unsigned>(e.form)));
                     here += 4;
                 }
                 insert(Op::Label, {resume});
                 pool.clear();
+                pool_bytes = 0;
                 deadline = INT64_MAX;
             }
-            if (i.opcode == Op::Literal || anchored(opcode(i.opcode))) {
+            if (i.opcode == Op::Literal || vfp || anchored(opcode(i.opcode))) {
                 // An anchored word belongs to exactly one PC, even if
                 // another use addresses the same symbol.
                 auto at = std::ranges::find_if(pool, [&](const Entry& e) {
-                    return i.opcode == Op::Literal && e.form == Op::Literal && e.value == i.operands[0];
+                    return (i.opcode == Op::Literal || vfp) && e.form == opcode(i.opcode) && e.value == i.operands[0];
                 });
                 if (at == pool.end()) {
-                    pool.push_back({i.operands[0], label++, opcode(i.opcode)});
+                    pool.push_back({i.operands[0], label++, opcode(i.opcode), pool_bytes});
+                    pool_bytes += vfp ? 8 : 4;
                     at = pool.end() - 1;
                 }
-                deadline = std::min(deadline, here + (encoding.t16 ? 1016 : encoding.thumb ? 4095 : 4103) - 4 * (at - pool.begin()));
+                const auto reach = encoding.t16 || vfp ? 1016 : encoding.thumb ? 4095 : 4103;
+                deadline = std::min(deadline, here + reach - at->offset);
                 i.operands = {imm(at->id)};
                 if (i.opcode == Op::TlsDescriptor) i.operands.push_back(at->value);
             }

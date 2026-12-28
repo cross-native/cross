@@ -223,7 +223,10 @@ private:
             out_ << '\n';
             return;
         }
-        case Op::Literal: line(std::string("ldr") + suffix + " " + name(i.defs[0]) + "," + branch_target(i.operands[0])); return;
+        case Op::Literal: case Op::Vliteral:
+            line(std::string(op == Op::Literal ? "ldr" : "vldr") + suffix + " " +
+                 name(i.defs[0]) + "," + branch_target(i.operands[0]));
+            return;
         case Op::LongCc: case Op::FarCc: case Op::Far: {
             const auto base = own_label("branch." + std::to_string(next_stub++));
             const bool cc = op != Op::Far;

@@ -91,6 +91,13 @@ private:
         else copy(to, from);
     }
     void floating_constant(Register to, std::uint64_t bits) override {
+        // Keep double constants out of the core register bank. A single
+        // VLDR reaches both words and needs no VMOV across the banks.
+        if (!encoding.t16 && to.mode.bits == 64 && floating_register(to) &&
+            options_.optimize_for == OptimizationGoal::Speed && bits != 0) {
+            define(Op::Vliteral, to, {}, {bits});
+            return;
+        }
         const auto lo = constant(32, bits);
         if (to.mode.bits == 32) move(to, lo);
         else join_pair(to, lo, constant(32, bits >> 32));

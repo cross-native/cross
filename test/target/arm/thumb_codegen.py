@@ -78,6 +78,8 @@ for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
         check(source / "products.x", level, "-fno-div-by-constant")
         check(source / "machine.x", level, "-mabi=aapcs_vfp", "-g")
 
+assert "vldr d" in check(source / "vfp_constants.x", "-O2")
+
 # Multiple pools inside a block of mixed 16- and 32-bit instructions.
 rng = random.Random(320000)
 numbers = [rng.getrandbits(32) for _ in range(1300)]
