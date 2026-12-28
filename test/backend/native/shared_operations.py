@@ -76,3 +76,31 @@ if arch == "mips":
         text = compile_source("-Os", "-mabicalls", *pic)
         check(text)
         assert "%call16(__cross_" not in text
+
+# At speed goals a divisor known to fit one word shortens the division in
+# place. x86-64 takes a constant with two divides, other targets share it.
+half = 64 if arch in ("x86_64", "aarch64") else 32
+source.write_text("""
+global uWIDE small(uWIDE a, uHALF b) { return a / b; }
+global uWIDE more(uWIDE a, uHALF b) { return a / b + 1; }
+global uWIDE seven(uWIDE a) { return a / 7; }
+global iWIDE minus_ten(iWIDE a) { return a / -10; }
+global iWIDE nine(iWIDE a) { return a / 9; }
+""".replace("WIDE", str(2 * half)).replace("HALF", str(half)))
+speed, compact = compile_source("-O2"), compile_source("-Os")
+assert f"__cross_div_u{2 * half}" not in speed
+assert f"\n__cross_div_u{2 * half}:" in compact and f"\n__cross_div_i{2 * half}:" in compact
+if arch == "x86_64":
+    assert "__cross_div_" not in speed
+
+if arch == "mips":
+    # An integer routine leaves the floating registers alone, so its fixed
+    # callers have none to save, with or without an FPU to save them with.
+    source.write_text("""
+global u64 first(u64 a, u64 b) { return a / b + 1; }
+global u64 second(u64 a, u64 b) { return (a ^ 5) / b; }
+""")
+    for cpu in ("r3000", "mips32r2"):
+        text = subprocess.check_output([cc, "-target", "mips-unknown-elf", "-march=" + cpu, "-mabi=o32",
+                                        "-Os", "-S", source, "-o", "-"], text=True)
+        assert "\n__cross_div_u64:" in text and "$f" not in text

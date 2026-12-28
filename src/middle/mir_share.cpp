@@ -52,7 +52,7 @@ unsigned division_result(const ManagedValue& value) {
 using DivisionResults = std::map<std::pair<std::uint32_t, std::uint32_t>, unsigned>;
 
 std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
-                         const hir::Module& hir, const Subtarget& target,
+                         const hir::Module& hir, const Subtarget& target, bool speed,
                          const ManagedBlock& block, DivisionResults& results) {
     if (v.kind != ValueKind::Binary && v.kind != ValueKind::Cast && v.kind != ValueKind::Intrinsic)
         return 0;
@@ -70,12 +70,20 @@ std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
         id = cast.operands.front();
         // A word-sized divisor allows a digit step without a test for
         // the high half. The call boundary would hide that fact.
-        if (cast.cast == CastOperation::ZeroExtend &&
+        if (speed && cast.cast == CastOperation::ZeroExtend &&
             type_bits(hir, function.values[id.value].type) <= word) return 0;
     }
     const auto& divisor = function.values[id.value];
-    if (divisor.kind == ValueKind::ConstantInteger &&
-        std::popcount(divisor.integer) + std::popcount(divisor.integer_high) <= 1) return 0;
+    if (divisor.kind == ValueKind::ConstantInteger) {
+        auto low = divisor.integer, high = divisor.integer_high;
+        if (std::popcount(low) + std::popcount(high) <= 1) return 0;
+        if (high >> 63U && is_signed_integer(hir, v.type)) {
+            low = 0 - low;
+            high = ~high + (low == 0);
+        }
+        // Two native divides by a one-word magnitude beat the general body.
+        if (speed && width <= target.selected_integer_bits() && !high) return 0;
+    }
 
     if (results.empty()) {
         for (const auto other : block.values) {
@@ -221,7 +229,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             DivisionResults results;
             for (const auto id : block.values) {
                 const auto& v = function.values[id.value];
-                const auto cost = instructions(v, function, hir, target, block, results);
+                const auto cost = instructions(v, function, hir, target, speed, block, results);
                 if (!cost || v.effect_output ||
                     traps_where_speculated(v, function, hir, options.floating_environment)) continue;
                 Operation op{v.kind, v.kind == ValueKind::Binary ? v.binary : Binary::Add,
