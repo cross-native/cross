@@ -11,6 +11,8 @@
 
 [[noinline]] global u32 large_dynamic(in u32 count) {
     stack volatile u32 fixed[4195341];
+    stack volatile u32 small[2];
+    small[0] = count;
     fixed[0] = 13u32;
     uptr previous = $::stack_address();
     u32 sum = 0u32;
@@ -21,6 +23,7 @@
         sum = fixed[0] + cells[0];
     }
     if ($::stack_address() != previous) return 0u32;
+    if (small[0] != count) return 0u32;
     return sum + fixed[4195340];
 }
 

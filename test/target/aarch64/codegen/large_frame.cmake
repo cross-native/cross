@@ -8,6 +8,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
 run_checked(assembly "${CC}" -target aarch64-none-elf ${OPT_LEVEL} ${flags}
             -S "${SOURCE}" -o "${OUTPUT}/program.s")
 file(READ "${OUTPUT}/program.s" assembly)
+if(NOT assembly MATCHES "ldur w[0-9]+, \\[x29, #-[0-9]+\\]")
+    message(FATAL_ERROR "small dynamic-frame local is out of reach")
+endif()
 if(NOT assembly MATCHES "b.ne [^\n]*[.]probe[.]0" OR
    NOT assembly MATCHES "str xzr, \\[sp\\]")
     message(FATAL_ERROR "missing bounded probe loop for the large frame")

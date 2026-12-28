@@ -312,7 +312,28 @@ private:
                                             : left.value < right.value;
         });
         const auto natural = align_up(machine::place_frame_slots(function_, order, offset), alignment_);
-        if (natural <= 256 || function_.frame.dynamic_stack) return natural;
+        if (natural <= 256) return natural;
+        if (function_.frame.dynamic_stack) {
+            // Dynamic frames access fixed locals down from FP. The last
+            // 256 bytes are in reach of an unscaled load or store. Give
+            // that space to the homes with the most accesses per byte.
+            const auto roots = machine::frame_slot_alias_roots(function_, function_.stack_slots.size());
+            std::vector<std::uint64_t> counts(roots.size());
+            for (const auto& block : function_.blocks) for (const auto& inst : block.instructions) {
+                if (!access_bytes(inst)) continue;
+                for (const auto& operand : inst.operands)
+                    if (const auto* at = std::get_if<machine::StackSlotOperand>(&operand))
+                        ++counts[roots[at->slot.value]];
+            }
+            auto dense = order;
+            std::ranges::reverse(dense);
+            std::ranges::stable_sort(dense, std::ranges::less{}, [&](machine::StackSlotId id) {
+                return counts[roots[id.value]] * 4096 / std::max(1U, size(id));
+            });
+            const auto packed = align_up(machine::place_frame_slots(function_, dense, offset), alignment_);
+            if (packed <= natural + alignment_) return packed;
+            return align_up(machine::place_frame_slots(function_, order, offset), alignment_);
+        }
 
         // A large positive displacement must be a multiple of the transfer
         // width. Align the local when that makes its field directly reachable
