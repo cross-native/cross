@@ -3,6 +3,7 @@
 #include "target/arm/machine.hpp"
 
 #include "backend/native/function_emitter.hpp"
+#include "backend/native/tls.hpp"
 
 namespace cross::arm {
 namespace {
@@ -15,6 +16,12 @@ public:
 private:
     const Encoding encoding{subtarget_};
     unsigned next_stub{};
+    std::string descriptor_symbol(const machine::Operand& operand) const {
+        auto reference = std::get<machine::SymbolOperand>(operand);
+        const auto& object = hir_.object(*reference.object);
+        if (native::needs_local_tls_alias(object, options_)) reference.name = native::local_tls_alias(object);
+        return symbol(reference);
+    }
     void begin_function(const machine::Function& f) override {
         if (!encoding.thumb) return;
         // A debug build can share one emitter across the whole module.
@@ -47,7 +54,10 @@ private:
             const auto start = args.find('[') + 1;
             if (auto id = unit(args.substr(start, args.find_first_of(",]", start) - start))) writes.insert(*id);
         }
-        if (op == "bl" || op == "blx") writes.insert(lr);
+        if (op == "mrc") {
+            args.remove_prefix(args.find(',', args.find(',') + 1) + 1);
+            take();
+        } else if (op == "bl" || op == "blx") writes.insert(lr);
         else if (op == "vmrs") writes.insert(apsr);
         else if (op.starts_with("vcmp")) writes.insert(fpscr);
         else if (op.starts_with("stm") || op.starts_with("ldm") || op == "vstmdb" || op == "vldmia" ||
@@ -128,7 +138,62 @@ private:
         case Op::PcTable: pc_table(i); return;
         case Op::Tbb: case Op::Tbh: inline_table(i, op == Op::Tbb); return;
         case Op::Label: out_ << branch_target(i.operands[0]) << ":\n"; return;
+        case Op::ThreadPointer:
+            if (encoding.t16) {
+                out_ << ".p2align 2\n";
+                line("bx pc");
+                line("nop");
+                out_ << ".arm\n";
+            }
+            line("mrc p15,0," + name(i.defs.front()) + ",c13,c0,3");
+            if (encoding.t16) {
+                line("add r12,pc,#1");
+                line("bx r12");
+                out_ << ".thumb\n";
+            }
+            return;
+        case Op::Relative: case Op::GotAddress: case Op::TlsGot: case Op::TlsOffset: case Op::TlsDescriptor: {
+            const auto reg = name(i.defs.front());
+            const auto pool = branch_target(i.operands.front());
+            line("ldr " + reg + "," + pool);
+            if (op == Op::TlsOffset) return;
+            out_ << pool << ".pc:\n";
+            if (op == Op::TlsDescriptor) {
+                // The loader supplies the resolver. The TLS_CALL relocation
+                // permits the linker to replace the call with a no-op.
+                out_ << "\t.reloc ., " << (encoding.thumb ? "R_ARM_THM_TLS_CALL" : "R_ARM_TLS_CALL")
+                     << ", " << descriptor_symbol(i.operands[1]) << '\n';
+                line(encoding.thumb ? ".inst.w 0xf000f800" : ".inst 0xeb000000");
+                return;
+            }
+            line(encoding.thumb ? "add " + reg + ",pc" : "add " + reg + ",pc," + reg);
+            if (op != Op::Relative) line("ldr " + reg + ",[" + reg + "]");
+            return;
+        }
         case Op::PoolWord: {
+            if (i.operands.size() == 3) {
+                const auto form = static_cast<Op>(immediate_at(i, 2));
+                const auto pool = branch_target(i.operands.front());
+                if (encoding.thumb) out_ << ".p2align 2\n";
+                out_ << pool << ":\n";
+                if (form == Op::Relative) {
+                    out_ << "\t.long " << arg(1);
+                    if (encoding.thumb && std::holds_alternative<machine::BlockOperand>(i.operands[1])) out_ << "+1";
+                } else {
+                    const auto reloc = form == Op::GotAddress ? "GOT_PREL" : form == Op::TlsOffset ? "TLS_LE32" :
+                        form == Op::TlsGot ? "TLS_IE32" : "TLS_GOTDESC";
+                    out_ << "\t.reloc ., R_ARM_" << reloc << ", "
+                         << (form == Op::TlsDescriptor ? descriptor_symbol(i.operands[1]) : arg(1)) << "\n\t.long ";
+                    if (form == Op::TlsOffset) {
+                        out_ << "0\n";
+                        return;
+                    }
+                    out_ << '.';
+                }
+                const auto bias = form == Op::TlsDescriptor ? (encoding.thumb ? -1 : 0) : (encoding.thumb ? 4 : 8);
+                out_ << "-" << pool << ".pc" << (bias < 0 ? "+" : "-") << (bias < 0 ? -bias : bias) << '\n';
+                return;
+            }
             if (encoding.thumb) out_ << ".p2align 2\n";
             out_ << branch_target(i.operands[0]) << ":\n\t.long ";
             if (auto* n = std::get_if<machine::ImmediateOperand>(&i.operands[1])) out_ << n->value;
@@ -149,8 +214,14 @@ private:
             else {
                 const auto reg = name(hard(thumb_scratch(subtarget_, options_)));
                 line("ldr " + reg + "," + base);
+                if (options_.position_independent) {
+                    out_ << base << ".pc:\n";
+                    line("add " + reg + ",pc");
+                }
                 line("bx " + reg);
-                out_ << ".p2align 2\n" << base << ":\n\t.long " << dest << "+1\n";
+                out_ << ".p2align 2\n" << base << ":\n\t.long " << dest << "+1";
+                if (options_.position_independent) out_ << "-" << base << ".pc-4";
+                out_ << '\n';
             }
             if (cc) out_ << base << ".end:\n";
             return;
@@ -354,10 +425,14 @@ private:
         const auto key = name(i.uses.front());
         // In A32 the load reads its own address plus eight as PC.
         if (table.bounded) line("cmp " + key + ",#" + std::to_string(table.entries.size()));
-        line(std::string(table.bounded ? "ldrcc" : "ldr") + " r15,[r15," + key + ",lsl #2]", false);
+        if (options_.position_independent)
+            line(std::string(table.bounded ? "addcc" : "add") + " r15,r15," + key + ",lsl #2", false);
+        else line(std::string(table.bounded ? "ldrcc" : "ldr") + " r15,[r15," + key + ",lsl #2]", false);
         if (table.bounded) line("b " + block_label(table.fallback));
         else out_ << "\t.long 0\n";
-        table_words(*function_, index);
+        if (options_.position_independent) {
+            for (auto id : table.entries) line("b " + block_label(id), false);
+        } else table_words(*function_, index);
     }
     void emit_jump_table(const machine::Function& f, std::size_t index) override {
         if (encoding.table_branch(f.jump_tables[index].entries.size()) ||
@@ -366,8 +441,11 @@ private:
     }
     void table_words(const machine::Function& f, std::size_t index) {
         out_ << ".p2align 2\n" << table_name(hir_, f, index) << ":\n";
-        for (const auto entry : f.jump_tables[index].entries)
-            out_ << "\t.long " << block_label(entry) << (encoding.thumb ? "+1" : "") << '\n';
+        for (const auto entry : f.jump_tables[index].entries) {
+            out_ << "\t.long " << block_label(entry) << (encoding.thumb ? "+1" : "");
+            if (options_.position_independent) out_ << "-" << table_name(hir_, f, index);
+            out_ << '\n';
+        }
     }
 };
 

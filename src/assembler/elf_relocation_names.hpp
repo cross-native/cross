@@ -311,6 +311,9 @@ inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::stri
         {"R_ARM_THM_MOVT_ABS", 48}, {"R_ARM_THM_MOVW_PREL_NC", 49}, {"R_ARM_THM_MOVT_PREL", 50},
         {"R_ARM_THM_JUMP19", 51}, {"R_ARM_THM_PC12", 54},
         {"R_ARM_ABS32_NOI", 55}, {"R_ARM_REL32_NOI", 56}, {"R_ARM_GOT_PREL", 96},
+        {"R_ARM_TLS_GOTDESC", 90}, {"R_ARM_TLS_CALL", 91}, {"R_ARM_THM_TLS_CALL", 93},
+        {"R_ARM_TLS_GD32", 104}, {"R_ARM_TLS_LDM32", 105}, {"R_ARM_TLS_LDO32", 106},
+        {"R_ARM_TLS_IE32", 107}, {"R_ARM_TLS_LE32", 108},
         {"R_ARM_THM_JUMP11", 102}, {"R_ARM_THM_JUMP8", 103},
     };
     static constexpr Name powerpc[] = {

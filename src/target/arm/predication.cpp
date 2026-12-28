@@ -295,7 +295,8 @@ void thumb_branches(machine::Function& f, const CompilerOptions& options) {
                     continue;
                 }
             }
-            here += i.opcode == Op::It ? 2 : i.opcode == Op::PoolWord ? 6 : 4;
+            here += anchored(opcode(i.opcode)) ? address_bytes(opcode(i.opcode), false) :
+                    i.opcode == Op::It ? 2 : i.opcode == Op::PoolWord ? 6 : 4;
         }
         positions[at->value] = here;
     }

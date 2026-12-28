@@ -2158,7 +2158,9 @@ bool Assembler::Impl::resolve_reloc(const ExplicitRelocation& directive, Section
     if (value->add) {
         record.symbol = *value->add;
         const auto& target = as.symbol(record.symbol);
-        if (target.temporary) {
+        // In REL, reducing a local target to its section would also have
+        // to rewrite the field. MIPS encodes this in explicit_addend.
+        if (target.temporary && (as.object_.rela || as.object_.machine == 8)) {
             if (!target.section) {
                 as.error(directive.location, "undefined local relocation target");
                 return false;

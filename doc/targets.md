@@ -67,8 +67,7 @@ between 16-bit and 32-bit forms. On ARMv4T, ARMv5TE and ARMv6K,
 default is `-marm` (A32) except on `gba`. The [linker](invoke.md#arm)
 supports calls in both directions and keeps the state bit in function
 pointers and the entry point.
-Compiler PIC and thread-local storage are unavailable. The
-[3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
+The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |
@@ -87,6 +86,7 @@ Compiler PIC and thread-local storage are unavailable. The
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-ma32` | on | Allow inline ARM state for long products in T16 code. Use `-mno-a32` to disable these state changes. |
+| `-mtls-dialect=DIALECT` gnu2 | gnu2 | Use ELF TLS descriptors for explicitly selected dynamic TLS models. |
 | `-mthumb` | off | Generate T16 on ARMv4T through ARMv6K or T32 on ARMv7-A. Use `-marm` to return to A32. |
 | `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
 | `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
@@ -104,6 +104,16 @@ alignment checking disabled and, on ARMv6, SCTLR.U set. This applies to
 Doubleword, multiple-register, VFP and exclusive transfers still require
 alignment. Use `-mno-unaligned-access` when the system does not provide
 these conditions.
+
+Use `-fPIE` for position-independent executables and `-fpic` or `-fPIC`
+for shared libraries. All three instruction sets address local definitions
+and jump tables relative to the PC and use the GOT for interposable data.
+Calls to other modules can go through the PLT or a GOT entry.
+
+[Thread-local storage](invoke.md#elf-thread-local-storage) requires ARMv6K
+or later and access to the user thread pointer through `mrc p15`. T16
+uses ARM state for this instruction and requires `-ma32`. Explicit
+dynamic TLS models use the loader's descriptor resolver.
 
 ### ARM interfaces
 

@@ -392,7 +392,7 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                 const auto split = result.size();
                 if (direct) {
                     const auto low = target.id == ip ? hard(scratch) : target;
-                    put(Op::Literal, {i.operands[0]}).defs = {low};
+                    put(options.position_independent ? Op::Relative : Op::Literal, {i.operands[0]}).defs = {low};
                     if (low != target) move(target, low);
                     i.uses.push_back(target);
                 } else {
@@ -460,7 +460,7 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
 
 // Both the literal pass and branch relaxation must reserve the largest
 // replacement of a CFG edge, including alignment of its address word.
-unsigned thumb1_max_bytes(const Instruction& i) {
+unsigned thumb1_max_bytes(const Instruction& i, bool pic) {
     if (!facts().emits_word(i)) return 0;
     // Before pool placement each product may need its own state
     // transitions. The branch walk sees the actual shared transitions.
@@ -468,16 +468,17 @@ unsigned thumb1_max_bytes(const Instruction& i) {
         const unsigned body = i.opcode != Op::LongProduct ? 4 : i.uses.size() == 4 ? 12 : 16;
         return body + (i.clobbers.empty() ? 0 : 14);
     }
+    if (anchored(opcode(i.opcode)) || i.opcode == Op::ThreadPointer) return address_bytes(opcode(i.opcode), true);
     if (i.opcode == Op::ArmBegin) return 6;
     if (i.opcode == Op::ArmEnd) return 8;
     if (i.opcode == Op::PoolWord) return 6;
     if (i.opcode == Op::Blx) return 8;
     if (i.opcode == Op::Bl || i.opcode == Op::Builtin || i.frame_effect) return 4;
-    if (i.opcode == Op::B || i.opcode == Op::Bcc) return 12;
+    if (i.opcode == Op::B || i.opcode == Op::Bcc) return pic ? 14 : 12;
     return 2;
 }
 
-void thumb1_branches(machine::Function& f, unsigned scratch) {
+void thumb1_branches(machine::Function& f, unsigned scratch, bool pic) {
     // Pools are fixed now. No branch, label or pool can split a visit.
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -522,14 +523,14 @@ void thumb1_branches(machine::Function& f, unsigned scratch) {
         for (const auto& i : f.blocks[id.value].instructions) {
             if (i.opcode == Op::Label)
                 local.emplace(std::get<machine::ImmediateOperand>(i.operands.front()).value, here);
-            here += thumb1_max_bytes(i);
+            here += thumb1_max_bytes(i, pic);
         }
     }
     here = 0;
     for (auto id : f.layout) {
         for (auto& i : f.blocks[id.value].instructions) {
             const auto pc_at = here + 4;
-            here += thumb1_max_bytes(i);
+            here += thumb1_max_bytes(i, pic);
             if (i.opcode != Op::Bcc && i.opcode != Op::B) continue;
             const bool conditional = i.opcode == Op::Bcc;
             const auto* dest = std::get_if<machine::BlockOperand>(&i.operands[conditional]);

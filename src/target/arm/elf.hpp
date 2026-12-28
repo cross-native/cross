@@ -18,6 +18,8 @@ enum Relocation : std::uint32_t {
     Abs16 = 5,
     Abs8 = 8,
     ThumbCall = 10,
+    TlsDesc = 13, TlsModule = 17, TlsDtpOff = 18, TlsTpOff = 19,
+    Copy = 20, GlobDat = 21, JumpSlot = 22, Relative = 23, GotOff = 24,
     BasePrel = 25,
     GotBrel = 26,
     Plt32 = 27,
@@ -40,9 +42,11 @@ enum Relocation : std::uint32_t {
     ThumbPc12 = 54,
     Abs32NoI = 55,
     Rel32NoI = 56,
+    TlsGotDesc = 90, TlsCall = 91, TlsDescSeq = 92, ThumbTlsCall = 93,
     GotPrel = 96,
     ThumbJump11 = 102,
     ThumbJump8 = 103,
+    TlsGd = 104, TlsLdm = 105, TlsLdo = 106, TlsIe = 107, TlsLe = 108,
 };
 
 inline std::uint32_t insert_half(std::uint32_t word, std::uint32_t half) {

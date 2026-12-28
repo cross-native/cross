@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "backend/native/symbols.hpp"
+#include "backend/native/tls.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -264,16 +266,47 @@ private:
 
     void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
         if (fixed) return constant(to, *fixed + static_cast<std::uint64_t>(symbol.addend));
-        define(Op::Literal, to, {}).operands.emplace_back(std::move(symbol));
+        const bool got = native::reaches_through_got(hir_, options_, symbol);
+        const auto offset = got ? symbol.addend : 0;
+        if (got) symbol.addend = 0;
+        const auto base = offset ? new_register(32) : to;
+        auto& load = define(got ? Op::GotAddress : options_.position_independent ? Op::Relative : Op::Literal, base, {});
+        load.operands.emplace_back(std::move(symbol));
+        load.may_load = got;
+        if (offset) copy(to, address_register(Address::at(base, offset)));
     }
     void block_address(Register to, std::uint32_t block) override {
-        define(Op::Literal, to, {}).operands.push_back(native::block_operand(block));
+        define(options_.position_independent ? Op::Relative : Op::Literal, to, {}).operands.push_back(
+            native::block_operand(block));
     }
-    bool calls_through_register(const hir::Function&) const override { return false; }
-    void thread_local_address(Register, hir::ObjectId) override { unsupported(location_, "thread-local storage"); }
+    bool calls_through_register(const hir::Function& callee) const override {
+        return options_.position_independent && encoding.t16 && native::preemptible(callee, options_);
+    }
+    void thread_local_address(Register to, hir::ObjectId id) override {
+        const auto& object = hir_.object(id);
+        const auto model = native::elf_tls_model(object, options_);
+        const auto tp = new_register(32);
+        auto& read = define(Op::ThreadPointer, tp, {});
+        if (encoding.t16) read.clobbers = {hard(ip)};
+        const bool desc = native::uses_tls_descriptor(model);
+        const auto delta = desc ? hard(0) : new_register(32);
+        auto& offset = define(desc ? Op::TlsDescriptor :
+            model == native::TlsModel::LocalExec ? Op::TlsOffset : Op::TlsGot, delta, {});
+        offset.operands.emplace_back(machine::SymbolOperand{object.link_symbol, 0, false, id});
+        offset.may_load = true;
+        if (desc) {
+            offset.clobbers = {hard(1), hard(lr), hard(ip), hard(apsr)};
+            offset.has_side_effects = true;
+        }
+        define(Op::Add, to, {tp, delta});
+    }
     Address object_address(hir::ObjectId id, std::int64_t offset, unsigned) override {
         const auto& object = hir_.object(id);
         const auto base = new_register(32);
+        if (object.is_thread_local) {
+            thread_local_address(base, id);
+            return Address::at(base, offset);
+        }
         symbol_address(base, {object.link_symbol, offset, false, id}, object.fixed_address);
         return Address::at(base);
     }

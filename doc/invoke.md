@@ -1615,7 +1615,7 @@ must be supported by both the target and the profile. If the profile
 allows just one static model, that is the default. With only dynamic
 models, specify one explicitly.
 
-On x86-64, AArch64 and PowerPC with both static models available,
+On x86-64, ARM, AArch64 and PowerPC with both static models available,
 `-fPIC` defaults to `initial-exec`. Otherwise, including with `-fPIE`,
 definitions use `local-exec` and references to definitions outside the
 group use `initial-exec`. See [MIPS](targets.md#mips-position-independent-code)
@@ -1625,7 +1625,7 @@ for the effect of `-mabicalls`.
 requires static TLS space from the loader. glibc reserves it for startup
 libraries and a small amount for `dlopen`.
 
-Only x86-64 and AArch64 support `global-dynamic` and `local-dynamic`.
+Only x86-64, ARM and AArch64 support `global-dynamic` and `local-dynamic`.
 Both require an explicit model and a TLS descriptor resolver supplied
 by the loader. For `local-dynamic`, define the symbol in the group or
 declare it with non-default visibility.

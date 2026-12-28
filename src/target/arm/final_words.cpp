@@ -786,11 +786,11 @@ void return_from_stack(machine::Function& f) {
 // Each use bounds the distance to the first pool word. Charge wide
 // instructions in Thumb state and allow for rounding the PC down and
 // the pool up to a word boundary. A pool must precede its next IT.
-void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding encoding) {
+void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding encoding, bool pic) {
     std::vector<machine::Block*> blocks(f.blocks.size());
     for (auto& block : f.blocks) blocks[block.id.value] = &block;
     std::int64_t here = 0, deadline = INT64_MAX;
-    struct Entry { machine::Operand value; unsigned id; };
+    struct Entry { machine::Operand value; unsigned id; Op form; };
     std::vector<Entry> pool;
     for (auto id : f.layout) {
         auto& block = *blocks[id.value];
@@ -808,7 +808,8 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
             const bool call = i.opcode == Op::Blx && !blx;
             const auto guard = encoding.thumb && predicate_condition(i) ? 2 : 0;
             auto width = call ? 8 : facts().emits_word(i) ? 4 + guard : 0;
-            if (encoding.t16) width = static_cast<int>(thumb1_max_bytes(i));
+            if (encoding.t16) width = static_cast<int>(thumb1_max_bytes(i, pic));
+            else if (anchored(opcode(i.opcode))) width = static_cast<int>(address_bytes(opcode(i.opcode), false));
             else if (auto index = native::jump_table_index(i)) {
                 const auto& table = f.jump_tables[*index];
                 const auto count = static_cast<int>(table.entries.size());
@@ -821,21 +822,27 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
                 insert(Op::B, {resume});
                 here += 4;
                 for (const auto& e : pool) {
-                    insert(Op::PoolWord, {imm(e.id), e.value});
+                    auto& entry = insert(Op::PoolWord, {imm(e.id), e.value});
+                    if (anchored(e.form)) entry.operands.push_back(imm(static_cast<unsigned>(e.form)));
                     here += 4;
                 }
                 insert(Op::Label, {resume});
                 pool.clear();
                 deadline = INT64_MAX;
             }
-            if (i.opcode == Op::Literal) {
-                auto at = std::ranges::find(pool, i.operands[0], &Entry::value);
+            if (i.opcode == Op::Literal || anchored(opcode(i.opcode))) {
+                // An anchored word belongs to exactly one PC, even if
+                // another use addresses the same symbol.
+                auto at = std::ranges::find_if(pool, [&](const Entry& e) {
+                    return i.opcode == Op::Literal && e.form == Op::Literal && e.value == i.operands[0];
+                });
                 if (at == pool.end()) {
-                    pool.push_back({i.operands[0], label++});
+                    pool.push_back({i.operands[0], label++, opcode(i.opcode)});
                     at = pool.end() - 1;
                 }
                 deadline = std::min(deadline, here + (encoding.t16 ? 1016 : encoding.thumb ? 4095 : 4103) - 4 * (at - pool.begin()));
                 i.operands = {imm(at->id)};
+                if (i.opcode == Op::TlsDescriptor) i.operands.push_back(at->value);
             }
             if (call) {
                 auto& set = insert(Op::Mov, {register_operand(hard(pc))});
@@ -861,8 +868,8 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     words.run();
     if (encoding.t16) {
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
-        place_literals(f, words.next_label, true, encoding);
-        thumb1_branches(f, temp);
+        place_literals(f, words.next_label, true, encoding, options.position_independent);
+        thumb1_branches(f, temp, options.position_independent);
         return;
     }
     if (cpu.has_feature("v7-a") && options.machine_combine) constants(f);
@@ -872,7 +879,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     }
     predicate_arms(f, cpu, options);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
-    place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding);
+    place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent);
     if (encoding.thumb) {
         thumb_branches(f, options);
         if (options.peephole2) narrow_words(f);

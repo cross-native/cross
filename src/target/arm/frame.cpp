@@ -73,7 +73,8 @@ bool frame(native::FunctionLowering& lowering) {
     }
     bool link = false;
     machine::for_each_instruction(f, [&](const auto& i) {
-        if (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer) link = true;
+        if (i.opcode == Op::TlsDescriptor ||
+            (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer)) link = true;
     });
     const auto save = [&](unsigned id) {
         if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == hard(id); }))

@@ -16,6 +16,14 @@ inline machine::Register hard(unsigned unit, unsigned bits = 32) {
     return machine::Register::physical_register({unit}, {static_cast<std::uint16_t>(bits)});
 }
 inline bool floating(unsigned unit) { return unit >= 16 && unit < 48; }
+inline bool anchored(Op op) { return op >= Op::Relative && op <= Op::TlsDescriptor; }
+inline unsigned address_bytes(Op op, bool t16) {
+    if (op == Op::ThreadPointer) return t16 ? 18 : 4;
+    const unsigned word = t16 ? 2 : 4;
+    if (op == Op::TlsOffset) return word;
+    if (op == Op::TlsDescriptor) return word + 4;
+    return word * (op == Op::Relative ? 2 : 3);
+}
 inline bool memory(Op op) { return op >= Op::Ldr && op <= Op::Vstr; }
 std::optional<std::uint32_t> unit(std::string_view name);
 std::string name(machine::Register reg);
@@ -31,8 +39,8 @@ void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
 void thumb_homes(machine::Function&, const native::RegisterFile&, bool speed, bool invariants, unsigned scratch);
 void thumb_transfers(machine::Function&, const std::vector<machine::Register>&);
 void thumb1_words(machine::Function&, unsigned& label, const Subtarget&, const CompilerOptions&, Diagnostics&);
-unsigned thumb1_max_bytes(const machine::Instruction&);
-void thumb1_branches(machine::Function&, unsigned scratch);
+unsigned thumb1_max_bytes(const machine::Instruction&, bool pic);
+void thumb1_branches(machine::Function&, unsigned scratch, bool pic);
 void verify_thumb1(const machine::Function&, Diagnostics&);
 void prefer_narrow(native::AllocationPolicy&, const machine::Function&, OptimizationGoal);
 void narrow_words(machine::Function&);

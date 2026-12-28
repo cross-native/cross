@@ -50,7 +50,7 @@ std::optional<native::EqualityBranch> equality_branch(const machine::Block& bloc
 }
 
 void dispatch(machine::Function& f, const hir::Module& module, machine::Block& head, std::size_t index,
-              Encoding encoding, OptimizationGoal goal) {
+              Encoding encoding, OptimizationGoal goal, bool pic) {
     auto& table = f.jump_tables[index];
     auto jump = std::move(head.instructions.back());
     head.instructions.pop_back();
@@ -117,14 +117,19 @@ void dispatch(machine::Function& f, const hir::Module& module, machine::Block& h
     symbol.jump_table = static_cast<unsigned>(index);
     const auto base = temp();
     const auto dest = temp();
-    make(Op::Literal, base, {}, {symbol});
+    make(pic ? Op::Relative : Op::Literal, base, {}, {symbol});
     if (encoding.t16) {
         const auto scaled = temp();
         make(Op::Lsl, scaled, {key}, {register_operand(key), immediate_operand(2)});
         make(Op::Ldr, dest, {base, scaled}, {register_operand(base), register_operand(scaled)}).may_load = true;
     } else make(Op::Ldr, dest, {base, key}, {register_operand(base), register_operand(key), immediate_operand(2)}).may_load = true;
-    jump.uses = {dest};
-    jump.operands = {register_operand(dest)};
+    auto address = dest;
+    if (pic) {
+        address = temp();
+        make(Op::Add, address, {base, dest}, {register_operand(base), register_operand(dest)});
+    }
+    jump.uses = {address};
+    jump.operands = {register_operand(address)};
     for (auto id : destinations) jump.operands.push_back(native::block_operand(id.value));
     block->instructions.push_back(std::move(jump));
 }
@@ -613,7 +618,7 @@ void optimize(native::FunctionLowering& lowering) {
             auto& block = f.blocks[n];
             if (block.instructions.empty()) continue;
             if (auto index = native::jump_table_index(block.instructions.back()))
-                dispatch(f, lowering.module, block, *index, state, options.optimize_for);
+                dispatch(f, lowering.module, block, *index, state, options.optimize_for, options.position_independent);
         }
         return true;
     });
@@ -738,14 +743,15 @@ public:
         if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
     }
-    bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
+    bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions&,
                       Diagnostics& diagnostics) const override {
         if (cpu.object_format() != ObjectFormat::Elf) diagnostics.command_error("ARM code generation requires ELF");
         if (Encoding(cpu).thumb && !Encoding(cpu).t16 && !cpu.has_feature("v7-a"))
             diagnostics.command_error("-mthumb code generation requires ARMv7-A");
-        if (options.position_independent) diagnostics.command_error("ARM position-independent code is unsupported");
         for (const auto& object : module.objects)
-            if (object.is_thread_local) diagnostics.error(object.location, "ARM thread-local storage is unsupported");
+            if (object.is_thread_local && (!cpu.has_feature("v6k") ||
+                (Encoding(cpu).t16 && !cpu.has_feature("a32"))))
+                diagnostics.error(object.location, "ARM thread pointer requires ARMv6K or later with MRC");
         if (!Encoding(cpu).vfp(cpu)) {
             if (floating_arguments(cpu.abi_info()))
                 diagnostics.command_error("ARM floating argument registers require VFP");
