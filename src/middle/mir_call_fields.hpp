@@ -22,12 +22,20 @@ struct BorrowedRange {
     std::int64_t offset;
     std::uint64_t size;
     bool store;
+    bool definite;
 };
 // Function, parameter and the direct accesses through it, if known.
 struct BorrowedFields {
     using Parameter = std::optional<std::vector<BorrowedRange>>;
     std::vector<std::vector<Parameter>> functions;
+    std::vector<std::vector<std::pair<ValueId, std::uint64_t>>> results;
 };
+[[nodiscard]] std::optional<std::uint64_t> borrowed_result_maximum(
+    const ManagedModule& managed, const hir::Module& module, const GroupEffects& effects,
+    const ManagedFunction& caller, const ManagedValue& site);
+[[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>> borrowed_index_bounds(
+    const ManagedFunction& function, const hir::Module& module, const DominatorTree& dom,
+    BlockId block, ValueId index, const BorrowedFields& fields);
 [[nodiscard]] BorrowedFields borrowed_fields(
     const ManagedModule& managed, const hir::Module& module,
     const Subtarget& subtarget, const GroupEffects& effects);

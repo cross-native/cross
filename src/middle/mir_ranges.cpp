@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "middle/mir_call_fields.hpp"
 #include "common/workers.hpp"
 #include "middle/mir_profile.hpp"
 #include "target/subtarget.hpp"
@@ -408,6 +409,11 @@ public:
         short_circuit_budget_ = 0;
         plain_.reset();
         infeasible_ = false;
+        invalidate_bounds();
+    }
+
+    void seed(ValueId id, const Bounds& bounds) {
+        known_[id.value] = bounds;
         invalidate_bounds();
     }
 
@@ -4108,6 +4114,73 @@ bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_modul
     }
     replacements.apply(function);
     return !constants.empty() || !replacements.empty();
+}
+
+// Evaluate a small private helper at this call's integer constants.
+// The ordinary IPA range joins all callers, including calls with other
+// shift counts. Snapshot before any function can change in parallel.
+std::optional<std::uint64_t> borrowed_result_maximum(
+    const ManagedModule& managed, const hir::Module& module, const GroupEffects& effects,
+    const ManagedFunction& caller, const ManagedValue& call) {
+    if (!range_integer_bits(module, call.type) ||
+        std::ranges::none_of(call.call_arguments, [&](const CallArgument& a) {
+            return a.value && caller.values[a.value->value].kind == ValueKind::ConstantInteger;
+        })) return std::nullopt;
+    if (!call.callee || !effects.functions[call.callee->value].known || call.slot)
+        return std::nullopt;
+    const auto& entity = module.function(*call.callee);
+    if (entity.effects || entity.naked || entity.result_type != call.type ||
+        hir::manual_interface(entity)) return std::nullopt;
+    const auto* body = managed.find(*call.callee);
+    if (!body || body->blocks.size() != 1 || body->values.size() > 128 || !body->labels.empty()) return std::nullopt;
+    const auto& block = body->blocks.front();
+    const auto& term = block.terminator;
+    if (term.kind != TerminatorKind::Return || !term.value || term.in_memory) return std::nullopt;
+    ArgumentBounds args;
+    for (std::size_t i = 0; i < body->parameters.size() && i < entity.parameters.size() &&
+         i < call.call_arguments.size(); ++i) {
+        const auto& formal = body->values[body->parameters[i].value];
+        const auto& arg = call.call_arguments[i];
+        const auto bits = range_integer_bits(module, formal.type);
+        if (formal.kind != ValueKind::Parameter || !bits || entity.parameters[i].mode != ParameterMode::In || !arg.value ||
+            arg.in_memory || arg.cell || formal.parameter_memory || formal.parameter_address ||
+            formal.parameter_fields || formal.parameter_byte_offset || formal.slot) continue;
+        const auto& actual = caller.values[arg.value->value];
+        if (actual.type != formal.type) continue;
+        if (actual.kind == ValueKind::ConstantInteger && !actual.object)
+            args.emplace(formal.parameter_index, exact_bounds(actual.integer, bits));
+    }
+    if (args.empty()) return std::nullopt;
+    DominatorTree dom(*body);
+    RangeContext context(*body, module, dom, &args, nullptr);
+    for (const auto id : block.values) {
+        const auto& op = body->values[id.value];
+        if (op.kind == ValueKind::PatchValue) return std::nullopt;
+        if (op.kind == ValueKind::Binary && op.binary == BinaryOperation::BitAnd) {
+            const auto left = context.bounds(op.operands.front());
+            const auto right = context.bounds(op.operands.back());
+            if (left && right && exact(*left) && exact(*right) && left->bits == right->bits)
+                context.seed(id, exact_bounds(left->umin & right->umin, left->bits));
+        }
+    }
+    const auto range = context.bounds(*term.value);
+    if (!range || range->bits != range_integer_bits(module, call.type) ||
+        range->umax == unsigned_max(range->bits)) return std::nullopt;
+    return range->umax;
+}
+
+std::optional<std::pair<std::uint64_t, std::uint64_t>> borrowed_index_bounds(
+    const ManagedFunction& function, const hir::Module& module, const DominatorTree& dom,
+    BlockId block, ValueId index, const BorrowedFields& fields) {
+    RangeContext context(function, module, dom);
+    for (const auto& [id, maximum] : fields.results[function.source.value]) {
+        const auto bits = range_integer_bits(module, function.values[id.value].type);
+        context.seed(id, unsigned_bounds(bits, 0, maximum));
+    }
+    assume_dominating_edges(context, function, dom, block);
+    const auto bounds = context.bounds(index);
+    if (!bounds || context.infeasible()) return std::nullopt;
+    return std::pair{bounds->umin, bounds->umax};
 }
 
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(

@@ -159,7 +159,7 @@ struct KeyWriter {
     }
     void put(const WrittenKind& kind) { (*this)(kind.type_classes, kind.record, kind.bytes, kind.defined); }
     void put(const BorrowedRange& range) {
-        (*this)(range.offset, range.size, range.store);
+        (*this)(range.offset, range.size, range.store, range.definite);
     }
     void put(const FunctionEffects& effects) {
         (*this)(effects.known, effects.reads_inaccessible, effects.writes_inaccessible,
@@ -227,6 +227,8 @@ Key body_key(const ManagedFunction& body, std::size_t layout, std::size_t first,
     KeyWriter out;
     if (portable) out.locations = KeyWriter::Locations::PortableKey;
     out(inputs.phase, first, layout, probe, inputs.cleanup, inputs.effects != nullptr, body);
+    if (inputs.borrowers && body.source.value < inputs.borrowers->results.size())
+        out(inputs.borrowers->results[body.source.value]);
     auto ids = std::exchange(out.key, {});
     out.key.bytes = std::move(ids.bytes);
     out.key.source_files = std::move(ids.source_files);

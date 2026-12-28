@@ -293,6 +293,158 @@ struct borrowed_state { u32 sum; u32 salt; u32 tail[2]; };
     return last_sum(&s) + s.salt;
 }
 
+// A whole initializer supplies the old value if the callee skips its
+// write. A conditional store and a store of just one byte cannot be
+// treated as a new definition of the word.
+struct seeded { u32 sum; u32 salt; u32 lane[4]; };
+
+[[noinline]] static void seed_word(in u32 *p, in u32 n) { *p = n; }
+[[noinline]] static void maybe_seed(in u32 *p, in u32 n) {
+    if (n) *p = n;
+}
+[[noinline]] static void replace_byte(in u8 *p) { *p = 0u8; }
+[[noinline]] static u32 read_seed(in const struct seeded *p) { return p->sum + p->salt; }
+
+[[noinline]] global u32 seeded_fields(in u32 n, in u32 first) {
+    struct seeded s = { 0u32, 7u32, { 1u32, 1u32, 1u32, 1u32 } };
+    seed_word(&s.sum, first);
+    maybe_seed(&s.salt, n);
+    for (u32 i = 0; i < n; ++i) {
+        s.sum += i;
+        s.lane[i & 3u32] += s.sum;
+    }
+    return read_seed(&s) + s.lane[1];
+}
+
+[[noinline]] global u32 partial_seed(in u32 n) {
+    struct seeded s = { 0xffffffffu32, 7u32, { 1u32, 1u32, 1u32, 1u32 } };
+    replace_byte((u8*)&s.sum);
+    for (u32 i = 0; i < n; ++i) s.sum -= 1u32;
+    return read_seed(&s);
+}
+
+// The same whole assignment reaches the loop on either edge.
+[[noinline]] global u32 initial_fields(in u32 n, in u32 one) {
+    struct seeded s = { 0 };
+    if (one) s = (struct seeded){ 5, 2, { 0 } };
+    for (u32 i = 0; i < n; ++i) s.sum += 3u32;
+    return read_seed(&s);
+}
+
+// The zero spans two words. A later whole overwrite must also
+// replace the loop value, even in the middle of a trip.
+struct seed_pair { u32 sum; u32 salt; };
+[[noinline]] static u32 pair_sum(in const struct seed_pair *p) { return p->sum + p->salt; }
+
+[[noinline]] global u32 whole_pair(in u32 n, in u32 replace) {
+    struct seed_pair p = { 0 };
+    for (u32 i = 0; i < n; ++i) {
+        p.sum += i;
+        if (i == replace) p = (struct seed_pair){ 5, 2 };
+    }
+    return pair_sum(&p);
+}
+
+// Reads through const pointers have the same value, but the
+// assignment to the second word still sees the original first word.
+[[noinline]] global u32 qualified_seed(in u32 n) {
+    struct seeded s = { 0 };
+    seed_word(&s.sum, n);
+    const struct seeded *p = &s;
+    for (u32 i = 0; i < n; ++i) {
+        s.salt += p->sum;
+        s.sum = p->sum + i;
+    }
+    return read_seed(&s);
+}
+
+// A wide integer zero also defines pointer-width floating fields.
+struct fp_seed { fptr x; fptr y; fptr z; fptr w; };
+[[noinline]] static fptr read_fp(in const struct fp_seed *p) { return p->x + p->y; }
+[[noinline]] global fptr float_seed(in u32 n) {
+    struct fp_seed s = { 0 };
+    for (u32 i = 0; i < n; ++i) s.x += 1.0fptr;
+    return read_fp(&s);
+}
+
+// A subscript of a pointer to an interior element can go backwards.
+[[noinline]] global u32 earlier_element(in u32 n, in i32 which) {
+    struct seeded s = { 0, 0, { 3, 4, 5, 6 } };
+    u32 *p = &s.lane[1];
+    for (u32 i = 0; i < n; ++i) {
+        s.lane[0] += 1u32;
+        p[which] += 2u32;
+    }
+    return read_seed(&s) + s.lane[0];
+}
+
+// The second parameter may still need the first parameter's old value.
+[[noinline]] static void read_and_seed(in u32 *p, in const u32 *q) {
+    u32 n = *q;
+    *p = 2u32 * n;
+}
+
+// This reader takes the old word even though the other argument
+// overwrites it on every path. The first update can also be skipped.
+[[noinline]] global u32 carried_seed(in u32 n, in u32 value) {
+    struct seeded s;
+    seed_word(&s.sum, value);
+    s.salt = n;
+    for (u32 i = 0; i < n; ++i) {
+        s.sum += i;
+        s.lane[i & 3u32] = i;
+    }
+    read_and_seed(&s.sum, &s.sum);
+    return read_seed(&s);
+}
+
+[[noinline]] global u32 shared_seed(in u32 n) {
+    struct seeded s = { 0 };
+    s.sum = n + 3u32;
+    read_and_seed(&s.sum, &s.sum);
+    for (u32 i = 0; i < n; ++i) s.sum += i;
+    return read_seed(&s);
+}
+
+[[noinline]] global u32 skipped_seed(in u32 n, in u32 value) {
+    struct seeded s = { 0 };
+    s.sum = 72u32;
+    maybe_seed(&s.sum, value);
+    for (u32 i = 0; i < n; ++i) s.sum += i;
+    return read_seed(&s);
+}
+
+// The constant bit count bounds one call only. Another call of the
+// same helper in the function can reach a different earlier element.
+[[noinline]] static u64 high_bits(in const u64 *v, in u32 count) {
+    return *v >> ((64u32 - count) & 63u32);
+}
+[[noinline]] global u32 bit_index(in u64 v, in u32 n) {
+    u64 bits = v;
+    struct seeded s = { 0u32, 0u32, { 1u32, 2u32, 3u32, 4u32 } };
+    for (u32 i = 0; i < n; ++i) {
+        s.sum += 3u32;
+        s.lane[0] += 1u32;
+        s.lane[1u64 + high_bits(&bits, 1u32)] += s.sum;
+        s.lane[3u64 - high_bits(&bits, 2u32)] += 2u32;
+    }
+    return read_seed(&s) + s.lane[0] + s.lane[2];
+}
+
+// A narrow view aliases the whole salt word, even when the sum
+// next to it is initialized and observed independently.
+[[noinline]] global u32 adjacent_view(in u32 n) {
+    struct seeded s = { 0 };
+    seed_word(&s.sum, n);
+    s.salt = 0xffffffffu32;
+    for (u32 i = 0; i < n; ++i) {
+        s.sum += n;
+        *((u8*)&s.salt) = 0u8;
+        s.salt -= 1u32;
+    }
+    return read_seed(&s);
+}
+
 global u32 test_entry() {
     top_cell = 9u32;
     conditional_cell = 4u32;
@@ -395,6 +547,27 @@ global u32 test_entry() {
         $::runtime(borrowed_tail(4u32, 0u32)) != 45u32 ||
         $::runtime(borrowed_tail(6u32, 3u32)) != 99u32) return 28u32;
     if ($::runtime(separate_fields(4u32)) != 28u32) return 29u32;
+    if ($::runtime(seeded_fields(0u32, 19u32)) != 27u32 ||
+        $::runtime(seeded_fields(4u32, 3u32)) != 18u32) return 30u32;
+    u32 partial = $::runtime(partial_seed(9u32));
+    if (partial != 0xfffffefeu32 && partial != 0x00fffffdu32) return 31u32;
+    if ($::runtime(initial_fields(4u32, 0u32)) != 12u32 ||
+        $::runtime(initial_fields(4u32, 1u32)) != 19u32) return 32u32;
+    if ($::runtime(earlier_element(4u32, -1i32)) != 15u32 ||
+        $::runtime(earlier_element(4u32, 1i32)) != 7u32) return 33u32;
+    if ($::runtime(shared_seed(4u32)) != 20u32 ||
+        $::runtime(skipped_seed(4u32, 0u32)) != 78u32 ||
+        $::runtime(skipped_seed(4u32, 9u32)) != 15u32) return 34u32;
+    if ($::runtime(bit_index(0u64, 2u32)) != 12u32 ||
+        $::runtime(bit_index(0xffffffffffffffffu64, 2u32)) != 25u32) return 35u32;
+    if ($::runtime(whole_pair(4u32, 1u32)) != 12u32 ||
+        $::runtime(whole_pair(5u32, 9u32)) != 10u32) return 37u32;
+    if ($::runtime(qualified_seed(4u32)) != 30u32) return 38u32;
+    if ($::runtime(carried_seed(0u32, 17u32)) != 34u32 ||
+        $::runtime(carried_seed(4u32, 7u32)) != 30u32) return 39u32;
+    if ($::runtime(float_seed(5u32)) != 5.0fptr) return 40u32;
+    u32 viewed = $::runtime(adjacent_view(1u32));
+    if (viewed != 0xffffff01u32 && viewed != 0x01000000u32) return 36u32;
     return 0u32;
 }
 

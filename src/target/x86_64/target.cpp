@@ -443,6 +443,7 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.cost_model.immediate_store = [](unsigned bits, std::uint64_t value) {
         return bits <= 32 || (bits == 64 && std::in_range<std::int32_t>(static_cast<std::int64_t>(value)));
     };
+    info.cost_model.integer_spill_operand = true;
     info.cost_model.scalar_select_mask = true;
     info.cost_model.floating_instructions = [](const Subtarget&, unsigned bits) {
         // The scheduling models price SSE arithmetic by its packed forms.

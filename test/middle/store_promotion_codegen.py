@@ -164,6 +164,12 @@ def check(args):
             stack = "[sp" if args.target == "aarch64" else "(%rsp)"
             if (stack in loop) != (mode == "neither"):
                 raise AssertionError(f"{mode}: unexpected hot loop access to the borrowed record\n{body}")
+        if args.target in {"x86_64", "aarch64"} and mode in {"off", "neither"}:
+            for name in ("seeded_fields", "initial_fields", "partial_seed"):
+                body = re.search(rf"\n{name}:\n(.*?)\n\.size\s+{name},", asm, re.S)[1]
+                loop = "\n".join(loop_lines(body, branch, False))
+                if (stack in loop) != (mode == "neither"):
+                    raise AssertionError(f"{mode}: unexpected home in {name}\n{body}")
         if args.target in {"x86_64", "aarch64"} and mode == "off":
             body = re.search(r"\nseparate_fields:\n(.*?)\n\.size\s+separate_fields,", asm, re.S)[1]
             loop = loop_lines(body, branch, False)

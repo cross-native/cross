@@ -1118,6 +1118,8 @@ struct TargetCostModel {
     unsigned inline_instruction_bytes{4};
     // Entry and return instructions for a wrapper that makes a returning call.
     unsigned inline_nonleaf_overhead{};
+    // Integer uses can read an ordinary spill slot directly.
+    bool integer_spill_operand{};
     // Scalar floating selects consume a vector mask made from the condition.
     bool scalar_select_mask{};
     // Can select between two literal doubles with a bit-indexed table load.
