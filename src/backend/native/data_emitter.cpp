@@ -305,7 +305,8 @@ private:
         // Position-independent ELF output relocates the addresses in
         // constant data at load time, so they go where the loader may write
         // before RELRO protects them, as GCC places them.
-        const bool relro = object.read_only && !object.relocations.empty() &&
+        const bool relro = object.read_only &&
+                           (object.initializer == data::InitializerKind::Address || !object.relocations.empty()) &&
                            format_ == ObjectFormat::Elf &&
                            options_.position_independent;
         const auto kind = object.is_thread_local

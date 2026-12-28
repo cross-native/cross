@@ -10290,6 +10290,11 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
     set(arm_tests "${CMAKE_SOURCE_DIR}/test/target/arm")
+    add_test(NAME cross_arm_dynamic
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> arm "${CMAKE_CURRENT_BINARY_DIR}/arm/dynamic")
+    set_tests_properties(cross_arm_dynamic PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.linker;feature.tls;check.compile")
     add_test(NAME cross_arm_pic
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/pic.py" $<TARGET_FILE:cross_cc>
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/pic")

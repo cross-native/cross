@@ -262,6 +262,12 @@ def links():
     assert section(negative, ".text")[:16] == struct.pack(
         "<4I", 0xE3000008, 0xE3400001, 0x1000C, 0
     )
+    optional = assemble(
+        "weak-tls",
+        ".global _start\n_start: bx lr\n.weak optional\n.hidden optional\n"
+        ".type optional,%tls_object\n.reloc .,R_ARM_TLS_IE32,optional\n.word 0\n",
+    )
+    assert section(link("weak-tls.elf", optional), ".got")[-4:] == bytes(4)
     if not shutil.which("arm-none-eabi-ld") or not shutil.which("arm-none-eabi-as"):
         return
     gnu = []

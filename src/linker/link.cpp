@@ -1049,7 +1049,7 @@ void Link::collect_garbage() {
         }
     }
     // --gc-keep-exported: global symbols that other modules could use.
-    if (options_.keep_exported || options_.shared) {
+    if (options_.keep_exported || options_.shared || options_.export_dynamic) {
         for (const auto& entry : symbols_) {
             const auto visibility = entry.other & 3U;
             if (entry.defined() && !entry.script && entry.section &&
@@ -1555,8 +1555,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             diagnostics_.command_error("cache maps require a static final link");
             return false;
         }
-        if (!supports_runtime_linking(object_.machine) || !object_.elf64 || object_.big_endian) {
-            diagnostics_.command_error("dynamic linking requires little-endian x86-64 or AArch64 ELF");
+        if (!supports_runtime_linking(object_.machine)) {
+            diagnostics_.command_error("dynamic linking is unsupported for this ELF target");
             return false;
         }
         if (script_.images || scoped_ || !scopes.empty() || options_.binary_output ||
@@ -1578,7 +1578,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         const auto kind = options_.relocatable ? OutputKind::Relocatable :
                           position_independent() ? OutputKind::PositionIndependent : OutputKind::Executable;
         auto text = target_->default_script(kind);
-        if (runtime_linkage()) text = runtime_script(std::move(text));
+        if (runtime_linkage() || (options_.pie && !object_.elf64 && !object_.rela))
+            text = runtime_script(std::move(text));
         const auto* source = sources_.add("<default script>", std::move(text));
         if (!script::parse(*source, script_, {}, sources_, diagnostics_)) return false;
         // The default relocatable script places each output at VMA zero.
@@ -1645,9 +1646,11 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     if (input_machine_ != coff_amd64) allocate_commons();
     parse_frames();
     if (options_.eh_frame_header) create_frame_header();
+    // The final ABI flags (notably ARM hard float) select the loader.
+    auto target_sections = target_->create_sections(included_sections());
     if (runtime_linkage()) create_runtime_sections();
     else if (options_.pie) create_dynamic_sections();
-    for (auto& created : target_->create_sections(included_sections())) {
+    for (auto& created : target_sections) {
         created->keep = true;
         created->file->sections.push_back(std::move(created));
     }

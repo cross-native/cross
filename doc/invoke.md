@@ -1310,7 +1310,7 @@ A single top-level image can define the file format.
 | x86-64 | Little-endian ELF64 | ELF executable, static PIE or shared library |
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, DOL or RPX |
-| ARM | Little-endian ELF32 | ELF executable, GBA, DS or 3DSX image |
+| ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
 | MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, Z64, PS-X EXE or PBP |
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
@@ -1321,7 +1321,7 @@ end of the TLS block as its thread pointer. Initial-exec loads and psABI
 general- and local-dynamic resolver sequences relax to local-exec.
 
 See [Windows](#windows-executables), [static PIE](#static-position-independent-executables),
-[dynamic linking](#dynamic-linking-on-x86-64-and-aarch64) and [RPX](#rpx-output)
+[dynamic linking](#dynamic-elf-linking) and [RPX](#rpx-output)
 for format-specific limits.
 
 ### Link inputs and symbols
@@ -1357,7 +1357,8 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-o FILE`, `--output=FILE`, `-o NAME=FILE` | Name the result (default `a.out`). Repeat for named images, output blocks or link scopes. An output script without an image layout requires named outputs. |
 | `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
-| `-shared`, `--shared` | Write an x86-64 or AArch64 ELF shared library from PIC objects. |
+| `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
+| `-shared`, `--shared` | Write an x86-64, ARM or AArch64 ELF shared library from PIC objects. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `nro`, `dol` or `rpx`. |
@@ -1406,7 +1407,7 @@ automatically.
 | `--copy-dt-needed-entries`, `--no-copy-dt-needed-entries` | Allow following shared inputs to supply regular-object symbols through their dependencies. Record indirect providers of strong references in `DT_NEEDED`. The default searches direct shared inputs for regular-object symbols. |
 | `--allow-shlib-undefined`, `--no-allow-shlib-undefined` | Allow or diagnose unresolved strong references from input shared libraries. Shared outputs allow them by default. Executables diagnose them. |
 | `-soname NAME`, `--soname=NAME`, `-h NAME` | Set `DT_SONAME`. |
-| `--version-script=FILE` | Set symbol versions and visibility. See [version scripts](#dynamic-linking-on-x86-64-and-aarch64). |
+| `--version-script=FILE` | Set symbol versions and visibility. See [version scripts](#dynamic-elf-linking). |
 | `--dynamic-linker=PATH`, `-dynamic-linker PATH`, `--no-dynamic-linker` | Set or omit the interpreter. Defaults are `/lib64/ld-linux-x86-64.so.2` and `/lib/ld-linux-aarch64.so.1`. |
 | `-rpath PATH`, `--rpath=PATH` | Append colon-separated directories for run time and link-time search for indirect libraries. Repeatable. |
 | `-rpath-link PATH`, `--rpath-link=PATH` | Search these directories first for indirect libraries at link time. Repeatable, colon-separated. |
@@ -2010,9 +2011,9 @@ relative relocations may also target read-only sections and the dynamic
 table advertises text relocations. `-z text` restores the default. The
 linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
-`PT_PHDR` when a load segment maps the header table. AArch64, PowerPC and x86-64 objects link this way.
+`PT_PHDR` when a load segment maps the header table. ARM, AArch64, PowerPC and x86-64 objects link this way.
 
-### Dynamic linking on x86-64 and AArch64
+### Dynamic ELF linking
 
 In a version script, `global:` and `local:` match link names by wildcard
 or quoted literal. Use named version nodes with optional inheritance
@@ -2221,12 +2222,23 @@ loads read a thread pointer offset from the GOT. For debugger locations,
 
 ### ARM
 
-`ld` links static executables and merges `.ARM.attributes`, also with `-r`.
+`ld` links static and dynamic executables and shared objects. The
+default dynamic linker is `/lib/ld-linux-armhf.so.3` for hard-float
+objects and `/lib/ld-linux.so.3` otherwise. Static PIE and dynamic ARM
+images use REL relocations with addends in the relocated words. The
+dynamic linker applies `R_ARM_RELATIVE`, `ABS32`, `GLOB_DAT`, `COPY`
+and `JUMP_SLOT`. A32 and Thumb callers share A32 PLT entries.
+
+`ld` merges `.ARM.attributes`, also with `-r`.
 Objects that pass floating arguments in different ways are an error. The
 relocations include `R_ARM_ABS32`, `REL32`, `PREL31`, `CALL`, `JUMP24`,
 `MOVW_ABS_NC`, `MOVT_ABS` and the PC-relative forms of the last two.
 `TARGET1` is absolute, `TARGET2` PC-relative as in GNU ld for bare metal.
-`BASE_PREL` and `GOT_BREL` reach a static GOT. `V4BX` leaves `bx` as it is.
+`BASE_PREL`, `GOTOFF32`, `GOT_PREL` and `GOT_BREL` address the GOT.
+`TLS_LE32` and `TLS_IE32` use the thread pointer. `TLS_GOTDESC`
+and `TLS_CALL` or `THM_TLS_CALL` select TLS descriptors. For definitions
+in the executable, the linker replaces descriptor calls with no-ops
+and supplies the thread-pointer offset directly. `V4BX` leaves `bx` as it is.
 
 Thumb code can use `R_ARM_THM_CALL`, `THM_JUMP24`, `THM_JUMP19`,
 `THM_JUMP11`, `THM_JUMP8`, `THM_MOVW_ABS_NC`, `THM_MOVT_ABS` and the

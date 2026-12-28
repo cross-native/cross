@@ -47,7 +47,7 @@ struct SharedObject {
 
 [[nodiscard]] std::optional<SharedObject> read_shared_object(
     std::span<const std::uint8_t> bytes, const std::string& path,
-    std::string name, std::uint16_t machine, Diagnostics& diagnostics);
+    std::string name, const assembler::ObjectInfo& format, Diagnostics& diagnostics);
 
 enum class ElfRead { Relocatable, Any, Symbols };
 

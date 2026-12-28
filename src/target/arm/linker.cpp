@@ -32,7 +32,7 @@ bool thumb_branch(unsigned type) {
     return type == ThumbCall || type == ThumbJump24 || type == ThumbJump19 || narrow_jump(type);
 }
 bool got_entry(unsigned type) {
-    return type == GotBrel || type == GotPrel;
+    return type == GotBrel || type == GotPrel || type == TlsIe;
 }
 unsigned width(unsigned type) {
     return type == Abs8 ? 1 : type == Abs16 || narrow_jump(type) ? 2 : 4;
@@ -298,14 +298,15 @@ struct Stub : linker::ThunkSection {
         if (veneers.empty()) thumb_skip = ends_in_thumb(*after);
         veneers.push_back({&caller, rel, 0});
     }
-    std::size_t layout(std::uint64_t base, bool thumb2) {
+    std::size_t layout(std::uint64_t base, bool thumb2, bool pic) {
         // Start the skip immediately after Thumb code. Zero alignment
         // fill would execute as MOVS and change the flags on fallthrough.
         if (thumb_skip) section->alignment = 2;
         std::size_t size = 0;
         skips.clear();
         for (auto& veneer : veneers) {
-            const unsigned bytes = thumb_branch(veneer.relocation.type) ? (thumb2 ? 8 : 16) : 12;
+            const unsigned bytes = thumb_branch(veneer.relocation.type) ?
+                (pic ? 20 : thumb2 ? 8 : 16) : pic ? 16 : 12;
             // A narrow B skips at most 2046 bytes. Chain skips in large groups.
             if (skips.empty() || (thumb_skip && size + bytes - skips.back().start > 2048)) {
                 const auto width = (base + size) & 2 ? 2U : 4U;
@@ -333,6 +334,22 @@ public:
     std::uint32_t output_flags() const override { return eabi5 | (partial_ ? 0 : hard_ ? 0x400 : 0x200); }
     std::uint64_t map_address(std::uint64_t address, std::uint8_t type) const override {
         return type == elf::stt_func ? address & ~std::uint64_t{1} : address;
+    }
+    std::uint32_t relative_relocation() const override { return Relative; }
+    std::size_t relative_relocations(std::span<InputSection* const> sections,
+                                     const linker::ContextFactory& context) const override {
+        std::size_t count = 0;
+        for (auto* section : sections) {
+            if (!section->alloc() || section->nobits() || section->relocations.empty() ||
+                (section->output && section->output->nobits())) continue;
+            auto view = context(*section);
+            for (const auto& rel : section->relocations)
+                if ((rel.type == Abs32 || rel.type == Abs32NoI || rel.type == Target1) &&
+                    moves(view->symbol(rel.symbol.value))) ++count;
+        }
+        for (const auto& [key, slot] : slots_)
+            if (!key.second && moves(context(*slot.input)->symbol(slot.index))) ++count;
+        return count;
     }
     std::uint32_t absolute_relocation() const override { return Abs32; }
     std::uint64_t page_size() const override { return 4096; }
@@ -376,11 +393,11 @@ public:
                     ++guard;
                 }
                 if (!skip || thumb != stub->thumb_skip) result.push_back({thumb ? "$t" : "$a", stub->section, offset});
-                if (thumb && !thumb2_) {
+                if (thumb && (!thumb2_ || pic_)) {
                     offset += 4;
                     result.push_back({"$a", stub->section, offset});
                 }
-                result.push_back({"$d", stub->section, offset + (thumb && thumb2_ ? 4 : 8)});
+                result.push_back({"$d", stub->section, offset + (pic_ ? 12 : thumb && thumb2_ ? 4 : 8)});
             }
         }
         return result;
@@ -404,15 +421,32 @@ public:
     }
 
 private:
+    static bool moves(const linker::SymbolValue& value) {
+        return !value.undefined && !value.absolute && !value.removed;
+    }
+    static std::uint32_t tp_offset(const RelocationContext& view, const linker::SymbolValue& value,
+                                    std::uint64_t offset) {
+        // Undefined weak references left to the static linker have no
+        // module or TLS block. Leave the optional slot zero as in LLD.
+        if (value.undefined) return 0;
+        const auto base = view.tls_base();
+        if (!base || !value.output || !(value.output->flags & elf::shf_tls)) {
+            view.error(offset, "ARM TLS relocation needs a thread-local definition");
+            return 0;
+        }
+        const auto align = std::max<std::uint64_t>(8, view.tls_alignment());
+        return static_cast<std::uint32_t>(value.value - (*base & -view.tls_alignment()) + align);
+    }
     struct Slot {
         InputSection* input;
         unsigned index;
         std::size_t offset;
     };
     InputSection* got_{};
-    std::map<Key, Slot> slots_;
+    std::map<std::pair<Key, bool>, Slot> slots_;
     linker::ThunkGroups<Stub> groups_;
     std::map<const InputSection*, const InputSection*> code_;
+    bool pic_{};
     bool hard_{}, partial_{true}, blx_{}, thumb2_{}, hints_{};
 };
 
@@ -471,7 +505,7 @@ std::vector<std::unique_ptr<InputSection>> ArmLinker::create_sections(std::span<
     std::vector<std::unique_ptr<InputSection>> result;
     for (auto* section : sections) {
         if (std::ranges::none_of(section->relocations,
-                                 [](auto& rel) { return got_entry(rel.type) || rel.type == BasePrel; }))
+                                 [](auto& rel) { return got_entry(rel.type) || rel.type == BasePrel || rel.type == GotOff; }))
             continue;
         auto got = std::make_unique<InputSection>();
         got->file = section->file;
@@ -492,13 +526,20 @@ void ArmLinker::size_sections(std::span<InputSection* const> sections) {
     for (auto* section : sections)
         for (auto& rel : section->relocations)
             if (got_entry(rel.type))
-                slots_.try_emplace(symbol_key(*section, rel), Slot{section, rel.symbol.value, 12 + slots_.size() * 4});
+                slots_.try_emplace(std::pair{symbol_key(*section, rel), rel.type == TlsIe},
+                                   Slot{section, rel.symbol.value, 12 + slots_.size() * 4});
     got_->size = 12 + slots_.size() * 4;
     got_->data.assign(got_->size, 0);
 }
 
 bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker::ContextFactory& context,
                            const linker::Insert& insert_section) {
+    if (!outputs.empty()) {
+        for (auto* out : outputs) if (!out->sections.empty()) {
+            pic_ = context(*out->sections.front())->position_independent();
+            break;
+        }
+    }
     if (groups_.stubs.empty()) {
         // Leave room for the veneers themselves, including on B<cond>.W.
         unsigned reach = 31U << 20;
@@ -529,15 +570,20 @@ bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker
             }
         }
     return groups_.place(context, insert_section, 4,
-                         [&](Stub& stub, std::uint64_t base) { return stub.layout(base, thumb2_); });
+                         [&](Stub& stub, std::uint64_t base) { return stub.layout(base, thumb2_, pic_); });
 }
 
 void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) {
     for (auto& [id, slot] : slots_) {
         auto sym = context(*slot.input)->symbol(slot.index);
+        if (id.second) {
+            write_word(std::span(got_->data).subspan(slot.offset, 4), tp_offset(*context(*slot.input), sym, 0));
+            continue;
+        }
         const auto pointer = static_cast<std::uint32_t>(sym.value);
         write_word(std::span(got_->data).subspan(slot.offset, 4), pointer);
         auto view = context(*got_);
+        if (view->position_independent() && moves(sym)) view->relative(slot.offset, pointer, "an ARM GOT entry");
         view->absolute(slot.offset, 4, sym, pointer);
         view->retain(slot.offset, 4, Abs32, sym, pointer);
     }
@@ -555,6 +601,19 @@ void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::Cont
             const auto symbol = context(*veneer.caller)->symbol(rel.symbol.value);
             const auto dest = destination(*veneer.caller, rel, static_cast<std::uint32_t>(symbol.value));
             const auto pointer = dest.address | unsigned(dest.thumb);
+            if (pic_) {
+                const auto start = veneer.offset + (thumb_branch(rel.type) ? 4 : 0);
+                if (thumb_branch(rel.type)) {
+                    write_word(data.first(4), 0x46c04778);
+                    data = data.subspan(4);
+                }
+                const auto place = context(*stub->section)->place(start);
+                write_word(data.first(4), 0xe59fc004); // ldr ip, [pc, #4]
+                write_word(data.subspan(4, 4), 0xe08fc00c); // add ip, pc, ip
+                write_word(data.subspan(8, 4), 0xe12fff1c); // bx ip
+                write_word(data.subspan(12, 4), static_cast<std::uint32_t>(pointer - place - 12));
+                continue;
+            }
             const auto literal = veneer.offset + (thumb_branch(rel.type) ? (thumb2_ ? 4 : 12) : 8);
             auto view = context(*stub->section);
             view->absolute(literal, 4, symbol, pointer);
@@ -634,6 +693,15 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
             if (!insert(type, delta, field, thumb2_)) error("ARM branch displacement out of range");
             continue;
         }
+        if (section.alloc() && context.position_independent() && moves(symbol)) {
+            if (type == Abs32 || type == Abs32NoI || type == Target1)
+                context.relative(rel.offset, type == Abs32NoI ? sa : sa | t, "an ARM pointer");
+            if (type == Movw || type == Movt || type == ThumbMovw || type == ThumbMovt ||
+                type == Abs8 || type == Abs16) {
+                error("absolute ARM relocation is not position independent");
+                continue;
+            }
+        }
         if (type == Abs32 || type == Abs32NoI || type == Target1)
             context.absolute(rel.offset, 4, symbol, type == Abs32NoI ? sa : sa | t);
         if (type == Abs32 || type == Abs32NoI || type == Target1 || type == Rel32 || type == Rel32NoI ||
@@ -683,18 +751,33 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
         case ThumbPc12:
             value = static_cast<std::int32_t>(sa - (p & ~3U));
             break;
+        case TlsCall: case ThumbTlsCall:
+            // A static descriptor resolves to a constant TP offset.
+            write_word(field, type == TlsCall ? 0xe1a00000U : 0x46c046c0U);
+            continue;
+        case TlsGotDesc:
+        case TlsLe:
+            value = tp_offset(context, symbol, rel.offset) + (type == TlsLe ? a : 0);
+            break;
+        case TlsLdo:
+            value = static_cast<std::uint32_t>(sa - context.tls_base().value_or(0));
+            break;
+        case GotOff:
+            value = static_cast<std::uint32_t>((sa | t) - context.merged(*got_, 0));
+            break;
         case BasePrel:
             value = static_cast<std::uint32_t>(context.merged(*got_, 0) + a - p);
             break;
         case GotBrel:
+        case TlsIe:
         case GotPrel: {
-            const auto it = slots_.find(symbol_key(section, rel));
+            const auto it = slots_.find({symbol_key(section, rel), type == TlsIe});
             if (it == slots_.end()) {
                 error("missing ARM GOT entry");
                 continue;
             }
             value = static_cast<std::uint32_t>(it->second.offset + a +
-                                               (type == GotPrel ? context.merged(*got_, 0) - p : 0));
+                                               (type != GotBrel ? context.merged(*got_, 0) - p : 0));
             break;
         }
         default:

@@ -102,6 +102,7 @@ void print_help() {
   -shared                write an x86-64 or AArch64 ELF shared library
   --dynamic-linker=PATH   select the dynamic executable's interpreter
   --no-dynamic-linker     omit the interpreter
+  -E, --export-dynamic    export executable definitions for dynamic lookup
   -soname NAME            set a shared library's recorded name
   --version-script=FILE   select exported symbols and assign versions
   -rpath PATH             append the runtime library search path
@@ -308,6 +309,8 @@ public:
                 options.allow_shlib_undefined = argument == "--allow-shlib-undefined";
             } else if (argument == "--enable-new-dtags" || argument == "--disable-new-dtags") {
                 options.new_dtags = argument == "--enable-new-dtags";
+            } else if (argument == "-E" || argument == "--export-dynamic" || argument == "--no-export-dynamic") {
+                options.export_dynamic = argument != "--no-export-dynamic";
             } else if (argument == "--no-dynamic-linker") {
                 options.interpreter = "";
             } else if ((value = take(argument, "--dynamic-linker", "-dynamic-linker"))) {

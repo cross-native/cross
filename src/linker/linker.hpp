@@ -532,6 +532,7 @@ struct Options {
     bool no_pie{};
     bool shared{};
     bool bind_now{};
+    bool export_dynamic{};
     bool new_dtags{true};
     std::optional<std::string> interpreter;
     std::vector<std::string> run_paths;

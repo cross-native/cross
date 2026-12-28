@@ -453,33 +453,39 @@ bool is_shared_object(std::span<const std::uint8_t> bytes) {
 }
 
 std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> bytes, const std::string& path,
-                                              std::string name, std::uint16_t machine, Diagnostics& diagnostics) {
+                                              std::string name, const assembler::ObjectInfo& format, Diagnostics& diagnostics) {
     constexpr auto sht_dynamic = 6u, sht_dynsym = 11u;
     constexpr auto sht_verdef = 0x6ffffffdu, sht_verneed = 0x6ffffffeu, sht_versym = 0x6fffffffu;
     const auto fail = [&](std::string_view message) -> std::optional<SharedObject> {
         diagnostics.command_error(path + ": " + std::string(message));
         return std::nullopt;
     };
-    const Reader in(bytes, false);
-    if (!in.contains(0, 64) || bytes[4] != 2 || bytes[5] != 1 || in.u16(18) != machine)
+    const bool wide = format.elf64;
+    const Reader in(bytes, format.big_endian);
+    if (!in.contains(0, wide ? 64 : 52) || bytes[4] != (wide ? 2 : 1) ||
+        bytes[5] != (format.big_endian ? 2 : 1) || in.u16(18) != format.machine)
         return fail("shared object is incompatible with the output");
-    const auto offset = in.u64(40);
-    const auto count = in.u16(60);
-    if (!offset || !count || in.u16(58) != 64 || !in.contains(offset, count * 64))
+    const unsigned word = wide ? 8 : 4;
+    const unsigned entry_size = wide ? 64 : 40;
+    const unsigned symbol_size = wide ? 24 : 16;
+    const auto pointer = [&](std::uint64_t at) { return wide ? in.u64(at) : in.u32(at); };
+    const auto offset = pointer(wide ? 40 : 32);
+    const auto count = in.u16(wide ? 60 : 48);
+    if (!offset || !count || in.u16(wide ? 58 : 46) != entry_size || !in.contains(offset, count * entry_size))
         return fail("invalid shared object section headers");
     std::vector<SectionHeader> sections;
     const SectionHeader *symbols = nullptr, *dynamic = nullptr, *versions = nullptr;
     const SectionHeader *definitions = nullptr, *requirements = nullptr;
     sections.reserve(count);
     for (std::uint64_t index = 0; index < count; ++index) {
-        const auto at = offset + index * 64;
+        const auto at = offset + index * entry_size;
         auto& section = sections.emplace_back();
         section.type = static_cast<std::uint32_t>(in.u32(at + 4));
-        section.offset = in.u64(at + 24);
-        section.size = in.u64(at + 32);
-        section.link = static_cast<std::uint32_t>(in.u32(at + 40));
-        section.alignment = in.u64(at + 48);
-        section.entry_size = in.u64(at + 56);
+        section.offset = pointer(at + (wide ? 24 : 16));
+        section.size = pointer(at + (wide ? 32 : 20));
+        section.link = static_cast<std::uint32_t>(in.u32(at + (wide ? 40 : 24)));
+        section.alignment = pointer(at + (wide ? 48 : 32));
+        section.entry_size = pointer(at + (wide ? 56 : 36));
         if (section.type != elf::sht_nobits && !in.contains(section.offset, section.size))
             return fail("invalid shared object section bounds");
         switch (section.type) {
@@ -494,27 +500,27 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
         return section.link < sections.size() && sections[section.link].type == elf::sht_strtab;
     };
     if (!symbols || !dynamic || !strings_for(*symbols) || !strings_for(*dynamic) ||
-        symbols->entry_size != 24 || symbols->size % 24 || dynamic->size % 16)
+        symbols->entry_size != symbol_size || symbols->size % symbol_size || dynamic->size % (2 * word))
         return fail("invalid shared object symbol or dynamic table");
     SharedObject result;
     result.name = std::move(name);
     result.path = path;
-    for (std::uint64_t at = dynamic->offset; at < dynamic->offset + dynamic->size; at += 16) {
-        const auto tag = in.u64(at);
+    for (std::uint64_t at = dynamic->offset; at < dynamic->offset + dynamic->size; at += 2 * word) {
+        const auto tag = pointer(at);
         if (tag == 0) break;
         if (tag == 14) { // DT_SONAME
-            result.name = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
+            result.name = string_at(bytes, sections[dynamic->link], pointer(at + word));
             if (result.name.empty()) return fail("invalid shared object SONAME");
         } else if (tag == 1) { // DT_NEEDED
-            auto needed = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
+            auto needed = string_at(bytes, sections[dynamic->link], pointer(at + word));
             if (needed.empty()) return fail("invalid shared object dependency name");
             result.needed.push_back(std::move(needed));
         } else if (tag == 15) { // DT_RPATH
-            result.rpath = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
+            result.rpath = string_at(bytes, sections[dynamic->link], pointer(at + word));
         } else if (tag == 29) { // DT_RUNPATH
-            result.runpath = string_at(bytes, sections[dynamic->link], in.u64(at + 8));
+            result.runpath = string_at(bytes, sections[dynamic->link], pointer(at + word));
         }
-        if (tag == 0x6ffffffb && (in.u64(at + 8) & 0x08000000))
+        if (tag == 0x6ffffffb && (pointer(at + word) & 0x08000000))
             return fail("cannot link a position-independent executable as a shared object");
     }
     std::map<unsigned, std::string> version_names;
@@ -564,19 +570,20 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
             at += next;
         }
     }
-    const auto entries = symbols->size / 24;
+    const auto entries = symbols->size / symbol_size;
     if (versions && versions->size != 2 * entries)
         return fail("invalid shared object symbol version table");
     for (std::uint64_t index = 1; index < entries; ++index) {
-        const auto at = symbols->offset + index * 24;
-        const auto binding = static_cast<std::uint8_t>(in.u8(at + 4) >> 4);
-        const auto type = static_cast<std::uint8_t>(in.u8(at + 4) & 15);
-        const auto visibility = static_cast<std::uint8_t>(in.u8(at + 5) & 3);
+        const auto at = symbols->offset + index * symbol_size;
+        const auto info = at + (wide ? 4 : 12);
+        const auto binding = static_cast<std::uint8_t>(in.u8(info) >> 4);
+        const auto type = static_cast<std::uint8_t>(in.u8(info) & 15);
+        const auto visibility = static_cast<std::uint8_t>(in.u8(info + 1) & 3);
         if ((binding != elf::stb_global && binding != elf::stb_weak && binding != 10) ||
             (visibility != elf::stv_default && visibility != elf::stv_protected)) continue;
         auto symbol = string_at(bytes, sections[symbols->link], in.u32(at));
         if (symbol.empty()) continue;
-        const auto shndx = in.u16(at + 6);
+        const auto shndx = in.u16(info + 2);
         const auto version = versions ? in.u16(versions->offset + index * 2) : 1;
         const auto version_index = static_cast<unsigned>(version & 0x7fff);
         if (!shndx) {
@@ -595,11 +602,11 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
             if (found == version_names.end()) continue;
             version_name = found->second;
         }
-        const auto value = in.u64(at + 8);
+        const auto value = pointer(at + word);
         auto alignment = shndx < sections.size() ? sections[shndx].alignment : 1;
         if (value) alignment = std::min(alignment, value & (0 - value));
         if (!alignment || (alignment & (alignment - 1))) alignment = 1;
-        result.definitions.push_back({std::move(symbol), std::move(version_name), in.u64(at + 16), alignment,
+        result.definitions.push_back({std::move(symbol), std::move(version_name), pointer(at + 2 * word), alignment,
                                       binding, type, visibility, (version & 0x8000) == 0});
     }
     return result;

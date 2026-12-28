@@ -97,20 +97,20 @@ void read_loader_paths(const Path& root, const Path& config, std::vector<Path>& 
 }
 
 std::optional<SharedObject> dependency_object(const Path& path, std::string_view name,
-                                              std::uint16_t machine, Diagnostics& diagnostics) {
+                                              const assembler::ObjectInfo& format, Diagnostics& diagnostics) {
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error)) return std::nullopt;
     std::ifstream input(path, std::ios::binary);
     std::array<std::uint8_t, 64> header{};
     if (!input.read(reinterpret_cast<char*>(header.data()), header.size()) ||
-        !is_shared_object(header) || header[4] != 2 || header[5] != 1 ||
-        (header[18] | (header[19] << 8)) != machine) return std::nullopt;
+        !is_shared_object(header) || header[4] != (format.elf64 ? 2 : 1) || header[5] != (format.big_endian ? 2 : 1) ||
+        (format.big_endian ? (header[18] << 8) | header[19] : header[18] | (header[19] << 8)) != format.machine) return std::nullopt;
     // The ELF signature, object class, and target already match. Report a
     // malformed candidate through the same reader as an explicit input.
     input.seekg(0);
     const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
                                          std::istreambuf_iterator<char>());
-    return read_shared_object(bytes, path.string(), std::string(name), machine, diagnostics);
+    return read_shared_object(bytes, path.string(), std::string(name), format, diagnostics);
 }
 
 std::string reference_key(const SharedObject::Reference& ref) {
@@ -177,7 +177,7 @@ bool Link::read_shared_dependencies() {
             }
             std::optional<SharedObject> found;
             const auto try_path = [&](const Path& path) {
-                found = dependency_object(path, name, object_.machine, diagnostics_);
+                found = dependency_object(path, name, object_, diagnostics_);
                 return found.has_value() || diagnostics_.errors();
             };
             if (const auto deferred = deferred_shared_paths_.find(name); deferred != deferred_shared_paths_.end())

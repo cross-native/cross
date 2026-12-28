@@ -297,7 +297,7 @@ private:
     };
     struct RuntimeSections {
         InputSection *interp{}, *plt{}, *got{}, *gotplt{}, *relplt{}, *copy{};
-        InputSection *versions{}, *definitions{}, *requirements{};
+        InputSection *versions{}, *definitions{}, *requirements{}, *tlsdesc{};
         std::uint32_t definition_count{}, requirement_count{};
     } runtime_;
     std::deque<SharedObject> shared_objects_;
