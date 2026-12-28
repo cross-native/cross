@@ -26265,17 +26265,24 @@ private:
                     // A reload preparing the address can separate the cast
                     // and store. It must leave the source register intact.
                     const auto store_index = static_cast<std::size_t>(&operation - block.instructions.data());
-                    if (narrow_stores && color && dead_input[store_index] && !operation.patch &&
+                    // A spilled truncation has an extra save between the
+                    // cast and address setup. Bypass both and the reload.
+                    const auto count = color ? 1U : 2U;
+                    if (narrow_stores && dead_input[store_index] && !operation.patch &&
                         target.kind == machine::RegisterKind::Virtual && target.mode == machine::i32 &&
-                        reads[target.id] == 1 &&
-                        address_start && code[address_start - 1].opcode == Opcode::Trunc) {
-                        const auto& cast = code[address_start - 1];
-                        if (!cast.patch && cast.defs.size() == 1 && cast.defs.front() == target &&
+                        reads[target.id] == 1 && address_start >= count) {
+                        const auto& cast = code[address_start - count];
+                        const auto& last = code[address_start - 1];
+                        if (cast.opcode == Opcode::Trunc && !cast.patch && cast.defs.size() == 1 &&
+                            last.defs.size() == 1 && last.defs.front() == target &&
+                            (color || (last.opcode == Opcode::SpillSave && !last.patch &&
+                             last.uses.size() == 1 && last.uses.front() == cast.defs.front())) &&
                             cast.uses.size() == 1 && cast.uses.front().mode == machine::i64 &&
                             std::holds_alternative<machine::RegisterOperand>(cast.operands.front())) {
                             const auto source = assigned(cast.uses.front());
                             const auto* view = source ? canonical_storage_view({source->id}) : nullptr;
-                            if (view && view->register_class == RegisterClass::integer && source->id != color->id &&
+                            if (view && view->register_class == RegisterClass::integer &&
+                                (!color || source->id != color->id) &&
                                 std::ranges::all_of(std::span(code).subspan(address_start), [&](const auto& op) {
                                     return op.opcode == Opcode::SpillRestore && op.defs.front().id != source->id;
                                 }) &&
@@ -26285,12 +26292,14 @@ private:
                                 use(value_at, machine::Register::physical_register({source->id}, machine::i32));
                                 if (elided.empty()) elided.resize(current_.virtual_registers.size());
                                 elided[target.id] = true;
-                                code.erase(code.begin() + static_cast<std::ptrdiff_t>(address_start - 1));
+                                if (!color) current_.stack_slots[homes[target.id]->value].elided = true;
+                                const auto end = code.begin() + static_cast<std::ptrdiff_t>(address_start);
+                                code.erase(end - count, end);
                             }
                         }
                     }
-                    if (!color) use(value_at,
-                        load_into(target, fixed_gpr(indexed ? "r10" : "rcx", target.mode)));
+                    if (!color && operation.uses[value_at] == target)
+                        use(value_at, load_into(target, fixed_gpr(indexed ? "r10" : "rcx", target.mode)));
                 }
                 code.push_back(std::move(operation));
             }

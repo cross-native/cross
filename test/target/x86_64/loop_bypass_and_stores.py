@@ -65,12 +65,21 @@ for flags, fold in (
         assert bool(copied_store(function(dump, name))) != fold, (abi, flags, name)
     assert copied_store(function(dump, "keep_low")), (abi, flags, "keep_low")
 
+# Keep the accumulator live through a store with too few registers
+# for a separate low word. The store must consume the accumulator.
+pressure = ["-O2", "-fno-unroll-loops", "-fcheck-machine-writes"]
+pressure += ["-ffixed-" + reg for reg in
+             ("r15", "r14", "r13", "r12", "rbx", "rbp", "r9", "r8", "rdi", "rsi")]
+pressured = function(machine_pass(store_src, pressure, "materialize-scalar-spills"), "update")
+assert "x86.scalar.indexed.store " in pressured and "x86.trunc " not in pressured, abi
+
 if not {"avx2", "bmi2", "fma"} <= set(Path("/proc/cpuinfo").read_text().split()):
     sys.exit(77)
 
 runner = layout_src.parents[2] / "support/native_entry.cpp"
 for source in (layout_src, store_src):
     for flags in (
+        *([pressure] if source == store_src else []),
         ["-O2"], ["-O3", "-fno-tree-loop-rotate"],
         ["-O3", "-fno-tree-loop-rotate", "-fno-cprop-registers", "-fno-peephole2"],
         ["-Os"], ["-Oz"],
