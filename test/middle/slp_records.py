@@ -30,6 +30,9 @@ off = compile_with("-fno-tree-slp-vectorize")
 if arch == "x86_64":
     assert "mulps" in body(on, "product") and "mulps" not in body(off, "product")
     assert "mulps" in body(compile_with("-fno-tree-loop-vectorize"), "product")
+    assert re.search(r"cmp\w*ps", body(on, "split_rows"))
+    assert body(on, "shared_rows").count("mulps") == 4
+    assert "unpck" in body(on, "columns") and "unpck" not in body(off, "columns")
     assert "addps" not in body(on, "ordered")
     row = body(on, "row_by_value")
     assert row.count("mulps") == 2 and "shuf" not in row and "unpck" not in row, row
@@ -54,6 +57,8 @@ if arch == "x86_64":
     assert wide.count("vmulps") == 1 and "%ymm" in wide, wide
 elif arch == "aarch64":
     assert re.search(r"fmul\s+v\d+\.4s", body(on, "product"))
+    assert re.search(r"fcm\w+\s+v\d+\.4s", body(on, "split_rows"))
+    assert re.search(r"(zip|trn)[12]", body(on, "columns"))
     assert "rev64" in body(on, "transpose_pair")
     matrix = body(on, "row_times_matrix")
     assert re.search(r"fmul\s+v\d+\.4s, v\d+\.4s, v\d+\.s\[3\]", matrix), matrix

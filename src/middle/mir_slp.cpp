@@ -258,6 +258,9 @@ struct Planner {
     }
 };
 
+bool barrier(const Planner& p, const ManagedValue& v);
+bool store_lane(const ManagedFunction& f, const hir::Module& m, const ManagedValue& v);
+
 struct Region {
     Planner& p;
     const ManagedBlock& block;
@@ -950,6 +953,365 @@ struct Region {
         }
     }
 
+    // Four column stores may have no arithmetic root. Look across them
+    // for four complete rows, each loaded on one edge and replaced by
+    // constants on the other. Keep each read in its original block.
+    bool transpose(std::span<const Group> columns) {
+        if (!p.f.labels.empty() || !p.versions.empty()) return false;
+        const auto equal = [&](ValueId a, ValueId b) {
+            return get(a).integer == get(b).integer && get(a).integer_high == get(b).integer_high;
+        };
+        struct Row {
+            Group fields, reads, fallback;
+            BlockId edge, other;
+        };
+        std::array<Row, 4> rows;
+        Set loaded;
+        int saving = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            auto& row = rows[i];
+            for (const auto& column : columns) {
+                auto id = get(column[i]).operands[1];
+                while (get(id).kind == K::Cast && get(id).cast == CastOperation::Reinterpret &&
+                       single(p.m, get(get(id).operands[0]).type))
+                    id = get(id).operands[0];
+                const auto& phi = get(id);
+                if (phi.kind != K::Phi || phi.incoming.size() != 2 || p.uses.uses(id).size() != 1 ||
+                    !single(p.m, phi.type)) return false;
+                auto a = phi.incoming[0], b = phi.incoming[1];
+                if (get(a.value).kind != K::PointerLoad) std::swap(a, b);
+                if (get(a.value).kind != K::PointerLoad || get(b.value).kind != K::ConstantFloating ||
+                    !single(p.m, get(a.value).type) || !single(p.m, get(b.value).type) ||
+                    p.uses.definition_block(a.value) != a.predecessor ||
+                    p.uses.uses(a.value).size() != 1 || !loaded.insert(a.value.value).second) return false;
+                if (!row.fields.empty() &&
+                    (row.edge != a.predecessor || row.other != b.predecessor ||
+                     p.uses.definition_block(row.fields[0]) != p.uses.definition_block(id))) return false;
+                row.fields.push_back(id);
+                row.reads.push_back(a.value);
+                row.fallback.push_back(b.value);
+                row.edge = a.predecessor;
+                row.other = b.predecessor;
+            }
+            if (!std::ranges::equal(row.fallback, rows[0].fallback, equal)) return false;
+            const auto& body = p.f.blocks[row.edge.value];
+            // Only read-only predecessors without another packing plan.
+            for (unsigned j = 0; j < body.values.size(); ++j) {
+                const auto id = body.values[j];
+                if (p.before.contains(id.value) || p.removed.contains(id.value) ||
+                    barrier(p, get(id)) || get(id).kind == K::PointerStore) return false;
+                p.pos[id.value] = j;
+            }
+            for (unsigned j = 1; j < 4; ++j)
+                if (!adjacent(row.reads[0], row.reads[j], j) ||
+                    position(row.reads[j]) <= position(row.reads[j - 1])) return false;
+            const auto read = p.memory(row.reads[0], 4, false);
+            const auto write = p.memory(columns[i][0], 4, true);
+            if (!read || !write) return false;
+            saving += int(p.memory(row.reads[0], 1, false, 4)) - int(read) +
+                      int(p.memory(columns[i][0], 1, true, 4)) - int(write);
+        }
+
+        // Interleave lanes, then interleave pairs. Ask for each actual
+        // permutation, including its issue price, before changing the IR.
+        constexpr std::array<LaneMask, 4> masks{{
+            {0, 4, 1, 5}, {2, 6, 3, 7}, {0, 1, 4, 5}, {2, 3, 6, 7}}};
+        const auto query = [&](unsigned n) { return LanePermutation{32, true, {masks[n].data(), 4}}; };
+        for (unsigned i = 0; i < masks.size(); ++i) {
+            const auto recipe = p.target.lane_permutation(query(i));
+            if (!recipe) return false;
+            saving -= 2 * int(recipe->issue);
+        }
+        const auto& defaults = rows[0].fallback;
+        const auto broadcast = p.work(Op::BroadcastFloat, 128), insert = p.work(Op::InsertFloat, 128);
+        if (!broadcast || !insert) return false;
+        saving -= int(broadcast);
+        for (auto id : defaults) {
+            if (!equal(id, defaults.front())) saving -= int(insert);
+        }
+        // The same incoming value cannot coalesce with several live
+        // destinations. Price those extra edge copies at half frequency
+        // for each two-way join.
+        for (unsigned i = 1; i < 4; ++i)
+            for (unsigned j = 0; j < i; ++j)
+                if (defaults[j] == defaults[i]) {
+                    saving += int(rows.size() / 2);
+                    break;
+                }
+        if (saving <= 0) return false;
+
+        const auto& entry = p.f.blocks[p.f.entry.value];
+        auto place = std::ranges::find_if(entry.values, [&](ValueId id) {
+            return get(id).kind != K::Parameter && get(id).kind != K::Phi;
+        });
+        if (place == entry.values.end()) return false;
+        const auto lane = *p.m.builtin(BuiltinType::F32);
+        const auto type = p.m.vector_of(lane, 4);
+        const auto constant = [&](unsigned i) {
+            auto c = get(defaults[i]);
+            c.type = lane;
+            return p.append(*place, std::move(c));
+        };
+        auto fallback = p.emit(*place, K::Splat, type, {constant(0)});
+        for (unsigned i = 1; i < 4; ++i)
+            if (!equal(defaults[i], defaults[0]))
+                fallback = p.emit(*place, K::InsertElement, type, {fallback, p.lane(*place, i), constant(i)});
+        Group wide;
+        for (const auto& row : rows) {
+            const auto input = Region{p, p.f.blocks[row.edge.value], 0}.load(row.reads, type, false);
+            auto phi = get(row.fields[0]);
+            phi.type = type;
+            for (auto& e : phi.incoming) e.value = e.predecessor == row.edge ? input : fallback;
+            wide.push_back(p.append(row.fields[0], std::move(phi)));
+        }
+        const auto at = columns.front().front();
+        const auto pair = [&](unsigned mask, ValueId a, ValueId b) {
+            return permute_lanes(p.f, p.target, query(mask), std::array{a, b}, [&](ManagedValue v) {
+                v.location = get(at).location;
+                v.inline_site = get(at).inline_site;
+                return p.append(at, std::move(v));
+            });
+        };
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto a = pair(i, wide[0], wide[1]), b = pair(i, wide[2], wide[3]);
+            for (unsigned j = 0; j < 2; ++j)
+                store_group(columns[2 * i + j], pair(2 + j, a, b));
+        }
+        return true;
+    }
+
+    void store_group(const Group& ids, ValueId value) {
+        auto& store = p.f.values[ids.back().value];
+        store.operands = {get(ids.front()).operands[0], value};
+        widen(store, get(ids.front()).memory_alignment);
+        for (auto id : ids) if (id != ids.back()) p.removed.insert(id.value);
+    }
+
+    // Several rows can use the same intermediate results. Costing one
+    // store at a time would keep those results (and their inputs) alive
+    // in scalar form for all the other stores. Try one closed graph first.
+    // Schedule each operation at its last lane, not at the final store.
+    bool together(Shape shape) {
+        const unsigned lanes = shape.lanes, bits = shape.bits;
+        if (p.options.floating_environment.traps || shape.low_pair()) return false;
+        std::vector<Group> roots;
+        Group run;
+        for (unsigned i = 0; i < block.values.size(); ++i) {
+            const auto id = block.values[i];
+            p.pos[id.value] = i;
+            if (get(id).kind != K::PointerStore) continue;
+            if (!store_lane(p.f, p.m, get(id))) {
+                run.clear();
+                continue;
+            }
+            if (!run.empty() && !adjacent(run.back(), id, 1)) run.clear();
+            run.push_back(id);
+            if (run.size() == lanes) {
+                roots.push_back(std::move(run));
+                run.clear();
+            }
+        }
+        if (roots.size() < 2) return false;
+
+        // A packed value may live across a call or a lifetime marker,
+        // but no group may move one of its lanes across that boundary.
+        std::vector<unsigned> boundaries;
+        unsigned segment = 0;
+        for (auto id : block.values) {
+            if (barrier(p, get(id))) ++segment;
+            boundaries.push_back(segment);
+        }
+        const auto legal = [&](const Group& ids, bool store) {
+            for (unsigned i = 1; i < lanes; ++i)
+                if (position(ids[i - 1]) >= position(ids[i]) || !adjacent(ids[0], ids[i], i))
+                    return false;
+            return boundaries[position(ids.front())] == boundaries[position(ids.back())] &&
+                   movable(ids, store);
+        };
+        int saving = 0;
+        Set covered, casts;
+        for (const auto& output : roots) {
+            if (!legal(output, true)) return false;
+            const auto cost = p.memory(output.front(), lanes, true);
+            if (!cost) return false;
+            saving += int(p.memory(output.front(), 1, true, lanes)) - int(cost);
+            // Check subsequent loads against the entire store movement,
+            // even if both moves on their own would have been legal.
+            remember(output, true);
+            for (auto id : output) covered.insert(id.value);
+        }
+
+        if (lanes == 4)
+            for (std::size_t i = 0; i + 4 <= roots.size(); ++i)
+                if (transpose(std::span(roots).subspan(i, 4))) return true;
+
+        struct Pack {
+            Group ids;
+            K kind;
+            ValueId at;
+            std::vector<unsigned> inputs{};
+            bool mask{}, pairs{};
+        };
+        constexpr std::array<std::uint8_t, 4> halves{0, 1, 4, 5};
+        const LanePermutation join{32, true, halves};
+        std::map<Group, unsigned, Order> index;
+        std::vector<Pack> packs;
+        bool shared = false;
+        const auto build = [&](auto& self, Group ids, ValueId use, bool mask, unsigned depth)
+                -> std::optional<unsigned> {
+            if (depth >= 128) return {};
+            for (auto& id : ids) {
+                while (local(id) && get(id).kind == K::Cast && get(id).cast == CastOperation::Reinterpret &&
+                       single(p.m, get(id).type) && single(p.m, get(get(id).operands[0]).type)) {
+                    covered.insert(id.value);
+                    casts.insert(id.value);
+                    id = get(id).operands[0];
+                }
+                if (single(p.m, get(id).type) == mask ||
+                    (local(id) && position(id) >= position(use))) return {};
+            }
+            const bool same = std::ranges::all_of(ids, [&](ValueId id) { return id == ids.front(); });
+            if (auto it = index.find(ids); it != index.end()) {
+                auto& pack = packs[it->second];
+                if (pack.kind == K::Splat && position(use) < position(pack.at)) pack.at = use;
+                shared |= !same;
+                return it->second;
+            }
+            const auto first = ids.front();
+            const auto& v = get(first);
+            const bool match = !same && local(first) && std::ranges::all_of(ids, [&](ValueId id) {
+                return local(id) && get(id).kind == v.kind && get(id).binary == v.binary &&
+                    plain(get(id)) && boundaries[position(id)] == boundaries[position(first)];
+            });
+            Pack pack{ids, K::Splat, use};
+            if (match && ((v.kind == K::Binary &&
+                           (mask ? is_comparison(v.binary) : arithmetic(v.binary).has_value())) ||
+                          (!mask && v.kind == K::Select))) {
+                const auto op = mask ? Op::Compare : v.kind == K::Select ? Op::Select : *arithmetic(v.binary);
+                const auto cost = p.work(op, bits);
+                if (!cost) return {};
+                saving += int(lanes * std::max(1U, p.work(op, 32))) - int(cost);
+                pack.kind = v.kind;
+                pack.at = *std::ranges::max_element(ids, {}, [&](ValueId id) { return position(id); });
+                pack.mask = mask;
+                for (unsigned side = 0; side < v.operands.size(); ++side) {
+                    Group input;
+                    for (auto id : ids) input.push_back(get(id).operands[side]);
+                    auto child = self(self, std::move(input), pack.at, v.kind == K::Select && !side, depth + 1);
+                    if (!child) return {};
+                    pack.inputs.push_back(*child);
+                }
+            } else if (mask) {
+                return {};
+            } else if (match && v.kind == K::PointerLoad && legal(ids, false)) {
+                const auto cost = p.memory(first, lanes, false);
+                if (!cost) return {};
+                saving += int(p.memory(first, 1, false, lanes)) - int(cost);
+                pack.kind = K::PointerLoad;
+                pack.at = first;
+            } else {
+                const auto splat = p.work(Op::BroadcastFloat, bits), insert = p.work(Op::InsertFloat, bits);
+                if (!splat || (!same && !insert)) return {};
+                auto cost = splat + (same ? 0 : (lanes - 1) * insert);
+                // Two low pairs and one shuffle can be cheaper than
+                // inserting three independent scalar arguments in turn.
+                if (!same && lanes == 4) {
+                    const auto pair = p.work(Op::JoinFloatPair, bits);
+                    const auto merge = p.target.lane_permutation(join);
+                    if (pair && merge && 2 * pair + merge->issue < cost) {
+                        pack.pairs = true;
+                        cost = 2 * pair + merge->issue;
+                    }
+                }
+                saving -= int(cost);
+            }
+            if (pack.kind != K::Splat)
+                for (auto id : ids) if (!covered.insert(id.value).second) return {};
+            const auto result = static_cast<unsigned>(packs.size());
+            index.emplace(ids, result);
+            packs.push_back(std::move(pack));
+            return result;
+        };
+        std::vector<unsigned> outputs;
+        for (const auto& root : roots) {
+            Group data;
+            for (auto id : root) data.push_back(get(id).operands[1]);
+            auto value = build(build, std::move(data), root.back(), false, 0);
+            if (!value) return false;
+            outputs.push_back(*value);
+        }
+        if (!shared || saving <= 0) return false;
+        const auto outside = [&](ValueId id) {
+            return std::ranges::any_of(p.uses.uses(id), [&](const ValueUse& use) {
+                return !use.user || !covered.contains(use.user->value);
+            });
+        };
+        // A qualifier conversion can also feed a scalar consumer.
+        // Follow retained paths back to the producer we must charge.
+        for (auto id : casts) {
+            if (!outside({id})) continue;
+            while (casts.contains(id) && covered.erase(id))
+                id = get({id}).operands.front().value;
+        }
+        Set extracts;
+        for (const auto& pack : packs) {
+            for (auto id : pack.ids) {
+                if (pack.kind == K::Splat) {
+                    if (covered.contains(id.value)) return false;
+                } else if (outside(id)) {
+                    if (pack.mask || std::ranges::any_of(p.uses.uses(id), [&](const ValueUse& use) {
+                            return use.user && local(*use.user) && !covered.contains(use.user->value) &&
+                                   position(*use.user) < position(pack.at);
+                        })) return false;
+                    const auto cost = p.work(Op::ExtractFloat, bits);
+                    if (!cost) return false;
+                    saving -= int(cost);
+                    extracts.insert(id.value);
+                }
+            }
+        }
+        if (saving <= 0) return false;
+
+        const auto type = p.m.vector_of(*p.m.builtin(BuiltinType::F32), lanes);
+        const auto mask = p.m.vector_of(*p.m.builtin(BuiltinType::I32), lanes);
+        Group values;
+        for (const auto& pack : packs) {
+            const auto& ids = pack.ids;
+            const auto at = pack.at;
+            ValueId result;
+            if (pack.kind == K::PointerLoad) {
+                result = load(ids, type, false);
+            } else if (pack.pairs) {
+                const auto pair = [&](unsigned i) {
+                    const auto low = p.emit(at, K::RecordFloatPair, *p.m.builtin(BuiltinType::F64),
+                                            {ids[i], ids[i + 1]});
+                    return p.emit(at, K::Cast, type, {low});
+                };
+                result = permute_lanes(p.f, p.target, join, std::array{pair(0), pair(2)}, [&](ManagedValue v) {
+                    v.location = get(at).location;
+                    v.inline_site = get(at).inline_site;
+                    return p.append(at, std::move(v));
+                });
+            } else if (pack.kind == K::Splat) {
+                result = p.emit(at, K::Splat, type, {ids.front()});
+                for (unsigned i = 1; i < lanes; ++i)
+                    if (ids[i] != ids.front())
+                        result = p.emit(at, K::InsertElement, type, {result, p.lane(at, i), ids[i]});
+            } else {
+                Group inputs;
+                for (auto input : pack.inputs) inputs.push_back(values[input]);
+                result = p.emit(at, pack.kind, pack.mask ? mask : type, std::move(inputs));
+                p.f.values[result.value].binary = get(ids.front()).binary;
+                for (unsigned i = 0; i < lanes; ++i)
+                    if (extracts.contains(ids[i].value))
+                        p.replacements.add(ids[i], p.extract(at, result, i, ids[i]));
+            }
+            values.push_back(result);
+        }
+        for (unsigned i = 0; i < roots.size(); ++i) store_group(roots[i], values[outputs[i]]);
+        return true;
+    }
+
     bool choose(const std::vector<Seed>& seeds) {
         std::vector<Proposal> plans;
         for (const auto& seed : seeds) plans.push_back(Builder{*this, seed}.propose());
@@ -1182,6 +1544,12 @@ bool pack_records(ManagedFunction& f, hir::Module& m, const Subtarget& target,
             }
         }
         auto& p = *planner;
+        if (writes >= 8 && std::ranges::any_of(shapes, [&](Shape shape) {
+                return shape.lanes == 4 && Region{p, block, 0}.together(shape);
+            })) {
+            changed = true;
+            continue;
+        }
         Group run, exits;
         std::vector<std::pair<ValueId, ValueId>> terms;
         std::vector<Seed> seeds;

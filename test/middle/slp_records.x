@@ -123,6 +123,63 @@ struct triple { f32 x, y, z; };
     *d = (struct rows){ r.g, r.c, r.f, r.a, r.h, r.d, r.b, r.e };
 }
 
+// Both outputs use the same comparison and products. Preserve NaNs,
+// the sign of a selected zero, and the scalar user of one lane.
+[[noinline]] global f32 split_rows(struct row *high, struct row *low,
+                                   const struct row *source, const struct row *scale) {
+    struct row a = *source, b = *scale;
+    f32 x = a.x * b.x, y = a.y * b.y, z = a.z * b.z, w = a.w * b.w;
+    *high = (struct row){ x >= b.x ? x : b.x, y >= b.y ? y : b.y,
+                         z >= b.z ? z : b.z, w >= b.w ? w : b.w };
+    *low = (struct row){ x >= b.x ? b.x : x, y >= b.y ? b.y : y,
+                        z >= b.z ? b.z : z, w >= b.w ? b.w : w };
+    return z;
+}
+
+// Adjacent load and store groups can each appear movable on their
+// own. Moving both would reverse the dependence at p[0].
+[[noinline]] global void crossed(f32 *p, f32 *q, f32 *out_) {
+    f32 x = q[0], y = q[1], z = q[2], w = q[3];
+    p[0] = x + y;
+    f32 a = q[4];
+    p[1] = y + z;
+    f32 b = q[5];
+    p[2] = z + w;
+    f32 c = q[6];
+    p[3] = w + x;
+    f32 d = q[7];
+    out_[0] = a * a;
+    out_[1] = b * b;
+    out_[2] = c * c;
+    out_[3] = d * d;
+}
+
+// Some rows have no backing storage. Widen the reads only on the
+// incoming edges where all four original reads executed.
+[[noinline]] global void columns(struct row *dst, const struct row *a, const struct row *b,
+                                 const struct row *c, const struct row *d) {
+    struct row unit = { 0, 0, 1, 0 };
+    struct row i = a ? *a : unit;
+    struct row j = b ? *b : unit;
+    struct row k = c ? *c : unit;
+    struct row l = d ? *d : unit;
+    dst[0] = (struct row){ i.x, j.x, k.x, l.x };
+    dst[1] = (struct row){ i.y, j.y, k.y, l.y };
+    dst[2] = (struct row){ i.z, j.z, k.z, l.z };
+    dst[3] = (struct row){ i.w, j.w, k.w, l.w };
+}
+
+// Four independent scalar arguments form the leaves of two rows.
+struct pair_rows { struct row a, b; };
+
+[[noinline]] global struct pair_rows shared_rows(struct pair_rows u, struct pair_rows v) {
+    struct row a = { u.a.x * v.a.x + u.b.x * v.b.x, u.a.y * v.a.y + u.b.y * v.b.y,
+                     u.a.z * v.a.z + u.b.z * v.b.z, u.a.w * v.a.w + u.b.w * v.b.w };
+    struct row b = { u.a.x * v.b.x - u.b.x * v.a.x, u.a.y * v.b.y - u.b.y * v.a.y,
+                     u.a.z * v.b.z - u.b.z * v.a.z, u.a.w * v.b.w - u.b.w * v.a.w };
+    return (struct pair_rows){ a, b };
+}
+
 global i32 test_entry() {
     struct row a = { 1, 2, 3, 4 }, b = { 4, 5, 6, 7 };
     product(&a, &a, &b);
@@ -179,6 +236,39 @@ global i32 test_entry() {
     shuffle_rows(&wide, &wide);
     if (wide.a != -4 || wide.b != -12 || wide.c != -6 || wide.d != -16 ||
         wide.e != -2 || wide.f != -10 || wide.g != -14 || wide.h != -8) return 23;
+    union bits { f32 f; u32 u; };
+    union bits nan_value;
+    nan_value.u = 0x7fc00001;
+    struct row hi = { 2, -1, 4, nan_value.f }, lo = { 3, 0, -2, 5 };
+    if (split_rows(&hi, &lo, &hi, &lo) != -8) return 24;
+    union bits zero;
+    zero.f = hi.y;
+    if (hi.x != 6 || zero.u != 0x80000000 || hi.z != -2 || hi.w != 5) return 25;
+    if (lo.x != 3 || lo.y != 0 || lo.z != -8 || lo.w == lo.w) return 26;
+    f32 data[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    crossed(data + 4, data, output);
+    if (output[0] != 9 || output[1] != 25 || output[2] != 49 || output[3] != 25) return 27;
+    struct row grid[4] = { { 2, 3, 4, 5 }, { 6, 7, 8, 9 }, { 10, 11, 12, 13 }, { 14, 15, 16, 17 } };
+    columns(grid, &grid[1], 0, &grid[3], 0);
+    if (grid[0].x != 6 || grid[0].y != 0 || grid[0].z != 14 || grid[0].w != 0) return 28;
+    if (grid[2].x != 8 || grid[2].y != 1 || grid[2].z != 16 || grid[2].w != 1) return 29;
+    if (grid[1].z != 15 || grid[3].x != 9 || grid[3].z != 17 || grid[3].w != 0) return 30;
+    const struct row source[4] = { { 2, 3, 4, 5 }, { 6, 7, 8, 9 }, { 10, 11, 12, 13 }, { 14, 15, 16, 17 } };
+    for (u32 mask = 0; mask < 16; ++mask) {
+        columns(grid, mask & 1 ? source : 0, mask & 2 ? source + 1 : 0,
+                mask & 4 ? source + 2 : 0, mask & 8 ? source + 3 : 0);
+        for (u32 i = 0; i < 4; ++i) {
+            f32 fallback = i == 2 ? 1.0f32 : 0.0f32;
+            if (grid[i].x != (mask & 1 ? (f32)(2 + i) : fallback)) return 31;
+            if (grid[i].y != (mask & 2 ? (f32)(6 + i) : fallback)) return 32;
+            if (grid[i].z != (mask & 4 ? (f32)(10 + i) : fallback)) return 33;
+            if (grid[i].w != (mask & 8 ? (f32)(14 + i) : fallback)) return 34;
+        }
+    }
+    struct pair_rows pair = shared_rows((struct pair_rows){ source[0], source[1] },
+                                        (struct pair_rows){ source[2], source[3] });
+    if (pair.a.x != 104 || pair.a.y != 138 || pair.a.z != 176 || pair.a.w != 218) return 35;
+    if (pair.b.x != -32 || pair.b.y != -32 || pair.b.z != -32 || pair.b.w != -32) return 36;
     return 0;
 }
 
