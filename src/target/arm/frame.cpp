@@ -116,6 +116,18 @@ bool frame(native::FunctionLowering& lowering) {
         outgoing = machine::place_frame_slots(f, spills, outgoing);
     }
     frame.local_size = machine::place_frame_slots(f, locals, outgoing);
+    // A large local array can put every spill beyond even the word
+    // displacement range. Give spills the short offsets first, keeping
+    // colour sharing and the original order within each group.
+    if (!t16 && frame.local_size > 4096) {
+        const auto spill = [&](auto id) { return f.stack_slots[id.value].kind == Kind::Spill; };
+        if (std::ranges::any_of(locals, [&](auto id) {
+                return spill(id) && *f.stack_slots[id.value].frame_offset > 4095;
+            })) {
+            std::stable_partition(locals.begin(), locals.end(), spill);
+            frame.local_size = machine::place_frame_slots(f, locals, outgoing);
+        }
+    }
     const auto padding = program.body_alignment - program.entry_alignment;
     program.target_stack_effects = padding != 0;
     const auto total = static_cast<std::uint64_t>(frame.local_size) + padding + 4 * saves.size() +

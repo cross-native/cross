@@ -54,6 +54,10 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             assert ".jump.table." in dispatch and dispatch.count("[r13") <= 2
             if level == "-O2":
                 assert "ldrcc r15,[r15," in dispatch
+            if level == "-Os":
+                check(target, cpu, source / "spills.x", level)
+                body = (work / "plain.s").read_text().split("\npressure:")[1].split(".size")[0]
+                assert "add r12,r13," not in body
             check(target, cpu, source / "operands.x", level)
             text = (work / "plain.s").read_text()
 
