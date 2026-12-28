@@ -91,6 +91,14 @@ static u32 element(in u32 k) {
     return i <= 200u16 ? table[(u16)(i + 99u16)] : 0u32;
 }
 
+// Rows based at different origins share a signed runtime index.
+[[noinline]] global i32 advance_row(u8 *outp, const u8 *inrow, i32 start, i32 stop) {
+    i32 i;
+    for (i = start; i < stop; ++i)
+        outp[i] = (u8)(inrow[i] + outp[i - start]);
+    return i;
+}
+
 global u32 test_entry() {
     for (u32 k = 0u32; k < 300u32; ++k) table[k] = k * 2654435761u32;
     for (u32 i = 0u32; i < 130u32; ++i) {
@@ -136,6 +144,14 @@ global u32 test_entry() {
     if (wrapping_pair_tail(table, 0xfffffffeu32, 0xffffffffu32) != element(0u32)) return 10u32;
     if (unrelated_guard(33u32, table + 1, 0xffffffffu32) != element(1u32) ||
         unrelated_guard(64u32, table + 1, 0xffffffffu32) != 0u32) return 12u32;
+    u8 row[6] = { 10, 20, 30, 40, 50, 60 };
+    u8 delta[6] = { 1, 2, 3, 4, 5, 6 };
+    if (advance_row(row, delta, 2, 6) != 6 || row[4] != 18 || row[5] != 30)
+        return 13u32;
+    if (advance_row(row + 2, delta + 2, -2, 2) != 2 || row[0] != 14 || row[3] != 34)
+        return 14u32;
+    if (advance_row(row, delta, -2147483647 - 1, -2147483647 - 1) != -2147483647 - 1)
+        return 15u32;
     return 0u32;
 }
 

@@ -30695,7 +30695,12 @@ bool reduce_affine_address_inductions(
         }
         std::unordered_set<std::uint32_t> bases;
         std::unordered_map<std::uint32_t, unsigned> extensions;
-        bool rebase = other.has_value();
+        // A forward scan starting at a runtime distance often reads
+        // both row[i] and row[i - distance]. Move the subtraction to
+        // the base once and let all rows use the same index. Without
+        // -fwrapv the signed difference is exact whenever it is used.
+        const bool lag = !other && step && step->step == 1 && !integer_constant(*start);
+        bool rebase = other.has_value() || lag;
         for (auto& view : views) {
             const auto& address = function.values[view.address.value];
             const auto base = address.operands[0];
@@ -30707,7 +30712,11 @@ bool reduce_affine_address_inductions(
             paid = std::max(paid, cost.value_or(0));
             if (!view.bias && source != id) {
                 const auto& sum = function.values[source.value];
-                if (sum.binary == BinaryOperation::Add && sum.operands[0] == id) view.bias = sum.operands[1];
+                if (lag) {
+                    if (sum.binary == BinaryOperation::Subtract && sum.operands[0] == id &&
+                        sum.operands[1] == *start) view.bias = *start;
+                    else rebase = false;
+                } else if (sum.binary == BinaryOperation::Add && sum.operands[0] == id) view.bias = sum.operands[1];
                 else if (sum.binary == BinaryOperation::Add && sum.operands[1] == id) view.bias = sum.operands[0];
                 else rebase = false;
             }
@@ -30739,18 +30748,21 @@ bool reduce_affine_address_inductions(
         // Rebasing eliminates the second update and each distinct bias
         // addition, but forms starts and a final live-out on entry.
         const auto wide_cost = setup.size() + !integer_constant(*start) + passes * extra;
-        const auto shared_cost = views.size() + 2 + (origin && !integer_constant(*origin));
+        const auto biased = static_cast<unsigned>(std::ranges::count_if(views,
+            [](const View& view) { return view.bias.has_value(); }));
+        const auto shared_cost = lag ? biased + 1U : views.size() + 2 + (origin && !integer_constant(*origin));
         const auto shared_gain = passes * (extensions.size() - extensions.contains(id.value));
-        const bool widen = paid >= 2 && passes * paid > wide_cost;
-        if (rebase && shared_cost >= shared_gain) rebase = false;
+        if (rebase && (shared_cost >= shared_gain || (lag && (!biased || !extensions.contains(id.value)))))
+            rebase = false;
+        const bool widen = paid >= 2 && (passes * paid > wide_cost || (rebase && lag));
         if (!rebase && (!widen || other)) return false;
         // The wide phi replaces one word phi. With rebasing each biased
         // stream needs a start, but the partner's update goes away.
-        if (rebase) {
-            extra = static_cast<unsigned>(std::ranges::count_if(views,
-                [](const View& view) { return view.bias.has_value(); })) - 1U;
-        }
-        if (!fits_calls(loop, extra, true)) return false;
+        if (rebase) extra = biased - other.has_value();
+        // A distance consumed by the entry address replaces the
+        // per-iteration difference. It need not survive a call made
+        // only by a different loop in the same outer region.
+        if (!fits_calls(loop, extra, !(rebase && lag))) return false;
 
         auto& header = function.blocks[loop.header.value].values;
         const auto emit = [&](ManagedValue value, BlockId block, std::optional<ValueId> before = {}) {
@@ -30793,6 +30805,19 @@ bool reduce_affine_address_inductions(
             lifted.emplace(id.value, index);
         }
         if (rebase) {
+            std::optional<ValueId> displacement;
+            if (lag) {
+                // Negate in pointer width, including a distance of INT_MIN.
+                ManagedValue zero;
+                zero.type = wide;
+                zero.location = phi.location;
+                make_integer_constant(zero, UInt128{});
+                auto negative = update;
+                negative.type = wide;
+                negative.binary = BinaryOperation::Subtract;
+                negative.operands = {emit(std::move(zero), loop.preheader), extend(*start)};
+                displacement = emit(std::move(negative), loop.preheader);
+            }
             for (const auto& view : views) {
                 if (view.bias) {
                     ManagedValue base;
@@ -30800,12 +30825,14 @@ bool reduce_affine_address_inductions(
                     base.operands = function.values[view.address.value].operands;
                     base.kind = ValueKind::IndexedAddress;
                     base.type = function.values[base.operands[0].value].type;
-                    base.operands[1] = extend(*view.bias);
+                    base.operands[1] = displacement ? *displacement : extend(*view.bias);
                     const auto start_address = emit(std::move(base), loop.preheader);
                     function.values[view.address.value].operands[0] = start_address;
                 }
                 function.values[view.address.value].operands[1] = lifted.at(id.value);
             }
+        }
+        if (rebase && other) {
             // The sum is exact on exit. Form it wide so speculating it
             // cannot overflow if execution stops before the last update.
             const auto initial = extend(*origin);
@@ -30818,7 +30845,7 @@ bool reduce_affine_address_inductions(
             low.location = phi.location;
             const auto result = emit(std::move(low), loop.preheader);
             replace_value_uses(function, *other, result);
-        } else {
+        } else if (!rebase) {
             for (std::size_t i = 1; i < terms.size(); ++i) {
                 const auto term = terms[i];
                 if (lifted.contains(term.value)) continue;
