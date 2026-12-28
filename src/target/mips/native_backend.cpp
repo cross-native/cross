@@ -13963,7 +13963,7 @@ private:
         // A narrower coalesced view can live across a call that clobbers
         // only the high bits of its register. After the whole register is
         // reloaded, define that view from the restored name as well.
-        std::unordered_map<std::uint32_t, std::vector<machine::Instruction>> views;
+        std::unordered_map<std::uint32_t, std::unordered_map<std::uint32_t, machine::Instruction>> views;
         const auto root = [&](std::uint32_t name) {
             const auto it = roots.find(name);
             return it == roots.end() ? name : it->second;
@@ -13982,7 +13982,7 @@ private:
             view.inline_site = op.inline_site;
             view.debug_state = op.debug_state;
             view.defs = {narrow};
-            views[root(wide.id)].push_back(std::move(view));
+            views[root(wide.id)].try_emplace(root(narrow.id), std::move(view));
         }
         if (!views.empty()) {
             const auto live_now = native::virtual_liveness(function, phi_instruction);
@@ -14000,16 +14000,22 @@ private:
                         if (!roots.contains(restored.id)) return;
                         const auto related = views.find(root(restored.id));
                         if (related == views.end()) return;
-                        for (auto view : related->second) {
-                            const auto old = view.defs.front();
-                            if (!live_after.contains(old.id)) continue;
+                        // A previous call can already have split the narrow
+                        // view. Its name at the reload may be a join, even
+                        // when the original reinterpretation dominates it.
+                        live_after.each([&](std::size_t id) {
+                            const auto live_id = static_cast<std::uint32_t>(id);
+                            const auto match = related->second.find(root(live_id));
+                            if (match == related->second.end()) return;
+                            auto view = match->second;
+                            const auto old = machine::Register::virtual_register({live_id}, function.virtual_registers[id]);
                             const auto name = split_name(old);
                             view_names[old.id].insert(name.id);
                             view.defs = {name};
                             view.uses = {restored};
                             view.operands = {register_operand(restored)};
                             after[i].push_back(std::move(view));
-                        }
+                        });
                     });
                 std::vector<machine::Instruction> code;
                 for (std::size_t i = 0; i < block.instructions.size(); ++i) {
