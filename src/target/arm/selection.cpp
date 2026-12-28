@@ -1077,7 +1077,17 @@ private:
             else define(shift_op(op), to, {a, b});
             return;
         case B::RotateLeft: case B::RotateRight:
-            if (op == B::RotateLeft) b = compute(Op::Rsb, 32, {b}, {0});
+            // The immediate form can become Operand2 in either A32
+            // or T32. Zero there means RRX, not the identity.
+            if (imm) {
+                const auto amount = (op == B::RotateLeft ? 0U - n : n) & 31U;
+                if (!amount) return copy(to, a);
+                if (!encoding.t16) {
+                    define(Op::Ror, to, {a}, {amount});
+                    return;
+                }
+                if (op == B::RotateLeft) b = constant(32, amount);
+            } else if (op == B::RotateLeft) b = compute(Op::Rsb, 32, {b}, {0});
             define(Op::Ror, to, {a, b});
             return;
         default: unsupported(item.location, "this binary operation");

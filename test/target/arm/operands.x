@@ -4,6 +4,8 @@
 [[noinline]] global u32 scaled(u32 x, u32 y) { return x + (y << 3); }
 [[noinline]] global u32 reverse(u32 x, u32 y) { return (x >> 4) - y; }
 [[noinline]] global u32 shifted(u32 x, u32 y, u32 n) { return x | (y << n); }
+[[noinline]] global u32 rotate_xor(u32 x, u32 y) { return x ^ ((y >> 7) | (y << 25)); }
+[[noinline]] global u32 rotate_left(u32 x, u32 n) { return (x << (n & 31)) | (x >> ((0u32 - n) & 31)); }
 [[noinline]] global u32 invert(u32 x) { return ~(x << 5); }
 [[noinline]] global u32 clear(u32 x, u32 y) { return x & ~(y >> 11); }
 [[noinline]] global u32 wide() { return 0x3789fedcu32; }
@@ -67,5 +69,8 @@ global i32 test_main() {
     if (pack(halves) != 0x87774321u32) return 11;
     if (repeated(x, 5) != 0xb3f7d89du32) return 12;
     if (ranked(x, x+1, 3, 9) != x+5 || ranked(x, x, 3, 9) != x+9) return 13;
+    if (rotate_xor(3, x) != 0xf02468afu32) return 14;
+    if (rotate_left(x, 0) != x || rotate_left(x, 32) != x) return 15;
+    if (rotate_left(x, 31) != 0x091a2b3c || rotate_left(x, 33) != 0x2468acf0) return 16;
     return different(x, x) != 2 || different(x, 0) != 17;
 }

@@ -75,7 +75,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
 
             for name, op, shift in (("scaled", "add", "lsl #3"), ("reverse", "rsb", "lsr #4"),
                                     ("shifted", "orr", "lsl r"), ("invert", "mvn", "lsl #5"),
-                                    ("clear", "bic", "lsr #11")):
+                                    ("clear", "bic", "lsr #11"), ("rotate_xor", "eor", "ror #7")):
                 assert any("\t" + op + " " in row and "," + shift in row for row in body_of(name).splitlines()), name
             assert "\tcmn " in body_of("negative") and "\tteq " in body_of("different")
             # Both selects and the returned bit can use one comparison.

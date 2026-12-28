@@ -296,6 +296,13 @@ TargetInfo make_target() {
     result.cost_model.integer_operation = integer_operation;
     result.cost_model.bit_operation = [](const Subtarget& cpu, CostedBitOperation op, unsigned bits) {
         std::vector<InstructionCostId> path;
+        // ROR is MOV with a rotated second operand. A variable left
+        // rotate also needs the negated count.
+        if (bits == 32 && (op == CostedBitOperation::RotateRight || op == CostedBitOperation::RotateLeft)) {
+            if (op == CostedBitOperation::RotateLeft)
+                path.push_back(*find_instruction_cost(cpu.target(), "rsb"));
+            path.push_back(*find_instruction_cost(cpu.target(), "mov"));
+        }
         if (op == CostedBitOperation::CountLeadingZeros && bits == 32 && !arm::Encoding(cpu).t16 && cpu.has_feature("v5te"))
             path.push_back(*find_instruction_cost(cpu.target(), "clz"));
         if (op == CostedBitOperation::ByteSwap && (bits == 16 || bits == 32) && arm::Encoding(cpu).low_move)
