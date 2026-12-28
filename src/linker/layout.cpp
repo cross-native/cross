@@ -1948,6 +1948,7 @@ bool Link::layout_images(bool final) {
                 active_format_ = enclosing;
                 std::map<std::string, Value> parameters;
                 for (const auto& [name, expr] : enclosing->arguments) {
+                    if (expr->kind == script::Expression::Kind::String) continue;
                     const auto value = evaluate(*expr);
                     if (!value) return false;
                     parameters.emplace(name, *value);

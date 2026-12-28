@@ -3,15 +3,15 @@
 import struct
 import subprocess
 
-from console import assemble, build, call, cc, emulator, expected, ld, out, start
+from console import assemble, build, call, cc, emulator, expected, ld, out, src, start
 
 
-def parse(rom, logo):
+def parse(rom, logo, names=b"CROSS".ljust(12, b"\0") + b"XCRE00\x96", version=0):
     assert len(rom) > 0xc0
     branch, = struct.unpack_from("<I", rom)
     assert branch >> 24 == 0xea and (branch & 0xffffff) * 4 + 8 == 0xc0
     assert rom[4:0xa0] == logo
-    assert rom[0xa0:0xb3] == b"CROSS".ljust(12, b"\0") + b"XCRE00\x96"
+    assert rom[0xa0:0xb3] == names and rom[0xb3:0xbd] == bytes(9) + bytes([version])
     assert (sum(rom[0xa0:0xbe]) + 25) % 256 == 0
     assert rom[0xbe:0xc0] == bytes(2)
     assert struct.pack("<I", 0x12345678) in rom[0xc0:]
@@ -49,6 +49,18 @@ for blob in [logo[:-1], logo]:
     else:
         assert "note:" not in p.stderr
         parse((out / "logo.gba").read_bytes(), logo)
+
+layout = (src.parents[3] / "model/gba.ld").read_text()
+for arguments, wrong in [
+        ('title = "FOUR KEYS", code = "AB12", maker = "7Z", version = 3', None),
+        ("title = 5", "format parameter 'title' takes a string"),
+        ('title = "THIRTEEN KEYS"', "padding target is behind")]:
+    (out / "named.ld").write_text(layout.replace("format(gba)", f"format(gba, {arguments})"))
+    p = call(ld, "-T", "named.ld", *link[3:-2], "-o", "named.gba", fail=bool(wrong))
+    if wrong:
+        assert wrong in p.stderr, p.stderr
+    else:
+        parse((out / "named.gba").read_bytes(), bytes(156), b"FOUR KEYS\0\0\0AB127Z\x96", 3)
 
 if not emulator:
     print("GBA parser passed, skipping mGBA execution")

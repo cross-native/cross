@@ -256,10 +256,16 @@ initialized data in the 256 KiB starting at `0x02000000`, and
 The start and end symbols delimit half-open ranges of whole words.
 
 The header contains an entry branch, title, game and maker codes and a
-complement checksum. The boot logo is separate. Append the following
-to `start.s` with your own 156-byte file for a console. Without the
-section, the linker prints a note and leaves zeros for emulators that
-skip the BIOS check.
+complement checksum. To name your program, link with a copy of the
+layout that gives them:
+
+```text
+image app [[format(gba, title = "MY GAME", code = "ABCD", maker = "01", version = 1)]] (.v = 0x08000004) {
+```
+
+The boot logo is separate. Append the following to `start.s` with your
+own 156-byte file for a console. Without the section, the linker prints
+a note and leaves zeros for emulators that skip the BIOS check.
 
 ```text
         .section .gba.logo,"a",%progbits
@@ -340,8 +346,10 @@ ld --oformat=nds start9.o main.o -o app.nds
 A homebrew loader can copy the two blocks to the header's RAM addresses
 and jump to their entries. The ARM9 block starts at file offset `0x200`,
 before the retail secure area. There is no encrypted area, boot logo,
-banner or file system. Use direct boot in melonDS. Loaders requiring a
-retail cartridge header or secure area cannot boot this image.
+banner or file system. `format(nds, ...)` takes the same `title`, `code`,
+`maker` and `version` as the GBA format. Use direct boot in melonDS.
+Loaders requiring a retail cartridge header or secure area cannot boot
+this image.
 
 ### Nintendo 3DS
 
@@ -388,20 +396,6 @@ branches within the image stay PC-relative. The executable can move
 at load time without compiler PIC. Use aligned word literals for
 addresses. Split absolute instruction fields and narrow pointers are
 unsupported. There is no extended header, icon or file system.
-
-### Image format operations
-
-See [linker scripts](linker-scripts.md#containers-and-record-outputs)
-for the image language. A format can use `when(EXPR) { note("message"); }`
-to report an omitted input, and `checksum(crc16_modbus, BEGIN, END)`
-for a reflected 16-bit CRC. A format name may start with a digit.
-
-For a relocation directory, use `sort(EXPR)` on a `relocations` table
-to order fields by a numeric key, keeping address order within each key.
-Use `patch32le(OFFSET, VALUE)` to replace a word in bytes already emitted
-without advancing the file position, and `fill32le(COUNT, VALUE)` to
-write a repeated word. The [shipped definitions](../model/formats.ld)
-show how to fill in header counts and emit long skips.
 
 ## Object formats
 

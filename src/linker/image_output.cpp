@@ -160,6 +160,10 @@ struct Link::OutputState {
         if (expression.kind == Expr::Kind::Symbol && expression.name == "name") {
             if (const auto* row = cursor.row(); row && !row->fixup) return row->name;
         }
+        if (expression.kind == Expr::Kind::Symbol && link.active_format_) {
+            for (const auto& [name, value] : link.active_format_->arguments)
+                if (name == expression.name && value->kind == Expr::Kind::String) return value->name;
+        }
         if (expression.kind == Expr::Kind::Function && expression.name == "substr") {
             const auto text = string(*expression.operands[0]);
             const auto start = eval(*expression.operands[1]);

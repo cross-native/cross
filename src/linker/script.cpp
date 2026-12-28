@@ -1841,6 +1841,7 @@ private:
                 if (consume("=")) {
                     value = expression();
                     if (!value) return false;
+                    if (value->quoted) value->kind = Expression::Kind::String;
                 }
                 format.parameters.emplace_back(std::move(name), std::move(value));
             } while (consume(","));
@@ -2291,6 +2292,7 @@ private:
         if (c == '"') {
             auto result = make(output_expression_ ? Expression::Kind::String : Expression::Kind::Symbol, start);
             result->name = output_expression_ ? output_string(true) : *quoted();
+            result->quoted = true;
             return result;
         }
         if (auto name = symbol_name()) {
@@ -2442,7 +2444,16 @@ bool resolve_formats(Script& script, std::string_view shipped, SourceManager& ma
                     }
                 }
                 for (const auto& [name, value] : applied->parameters) {
-                    if (named(image->arguments, name)) continue;
+                    const bool text = value && value->kind == Expression::Kind::String;
+                    if (const auto it = std::ranges::find(image->arguments, name, &Arguments::value_type::first);
+                        it != image->arguments.end()) {
+                        if (text && !it->second->quoted) {
+                            diagnostics.error(it->second->location, "format parameter '" + name + "' takes a string");
+                            return false;
+                        }
+                        if (text) it->second->kind = Expression::Kind::String;
+                        continue;
+                    }
                     if (!value) {
                         diagnostics.error(image->location, "missing format parameter '" + name + "'");
                         return false;

@@ -56,6 +56,8 @@ struct Expression {
     std::string digits;
     // A symbol, a function, or the section or region a function names.
     std::string name;
+    // The symbol was written in quotes.
+    bool quoted{};
     std::string op;
     std::vector<ExpressionPtr> operands;
     // The descriptions an image script's `size` measures.

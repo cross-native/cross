@@ -316,7 +316,7 @@ format rpx(stack_size = 65536, heap_size = 32768) {
     mark(relend);
 }
 
-format gba() {
+format gba(title = "CROSS", code = "XCRE", maker = "00", version = 0) {
     sections body [[from(image), where(size && loaded && !matches("logo"))]];
     assert(image.machine == 40, "GBA requires ARM input");
     assert(image.entry >= 0x080000c0 && image.entry < 0x08000000 + image.size + 4 &&
@@ -328,8 +328,8 @@ format gba() {
     }
     sections(image, "*.logo");
     pad(0xa0);
-    text("CROSS"); pad(0xac); text("XCRE"); text("00"); u8(0x96);
-    pad(0xbd); u8((0 - 0x19 - checksum(sum32, 0xa0, 0xbd)) & 255);
+    text(title); pad(0xac); text(code); pad(0xb0); text(maker); pad(0xb2); u8(0x96);
+    pad(0xbc); u8(version); u8((0 - 0x19 - checksum(sum32, 0xa0, 0xbd)) & 255);
     pad(0xc0);
     records(body) {
         assert(load >= 0x080000c0 && load + size <= 0x0a000000, "GBA ROM overflow");
@@ -344,16 +344,16 @@ format nds7() {
     sections(image);
 }
 
-format nds() {
+format nds(title = "CROSS", code = "####", maker = "00", version = 0) {
     assert(image.machine == 40, "DS requires ARM input");
     assert(image.arm7.size && !(image.arm7.size & 3) && image.arm7.size <= 0xfd80,
            "expected a word-aligned ARM7 program in .nds.arm7");
     assert(image.entry >= image.program.v && image.entry < image.program.v + image.program.size &&
            !(image.entry & 3), "DS ARM9 entry must be an A32 address in the program");
 
-    text("CROSS"); pad(12); text("####00");
+    text(title); pad(12); text(code); pad(16); text(maker);
     pad(0x14); u8(capacity);
-    pad(0x20);
+    pad(0x1e); u8(version); pad(0x20);
     u32le(file9); u32le(image.entry); u32le(image.program.v); u32le(end9 - file9);
     u32le(file7); u32le(image.arm7.v); u32le(image.arm7.v); u32le(image.arm7.size);
     pad(0x80); u32le(end7); u32le(file9);
