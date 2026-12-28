@@ -25,6 +25,12 @@ global volatile f64 saved;
 [[abi(C_ABI)]] global f64 cross_difference(f64 x, f64 y, f64 z) {
     return x - y - z;
 }
+[[abi(C_ABI)]] global f64 cross_quotient(f64 x, f64 y, f64 z) {
+    return (x / y) / z;
+}
+[[abi(C_ABI)]] global f32 cross_narrow(f64 x, f64 y) {
+    return (f32)x - (f32)y;
+}
 [[abi(C_ABI)]] global i32 cross_order(f64 x, f64 y, i32 check) {
     if ($::expect(check != 0, 0)) return (x < y) + 2 * (y < x);
     return -1;

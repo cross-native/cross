@@ -11,6 +11,8 @@ double cross_sum(double, double, double);
 float cross_product(float, float, float);
 double cross_difference(double, double, double);
 int cross_order(double, double, int);
+double cross_quotient(double, double, double);
+float cross_narrow(double, double);
 
 double external_value(float x, int tag, double y, float z, double a, double b,
                       int u, int v, float t, double d) {
@@ -88,6 +90,16 @@ int run(void) {
     // The two fractions can carry into the exponent a second time.
     d = cross_sum(-1.75, -1.75, -1.75);
     if (((Double){d}).u != 0xc015000000000000ULL) return 42;
+    // The rounded product carries into a new exponent.
+    s = cross_product(0x1.000002p0f, 0x1.fffffcp0f, 1.0f);
+    if (((Single){s}).u != 0x40000000) return 43;
+    s = cross_product(-0.0f, 0x1p-149f, 1.0f);
+    if (((Single){s}).u != 0x80000000) return 44;
+    d = cross_quotient(0x1.8p-1022, 2.0, -0x1p-1022);
+    if (((Double){d}).u != 0xbfe8000000000000ULL) return 45;
+    // Two consecutive halfway cases round to the adjacent even values.
+    s = cross_narrow(0x1.000003p0, 0x1.000001p0);
+    if (((Single){s}).u != 0x34800000) return 46;
     return cross_check();
 }
 
