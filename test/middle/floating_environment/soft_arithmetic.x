@@ -19,6 +19,15 @@ union double_bits { u64 bits; f64 value; };
     r.value = x / y;
     return r.bits;
 }
+[[noinline]] static u32 ratio(f32 x, f32 y) {
+    union single_bits r;
+    r.value = x / y;
+    return r.bits;
+}
+[[noinline]] static f32 square(f32 x) { return x * x; }
+[[noinline]] static f32 norm(f32 x, f32 y) { return $::fabs(x) + $::fabs(y); }
+[[noinline]] static f32 dot(f32 x, f32 y, f32 z) { return x * y + z; }
+[[noinline]] static f64 scaled(i32 x, i32 y) { return (f64)x * (f64)y; }
 [[noinline]] static f32 narrow(f64 x) { return (f32)x; }
 [[noinline]] static f64 widen(f32 x) { return (f64)x; }
 [[noinline]] static f32 from_int(i32 x) { return (f32)x; }
@@ -41,5 +50,16 @@ global i32 test_main() {
     if ($::runtime(from_int(16777219)) != 16777220.0f32) return 14;
     if ($::runtime(below(-0.0f32, 0.0f32))) return 15;
     if (!$::runtime(below(-2.0f32, -1.0f32))) return 16;
+    // The final quotient digit needs a correction, with word and
+    // halfword reciprocal estimates respectively.
+    if ($::runtime(ratio(0x1.a27528p0f32, 0x1.bd61aep0f32)) != 0x3f708643u32) return 17;
+    if ($::runtime(ratio(0x1.e7b654p0f32, 0x1.f1637ep0f32)) != 0x3f7b0509u32) return 18;
+    if ($::runtime(div_bits(0x1.036c81e393326p0f64, 0x1.cad4fd945f756p0f64)) != 0x3fe217c2df13e4f0u64) return 19;
+    if ($::runtime(div_bits(0x1.a03e1b0ba4c52p0f64, 0x1.40036bf961436p0f64)) != 0x3ff4cfaec87b2fedu64) return 20;
+    if ($::runtime(norm(-0x1p-149f32, 0x1p-149f32)) != 0x1p-148f32) return 21;
+    if ($::runtime(square(-0x1p-74f32)) != 0x1p-148f32) return 22;
+    if ($::runtime(scaled(-17, 131)) != -2227.0f64) return 23;
+    // The product rounds to one before the subtraction.
+    if ($::runtime(dot(0x1.000002p0f32, 0x1.fffffcp-1f32, -1.0f32)) != 0.0f32) return 24;
     return 0;
 }

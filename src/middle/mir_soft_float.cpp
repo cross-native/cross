@@ -63,6 +63,16 @@ public:
         // Fold source operations before expansion hides their floating
         // semantics behind integer sign, exponent and significand fields.
         if (fold) (void)fold_constants(function_, module_, environment_, encoding_);
+        facts_.resize(function_.values.size());
+        for (const auto& v : function_.values) {
+            if (v.kind != ValueKind::Binary ||
+                (v.binary != Binary::Add && v.binary != Binary::Subtract)) continue;
+            for (const auto id : v.operands) {
+                const auto& input = function_.values[id.value];
+                if (input.kind == ValueKind::Binary && input.binary == Binary::Multiply)
+                    facts_[id.value].addend = true;
+            }
+        }
         bool changed = false;
         const auto original_blocks = function_.blocks.size();
         for (unsigned index = 0; index < original_blocks; ++index) {
@@ -73,6 +83,9 @@ public:
             auto terminator = function_.blocks[index].terminator;
             for (const auto id : values) {
                 const auto original = function_.values[id.value];
+                if (const auto f = format(module_, original.type); f && f->bits <= 64 &&
+                    !facts_[id.value].addend)
+                    facts_[id.value] = properties(original, *f);
                 if (needs_expansion(original)) {
                     location_ = original.location;
                     site_ = original.inline_site;
@@ -234,7 +247,7 @@ private:
     }
     // On cores without a leading-zero instruction, halve the search
     // distance each time. Scan only the first nonempty word of a pair.
-    ValueId clz(ValueId x) {
+    ValueId clz(ValueId x, std::optional<ValueId>* normalized = nullptr) {
         if (!subtarget_.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32)) {
             const auto width = hir::type_bits(module_, type(x));
             if (width > 32) {
@@ -245,6 +258,21 @@ private:
                 const auto zero = n(0);
                 const auto offset = choose(empty, n(width / 2), zero);
                 return add(offset, clz(choose(empty, low, top)));
+            }
+            // Integer conversion needs the shifted word too, and
+            // selects zero separately. Keep the result of the search.
+            if (normalized && options_.optimize_for == OptimizationGoal::Speed) {
+                const auto zero = n(0);
+                auto word = x;
+                auto zeros = zero;
+                for (unsigned step : {16U, 8U, 4U, 2U, 1U}) {
+                    const auto empty = lt(word, n(1U << (32 - step)));
+                    const auto shift = choose(empty, n(step), zero);
+                    word = shl(word, shift);
+                    zeros = add(zeros, shift);
+                }
+                *normalized = word;
+                return zeros;
             }
             const auto head = block_;
             const auto loop = new_block();
@@ -267,6 +295,10 @@ private:
             function_.values[step.value].incoming.push_back({loop, next});
             branch(ne(next, zero), {loop, done});
             enter(done);
+            if (normalized) {
+                *normalized = moved;
+                return count;
+            }
             return add(count, resize(count_, eq(moved, zero)));
         }
         ManagedValue v;
@@ -328,15 +360,53 @@ private:
         return bor(kept, flag(ne(dropped, literal(type(x), 0))));
     }
 
+    // Record facts before replacing the floating definitions by bit casts.
+    // Each property is independent. In particular fabs can still produce a
+    // NaN, and an integer conversion can still produce a zero.
+    struct Facts {
+        bool finite{}, no_subnormal{}, clear_sign{}, addend{};
+        OptionalId<ValueId> magnitude{}, sign{};
+    };
+    Facts properties(const ManagedValue& v, Format f) const {
+        if (v.kind == ValueKind::ConstantFloating) {
+            const auto field = (v.integer & f.infinity().low) >> f.fraction;
+            const auto mag = v.integer & (f.sign().low - 1);
+            return {field != unsigned(2 * f.bias + 1), field != 0 || mag == 0, !(v.integer & f.sign().low)};
+        }
+        if (v.kind == ValueKind::Cast &&
+            (v.cast == Cast::UnsignedIntegerToFloat || v.cast == Cast::SignedIntegerToFloat)) {
+            const auto input = v.operands[0];
+            const auto bits = hir::type_bits(module_, type(input));
+            const bool sign = v.cast == Cast::SignedIntegerToFloat;
+            // Rounding a u128 to f32 can overflow. A zero top bit rules it out.
+            const auto high_zero = known_leading_zeros(function_, module_, input) != 0;
+            return {f.bits != 32 || bits < 128 || sign || high_zero, true, !sign || high_zero};
+        }
+        if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Fabs) {
+            const auto& x = facts_[v.operands[0].value];
+            return {x.finite, x.no_subnormal, true};
+        }
+        return {};
+    }
+
     struct Number {
         ValueId raw, magnitude, sign;
         Format format;
+        Facts facts;
     };
-    Number decode(ValueId x, Format f) {
-        return {x, fraction(x, f.logical_bits() - 1), band(x, c(f.sign())), f};
+    Number decode(ValueId id, Format f) {
+        const auto x = raw(id, f);
+        const auto facts = facts_[id.value];
+        if (facts.sign) return {x, *facts.magnitude, *facts.sign, f, facts};
+        if (facts.clear_sign) return {x, x, c(0), f, facts};
+        return {x, fraction(x, f.logical_bits() - 1), band(x, c(f.sign())), f, facts};
     }
-    ValueId is_nan(const Number& x) { return lt(c(x.format.infinity()), x.magnitude); }
-    ValueId is_inf(const Number& x) { return eq(c(x.format.infinity()), x.magnitude); }
+    ValueId is_nan(const Number& x) {
+        return x.facts.finite ? literal(bool_, 0) : lt(c(x.format.infinity()), x.magnitude);
+    }
+    ValueId is_inf(const Number& x) {
+        return x.facts.finite ? literal(bool_, 0) : eq(c(x.format.infinity()), x.magnitude);
+    }
     ValueId is_zero(const Number& x) { return eq(x.magnitude, c(0)); }
 
     struct Normal { ValueId significand, exponent; };
@@ -369,14 +439,52 @@ private:
     }
 
     // Nonzero finite argument, with a biased (possibly negative) exponent.
-    Normal normalized(ValueId magnitude, ValueId field, Format f) {
-        const auto tail = fraction(magnitude, f.fraction);
-        const auto sig = bor(tail, bit_at(f.fraction));
+    Normal normalized(ValueId magnitude, ValueId field, Format f, bool nonzero = false) {
+        // For a single word, subtract the exponent less one. On the
+        // subnormal edge the whole magnitude is already the fraction.
+        // Keep the low limbs untouched for multiword significands.
+        const auto tail = f.width() == 32 ? magnitude : fraction(magnitude, f.fraction);
+        ValueId sig;
+        if (f.width() == 32) {
+            const auto base = sub(field, n(1));
+            sig = sub(magnitude, shl(base, n(f.fraction)));
+        } else {
+            sig = bor(tail, bit_at(f.fraction));
+        }
         return uncommon_normal(eq(field, n(0)), {sig, field}, [&] {
+            // With no CLZ, keep the rare normalization out of the way.
+            // Move the binary point and exponent together. The loop is
+            // entered only for a nonzero subnormal significand.
+            if (nonzero && !subtarget_.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32)) {
+                const auto head = block_;
+                const auto loop = new_block();
+                const auto done = new_block();
+                const auto one = n(1);
+                const auto hidden = bit_at(f.fraction);
+                branch({}, {loop});
+                enter(loop);
+                const auto part = phi(work_, {{head, tail}});
+                const auto exp = phi(count_, {{head, one}});
+                const auto raised = shl(part, one);
+                const auto reduced = sub(exp, one);
+                function_.values[part.value].incoming.push_back({loop, raised});
+                function_.values[exp.value].incoming.push_back({loop, reduced});
+                branch(lt(raised, hidden), {loop, done});
+                enter(done);
+                return Normal{raised, reduced};
+            }
             const auto zeros = clz(tail);
             const auto distance = sub(zeros, n(f.width() - 1 - f.fraction));
             return Normal{shl(tail, distance), sub(n(1), distance)};
         });
+    }
+
+    Normal nonzero_operand(const Number& x) {
+        const auto f = x.format;
+        const auto field = exponent_field(x.magnitude, f);
+        if (!x.facts.no_subnormal) return normalized(x.magnitude, field, f, f.width() <= 64);
+        const auto tail = fraction(x.magnitude, f.fraction);
+        return {bor(tail, bit_at(f.fraction)), field};
     }
 
     // The explicit integer bit contributes one unit to the exponent.
@@ -398,12 +506,12 @@ private:
         return choose(subnormal, c(0), magnitude);
     }
 
-    ValueId pack(ValueId sig, ValueId field, Format f) {
+    ValueId pack(ValueId sig, ValueId field, Format f, unsigned drop = 2) {
         // One unsigned test covers both ends of the exponent range.
         const auto outside = op(Binary::UnsignedGreaterEqual, field, n(2 * f.bias));
         const auto adjusted = uncommon_normal(outside, {sig, field}, [&] {
             const auto distance = sub(n(0), field);
-            const auto limit = n(f.fraction + 3);
+            const auto limit = n(f.fraction + drop + 1);
             const auto shift = choose(lt(distance, limit), distance, limit);
             const auto tiny = jam(sig, shift);
             if (options_.finite_math_only) return Normal{tiny, n(0)};
@@ -411,7 +519,20 @@ private:
             const auto inf = n(2 * f.bias + 1);
             return Normal{choose(overflow, c(0), tiny), choose(overflow, inf, n(0))};
         });
-        return flush(round(adjusted.significand, adjusted.exponent, f), f);
+        return flush(round(adjusted.significand, adjusted.exponent, f, drop), f);
+    }
+
+    // A possible carry moves the point by just one bit. A select of
+    // adjacent pairs avoids a general doubleword shift on 32-bit cores.
+    ValueId shift_carry(ValueId sig, ValueId carry, Format f) {
+        ValueId high;
+        if (f.width() > subtarget_.selected_integer_bits()) {
+            const auto shifted = shr(sig, n(1));
+            high = choose(ne(carry, n(0)), shifted, sig);
+        } else {
+            high = shr(sig, carry);
+        }
+        return bor(high, band(sig, c(1)));
     }
 
     ValueId product(const Normal& a, const Normal& b, Format f) {
@@ -437,12 +558,8 @@ private:
             return pack(extended, add(field, resize(count_, large)), f);
         }
         const auto large = resize(count_, shr(sig, n(f.fraction + 4)));
-        // In [1,2), discard one bit. In [2,4), discard two.
-        const auto high = shr(sig, large);
-        const auto sticky = band(sig, c(1));
-        const auto low = bor(sticky, band(high, c(1)));
-        const auto extended = bor(shr(high, n(1)), low);
-        return pack(extended, add(field, large), f);
+        const auto extended = shift_carry(sig, large, f);
+        return pack(extended, add(field, large), f, 3);
     }
 
     ValueId wide_product(ValueId a, ValueId b) {
@@ -469,6 +586,91 @@ private:
         return bor(leading, flag(sticky));
     }
 
+    // Approximate 1 / d for d in [1, 2). The top three fraction bits
+    // select a four-bit reciprocal of the midpoint, in sixteenths.
+    // A product step uses the high half of a word, or of a halfword
+    // when only the low product is native.
+    ValueId reciprocal(ValueId divisor, unsigned bits) {
+        const auto leading = shr(divisor, n(bits - 6));
+        const auto index = band(leading, n(28));
+        const auto table = shr(n(0x899abcdf), index);
+        const auto seed = band(table, n(15));
+        auto r = shl(seed, n(bits - 4));
+        // d has bits-1 fraction bits, r has bits. Each Newton step
+        // r*(2-d*r) squares the relative error (initially <= 11/128).
+        // Round the inner product down and bias the last result low.
+        for (unsigned i = 0; i < (bits == 32 ? 3U : 2U); ++i) {
+            if (bits == 32) {
+                const auto dr = op(Binary::UnsignedMultiplyHigh, divisor, r);
+                const auto error = sub(n(0), dr);
+                const auto high = op(Binary::UnsignedMultiplyHigh, r, error);
+                r = shl(high, n(1));
+            } else {
+                const auto shift = n(16);
+                const auto dr = shr(mul(divisor, r), shift);
+                const auto error = sub(n(65536), dr);
+                const auto high = shr(mul(r, error), shift);
+                r = shl(high, n(1));
+            }
+        }
+        return sub(r, n(8));
+    }
+
+    // Keep the leading word of the divisor and the same binary point
+    // in the remainder. The biased reciprocal is low by less than
+    // 2^-25 (2^-10 with halfwords), including the truncated divisor.
+    // Dropping the remainder's low bits costs less than 2^(1-bits)
+    // before scaling. Thus the estimate is exact or one too small.
+    ValueId reciprocal_quotient(ValueId dividend, ValueId divisor, ValueId field, Format f) {
+        const bool high = subtarget_.integer_operation_cost(CostedIntegerOperation::MultiplyHigh,
+                                                            {32, false, {}, true}).has_value();
+        const auto bits = high ? 32U : 16U;
+        const auto top = [&](ValueId x) {
+            return bits > f.fraction + 1 ? shl(x, n(bits - 1 - f.fraction))
+                                        : resize(count_, shr(x, n(f.fraction + 1 - bits)));
+        };
+        const auto inverse = reciprocal(top(divisor), bits);
+        const auto digit = f.bits == 32 ? (high ? 24U : 8U) : (high ? 18U : 9U);
+        const auto total = f.bits == 32 ? 24U : 54U;
+        const bool single = digit == total;
+        const auto initial = single ? dividend : sub(dividend, divisor);
+        const auto one = c(1);
+        const auto limit = bit_at(total);
+        const auto head = block_;
+        if (!single) {
+            const auto loop = new_block();
+            branch({}, {loop});
+            enter(loop);
+        }
+        const auto r = single ? initial : phi(work_, {{head, initial}});
+        const auto q = single ? one : phi(work_, {{head, one}});
+        // The initial dividend can be nearly four. Leave one more
+        // high bit when estimating the entire quotient in one step.
+        const auto numerator = single ? shl(r, n(bits - f.fraction - 2)) : top(r);
+        const auto product = high ? op(Binary::UnsignedMultiplyHigh, numerator, inverse)
+                                  : mul(numerator, inverse);
+        const auto point = single ? 30U : 31U;
+        const auto estimate = resize(work_, shr(product, n(point - digit)));
+        // Subtract modulo the working width. The exact residual is
+        // below twice the divisor, so no high product is needed here.
+        const auto scaled = shl(r, n(digit));
+        const auto residual = sub(scaled, mul(estimate, divisor));
+        const auto low = op(Binary::UnsignedGreaterEqual, residual, divisor);
+        const auto adjusted = choose(low, sub(residual, divisor), residual);
+        const auto combined = single ? estimate : bor(shl(q, n(digit)), estimate);
+        const auto next = add(combined, flag(low));
+        if (!single) {
+            function_.values[r.value].incoming.push_back({block_, adjusted});
+            function_.values[q.value].incoming.push_back({block_, next});
+            const auto done = new_block();
+            branch(lt(next, limit), {block_, done});
+            enter(done);
+        }
+        const auto sticky = flag(ne(adjusted, c(0)));
+        const auto kept = f.bits == 32 ? shl(next, n(1)) : next;
+        return pack(bor(kept, sticky), field, f);
+    }
+
     ValueId quotient(const Normal& a, const Normal& b, Format f) {
         const auto smaller = lt(a.significand, b.significand);
         const auto twice = shl(a.significand, n(1));
@@ -480,6 +682,8 @@ private:
         IntegerOperationCostQuery query{width, false};
         query.native_only = true;
         const bool divide = subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, query).has_value();
+        if (!divide && f.width() <= 64)
+            return reciprocal_quotient(dividend, b.significand, field, f);
         if (divide && 2 * f.fraction + 3 <= width) {
             const auto numerator = align(word_, dividend, f.fraction + 1);
             const auto denominator = resize(word_, b.significand);
@@ -539,9 +743,11 @@ private:
         return pack(bor(kept, sticky), field, f);
     }
 
-    ValueId compare(Binary operation, const Number& a, const Number& b) {
+    ValueId compare(Binary operation, const Number& a, const Number& b, bool minmax = false) {
+        // Min and max have their own NaN selection after the comparison.
+        const bool check = !options_.finite_math_only && !minmax && !(a.facts.finite && b.facts.finite);
         const auto ordered = [&](ValueId result) {
-            if (options_.finite_math_only) return result;
+            if (!check) return result;
             if (a.format.width() <= 64) {
                 const auto inf = c(a.format.infinity());
                 const auto first = sub(inf, a.magnitude);
@@ -562,6 +768,11 @@ private:
         const bool inclusive = operation == Binary::SignedLessEqual || operation == Binary::SignedGreaterEqual;
         const auto key = [&](const Number& x) {
             const auto width = x.format.width();
+            if (width == 32) {
+                if (x.facts.clear_sign) return x.raw;
+                const auto negative = op(Binary::SignedLess, x.raw, c(0));
+                return choose(negative, sub(c(x.format.sign()), x.raw), x.raw);
+            }
             const auto aligned = shl(x.raw, n(width - x.format.logical_bits()));
             const auto mask = op(Binary::ShiftRightArithmetic, aligned, c(width - 1));
             // Masking off the sign avoids a doubleword shift of a pair.
@@ -571,10 +782,32 @@ private:
             // A negative key is -magnitude, including for negative zero.
             return sub(inverted, mask);
         };
+        const auto head = block_;
+        BlockId done{};
+        ValueId unordered{};
+        if (check && a.format.width() == 32) {
+            // Compare the larger unsigned magnitude with infinity. Drop
+            // the sign on the left so the limit is a single shifted byte.
+            const auto x = shl(a.raw, n(1));
+            const auto y = shl(b.raw, n(1));
+            const auto large = choose(lt(x, y), y, x);
+            const auto nan = lt(c(shift_left(a.format.infinity(), 1)), large);
+            done = new_block();
+            const auto regular = new_block();
+            unordered = literal(bool_, 0);
+            branch(nan, {done, regular});
+            enter(regular);
+        }
         const auto lhs = key(reverse ? b : a);
         const auto rhs = key(reverse ? a : b);
         const auto predicate = inclusive ? Binary::SignedLessEqual : Binary::SignedLess;
         const auto less = op(predicate, lhs, rhs);
+        if (check && a.format.width() == 32) {
+            const auto regular = block_;
+            branch({}, {done});
+            enter(done);
+            return phi(bool_, {{head, unordered}, {regular, less}});
+        }
         if (a.format.width() == 128) {
             const auto mag = bor(a.magnitude, b.magnitude);
             const auto zeros = eq(mag, c(0));
@@ -599,6 +832,8 @@ private:
     }
 
     ValueId sum(const Number& a, const Number& b, ValueId bsign, Format f) {
+        const bool like = bsign == b.sign &&
+            (a.raw == b.raw || (a.facts.clear_sign && b.facts.clear_sign));
         const auto swap = lt(a.magnitude, b.magnitude);
         const auto sign = choose(swap, bsign, a.sign);
         const auto large = choose(swap, b.magnitude, a.magnitude);
@@ -618,17 +853,32 @@ private:
         const auto r = align_addend(unshifted, gap, f);
         const auto same = eq(a.sign, bsign);
         const auto total = add(l, r);
-        const auto magnitude = choose(same, total, sub(l, r));
+        const auto magnitude = like ? total : choose(same, total, sub(l, r));
         const auto point = f.fraction + 3;
         const auto biased = sub(lhs.exponent, n(1));
         const auto carry = resize(count_, shr(magnitude, n(point + 1)));
         const auto shortfall = lt(magnitude, bit_at(point));
-        const auto normalized = uncommon_normal(shortfall, {magnitude, biased}, [&] {
+        // Like signs cannot cancel. Two subnormals already have the
+        // smallest exponent, so they need no left normalization either.
+        BlockId cancelled{};
+        ValueId zero{};
+        const auto normalize = [&] {
+            if (f.width() <= 64) {
+                // A zero can only occur on this edge. Return it before
+                // the leading-zero search and the rounding steps.
+                cancelled = block_;
+                zero = options_.signed_zeros ? band(a.sign, bsign) : c(0);
+                const auto nonzero = new_block();
+                branch(eq(magnitude, c(0)), {done, nonzero});
+                enter(nonzero);
+            }
             const auto zeros = clz(magnitude);
             const auto leading = sub(zeros, n(f.width() - 1 - point));
             const auto distance = choose(lt(leading, biased), leading, biased);
             return Normal{shl(magnitude, distance), sub(biased, distance)};
-        });
+        };
+        const Normal ordinary{magnitude, biased};
+        const auto normalized = like ? ordinary : uncommon_normal(shortfall, ordinary, normalize);
         const auto raised = normalized.significand;
         ValueId extended;
         if (f.width() == 128) {
@@ -637,8 +887,7 @@ private:
             const auto carried = ne(carry, n(0));
             extended = choose(carried, raised, shl(raised, n(1)));
         } else {
-            const auto sticky = band(raised, c(1));
-            extended = bor(shr(raised, carry), sticky);
+            extended = shift_carry(raised, carry, f);
         }
         const auto field = add(normalized.exponent, carry);
         auto packed = round(extended, field, f, f.width() == 128 ? 4 : 3);
@@ -646,12 +895,19 @@ private:
             const auto overflow = lt(n(2 * f.bias - 1), field);
             packed = choose(overflow, c(f.infinity()), packed);
         }
-        const auto vanished = eq(magnitude, c(0));
-        const auto zero = options_.signed_zeros ? band(a.sign, bsign) : c(0);
-        const auto result = choose(vanished, zero, bor(sign, flush(packed, f)));
+        ValueId result;
+        if (f.width() == 128 && !like) {
+            const auto vanished = eq(magnitude, c(0));
+            zero = options_.signed_zeros ? band(a.sign, bsign) : c(0);
+            result = choose(vanished, zero, bor(sign, flush(packed, f)));
+        } else {
+            result = bor(sign, flush(packed, f));
+        }
         const auto tail = block_;
         branch({}, {done});
         enter(done);
+        if (f.width() <= 64 && !like)
+            return phi(work_, {{head, dominant}, {cancelled, zero}, {tail, result}});
         return phi(work_, {{head, dominant}, {tail, result}});
     }
 
@@ -689,14 +945,17 @@ private:
         return choose(either, bor(selected, quiet), otherwise);
     }
 
-    ValueId arithmetic(Binary operation, const Number& a, const Number& b, Format f) {
+    ValueId arithmetic(const ManagedValue& v, const Number& a, const Number& b, Format f) {
+        const auto operation = v.binary;
         const bool multiply = operation == Binary::Multiply;
         const bool divide = operation == Binary::SignedDivide || operation == Binary::UnsignedDivide;
         const auto bsign = operation == Binary::Subtract ? op(Binary::BitXor, b.sign, c(f.sign())) : b.sign;
-        if (!multiply && !divide && options_.finite_math_only) return sum(a, b, bsign, f);
+        const bool finite_inputs = options_.finite_math_only || (a.facts.finite && b.facts.finite);
+        if (!multiply && !divide && finite_inputs) return sum(a, b, bsign, f);
         const auto sign = op(Binary::BitXor, a.sign, bsign);
         const auto special = [&](const Number& x) {
-            if (options_.finite_math_only) return is_zero(x);
+            if (options_.finite_math_only || x.facts.finite)
+                return multiply || divide ? is_zero(x) : literal(bool_, 0);
             if (f.width() == 128) {
                 // The exponent fits in the upper word. Avoid a borrow
                 // chain and a wide comparison with infinity minus one.
@@ -711,7 +970,7 @@ private:
             return op(Binary::UnsignedGreaterEqual, val, sub(inf, one));
         };
         ValueId exceptional_input;
-        if (f.width() == 32 && !options_.finite_math_only) {
+        if (f.width() == 32 && !options_.finite_math_only && !a.facts.finite && !b.facts.finite) {
             // In [0, infinity), both differences have a clear sign bit.
             const auto limit = c(subtract(f.infinity(), {1}));
             const auto left = sub(limit, a.magnitude);
@@ -724,7 +983,7 @@ private:
             exceptional_input = op(Binary::SignedLess, bad, c(0));
         } else {
             const auto first = special(a);
-            exceptional_input = bor(first, special(b));
+            exceptional_input = a.raw == b.raw ? first : bor(first, special(b));
         }
         const auto exceptional = new_block();
         const auto finite = new_block();
@@ -733,7 +992,7 @@ private:
 
         enter(exceptional);
         auto selected = sign;
-        if (!options_.finite_math_only) {
+        if (!options_.finite_math_only && !(finite_inputs && multiply)) {
             const auto inf = c(f.infinity());
             const auto nan = default_nan(f);
             const auto a_inf = is_inf(a);
@@ -753,22 +1012,33 @@ private:
             }
             selected = propagate(a, b, f, selected);
         }
+        // A following sum needs the sign and the *rounded* magnitude.
+        // Split exceptional values on their own edge, preserving the
+        // actual NaN sign. The finite path already has the two parts.
+        auto& output = facts_[v.id.value];
+        const bool parts = f.width() <= 64 && output.addend;
+        const auto special_mag = parts ? fraction(selected, f.logical_bits() - 1) : selected;
+        const auto special_sign = parts ? band(selected, c(f.sign())) : selected;
         branch({}, {done});
 
         enter(finite);
         ValueId result;
         if (multiply || divide) {
-            const auto x = normalized(a.magnitude, exponent_field(a.magnitude, f), f);
-            const auto y = normalized(b.magnitude, exponent_field(b.magnitude, f), f);
+            const auto x = nonzero_operand(a);
+            const auto y = a.raw == b.raw ? x : nonzero_operand(b);
             const auto mag = multiply ? product(x, y, f) : quotient(x, y, f);
-            result = bor(sign, mag);
+            result = parts ? mag : bor(sign, mag);
         } else {
             result = sum(a, b, bsign, f);
         }
         const auto regular_end = block_;
         branch({}, {done});
         enter(done);
-        return phi(work_, {{regular_end, result}, {exceptional, selected}});
+        const auto merged = phi(work_, {{regular_end, result}, {exceptional, special_mag}});
+        if (!parts) return merged;
+        output.magnitude = merged;
+        output.sign = phi(work_, {{regular_end, sign}, {exceptional, special_sign}});
+        return bor(merged, *output.sign);
     }
 
     ValueId square_root(const Number& a, Format f) {
@@ -856,8 +1126,9 @@ private:
         const auto zero = literal(t, 0);
         const auto negative = signed_input ? op(Binary::SignedLess, x, zero) : literal(bool_, 0);
         const auto mag = signed_input ? choose(negative, sub(zero, x), x) : x;
-        const auto leading = clz(mag);
-        const auto top = shl(mag, leading);
+        std::optional<ValueId> shifted;
+        const auto leading = clz(mag, &shifted);
+        const auto top = shifted ? *shifted : shl(mag, leading);
         const auto field = sub(n(f.bias + int(width) - 2), leading);
         ValueId result;
         if (bits - unsigned(signed_input) <= f.fraction + 1) {
@@ -968,7 +1239,7 @@ private:
             return choose(input, first, second);
         }
         if (!from) return {};
-        const auto a = decode(raw(input, *from), *from);
+        const auto a = decode(input, *from);
         if (v.kind == ValueKind::Cast) {
             if (v.cast == Cast::FloatToSignedInteger || v.cast == Cast::FloatToUnsignedInteger)
                 return to_integer(a, v.type, v.cast == Cast::FloatToSignedInteger);
@@ -984,15 +1255,15 @@ private:
         if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Sqrt)
             return encode(square_root(a, *from), *from);
         if (v.operands.size() != 2) return {};
-        const auto b = decode(raw(v.operands[1], *from), *from);
+        const auto b = input == v.operands[1] ? a : decode(v.operands[1], *from);
         if (v.kind == ValueKind::Binary) {
             if (v.binary >= Binary::Equal) return compare(v.binary, a, b);
-            return encode(arithmetic(v.binary, a, b, *from), *from);
+            return encode(arithmetic(v, a, b, *from), *from);
         }
         if (v.kind == ValueKind::Intrinsic &&
             (v.intrinsic == IntrinsicOperation::Fmin || v.intrinsic == IntrinsicOperation::Fmax)) {
             auto keep = compare(v.intrinsic == IntrinsicOperation::Fmin
-                ? Binary::SignedLessEqual : Binary::SignedGreaterEqual, a, b);
+                ? Binary::SignedLessEqual : Binary::SignedGreaterEqual, a, b, true);
             if (!options_.finite_math_only) {
                 const auto right_nan = is_nan(b);
                 const auto left_number = op(Binary::UnsignedLessEqual, a.magnitude, c(from->infinity()));
@@ -1012,6 +1283,7 @@ private:
     const CompilerOptions& options_;
     const floating::Environment& environment_;
     floating::NanEncoding encoding_;
+    std::vector<Facts> facts_;
     hir::TypeId wide_, word_, count_, bool_, work_;
     SourceLocation location_;
     std::optional<InlineSiteId> site_;
