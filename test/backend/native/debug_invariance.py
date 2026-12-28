@@ -200,6 +200,8 @@ def main():
         variants.append(("backend/native/word_copies.x", flags))
     if args.arch == "arm":
         variants.append(("middle/floating_environment/soft_arithmetic.x", ["-target", "arm-none-eabi"]))
+        variants.append(("backend/native/soft_transport.x",
+                         ["-target", "arm-none-eabi", "-mthumb", '-DC_ABI="aapcs"', "-foperation-section=.fast"]))
         variants.append(("target/arm/long_products.x", ["-target", "arm-none-eabi", "-mthumb"]))
         variants.append(("target/arm/long_products.x", ["-target", "thumbv6m-none-eabi"]))
         for triple in ("thumbv6m-none-eabi", "thumbv7m-none-eabi", "thumbv7em-none-eabihf"):

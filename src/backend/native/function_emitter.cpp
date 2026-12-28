@@ -260,6 +260,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     start_tables("unwind");
     const bool print_cfi = cfi_ && (!options_.unwind_records || (debug_ && debug_->frames()));
     if (print_cfi) out_ << ".cfi_startproc\n";
+    emit_entry();
     if (function.frame.program && !function.frame.prologue_block) {
         for (const auto& instruction : function.frame.program->prologue) {
             if (debug_) debug_->row(out_, function.location);

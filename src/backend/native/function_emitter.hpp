@@ -50,6 +50,8 @@ protected:
 
     // State of its own that a function starts with.
     virtual void begin_function(const machine::Function&) {}
+    // The call destination can switch instruction sets before the frame.
+    virtual void emit_entry() {}
     virtual void target_unwind(const machine::Function&, std::string_view) {}
     virtual void emit_target(const Instruction& instruction) = 0;
     // The words of an instruction with a frame effect, and a correction of

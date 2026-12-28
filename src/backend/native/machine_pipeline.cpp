@@ -6,6 +6,7 @@
 #include "backend/native/machine_print.hpp"
 #include "backend/native/standalone_audit.hpp"
 #include "middle/machine_ir.hpp"
+#include "middle/mir_share.hpp"
 #include "target/backend.hpp"
 #include "target/subtarget.hpp"
 
@@ -69,8 +70,24 @@ mir::ManagedAssembly run_machine_pipeline(
         return std::move(*result);
     }
     auto module = backend.lower_machine(managed_module, hir_module, subtarget, options, selection);
+    // The module path (including debug builds) must finalize and check
+    // each function in the same instruction set as individual selection.
+    const auto routine = [&](const auto& f) { return mir::shared_operation(hir_module.function(f.source)); };
+    const auto alternate = std::ranges::any_of(module.functions, routine)
+        ? backend.operation_subtarget(subtarget, options, selection) : std::nullopt;
+    machine::Module operations;
+    if (alternate) {
+        for (auto& f : module.functions)
+            if (routine(f)) operations.functions.push_back(std::move(f));
+        std::erase_if(module.functions, routine);
+    }
     auto assembly = finish_machine_pipeline(std::move(module), backend, managed_module, hir_module,
                                             subtarget, options, debug, selection);
+    if (alternate) {
+        auto extra = finish_machine_pipeline(std::move(operations), backend, managed_module, hir_module,
+                                             *alternate, options, debug, selection);
+        for (auto& f : extra.functions) assembly.functions.push_back(std::move(f));
+    }
     buffer.replay(diagnostics, DiagnosticBuffer::Errors::OncePerLocation);
     return assembly;
 }

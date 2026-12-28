@@ -16,6 +16,9 @@ global volatile f64 saved;
 [[abi(C_ABI)]] global f32 cross_single(f64 x, f32 y) {
     return external_single(x, y) + 0.5f32;
 }
+[[abi(C_ABI)]] global f64 cross_sum(f64 a, f64 b, f64 c) {
+    return (a + b) + c;
+}
 [[abi(C_ABI)]] global i32 cross_check() { return test_main(); }
 
 [[abi(C_ABI)]] global f64 external_variadic(i32 tag, ...);

@@ -108,7 +108,7 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-ma32` | on | Allow inline ARM state for long products in T16 code. Use `-mno-a32` to disable these state changes. |
+| `-ma32` | on | Allow ARM state for shared operations and inline long products in T16 code. Use `-mno-a32` to disable these state changes. |
 | `-mtls-dialect=DIALECT` gnu2 | gnu2 | Use ELF TLS descriptors for explicitly selected dynamic TLS models. |
 | `-mthumb` | off | Generate T16 on ARMv4T through ARMv6K or T32 on ARMv7-A. Use `-marm` to return to A32. |
 | `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
@@ -243,7 +243,12 @@ In T16 the compiler uses core registers for floating-point arguments
 and integer expansions for floating-point arithmetic, even on ARMv6K
 with VFP. The floating-point register ABI and atomic operations other
 than signal fences are unavailable. The compiler counts leading zeros in
-software. For long products it can switch to A32 at a word boundary
+software. With `-ma32` each shared routine has a Thumb entry at a word
+boundary. It switches to ARM state with `bx pc` before the prologue,
+computes with integer registers and returns to the caller's state.
+With `-mno-a32` the routines stay in Thumb state.
+
+For long products the compiler can switch to A32 at a word boundary
 with `bx pc`, multiply and return to T16 through r12. No helper or
 stack adjustment is needed for the state change. A CPU without the
 `a32` feature, a fixed r12 or a naked function uses halfword products

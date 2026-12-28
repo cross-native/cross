@@ -7,6 +7,7 @@ typedef union { double f; unsigned long long u; } Double;
 double cross_value(float, int, double, float, double, double, int, int, float, double);
 float cross_single(double, float);
 int cross_check(void);
+double cross_sum(double, double, double);
 
 double external_value(float x, int tag, double y, float z, double a, double b,
                       int u, int v, float t, double d) {
@@ -63,6 +64,12 @@ int run(void) {
     if (((Single){s}).u != 0x3fe00000) return 32;
     d = cross_variadic(37, 1.25, 2.5, 3.75, 4.5);
     if (((Double){d}).u != 0x3ff4000000000000ULL) return 34;
+    // The first addition is a tie. Round it before adding the last
+    // argument, which must survive the first private call.
+    d = cross_sum(1.0, 0x1p-53, -1.0);
+    if (((Double){d}).u != 0) return 35;
+    d = cross_sum(0x1.0000000000001p0, 0x1p-53, -1.0);
+    if (((Double){d}).u != 0x3cc0000000000000ULL) return 36;
     return cross_check();
 }
 

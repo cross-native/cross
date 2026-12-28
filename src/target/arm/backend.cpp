@@ -832,6 +832,16 @@ class Backend final : public native::FunctionBackend {
 public:
     Backend() : FunctionBackend(facts()) {}
     std::string_view architecture() const override { return "arm"; }
+    std::optional<Subtarget> operation_subtarget(const Subtarget& cpu, const CompilerOptions& options,
+                                                  Diagnostics& diagnostics) const override {
+        if (!Encoding(cpu).t16 || !cpu.has_feature("a32")) return {};
+        auto arm = options;
+        arm.target_features.push_back("-thumb");
+        // Keep the integer-only register file of the T16 caller, even
+        // on a processor that offers VFP instructions in ARM state.
+        if (cpu.has_feature("vfpv2")) arm.target_features.push_back("-vfpv2");
+        return resolve_subtarget(cpu.target(), arm, diagnostics);
+    }
     native::MachineNames machine_names() const override {
         return {mnemonic, [](machine::PhysicalRegisterId id, machine::IntegerMode mode) {
             return name(hard(id.value, mode.bits));

@@ -22,6 +22,12 @@ private:
         if (native::needs_local_tls_alias(object, options_)) reference.name = native::local_tls_alias(object);
         return symbol(reference);
     }
+    void emit_entry() override {
+        if (encoding.thumb || !Encoding::thumb1(options_)) return;
+        // Present an ordinary Thumb symbol to callers, including tail
+        // branches and ARMv4T callers without BLX. BX reads PC + 4.
+        out_ << "\tbx pc\n\tnop\n.arm\n";
+    }
     void begin_function(const machine::Function& f) override {
         if (!encoding.thumb) return;
         // A debug build can share one emitter across the whole module.
@@ -602,7 +608,10 @@ private:
 
 mir::ManagedAssembly emit(const machine::Module& module, const hir::Module& hir, const Subtarget& cpu,
                           const CompilerOptions& options, Diagnostics& diagnostics, native::DebugInfo* debug) {
-    return Emitter(hir, cpu, options, diagnostics, debug, facts()).run(module);
+    auto assembly = Emitter(hir, cpu, options, diagnostics, debug, facts()).run(module);
+    if (!Encoding(cpu).thumb && Encoding::thumb1(options))
+        for (auto& f : assembly.functions) f.text += ".thumb\n";
+    return assembly;
 }
 
 } // namespace cross::arm

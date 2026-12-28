@@ -53,6 +53,15 @@ assert ".fast" in section and ".caller" in section
 assert "__cross_add_" + real in Path("operations.su").read_text()
 compile_source("-Os", "-ffunction-sections", "-g", "-fasynchronous-unwind-tables", obj=True)
 
+if arch == "arm":
+    # An ordinary Thumb entry followed by a word-aligned ARM body works
+    # on ARMv4T, including on a branch without link from a tail caller.
+    thumb = compile_source("-Os", "-mthumb", "-ma32", "-foperation-section=.fast")
+    check(thumb)
+    assert re.search(r"__cross_add_f64:\s+bx pc\s+nop\s+[.]arm", thumb)
+    assert "\n.arm\n" not in compile_source("-Os", "-mthumb", "-mno-a32")
+    compile_source("-mthumb", "-O2", "-g", "-fasynchronous-unwind-tables", obj=True)
+
 # Named groups have independent private interfaces, options and sections
 # even when the driver combines them into a single ELF object.
 other = Path("second.x")

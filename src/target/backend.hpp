@@ -100,6 +100,11 @@ public:
         const Subtarget& subtarget, const CompilerOptions& options,
         native::DebugInfo& debug, Diagnostics& diagnostics) const;
 
+    // An alternate instruction set for out-of-line numerical operations
+    // with the same calling convention as their callers.
+    [[nodiscard]] virtual std::optional<Subtarget> operation_subtarget(
+        const Subtarget&, const CompilerOptions&, Diagnostics&) const;
+
     virtual std::optional<mir::ManagedAssembly> incremental_assembly(
         mir::ManagedModule&, hir::Module&, const Subtarget&, const CompilerOptions&,
         native::DebugInfo&, Diagnostics&) const { return std::nullopt; }
