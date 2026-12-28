@@ -1489,11 +1489,19 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     auto signature = classify_entity(
         callee, call.location, call.call_argument_types);
     if (!signature) return false;
+    // A private transport changes register assignments, but the
+    // registered ABI and any actual stack pieces determine the entry
+    // alignment, just as for a mandatory tail transfer.
+    const bool routine = mir::shared_operation(callee);
+    const auto incoming = routine ? function.frame.stack_alignment
+                                  : plan_.active_signature->layout.call.outgoing_area_alignment;
+    const auto alignment = routine
+        ? interface_stack_alignment(signature->layout, *signature->abi, abi_model(callee.abi))
+        : signature->layout.call.outgoing_area_alignment;
     if (signature->layout.call.used_stack_size >
             plan_.active_signature->layout.call.used_stack_size ||
         signature->abi->return_address_bytes != plan_.active_signature->abi->return_address_bytes ||
-        plan_.active_signature->layout.call.outgoing_area_alignment %
-            signature->layout.call.outgoing_area_alignment != 0)
+        incoming % alignment != 0)
         return false;
     // A sibling may write its scalar stack arguments into our incoming
     // area before releasing the frame. Record copies can still read
@@ -1574,6 +1582,19 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
         (!wide_tail && (caller_result.stack_size != 0 || callee_result.stack_size != 0)) ||
         caller_result.pieces.size() != callee_result.pieces.size()) {
         return false;
+    }
+    if (routine && register_bits == 32) {
+        // The fixed ABI can specify an extension for a wider ISA.
+        // With full words in GPRs there are no extra bits to define.
+        const auto full_word = [](const ValuePiece& piece) {
+            return piece.location.kind == LocationKind::Register &&
+                   gpr_id(piece.location.reg) && piece.value_bits == 32 && piece.carrier_bits == 32;
+        };
+        if (std::ranges::equal(caller_result.pieces, callee_result.pieces,
+                [&](const ValuePiece& a, const ValuePiece& b) {
+                    return full_word(a) && full_word(b) && a.location.reg == b.location.reg &&
+                           a.value_bit_offset == b.value_bit_offset;
+                })) return true;
     }
     return compatible_result_pieces(caller_result.pieces, callee_result.pieces);
 }

@@ -105,6 +105,22 @@ global u64 second(u64 a, u64 b) { return (a ^ 5) / b; }
                                         "-Os", "-S", source, "-o", "-"], text=True)
         assert "\n__cross_div_u64:" in text and "$f" not in text
 
+    # o32 promises an eight-byte stack. Its private register convention
+    # can still accept that alignment and return the full words unchanged.
+    source.write_text("""
+global f64 sum(f64 a, f64 b) { return a + b; }
+global f64 more(f64 a, f64 b, f64 c) { return (a + b) + c; }
+global u64 quot(u64 a, u64 b) { return a / b; }
+global u64 next(u64 a, u64 b) { return (a / b) + 1; }
+""")
+    for cpu in ("r3000", "mips32r2"):
+        text = subprocess.check_output([cc, "-target", "mips-unknown-elf", "-march=" + cpu,
+                                        "-mabi=o32", "-msoft-float", "-Os", "-fcheck-machine-writes",
+                                        "-S", source, "-o", "-"], text=True)
+        for wrapper, operation in (("sum", "add_f64"), ("quot", "div_u64")):
+            body = text.split("\n" + wrapper + ":")[1].split(".size")[0]
+            assert re.search(r"^\s*(?:j|b)\s+__cross_" + operation, body, re.M), (cpu, wrapper)
+
     # The core can expand local quad arithmetic even when the ABI has
     # no direct quad result. Sharing must not introduce an invalid call.
     source.write_text("""
