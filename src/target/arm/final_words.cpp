@@ -23,13 +23,16 @@ machine::Operand imm(std::int64_t n) { return immediate_operand(static_cast<std:
 
 class Words final : public native::WordSelector {
 public:
-    Words(machine::Function& f, bool debug, Diagnostics& diagnostics, Encoding state, unsigned temp)
-        : WordSelector(f, facts(), debug, diagnostics), encoding(state), scratch(hard(temp)) {}
+    Words(machine::Function& f, bool debug, Diagnostics& diagnostics, Encoding state, unsigned temp,
+          bool speed, bool clz)
+        : WordSelector(f, facts(), debug, diagnostics), encoding(state), scratch(hard(temp)),
+          short_divide(speed), has_clz(clz) {}
     unsigned next_label{};
 
 private:
     const Encoding encoding;
     const Register scratch;
+    const bool short_divide, has_clz;
     void thumb_bump(Register to, std::int64_t offset) {
         while (offset > 0) {
             const auto step = std::min<std::int64_t>(offset, 255);
@@ -181,6 +184,59 @@ private:
     void trap(Instruction& i) override { i.opcode = Op::Trap; }
     void reclaim_arguments(std::uint64_t n) override { add(hard(sp), hard(sp), -static_cast<std::int64_t>(n)); }
     void release_arguments(std::uint64_t n) override { add(hard(sp), hard(sp), static_cast<std::int64_t>(n)); }
+
+    // Align the divisor with the leading dividend bit. While it is
+    // above its initial value every right shift is exact.
+    void aligned_divide(const Instruction& i) {
+        const auto q = i.defs[0], r = i.defs[1], scaled = i.defs[2], d = i.uses[1], flags = hard(apsr);
+        const auto loop = imm(next_label++), done = imm(next_label++);
+        const auto reg = register_operand;
+        if (r != i.uses[0]) word(Op::Mov, {r}, {i.uses[0]}, {i.operands[0]});
+        word(Op::Mov, {q}, {}, {imm(0)});
+        compare(r, d);
+        word(Op::Bcc, {}, {flags}, {imm(Cc), done});
+        word(Op::Cmp, {flags}, {d}, {reg(d), imm(0)});
+        word(Op::Bcc, {}, {flags}, {imm(Eq), done});
+        if (has_clz) {
+            word(Op::Clz, {q}, {r}, {reg(r)});
+            word(Op::Clz, {scaled}, {d}, {reg(d)});
+            word(Op::Sub, {q}, {scaled, q}, {reg(scaled), reg(q)});
+            word(Op::Lsl, {scaled}, {d, q}, {reg(d), reg(q)});
+        } else {
+            // Test before doubling so even a full-width dividend cannot
+            // overflow the aligned divisor.
+            const auto align = imm(next_label++);
+            word(Op::Lsr, {q}, {r}, {reg(r), imm(1)});
+            word(Op::Mov, {scaled}, {d}, {reg(d)});
+            compare(scaled, q);
+            const auto ready = imm(next_label++);
+            word(Op::Bcc, {}, {flags}, {imm(Hi), ready});
+            word(Op::Label, {}, {}, {align});
+            word(Op::Add, {scaled}, {scaled}, {reg(scaled), reg(scaled)});
+            compare(scaled, q);
+            word(Op::Bcc, {}, {flags}, {imm(Ls), align});
+            word(Op::Label, {}, {}, {ready});
+        }
+        word(Op::Mov, {q}, {}, {imm(0)});
+        word(Op::Label, {}, {}, {loop});
+        if (encoding.t16) {
+            const auto skip = imm(next_label++);
+            word(Op::Add, {q}, {q}, {reg(q), reg(q)});
+            compare(r, scaled);
+            word(Op::Bcc, {}, {flags}, {imm(Cc), skip});
+            word(Op::Sub, {r}, {r, scaled}, {reg(r), reg(scaled)});
+            word(Op::Add, {q}, {q}, {reg(q), imm(1)});
+            word(Op::Label, {}, {}, {skip});
+        } else {
+            compare(r, scaled);
+            word(Op::SubCs, {r}, {r, scaled, flags}, {reg(r), reg(scaled)});
+            word(Op::Adc, {q}, {q, flags}, {reg(q), reg(q)});
+        }
+        word(Op::Lsr, {scaled}, {scaled}, {reg(scaled), imm(1)});
+        compare(scaled, d);
+        word(Op::Bcc, {}, {flags}, {imm(Cs), loop});
+        word(Op::Label, {}, {}, {done});
+    }
 
     // At iteration k the partial remainder has at most k bits. The next
     // dividend bit therefore shifts in without overflow, including k=31.
@@ -484,7 +540,12 @@ private:
             keep_ = false;
             return;
         }
-        case Op::Divide: debug_anchor(); divide(i); keep_ = false; return;
+        case Op::Divide:
+            debug_anchor();
+            if (short_divide) aligned_divide(i);
+            else divide(i);
+            keep_ = false;
+            return;
         case Op::ReadSp: case Op::StackSave:
             i.opcode = Op::Mov;
             i.uses = {hard(sp)};
@@ -1094,7 +1155,8 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
     const Encoding encoding(cpu);
     const unsigned temp = encoding.t16 ? thumb_scratch(cpu, options) : ip;
-    Words words(f, options.debug_info.has_value(), diagnostics, encoding, temp);
+    Words words(f, options.debug_info.has_value(), diagnostics, encoding, temp,
+                options.optimize_for == OptimizationGoal::Speed, !encoding.t16 && cpu.has_feature("v5te"));
     if (options.peephole2 && options.register_allocation && encoding.vfp(cpu) &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize))
         floating_transfers(f, encoding);

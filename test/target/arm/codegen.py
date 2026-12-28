@@ -41,6 +41,9 @@ def check(target, cpu, path, level, extra=()):
 for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11mpcore"), ("armv7", "cortex-a9")]:
     for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
         check(target, cpu, source / "integer.x", level)
+        if level in ("-O2", "-Os"):
+            body = (work / "plain.s").read_text().split("\ndivision:\n")[1].split(".size")[0]
+            assert ("\tclz " in body) == (level == "-O2" and target != "arm")
         if level == "-Os":
             records = source.parents[1] / "backend/native/word_copies.x"
             check(target, cpu, records, level)

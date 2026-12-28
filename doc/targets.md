@@ -102,6 +102,10 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 
 The defaults are those of the `arm7tdmi`. A CPU enables the features it has.
 
+Without `-midiv`, speed optimization aligns a word divisor with the
+dividend and tests only possible quotient bits. Other goals use a compact
+32-step loop. Both forms compute quotient and remainder without a call.
+
 On ARMv6 and later, A32, T32 and T16 code assumes normal memory with
 alignment checking disabled and, on ARMv6, SCTLR.U set. This applies to
 `ldr`, `str`, `ldrh` and `strh`, including copies and merged byte accesses.

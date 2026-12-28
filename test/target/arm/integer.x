@@ -39,7 +39,22 @@ typedef u32 (*Four)(u32, u32, u32, u32);
     [[musttail]] return f(x + 1, x + 2, x + 3, x + 4);
 }
 
+[[noinline]] global bool division(u32 x, u32 y, u32 q, u32 r) {
+    return x / y == q && x % y == r;
+}
+
+[[noinline]] global bool signed_division(i32 x, i32 y, i32 q, i32 r) {
+    return x / y == q && x % y == r;
+}
+
 global i32 test_main() {
+    if (!division(0, 7, 0, 0) || !division(5, 6, 0, 5)) return 4;
+    if (!division(~0u32, 1, ~0u32, 0)) return 5;
+    if (!division(~0u32, 0x80000000u32, 1, 0x7fffffffu32)) return 6;
+    if (!division(0x80000000u32, 3, 0x2aaaaaaau32, 2)) return 7;
+    if (!division(0x10001, 0x10001, 1, 0)) return 8;
+    if (!signed_division(-517, 5, -103, -2) || !signed_division(517, -5, -103, 2)) return 9;
+    if (!signed_division(-2147483647 - 1, -2, 1073741824, 0)) return 10;
     if (forward(add_four, 2) != 79) return 3;
     struct Triple t = { 1, 3, 5 };
     if (calculate(9, 6, 3, t, 0x1fffffffeu64, 7) != (0x200000007u64 / 7 + 10)) return 1;
