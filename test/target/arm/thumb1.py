@@ -137,3 +137,4 @@ for level in ("-O0", "-O2", "-Os"):
     assert ".arm\n" not in text
     if level == "-O2":
         assert text.split("product:")[1].split(".size")[0].count("muls") == 5
+    check(source / "m_dispatch.x", level)

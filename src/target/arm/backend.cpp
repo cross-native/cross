@@ -452,6 +452,40 @@ bool fold_offsets(machine::Function& f, bool updates, Encoding encoding) {
     return changed;
 }
 
+// A mask or a zero extension often gives a wide selector a constant
+// upper word. Its definition can precede the whole chain of tests. Match
+// constants across blocks while the virtual registers are still in SSA.
+bool narrow_comparisons(machine::Function& f, Encoding state) {
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    std::vector<std::optional<unsigned>> constants(f.virtual_registers.size());
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions)
+        if (i.opcode == Op::Mov && i.defs.size() == 1 && virt(i.defs[0]) && i.uses.empty() && i.operands.size() == 1)
+            if (const auto* n = std::get_if<machine::ImmediateOperand>(&i.operands.front()))
+                constants[i.defs[0].id] = static_cast<unsigned>(n->value);
+    bool changed = false;
+    for (auto& b : f.blocks) {
+        auto& code = b.instructions;
+        for (std::size_t k = 0; k < code.size(); ++k) {
+            auto& i = code[k];
+            if (i.opcode != Op::Cmp || i.uses.size() != 2 || i.operands.size() != 2 || !virt(i.uses[1])) continue;
+            const auto n = constants[i.uses[1].id];
+            if (k + 1 < code.size() && code[k + 1].opcode == Op::CmpEq && virt(i.uses[0]) &&
+                (i.uses[0] == i.uses[1] || (n && constants[i.uses[0].id] == n))) {
+                i = {};
+                code[k + 1].opcode = Op::Cmp;
+                code[k + 1].uses.pop_back();
+                changed = true;
+            } else if (n && state.immediate(Op::Cmp, *n)) {
+                i.operands[1] = immediate_operand(*n);
+                i.uses.pop_back();
+                changed = true;
+            }
+        }
+        std::erase_if(code, [](const auto& i) { return i.kind == InstructionKind::Target && i.opcode.empty(); });
+    }
+    return changed;
+}
+
 // Expose immediate operands and extending loads after the two halves
 // of a wide operation have become ordinary word definitions.
 bool fold_words(machine::Function& f, Encoding state) {
@@ -645,6 +679,7 @@ void optimize(native::FunctionLowering& lowering) {
     manager.add(passes[4], [&](auto& f) {
         if (!options.machine_combine || !options.register_allocation || lowering.entity.naked) return false;
         bool changed = !lowering.subtarget.has_feature("v5t") && fold_words(f, state);
+        if (lowering.subtarget.has_feature("v6-m")) changed |= narrow_comparisons(f, state);
         if (!state.t16) changed |= fold_operands(f, lowering.subtarget);
         return changed;
     });

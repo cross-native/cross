@@ -130,3 +130,12 @@ for options, dp in [((), False), (("-march=cortex-m7", "-mfpv5-sp-d16"), False),
     text = code(m4f, mixed, *options)
     assert "vadd.f32" in text and ("vadd.f64" in text) == dp
     assert ("vcvt.f64.f32" in text) == dp
+
+# A 64-bit mask leaves the same upper word on every case label.
+dispatch = Path(__file__).with_name("m_dispatch.x").read_text()
+for triple in (m0, m3, m4f):
+    text = code(triple, dispatch).split("dispatch:")[1].split(".size")[0]
+    if triple == m0:
+        assert text.count("cmp") <= 7
+    else:
+        assert "tbb" in text or "tbh" in text

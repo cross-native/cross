@@ -221,3 +221,13 @@ for compiler in compilers:
         run(cc, *opts, level, "-fcheck-machine-writes", "-c", work / "peer.x", "-o", work / "x.o")
         run(ld, work / "start.o", work / "c.o", work / "x.o", "-o", work / "check")
         run(qemu, "-cpu", "cortex-m4", work / "check")
+
+for target, cpu in (("thumbv7m-none-eabi", "cortex-m3"), ("thumbv7em-none-eabihf", "cortex-m4")):
+    opts = ["-target", target]
+    (work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
+    run(assembler, *opts, work / "start.s", "-o", work / "start.o")
+    for level in ("-O2", "-Os"):
+        run(cc, *opts, level, "-fcheck-machine-writes", "-c", Path(__file__).with_name("m_dispatch.x"),
+            "-o", work / "x.o")
+        run(ld, work / "start.o", work / "x.o", "-o", work / "check")
+        run(qemu, "-cpu", cpu, work / "check")
