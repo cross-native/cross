@@ -14,7 +14,13 @@
 
 using u128 = unsigned __int128;
 
+using Quad = std::uint32_t[4];
+
 extern "C" {
+ABI const Quad *compound_nonzero(const Quad *);
+ABI const Quad *compound_at_most(const Quad *, const Quad *);
+ABI unsigned compound_mask(const Quad *, const Quad *, Quad *, unsigned *);
+ABI unsigned compound_or_fold(const unsigned *, unsigned *);
 extern std::uint64_t compound_quads[2][2];
 extern std::uint64_t compound_division[2][2];
 extern u128 compound_wide_input[2];
@@ -46,6 +52,26 @@ int main() {
         return condition;
     };
     bool correct = true;
+    alignas(16) Quad groups[5]{}, saved{};
+    alignas(16) unsigned words[256]{};
+    unsigned flag = 0;
+    correct &= require(compound_or_fold(words, &flag) == 9, "empty fold", 0);
+    words[255] = 1;
+    flag = 0;
+    correct &= require(!compound_or_fold(words, &flag), "nonempty fold", 0);
+    for (unsigned i = 0; i < 4; ++i) {
+        groups[i][i] = 1;
+        correct &= require(compound_nonzero(groups) == groups + i, "nonzero", i);
+        correct &= require(!compound_mask(groups + i, groups + 4, &saved, &flag), "mask", i);
+        for (unsigned j = 0; j < 4; ++j)
+            correct &= require(saved[j] == (i == j ? 0U : ~0U), "saved mask", j);
+        groups[i][i] = 0;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        for (auto &lane : groups[i]) lane = 0x80000000U;
+        correct &= require(compound_at_most(groups, groups + 4) == groups + i + 1, "at most", i);
+    }
+    correct &= require(compound_mask(groups, groups + 4, &saved, &flag) == 8, "no matches", 0);
     compound_quads[0][0] = 0x8000000000000000ULL;
     compound_quads[1][0] = 7;
     compound_quads[0][1] = 3;

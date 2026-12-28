@@ -660,7 +660,7 @@ adds more than one instruction fetch group.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-ftree-early-exit-vectorize` | O3 | Search integer arrays a vector at a time and locate the first mismatch with scalar code. Reads stay inside known storage. Searches through arbitrary pointers stay scalar. |
+| `-ftree-early-exit-vectorize` | O3 | Pack searches in the loop vectorizer. Stop at the first matching lane or replay that chunk in source order. Ordinary pointer reads may use a wider fetch within one protection unit. |
 | `-ftree-loop-vectorize` | O2 O3 Os Oz | Process several loop iterations together, including elementwise operations, sums, extrema and bitwise reductions. Short or overlapping ranges can use scalar code. |
 | `-ftree-slp-vectorize` | O2 O3 Os Oz | Pack independent straight-line operations into vector instructions. This can apply even with loop vectorization off. |
 | `-fvect-cost-model=MODEL` dynamic, very-cheap | dynamic | For contiguous elementwise loops, `dynamic` includes setup, checks and tails in the cost. `very-cheap` requires exact groups and no run-time checks. |

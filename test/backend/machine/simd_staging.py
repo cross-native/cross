@@ -89,6 +89,11 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
             for i in range(6, 16):
                 save = re.search(rf"movdqu\s+%xmm{i}, (\d+\(%rsp\))", pressure)
                 assert save and re.search(rf"movdqu\s+{re.escape(save[1])}, %xmm{i}\b", pressure), pressure
+    if compound and args.isa == "avx2":
+        assert dump.count("x86.simd.vptest") >= 4
+        if mode == "colored":
+            assert "x86.flags.backedge.eq" in dump
+            assert "x86.flags.backedge.ult" in dump
     for form in forms:
         assert f"x86.simd.{form}" in dump, f"{mode} {args.isa} lacks {form}\n{dump}"
     assert not re.search(r"x86\.(vcmp\.|vreduce\.|vextract |vinsert |vsplat[ .]|vbroadcast\.|vbswap16)", dump)

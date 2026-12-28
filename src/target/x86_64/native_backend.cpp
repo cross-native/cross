@@ -15713,6 +15713,8 @@ private:
                                    instruction.defs.front() == mask;
                         });
                     const bool fold_comparison =
+                        mask.kind == machine::RegisterKind::Virtual &&
+                        uses[mask.id] == 1 &&
                         comparison_definition != reduction_definition &&
                         comparison_definition->kind ==
                             machine::InstructionKind::Target &&

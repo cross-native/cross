@@ -37479,14 +37479,12 @@ bool rebalance_recurrence_expressions(
 
 // An access indexes by the induction or its extension to address width.
 // A sign extension also needs the caller's nonnegative-induction proof.
-bool is_vector_address_index(const ManagedFunction& function,
-                             ValueId candidate, ValueId index,
-                             bool nonnegative = false) {
+bool is_scan_index(const ManagedFunction& function, ValueId candidate, ValueId index) {
     if (candidate == index) return true;
     const auto& value = function.values[candidate.value];
     return value.kind == ValueKind::Cast &&
            (value.cast == CastOperation::ZeroExtend ||
-            (nonnegative && value.cast == CastOperation::SignExtend)) &&
+            value.cast == CastOperation::SignExtend) &&
            value.operands.size() == 1 && value.operands.front() == index;
 }
 
@@ -38591,22 +38589,15 @@ bool if_convert_vectorizable_loops(ManagedFunction& function, const ManagedModul
     return changed;
 }
 
-struct EarlyExitLoopPattern {
+struct ZeroScan {
     CanonicalLoop loop;
-    BlockId test;
-    BlockId latch;
-    BlockId exit;
     ValueId index;
     ValueId initial_index;
     ValueId bound;
     ValueId index_next;
     ValueId base;
-    ValueId address_index;
     ValueId load;
-    ValueId compared_load;
     ValueId invariant;
-    BinaryOperation continuation{BinaryOperation::UnsignedLess};
-    bool load_on_left{};
 };
 
 std::optional<BinaryOperation> negated_integer_comparison(
@@ -38634,7 +38625,7 @@ std::optional<BinaryOperation> negated_integer_comparison(
     }
 }
 
-std::optional<EarlyExitLoopPattern> find_zero_scan(
+std::optional<ZeroScan> find_zero_scan(
     const ManagedFunction& function, const hir::Module& hir_module,
     const CanonicalLoop& loop,
     const std::vector<std::optional<BlockId>>& definitions,
@@ -38733,7 +38724,7 @@ std::optional<EarlyExitLoopPattern> find_zero_scan(
     const auto comparison_id = *test.terminator.value;
     const auto& condition = function.values[comparison_id.value];
     if (condition.kind != ValueKind::Binary ||
-        !negated_integer_comparison(condition.binary) ||
+        condition.binary != (flipped ? BinaryOperation::NotEqual : BinaryOperation::Equal) ||
         condition.operands.size() != 2) {
         return std::nullopt;
     }
@@ -38793,21 +38784,17 @@ std::optional<EarlyExitLoopPattern> find_zero_scan(
         return std::nullopt;
     }
     std::optional<ValueId> base;
-    ValueId address_index{};
     if (load.kind == ValueKind::IndexedLoad && load.operands.size() == 2 &&
-        is_vector_address_index(function, load.operands[1], index_id, true)) {
+        is_scan_index(function, load.operands[1], index_id)) {
         base = load.operands[0];
-        address_index = load.operands[1];
     } else if (load.kind == ValueKind::PointerLoad &&
                load.operands.size() == 1) {
         const auto address_id = load.operands.front();
         const auto& address = function.values[address_id.value];
         if (address.kind == ValueKind::IndexedAddress &&
             address.operands.size() == 2 &&
-            is_vector_address_index(function, address.operands[1],
-                                    index_id, true)) {
+            is_scan_index(function, address.operands[1], index_id)) {
             base = address.operands[0];
-            address_index = address.operands[1];
         }
     }
     if (!base) return std::nullopt;
@@ -38840,17 +38827,13 @@ std::optional<EarlyExitLoopPattern> find_zero_scan(
             return std::nullopt;
         }
     }
-    return EarlyExitLoopPattern{
-        loop, test_id, latch_id, exit_id, index_id, *initial_index,
-        range.operands[1], index_next, *base, address_index, *load_id,
-        *compared_load_id, invariant,
-        flipped ? *negated_integer_comparison(condition.binary) : condition.binary, load_on_left};
+    return ZeroScan{loop, index_id, *initial_index, range.operands[1], index_next, *base, *load_id, invariant};
 }
 
 // Skip whole groups of zeros. The original loop decides both exits, including
 // which element stopped a group. All speculative reads must be in bounds.
 bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
-                     const CompilerOptions& options, const EarlyExitLoopPattern& p) {
+                     const CompilerOptions& options, const ZeroScan& p) {
     using B = BinaryOperation;
     const auto pre = p.loop.preheader;
     const auto head = p.loop.header;
@@ -38861,7 +38844,7 @@ bool widen_zero_scan(ManagedFunction& function, hir::Module& module, const Subta
     for (const auto block : p.loop.blocks)
         for (const auto id : function.blocks[block].values)
             if (function.values[id.value].rare->patch_sink) return false;
-    if (p.continuation != B::Equal || zero.kind != ValueKind::ConstantInteger || zero.integer ||
+    if (zero.kind != ValueKind::ConstantInteger || zero.integer ||
         zero.integer_high || zero.rare->patch_sink || first.rare->patch_sink || bound.rare->patch_sink ||
         bound.kind != ValueKind::ConstantInteger || bound.integer_high ||
         load.bit_field_region || load.rare->patch_sink || load.partial_update_read) return false;

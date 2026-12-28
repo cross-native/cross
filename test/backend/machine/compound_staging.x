@@ -119,3 +119,40 @@ global f128 compound_quad_float[2];
     }
     return sum;
 }
+
+typedef u32 u32x4 [[vector_size(16)]];
+typedef i32 i32x4 [[vector_size(16)]];
+
+// Returning the pointer before the increment needs the exit-edge restore.
+[[noinline]] global const u32x4 *compound_nonzero(const u32x4 *p) {
+    for (;;) {
+        u32x4 x = *p;
+        const u32x4 *old = p++;
+        if (!(x[0] | x[1] | x[2] | x[3])) continue;
+        return old;
+    }
+}
+
+[[noinline]] global const u32x4 *compound_at_most(const u32x4 *p, const u32x4 *limit) {
+    u32x4 bound = *limit;
+    for (;;) {
+        i32x4 x = *p <= bound;
+        const u32x4 *old = p++;
+        if (!(x[0] | x[1] | x[2] | x[3])) continue;
+        return old;
+    }
+}
+
+[[noinline]] global u32 compound_mask(const u32x4 *p, const u32x4 *q, i32x4 *saved, u32 *flag) {
+    i32x4 x = *p == *q;
+    *saved = x;
+    if (!(x[0] | x[1] | x[2] | x[3])) *flag = 8;
+    return *flag;
+}
+
+[[noinline]] global u32 compound_or_fold(const u32 *p, u32 *flag) {
+    u32 bits = 0;
+    for (uptr i = 0; i < 256; ++i) bits |= p[i];
+    if (!bits) *flag = 9;
+    return *flag;
+}
