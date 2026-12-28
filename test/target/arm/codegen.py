@@ -258,3 +258,9 @@ for state in ("-marm", "-mthumb"):
     check("armv7", "cortex-a15", source / "division.x", "-O2", (state, "-march=cortex-a15"))
     check("armv7", "cortex-a9", source / "idiv.x", "-Os", (state, "-march=cortex-a7", "-mno-idiv"))
     assert "div " not in (work / "plain.s").read_text()
+
+# The upper word of the masked selector is zero. No test compares it.
+for triple, cpu, state in (("arm", "arm926", ()), ("armv7", "cortex-a9", ("-marm",)), ("armv7", "cortex-a9", ("-mthumb",))):
+    check(triple, cpu, source / "m_dispatch.x", "-O2", state)
+    body = (work / "plain.s").read_text().split("dispatch:\n", 1)[1].split(".size", 1)[0]
+    assert "cmpeq" not in body, (triple, state)
