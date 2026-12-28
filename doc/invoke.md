@@ -435,6 +435,7 @@ arithmetic by a copy requires a denormal-operand trap and `ignore`.
 | --- | --- | --- |
 | `-fdata-sections` | off | Give each data object its own section so the linker can discard it separately. |
 | `-fdirect-access-external-data` | off | Allow direct references to external data on x86-64 where position-independent code would use the global offset table (GOT). |
+| `-foperation-section=NAME` | empty | Put shared operations in the named code section. |
 | `-ffunction-sections` | off | Give each function its own section. Its jump tables and ordinary constant pools use a corresponding read-only section. |
 | `-fmerge-constants` | Og O1 O2 O3 Os Oz | Share equal strings within a source unit and emit mergeable ELF literal pools. COFF and Mach-O keep ordinary literal storage. |
 | `-fpic`, `-fPIC` | off | Generate position-independent code for shared libraries. |
@@ -603,6 +604,7 @@ Zero for either prevents cloning.
 | `-ftree-sink` | O1 O2 O3 Os Oz | Delay computations and loads until the paths that need them. |
 | `-ftree-slsr` | O2 O3 Os Oz | Replace multiplication by constants and index scaling with cheaper shifts, additions or subtractions. |
 | `-ftree-sra` | O2 O3 Os Oz | Replace local records and arrays by individual values. A register result passed on by value can keep its original pieces where no field access splits them. Read-only initializers can move from the frame to a constant pool. |
+| `-fshare-operations` | Og O1 O2 O3 Os Oz | Share long software operations in private routines within the object. See [shared operations](targets.md#shared-operations). |
 | `-fwide-digit-division` | O2 O3 Os Oz | Use narrower hardware division for double-width integers. Without a word divide, a native leading-zero count can limit the loop to possible quotient bits. This trades space for speed and is suppressed at `-Oz`. |
 
 ### Branches

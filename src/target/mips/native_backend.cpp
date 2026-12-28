@@ -8,6 +8,7 @@
 #include "backend/native/function_cache.hpp"
 
 #include "backend/native/function_jobs.hpp"
+#include "middle/mir_share.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/jump_tables.hpp"
@@ -1416,15 +1417,18 @@ bool local_symbol(const hir::Module& module, const machine::SymbolOperand& symbo
     if (symbol.label) return !module.labels.at(symbol.label->value).is_global;
     // MIR can create a literal directly in the data module. Such an
     // object has a definition in this unit but no source declaration.
-    const auto local = [](const auto& entity, bool literal = false) {
-        return (entity.definition || literal) && entity.linkage != Linkage::Global &&
+    const auto local = [](const auto& entity, bool generated = false) {
+        return (entity.definition || generated) && entity.linkage != Linkage::Global &&
                !entity.weak && !entity.weakref_target;
     };
     if (symbol.object) {
         const auto& object = module.object(*symbol.object);
         return local(object, object.literal);
     }
-    if (symbol.function) return local(module.function(*symbol.function));
+    if (symbol.function) {
+        const auto& f = module.function(*symbol.function);
+        return local(f, mir::shared_operation(f));
+    }
     return true;
 }
 
@@ -1435,14 +1439,17 @@ bool got_symbol(PicModel pic, const hir::Module& module,
                 const machine::SymbolOperand& symbol) {
     if (pic != PicModel::Executable) return pic == PicModel::Pic;
     if (symbol.label) return false;
-    const auto defined = [](const auto& entity, bool literal = false) {
-        return (entity.definition || literal) && !entity.weak && !entity.weakref_target;
+    const auto defined = [](const auto& entity, bool generated = false) {
+        return (entity.definition || generated) && !entity.weak && !entity.weakref_target;
     };
     if (symbol.object) {
         const auto& object = module.object(*symbol.object);
         return !defined(object, object.literal);
     }
-    if (symbol.function) return !defined(module.function(*symbol.function));
+    if (symbol.function) {
+        const auto& f = module.function(*symbol.function);
+        return !defined(f, mir::shared_operation(f));
+    }
     return false;
 }
 

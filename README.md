@@ -2,7 +2,8 @@
 
 Cross is a low-level, ahead-of-time compiled language with C99-style syntax.
 A Cross program gets no implicit library, runtime, startup code, or entry
-point, and the compiler inserts no call the source does not write. Types have
+point. For an operation the machine lacks, the compiler can put a private
+routine in the same object and call it from several places. Types have
 explicit sizes, parameters declare their dataflow (`in`, `out`, `inout`), and
 every compiler facility is spelled `$::name` or `[[attribute]]`. Ordinary
 functions can run during compilation, and macros and syntax extensions are

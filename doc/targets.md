@@ -51,6 +51,25 @@ For [variadic arguments](language.md#functions-and-parameters), use
 the cursor. `$::variadic_copy(ap)` saves the position. Forward a list
 only between matching ABIs.
 
+## Shared operations
+
+With `-fshare-operations`, the compiler can put long software floating-point
+operations and divisions wider than its integer registers in private
+functions. It counts uses after inlining and constant simplification.
+The cost includes moving argument and result words. At speed goals a short
+operation in a frequently executed block can stay inline.
+
+Each object supplies its own local routines. As for other private functions,
+separately compiled groups packaged in one object keep their own copies
+and section placement. The routines use the target's private
+calling convention and ordinary frame and unwind rules. They can consume
+stack space and appear in a backtrace. No linker coalescing across objects
+is required. `-ffunction-sections` applies to these functions too. Use
+`-foperation-section=.iwram`, for example, to collect the routines in one
+section for a linker script to place in fast memory. The caller's
+`[[section]]` still applies only to the caller. Use `-fno-share-operations`
+to keep the operations in place.
+
 ## ARM
 
 The `arm` target has little-endian 32-bit addresses. Use
@@ -211,7 +230,7 @@ integers can travel in four words, with results in r0–r3.
 In A32 and T32 the compiler uses scalar VFP instructions for `f32` and `f64`
 when the CPU has VFPv2 or VFPv3-D16. With `aapcs`, arguments and results
 travel in core registers or on the stack. Without VFP the compiler
-expands floating-point operations into integer code without helper calls.
+expands floating-point operations into integer code.
 
 ARMv6K and ARMv7-A provide atomic operations on 8-, 16-, 32- and 64-bit
 objects. An atomic update uses an exclusive load and store. Ordered
@@ -885,7 +904,7 @@ the sign it had before the negation, as `a + -b` may be computed as `a - b`.
 Under a flush profile, x87 arithmetic and
 narrowing conversions replace denormal results with signed zero and raise
 underflow and inexact. MXCSR.FTZ controls the SSE instructions.
-The inline integer expansion of `f128` follows the profile's denormal-result
+The integer expansion of `f128` follows the profile's denormal-result
 rule and leaves hardware status flags unchanged. An operation that must
 reproduce an enabled trap under strict or maytrap behavior is diagnosed.
 
@@ -1009,7 +1028,7 @@ cc -c -O2 -target mips-unknown-elf -march=vr4300 -mabi=o32 input.x -o input.o
 | `-modd-spreg` | off | Permit single-precision values in odd FPU registers. See the ABI restrictions below. |
 | `-mshared` | on | In 32-bit abicalls code, allow shared use. Disable for an executable to reach group definitions without the GOT. |
 | `-msingle-float` | off | Restrict the FPU to single precision. |
-| `-msoft-float` | off | Use integer registers and inline arithmetic for software floating point. |
+| `-msoft-float` | off | Use integer registers and integer arithmetic for software floating point. |
 | `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
 | `-mvfpu` | off | Select the Allegrex vector unit. Native compilation diagnoses this option. |
 
@@ -1152,7 +1171,7 @@ or two doublewords in target byte order.
 | `eabi32` | 8 | Even argument register | `v0`, `v1`, `a0`, `a1` |
 | `x32` | 8 | Next argument register | `v0`, `v1`, `a0`, `a1` |
 
-Operations expand inline on native register parts, 32 bits on MIPS I,
+Operations expand on native register parts, 32 bits on MIPS I,
 II, MIPS32 and Allegrex and 64 on MIPS III and later 64-bit ISAs.
 Variable division and remainder use a restoring loop unless
 `-fwide-digit-division` and a suitable half-width divider favor digit
@@ -1225,7 +1244,7 @@ the compiler keeps the operation if it may trap, including the unmaskable
 exception for a quiet NaN in the legacy encoding.
 
 Scalar integer conversions between `f32` or `f64` and integers through
-64 bits expand inline. The integer-to-floating conversion rounds once
+64 bits have target-specific expansions. The integer-to-floating conversion rounds once
 to the destination precision. A floating-to-integer conversion truncates
 toward zero, including inputs in the upper half of the `u64` range.
 
@@ -1274,7 +1293,7 @@ With `-mno-odd-spreg` it uses even registers only and declares MIPS II.
 
 Under `-msoft-float`, `f32` and `f64` travel in general registers and on the
 stack according to the selected ABI. Arithmetic, comparisons, conversions
-and square root use inline integer instructions. On MIPS64, the `x64` and
+and square root use integer instructions. On MIPS64, the `x64` and
 soft-float `n64` conventions also carry `f128` in two 64-bit words.
 Software arithmetic leaves the floating-point status flags unchanged.
 
@@ -1985,7 +2004,7 @@ exception, two `fcmp` and two `fcsel`; with `-ffinite-math-only` and
 `-fno-signed-zeros`, which `-ffast-math` gives, `fminnm` and `fmaxnm`.
 
 AAPCS64 passes and returns scalar `f128` in Q registers. Its arithmetic,
-including `$::sqrt`, comparisons, and numeric conversions expand inline using
+including `$::sqrt`, comparisons, and numeric conversions expand using
 integer operations.
 Arithmetic rounds to nearest with ties to even. Results follow the profile's
 denormal-flushing rule. An operation that must reproduce an enabled floating
@@ -2080,7 +2099,7 @@ cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-mhard-float` | on | Use floating registers and instructions. Disable with `-mno-hard-float` for inline software floating point. |
+| `-mhard-float` | on | Use floating registers and instructions. Disable with `-mno-hard-float` for software floating point. |
 | `-mfp-graphics` | on | Allow `fres`, `frsqrte`, `fsel` and `stfiwx`. On the default 750, disabling this also turns off `hard-float`. |
 | `-mpaired` | off | Allow [paired singles](#paired-singles), quantized transfers and `dcbz_l` on supported CPUs. |
 
@@ -2193,7 +2212,7 @@ converts it back to `f32`, even when later members are on the stack.
 The Cross ABI passes an `i128` or `u128` as four 32-bit words, most
 significant first. Arguments use the remaining registers through `r10`
 and continue on the stack. Results occupy `r3` through `r6`. The compiler
-expands operations on these integers inline, including division, remainder
+expands operations on these integers, including division, remainder
 and conversions. Both C ABIs pass each 128-bit argument by address
 in a caller-owned copy. For a result, the caller passes its address first in `r3`.
 Memory holds the most significant word first. Converting an `i128` result

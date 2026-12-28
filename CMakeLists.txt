@@ -320,6 +320,7 @@ add_library(cross_middle
     src/middle/mir_transform.cpp
     src/middle/mir_wide.cpp
     src/middle/mir_vector_lowering.cpp
+    src/middle/mir_share.cpp
     src/middle/mir_soft_float.cpp
     src/middle/shrink_wrap.cpp
 )
@@ -567,6 +568,12 @@ if(BUILD_TESTING)
                 feature.pointer feature.evaluation feature.resources)
         endif()
     endfunction()
+    if(Python3_Interpreter_FOUND)
+        cross_target_tests(cross_shared_operations "${CMAKE_SOURCE_DIR}/test/backend/native/shared_operations.py"
+            ARCHS x86_64 aarch64 arm powerpc mips
+            LABELS feature.floating feature.optimization feature.abi check.codegen
+            ARGS $<TARGET_FILE:cross_cc>)
+    endif()
     if(Python3_Interpreter_FOUND AND CROSS_TEST_CLANG)
         cross_target_tests(cross_soft_transport "${CMAKE_SOURCE_DIR}/test/backend/native/soft_transport.py"
             ARCHS arm powerpc mips

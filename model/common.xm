@@ -33,6 +33,7 @@ optimization "O0" {
     f.tree-reassoc = false;
     f.tree-slsr = false;
     f.div-by-constant = false;
+    f.share-operations = false;
     f.wide-digit-division = false;
     f.tree-loop-distribute-patterns = false;
     f.tree-loop-rotate = false;
@@ -96,6 +97,7 @@ optimization "O0" {
 # elimination, sibling calls, and delay-slot filling.
 optimization "Og" {
     inherits = "O0";
+    f.share-operations = true;
     f.merge-constants = true;
     f.tree-ccp = true;
     f.tree-bit-ccp = true;

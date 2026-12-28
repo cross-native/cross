@@ -7,6 +7,7 @@
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/shrink_wrap.hpp"
 #include "middle/shrink_wrap.hpp"
+#include "middle/mir_share.hpp"
 
 namespace cross::mips::detail {
 
@@ -357,7 +358,7 @@ bool FunctionPlanner::got_call(const machine::Instruction& call) const {
     }
     if (pic_ == PicModel::Pic || !call.direct_callee) return true;
     const auto& callee = hir_.function(*call.direct_callee);
-    return !callee.definition || callee.weak || callee.weakref_target;
+    return (!callee.definition && !mir::shared_operation(callee)) || callee.weak || callee.weakref_target;
 }
 
 // Whether a call may change $gp: the callee's ABI may, also through its
@@ -1660,7 +1661,7 @@ void FunctionPlanner::select_calls(machine::Function& function) {
             };
             if (through_t9 && symbol) {
                 const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
-                if (pic_ == PicModel::Pic && entity && entity->definition &&
+                if (pic_ == PicModel::Pic && entity && (entity->definition || mir::shared_operation(*entity)) &&
                     entity->linkage != Linkage::Global && !entity->weak && !entity->weakref_target) {
                     append_jump_address(code, t9, *symbol, true);
                 } else {

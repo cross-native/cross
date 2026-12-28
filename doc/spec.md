@@ -34,8 +34,11 @@ consists of [targets.md](targets.md), the shipped models described in
 These rules override any less-specific text:
 
 1. **Strictly standalone.** Cross supplies no header, library, runtime, startup,
-   entry point, or reserved external symbol. Generated code contains no call or
-   undefined helper symbol without an explicit source-level call.
+   entry point, or reserved external symbol. Generated code requires no
+   undefined symbol that the source does not name. For an operation without
+   a machine instruction, the compiler may define and call a private routine
+   in the same object, shared across expressions and functions. A `naked`
+   function contains no such call.
 2. **One compiler namespace, one attribute context.** Compiler callables,
    instructions, macros, queries, types, and stream markers are rooted at
    `$::`. Attributes are contextual names inside `[[...]]` and never use that
@@ -54,8 +57,9 @@ These rules override any less-specific text:
    group. Global, unresolved, and indirect calls use the target's stable Cross
    ABI by default. A platform C ABI or complete manual ABI is explicit.
 7. **Typed machine access.** Hardware built-ins expose target semantics and
-   constraints to optimization; runtime-free intrinsics emit no call and at
-   most a documented finite inline sequence.
+   constraints to optimization. Runtime-free intrinsics use a documented
+   instruction sequence. Only numerical operations may use the private
+   routines of rule 1.
 8. **Target facts are normative.** Unsupported target-dependent operations are
    diagnosed; they are not implemented by hidden runtime fallback.
 9. **Stage-polymorphic functions.** An ordinary visible call may be evaluated
@@ -937,8 +941,8 @@ target has no runtime-free lowering.
 `i128` and `u128` are ordinary scalar integers, not SIMD vectors. Their object
 representation, arithmetic, conversions, comparisons, atomics when registered,
 and ABI classification follow the ordinary integer rules. A target without a
-single 128-bit arithmetic instruction shall use a finite inline instruction
-sequence or diagnose the operation; it shall not call a helper. Cross defines
+single 128-bit arithmetic instruction shall implement the operation under
+core invariant 1 or diagnose it. Cross defines
 no scalar 256-bit integer. Data-parallel 128/256/512-bit operations use fixed
 vector types.
 
@@ -4598,10 +4602,17 @@ typed built-ins; placement/emission uses attributes; computed goto uses a typed
 
 ## Standalone execution and feature detection
 
-Ordinary operations lower to data, relocations, loops, and finite inline target
-sequences, never undeclared calls. This includes arithmetic, aggregate copy/
-return, atomics, VLAs, TLS addressing, and initialization. An unavailable
-inline lowering is an error. Optimizers may transform explicit calls while
+Ordinary operations lower to data, relocations, loops and target instruction
+sequences. Arithmetic, comparisons and numeric conversions may share code
+under core invariant 1. A private call may increase stack use, add a return
+address and expose a local symbol in a debugger. It obeys the same rounding
+and exception rules as the original operation. The routine has no source
+identity or externally usable ABI. A function's `section` attribute places
+its own code and does not constrain a shared routine.
+
+Aggregate copy and return, atomics, VLAs, TLS addressing and initialization
+itself keep their inline lowering requirements. An unavailable lowering is
+an error. Optimizers may transform explicit calls while
 preserving behavior, but a link name such as `memcpy` grants no special
 semantics. Taking a function address authorizes only the stable adapter defined
 by this specification.
@@ -4624,7 +4635,7 @@ Required intrinsics are:
 | `$::trap()` | When available, emit a documented inline abnormal transfer; preserve prior sequenced effects; never return normally. |
 | `$::alignof(type-or-expression)` | Unevaluated compile-time `uptr` alignment query. |
 | `$::offsetof(type, designator)` | Unevaluated compile-time `uptr` offset of a member designator (a member name followed by `.member` and `[constant]` steps) within a complete record type. |
-| `$::sqrt(x)`, `$::fabs(x)`, `$::copysign(x, y)`, `$::fmin(x, y)`, `$::fmax(x, y)` | Floating operations whose operands have one floating type, the result type: correctly rounded square root, absolute value, sign transfer, and IEEE 754 `minNum`/`maxNum`, where a NaN operand yields the other operand and operands that compare equal, such as zeros of opposite sign, yield the first; each lowers to one instruction or a finite inline sequence, or is diagnosed. |
+| `$::sqrt(x)`, `$::fabs(x)`, `$::copysign(x, y)`, `$::fmin(x, y)`, `$::fmax(x, y)` | Floating operations whose operands have one floating type, the result type: correctly rounded square root, absolute value, sign transfer, and IEEE 754 `minNum`/`maxNum`, where a NaN operand yields the other operand and operands that compare equal, such as zeros of opposite sign, yield the first; each follows core invariant 1 or is diagnosed. |
 | `$::clz(x)`, `$::ctz(x)`, `$::popcount(x)` | Leading zero bits, trailing zero bits, and one bits of the integer `x` at the width of its type, as a `u32`; a zero `x` gives the width for the first two. |
 | `$::rotl(x, n)`, `$::rotr(x, n)` | The integer `x` rotated left or right by the integer `n` modulo the width of `x`'s type, so a negative `n` rotates the other way; the result has `x`'s type. |
 | `$::bswap(x)` | The integer `x`, whose width is a multiple of 8 bits, with its bytes in reverse order; the result has `x`'s type. |
@@ -4702,7 +4713,7 @@ void copy_matrix(in f32 (*destination)[4], in const f32 (*source)[4]) {
 The atomic intrinsics are listed under “Atomic and concurrent access.”
 `$::eval`, `$::runtime`, `$::quote`, and `$::unquote` are translation
 intrinsics and therefore emit no runtime operation. Additional intrinsics must
-document types, evaluation, effects, feature gates, and finite inline lowering.
+document types, evaluation, effects, feature gates and lowering.
 
 ### User-provided libraries
 
@@ -5588,7 +5599,7 @@ reject:
   sink reuse across concrete generic instances; forbidden patch-bearing
   `raw_inline`/`always_inline`; or unavailable final-link preservation;
 - incompatible linkage, section, layout, or object-format requirements; and
-- any lowering that would create an undeclared call or helper symbol.
+- any lowering that requires an undefined symbol absent from the source.
 
 Forming a potentially misaligned pointer to a packed member requires at least a
 warning. A warning never changes the output of a translation. An

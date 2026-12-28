@@ -1,0 +1,69 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One local definition per operation across callers, including private ABIs."""
+
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+cc, arch = sys.argv[1:]
+flags = {
+    "x86_64": ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi"],
+    "aarch64": ["-target", "aarch64-unknown-linux-gnu", "-mabi=aapcs64"],
+    "arm": ["-target", "arm-none-eabi", "-mabi=aapcs"],
+    "powerpc": ["-target", "powerpc-unknown-linux-gnu", "-march=750", "-mno-hard-float"],
+    "mips": ["-target", "mips-unknown-linux-gnu", "-march=mips32r2", "-msoft-float"],
+}[arch]
+real = "f128" if arch in ("x86_64", "aarch64") else "f64"
+source = Path("operations.x")
+source.write_text("""
+[[section(".caller")]] global F pair(F a, F b) { return a + b; }
+global F sum(F a, F b, F c) { return (a + b) + c; }
+global F once(F a, F b) { return a * b; }
+global u128 quot(u128 a, u128 b, u128 c) { return a / b + b / c; }
+global u128 powers(u128 a, u128 b) { return a % 16 + b % 32; }
+""".replace("F", real))
+
+
+def compile_source(*options, obj=False):
+    out = Path("operations.o" if obj else "operations.s")
+    subprocess.run([cc, *flags, "-fcheck-machine-writes", *options,
+                    "-c" if obj else "-S", source, "-o", out], check=True)
+    if not obj:
+        return out.read_text()
+
+
+def check(text):
+    for symbol in ("__cross_add_" + real, "__cross_div_u128"):
+        assert text.count("\n" + symbol + ":") == 1, symbol
+        assert not re.search(r"[.](globl|global)\s+" + symbol, text)
+        body = text.split("\n" + symbol + ":")[1].split(".size")[0]
+        assert not re.search(r"^\s*[a-z]+\s+.*" + symbol, body, re.M), "recursive shared operation"
+    assert "__cross_mul_" not in text and "__cross_rem_" not in text
+
+
+check(compile_source("-Os", "-ffunction-sections"))
+check(compile_source("-O2"))
+assert "__cross_add_" not in compile_source("-Os", "-fno-share-operations")
+assert "__cross_add_" not in compile_source("-O0")
+section = compile_source("-Os", "-foperation-section=.fast", "-fstack-usage")
+check(section)
+assert ".fast" in section and ".caller" in section
+assert "__cross_add_" + real in Path("operations.su").read_text()
+compile_source("-Os", "-ffunction-sections", "-g", "-fasynchronous-unwind-tables", obj=True)
+
+# Named groups have independent private interfaces, options and sections
+# even when the driver combines them into a single ELF object.
+other = Path("second.x")
+other.write_text(re.sub(r"(global \w+ )", r"\1other_", source.read_text()))
+subprocess.run([cc, *flags, "-Os", "-c", source, "second=" + str(other),
+                "-o", "groups.o"], check=True)
+
+if arch == "mips":
+    # A local symbol cannot carry the lazy-binding relocation reserved
+    # for a global function, even when the function has no source AST.
+    for pic in ([], ["-mno-shared"]):
+        text = compile_source("-Os", "-mabicalls", *pic)
+        check(text)
+        assert "%call16(__cross_" not in text

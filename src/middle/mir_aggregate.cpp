@@ -4,6 +4,7 @@
 #include "middle/abi_value.hpp"
 #include "middle/mir_call_fields.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/mir_share.hpp"
 #include "middle/mir_profile.hpp"
 
 #include "common/sample_profile.hpp"
@@ -138,14 +139,17 @@ std::size_t stored_operand(const ManagedValue& store) {
     return store.kind == ValueKind::PointerStore ? 1U : 0U;
 }
 
+} // namespace
+
 // Chains the effects of every block again in the order of its operations.
-// A load or store that a pass added takes its effect here.
+// A load, store or call that a pass added takes its effect here.
 void chain_effects(ManagedFunction& function) {
     for (auto& block : function.blocks) {
         auto effect = block.effect;
         for (const auto id : block.values) {
             auto& value = function.values[id.value];
-            if ((load_kind(value.kind) || store_kind(value.kind)) && !value.effect_output) {
+            if ((load_kind(value.kind) || store_kind(value.kind) || value.kind == ValueKind::Call) &&
+                !value.effect_output) {
                 ManagedEffect added;
                 added.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
                 added.kind = EffectKind::Operation;
@@ -165,6 +169,8 @@ void chain_effects(ManagedFunction& function) {
         for (auto& incoming : effect.incoming)
             incoming.effect = function.blocks[incoming.predecessor.value].terminator.effect;
 }
+
+namespace {
 
 // A complete, non-atomic record of nonzero size: one that units copy.
 bool copied_record(const hir::Module& module, hir::TypeId id) {

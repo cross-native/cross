@@ -21,6 +21,7 @@
 #include "middle/mir_permutation.hpp"
 #include "middle/mir_lane_width.hpp"
 #include "middle/mir_profile.hpp"
+#include "middle/mir_share.hpp"
 #include "middle/mir_slot_liveness.hpp"
 #include "middle/patch_sink.hpp"
 #include "middle/naked.hpp"
@@ -41493,6 +41494,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (options.tree_pre)
                 distribute_floating_operations(function, module, hir_context, subtarget, options);
         }
+    }
+
+    // Collect uses after inlining and strength reduction. The routines join
+    // their callers for expansion, but never the search for operations.
+    if (native && resolved_bool(options, "f.share-operations"))
+        share_operations(module, hir_context, subtarget, options, diagnostics);
+
+    for (auto& function : module.functions) {
+        if (module.settled(function)) continue;
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
             expand_software_floating(function, hir_context, float_expansion, subtarget, options, diagnostics);
         // Combine whole constants before splitting a wide add into halves and a carry.

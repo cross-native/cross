@@ -7,9 +7,11 @@ guide assumes knowledge of C and describes the differences; the language
 specification, [spec.md](spec.md), is the complete reference.
 
 A Cross program gets no library, runtime, startup code, or entry point. The
-compiler never inserts a call that the source did not write; an operation the
-target cannot perform inline, such as `f64` arithmetic on a single-precision
-FPU, is an error rather than a hidden helper call.
+compiler introduces no undefined symbol for an operation. When the machine
+lacks an instruction, several expressions and even several functions can
+call one private routine in the same object. This can use stack space, add
+a return address and show a symbol in a debugger. A `naked` function never
+makes such a call. See [shared operations](targets.md#shared-operations).
 
 ## Lexical structure
 

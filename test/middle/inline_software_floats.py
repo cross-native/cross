@@ -38,9 +38,12 @@ taken, size = build(*hard, "-Os")
 assert taken == 40, taken
 taken, size = build(*soft, "-Os")
 assert taken == 0 and size < 8000, (taken, size)
-# The speed goals spend their budget for growth on such calls, no more.
-taken, fast = build(*soft, "-O2")
-assert taken < 40 and fast < 2 * size, (taken, fast, size)
+# Compare the inliner's growth budget under the same expansion policy.
+# A size build can share arithmetic which a speed build keeps in place.
+taken, expanded = build(*soft, "-Os", "-fno-share-operations")
+assert taken == 0 and size <= expanded, (taken, size, expanded)
+taken, fast = build(*soft, "-O2", "-fno-share-operations")
+assert taken < 40 and fast < 2 * expanded, (taken, fast, expanded)
 # Without a group budget every copy must still have a payer.
 for flags in (("-O1",), ("-O2", "-finline-unit-growth=0")):
     taken, total = build(*soft, *flags)

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/debug_info.hpp"
+#include "middle/mir_share.hpp"
 
 #include "model/model.hpp"
 #include "target/assembly_format.hpp"
@@ -89,6 +90,7 @@ constexpr unsigned form_udata = 0x0f;
 constexpr unsigned form_ref4 = 0x13;
 constexpr unsigned form_sec_offset = 0x17;
 constexpr unsigned form_exprloc = 0x18;
+constexpr unsigned at_artificial = 0x34;
 constexpr unsigned form_flag_present = 0x19;
 
 constexpr unsigned ate_address = 0x01;
@@ -1617,6 +1619,8 @@ std::string DebugInfo::finish(std::string assembly) {
                                       writer.string(entity.link_symbol)});
         }
         die.attributes.push_back({dw::at_name, dw::form_strp, writer.string(name)});
+        if (mir::shared_operation(entity))
+            die.attributes.push_back({dw::at_artificial, dw::form_flag_present, {}});
         add_declaration(die, entity.location);
         add_type(die, entity.result_type);
         if (entity.linkage == Linkage::Global) {
