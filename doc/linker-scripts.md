@@ -396,8 +396,9 @@ Declare a format at top level with
 `[[format(NAME, PARAM = EXPR, ...)]]` after the image name. A format name
 can start with a digit. Definitions can follow their uses. Give arguments
 by name in any order. Each parameter without a default requires an
-argument. A parameter whose default is a string takes a string in quotes,
-which `text` writes. Unknown and duplicate arguments are errors. Each
+argument. A parameter whose default is a string takes a string in quotes.
+Both the default and the argument accept the same escapes as a literal
+in `text`. Unknown and duplicate arguments are errors. Each
 image evaluates its arguments and the defaults it needs in the layout
 environment at the end of its body, before the format adds sections. A
 parameter is visible inside the format body. It does not change the layout

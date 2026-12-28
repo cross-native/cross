@@ -22,6 +22,27 @@ SourceLocation location_at(const SourceFile& file, std::size_t offset) {
 
 namespace {
 
+bool decode_string(std::string& text, SourceLocation at, Diagnostics& diagnostics) {
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '\\') {
+            text[out++] = text[i];
+            continue;
+        }
+        switch (text[++i]) {
+        case 'n': text[out++] = '\n'; break;
+        case 'r': text[out++] = '\r'; break;
+        case 't': text[out++] = '\t'; break;
+        case '0': text[out++] = '\0'; break;
+        case '"': text[out++] = '"'; break;
+        case '\\': text[out++] = '\\'; break;
+        default: diagnostics.error(at, "unknown escape in output string"); return false;
+        }
+    }
+    text.resize(out);
+    return true;
+}
+
 bool image_name_start(char c) {
     return std::isalpha(static_cast<unsigned char>(c)) || c == '_' || c == '$';
 }
@@ -1451,6 +1472,15 @@ private:
         return name;
     }
 
+    // A quoted argument may name a symbol in a numeric expression.
+    // Decode escapes only once the format establishes a string type.
+    ExpressionPtr format_value() {
+        format_value_ = true;
+        auto value = expression();
+        format_value_ = false;
+        return value;
+    }
+
     bool output_format(Image::Format& format, Image* image = nullptr) {
         if (!expect("(")) return false;
         const auto name = image_identifier(true);
@@ -1468,7 +1498,7 @@ private:
                     return false;
                 }
                 if (!expect("=")) return false;
-                auto value = expression();
+                auto value = format_value();
                 if (!value) return false;
                 image->arguments.emplace_back(std::move(arg), std::move(value));
             }
@@ -1480,29 +1510,22 @@ private:
     }
 
     std::string output_string(bool escapes = false) {
+        const auto start = pos_;
         if (!expect("\"")) return {};
         std::string value;
         while (pos_ < text_.size()) {
             const char c = text_[pos_++];
             if (c == '"') {
-                if (peek() != '"') return value;
+                if (peek() != '"') {
+                    if (escapes && !format_value_ && !decode_string(value, location(start), diagnostics_))
+                        failed_ = true;
+                    return value;
+                }
                 ++pos_;
                 continue;
             }
-            if (c != '\\' || !escapes) {
-                value += c;
-                continue;
-            }
-            if (pos_ == text_.size()) break;
-            switch (text_[pos_++]) {
-            case 'n': value += '\n'; break;
-            case 'r': value += '\r'; break;
-            case 't': value += '\t'; break;
-            case '0': value += '\0'; break;
-            case '"': value += '"'; break;
-            case '\\': value += '\\'; break;
-            default: error(pos_ - 1, "unknown escape in output string"); return {};
-            }
+            value += c;
+            if (c == '\\' && escapes && pos_ < text_.size()) value += text_[pos_++];
         }
         error(pos_, "unterminated string");
         return {};
@@ -1887,9 +1910,12 @@ private:
                 }
                 ExpressionPtr value;
                 if (consume("=")) {
-                    value = expression();
+                    value = format_value();
                     if (!value) return false;
-                    if (value->quoted) value->kind = Expression::Kind::String;
+                    if (value->quoted) {
+                        if (!decode_string(value->name, value->location, diagnostics_)) return false;
+                        value->kind = Expression::Kind::String;
+                    }
                 }
                 format.parameters.emplace_back(std::move(name), std::move(value));
             } while (consume(","));
@@ -2343,7 +2369,7 @@ private:
         if (std::isdigit(static_cast<unsigned char>(c))) return number();
         if (c == '"') {
             auto result = make(output_expression_ ? Expression::Kind::String : Expression::Kind::Symbol, start);
-            result->name = output_expression_ ? output_string(true) : *quoted();
+            result->name = output_expression_ || format_value_ ? output_string(true) : *quoted();
             result->quoted = true;
             return result;
         }
@@ -2381,6 +2407,7 @@ private:
     bool failed_{};
     bool image_{};
     bool output_expression_{};
+    bool format_value_{};
 };
 
 // Matches `c` against the class at pattern[index], a '['; on a match,
@@ -2511,7 +2538,10 @@ bool resolve_formats(Script& script, std::string_view shipped, SourceManager& ma
                             diagnostics.error(it->second->location, "format parameter '" + name + "' takes a string");
                             return false;
                         }
-                        if (text) it->second->kind = Expression::Kind::String;
+                        if (text) {
+                            if (!decode_string(it->second->name, it->second->location, diagnostics)) return false;
+                            it->second->kind = Expression::Kind::String;
+                        }
                         continue;
                     }
                     if (!value) {

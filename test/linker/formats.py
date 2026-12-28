@@ -273,6 +273,15 @@ assert data() == (b'.code' + start + b'slot' + struct.pack(order + 'I', 0x300)
                   + struct.pack('>BII', 1, 0x304, 0x300))
 
 catalog = 'image app [[format(catalog)]] (.v = 0) { code { *(.start) }; }'
+strings = r'format label(a = "A\n", b = "") { text(a); text(b); }'
+link(catalog.replace('catalog', r'label, b = "B\t"') + '\n' + strings)
+assert data() == b'A\nB\t'
+link(strings + '\n' + catalog.replace('catalog', r'label, a = "\"\\\0"'))
+assert data() == b'"\\\0'
+link(strings + '\n' + catalog.replace('catalog', r'label, a = "\x"'), fail='unknown escape')
+link('format numeric(x) { u8(x); }\n' + catalog.replace('catalog', 'numeric, x = "launch"'))
+assert data() == b'\0'
+
 link(catalog, tool=catalog_linker)
 assert data() == b'S' + start
 override = 'format catalog() [[replaces]] { text("custom"); sections(image); }\n'
