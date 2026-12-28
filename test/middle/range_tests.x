@@ -10,6 +10,26 @@
 [[noinline]] global bool either(in bool a, in bool b) { return a || b; }
 [[noinline]] global bool both(in bool a, in bool b) { return a && b; }
 
+[[noinline]] global i32 digits(in u8 c) {
+    return (i32)(c >= 48u8) & (i32)(c <= 57u8);
+}
+[[noinline]] global i32 exponent(in u8 c) {
+    return (i32)(c == 69u8) | (i32)(c == 101u8);
+}
+[[noinline]] global i32 masked(in u8 c) {
+    return (-(i32)(c >= 48u8) & 12) & (-(i32)(c <= 57u8) & 4);
+}
+[[noinline]] global i32 selected(in u8 c) {
+    return (c >= 48u8 ? 23 : 3) & (c <= 57u8 ? 15 : 3);
+}
+[[noinline]] global bool retested(in u8 c) {
+    const i32 code = (c >= 48u8 ? 23 : 3) & (c <= 57u8 ? 15 : 3);
+    return (u8)(code == 3);
+}
+[[noinline]] global i32 different(in u8 c) {
+    return (c >= 48u8 ? 23 : 1) & (c <= 57u8 ? 15 : 3);
+}
+
 [[noinline]] global bool outside(in i32 x) {
     return x < -1048576 || x > 1048576;
 }
@@ -103,6 +123,15 @@ static const i64 probes[] = {
 
 global u32 test_entry() {
     u32 failures = 0u32;
+    for (u32 k = 0; k < 256; ++k) {
+        const u8 c = (u8)k;
+        const bool digit = both(k >= 48, k <= 57);
+        if (digits(c) != (i32)digit || masked(c) != (digit ? 4 : 0)) ++failures;
+        if (selected(c) != (digit ? 7 : 3)) ++failures;
+        if (retested(c) == digit) ++failures;
+        if (different(c) != (digit ? 7 : k < 48 ? 1 : 3)) ++failures;
+        if (exponent(c) != (i32)either(k == 69, k == 101)) ++failures;
+    }
     for (uptr k = 0; k < sizeof(probes) / sizeof(probes[0]); ++k) {
         const i64 wide = probes[k];
         const i32 x = (i32)wide;

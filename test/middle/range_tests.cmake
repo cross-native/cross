@@ -37,7 +37,7 @@ function(comparisons function expected)
     endif()
 endfunction()
 
-foreach(function outside inside mirrored pair neither ends three shifted
+foreach(function digits exponent masked selected retested outside inside mirrored pair neither ends three shifted
                  around_sign extremes nan64 number32 nan_branch whole_field)
     comparisons(${function} 1)
 endforeach()

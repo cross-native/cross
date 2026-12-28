@@ -281,6 +281,7 @@ TargetInfo make_target() {
             path.push_back(*find_instruction_cost(cpu.target(), bits == 16 ? "rev16" : "rev"));
         return path;
     };
+    result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t) { return bits == 32; };
     result.cost_model.integer_operand_registers = [](const Subtarget& cpu) {
         return arm::Encoding(cpu).t16 ? 8U : 0U;
     };

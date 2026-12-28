@@ -18123,6 +18123,105 @@ std::optional<RangeComparison> emit_range_comparison(
                            offset, span};
 }
 
+struct EncodedTest {
+    ValueId test;
+    UInt128 no, yes;
+};
+
+// Follow a short chain of integer views. Evaluate both outcomes, so a
+// truncation or mask cannot silently turn a non-boolean value into one.
+std::optional<EncodedTest> encoded_test(const ManagedFunction& function,
+                                        const hir::Module& module, ValueId id,
+                                        unsigned depth = 0) {
+    const auto& v = function.values[id.value];
+    if (v.rare->patch_sink) return {};
+    if (v.type == module.builtin(BuiltinType::Bool)) return EncodedTest{id, {}, UInt128{1}};
+    if (depth == 8 || !integer_type(module, v.type)) return {};
+    const auto literal = [&](ValueId input) -> std::optional<UInt128> {
+        const auto& value = function.values[input.value];
+        if (value.kind != ValueKind::ConstantInteger) return {};
+        return UInt128{value.integer, value.integer_high};
+    };
+    if (v.kind == ValueKind::Select) {
+        const auto a = literal(v.operands[1]), b = literal(v.operands[2]);
+        if (a && b) return EncodedTest{v.operands[0], *b, *a};
+        return {};
+    }
+    using B = BinaryOperation;
+    const auto bits = type_bits(module, v.type);
+    if (!bits || bits > 128) return {};
+    const auto map = [&](ValueId input, auto convert) -> std::optional<EncodedTest> {
+        const auto source = encoded_test(function, module, input, depth + 1);
+        if (!source) return {};
+        const auto no = convert(source->no), yes = convert(source->yes);
+        if (!no || !yes) return {};
+        return EncodedTest{source->test, *no, *yes};
+    };
+    if (v.kind == ValueKind::Cast) {
+        const auto input = v.operands.front();
+        const auto from = type_bits(module, function.values[input.value].type);
+        return map(input, [&](UInt128 n) { return fold_integer_cast(v.cast, n, from, bits); });
+    }
+    if (v.kind == ValueKind::Unary && v.unary == UnaryOperation::Negate)
+        return map(v.operands.front(), [&](UInt128 n) { return fold_integer_binary(B::Subtract, {}, n, bits); });
+    if (v.kind != ValueKind::Binary ||
+        (v.binary != B::BitAnd && v.binary != B::BitOr && v.binary != B::BitXor &&
+         v.binary != B::ShiftLeft && v.binary != B::Subtract)) return {};
+    auto input = v.operands[0];
+    auto mask = literal(v.operands[1]);
+    if (!mask && v.binary != B::ShiftLeft && v.binary != B::Subtract) {
+        mask = literal(input);
+        input = v.operands[1];
+    }
+    if (!mask) return {};
+    return map(input, [&](UInt128 n) { return fold_integer_binary(v.binary, n, *mask, bits); });
+}
+
+// A sole user may immediately test this encoding and widen
+// the answer again. Keep the last boolean in such a chain as
+// the comparison, so a branch need not materialize its result.
+std::pair<ValueId, BinaryOperation> boolean_user(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const UseLists& uses, ValueId id, UInt128 a, UInt128 b, BinaryOperation operation) {
+    const auto boolean = hir_module.builtin(BuiltinType::Bool);
+    auto result_id = id;
+    auto answer = operation;
+    for (auto at = id; at.value < uses.value_count() && uses.uses(at).size() == 1;) {
+        const auto& use = uses.uses(at).front();
+        if (use.kind != UseKind::Operand || !use.user) break;
+        const auto& user = function.values[use.user->value];
+        if (user.rare->patch_sink || use.index >= user.operands.size() ||
+            user.operands[use.index] != at || !integer_type(hir_module, user.type)) break;
+        if (user.kind == ValueKind::Cast) {
+            const auto from = type_bits(hir_module, function.values[at.value].type);
+            const auto to = type_bits(hir_module, user.type);
+            const auto x = fold_integer_cast(user.cast, a, from, to);
+            const auto y = fold_integer_cast(user.cast, b, from, to);
+            if (!x || !y) break;
+            a = *x;
+            b = *y;
+        } else if (user.kind == ValueKind::Unary && user.unary == UnaryOperation::IsZero) {
+            a = UInt128{a == UInt128{}};
+            b = UInt128{b == UInt128{}};
+        } else if (user.kind == ValueKind::Binary &&
+                   (user.binary == BinaryOperation::Equal || user.binary == BinaryOperation::NotEqual)) {
+            const auto& constant = function.values[user.operands[1 - use.index].value];
+            if (constant.kind != ValueKind::ConstantInteger) break;
+            const bool equal = user.binary == BinaryOperation::Equal;
+            a = UInt128{constant_integer(constant, a) == equal};
+            b = UInt128{constant_integer(constant, b) == equal};
+        } else break;
+        if (a == b) break;
+        at = user.id;
+        if (user.type != boolean) continue;
+        if (UInt128{1} < a || UInt128{1} < b) break;
+        result_id = at;
+        answer = a == UInt128{} ? operation
+                                : *negated_integer_comparison(operation);
+    }
+    return {result_id, answer};
+}
+
 // Folds the conjunction or disjunction of two tests of one integer against
 // constants into one test when the values for which it holds form one
 // circular range: `x < -C || x > C` becomes `(unsigned)(x + C) > 2C`.
@@ -18143,30 +18242,41 @@ void fold_range_tests(ManagedFunction& function, const hir::Module& hir_module,
             if (combine.kind != ValueKind::Binary ||
                 (combine.binary != BinaryOperation::BitOr &&
                  combine.binary != BinaryOperation::BitAnd) ||
-                combine.operands.size() != 2 || combine.type != *boolean ||
+                combine.operands.size() != 2 || combine.rare->patch_sink ||
+                !integer_type(hir_module, combine.type) ||
                 combine.operands[0] == combine.operands[1]) {
                 continue;
             }
+            // Each input encodes a predicate as two integer constants.
+            // Combining them must have one result on all three failing
+            // (AND) or passing (OR) combinations, including the high bits.
+            const auto left = encoded_test(function, hir_module, combine.operands[0]);
+            if (!left) continue;
+            const auto right = encoded_test(function, hir_module, combine.operands[1]);
+            if (!right || left->test == right->test) continue;
+            const auto join = [&](UInt128 a, UInt128 b) {
+                return combine.binary == BinaryOperation::BitAnd ? bit_and(a, b) : bit_or(a, b);
+            };
+            const auto no = join(left->no, right->no);
+            const auto yes = join(left->yes, right->yes);
+            const auto mixed = join(left->yes, right->no);
+            if (no == yes || mixed != join(left->no, right->yes) ||
+                (mixed != no && mixed != yes)) continue;
             const auto folded = combined_range(
-                function, hir_module, combine.operands[0], combine.operands[1],
-                combine.binary == BinaryOperation::BitAnd);
+                function, hir_module, left->test, right->test, mixed == no);
             const auto masked = folded ? std::nullopt : masked_comparison(
-                function, hir_module, subtarget, combine.operands[0], combine.operands[1],
-                combine.binary == BinaryOperation::BitAnd);
+                function, hir_module, subtarget, left->test, right->test, mixed == no);
             if (!folded && !masked) continue;
-            // The tests become dead, so the fold adds no operation.
             if (!uses) uses.emplace(function);
-            if (combine.operands[0].value >= uses->value_count() ||
-                combine.operands[1].value >= uses->value_count() ||
-                uses->uses(combine.operands[0]).size() != 1 ||
-                uses->uses(combine.operands[1]).size() != 1) {
-                continue;
-            }
+            const auto single = [&](ValueId value) {
+                return value.value < uses->value_count() && uses->uses(value).size() == 1;
+            };
+            if (!single(left->test) || !single(right->test) ||
+                !single(combine.operands[0]) || !single(combine.operands[1])) continue;
             if (folded && (folded->length == UInt128{} ||
                            folded->length == range_modulus(folded->bits))) {
                 make_integer_constant(function.values[id.value],
-                                      folded->length == UInt128{}
-                                          ? UInt128{} : UInt128{1});
+                                      folded->length == UInt128{} ? no : yes);
                 continue;
             }
             std::vector<ValueId> inserted;
@@ -18176,9 +18286,41 @@ void fold_range_tests(ManagedFunction& function, const hir::Module& hir_module,
                 function, hir_module, *folded, combine.location,
                 combine.inline_site, inserted);
             if (!comparison) continue;
-            auto& rewritten = function.values[id.value];
-            rewritten.binary = comparison->operation;
-            rewritten.operands = {comparison->offset, comparison->span};
+            const auto [result_id, answer] = boolean_user(
+                function, hir_module, *uses, id, no, yes, comparison->operation);
+            if (result_id != id || combine.type == *boolean) {
+                auto& result = function.values[result_id.value];
+                result.kind = ValueKind::Binary;
+                result.binary = answer;
+                result.operands = {comparison->offset, comparison->span};
+            } else {
+                auto predicate = combine;
+                predicate.type = *boolean;
+                predicate.binary = comparison->operation;
+                predicate.operands = {comparison->offset, comparison->span};
+                const auto append = [&](ManagedValue value) {
+                    value.id = {static_cast<std::uint32_t>(function.values.size())};
+                    inserted.push_back(value.id);
+                    function.values.push_back(std::move(value));
+                    return inserted.back();
+                };
+                const auto test = append(std::move(predicate));
+                if (no == UInt128{} && yes == UInt128{1}) {
+                    auto& result = function.values[id.value];
+                    result.kind = ValueKind::Cast;
+                    result.cast = CastOperation::ZeroExtend;
+                    result.operands = {test};
+                } else {
+                    auto arm = combine;
+                    make_integer_constant(arm, yes);
+                    const auto truth = append(arm);
+                    make_integer_constant(arm, no);
+                    const auto falsity = append(arm);
+                    auto& result = function.values[id.value];
+                    result.kind = ValueKind::Select;
+                    result.operands = {test, truth, falsity};
+                }
+            }
             auto& values = function.blocks[block_index].values;
             values.insert(values.begin() + static_cast<std::ptrdiff_t>(position),
                           inserted.begin(), inserted.end());
