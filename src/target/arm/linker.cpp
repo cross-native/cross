@@ -298,14 +298,16 @@ struct Stub : linker::ThunkSection {
         if (veneers.empty()) thumb_skip = ends_in_thumb(*after);
         veneers.push_back({&caller, rel, 0});
     }
-    std::size_t layout(std::uint64_t base, bool thumb2, bool pic) {
+    std::size_t layout(std::uint64_t base, bool thumb2, bool pic, bool micro) {
+        if (micro) thumb_skip = true;
         // Start the skip immediately after Thumb code. Zero alignment
         // fill would execute as MOVS and change the flags on fallthrough.
         if (thumb_skip) section->alignment = 2;
         std::size_t size = 0;
         skips.clear();
         for (auto& veneer : veneers) {
-            const unsigned bytes = thumb_branch(veneer.relocation.type) ?
+            const unsigned bytes = micro ? (pic ? 16 : thumb2 ? 8 : 12) :
+                thumb_branch(veneer.relocation.type) ?
                 (pic ? 20 : thumb2 ? 8 : 16) : pic ? 16 : 12;
             // A narrow B skips at most 2046 bytes. Chain skips in large groups.
             if (skips.empty() || (thumb_skip && size + bytes - skips.back().start > 2048)) {
@@ -328,6 +330,11 @@ public:
         if (file.object.elf64 || file.object.big_endian || (file.flags & 0x00800000)) {
             diagnostics.command_error(file.name() + ": expected a little-endian ARM ELF32 object");
             return false;
+        }
+        for (const auto& sym : file.symbols) {
+            if (!sym.shndx || sym.shndx >= file.sections.size()) continue;
+            if (sym.name == "$a" || sym.name.starts_with("$a.") ||
+                (sym.type == elf::stt_func && !(sym.value & 1))) arm_code_ = true;
         }
         return true;
     }
@@ -393,6 +400,10 @@ public:
                     ++guard;
                 }
                 if (!skip || thumb != stub->thumb_skip) result.push_back({thumb ? "$t" : "$a", stub->section, offset});
+                if (micro_) {
+                    result.push_back({"$d", stub->section, offset + (pic_ ? 12 : thumb2_ ? 4 : 8)});
+                    continue;
+                }
                 if (thumb && (!thumb2_ || pic_)) {
                     offset += 4;
                     result.push_back({"$a", stub->section, offset});
@@ -417,7 +428,7 @@ public:
     }
     bool store_addend(std::uint32_t type, std::int64_t n, std::span<std::uint8_t> bytes) const override {
         if (type >= Movw && type <= ThumbMovtPrel && n > 32767) return false;
-        return insert(type, n, bytes, thumb2_);
+        return insert(type, n, bytes, wide_bl());
     }
 
 private:
@@ -447,7 +458,8 @@ private:
     linker::ThunkGroups<Stub> groups_;
     std::map<const InputSection*, const InputSection*> code_;
     std::map<InputSection*, const InputSection*> unwind_stops_;
-    bool pic_{};
+    bool micro_{}, arm_code_{}, pic_{};
+    bool wide_bl() const { return thumb2_ || micro_; }
     bool hard_{}, partial_{true}, blx_{}, thumb2_{}, hints_{};
 };
 
@@ -455,6 +467,9 @@ void ArmLinker::merge_sections(std::span<InputSection* const> sections, Diagnost
     InputSection* output = nullptr;
     Attributes merged;
     std::optional<unsigned> pcs;
+    bool application = false, double_precision = false;
+    unsigned micro_arch = 0, alignment = 0, preserved = 2;
+    bool aligned = false;
     for (auto* section : sections) {
         for (auto* index : section->dependents)
             if (index->type == sht_exidx) code_[index] = section;
@@ -464,10 +479,25 @@ void ArmLinker::merge_sections(std::span<InputSection* const> sections, Diagnost
             diagnostics.command_error(section->location(0) + ": invalid .ARM.attributes");
             continue;
         }
-        if (tags[6] >= 11 || (tags[7] && tags[7] != 'A')) {
+        const auto arch = tags[6];
+        if (tags[7] == 'M' || arch == 11 || arch == 12 || arch == 13) {
+            if ((tags[7] && tags[7] != 'M') || arch < 10 || arch > 13 || tags[8] || tags[12])
+                diagnostics.command_error(section->location(0) + ": incompatible M-profile attributes");
+            micro_ = true;
+            // Tag_CPU_arch is not ordered: v6-M and v6S-M follow v7.
+            if (arch == 13 || !micro_arch || (micro_arch != 13 && (arch == 10 || micro_arch == 11)))
+                micro_arch = arch;
+            if (tags[10] && tags[27] != 1) double_precision = true;
+            if (tags[24] == 1 || !alignment) alignment = tags[24];
+            if (tags.contains(25) || tags[24]) {
+                aligned = true;
+                preserved = std::min(preserved, tags[25]);
+            }
+        } else if (arch >= 11 || (tags[7] && tags[7] != 'A')) {
             diagnostics.command_error(section->location(0) + ": incompatible ARM architecture profile");
             continue;
         }
+        else if (tags[8] || tags[7] == 'A') application = true;
         // Tag_ABI_VFP_args defaults to base PCS when the object uses
         // floating-point types. Pure assembly can be PCS-neutral.
         if ((tags.contains(28) || tags[23]) && tags[28] != 3) {
@@ -492,9 +522,19 @@ void ArmLinker::merge_sections(std::span<InputSection* const> sections, Diagnost
         }
     }
     if (!output) return;
+    if (micro_) {
+        if (application || arm_code_)
+            diagnostics.command_error("cannot link A32 code or application profile with M-profile objects");
+        merged[6] = micro_arch;
+        merged[7] = 'M';
+        if (double_precision) merged.erase(27);
+        if (alignment) merged[24] = alignment;
+        if (aligned && preserved) merged[25] = preserved;
+        else merged.erase(25);
+    }
     hard_ = pcs == 1;
     if (pcs) merged[28] = *pcs;
-    blx_ = merged[6] >= 3;
+    blx_ = !micro_ && merged[6] >= 3;
     thumb2_ = merged[9] == 2 || merged[6] == 8 || merged[6] == 10;
     hints_ = merged[6] >= 9;
     output->data = encode_attributes(merged);
@@ -578,7 +618,7 @@ bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker
             for (auto* input : output->sections)
                 for (const auto& rel : input->relocations)
                     if (thumb_branch(rel.type) && !narrow_jump(rel.type)) {
-                        const auto range = static_cast<unsigned>(branch_range(rel.type, thumb2_));
+                        const auto range = static_cast<unsigned>(branch_range(rel.type, wide_bl()));
                         reach = std::min(reach, range - range / 16);
                     }
         groups_.group(outputs, reach);
@@ -595,13 +635,13 @@ bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker
                 if (symbol.undefined || symbol.removed) continue;
                 const auto dest = destination(*section, rel, static_cast<std::uint32_t>(symbol.value));
                 const auto place = static_cast<std::uint32_t>(view->place(rel.offset));
-                if (!dest.aligned() || dest.direct(rel.type, place, blx_, thumb2_)) continue;
+                if (!dest.aligned() || dest.direct(rel.type, place, blx_, wide_bl())) continue;
                 if (!may_veneer(*section, rel)) continue;
                 stub->add(*section, rel, dest.thumb);
             }
         }
     return groups_.place(context, insert_section, 4,
-                         [&](Stub& stub, std::uint64_t base) { return stub.layout(base, thumb2_, pic_); }) || changed;
+                         [&](Stub& stub, std::uint64_t base) { return stub.layout(base, thumb2_, pic_, micro_); }) || changed;
 }
 
 void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) {
@@ -637,6 +677,25 @@ void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::Cont
             const auto symbol = context(*veneer.caller)->symbol(rel.symbol.value);
             const auto dest = destination(*veneer.caller, rel, static_cast<std::uint32_t>(symbol.value));
             const auto pointer = dest.address | unsigned(dest.thumb);
+            if (micro_ && (pic_ || !thumb2_)) {
+                // Save r0 and reserve the slot POP will load into PC.
+                // Both sequences preserve flags, argument registers and LR.
+                auto view = context(*stub->section);
+                const auto literal = veneer.offset + (pic_ ? 12 : 8);
+                if (pic_) {
+                    write_word(data.first(4), 0x4802b403); // push {r0,r1}; ldr r0,[pc,#8]
+                    write_word(data.subspan(4, 4), 0x90014478); // add r0,pc; str r0,[sp,#4]
+                    write_word(data.subspan(8, 4), 0xbf00bd01); // pop {r0,pc}; nop
+                    write_word(data.subspan(12, 4), static_cast<std::uint32_t>(pointer - view->place(veneer.offset + 8)));
+                } else {
+                    view->absolute(literal, 4, symbol, pointer);
+                    view->retain(literal, 4, Abs32, symbol, pointer);
+                    write_word(data.first(4), 0x4801b403); // push {r0,r1}; ldr r0,[pc,#4]
+                    write_word(data.subspan(4, 4), 0xbd019001); // str r0,[sp,#4]; pop {r0,pc}
+                    write_word(data.subspan(8, 4), pointer);
+                }
+                continue;
+            }
             if (pic_) {
                 const auto start = veneer.offset + (thumb_branch(rel.type) ? 4 : 0);
                 if (thumb_branch(rel.type)) {
@@ -708,15 +767,19 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
                 continue;
             }
             auto dest = destination(section, rel, s);
+            if (micro_ && (!thumb || !dest.thumb)) {
+                error("M-profile branch cannot enter ARM state");
+                continue;
+            }
             if (auto* stub = groups_.find(&section);
-                stub && !dest.direct(type, p, blx_, thumb2_) && may_veneer(section, rel)) {
+                stub && !dest.direct(type, p, blx_, wide_bl()) && may_veneer(section, rel)) {
                 const auto it = stub->indices.find(Stub::key(section, rel, dest.thumb));
                 if (it != stub->indices.end()) {
                     const auto offset = stub->veneers[it->second].offset;
                     dest = {static_cast<std::uint32_t>(context.merged(*stub->section, offset)), thumb};
                 }
             }
-            if (!dest.aligned() || !dest.direct(type, p, blx_, thumb2_)) {
+            if (!dest.aligned() || !dest.direct(type, p, blx_, wide_bl())) {
                 error(narrow_jump(type) ? "narrow Thumb branch cannot reach its destination in Thumb state"
                                         : "ARM branch misaligned or out of range of its destination or veneer");
                 continue;
@@ -726,7 +789,7 @@ void ArmLinker::relocate(const RelocationContext& context, std::span<std::uint8_
             if (type == Call) word = (word & 0xffffff) | (exchange ? 0xfa000000 : 0xeb000000);
             if (type == ThumbCall) word = (word & ~0x10000000U) | (exchange ? 0 : 0x10000000U);
             write_word(field, word);
-            if (!insert(type, delta, field, thumb2_)) error("ARM branch displacement out of range");
+            if (!insert(type, delta, field, wide_bl())) error("ARM branch displacement out of range");
             continue;
         }
         if (section.alloc() && context.position_independent() && moves(symbol)) {

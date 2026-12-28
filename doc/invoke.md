@@ -2295,6 +2295,13 @@ a veneer between input sections. It preserves the link register and may
 overwrite `r12`. A branch that cannot reach its veneer is an error.
 Narrow Thumb branches must reach a Thumb destination directly.
 
+M-profile objects require Thumb code throughout. The linker rejects A32
+input and merges the architecture requirements in the order ARMv6-M,
+ARMv6S-M, ARMv7-M, ARMv7E-M. Far calls on ARMv7-M and ARMv7E-M use a
+PC-relative load into PC. On ARMv6-M a veneer saves r0, loads the
+destination and restores r0 and PC together. Allow eight bytes of free
+stack for such a call.
+
 `.ARM.exidx` sections keep the link to the code they index, and the
 default script defines the bounds of the table when they are used.
 
