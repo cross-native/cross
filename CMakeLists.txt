@@ -460,7 +460,7 @@ function(cross_linker_formats target path)
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
     file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
     set(layouts "")
-    foreach(name windows dol rpx gba nds7 nds 3dsx z64 psexe)
+    foreach(name windows dol rpx gba nds7 nds 3dsx z64 psexe pbp)
         set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/${name}.ld")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
         cross_model_text(text "${layout}")
@@ -10403,6 +10403,8 @@ if(BUILD_TESTING)
 
     find_program(QEMU_SYSTEM_MIPS64EL_EXECUTABLE qemu-system-mips64el)
     cross_console(mips psexe "${QEMU_SYSTEM_MIPS64EL_EXECUTABLE}" "isa.r3000;endian.little;abi.x32")
+
+    cross_console(mips pbp "${CROSS_PPSSPP_HEADLESS}" "isa.allegrex;endian.little;abi.eabi32")
 
     function(cross_arm_console format emulator)
         add_test(NAME cross_arm_${format}

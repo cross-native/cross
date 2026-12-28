@@ -485,3 +485,61 @@ format psexe(stack = __stack_top, gp = _gp) {
     pad(2048);
     sections(image, "*.program");
 }
+
+format pbp(title = "Cross", category = "MG", version = "1.00") {
+    assert(image.machine == 8 && !image.big_endian && image.bits == 32,
+           "PBP requires little-endian ELF32 MIPS input");
+    assert(image.entry == _start && image.entry >= image.code.v &&
+           image.entry < image.code.v + image.code.size, "invalid PBP entry");
+    assert(image.module.size == 52 && image.imports.size % 20 == 0, "invalid PSP module or import size");
+
+    text("\0PBP"); u32le(0x10000);
+    u32le(sfo); u32le(icon0); u32le(icon1); u32le(pic0); u32le(pic1);
+    u32le(elf); u32le(elf); u32le(end);
+    mark(sfo);
+    text("\0PSF"); u32le(0x101);
+    u32le(keys - sfo); u32le(values - sfo); u32le(3);
+    u16le(0); u16le(0x204); u32le(catend - values); u32le(4); u32le(0);
+    u16le(vkey - keys); u16le(0x204); u32le(vend - ver); u32le(8); u32le(ver - values);
+    u16le(tkey - keys); u16le(0x204); u32le(tend - namepos); u32le(128); u32le(namepos - values);
+    mark(keys); text("CATEGORY\0"); mark(vkey); text("DISC_VERSION\0"); mark(tkey); text("TITLE\0");
+    pad(align(.p, 4));
+    mark(values); text(category); u8(0); mark(catend); pad(values + 4);
+    mark(ver); text(version); u8(0); mark(vend); pad(ver + 8);
+    mark(namepos); text(title); u8(0); mark(tend); pad(namepos + 128);
+    mark(icon0); sections(image, "*.icon0");
+    mark(icon1); sections(image, "*.icon1");
+    mark(pic0); sections(image, "*.pic0");
+    mark(pic1); sections(image, "*.pic1");
+
+    // Fixed-address ELF32. The segment's physical address identifies
+    // the module info by file offset relative to DATA.PSP.
+    sections parts [[from(image), where(size && matches(".*"))]];
+    mark(elf); mark(base, image.code.v);
+    u32be(0x7f454c46); u8(1); u8(1); u8(1); fill(9);
+    u16le(2); u16le(image.machine); u32le(1); u32le(image.entry);
+    u32le(52); u32le(directory - elf); u32le(image.flags);
+    u16le(52); u16le(32); u16le(1); u16le(40);
+    u16le(parts.count + 2); u16le(parts.count + 1);
+    u32le(1); u32le(raw - elf); u32le(base); u32le(raw - elf + image.module.v - base);
+    u32le(image.bss.v - base); u32le(image.bss.v + image.bss.size - base);
+    u32le(7); u32le(4096);
+    pad(elf + 4096); mark(raw);
+    records(parts) {
+        when(loaded) { pad(raw + address - base); contents(); }
+    }
+    pad(raw + image.bss.v - base);
+    mark(strings); u8(0);
+    records(parts) { mark(key, .p - strings); text(name); u8(0); }
+    mark(shstr); text(".shstrtab\0"); mark(last);
+    pad(elf + align(.p - elf, 4)); mark(directory); fill(40);
+    records(parts) {
+        u32le(key[index]); u32le(loaded ? 1 : 8);
+        u32le(2 | writable | (executable ? 4 : 0));
+        u32le(address); u32le(raw - elf + address - base); u32le(size);
+        fill(8); u32le(align); u32le(0);
+    }
+    u32le(shstr - strings); u32le(3); fill(8);
+    u32le(strings - elf); u32le(last - strings); fill(8); u32le(1); u32le(0);
+    mark(end);
+}

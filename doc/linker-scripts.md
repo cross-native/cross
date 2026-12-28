@@ -410,7 +410,8 @@ entry address unless the image specifies `entry(EXPR)`. `image.machine`
 is the machine number recorded by the inputs (ELF `e_machine` or COFF
 `Machine`). The inputs must agree. `image.bits` is the object
 class in bits (32 or 64) and `image.big_endian` is one for big-endian
-inputs and zero otherwise. The format's file statements work like
+inputs and zero otherwise. `image.flags` gives the target's combined
+ELF header flags. The format's file statements work like
 an `output` block,
 including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
@@ -419,7 +420,7 @@ shadow layout names.
 The linker looks up the shipped `pe`, [`gba`](targets.md#game-boy-advance),
 [`nds7` and `nds`](targets.md#nintendo-ds), [`3dsx`](targets.md#nintendo-3ds),
 [`z64`](targets.md#nintendo-64), [`psexe`](targets.md#playstation),
-`dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
+[`pbp`](targets.md#playstation-portable), `dol` and [`rpx`](invoke.md#rpx-output) definitions by name.
 `dol` writes a 256-byte big-endian header, then up to seven code and
 eleven data segments. Align each segment to 32 bytes. Adjacent sections
 of the same kind can share a segment; its file size rounds up to 32 bytes.

@@ -1863,6 +1863,73 @@ room for the stack below `0x801fff00`. When changing the layout, keep
 `gp` parameters. The file is for an executable loader. It contains
 no disc file system.
 
+### PlayStation Portable
+
+Use `-mprofile=psp-allegrex` for EABI32. This `start.s` uses the stack
+and cleared BSS provided by the loader. It calls `global u32 run()`.
+Returning zero exits to the menu, any other result stops in a loop.
+
+```text
+        .section .init,"ax",@progbits
+        .set noreorder
+        .globl _start
+_start:
+        lui     $gp,%hi(_gp)
+        addiu   $gp,$gp,%lo(_gp)
+        jal     run
+        nop
+        bnez    $2,halt
+        nop
+        jal     exit_game
+        nop
+halt:   b       halt
+        nop
+        .text
+exit_game:
+        jr      $ra
+        nop
+        .section .rodata,"a",@progbits
+library:
+        .asciz  "LoadExecForUser"
+        .balign 4
+numbers:
+        .word   0x05572a5f
+        .section .lib.stub,"a",@progbits
+        .word   library
+        .short  0,0
+        .byte   5,0
+        .short  1
+        .word   numbers,exit_game
+```
+
+```sh
+as -mprofile=psp-allegrex start.s -o start.o
+cc -mprofile=psp-allegrex -O2 -c main.x -o main.o
+ld --oformat=pbp start.o main.o -o EBOOT.PBP
+```
+
+The final 20 bytes are a function import descriptor. Its fields give
+the library name address, version and flags, descriptor length in words,
+variable and function counts and addresses of the number and stub tables.
+The loader resolves the numeric ID of `sceKernelExitGame` and replaces the
+two instructions at `exit_game`. For more calls, add IDs and eight-byte
+stubs in matching order, update the count and give each library its own
+descriptor. The layout supplies module information and exports the entry
+and module record.
+
+Use a copy of `model/pbp.ld` with `-T` to set
+`format(pbp, title = "My Game", category = "MG", version = "1.00")`.
+These strings become TITLE, CATEGORY and DISC_VERSION in PARAM.SFO.
+They can occupy up to 127, 3 and 7 bytes respectively before the zero
+terminator. To include menu art, put a PNG in `.pbp.icon0` with
+`.incbin`. The other slots are `.pbp.icon1` (PMF), `.pbp.pic0` and
+`.pbp.pic1` (PNG). Leave unused slots out.
+
+DATA.PSP is a fixed-address ELF at `0x08804000` for PPSSPP and custom
+firmware that accepts unsigned homebrew ELF files. A relocatable PRX
+would also need segment-indexed MIPS jump and paired high/low relocations.
+Those records are unavailable to image formats.
+
 ## AArch64
 
 AArch64 uses little-endian ELF64, 64-bit pointers and GNU A64 assembly.
