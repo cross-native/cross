@@ -1331,6 +1331,8 @@ void FunctionSelector::expand_record_copy_loops() {
         done.instructions.assign(std::make_move_iterator(copy + 1),
                                  std::make_move_iterator(before.instructions.end()));
         before.instructions.erase(copy, before.instructions.end());
+        // A block with many copies would keep room for its rest each time.
+        before.instructions.shrink_to_fit();
 
         // The continuation inherits all old outgoing edges, including
         // any backedge into the block that contains the copy.

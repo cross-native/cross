@@ -15653,6 +15653,7 @@ private:
             join.instructions.insert(join.instructions.end(), std::make_move_iterator(point + 1),
                                      std::make_move_iterator(block.instructions.end()));
             block.instructions.erase(point, block.instructions.end());
+            block.instructions.shrink_to_fit();
             auto constant = target_instruction(Opcode::Fconstant, op.location);
             constant.defs = {bias};
             constant.operands = {immediate_operand(src.mode.bits == 32 ? 0x4f000000ULL :

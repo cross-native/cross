@@ -248,6 +248,7 @@ void expand_atomics(machine::Function& function, const Subtarget& subtarget,
         done.instructions.assign(std::make_move_iterator(found + 1),
                                  std::make_move_iterator(before.instructions.end()));
         before.instructions.erase(found, before.instructions.end());
+        before.instructions.shrink_to_fit();
         done.successors = std::move(before.successors);
         done.origins = before.origins;
         for (auto& block : function.blocks) for (auto& value : block.instructions) {
