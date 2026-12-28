@@ -5,6 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
+        This issue will be public. Omit private prompts, session logs, credentials and unpublished development data.
         Reduce the program to the smallest source that still shows the problem, and report one bug per issue.
   - type: input
     id: version

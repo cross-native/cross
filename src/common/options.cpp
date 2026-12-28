@@ -2155,7 +2155,8 @@ void print_version() {
     std::cout << toolchain_version() << "\n"
                  "Default target: " << default_target() << "\n"
                  "Copyright (C) 2026 Cross contributors\n"
-                 "License GPLv3+: GNU GPL version 3 or later\n";
+                 "License GPLv3+: GNU GPL version 3 or later (GPL-3.0-or-later)\n"
+                 "Redistribution and warranty terms: LICENSE.\n";
 }
 
 void print_cc_help() {

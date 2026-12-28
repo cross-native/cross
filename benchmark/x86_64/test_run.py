@@ -179,7 +179,7 @@ def test_concise_version_keeps_cross_identity_before_license() -> None:
     """A license's wording must not replace Cross's identity line."""
 
     lines = [
-        "Cross toolchain 0.1.0 (language 0.8)",
+        "Cross toolchain 0.1.0 (language 0.9)",
         "License GPLv3+: GNU GPL version 3 or later",
     ]
     assert benchmark.concise_version(lines) == lines[0]

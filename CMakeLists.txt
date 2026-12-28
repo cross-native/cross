@@ -511,6 +511,11 @@ target_link_libraries(cross_ld PRIVATE cross_frontend)
 set_target_properties(cross_ld PROPERTIES OUTPUT_NAME ld)
 cross_tool(cross_ld)
 
+# Keep the license at the root of an out-of-tree build.
+if(NOT CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/LICENSE" COPYONLY)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     # Optional reference tools that some tests compare against.
@@ -2631,7 +2636,15 @@ if(BUILD_TESTING)
         LABELS "check.unit;arch.independent;feature.ir")
     add_test(NAME cross_version COMMAND $<TARGET_FILE:cross_cc> --version)
     set_tests_properties(cross_version PROPERTIES
+        PASS_REGULAR_EXPRESSION "GPL-3[.]0-or-later[)]"
         LABELS "check.compile;arch.independent;feature.driver")
+    foreach(tool IN ITEMS cpp as ld)
+        add_test(NAME cross_version_${tool}
+                 COMMAND $<TARGET_FILE:cross_${tool}> --version)
+        set_tests_properties(cross_version_${tool} PROPERTIES
+            PASS_REGULAR_EXPRESSION "GPL-3[.]0-or-later[)]"
+            LABELS "check.compile;arch.independent;feature.driver")
+    endforeach()
     add_test(NAME cross_targets COMMAND $<TARGET_FILE:cross_cc> --print-targets)
     set_tests_properties(cross_targets PROPERTIES
         LABELS "check.compile;arch.independent;feature.driver")

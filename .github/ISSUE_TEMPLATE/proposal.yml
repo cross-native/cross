@@ -5,6 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
+        This issue will be public. Omit private prompts, session logs, credentials and unpublished development data.
         The language is defined by `doc/spec.md` and the model format by `doc/models.md`. A proposal says what those documents would say after the change.
   - type: textarea
     id: problem
