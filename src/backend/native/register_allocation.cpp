@@ -3074,26 +3074,38 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
             return paid(candidate) && !group->busy.contains(candidate.first);
         });
     };
-    const auto merge = [](machine::Function& function, const ReloadGroup& group) {
-        for (const auto index : group.blocks) {
+    // Rewrite all groups of a round in one pass over their blocks.
+    std::vector<const ReloadGroup*> merged(original.values.size());
+    const auto merge = [&](machine::Function& function, const std::vector<ReloadGroup*>& round) {
+        std::vector<std::size_t> blocks;
+        for (const auto* group : round) {
+            for (const auto id : group->redundant) merged[id] = group;
+            blocks.insert(blocks.end(), group->blocks.begin(), group->blocks.end());
+        }
+        std::ranges::sort(blocks);
+        blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+        const auto redundant = [&](Register reg) { return virtual_reg(reg) && merged[reg.id]; };
+        for (const auto index : blocks) {
             auto& instructions = function.blocks[index].instructions;
             std::erase_if(instructions, [&](const Instruction& instruction) {
-                return instruction.may_load && instruction.defs.size() == 1 &&
-                       virtual_reg(instruction.defs.front()) && group.redundant.contains(instruction.defs.front().id);
+                return instruction.may_load && instruction.defs.size() == 1 && redundant(instruction.defs.front());
             });
             for (auto& instruction : instructions) {
+                if (std::ranges::none_of(instruction.uses, redundant)) continue;
                 const auto uses = instruction.uses;
                 for (const auto use : uses)
-                    if (virtual_reg(use) && group.redundant.contains(use.id))
-                        replace(instruction, use, group.first, false);
+                    if (redundant(use)) replace(instruction, use, merged[use.id]->first, false);
             }
         }
+        for (const auto* group : round)
+            for (const auto id : group->redundant) merged[id] = nullptr;
     };
     for (const auto& round : rounds) {
         if (rounds.size() > 1 && std::ranges::none_of(round, possible)) continue;
         auto trial = function_;
-        for (const auto* group : round) merge(trial, *group);
+        merge(trial, round);
         const auto problem = build_allocation_problem(trial, file_, policy_, spilled_, unspillable_);
+        std::vector<ReloadGroup*> accepted;
         for (auto* item : round) {
             auto& group = *item;
             const auto& range = problem.values[group.first.id];
@@ -3108,7 +3120,7 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
                 return paid(candidate) && !file_.intersects(busy, candidate);
             });
             if (color == range.candidates.end()) continue;
-            merge(function_, group);
+            accepted.push_back(item);
             colors[group.first.id] = machine::PhysicalRegisterId{color->first};
             // The accepted color now stays live across later reloads.
             for (auto* later = item + 1; later != groups.data() + groups.size(); ++later) {
@@ -3116,6 +3128,7 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
                 later->busy.insert(color->first);
             }
         }
+        merge(function_, accepted);
     }
 }
 
