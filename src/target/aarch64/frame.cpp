@@ -96,7 +96,7 @@ public:
                 return order.rank(a.id) < order.rank(b.id);
             });
         }
-        const auto locals = place_slots();
+        auto locals = place_slots();
         std::uint32_t save_bytes = 0;
         for (auto reg : saves) {
             const auto bytes = (reg.mode.bits + 7U) / 8U;
@@ -118,6 +118,26 @@ public:
             return false;
         }
         const auto size = static_cast<std::uint32_t>(total);
+        // Dynamic frames use FP for fixed homes. A frame record below
+        // them gives aligned loads and stores a scaled positive offset
+        // instead of a signed nine-bit displacement. Leave outgoing
+        // arguments at SP and probe the upper part before saving FP.
+        std::uint32_t above = 0;
+        if (function_.frame.dynamic_stack && !realign && !ordered &&
+            !function_.frame.cfa_anchor_register && options_.register_allocation &&
+            options_.optimize_for == OptimizationGoal::Speed && locals > 256 &&
+            size <= 4 * stack_probe_interval) {
+            const auto outgoing = selected_.outgoing_arguments
+                ? align_up(function_.stack_slots[selected_.outgoing_arguments->value].size, 16U) : 0U;
+            if (prefer_positive_offsets(locals, save_area, outgoing)) {
+                above = locals - outgoing;
+                locals = outgoing;
+                for (auto& slot : function_.stack_slots)
+                    if (!slot.elided && (slot.kind == machine::StackSlotKind::Local ||
+                                         slot.kind == machine::StackSlotKind::Spill))
+                        *slot.frame_offset += static_cast<std::int32_t>(save_area);
+            }
+        }
         function_.frame.local_size = locals;
         function_.frame.has_frame_pointer = record;
         machine::FrameProgram program;
@@ -129,6 +149,7 @@ public:
         if (record) {
             const auto fp = gpr(frame_pointer, 64);
             const auto lr = gpr(link_register, 64);
+            if (above) allocate_locals(program, above, false, true);
             const auto fp_slot = save_slot(fp, locals);
             const auto lr_slot = save_slot(lr, locals + 8U);
             std::vector<std::pair<Register, machine::StackSlotId>> pieces;
@@ -193,6 +214,7 @@ public:
                                                      {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
                 adjust(program.epilogue, save_area);
             }
+            if (above) adjust(program.epilogue, above);
         } else if (!saves.empty()) {
             // Locals and spills can sit above the saves. Outgoing
             // arguments must stay at SP and ordered records pin the saves.
@@ -398,6 +420,27 @@ private:
 
     static unsigned index_limit(Register first, bool pair) {
         return pair ? 63U * (first.mode.bits / 8U) : 255U;
+    }
+
+    bool prefer_positive_offsets(unsigned locals, unsigned saves, unsigned outgoing) const {
+        // Cover the extra probe and epilogue adjustment. Count losses
+        // too, including unaligned fields that had fitted below FP.
+        int gain = 0;
+        for (const auto& block : function_.blocks) for (const auto& inst : block.instructions) {
+            const auto bytes = access_bytes(inst);
+            if (!bytes) continue;
+            for (const auto& operand : inst.operands) {
+                const auto* at = std::get_if<machine::StackSlotOperand>(&operand);
+                if (!at) continue;
+                const auto& slot = function_.stack_slots[at->slot.value];
+                if (!slot.frame_offset || (slot.kind != machine::StackSlotKind::Local &&
+                                           slot.kind != machine::StackSlotKind::Spill)) continue;
+                const auto offset = std::int64_t{*slot.frame_offset} + at->offset;
+                gain += encodable_memory_offset(offset + saves - outgoing, bytes) -
+                        encodable_memory_offset(offset - locals, bytes);
+            }
+        }
+        return gain > 2;
     }
 
     // Preserve unscaled accesses to packed fields that would otherwise

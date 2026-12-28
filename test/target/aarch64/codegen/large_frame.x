@@ -27,9 +27,29 @@
     return sum + fixed[4195340];
 }
 
+// Several probes before the record. The incoming ninth argument and
+// both ends of the fixed object must remain reachable across a VLA.
+[[noinline, abi("aapcs64")]] global u32 fixed_above(
+    u32 n, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u32 last) {
+    stack volatile u32 fixed[2500];
+    fixed[0] = last;
+    fixed[1] = b;
+    fixed[2499] = h;
+    uptr previous = $::stack_address();
+    u32 sum;
+    {
+        stack volatile u32 cells[n];
+        cells[n - 1] = fixed[0] + fixed[1];
+        sum = cells[n - 1] + fixed[2499] + c + d + e + f + g;
+    }
+    if ($::stack_address() != previous) return 0u32;
+    return sum;
+}
+
 global u32 test_main() {
     uptr before = $::stack_address();
     if (large_fixed(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32) != 45u32) return 1u32;
     if (large_dynamic(1229u32) != 53u32) return 2u32;
+    if (fixed_above(1229u32, 2, 3, 4, 5, 6, 7, 8, 9) != 44) return 3u32;
     return $::stack_address() != before;
 }
