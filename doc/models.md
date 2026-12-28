@@ -1524,14 +1524,19 @@ no block.
 
 ## Unwind entries
 
-An `unwind` entry describes the unwind tables that `-funwind-tables` and
-`-fasynchronous-unwind-tables` emit. `format` names `cfi` or `seh`, emitters
-the compiler implements, or `records`, a table whose rows the entry lays out.
-A profile's `unwind` property or `-funwind-format=NAME` selects the entry. The
-shipped entries are `cfi`, DWARF call-frame information and the default on
-ELF and Mach-O, and `seh`, Win64 unwind data and the default on COFF. The
-frames of `debug` entries do not depend on this choice. This table serves a
-stack walker on MIPS:
+An `unwind` entry selects the tables emitted by `-funwind-tables` and
+`-fasynchronous-unwind-tables`. Select an entry with a profile's `unwind`
+property or `-funwind-format=NAME`. This choice leaves the frames of
+`debug` entries unchanged.
+
+The `format` field names a built-in emitter or a table layout.
+
+* `cfi` emits DWARF call-frame information and is the default on ELF and Mach-O.
+* `ehabi` emits synchronous unwind tables for 32-bit ARM ELF.
+* `seh` emits Win64 unwind data and is the default on COFF.
+* `records` emits a table whose rows the entry lays out.
+
+The following entry describes a table for a MIPS stack walker.
 
 ```text
 unwind "crash-frames" {

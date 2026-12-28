@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "model/unwind.hpp"
 
 #include "backend/native/register_allocation.hpp"
 
@@ -108,6 +109,14 @@ bool frame(native::FunctionLowering& lowering) {
                 return error("Thumb-1 frame requires a free register among r4 to r7");
             save(scratch);
         }
+    }
+    // EHABI restores VFP double registers. Make each touched pair whole.
+    if (lowering.options.unwind_records && lowering.options.unwind_records->format == UnwindFormat::Ehabi) {
+        unsigned mask = 0;
+        for (const auto& slot : f.stack_slots)
+            if (slot.saved_register && floating(slot.saved_register->id))
+                mask |= 3U << ((slot.saved_register->id - 16) & ~1U);
+        for (unsigned i = 0; i < 32; ++i) if (mask & (1U << i)) save(i + 16);
     }
     if (link) save(lr);
     if (frame.has_frame_pointer) save(fp);

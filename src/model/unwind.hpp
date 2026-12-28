@@ -9,7 +9,7 @@
 
 namespace cross {
 
-enum class UnwindFormat { Cfi, Seh, Records };
+enum class UnwindFormat { Cfi, Seh, Ehabi, Records };
 
 enum class UnwindFact {
     Start, End, Length, CfaRegister, CfaOffset, FrameRegister, FrameOffset,

@@ -319,7 +319,8 @@ void print_models() {
     }
     for (const auto& entry : model_registry().unwinds()) {
         const auto format = entry.format == UnwindFormat::Cfi ? "cfi" :
-                            entry.format == UnwindFormat::Seh ? "seh" : "records";
+                            entry.format == UnwindFormat::Seh ? "seh" :
+                            entry.format == UnwindFormat::Ehabi ? "ehabi" : "records";
         std::cout << "unwind " << entry.canonical_name << "  format: " << format
                   << "  source: " << entry.source << '\n';
     }

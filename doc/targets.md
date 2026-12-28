@@ -115,6 +115,12 @@ or later and access to the user thread pointer through `mrc p15`. T16
 uses ARM state for this instruction and requires `-ma32`. Explicit
 dynamic TLS models use the loader's descriptor resolver.
 
+Use `-funwind-tables -funwind-format=ehabi` for ARM ELF exception
+index tables. Each ordinary function has an entry in `.ARM.exidx`.
+Longer unwind programs use `.ARM.extab`. Link with a runtime supplying
+`__aeabi_unwind_cpp_pr0` and `__aeabi_unwind_cpp_pr1`. EHABI describes
+the frame at calls. Use the default `cfi` for asynchronous unwinding.
+
 ### ARM interfaces
 
 `aapcs` describes core argument registers r0–r3 and results in r0 or

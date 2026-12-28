@@ -241,7 +241,8 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
         });
     }
     records_.reset();
-    if (options_.unwind_records && !entity.naked) {
+    const bool target_tables = options_.unwind_records && options_.unwind_records->format != UnwindFormat::Records;
+    if (options_.unwind_records && !target_tables && !entity.naked) {
         records_.emplace(*options_.unwind_records, format_, diagnostics_, function.location,
             facts_.dwarf_register(facts_.stack_pointer), facts_.dwarf_register(facts_.link_register),
             [this](std::string_view name) -> std::optional<unsigned> {
@@ -250,7 +251,14 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             });
         records_->begin(out_, unwind_label_prefix(format_, entity), cfi_body_, options_.asynchronous_unwind_tables);
     }
-    const bool print_cfi = cfi_ && (!records_ || (debug_ && debug_->frames()));
+    const auto start_tables = [&](std::string_view part) {
+        if (!target_tables || entity.naked) return;
+        const auto label = own_label(part);
+        out_ << label << ":\n";
+        target_unwind(function, label);
+    };
+    start_tables("unwind");
+    const bool print_cfi = cfi_ && (!options_.unwind_records || (debug_ && debug_->frames()));
     if (print_cfi) out_ << ".cfi_startproc\n";
     if (function.frame.program && !function.frame.prologue_block) {
         for (const auto& instruction : function.frame.program->prologue) {
@@ -335,6 +343,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             if (debug_) debug_->split_function(out_, cold_symbol);
             out_ << ".size " << symbol_name << ", .-" << symbol_name << '\n' << *cold_section
                  << "\n.p2align 2\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
+            start_tables("unwind.cold");
             if (records_) records_->begin(out_, unwind_label_prefix(format_, entity) + ".cold", cfi_body_,
                                           options_.asynchronous_unwind_tables);
             if (print_cfi) {

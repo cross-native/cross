@@ -446,6 +446,7 @@ private:
     std::map<std::pair<Key, bool>, Slot> slots_;
     linker::ThunkGroups<Stub> groups_;
     std::map<const InputSection*, const InputSection*> code_;
+    std::map<InputSection*, const InputSection*> unwind_stops_;
     bool pic_{};
     bool hard_{}, partial_{true}, blx_{}, thumb2_{}, hints_{};
 };
@@ -534,6 +535,36 @@ void ArmLinker::size_sections(std::span<InputSection* const> sections) {
 
 bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker::ContextFactory& context,
                            const linker::Insert& insert_section) {
+    // The unwinder uses the last entry at or below the return address.
+    // End a covered run before code without tables, or a caller in that
+    // code would be unwound using the preceding function's frame.
+    bool changed = false;
+    if (!code_.empty()) {
+        std::map<const InputSection*, InputSection*> last;
+        for (auto* out : outputs) for (auto* index : out->sections) {
+            auto it = code_.find(index);
+            if (it != code_.end() && index->size >= 8) last[it->second] = index;
+        }
+        const InputSection* covered = nullptr;
+        for (auto* out : outputs) for (auto* code : out->sections) {
+            if (!(code->flags & elf::shf_execinstr) || !code->alloc() || !code->size) continue;
+            if (last.contains(code)) {
+                covered = code;
+                continue;
+            }
+            if (!covered) continue;
+            auto* index = last.at(covered);
+            if (index->data.size() == index->size && !unwind_stops_.contains(index) &&
+                read_word(std::span(index->data).last(4)) != 1) {
+                unwind_stops_[index] = covered;
+                index->size += 8;
+                index->data.resize(index->size);
+                write_word(std::span(index->data).last(4), 1); // EXIDX_CANTUNWIND
+                changed = true;
+            }
+            covered = nullptr;
+        }
+    }
     if (!outputs.empty()) {
         for (auto* out : outputs) if (!out->sections.empty()) {
             pic_ = context(*out->sections.front())->position_independent();
@@ -570,10 +601,15 @@ bool ArmLinker::add_thunks(std::span<OutputSection* const> outputs, const linker
             }
         }
     return groups_.place(context, insert_section, 4,
-                         [&](Stub& stub, std::uint64_t base) { return stub.layout(base, thumb2_, pic_); });
+                         [&](Stub& stub, std::uint64_t base) { return stub.layout(base, thumb2_, pic_); }) || changed;
 }
 
 void ArmLinker::fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) {
+    for (auto [index, code] : unwind_stops_) {
+        const auto end = context(*code)->place(code->size);
+        const auto p = context(*index)->place(index->size - 8);
+        write_word(std::span(index->data).last(8).first(4), (end - p) & 0x7fffffffU);
+    }
     for (auto& [id, slot] : slots_) {
         auto sym = context(*slot.input)->symbol(slot.index);
         if (id.second) {

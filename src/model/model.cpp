@@ -3438,8 +3438,9 @@ private:
         result.canonical_name = name;
         const auto format = text_property(properties, "format", line);
         if (!format) return std::nullopt;
-        if (*format == "cfi" || *format == "seh") {
-            result.format = *format == "cfi" ? UnwindFormat::Cfi : UnwindFormat::Seh;
+        if (*format == "cfi" || *format == "seh" || *format == "ehabi") {
+            result.format = *format == "cfi" ? UnwindFormat::Cfi :
+                            *format == "ehabi" ? UnwindFormat::Ehabi : UnwindFormat::Seh;
             if (!fields.empty()) fail(fields.front().line, "unwind fields require format 'records'");
             if (!known_properties(properties, {"format"})) return std::nullopt;
             return result;
@@ -5683,6 +5684,16 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         diagnostics.command_error("unknown unwind entry '" + std::string(unwind_name) + "' from " + setting.source);
         return false;
     }
+    if (unwind->format == UnwindFormat::Ehabi) {
+        if (object != ObjectFormat::Elf || !selected_target || selected_target->architecture != "arm") {
+            diagnostics.command_error("EHABI unwind tables require 32-bit ARM ELF");
+            return false;
+        }
+        if (options.asynchronous_unwind_tables) {
+            diagnostics.command_error("EHABI describes call sites, use cfi for asynchronous unwind tables");
+            return false;
+        }
+    }
     if ((unwind->format == UnwindFormat::Cfi && object == ObjectFormat::Coff) ||
         (unwind->format == UnwindFormat::Seh && object != ObjectFormat::Coff)) {
         diagnostics.command_error("unwind entry '" + unwind->canonical_name + "' requires " +
@@ -5716,7 +5727,7 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         }
     }
     options.unwind_records.reset();
-    if (unwind->format == UnwindFormat::Records &&
+    if ((unwind->format == UnwindFormat::Records || unwind->format == UnwindFormat::Ehabi) &&
         (options.unwind_tables || options.asynchronous_unwind_tables))
         options.unwind_records = std::make_shared<UnwindEntry>(*unwind);
     if (const auto debug = resolved_text(options, "g"); !debug.empty()) {

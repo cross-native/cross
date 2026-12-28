@@ -358,6 +358,8 @@ cpu "cortex-a15" {
     instruction "smull" { latency = 4; }
 }
 
+unwind "ehabi" { format = "ehabi"; }
+
 profile "arm-eabi" {
     default_for = ["arm-*", "armv4t-*"];
     target = "arm-none-eabi";

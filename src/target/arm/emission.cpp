@@ -343,6 +343,78 @@ private:
         }
         line(text);
     }
+    // EHABI compact model, personality routines 0 (inline) and 1
+    // (additional words in .ARM.extab). Run the inverse frame program.
+    void target_unwind(const machine::Function& f, std::string_view start) override {
+        using F = machine::FrameOperation;
+        std::vector<unsigned> bytes;
+        unsigned skip = 0;
+        const auto advance = [&] {
+            if (skip >= 516) {
+                bytes.push_back(0xb2);
+                auto n = (skip - 516) / 4;
+                do {
+                    bytes.push_back((n & 127) | (n >= 128 ? 128 : 0));
+                    n >>= 7;
+                } while (n);
+                skip = 0;
+            }
+            while (skip) {
+                auto n = std::min(skip, 256U);
+                bytes.push_back(n / 4 - 1);
+                skip -= n;
+            }
+        };
+        for (const auto& i : f.frame.program->epilogue) {
+            if (!i.frame_effect) continue;
+            const auto& e = *i.frame_effect;
+            if (e.operation == F::AdjustStack) {
+                skip += static_cast<unsigned>(e.stack_delta);
+                continue;
+            }
+            advance();
+            if (e.operation == F::CopyBase) {
+                bytes.push_back(0x90 | e.base.id);
+                continue;
+            }
+            const auto first = e.transfers.front().reg.id;
+            if (floating(first)) {
+                bytes.push_back(0xc9);
+                bytes.push_back(((first - 16) / 2 << 4) | (static_cast<unsigned>(e.transfers.size()) / 2 - 1));
+                continue;
+            }
+            unsigned mask = 0;
+            for (const auto& t : e.transfers) mask |= 1U << t.reg.id;
+            if (mask & 15) {
+                bytes.push_back(0xb1);
+                bytes.push_back(mask & 15);
+            }
+            if (mask >> 4) {
+                bytes.push_back(0x80 | (mask >> 12));
+                bytes.push_back((mask >> 4) & 255);
+            }
+        }
+        advance();
+        const bool more = bytes.size() > 3;
+        const auto word = [&](unsigned prefix, unsigned n) {
+            for (unsigned i = 0; i < n; ++i) {
+                prefix = (prefix << 8) | (bytes.empty() ? 0xb0 : bytes.front());
+                if (!bytes.empty()) bytes.erase(bytes.begin());
+            }
+            out_ << "\t.long " << prefix << '\n';
+        };
+        out_ << ".pushsection .ARM.exidx,\"ao\",%0x70000001," << start << "\n.p2align 2\n"
+             << "\t.reloc ., R_ARM_NONE, __aeabi_unwind_cpp_pr" << more << '\n'
+             << "\t.reloc ., R_ARM_PREL31, " << start << "\n\t.long 0\n";
+        if (!more) word(0x80, 3);
+        else {
+            out_ << "\t.reloc ., R_ARM_PREL31, " << start << ".extab\n\t.long 0\n.popsection\n"
+                 << ".pushsection .ARM.extab,\"a\",%progbits\n.p2align 2\n" << start << ".extab:\n";
+            word(0x8100 | ((static_cast<unsigned>(bytes.size()) + 1) / 4), 2);
+            while (!bytes.empty()) word(0, 4);
+        }
+        out_ << ".popsection\n";
+    }
     void emit_frame_words(const Instruction& i) override {
         const auto& e = *i.frame_effect;
         using F = machine::FrameOperation;

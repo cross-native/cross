@@ -10290,6 +10290,11 @@ if(BUILD_TESTING)
     set_tests_properties(cross_aarch64_instruction_entries PROPERTIES
         LABELS "feature.model;feature.assembler;arch.aarch64;diagnostics")
     set(arm_tests "${CMAKE_SOURCE_DIR}/test/target/arm")
+    add_test(NAME cross_arm_ehabi
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/ehabi.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/ehabi")
+    set_tests_properties(cross_arm_ehabi PROPERTIES SKIP_RETURN_CODE 77
+        LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.unwind;feature.linker;check.compile")
     add_test(NAME cross_arm_dynamic
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> arm "${CMAKE_CURRENT_BINARY_DIR}/arm/dynamic")
