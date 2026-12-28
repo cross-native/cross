@@ -22943,7 +22943,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                    function.values[s.falsity.value].kind == ValueKind::PointerLoad;
         });
     const auto shared_join_budget = pair ? std::max(1U, branch_cost) + 1 :
-                                    steps_only ? std::max(1U, branch_cost) : branch_cost;
+                                    steps_only || packed_trial ? std::max(1U, branch_cost) : branch_cost;
     if (shared_join && (selects_branch || shared_join_budget == 0 ||
         selections_cost > shared_join_budget * cost_scale)) return false;
 
@@ -41509,6 +41509,30 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         if (options.tree_ccp)
             fold_constant_additions(function, hir_context, subtarget, options,
                                      subtarget.selected_integer_bits() + 1);
+        // Keep wide reductions whole until the loop planner has seen
+        // them. After expansion each update would be two phis and a carry.
+        const auto word = subtarget.selected_integer_bits();
+        if (native && options.tree_loop_vectorize && options.optimize_for == OptimizationGoal::Speed &&
+            word < 64 && preferred_vector_bits(subtarget, options, false, 64) >= 128 &&
+            std::ranges::any_of(function.values, [&](const auto& v) {
+                return v.kind == ValueKind::Phi && integer_type(hir_context, v.type) &&
+                       type_bits(hir_context, v.type) == 64;
+            })) {
+            auto trial = function;
+            if (options.tree_ccp) {
+                (void)fold_constants(trial, hir_context, options.floating_environment, subtarget.nan_encoding());
+                simplify_integer_operations(trial, hir_context, subtarget, options, false);
+            }
+            decide_constant_branches(trial);
+            if (options.tree_cfg_cleanup) (void)merge_block_chains(trial);
+            if (options.tree_dce) remove_dead_values(trial, hir_context, options.floating_environment);
+            FunctionAnalysisManager analyses(trial);
+            if (vectorize_loop_maps(trial, hir_context, subtarget, options,
+                                    analyses.loops().canonical_loops(), analyses.uses(), module, true)) {
+                (void)fold_constant_branches(trial);
+                function = std::move(trial);
+            }
+        }
         (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options, software_float);
         refresh_debug_bindings(function);
     }

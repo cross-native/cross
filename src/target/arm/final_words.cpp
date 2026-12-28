@@ -584,15 +584,6 @@ private:
                 i.debug_continuation = true;
             }
             return;
-        case Op::Nsmull: case Op::Numull: {
-            const auto high = std::get<machine::ImmediateOperand>(i.operands.back()).value;
-            for (unsigned n : {0U, 1U}) {
-                i.uses[n] = hard(i.uses[n].id + (high ? 2 : 0), 64);
-                i.operands[n] = register_operand(i.uses[n]);
-            }
-            i.operands.pop_back();
-            return;
-        }
         case Op::Nsxtl: case Op::Nuxtl:
             i.uses[0] = hard(i.uses[0].id + 2 * static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[2]).value), 64);
             i.operands[0] = register_operand(i.uses[0]);
@@ -624,7 +615,18 @@ private:
                 i.debug_continuation = true;
             }
             return;
-        case Op::Npadal:
+        case Op::Nsmull: case Op::Numull:
+        case Op::Nsmlal: case Op::Numlal: {
+            const auto high = std::get<machine::ImmediateOperand>(i.operands.back()).value;
+            for (auto n = i.uses.size() - 2; n < i.uses.size(); ++n) {
+                i.uses[n] = hard(i.uses[n].id + (high && i.uses[n].mode.bits == 128 ? 2 : 0), 64);
+                i.operands[n] = register_operand(i.uses[n]);
+            }
+            i.operands.pop_back();
+            if (i.uses.size() == 2) return;
+            [[fallthrough]];
+        }
+        case Op::Npadal: case Op::Nspadal:
         case Op::Ninsert: case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
             if (i.defs[0] != i.uses[0]) {
                 debug_anchor();

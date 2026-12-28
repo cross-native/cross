@@ -75,6 +75,7 @@ private:
         arm_products = encoding.interwork_product(subtarget_) && !entity.naked &&
             !register_reserved(subtarget_.target(), options_, subtarget_.abi_info(), "r12");
         count_uses();
+        if (!vector_parts_.empty() && options_.machine_combine) find_long_products();
         find_fused_comparisons(true);
         if (!entity.naked) find_extending_loads();
     }
@@ -208,6 +209,64 @@ private:
         }
         return compute_floating(Op::Npaddl, 128, {data}, {8});
     }
+    // A widening multiply consumes one D of each operand. A splat of
+    // a small constant can be made directly at the narrow width, at
+    // its original definition (usually outside the loop).
+    struct LongProduct {
+        Register left, right;
+        bool sign, high;
+    };
+    std::map<unsigned, LongProduct> products_;
+    std::map<unsigned, Register> narrow_splats_;
+
+    void find_long_products() {
+        using K = mir::ValueKind;
+        using I = mir::IntrinsicOperation;
+        for (const auto& item : source_->values) {
+            if (item.kind != K::Binary || item.binary != B::Multiply ||
+                !vector_parts_.contains(item.id.value) || simd(item.id).mode.bits != 128) continue;
+            const auto bits = type_bits(hir_, *hir_.type(item.type).element);
+            if (bits < 16 || bits > 64) continue;
+            for (unsigned n : {0U, 1U}) {
+                const auto& x = value(item.operands[n]);
+                const auto& y = value(item.operands[1 - n]);
+                const bool cast = x.kind == K::Cast && (x.cast == mir::CastOperation::SignExtend ||
+                                                       x.cast == mir::CastOperation::ZeroExtend);
+                const bool split = x.kind == K::Intrinsic &&
+                    (x.intrinsic == I::SignExtendLow || x.intrinsic == I::SignExtendHigh ||
+                     x.intrinsic == I::ZeroExtendLow || x.intrinsic == I::ZeroExtendHigh);
+                if (!cast && !split) continue;
+                const bool sign = cast ? x.cast == mir::CastOperation::SignExtend :
+                    x.intrinsic == I::SignExtendLow || x.intrinsic == I::SignExtendHigh;
+                const bool high = split && (x.intrinsic == I::SignExtendHigh || x.intrinsic == I::ZeroExtendHigh);
+                const auto src = x.operands.front();
+                if (!vector_parts_.contains(src.value) ||
+                    type_bits(hir_, *hir_.type(value(src).type).element) * 2 != bits) continue;
+                Register rhs;
+                if (y.kind == x.kind && (cast ? x.cast == y.cast : x.intrinsic == y.intrinsic)) {
+                    if (!vector_parts_.contains(y.operands[0].value) ||
+                        value(y.operands[0]).type != value(src).type) continue;
+                    rhs = simd(y.operands[0]);
+                } else if (y.kind == K::Splat && bits <= 32) {
+                    const auto c = constant_of(y.operands[0]);
+                    if (!c || *c >= (1U << (bits / 2 - sign))) continue;
+                    auto& d = narrow_splats_[y.id.value];
+                    if (!d.mode.bits) d = new_floating(64);
+                    rhs = d;
+                } else continue;
+                products_.emplace(item.id.value, LongProduct{simd(src), rhs, sign, high});
+                break;
+            }
+        }
+    }
+    void popcount(Register to, Register input, unsigned bits) {
+        for (unsigned n = 8; n <= bits; n *= 2) {
+            const auto dst = n == bits ? to : new_floating(to.mode.bits);
+            if (n == 8) define(Op::Npop, dst, {input});
+            else define(Op::Npaddl, dst, {input}, {n / 2});
+            input = dst;
+        }
+    }
     void simd_binary(const V& item, Register to) {
         using K = mir::ValueKind;
         auto left = item.operands[0], right = item.operands[1];
@@ -243,31 +302,30 @@ private:
         }
         const auto b = simd(right);
         using I = mir::IntrinsicOperation;
-        if (options_.machine_combine && !fp && op == B::Multiply && to.mode.bits == 128) {
-            const auto& x = value(left);
-            const auto& y = value(right);
-            const bool cast = x.kind == K::Cast && y.kind == K::Cast && x.cast == y.cast &&
-                (x.cast == mir::CastOperation::SignExtend || x.cast == mir::CastOperation::ZeroExtend);
-            const bool split = x.kind == K::Intrinsic && y.kind == K::Intrinsic && x.intrinsic == y.intrinsic &&
-                (x.intrinsic == I::SignExtendLow || x.intrinsic == I::SignExtendHigh ||
-                 x.intrinsic == I::ZeroExtendLow || x.intrinsic == I::ZeroExtendHigh);
-            if (cast || split) {
-                const bool sign = cast ? x.cast == mir::CastOperation::SignExtend :
-                    x.intrinsic == I::SignExtendLow || x.intrinsic == I::SignExtendHigh;
-                const bool high = split && (x.intrinsic == I::SignExtendHigh || x.intrinsic == I::ZeroExtendHigh);
-                define(sign ? Op::Nsmull : Op::Numull, to,
-                       {simd(x.operands[0]), simd(y.operands[0])}, {bits / 2, high});
-                return;
-            }
+        if (auto it = products_.find(item.id.value); it != products_.end()) {
+            const auto& p = it->second;
+            define(p.sign ? Op::Nsmull : Op::Numull, to, {p.left, p.right}, {bits / 2, p.high});
+            return;
         }
         if (options_.machine_combine && !fp && op == B::Add) {
             for (unsigned i : {0U, 1U}) {
                 const auto& sum = value(item.operands[i]);
-                if (sum.kind != K::Intrinsic || uses_[sum.id.value] != 1 || block_of(sum.id) != block_of(item.id) ||
-                    (sum.intrinsic != I::ByteSum && sum.intrinsic != I::ByteDistanceSum &&
-                     sum.intrinsic != I::EqualByteCount)) continue;
-                const auto pairs = byte_pairs(sum);
-                define(Op::Npadal, to, {i ? a : b, pairs}).ties.push_back({0, 0});
+                if (sum.kind != K::Intrinsic || uses_[sum.id.value] != 1 || block_of(sum.id) != block_of(item.id))
+                    continue;
+                // Stop a population count one widening short. VPADAL
+                // can do the last pairwise sum and the accumulation.
+                const bool count = sum.intrinsic == I::LanePopcount && bits >= 16;
+                const bool sign = sum.intrinsic == I::SignedPairSum;
+                const bool pair = sign || sum.intrinsic == I::UnsignedPairSum;
+                if (!count && !pair && sum.intrinsic != I::ByteSum && sum.intrinsic != I::ByteDistanceSum &&
+                    sum.intrinsic != I::EqualByteCount) continue;
+                Register pairs;
+                if (count) {
+                    pairs = new_floating(to.mode.bits);
+                    popcount(pairs, simd(sum.operands[0]), bits / 2);
+                } else pairs = pair ? simd(sum.operands[0]) : byte_pairs(sum);
+                define(sign ? Op::Nspadal : Op::Npadal, to, {i ? a : b, pairs}, {bits / 2})
+                    .ties.push_back({0, 0});
                 return;
             }
         }
@@ -277,6 +335,12 @@ private:
                 const auto& mul = value(product);
                 if (mul.kind != K::Binary || mul.binary != B::Multiply || uses_[product.value] != 1 ||
                     block_of(product) != block_of(item.id)) continue;
+                if (auto it = products_.find(product.value); op == B::Add && it != products_.end()) {
+                    const auto& p = it->second;
+                    define(p.sign ? Op::Nsmlal : Op::Numlal, to, {i ? a : b, p.left, p.right}, {bits / 2, p.high})
+                        .ties.push_back({0, 0});
+                    return;
+                }
                 auto code = op == B::Subtract ? Op::Nmls : Op::Nmla;
                 if (fp) code = subtarget_.has_feature("neon-vfpv4") && floating_contraction(options_) ?
                                     Op::Nfma : Op::Nfmla;
@@ -371,6 +435,8 @@ private:
         case K::Binary: return simd_binary(item, to);
         case K::Splat: {
             const auto arg = item.operands.front();
+            if (auto it = narrow_splats_.find(item.id.value); it != narrow_splats_.end())
+                define(Op::Ndup, it->second, {general(reg(arg))}, {bits / 2});
             if (constant_of(arg) == 0) define(Op::Nzero, to, {}, {0});
             else if (bits == 64) {
                 const auto [lo, hi] = wide_.at(arg.value);
@@ -437,16 +503,7 @@ private:
                 define(Op::NshiftNarrow, to, {low, high}, {2 * bits, shift});
                 return;
             }
-            case I::LanePopcount: {
-                auto r = input(0);
-                for (unsigned n = 8; n <= bits; n *= 2) {
-                    const auto dst = n == bits ? to : new_floating(to.mode.bits);
-                    if (n == 8) define(Op::Npop, dst, {r});
-                    else define(Op::Npaddl, dst, {r}, {n / 2});
-                    r = dst;
-                }
-                return;
-            }
+            case I::LanePopcount: return popcount(to, input(0), bits);
             case I::SignExtendLow: case I::SignExtendHigh: case I::ZeroExtendLow: case I::ZeroExtendHigh: {
                 const bool sign = item.intrinsic == I::SignExtendLow || item.intrinsic == I::SignExtendHigh;
                 const bool high = item.intrinsic == I::SignExtendHigh || item.intrinsic == I::ZeroExtendHigh;

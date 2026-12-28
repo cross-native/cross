@@ -40,6 +40,6 @@ struct SignTest {
 [[nodiscard]] bool vectorize_loop_maps(
     ManagedFunction& function, hir::Module& module, const Subtarget& target,
     const CompilerOptions& options, std::span<const CanonicalLoop> loops,
-    const UseLists& uses, const ManagedModule& managed);
+    const UseLists& uses, const ManagedModule& managed, bool wide_reductions = false);
 
 } // namespace cross::mir

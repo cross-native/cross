@@ -1860,10 +1860,14 @@ struct Map {
             if (term.effect != block.effect || term.in_memory || term.naked_must_tail) return {};
             for (auto id : block.values) {
                 const auto& v = get(id);
+                // Word expansion leaves unused constants from the high
+                // half of a zero-extended index until the next DCE.
+                if (v.kind == K::ConstantInteger && !v.rare->patch_sink) continue;
                 if (v.kind == K::Phi) {
                     if (incoming_from(v, from) == result_id) result_id = id;
-                } else if (v.kind == K::Cast && v.cast == C::Reinterpret && v.operands[0] == result_id &&
-                           integer_bits(m, v.type) == index_bits) result_id = id;
+                } else if (v.kind == K::Cast && v.operands[0] == result_id &&
+                           (v.cast == C::Reinterpret || v.cast == C::ZeroExtend) &&
+                           integer_bits(m, v.type) >= index_bits) result_id = id;
                 else return {};
             }
             if (term.kind == TerminatorKind::Return && term.value == result_id) return to;
@@ -2177,6 +2181,7 @@ struct Prices {
     const Subtarget& target{map.target};
     const CompilerOptions& options{map.options};
     unsigned arithmetic{}, uniforms{}, scalar_tail{}, ordered_slots{}, term_slots{};
+    std::uint64_t estimated_limit{UINT64_MAX};
     unsigned stalls{}, term_stalls{}, tie_trips{};
     unsigned constants{};
     const LoopInstructionBudget budget{loop_instruction_budget(target, options)};
@@ -2912,8 +2917,8 @@ struct Prices {
             gain = saving(std::clamp(*observed, map.lower, map.upper));
         } else {
             const auto first = std::max<std::uint64_t>(1, map.lower);
-            if (first > map.upper) return;
-            for (unsigned i = 0; i < 2 * expected_trips - 1 && i <= map.upper - first; ++i)
+            if (first > estimated_limit) return;
+            for (unsigned i = 0; i < 2 * expected_trips - 1 && i <= estimated_limit - first; ++i)
                 gain += saving(first + i);
         }
         if (gain <= 0) return;
@@ -2942,7 +2947,17 @@ struct Prices {
         if (!growth) return {};
         exact = resolved_text(options, "f.vect-cost-model") == "very-cheap";
         if (exact && (!map.trips || !map.checks.empty() || !map.wraps.empty())) return {};
-        const auto maximum = std::min({map.trips.value_or(map.upper), map.upper, map.distance});
+        // A reverse walk from base[n-1] to base[0] often reads a short
+        // local array. Price the possible lengths of that object, without
+        // using the estimate to remove any run-time check.
+        estimated_limit = map.upper;
+        if (!map.trips && !managed.sample_profile)
+            for (const auto& stream : map.streams) {
+                if (!stream.reverse) continue;
+                const auto bytes = readable_extent(map.f, map.m, target.target(), stream.base, stream.alignment);
+                if (bytes) estimated_limit = std::min(estimated_limit, bytes / stream.bytes);
+            }
+        const auto maximum = std::min({map.trips.value_or(estimated_limit), estimated_limit, map.distance});
         if (maximum < 2 * map.inputs_per_lane + map.reserved_tail()) return {};
         for (const auto& r : map.recipes) {
             if (r.kind == RecipeKind::Resize && (r.lane_op == LaneOp::SaturateSigned ||
@@ -4851,7 +4866,7 @@ unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const
 
 bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& target,
                          const CompilerOptions& options, std::span<const CanonicalLoop> loops,
-                         const UseLists& uses, const ManagedModule& managed) {
+                         const UseLists& uses, const ManagedModule& managed, bool wide_reductions) {
     if (loops.empty() || m.function(f.source).temperature == hir::FunctionTemperature::Cold)
         return false;
     // Plan sibling loops against one set of definitions and aliases.
@@ -4866,6 +4881,7 @@ bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& ta
                 [&](auto block) { return reserved.contains(block); })) continue;
         Map map{f, m, target, options, loop, uses};
         if (!map.analyze(access, loops) || cold_preheader(map, managed)) continue;
+        if (wide_reductions && (map.fp || map.folds.empty() || map.bits <= target.selected_integer_bits())) continue;
         const auto plan = Prices{map}.choose(managed);
         if (!plan) continue;
         reserved.insert(loop.preheader.value);

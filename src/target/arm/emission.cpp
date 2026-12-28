@@ -314,11 +314,12 @@ private:
             line(text + (op == Op::Ninsert ? lane + "," + arg(1) : name(i.defs[0]) + "," + lane));
             return;
         }
-        case Op::Npadal:
-            line(text + " " + name(i.defs[0]) + "," + arg(1));
+        case Op::Npadal: case Op::Nspadal:
+            line(text + std::to_string(immediate_at(i, 2)) + " " + name(i.defs[0]) + "," + arg(1));
             return;
+        case Op::Nsmlal: case Op::Numlal:
         case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
-            if (op == Op::Nmla || op == Op::Nmls) text += std::to_string(immediate_at(i, 3));
+            if (op == Op::Nmla || op == Op::Nmls || op == Op::Nsmlal || op == Op::Numlal) text += std::to_string(immediate_at(i, 3));
             line(text + " " + name(i.defs[0]) + "," + arg(1) + "," + arg(2));
             return;
         case Op::Vmrs: line("vmrs apsr_nzcv,fpscr"); return;

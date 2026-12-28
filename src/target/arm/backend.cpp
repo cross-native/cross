@@ -486,6 +486,38 @@ bool narrow_comparisons(machine::Function& f, Encoding state) {
     return changed;
 }
 
+// Peeling can leave an unsigned load in the loop header and its
+// extension on a later edge. The core register already contains all
+// 32 bits of the result. Match across blocks before allocating copies.
+bool folded_extensions(machine::Function& f) {
+    // Restrict the extra copy pass to functions that actually formed
+    // packed accesses. It can disturb scalar allocation on its own.
+    if (std::ranges::none_of(f.blocks, [](const auto& block) {
+            return std::ranges::any_of(block.instructions, [](const auto& i) {
+                return i.opcode == Op::Nload || i.opcode == Op::Nstore;
+            });
+        })) return false;
+    std::vector<unsigned> widths(f.virtual_registers.size());
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions) {
+        if (i.defs.size() != 1 || !virt(i.defs[0])) continue;
+        if (i.opcode == Op::Ldrb) widths[i.defs[0].id] = 8;
+        if (i.opcode == Op::Ldrh) widths[i.defs[0].id] = 16;
+    }
+    bool changed = false;
+    for (auto& b : f.blocks) for (auto& i : b.instructions) {
+        if ((i.opcode != Op::Uxtb && i.opcode != Op::Uxth) || i.uses.size() != 1 ||
+            i.operands.size() != 1 || !virt(i.uses[0])) continue;
+        const auto width = widths[i.uses[0].id];
+        if (!width || (width > 8 && i.opcode == Op::Uxtb)) continue;
+        i.kind = machine::InstructionKind::Copy;
+        i.opcode = {};
+        i.operands.clear();
+        changed = true;
+    }
+    return changed;
+}
+
 // Expose immediate operands and extending loads after the two halves
 // of a wide operation have become ordinary word definitions.
 bool fold_words(machine::Function& f, Encoding state) {
@@ -681,6 +713,10 @@ void optimize(native::FunctionLowering& lowering) {
         bool changed = !lowering.subtarget.has_feature("v5t") && fold_words(f, state);
         changed |= narrow_comparisons(f, state);
         if (!state.t16) changed |= fold_operands(f, lowering.subtarget);
+        if (lowering.subtarget.has_feature("neon") && options.cprop_registers && folded_extensions(f)) {
+            (void)native::propagate_word_copies(f, Op::Phi);
+            changed = true;
+        }
         return changed;
     });
     manager.add(passes[5], [&](auto& f) {

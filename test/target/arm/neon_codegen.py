@@ -56,6 +56,10 @@ global uptr scan(const u8 *a, uptr n) {
 global void product(u16 *d, const u8 *a, const u8 *b) {
     for (uptr i = 0; i < 1024; ++i) d[i] = a[i] * b[i];
 }
+global void blend(u8 *d, const u8 *a, const u8 *b) {
+    for (uptr i = 0; i < 4096; ++i)
+        d[i] = (u8)(((u32)a[i] * 90 + (u32)b[i] * 166 + 128) >> 8);
+}
 global void clamp(u8 *d, const i16 *a) {
     for (uptr i = 0; i < 2048; ++i) {
         i16 x = a[i];
@@ -70,6 +74,16 @@ global f32 maximum(const f32 *a) {
 global void zero(u8 *d) {
     for (uptr i = 0; i < 1024; ++i) d[i] = 0;
 }
+global u64 count64(const u64 *a) {
+    u64 s = 0;
+    for (uptr i = 0; i < 512; ++i) s += (u32)$::popcount(a[i]);
+    return s;
+}
+global i64 sum32(const i32 *a) {
+    i64 s = 0;
+    for (uptr i = 0; i < 1024; ++i) s += (i64)a[i];
+    return s;
+}
 global u32 sum8(const u8 *a) {
     u32 s = 0;
     for (uptr i = 0; i < 1024; ++i) s += a[i];
@@ -81,7 +95,8 @@ for mode in ("-marm", "-mthumb"):
     args = [cc, "-target", "arm-linux-gnueabihf", mode, "-O3", "-mneon", "-fcheck-machine-writes"]
     subprocess.run([*args, "-S", loops, "-o", asm], check=True)
     subprocess.run([*args, "-c", loops, "-o", asm.with_suffix(".o")], check=True)
-    for mnemonic in ("vld1.8", "vst1.8", "vpaddl.u8", "vmull.u8", "vpadal.u16"):
+    for mnemonic in ("vld1.8", "vst1.8", "vpaddl.u8", "vmull.u8", "vmlal.u8",
+                     "vqmovun.s16", "vpadal.u16", "vpadal.u32", "vpadal.s32"):
         assert mnemonic in asm.read_text(), (mode, mnemonic)
     assert "vmax.f32" not in asm.read_text()
     subprocess.run([*args, "-ffast-math", "-S", loops, "-o", asm], check=True)
@@ -90,10 +105,6 @@ for mode in ("-marm", "-mthumb"):
     for strict in ("-fno-finite-math-only", "-fsigned-zeros"):
         subprocess.run([*args, "-ffast-math", strict, "-S", loops, "-o", asm], check=True)
         assert "vmax.f32" not in asm.read_text(), strict
-    # Allow both conditionals to become selects before the loop pass,
-    # exposing the signed-to-unsigned saturating narrowing operation.
-    subprocess.run([*args, "-fif-conversion-limit=12", "-S", loops, "-o", asm], check=True)
-    assert "vqmovun.s16" in asm.read_text()
 
 for cpu, delay in (("cortex-a8", 20), ("cortex-a9", 11)):
     costs = subprocess.check_output([cc, "-target", "arm-linux-gnueabihf", "-mneon",

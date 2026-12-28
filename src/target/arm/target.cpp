@@ -329,7 +329,11 @@ TargetInfo make_target() {
     };
     result.cost_model.memory_access = [](const Subtarget& cpu, const CompilerOptions&, const MemoryAccessCostQuery& q) {
         if (q.vector) return cpu.has_feature("neon") && (q.bytes == 8 || q.bytes == 16) ? q.count : 0U;
-        if ((q.bytes != 1 && q.bytes != 2 && q.bytes != 4)) return 0U;
+        // A scalar doubleword in a NEON loop is still a pair of
+        // ordinary word accesses before multiple-transfer formation.
+        if (q.bytes == 8 && cpu.has_feature("neon") && (q.alignment >= 4 || cpu.has_feature("unaligned-access")))
+            return 2 * q.count;
+        if (q.bytes != 1 && q.bytes != 2 && q.bytes != 4) return 0U;
         return q.alignment >= q.bytes || cpu.has_feature("unaligned-access") ? q.count : 0U;
     };
     result.cost_model.base_displacement = [](std::uint64_t bytes, std::int64_t n) {
