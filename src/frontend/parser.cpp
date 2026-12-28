@@ -7135,7 +7135,7 @@ EvaluationTask<ParameterDecl> Parser::parse_parameter_async(unsigned ordinal) {
     resolve_specifier_attributes(specifier_attributes, true);
     if (parameter.type && parameter.type->kind == Type::Kind::Array) {
         parameter.declared_array_type = parameter.type;
-        parameter.type = pointer_type(parameter.type->element);
+        parameter.type = pointer_type(qualified_element_type(parameter.type));
     } else if (parameter.type && parameter.type->kind == Type::Kind::Function) {
         parameter.type = pointer_type(parameter.type);
     }
