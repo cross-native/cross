@@ -8,6 +8,50 @@
 
 namespace cross::arm {
 
+// A VFP transfer reaches only 255 words. Place the slots with the
+// most such accesses per byte first. Keep the original layout if
+// alignment holes grow the frame or the new order saves no addresses.
+static void place_vfp_slots(machine::Function& f, const std::vector<machine::StackSlotId>& locals,
+                            unsigned outgoing) {
+    const auto wide = [&](const machine::Instruction& i) {
+        if (i.opcode == Op::Vldr || i.opcode == Op::Vstr) return true;
+        if (i.kind != machine::InstructionKind::Copy || (!i.may_load && !i.may_store)) return false;
+        const auto& data = i.may_load ? i.defs : i.uses;
+        if (data.empty()) return false;
+        const auto r = data.front();
+        return r.kind == machine::RegisterKind::Physical ? floating(r.id) :
+            f.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Floating;
+    };
+    std::vector<std::uint64_t> demand(f.stack_slots.size());
+    std::vector<machine::StackSlotOperand> accesses;
+    machine::for_each_instruction(f, [&](const auto& i) {
+        if (!wide(i)) return;
+        for (const auto& op : i.operands) {
+            const auto* at = std::get_if<machine::StackSlotOperand>(&op);
+            if (!at) continue;
+            const auto& slot = f.stack_slots[at->slot.value];
+            if (slot.kind == machine::StackSlotKind::IncomingArgument || slot.elided) continue;
+            accesses.push_back(*at);
+            ++demand[at->slot.value];
+        }
+    });
+    const auto distant = [&] {
+        return std::ranges::count_if(accesses, [&](const auto& at) {
+            return *f.stack_slots[at.slot.value].frame_offset + at.offset > 1020;
+        });
+    };
+    const auto before = distant();
+    if (!before) return;
+    auto order = locals;
+    std::stable_sort(order.begin(), order.end(), [&](auto x, auto y) {
+        return demand[x.value] * f.stack_slots[y.value].size >
+               demand[y.value] * f.stack_slots[x.value].size;
+    });
+    const auto size = machine::place_frame_slots(f, order, outgoing);
+    if (size <= f.frame.local_size && distant() < before) f.frame.local_size = size;
+    else f.frame.local_size = machine::place_frame_slots(f, locals, outgoing);
+}
+
 bool frame(native::FunctionLowering& lowering) {
     using Kind = machine::StackSlotKind;
     using F = machine::FrameOperation;
@@ -116,6 +160,10 @@ bool frame(native::FunctionLowering& lowering) {
         outgoing = machine::place_frame_slots(f, spills, outgoing);
     }
     frame.local_size = machine::place_frame_slots(f, locals, outgoing);
+    const auto goal = lowering.options.optimize_for;
+    if (!t16 && lowering.options.peephole2 && frame.local_size > 1024 && outgoing < 1024 &&
+        (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize))
+        place_vfp_slots(f, locals, outgoing);
     // A large local array can put every spill beyond even the word
     // displacement range. Give spills the short offsets first, keeping
     // colour sharing and the original order within each group.

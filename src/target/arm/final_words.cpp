@@ -541,6 +541,65 @@ void constants(machine::Function& f) {
     }
 }
 
+// Only the integer staging register dies here. In particular, never
+// infer that a VFP lane is dead from the liveness of a double's start.
+bool bank_move(const Instruction& i) {
+    return (i.opcode == Op::Vmov || native::plain_copy(i)) && i.defs.size() == 1 &&
+           i.uses.size() == 1 && i.defs[0].mode.bits == 32 && i.uses[0].mode.bits == 32 &&
+           floating(i.defs[0].id) != floating(i.uses[0].id) && !i.has_side_effects && i.clobbers.empty();
+}
+
+// LDR + VMOV or VMOV + STR at a word-aligned frame address. Keep
+// volatile and trapping accesses in their originally selected form.
+void fold_bank_move(const machine::Function& f, Encoding encoding, Instruction& first,
+                    Instruction& last, const native::LiveSet& out) {
+    const bool load = first.may_load;
+    auto& move = load ? last : first;
+    auto& access = load ? first : last;
+    if (!bank_move(move) || access.may_load == access.may_store || access.is_volatile_access ||
+        access.may_be_unaligned || access.patch || access.frame_effect || access.may_trap ||
+        !access.clobbers.empty() || (access.has_side_effects && !access.spill_value) || access.operands.empty()) return;
+    if (access.kind != machine::InstructionKind::Copy && access.opcode != (load ? Op::Ldr : Op::Str)) return;
+    const auto via = load ? move.uses.front() : move.defs.front();
+    const auto data = load ? move.defs.front() : move.uses.front();
+    auto& regs = load ? access.defs : access.uses;
+    if (via.id >= sp || !floating(data.id) || out.contains(via.id) || regs.size() != 1 || regs.front() != via) return;
+    const auto* at = std::get_if<machine::StackSlotOperand>(&access.operands.back());
+    if (!at || !encoding.displacement(Op::Vldr, *f.stack_slots[at->slot.value].frame_offset + at->offset)) return;
+    access.kind = machine::InstructionKind::Target;
+    access.opcode = load ? Op::Vldr : Op::Vstr;
+    regs.front() = data;
+    if (!load) {
+        const auto slot = *at;
+        access.operands = {register_operand(data), slot};
+        access.debug_state = first.debug_state;
+    }
+    move = {};
+}
+
+void floating_transfers(machine::Function& f, Encoding encoding) {
+    if (f.frame.program->target_stack_effects) return;
+    const auto candidate = [](const auto& block) {
+        return std::ranges::any_of(block.instructions, bank_move);
+    };
+    if (std::ranges::none_of(f.blocks, candidate)) return;
+    const auto live = native::unit_liveness(f, fpscr + 1, [](const auto&) { return false; });
+    for (auto& block : f.blocks) {
+        if (!candidate(block)) continue;
+        auto out = live.blocks[live.index(block.id)].out;
+        auto& code = block.instructions;
+        for (auto n = code.size(); n > 0; --n) {
+            auto& last = code[n - 1];
+            if (n > 1) fold_bank_move(f, encoding, code[n - 2], last, out);
+            for (const auto r : last.defs) out.erase(r.id);
+            for (const auto r : last.uses) out.insert(r.id);
+        }
+        std::erase_if(code, [](const auto& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
+}
+
 // Folding a later ADD advances the cursor early. Folding an earlier
 // ADD delays it. Rebase any intervening accesses to the same cursor
 // only after finding a legal pre- or post-indexed access.
@@ -796,6 +855,9 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     const Encoding encoding(cpu);
     const unsigned temp = encoding.t16 ? thumb_scratch(cpu, options) : ip;
     Words words(f, options.debug_info.has_value(), diagnostics, encoding, temp);
+    if (options.peephole2 && options.register_allocation && encoding.vfp(cpu) &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize))
+        floating_transfers(f, encoding);
     words.run();
     if (encoding.t16) {
         thumb1_words(f, words.next_label, cpu, options, diagnostics);

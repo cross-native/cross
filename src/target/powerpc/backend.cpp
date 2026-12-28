@@ -113,7 +113,10 @@ protected:
                 : 2 * std::max(add.issue, add.latency) < std::max(load.issue, load.latency)
                     ? native::AddressRecipes::Always : native::AddressRecipes::FewerExecuted;
         }
-        policy.keep_region_reloads = speed;
+        const bool size = options.optimize_for == OptimizationGoal::Size ||
+                          options.optimize_for == OptimizationGoal::MinimumSize;
+        policy.keep_region_reloads = speed ||
+            (size && options.peephole2 && options.register_allocation && !entity.naked);
         if (speed && !function.jump_tables.empty()) {
             const auto& cpu = lowering.subtarget;
             const auto load = cpu.instruction_cost(*find_instruction_cost(cpu.target(), "lwz"));

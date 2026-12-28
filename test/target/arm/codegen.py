@@ -163,6 +163,13 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             check(target, cpu, fp, level)
             assert "vldr" not in (work / "plain.s").read_text()
 
+# Four floating fields compete with a 2 KiB buffer for the low part
+# of the frame. Each directly addressed field saves an address build.
+for flags in ((), ("-fno-peephole2",)):
+    check("armv6k", "arm11mpcore", source / "vfp_homes.x", "-Os", ("-mabi=aapcs", *flags))
+    body = (work / "plain.s").read_text().split("\nprobe:\n")[1].split(".size")[0]
+    assert any("vldr " in line and "[r12" in line for line in body.splitlines()) == bool(flags)
+
 check("armv7", "cortex-a9", source / "operands.x", "-O2", ("-fno-machine-combine",))
 text = (work / "plain.s").read_text()
 assert "\tlsl " in text.split("scaled:")[1].split(".size")[0]

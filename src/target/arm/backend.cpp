@@ -784,7 +784,10 @@ private:
             return i.opcode == Op::Literal || (i.opcode == Op::Mov && i.uses.empty());
         };
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
-        policy.keep_region_reloads = speed;
+        const bool size = options.optimize_for == OptimizationGoal::Size ||
+                          options.optimize_for == OptimizationGoal::MinimumSize;
+        policy.keep_region_reloads = speed ||
+            (size && options.peephole2 && options.register_allocation && !lowering.entity.naked);
         // The state shared by the arms of a switch can stay live across
         // hundreds of instructions while being read on every iteration.
         policy.prioritize_spill_cost = options.register_allocation && !lowering.entity.naked && calling_dispatch(f);
@@ -892,22 +895,39 @@ private:
             }
             native::settle_resolved_locations(f);
             native::physicalize_registers(f);
-            if (options.crossjumping && options.register_allocation &&
-                (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize)) {
-                // Share repeated record returns before expanding their
-                // copies. Price only the transfer, not its setup or exit.
+            const bool compact = options.register_allocation && !hir.function(f.source).naked && !Encoding(cpu).t16 &&
+                (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
+            if (compact && options.cprop_registers) {
+                const auto word = [](const auto& i) {
+                    return native::plain_copy(i) && i.clobbers.empty() && i.defs[0].id < sp && i.uses[0].id < sp;
+                };
+                const auto barrier = [](const auto& i) {
+                    return i.kind == InstructionKind::Call || i.opcode == Op::Builtin || i.opcode == Op::WordCopy;
+                };
+                native::elide_redundant_physical_copies(f, {sp, word, barrier});
+            }
+            if (compact && options.crossjumping) {
+                // A short shared tail can add a taken branch to each
+                // iteration of a dispatch loop or break predication.
+                // Only repeated groups of frame transfers or a complete
+                // record copy pay for a new jump.
                 native::CrossjumpPolicy policy;
                 policy.is_phi = [](const auto& i) { return i.opcode == Op::Phi; };
-                policy.shares = [&](auto id) {
-                    const auto& code = f.blocks[id.value].instructions;
-                    return !code.empty() && code.back().kind == InstructionKind::Return &&
-                        std::ranges::find(code, Op::WordCopy, &machine::Instruction::opcode) != code.end();
-                };
                 policy.eligible = [](const auto& i) {
-                    return i.kind == InstructionKind::Return || i.kind == InstructionKind::Copy ||
-                           i.opcode == Op::StackAddress || i.opcode == Op::WordCopy;
+                    return i.kind != InstructionKind::Scratch && i.kind != InstructionKind::Call &&
+                           i.kind != InstructionKind::ConditionalBranch && i.opcode != Op::Builtin;
                 };
-                policy.instruction_cost = [](const auto& i) { return i.opcode == Op::WordCopy ? 2U : 0U; };
+                policy.jump_cost = 2;
+                policy.instruction_cost = [](const auto& i) {
+                    if (i.opcode == Op::WordCopy) return 3U;
+                    return i.spill_value ? 1U : 0U;
+                };
+                policy.shares = [&](auto id) {
+                    unsigned cost = 0;
+                    for (const auto& i : f.blocks[id.value].instructions)
+                        if ((cost += policy.instruction_cost(i)) > policy.jump_cost) return true;
+                    return false;
+                };
                 policy.condition_is_pure = [](const auto&) { return false; };
                 (void)native::crossjump_allocated_tails(f, policy);
             }

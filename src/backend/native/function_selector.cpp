@@ -1140,6 +1140,48 @@ void FunctionSelector::fold_record_homes() {
             vanishing_values_.insert(id.value);
         }
     }
+    if (options_.stack_reuse != StackReuse::All || aggregates_.size() < 2) return;
+    // The frame allocator knows the source locals, but these snapshots
+    // only came into existence at selection. Reuse equal-sized homes
+    // whose complete live intervals lie in one block. A PHI can take
+    // an address in the entry block and use it on a backedge.
+    const mir::UseLists uses(*source_);
+    struct Interval { std::uint32_t color; std::size_t end; };
+    std::map<std::pair<unsigned, unsigned>, std::vector<Interval>> homes;
+    auto next_color = machine::next_frame_color(result_.function);
+    std::vector<std::size_t> position(source_->values.size());
+    std::size_t sequence = 0;
+    for (const auto& block : source_->blocks) {
+        for (auto id : block.values) position[id.value] = ++sequence;
+        ++sequence;
+        for (auto id : block.values) {
+            const auto found = aggregates_.find(id.value);
+            if (found == aggregates_.end() || found->second.value < source_->slots.size()) continue;
+            const auto& item = value(id);
+            if (item.kind == K::Phi || item.kind == K::Parameter || !is_aggregate(hir_, item.type)) continue;
+            auto& slot = result_.function.stack_slots[found->second.value];
+            if (slot.elided || slot.frame_color || slot.kind != machine::StackSlotKind::Local) continue;
+            const auto begin = position[id.value];
+            auto end = begin;
+            for (const auto& use : uses.uses(id)) {
+                if (use.block != block.id || use.kind == mir::UseKind::PhiIncoming) {
+                    end = 0;
+                    break;
+                }
+                end = std::max(end, use.user ? position[use.user->value] : sequence);
+            }
+            if (end <= begin) continue;
+            auto& pool = homes[{slot.size, slot.alignment}];
+            auto at = std::ranges::find_if(pool, [&](auto interval) { return interval.end < begin; });
+            if (at == pool.end()) {
+                slot.frame_color = next_color;
+                pool.push_back({next_color++, end});
+            } else {
+                slot.frame_color = at->color;
+                at->end = end;
+            }
+        }
+    }
 }
 
 void FunctionSelector::copy_bytes(const Address& to, const Address& from, std::uint64_t size,
