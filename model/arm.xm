@@ -311,6 +311,14 @@ cpu "cortex-a9" {
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8", "multiple-setup=1"];
 }
 
+# Advanced SIMD is optional on the A9. Preserve the base CPU's D16
+# configuration unless the extension is requested.
+cpu "cortex-a9-neon" {
+    architecture = "arm";
+    inherits = "cortex-a9";
+    features = ["neon"];
+}
+
 cpu "cortex-a5" {
     architecture = "arm";
     inherits = "armv7-a";

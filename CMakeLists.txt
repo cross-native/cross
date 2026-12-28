@@ -152,6 +152,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm"
@@ -182,6 +183,7 @@ cross_model_text(CROSS_MIPS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm")
 cross_model_text(CROSS_MIPS_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm")
 cross_model_text(CROSS_ARM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm")
+cross_model_text(CROSS_ARM_NEON_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm")
 cross_model_text(CROSS_ARM_THUMB_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm")
 cross_model_text(CROSS_ARM_INSTRUCTIONS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm")
 cross_model_text(CROSS_POWERPC_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm")
@@ -10378,6 +10380,11 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/encodings" "${CROSS_LLVM_MC}")
     set_tests_properties(cross_arm_encodings PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.model;check.compile")
+    add_test(NAME cross_arm_neon_encodings
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/neon.py" $<TARGET_FILE:cross_as>
+                "${CMAKE_CURRENT_BINARY_DIR}/arm/neon" "${CROSS_LLVM_MC}")
+    set_tests_properties(cross_arm_neon_encodings PROPERTIES
+        LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.assembler;feature.model;check.compile")
     add_test(NAME cross_arm_thumb_encodings
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/thumb_forms.py" $<TARGET_FILE:cross_as>
                 "${CMAKE_SOURCE_DIR}/model/arm_thumb.xm"

@@ -2964,7 +2964,7 @@ instruction "vcvt.u32.f32/fixed" {
 instruction "vcvt.f64.f32" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vm:sreg"];
-    encoding = "cc:4 11101 0 11 0111 vd:4 1010 11 vm[0] 0 vm[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 0111 vd[3:0] 1010 11 vm[0] 0 vm[4:1]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3073,7 +3073,7 @@ instruction "vmov/f32-read" {
 instruction "vmla.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 00 vn:4 vd:4 1011 0 0 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
@@ -3083,7 +3083,7 @@ instruction "vmla.f64" {
 instruction "vmls.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 00 vn:4 vd:4 1011 0 1 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
@@ -3093,7 +3093,7 @@ instruction "vmls.f64" {
 instruction "vnmla.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 01 vn:4 vd:4 1011 0 1 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 01 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
@@ -3103,7 +3103,7 @@ instruction "vnmla.f64" {
 instruction "vnmls.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 01 vn:4 vd:4 1011 0 0 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 01 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
@@ -3113,7 +3113,7 @@ instruction "vnmls.f64" {
 instruction "vmul.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 10 vn:4 vd:4 1011 0 0 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 10 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3122,7 +3122,7 @@ instruction "vmul.f64" {
 instruction "vnmul.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 10 vn:4 vd:4 1011 0 1 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 10 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3132,7 +3132,7 @@ instruction "vnmul.f64" {
 instruction "vadd.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 11 vn:4 vd:4 1011 0 0 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 11 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3141,7 +3141,7 @@ instruction "vadd.f64" {
 instruction "vsub.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 0 0 11 vn:4 vd:4 1011 0 1 0 0 vm:4";
+    encoding = "cc:4 1110 0 vd[4] 11 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3150,7 +3150,7 @@ instruction "vsub.f64" {
 instruction "vdiv.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vn:dreg", "vm:dreg"];
-    encoding = "cc:4 1110 1 0 00 vn:4 vd:4 1011 0 0 0 0 vm:4";
+    encoding = "cc:4 1110 1 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3160,7 +3160,7 @@ instruction "vmov.f64/reg" {
     architecture = "arm";
     mnemonic = "vmov.f64";
     operands = ["cc:cond", "vd:dreg", "vm:dreg"];
-    encoding = "cc:4 11101 0 11 0000 vd:4 1011 01 0 0 vm:4";
+    encoding = "cc:4 11101 vd[4] 11 0000 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3170,7 +3170,7 @@ instruction "vmov.f64/reg" {
 instruction "vabs.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vm:dreg"];
-    encoding = "cc:4 11101 0 11 0000 vd:4 1011 11 0 0 vm:4";
+    encoding = "cc:4 11101 vd[4] 11 0000 vd[3:0] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3179,7 +3179,7 @@ instruction "vabs.f64" {
 instruction "vneg.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vm:dreg"];
-    encoding = "cc:4 11101 0 11 0001 vd:4 1011 01 0 0 vm:4";
+    encoding = "cc:4 11101 vd[4] 11 0001 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3188,7 +3188,7 @@ instruction "vneg.f64" {
 instruction "vsqrt.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:dreg", "vm:dreg"];
-    encoding = "cc:4 11101 0 11 0001 vd:4 1011 11 0 0 vm:4";
+    encoding = "cc:4 11101 vd[4] 11 0001 vd[3:0] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3198,7 +3198,7 @@ instruction "vcmp.f64/reg" {
     architecture = "arm";
     mnemonic = "vcmp.f64";
     operands = ["cc:cond", "vd:dreg", "vm:dreg"];
-    encoding = "cc:4 11101 0 11 0100 vd:4 1011 01 0 0 vm:4";
+    encoding = "cc:4 11101 vd[4] 11 0100 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm", "vd"];
     writes = ["fpscr"];
@@ -3209,7 +3209,7 @@ instruction "vcmp.f64/zero" {
     architecture = "arm";
     mnemonic = "vcmp.f64";
     operands = ["cc:cond", "vd:dreg", "zero:zero"];
-    encoding = "cc:4 11101 0 11 0101 vd:4 1011 01 000000";
+    encoding = "cc:4 11101 vd[4] 11 0101 vd[3:0] 1011 01 000000";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vd"];
     writes = ["fpscr"];
@@ -3220,7 +3220,7 @@ instruction "vcvt.f64.u32/int" {
     architecture = "arm";
     mnemonic = "vcvt.f64.u32";
     operands = ["cc:cond", "vd:dreg", "vm:sreg"];
-    encoding = "cc:4 11101 0 11 1000 vd:4 1011 01 vm[0] 0 vm[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1000 vd[3:0] 1011 01 vm[0] 0 vm[4:1]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3231,7 +3231,7 @@ instruction "vcvtr.u32.f64/int" {
     architecture = "arm";
     mnemonic = "vcvtr.u32.f64";
     operands = ["cc:cond", "vd:sreg", "vm:dreg"];
-    encoding = "cc:4 11101 vd[0] 11 1100 vd[4:1] 1011 01 0 0 vm:4";
+    encoding = "cc:4 11101 vd[0] 11 1100 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3242,7 +3242,7 @@ instruction "vcvt.u32.f64/int" {
     architecture = "arm";
     mnemonic = "vcvt.u32.f64";
     operands = ["cc:cond", "vd:sreg", "vm:dreg"];
-    encoding = "cc:4 11101 vd[0] 11 1100 vd[4:1] 1011 11 0 0 vm:4";
+    encoding = "cc:4 11101 vd[0] 11 1100 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3253,7 +3253,7 @@ instruction "vcvt.f64.s16/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.f64.s16";
     operands = ["cc:cond", "vd:dreg", "scale:fixed16"];
-    encoding = "cc:4 11101 0 11 1010 vd:4 1011 01 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1010 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3264,7 +3264,7 @@ instruction "vcvt.s16.f64/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.s16.f64";
     operands = ["cc:cond", "vd:dreg", "scale:fixed16"];
-    encoding = "cc:4 11101 0 11 1110 vd:4 1011 01 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1110 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3275,7 +3275,7 @@ instruction "vcvt.f64.s32/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.f64.s32";
     operands = ["cc:cond", "vd:dreg", "scale:fixed32"];
-    encoding = "cc:4 11101 0 11 1010 vd:4 1011 11 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1010 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3286,7 +3286,7 @@ instruction "vcvt.s32.f64/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.s32.f64";
     operands = ["cc:cond", "vd:dreg", "scale:fixed32"];
-    encoding = "cc:4 11101 0 11 1110 vd:4 1011 11 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1110 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3297,7 +3297,7 @@ instruction "vcmpe.f64/reg" {
     architecture = "arm";
     mnemonic = "vcmpe.f64";
     operands = ["cc:cond", "vd:dreg", "vm:dreg"];
-    encoding = "cc:4 11101 0 11 0100 vd:4 1011 11 0 0 vm:4";
+    encoding = "cc:4 11101 vd[4] 11 0100 vd[3:0] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm", "vd"];
     writes = ["fpscr"];
@@ -3308,7 +3308,7 @@ instruction "vcmpe.f64/zero" {
     architecture = "arm";
     mnemonic = "vcmpe.f64";
     operands = ["cc:cond", "vd:dreg", "zero:zero"];
-    encoding = "cc:4 11101 0 11 0101 vd:4 1011 11 000000";
+    encoding = "cc:4 11101 vd[4] 11 0101 vd[3:0] 1011 11 000000";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vd"];
     writes = ["fpscr"];
@@ -3319,7 +3319,7 @@ instruction "vcvt.f64.s32/int" {
     architecture = "arm";
     mnemonic = "vcvt.f64.s32";
     operands = ["cc:cond", "vd:dreg", "vm:sreg"];
-    encoding = "cc:4 11101 0 11 1000 vd:4 1011 11 vm[0] 0 vm[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1000 vd[3:0] 1011 11 vm[0] 0 vm[4:1]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3330,7 +3330,7 @@ instruction "vcvtr.s32.f64/int" {
     architecture = "arm";
     mnemonic = "vcvtr.s32.f64";
     operands = ["cc:cond", "vd:sreg", "vm:dreg"];
-    encoding = "cc:4 11101 vd[0] 11 1101 vd[4:1] 1011 01 0 0 vm:4";
+    encoding = "cc:4 11101 vd[0] 11 1101 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3341,7 +3341,7 @@ instruction "vcvt.s32.f64/int" {
     architecture = "arm";
     mnemonic = "vcvt.s32.f64";
     operands = ["cc:cond", "vd:sreg", "vm:dreg"];
-    encoding = "cc:4 11101 vd[0] 11 1101 vd[4:1] 1011 11 0 0 vm:4";
+    encoding = "cc:4 11101 vd[0] 11 1101 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3352,7 +3352,7 @@ instruction "vcvt.f64.u16/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.f64.u16";
     operands = ["cc:cond", "vd:dreg", "scale:fixed16"];
-    encoding = "cc:4 11101 0 11 1011 vd:4 1011 01 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1011 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3363,7 +3363,7 @@ instruction "vcvt.u16.f64/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.u16.f64";
     operands = ["cc:cond", "vd:dreg", "scale:fixed16"];
-    encoding = "cc:4 11101 0 11 1111 vd:4 1011 01 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1111 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3374,7 +3374,7 @@ instruction "vcvt.f64.u32/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.f64.u32";
     operands = ["cc:cond", "vd:dreg", "scale:fixed32"];
-    encoding = "cc:4 11101 0 11 1011 vd:4 1011 11 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1011 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3385,7 +3385,7 @@ instruction "vcvt.u32.f64/fixed" {
     architecture = "arm";
     mnemonic = "vcvt.u32.f64";
     operands = ["cc:cond", "vd:dreg", "scale:fixed32"];
-    encoding = "cc:4 11101 0 11 1111 vd:4 1011 11 scale[0] 0 scale[4:1]";
+    encoding = "cc:4 11101 vd[4] 11 1111 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
@@ -3395,7 +3395,7 @@ instruction "vcvt.u32.f64/fixed" {
 instruction "vcvt.f32.f64" {
     architecture = "arm";
     operands = ["cc:cond", "vd:sreg", "vm:dreg"];
-    encoding = "cc:4 11101 vd[0] 11 0111 vd[4:1] 1011 11 0 0 vm:4";
+    encoding = "cc:4 11101 vd[0] 11 0111 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
@@ -3406,7 +3406,7 @@ instruction "vmov.f64/imm" {
     architecture = "arm";
     mnemonic = "vmov.f64";
     operands = ["cc:cond", "vd:dreg", "imm:vimm"];
-    encoding = "cc:4 11101 0 11 imm[7:4] vd:4 1011 0000 imm[3:0]";
+    encoding = "cc:4 11101 vd[4] 11 imm[7:4] vd[3:0] 1011 0000 imm[3:0]";
     features = ["vfpv3-d16"];
     reads = ["apsr"];
     writes = ["vd"];
@@ -3417,7 +3417,7 @@ instruction "vstr/f64" {
     architecture = "arm";
     mnemonic = "vstr";
     operands = ["cc:cond", "vd:dreg", "mem:vaddr"];
-    encoding = "cc:4 1101 mem.offset[8] 0 00 mem.base:4 vd:4 1011 mem.offset[7:0]";
+    encoding = "cc:4 1101 mem.offset[8] vd[4] 00 mem.base:4 vd[3:0] 1011 mem.offset[7:0]";
     features = ["vfpv2"];
     reads = ["apsr", "mem.base", "vd"];
     writes = ["memory"];
@@ -3428,7 +3428,7 @@ instruction "vstmia/f64" {
     architecture = "arm";
     mnemonic = "vstmia";
     operands = ["cc:cond", "rn:multiple", "regs:dlist"];
-    encoding = "cc:4 110 01 0 rn.offset:1 0 rn.base:4 regs[11:8] 1011 regs[7:0]";
+    encoding = "cc:4 110 01 regs[12] rn.offset:1 0 rn.base:4 regs[11:8] 1011 regs[7:0]";
     features = ["vfpv2"];
     reads = ["apsr", "rn.base", "registers"];
     writes = ["rn.base", "memory"];
@@ -3439,7 +3439,7 @@ instruction "vstmdb/f64" {
     architecture = "arm";
     mnemonic = "vstmdb";
     operands = ["cc:cond", "rn:multiple", "regs:dlist"];
-    encoding = "cc:4 110 10 0 rn.offset:1 0 rn.base:4 regs[11:8] 1011 regs[7:0]";
+    encoding = "cc:4 110 10 regs[12] rn.offset:1 0 rn.base:4 regs[11:8] 1011 regs[7:0]";
     features = ["vfpv2"];
     reads = ["apsr", "rn.base", "registers"];
     writes = ["rn.base", "memory"];
@@ -3450,7 +3450,7 @@ instruction "vmov/f64-write" {
     architecture = "arm";
     mnemonic = "vmov";
     operands = ["cc:cond", "vm:dreg", "rt:gpr", "rt2:gpr"];
-    encoding = "cc:4 11000100 rt2:4 rt:4 1011 00 0 1 vm:4";
+    encoding = "cc:4 11000100 rt2:4 rt:4 1011 00 vm[4] 1 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "rt", "rt2"];
     writes = ["vm"];
@@ -3461,7 +3461,7 @@ instruction "vldr/f64" {
     architecture = "arm";
     mnemonic = "vldr";
     operands = ["cc:cond", "vd:dreg", "mem:vaddr"];
-    encoding = "cc:4 1101 mem.offset[8] 0 01 mem.base:4 vd:4 1011 mem.offset[7:0]";
+    encoding = "cc:4 1101 mem.offset[8] vd[4] 01 mem.base:4 vd[3:0] 1011 mem.offset[7:0]";
     features = ["vfpv2"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["vd"];
@@ -3472,7 +3472,7 @@ instruction "vldmia/f64" {
     architecture = "arm";
     mnemonic = "vldmia";
     operands = ["cc:cond", "rn:multiple", "regs:dlist"];
-    encoding = "cc:4 110 01 0 rn.offset:1 1 rn.base:4 regs[11:8] 1011 regs[7:0]";
+    encoding = "cc:4 110 01 regs[12] rn.offset:1 1 rn.base:4 regs[11:8] 1011 regs[7:0]";
     features = ["vfpv2"];
     reads = ["apsr", "rn.base", "memory"];
     writes = ["rn.base", "registers"];
@@ -3483,7 +3483,7 @@ instruction "vldmdb/f64" {
     architecture = "arm";
     mnemonic = "vldmdb";
     operands = ["cc:cond", "rn:multiple", "regs:dlist"];
-    encoding = "cc:4 110 10 0 rn.offset:1 1 rn.base:4 regs[11:8] 1011 regs[7:0]";
+    encoding = "cc:4 110 10 regs[12] rn.offset:1 1 rn.base:4 regs[11:8] 1011 regs[7:0]";
     features = ["vfpv2"];
     reads = ["apsr", "rn.base", "memory"];
     writes = ["rn.base", "registers"];
@@ -3494,7 +3494,7 @@ instruction "vmov/f64-read" {
     architecture = "arm";
     mnemonic = "vmov";
     operands = ["cc:cond", "rt:gpr", "rt2:gpr", "vm:dreg"];
-    encoding = "cc:4 11000101 rt2:4 rt:4 1011 00 0 1 vm:4";
+    encoding = "cc:4 11000101 rt2:4 rt:4 1011 00 vm[4] 1 vm[3:0]";
     features = ["vfpv2"];
     reads = ["apsr", "vm"];
     writes = ["rt", "rt2"];
@@ -3516,7 +3516,7 @@ instruction "vmov.32/write" {
     architecture = "arm";
     mnemonic = "vmov.32";
     operands = ["cc:cond", "vn:lane", "rt:gpr"];
-    encoding = "cc:4 111000 vn[4] 0 vn[3:0] rt:4 101100010000";
+    encoding = "cc:4 111000 vn[4] 0 vn[3:0] rt:4 1011 vn[5] 0010000";
     features = ["vfpv2"];
     reads = ["apsr", "rt"];
     writes = ["registers"];
@@ -3548,7 +3548,7 @@ instruction "vmov.32/read" {
     architecture = "arm";
     mnemonic = "vmov.32";
     operands = ["cc:cond", "rt:gpr", "vn:lane"];
-    encoding = "cc:4 111000 vn[4] 1 vn[3:0] rt:4 101100010000";
+    encoding = "cc:4 111000 vn[4] 1 vn[3:0] rt:4 1011 vn[5] 0010000";
     features = ["vfpv2"];
     reads = ["apsr", "registers"];
     writes = ["rt"];

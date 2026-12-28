@@ -91,6 +91,10 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 | `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
 | `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
 | `-mv7-a` | off | Select ARMv7-A, which includes both extensions. |
+| `-mvfpv3` | off | Enable all 32 double registers of VFPv3. |
+| `-mneon` | off | Enable ARMv7-A Advanced SIMD and VFPv3. |
+| `-mneon-fp16` | off | Enable Advanced SIMD with half-precision conversion. |
+| `-mneon-vfpv4` | off | Enable the half-precision conversions and VFPv4 fused instructions. |
 | `-mvfpv2`, `-mvfpv3-d16` | off | Use hardware floating point with sixteen double registers. |
 | `-midiv` | off | Use `sdiv` and `udiv` in A32 and T32 code and assembly. |
 | `-mmp`, `-msec`, `-mvirt` | off | Accept multiprocessing, security or virtualization instructions. |

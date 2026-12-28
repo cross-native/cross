@@ -739,7 +739,13 @@ public:
         std::string prefix = ".syntax unified\n";
         prefix += Encoding(cpu).thumb ? ".thumb\n" : ".arm\n";
         if (cpu.has_feature("idiv")) prefix += ".arch_extension idiv\n";
-        if (Encoding(cpu).vfp(cpu)) prefix += cpu.has_feature("vfpv3-d16") ? ".fpu vfpv3-d16\n" : ".fpu vfpv2\n";
+        if (Encoding(cpu).vfp(cpu)) {
+            for (auto f : {"neon-vfpv4", "neon-fp16", "neon", "vfpv3", "vfpv3-d16", "vfpv2"}) {
+                if (!cpu.has_feature(f)) continue;
+                prefix += std::string(".fpu ") + f + "\n";
+                break;
+            }
+        }
         if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
     }

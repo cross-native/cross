@@ -28,13 +28,14 @@ bool Encoding::modified(std::uint32_t n) const {
 std::optional<std::uint32_t> unit(std::string_view text) {
     if (text == "apsr") return apsr;
     if (text == "fpscr") return fpscr;
-    if (auto n = register_number(text)) return text[0] == 'r' ? *n : 16 + *n * (text[0] == 'd' ? 2U : 1U);
+    if (auto n = register_number(text)) return text[0] == 'r' ? *n : 16 + *n * (text[0] == 'q' ? 4U : text[0] == 'd' ? 2U : 1U);
     return {};
 }
 
 std::string name(machine::Register reg) {
     if (reg.id < 16) return "r" + std::to_string(reg.id);
-    if (floating(reg.id)) return reg.mode.bits == 64 ? "d" + std::to_string((reg.id - 16) / 2)
+    if (floating(reg.id)) return reg.mode.bits == 128 ? "q" + std::to_string((reg.id - 16) / 4) :
+                                                    reg.mode.bits == 64 ? "d" + std::to_string((reg.id - 16) / 2)
                                                     : "s" + std::to_string(reg.id - 16);
     return reg.id == apsr ? "apsr" : "fpscr";
 }

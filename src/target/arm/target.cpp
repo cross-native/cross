@@ -29,9 +29,18 @@ std::vector<RegisterEntry> registers() {
                           i >= 13 ? Modes{} : Modes{{8, false}, {16, false}, {32, false}}, i >= 13, {{32, false}}});
         const auto d = name('d', i);
         result.push_back({d, d, 64, "floating", "vfpv2", false, {{64, true}}, false, {{64, true}}});
+        result.back().instruction_vector_values = true;
         for (unsigned lane : {0U, 1U})
             result.push_back({name('s', 2 * i + lane), d, 32, "floating", "vfpv2", false,
                               {{32, true}}, false, {{32, true}}});
+    }
+    for (unsigned i = 16; i < 32; ++i) {
+        const auto d = name('d', i);
+        result.push_back({d, d, 64, "floating", "vfpv3", false, {{64, true}}, false, {{64, true}}, true});
+    }
+    for (unsigned i = 0; i < 16; ++i) {
+        const auto q = name('q', i);
+        result.push_back({q, name('d', 2 * i), 128, "floating", "neon", false, {}, false, {}, true});
     }
     result.push_back({"apsr", "apsr", 32, "special", "arm", false, {}});
     result.push_back({"fpscr", "fpscr", 32, "special", "vfpv2", false, {}});

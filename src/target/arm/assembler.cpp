@@ -115,6 +115,133 @@ std::optional<unsigned> registers(Cursor& at, char bank) {
     return (first << 8) | ((next - first) * (bank == 's' ? 1 : 2));
 }
 
+// Advanced SIMD element sizes are suffixes, in bits.
+unsigned element_bits(std::string_view name) {
+    auto s = name.substr(name.rfind('.') + 1);
+    if (!s.empty() && std::isalpha(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    return s == "8" ? 8 : s == "16" ? 16 : s == "32" ? 32 : 64;
+}
+
+// The structure type, alignment and writeback bits depend on both
+// operands. Validate the entire list and address before packing them.
+std::optional<unsigned> structure(Assembler& as, Cursor& at, std::string_view name) {
+    const auto bits = element_bits(name);
+    const auto size = unsigned(std::countr_zero(bits / 8));
+    const auto n = unsigned(name[3] - '0');
+    if (!at.consume("{")) return {};
+    unsigned first = 0, count = 0, stride = 1;
+    std::optional<unsigned> lane;
+    bool replicate = false;
+    do {
+        const bool q = at.peek() == 'q' || at.peek() == 'Q';
+        auto lo = reg(at, q ? 'q' : 'd');
+        if (!lo) return {};
+        auto hi = at.consume("-") ? reg(at, q ? 'q' : 'd') : lo;
+        if (!hi || *hi < *lo) return {};
+        if (q) {
+            *lo *= 2;
+            *hi = *hi * 2 + 1;
+        }
+        if (!count) first = *lo;
+        else if (count == 1) stride = *lo - first;
+        if (!stride || stride > 2 || *lo != first + count * stride || (*hi != *lo && stride != 1)) return {};
+        std::optional<unsigned> index;
+        bool all = false;
+        if (at.consume("[")) {
+            if (bits == 64 || *hi != *lo) return {};
+            if (at.consume("]")) all = true;
+            else {
+                index = number(as, at, 64 / bits - 1);
+                if (!index || !at.consume("]")) return {};
+            }
+        }
+        if (all && at.consume("-")) {
+            hi = reg(at, 'd');
+            if (!hi || *hi <= *lo || !at.consume("[") || !at.consume("]")) return {};
+        }
+        if (count && (lane != index || replicate != all)) return {};
+        lane = index;
+        replicate = all;
+        count += *hi - *lo + 1;
+    } while (at.consume(","));
+    if (!at.consume("}") || !at.consume(",") || !at.consume("[")) return {};
+    auto base = reg(at);
+    if (!base || *base == 15) return {};
+    unsigned align = 0;
+    if (at.consume(":")) {
+        auto a = number(as, at, 256);
+        if (!a || *a < 16 || !std::has_single_bit(*a)) return {};
+        align = *a;
+    }
+    if (!at.consume("]")) return {};
+    unsigned update = 15;
+    if (at.consume("!")) update = 13;
+    else if (at.consume(",")) {
+        auto r = reg(at);
+        if (!r || *r == 13 || *r == 15) return {};
+        update = *r;
+    }
+    unsigned code = ((first >> 4) << 20) | ((first & 15) << 12) | (*base << 16) | update;
+    if (!lane && !replicate) {
+        if (count > 4 || (n == 1 && stride == 2)) return {};
+        unsigned type;
+        if (n == 1) type = std::array{7U, 10U, 6U, 2U}[count - 1];
+        else if (count == n) type = (4 - n) * 4 + stride - 1;
+        else if (n == 2 && count == 4 && stride == 1) type = 3;
+        else return {};
+        if (align && (align < 64 || count * 64 % align)) return {};
+        return code | (type << 8) | (size << 6) | (align ? (unsigned(std::countr_zero(align)) - 5) << 4 : 0);
+    }
+    code |= 1 << 21 | ((n - 1) << 8);
+    if (count != n && !(replicate && n == 1 && count == 2 && stride == 1)) return {};
+    if (align && align != n * bits && !(n == 4 && bits == 32 && align == 64)) return {};
+    if (replicate) {
+        if (!name.starts_with("vld")) return {};
+        return code | 0xc00 | ((align == 128 ? 3 : size) << 6) |
+               (unsigned(stride == 2 || count > n) << 5) | (unsigned(bool(align)) << 4);
+    }
+    if (stride == 2 && (!size || n == 1)) return {};
+    unsigned low = stride == 2 ? 1U << size : 0;
+    if (align) low |= (n == 1 && size == 2) ? 3 : align == 128 ? 2 : 1;
+    return code | (size << 10) | (*lane << (5 + size)) | (low << 4);
+}
+
+std::optional<unsigned> vector_constant(Assembler& as, Cursor& at, std::string_view name) {
+    at.consume("#");
+    const auto expr = as.parse_expression(at);
+    if (!expr) return {};
+    const auto value = as.absolute_now(*expr);
+    if (!value) return {};
+    const auto bits = element_bits(name);
+    const std::uint64_t mask = ~std::uint64_t{} >> (64 - bits);
+    const auto n = static_cast<std::uint64_t>(*value) & mask;
+    if (*value >= 0 && static_cast<std::uint64_t>(*value) != n) return {};
+    if (bits == 64) {
+        unsigned lanes = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            auto byte = (n >> (8 * i)) & 255;
+            if (byte && byte != 255) return {};
+            if (byte) lanes |= 1 << i;
+        }
+        return 0x1e00 | lanes;
+    }
+    if (bits == 8) return 0xe00 | static_cast<unsigned>(n);
+    const bool bit = name.starts_with("vorr") || name.starts_with("vbic");
+    const bool invert = name.starts_with("vmvn") || name.starts_with("vbic");
+    for (unsigned flip = 0; flip <= unsigned(!bit); ++flip) {
+        const unsigned x = static_cast<unsigned>(flip ? mask ^ n : n);
+        const unsigned op = ((invert ^ flip) << 12) | (unsigned(bit) << 8);
+        for (unsigned i = 0; i < bits; i += 8)
+            if ((x & ~(255U << i)) == 0)
+                return op | ((bits == 16 ? 8U : 0U) << 8) | ((i / 8) << 9) | (x >> i);
+        if (!bit && bits == 32) {
+            if ((x & 0xffff00ffU) == 255) return op | 0xc00 | (x >> 8);
+            if ((x & 0xff00ffffU) == 65535) return op | 0xd00 | (x >> 16);
+        }
+    }
+    return {};
+}
+
 enum class Field : std::uint16_t {
     Branch = FixupKind::target_base,
     Link,
@@ -186,6 +313,7 @@ struct Operands {
     bool in_it{};
     std::string_view it_mask{};
     bool writeback{};
+    bool d32{};
 
     bool thumb_address(Operand id, Value& v);
     bool address(Operand id, Value& v);
@@ -448,8 +576,9 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
     case Pair:
     case SinglePair:
     case Single:
+    case Quad:
     case Double: {
-        const char bank = id == Double ? 'd' : id == Single || id == SinglePair ? 's' : 'r';
+        const char bank = id == Quad ? 'q' : id == Double ? 'd' : id == Single || id == SinglePair ? 's' : 'r';
         if (mnemonic == "vmrs" || mnemonic == "mrc" || mnemonic == "mrc2") {
             Cursor probe = at;
             if (token(probe) == "apsr_nzcv") {
@@ -457,7 +586,7 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
                 return take(15);
             }
         }
-        if (!take(reg(at, bank))) return false;
+        if (!take(reg(at, bank)) || (id == Double && !d32 && v.value >= 16)) return false;
         if (id == Pair || id == SinglePair) {
             if (id == Pair && ((v.value & 1) || v.value >= 14)) return false;
             auto second = at;
@@ -478,7 +607,8 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
     case List:
     case Singles:
     case Doubles:
-        return take(registers(at, id == List ? 'r' : id == Singles ? 's' : 'd'));
+        if (!take(registers(at, id == List ? 'r' : id == Singles ? 's' : 'd'))) return false;
+        return id != Doubles || ((v.value & 255) <= 32 && (d32 || (v.value >> 8) + (v.value & 255) / 2 <= 16));
     case ThumbModified:
     case Modified: {
         if (starts_register(at)) return false;
@@ -666,11 +796,38 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         }
         return false;
     }
+    case Structure: return take(structure(as, at, mnemonic));
+    case VectorConstant: return take(vector_constant(as, at, mnemonic));
+    case VectorTable: {
+        auto list = registers(at, 'd');
+        if (!list || (*list & 255) > 8) return false;
+        return take((*list >> 8) | (((*list & 255) / 2 - 1) << 5));
+    }
+    case VectorLane: case Scalar16: case Scalar32: {
+        const auto d = reg(at, 'd');
+        if (!d || !at.consume("[")) return false;
+        const auto bits = element_bits(mnemonic);
+        const auto index = number(as, at, 64 / bits - 1);
+        if (!index || !at.consume("]")) return false;
+        if (id == VectorLane) return take(*d | (*index << 5));
+        const unsigned bank = id == Scalar16 ? 8 : 16;
+        return *d < bank && take(*d | (*index * bank));
+    }
+    case VectorLeft: case VectorRight: case VectorFull: {
+        auto width = element_bits(mnemonic);
+        if (mnemonic.find("shrn") != mnemonic.npos || mnemonic.find("shrun") != mnemonic.npos) width /= 2;
+        auto shift = number(as, at, width);
+        if (!shift) return false;
+        if (id == VectorFull) return *shift == width;
+        if (id == VectorRight) return *shift && take(width - *shift);
+        return *shift < width && take(*shift);
+    }
+    case VectorIndex: return take(number(as, at, maximum));
     case WordLane: {
         auto d = reg(at, 'd');
         if (!d || !at.consume("[")) return false;
         auto lane = number(as, at, 1);
-        return lane && at.consume("]") && take(*d | (*lane << 4));
+        return lane && at.consume("]") && (d32 || *d < 16) && take((*d & 15) | (*lane << 4) | ((*d & 16) << 1));
     }
     case Fixed16:
     case Fixed32: {
@@ -720,6 +877,8 @@ bool Operands::parse(const ModelInstruction& form) {
             return false;
         if (mnemonic == "ldrd" && values[1].value == values[2].value) return false;
     }
+    if (mnemonic == "vext.8" && form.operands[1].type.id == static_cast<unsigned>(Operand::Double) &&
+        values.back().value >= 8) return false;
     for (auto& constraint : form.constraints) {
         auto sum = constraint.constant;
         for (auto& term : constraint.terms) {
@@ -973,7 +1132,28 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
         if (name == "cpy") name = "mov";
     }
     std::string alias;
-    if (name == "push" || name == "pop" || name == "vpush" || name == "vpop") {
+    if ((name.starts_with("vshl.s") || name.starts_with("vshl.u")) && at.rest().find('#') != name.npos)
+        name[5] = 'i';
+    if (name == "vext.16" || name == "vext.32" || name == "vext.64") {
+        auto probe = at;
+        if (const auto pos = at.rest().find('#'); pos != name.npos) {
+            probe = Cursor(at.rest().substr(pos), statement.location, false);
+            if (auto index = number(as, probe, 7); index && probe.at_end()) {
+                alias = std::string(at.rest().substr(0, pos)) + "#" + std::to_string(*index * (element_bits(name) / 8));
+                name = "vext.8";
+            }
+        }
+    } else if (name == "vmov" && features_.contains("neon")) {
+        auto probe = at;
+        const auto to = token(probe);
+        if (!to.empty() && (to[0] == 'q' || to[0] == 'd') && probe.consume(",")) {
+            const auto from = token(probe);
+            if (!from.empty() && from[0] == to[0] && probe.at_end()) {
+                name = "vorr";
+                alias = to + "," + from + "," + from;
+            }
+        }
+    } else if (name == "push" || name == "pop" || name == "vpush" || name == "vpop") {
         const bool push = name.ends_with("push");
         const bool fp = name[0] == 'v';
         auto probe = at;
@@ -1171,6 +1351,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
             continue;
         }
         Operands parsed{as, at, name, condition, {}, {}, {}, thumb_, it_ != 0, it_mask};
+        parsed.d32 = features_.contains("vfpv3");
         if (!parsed.parse(*entry)) continue;
         if (!available(*entry)) {
             unavailable = true;
@@ -1251,8 +1432,10 @@ void ArmAssembler::attributes() {
     if (features_.contains("idiv")) tags_[44] = 2;
     if (features_.contains("sec")) tags_[68] |= 1;
     if (features_.contains("virt")) tags_[68] |= 2;
-    if (features_.contains("vfpv3-d16"))
-        tags_[10] = 4;
+    if (features_.contains("neon")) tags_[12] = features_.contains("neon-vfpv4") ? 2 : 1;
+    if (features_.contains("neon-fp16")) tags_[36] = 1;
+    if (features_.contains("vfpv3")) tags_[10] = features_.contains("neon-vfpv4") ? 5 : 3;
+    else if (features_.contains("vfpv3-d16")) tags_[10] = 4;
     else if (features_.contains("vfpv2"))
         tags_[10] = std::max(tags_[10], 2U);
 }
@@ -1333,11 +1516,16 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
         for (auto& feature : target_.subtargets->features)
             if (resolved_target_feature(options, feature.name)) features_.emplace(feature.name);
     } else if (name == ".fpu") {
-        features_.erase("vfpv2");
-        features_.erase("vfpv3-d16");
-        if (rest == "vfpv3-d16" || rest == "vfpv3" || rest == "neon") {
+        for (auto f : {"vfpv2", "vfpv3-d16", "vfpv3", "neon", "neon-fp16", "neon-vfpv4"})
+            features_.erase(f);
+        if (rest == "vfpv3-d16" || rest == "vfpv3" || rest == "neon" ||
+            rest == "neon-fp16" || rest == "neon-vfpv4") {
             features_.insert("vfpv2");
             features_.insert("vfpv3-d16");
+            if (rest != "vfpv3-d16") features_.insert("vfpv3");
+            if (rest.starts_with("neon")) features_.insert("neon");
+            if (rest == "neon-fp16" || rest == "neon-vfpv4") features_.insert("neon-fp16");
+            if (rest == "neon-vfpv4") features_.insert("neon-vfpv4");
         } else if (rest == "vfp" || rest == "vfpv2")
             features_.insert("vfpv2");
         else if (rest != "softvfp" && rest != "none")

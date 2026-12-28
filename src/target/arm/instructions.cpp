@@ -8,11 +8,11 @@
 namespace cross::arm {
 
 std::optional<unsigned> register_number(std::string_view name) {
-    if (name.size() < 2 || (name[0] != 'r' && name[0] != 's' && name[0] != 'd')) return {};
+    if (name.size() < 2 || (name[0] != 'r' && name[0] != 's' && name[0] != 'd' && name[0] != 'q')) return {};
     unsigned n{};
     auto end = name.data() + name.size();
     auto result = std::from_chars(name.data() + 1, end, n);
-    if (result.ec != std::errc{} || result.ptr != end || n >= (name[0] == 's' ? 32U : 16U)) return {};
+    if (result.ec != std::errc{} || result.ptr != end || n >= (name[0] == 's' || name[0] == 'd' ? 32U : 16U)) return {};
     return n;
 }
 
@@ -56,7 +56,8 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "pc") return type(Pc, {Kind::Register, "integer", 15, 15});
     if (name == "spair") return type(SinglePair, {Kind::Register, "floating", 0, 31});
     if (name == "sreg") return type(Single, {Kind::Register, "floating", 0, 31});
-    if (name == "dreg") return type(Double, {Kind::Register, "floating", 0, 15});
+    if (name == "dreg") return type(Double, {Kind::Register, "floating", 0, 31});
+    if (name == "qreg") return type(Quad, {Kind::Register, "floating", 0, 15});
     if (name == "branch") return type(Branch, {Kind::Label, {}, -8388608, 8388607, 24});
     if (name == "exchange") return type(Exchange, {Kind::Label, {}, -16777216, 16777215});
     if (name == "jump8") return type(Jump8, {Kind::Label, {}, -128, 127});
@@ -100,11 +101,18 @@ std::optional<OperandType> operand_type(std::string_view name) {
         {"cond", Condition, 14}, {"modified", Modified, 4095}, {"half", Half, 65535},
         {"shift", Shift, 255}, {"rotation", Rotation, 3}, {"satshift", Saturate, 63},
         {"asr", Asr, 31}, {"lsl", Lsl, 31}, {"list", List, 131071},
-        {"slist", Singles, 8191}, {"dlist", Doubles, 4095}, {"vimm", FloatingImmediate, 255},
+        {"slist", Singles, 8191}, {"dlist", Doubles, 8191}, {"vimm", FloatingImmediate, 255},
         {"zero", Zero, 0}, {"barrier", Barrier, 15}, {"status", Status, 1}, {"mask", Mask, 31},
         {"endian", Endian, 1}, {"interrupts", Interrupts, 7}, {"coproc", Coprocessor, 15},
         {"creg", CoprocessorRegister, 15}, {"vfpsys", VfpSystem, 15}, {"banked", Banked, 63},
-        {"lane", WordLane, 31}, {"fixed16", Fixed16, 31}, {"fixed32", Fixed32, 31},
+        {"lane", WordLane, 63}, {"vlane8", VectorLane, 255}, {"vlane16", VectorLane, 127},
+        {"vlane32", VectorLane, 63}, {"scalar16", Scalar16, 31},
+        {"scalar32", Scalar32, 31}, {"vleft8", VectorLeft, 7}, {"vright8", VectorRight, 7},
+        {"vleft16", VectorLeft, 15}, {"vright16", VectorRight, 15},
+        {"vleft32", VectorLeft, 31}, {"vright32", VectorRight, 31},
+        {"vleft64", VectorLeft, 63}, {"vright64", VectorRight, 63},
+        {"vindexd", VectorIndex, 7}, {"vindexq", VectorIndex, 15}, {"vfull", VectorFull, 0}, {"vstruct", Structure, 0x3fffff}, {"vtable", VectorTable, 127},
+        {"vconst", VectorConstant, 8191}, {"fixed16", Fixed16, 31}, {"fixed32", Fixed32, 31},
     };
     for (auto item : types)
         if (item.name == name) return type(item.id, {Kind::Immediate, {}, 0, item.maximum});

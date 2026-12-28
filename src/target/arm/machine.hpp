@@ -9,13 +9,13 @@
 namespace cross::arm {
 
 enum Condition : unsigned { Eq, Ne, Cs, Cc, Mi, Pl, Vs, Vc, Hi, Ls, Ge, Lt, Gt, Le, Al };
-inline constexpr unsigned fp = 11, ip = 12, sp = 13, lr = 14, pc = 15, apsr = 48, fpscr = 49;
+inline constexpr unsigned fp = 11, ip = 12, sp = 13, lr = 14, pc = 15, apsr = 80, fpscr = 81;
 
 inline Op opcode(machine::TargetOpcodeId id) { return static_cast<Op>(id.value); }
 inline machine::Register hard(unsigned unit, unsigned bits = 32) {
     return machine::Register::physical_register({unit}, {static_cast<std::uint16_t>(bits)});
 }
-inline bool floating(unsigned unit) { return unit >= 16 && unit < 48; }
+inline bool floating(unsigned unit) { return unit >= 16 && unit < apsr; }
 inline bool anchored(Op op) { return op >= Op::Relative && op <= Op::TlsDescriptor; }
 inline unsigned address_bytes(Op op, bool t16) {
     if (op == Op::ThreadPointer) return t16 ? 18 : 4;
