@@ -144,8 +144,9 @@ mir::ManagedAssembly FunctionPlanner::run(
         for (const auto& original : module.functions) {
             if (!group.contains(original.source.value)) continue;
             auto copy = original;
-            FunctionPlan trial(subtarget_);
-            FunctionPlanner probe(managed_, hir_, subtarget_, quiet, local, trial);
+            const auto& cpu = hir_.function(copy.source).processor(subtarget_);
+            FunctionPlan trial(cpu);
+            FunctionPlanner probe(managed_, hir_, cpu, quiet, local, trial);
             trial.hazards.boundaries(nullptr, copy.source);
             if (!probe.plan_function_code(copy, make_scheduler(local)) ||
                 local.errors() || !trial.hazards.survey(boundaries)) {
@@ -164,12 +165,14 @@ mir::ManagedAssembly FunctionPlanner::run(
     work.run(jobs, diagnostics_, [&](std::size_t index, Diagnostics& local) {
         auto& function = module.functions[index];
         const auto scheduler = make_scheduler(local);
-        if (&local == &diagnostics_) {
+        const auto& entity = hir_.function(function.source);
+        if (&local == &diagnostics_ && !entity.target_override) {
             plan_.hazards.boundaries(&boundaries, function.source);
             emitted[index] = emit_function(function, scheduler);
         } else {
-            FunctionPlan plan(subtarget_);
-            FunctionPlanner planner(managed_, hir_, subtarget_, options_, local, plan);
+            const auto& cpu = entity.processor(subtarget_);
+            FunctionPlan plan(cpu);
+            FunctionPlanner planner(managed_, hir_, cpu, options_, local, plan, debug_);
             planner.parent_literals_ = &unit_literals_;
             plan.hazards.boundaries(&boundaries, function.source);
             emitted[index] = planner.emit_function(function, scheduler);

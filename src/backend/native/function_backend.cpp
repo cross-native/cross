@@ -412,6 +412,7 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
             : std::vector<mir::RecordRegisterPiece>{};
     };
     for (auto& function : managed.functions) {
+        const auto& cpu = function.processor(subtarget);
         std::vector<mir::RecordRegisterPiece> returns;
         if (options.tree_sra) {
             if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
@@ -419,18 +420,18 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
                 if (layout && layout->results.size() == 1)
                     returns = mir::record_register_pieces(module, subtarget, layout->results.front(), bank);
             }
-            if (mir::scalarize_record_boundaries(function, module, subtarget, options, returns, call_results,
+            if (mir::scalarize_record_boundaries(function, module, cpu, options, returns, call_results,
                                                  call_arguments, false)) {
-                mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
+                mir::optimize_record_arguments(function, module, cpu, options, diagnostics);
                 changed = true;
             }
         }
         if (managed.record_effects)
             changed = mir::deliver_borrowed_results(function, module, subtarget.target(),
                                                      *managed.record_effects) || changed;
-        changed = mir::lower_record_parameter_storage(function, module, subtarget, options,
+        changed = mir::lower_record_parameter_storage(function, module, cpu, options,
                                                       classify, bank) || changed;
-        changed = mir::pack_records(function, module, subtarget, options, returns) || changed;
+        changed = mir::pack_records(function, module, cpu, options, returns) || changed;
     }
     if (changed && !mir::verify(managed, module, diagnostics)) return false;
     (void)plan_dynamic_interfaces(managed, module, subtarget, options);

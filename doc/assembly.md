@@ -506,6 +506,9 @@ or `bnu` with an optional condition field before the target, by condition bit,
 the count register (`beqctr`), sets the link register (`beql`, `beqlrl`), or
 gives an absolute address (`beqa`, `beqla`). `+` or `-` right after the
 mnemonic states that the branch is likely or unlikely. Traps are spelled by
-condition, as in `twlt` and `twlgei`. `.machine` has no effect: `-march`
-selects the processor. Without a section type, `.sbss` and `.sbss2` hold
+condition, as in `twlt` and `twlgei`. `.machine push` and `.machine pop`
+save and restore the instruction set. `.machine ppc`, `.machine 750` and
+`.machine gekko` (also `750cl`) select basic floating point, graphics
+instructions and paired singles respectively. The initial selection comes
+from `-march` and the target switches. Without a section type, `.sbss` and `.sbss2` hold
 zeros.

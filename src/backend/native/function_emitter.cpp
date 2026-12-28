@@ -43,12 +43,6 @@ FunctionEmitter::FunctionEmitter(const hir::Module& module, const Subtarget& sub
                  !options.unwind_records || (debug_ && debug_->frames())),
       audit_writes_(resolved_bool(options, "f.check-machine-writes")) {}
 
-mir::ManagedAssembly FunctionEmitter::run(const machine::Module& module) {
-    mir::ManagedAssembly result;
-    for (const auto& function : module.functions) append(result, function);
-    return result;
-}
-
 void FunctionEmitter::append(mir::ManagedAssembly& result, const machine::Function& function) {
     out_.str({});
     out_.clear();

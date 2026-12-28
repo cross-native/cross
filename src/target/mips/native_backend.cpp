@@ -1715,7 +1715,8 @@ static void split_stack_floats(CallLayout& call, const Subtarget& subtarget) {
 
 static std::optional<ManagedSignatureLayout> base_interface(
     const hir::Module& module, const hir::Function& entity,
-    const Subtarget& subtarget, const AbiEntry& abi) {
+    const Subtarget& cpu, const AbiEntry& abi) {
+    const auto& subtarget = cpu.translation();
     if (!entity.naked && hir::manual_interface(entity)) {
         auto classified = classify_signature_layout(module, subtarget,
             *hir::call_signature(module, entity.id, std::nullopt), abi);
@@ -2199,10 +2200,11 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
 // The classification of a signature under `abi`, with the call's actual
 // argument types when given (a variadic call classifies its whole list).
 ManagedSignatureClassification classify_signature_layout(
-    const hir::Module& module, const Subtarget& subtarget,
+    const hir::Module& module, const Subtarget& cpu,
     const hir::FunctionSignature& entity, const AbiEntry& abi,
     std::span<const hir::TypeId> actual_types, Diagnostics* diagnostics,
     SourceLocation location) {
+    const auto& subtarget = cpu.translation();
     std::vector<AbiValue> arguments;
     const auto count = actual_types.empty() ? entity.parameters.size()
                                             : actual_types.size();
@@ -3191,13 +3193,14 @@ public:
 
         std::vector<machine::Function> lowered(count);
         const auto lower = [&](std::size_t index, Diagnostics& diagnostics) {
-            if (&diagnostics == &diagnostics_) {
+            if (&diagnostics == &diagnostics_ && !managed_.functions[index].target_override) {
                 lowered[index] = lower_function(managed_.functions[index]);
                 return;
             }
-            FunctionPlan frame_plan(subtarget_);
-            FunctionPlanner frame_lowering(managed_, hir_, subtarget_, options_, diagnostics, frame_plan);
-            MachineLowerer worker(managed_, hir_, subtarget_, options_, diagnostics,
+            const auto& cpu = managed_.functions[index].processor(subtarget_);
+            FunctionPlan frame_plan(cpu);
+            FunctionPlanner frame_lowering(managed_, hir_, cpu, options_, diagnostics, frame_plan);
+            MachineLowerer worker(managed_, hir_, cpu, options_, diagnostics,
                 [&](machine::Function& function) { return frame_lowering.lower_frame(function); });
             worker.group_ = &group;
             lowered[index] = worker.lower_function(managed_.functions[index]);
@@ -3228,8 +3231,9 @@ public:
 private:
     void print_function(std::size_t index, LoweringGroup& group, PrintedJobs& jobs, Diagnostics& local) {
         const auto& body = managed_.functions[index];
+        const auto& cpu = body.processor(subtarget_);
         const auto id = body.source.value;
-        FunctionInputs inputs{body, hir_, subtarget_, options_,
+        FunctionInputs inputs{body, hir_, cpu, options_,
                               group.effects ? &*group.effects : nullptr, group.called.contains(id),
                               mir::sample_block_counts(managed_, body, hir_), {}};
         for (const auto& v : body.values) {
@@ -3245,7 +3249,7 @@ private:
         std::optional<native::FunctionKey> key;
         if (jobs.cache) key = jobs.cache->key(inputs);
         if (trial) {
-            trial_inputs.emplace(FunctionInputs{*trial, hir_, subtarget_, options_,
+            trial_inputs.emplace(FunctionInputs{*trial, hir_, cpu, options_,
                 inputs.effects, inputs.called, mir::sample_block_counts(managed_, *trial, hir_),
                 inputs.callees});
             if (key) {
@@ -3263,7 +3267,7 @@ private:
                 mir::ManagedModule single;
                 single.functions.push_back(body);
                 single.definitions.insert(id);
-                FunctionPlan plan(subtarget_);
+                FunctionPlan plan(cpu);
                 FunctionPlanner planner(single, inputs.hir, inputs.target, inputs.options, fresh, plan);
                 MachineLowerer worker(single, inputs.hir, inputs.target, inputs.options, fresh,
                     [&](machine::Function& function) { return planner.lower_frame(function); });
@@ -3271,13 +3275,13 @@ private:
                 auto function = worker.lower_function(single.functions.front(),
                                                       trial_inputs ? &*trial_inputs : nullptr);
                 if (fresh.errors()) return {};
-                FunctionPlan pinned(subtarget_);
+                FunctionPlan pinned(cpu);
                 FunctionPlanner final_frames(single, inputs.hir, inputs.target, inputs.options, fresh, pinned);
                 final_frames.select_final_frames_and_calls(function);
-                if (pic_ == PicModel::Pic) {
-                    FunctionPlan probe_plan(subtarget_);
-                    FunctionPlanner probe(single, hir_, subtarget_, options_, fresh, probe_plan);
-                    MachineLowerer scheduler(single, hir_, subtarget_, options_, fresh, {});
+                if (pic_model(cpu, options_) == PicModel::Pic) {
+                    FunctionPlan probe_plan(cpu);
+                    FunctionPlanner probe(single, hir_, cpu, options_, fresh, probe_plan);
+                    MachineLowerer scheduler(single, hir_, cpu, options_, fresh, {});
                     if (probe.requires_branch_base(function, [&](auto& candidate, const auto& bound) {
                             scheduler.schedule_bound_transfers(candidate, bound);
                         })) {
@@ -30292,11 +30296,12 @@ machine::Module lower_managed_machine(
             native::FunctionJobs(order).run(options.jobs, diagnostics,
                 [&](std::size_t index, Diagnostics& local) {
                     auto& function = module.functions[index];
-                    if (&local == &diagnostics) {
+                    if (&local == &diagnostics && !hir_module.function(function.source).target_override) {
                         pinned_frames.select_final_frames_and_calls(function);
                     } else {
-                        FunctionPlan plan(subtarget);
-                        FunctionPlanner planner(managed, hir_module, subtarget, options, local, plan);
+                        const auto& cpu = hir_module.function(function.source).processor(subtarget);
+                        FunctionPlan plan(cpu);
+                        FunctionPlanner planner(managed, hir_module, cpu, options, local, plan);
                         planner.select_final_frames_and_calls(function);
                     }
                 });
@@ -30329,7 +30334,8 @@ mir::ManagedAssembly emit_managed_machine_assembly(
     return FunctionPlanner(managed, hir_module, subtarget, options, diagnostics, plan, debug)
         .run(module, [&](Diagnostics& local) -> BoundScheduler {
             return [&, diagnostics = &local](auto& function, const auto& bound) {
-                MachineLowerer scheduler(managed, hir_module, subtarget, options, *diagnostics, {});
+                const auto& cpu = hir_module.function(function.source).processor(subtarget);
+                MachineLowerer scheduler(managed, hir_module, cpu, options, *diagnostics, {});
                 scheduler.schedule_bound_transfers(function, bound);
             };
         });

@@ -344,7 +344,14 @@ private:
     void load_forms(const std::string& spelling) const {
         if (forms_.contains(spelling)) return;
         const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
-        const auto has = [&](std::string_view feature) { return subtarget_.has_feature(feature); };
+        const auto has = [&](std::string_view feature) {
+            if (machine_ != Machine::Default) {
+                if (feature == "hard-float") return true;
+                if (feature == "fp-graphics") return machine_ != Machine::Ppc;
+                if (feature == "paired") return machine_ == Machine::Gekko;
+            }
+            return subtarget_.has_feature(feature);
+        };
         const auto group = table.forms.find(spelling);
         if (group == table.forms.end()) return;
         const auto& [mnemonic, indices] = *group;
@@ -363,6 +370,10 @@ private:
     }
 
     const Subtarget& subtarget_;
+    // The assembler accepts the GNU machine names used by the compiler.
+    enum class Machine { Default, Ppc, Ppc750, Gekko };
+    Machine machine_ = Machine::Default;
+    std::vector<Machine> machines_;
     mutable std::unordered_map<std::string, std::vector<Form>> forms_;
     // How far the last parse got before its text did not suit the form.
     std::size_t failure_{};
@@ -776,9 +787,24 @@ void PowerPcTarget::instruction(Assembler& as, Statement& statement) {
     (void)parse_operands(as, cursor, items, *reporter, values, 0, true);
 }
 
-bool PowerPcTarget::directive(Assembler&, Statement& statement) {
-    // The command line and the profile select the CPU.
-    return statement.name == ".machine";
+bool PowerPcTarget::directive(Assembler& as, Statement& statement) {
+    if (statement.name != ".machine") return false;
+    auto& at = statement.operands;
+    at.skip_space();
+    auto name = lower(at.rest());
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+    if (name == "push") machines_.push_back(machine_);
+    else if (name == "pop") {
+        if (machines_.empty()) as.error(statement.location, ".machine pop without push");
+        else {
+            machine_ = machines_.back();
+            machines_.pop_back();
+        }
+    } else if (name == "gekko" || name == "750cl") machine_ = Machine::Gekko;
+    else if (name == "750") machine_ = Machine::Ppc750;
+    else if (name == "ppc") machine_ = Machine::Ppc;
+    forms_.clear();
+    return true;
 }
 
 bool PowerPcTarget::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::int64_t value,

@@ -115,6 +115,22 @@ public:
 
     std::string_view architecture() const override { return "aarch64"; }
 
+    void function_directives(std::string& text, const Subtarget& cpu) const override {
+        std::string enter, leave;
+        for (const auto& feature : subtarget_table_for(cpu.target())->features) {
+            const auto name = feature.name;
+            const bool enabled = cpu.has_feature(name);
+            if (!feature.selectable || enabled == cpu.translation().has_feature(name)) continue;
+            const auto directive = [&](bool on) {
+                return std::string(on ? ".arch_extension " : ".arch_extension no") + std::string(name) + "\n";
+            };
+            enter += directive(enabled);
+            leave += directive(!enabled);
+        }
+        text.insert(0, enter);
+        text += leave;
+    }
+
     native::MachineNames machine_names() const override {
         return aarch64::machine_names();
     }
@@ -637,11 +653,12 @@ private:
     }
 
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
-                          const Subtarget& subtarget, const CompilerOptions& options,
+                          const Subtarget& base, const CompilerOptions& options,
                           Diagnostics& diagnostics) const override {
         if (!machine::verify(module, diagnostics)) return false;
         const auto is_phi = [](const machine::Instruction& instruction) { return instruction.opcode == Opcode::Phi; };
         for (auto& function : module.functions) {
+            const auto& subtarget = hir_module.function(function.source).processor(base);
             auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
             const auto& entity = hir_module.function(function.source);
             if (entity.naked) {

@@ -40,7 +40,16 @@ public:
     FunctionEmitter(const FunctionEmitter&) = delete;
     FunctionEmitter& operator=(const FunctionEmitter&) = delete;
 
-    mir::ManagedAssembly run(const machine::Module& module);
+    template<class MakeEmitter>
+    static mir::ManagedAssembly run(const machine::Module& module, const Subtarget& cpu, MakeEmitter make) {
+        auto base = make(cpu);
+        mir::ManagedAssembly result;
+        for (const auto& function : module.functions) {
+            if (function.target_override) make(*function.target_override).append(result, function);
+            else base.append(result, function);
+        }
+        return result;
+    }
     void append(mir::ManagedAssembly& result, const machine::Function& function);
 
 protected:

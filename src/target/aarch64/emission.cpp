@@ -1217,7 +1217,9 @@ private:
 mir::ManagedAssembly emit_assembly(const machine::Module& module, const hir::Module& hir_module,
                                    const Subtarget& subtarget, const CompilerOptions& options,
                                    Diagnostics& diagnostics, native::DebugInfo* debug) {
-    return Emitter(hir_module, subtarget, options, diagnostics, debug).run(module);
+    return Emitter::run(module, subtarget, [&](const Subtarget& selected) {
+        return Emitter(hir_module, selected, options, diagnostics, debug);
+    });
 }
 
 } // namespace cross::aarch64

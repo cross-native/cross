@@ -34,6 +34,13 @@ public:
 
     std::string_view architecture() const override { return "powerpc"; }
 
+    void function_directives(std::string& text, const Subtarget& cpu) const override {
+        const auto name = cpu.has_feature("paired") ? "gekko" :
+                          cpu.has_feature("fp-graphics") ? "750" : "ppc";
+        text.insert(0, std::string(".machine push\n.machine ") + name + "\n");
+        text += ".machine pop\n";
+    }
+
     native::MachineNames machine_names() const override {
         return powerpc::machine_names();
     }
@@ -178,10 +185,11 @@ private:
     }
 
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
-                          const Subtarget& subtarget, const CompilerOptions& options,
+                          const Subtarget& base, const CompilerOptions& options,
                           Diagnostics& diagnostics) const override {
         if (!machine::verify(module, diagnostics)) return false;
         for (auto& function : module.functions) {
+            const auto& subtarget = hir_module.function(function.source).processor(base);
             const auto* abi = native::interfaces::abi_model(function.abi, subtarget.target());
             auto file = allocation_register_file(subtarget, options, *abi);
             const auto& entity = hir_module.function(function.source);

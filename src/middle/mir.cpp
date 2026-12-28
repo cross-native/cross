@@ -40081,9 +40081,11 @@ bool promote_native_induction_views(ManagedModule& module,
     pipeline.add(
         PassId::NativeInductionViewPromotion,
         [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+            const auto bits = function.target_override
+                ? function.target_override->selected_integer_bits() : native_integer_bits;
+            if (bits <= hir_module.address_bits) return PassResult::unchanged();
             const bool changed = promote_native_induction_views(
-                function, hir_module, native_integer_bits,
-                analyses.loops().canonical_loops());
+                function, hir_module, bits, analyses.loops().canonical_loops());
             return changed ? PassResult::changed_values()
                            : PassResult::unchanged();
         });
@@ -40795,6 +40797,7 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
     FunctionPassManager pipeline(options);
     pipeline.add(PassId::LoopRotation,
         [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            const auto& cpu = function.processor(subtarget);
             if (!rotate_guarded_loops(function, hir_module, false,
                                       options.floating_environment, true)) {
                 return PassResult::unchanged();
@@ -40805,11 +40808,11 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
                     effects = infer_group_effects(module, hir_module,
                                                   subtarget.target(), options);
                 const auto room = call_register_room(function, hir_module,
-                                                     subtarget, options);
+                                                     cpu, options);
                 (void)forward_memory_values(function, hir_module, subtarget.target(),
                                             effects ? &*effects : nullptr, &room);
             }
-            simplify_rotated_loop(function, hir_module, subtarget, options, false);
+            simplify_rotated_loop(function, hir_module, cpu, options, false);
             if (options.tree_cfg_cleanup) (void)eliminate_forwarding_blocks(function);
             if (options.tree_dce)
                 eliminate_dead_values(function, hir_module, options.floating_environment);

@@ -304,6 +304,20 @@ public:
         native::check_data_base_registers(hir_module, subtarget, options, diagnostics);
         check_private_abi(subtarget, options, diagnostics);
         for (const auto& function : hir_module.functions) {
+            if (function.target_override) {
+                const auto& cpu = *function.target_override;
+                if (cpu.has_feature(Feature::Mips16) || cpu.has_feature(Feature::MicroMips))
+                    diagnostics.error(function.location, "MIPS16 and microMIPS encodings are registered but not lowered yet");
+                else if (cpu.has_feature(Feature::Vfpu))
+                    diagnostics.error(function.location, "Allegrex VFPU is registered but not lowered yet");
+                else if (wide_abi && (!cpu.has_feature(Feature::Mips3) || cpu.has_feature(Feature::SingleFloat)))
+                    diagnostics.error(function.location, "target disables the 64-bit register file required by the ABI");
+                else if (cpu.has_feature(Feature::FixR10000) && !cpu.has_feature(Feature::BranchLikely))
+                    diagnostics.error(function.location, "-mfix-r10000 requires branch-likely instructions");
+                else if (options.code_model == CodeModel::Tiny && !release6(cpu))
+                    diagnostics.error(function.location, "the MIPS tiny code model needs Release 6 PC-relative instructions");
+                if (diagnostics.errors()) return false;
+            }
             // A per-function [[abi(...)]] selects transport, never the data
             // model: a 32-bit-address ABI on a 64-bit-address module would
             // classify its pointer channels as words.
@@ -479,10 +493,13 @@ public:
         // registers. Keep source-width loop control, but carry reusable wide
         // induction views in MIR so each u64 consumer does not re-extend the
         // same value in the native backend.
+        const bool wide = subtarget.has_feature(Feature::Mips3);
         if (options.ivopts && hir_module.address_bits < 64 &&
-            subtarget.has_feature(Feature::Mips3)) {
+            (wide || std::ranges::any_of(managed_module.functions, [](const auto& f) {
+                return f.target_override && f.target_override->has_feature(Feature::Mips3);
+            }))) {
             (void)mir::promote_native_induction_views(
-                managed_module, hir_module, 64, options.jobs);
+                managed_module, hir_module, wide ? 64 : 0, options.jobs);
             if (!mir::verify(managed_module, hir_module, diagnostics, options.jobs)) {
                 return false;
             }
@@ -500,14 +517,15 @@ public:
             // Settle mandatory transfers before splitting records for a layout.
             adopt_tail_contracts(managed_module, hir_module, subtarget, options);
             for (auto& function : managed_module.functions) {
+                const auto& cpu = function.processor(subtarget);
                 // Split memory, PHIs and constants of software formats just like
                 // integers. Keep the floating type at declared ABI boundaries.
-                const auto word = subtarget.selected_integer_bits();
+                const auto word = cpu.selected_integer_bits();
                 if (std::ranges::any_of(function.values, [&](const auto& v) {
                         return hir::is_floating(hir_module, v.type) && type_bits(hir_module, v.type) > word &&
-                               (!subtarget.has_feature(Feature::HardFloat) || word == 64);
+                               (!cpu.has_feature(Feature::HardFloat) || word == 64);
                     })) {
-                    boundaries |= mir::expand_wide_integers(function, hir_module, subtarget, diagnostics,
+                    boundaries |= mir::expand_wide_integers(function, hir_module, cpu, diagnostics,
                                                             options, false, true);
                 }
                 // Threading can merge copies of a wide constant after the common expansion.
@@ -516,23 +534,23 @@ public:
                                hir_module.type(v.type).kind == hir::Type::Kind::Builtin &&
                                !hir::is_floating(hir_module, v.type);
                     })) {
-                    boundaries |= mir::expand_wide_integers(function, hir_module, subtarget, diagnostics, options);
+                    boundaries |= mir::expand_wide_integers(function, hir_module, cpu, diagnostics, options);
                 }
-                if (expand_scalar_conversions(function, hir_module, subtarget)) {
+                if (expand_scalar_conversions(function, hir_module, cpu)) {
                     boundaries = true;
-                    if (!subtarget.has_feature(Feature::Mips2))
-                        (void)mir::expand_wide_integers(function, hir_module, subtarget, diagnostics, options);
-                    else if (subtarget.has_feature(Feature::SingleFloat))
-                        (void)mir::lower_bit_operations(function, hir_module, subtarget);
+                    if (!cpu.has_feature(Feature::Mips2))
+                        (void)mir::expand_wide_integers(function, hir_module, cpu, diagnostics, options);
+                    else if (cpu.has_feature(Feature::SingleFloat))
+                        (void)mir::lower_bit_operations(function, hir_module, cpu);
                 }
-                boundaries = lower_register_record_values(function, hir_module, subtarget,
+                boundaries = lower_register_record_values(function, hir_module, cpu,
                                                             options, diagnostics) || boundaries;
-                boundaries = lower_register_record_arguments(function, hir_module, subtarget,
+                boundaries = lower_register_record_arguments(function, hir_module, cpu,
                                                                options, diagnostics) || boundaries;
-                boundaries = mir::lower_record_boundaries(function, hir_module, subtarget.target(),
+                boundaries = mir::lower_record_boundaries(function, hir_module, cpu.target(),
                                                           managed_module.record_effects.get()) ||
                              boundaries;
-                boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
+                boundaries = lower_record_parameter_storage(function, hir_module, cpu,
                                                              options) || boundaries;
             }
             if (plan_dynamic_interfaces(managed_module, hir_module, subtarget, options)) {
@@ -544,7 +562,7 @@ public:
                             budget = budget ? std::min(budget, cost) : cost;
                     if (budget)
                         boundaries |= mir::place_private_floating_operations(
-                            function, managed_module, hir_module, subtarget, options, budget);
+                            function, managed_module, hir_module, function.processor(subtarget), options, budget);
                 }
             }
         }
@@ -567,11 +585,12 @@ public:
                                      options, diagnostics);
     }
 
-    bool verify_machine(const machine::Module& module, const Subtarget& subtarget,
+    bool verify_machine(const machine::Module& module, const Subtarget& base,
                         const CompilerOptions&,
                         Diagnostics& diagnostics) const override {
         bool valid = true;
         for (const auto& function : module.functions) {
+            const auto& subtarget = function.target_override ? *function.target_override : base;
             if (function.frame.program &&
                 function.frame.program->stack_pointer !=
                     machine::Register::physical_register(

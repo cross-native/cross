@@ -1021,6 +1021,10 @@ cc -c -O2 -target mips-unknown-elf -march=vr4300 -mabi=o32 input.x -o input.o
 
 ### MIPS options
 
+A function can select, for example, `[[target("mips32r2", "rotate")]]`.
+Its ISA setting is local to the function's `.set push` and `.set pop`.
+MIPS16 and microMIPS remain available only in assembly.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-mabicalls` | off | Use [SVR4 abicalls](#mips-position-independent-code). PIC and PIE imply it unless explicitly disabled. |
@@ -1792,6 +1796,11 @@ because it has no thread pointer.
 
 ### AArch64 options
 
+Use `[[target("crc")]]` on a checksum routine or `[[target("lse")]]` on
+a function that uses atomic operations. The compiler emits
+`.arch_extension` directives around the function and restores the
+translation's features afterwards.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-mcmodel=MODEL` tiny, small, large | small | Use page-relative addresses (`small`), signed 1 MiB reach (`tiny`) or full addresses, indirect calls and absolute jump tables (`large`). Large rejects PIC and PIE. |
@@ -2257,6 +2266,10 @@ selecting PIC. Naked functions cannot use the managed GOT setup.
 Use `ld -pie` for a PIE or `ld -shared` for a shared object. Dynamic links use the secure PLT.
 
 ### Paired singles
+
+For a 750CL program with `-mno-paired`, use `[[target("paired")]]` on
+the functions that may use paired singles. The GameCube profile supplies
+the known GQR setting for vector loads and stores.
 
 With `paired` and a `known_registers` entry for a GQR whose load and
 store types are both `f32`, one floating register holds two `f32` lanes.

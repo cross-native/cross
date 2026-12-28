@@ -630,14 +630,9 @@ private:
 
 mir::ManagedAssembly emit(const machine::Module& module, const hir::Module& hir, const Subtarget& cpu,
                           const CompilerOptions& options, Diagnostics& diagnostics, native::DebugInfo* debug) {
-    Emitter base(hir, cpu, options, diagnostics, debug, facts());
-    mir::ManagedAssembly result;
-    for (const auto& f : module.functions) {
-        if (f.target_override)
-            Emitter(hir, *f.target_override, options, diagnostics, debug, facts()).append(result, f);
-        else base.append(result, f);
-    }
-    return result;
+    return Emitter::run(module, cpu, [&](const Subtarget& selected) {
+        return Emitter(hir, selected, options, diagnostics, debug, facts());
+    });
 }
 
 } // namespace cross::arm
