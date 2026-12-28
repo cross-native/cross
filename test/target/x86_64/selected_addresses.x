@@ -19,3 +19,10 @@ ROWS(1) ROWS(2) ROWS(3) ROWS(5) ROWS(7) ROWS(9) ROWS(10) ROWS(12) ROWS(16) ROWS(
 [[noinline, abi("sysv_abi")]] global i64 count(in i32 i, in i64 a, in i64 b) {
     return bump(&counter, (i & 2) != 0 ? a : b);
 }
+
+// The cursors may overlap. Each byte must become visible before the
+// next load, even when the destination address advances in place.
+[[noinline, abi("sysv_abi")]] global u8 *repeat(u8 *dst, const u8 *src, u32 count) {
+    if (count) do *dst++ = *src++; while (--count);
+    return dst;
+}

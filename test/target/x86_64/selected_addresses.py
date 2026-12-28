@@ -32,12 +32,21 @@ for name, body in bodies.items():
 if level in ("-O2", "-O3"):
     assert selects == len(bodies), text
 
+if level == "-O2":
+    repeat = text.split("\nrepeat:\n", 1)[1].split(".size")[0]
+    assert "leaq" not in repeat
+
 driver = "#include <cstdint>\n"
 for n in strides:
     driver += f'extern "C" int64_t pick{n}(const int64_t*, int, int64_t, int64_t);\n'
 driver += '''extern "C" int64_t count(int, int64_t, int64_t);
+extern "C" unsigned char *repeat(unsigned char*, const unsigned char*, uint32_t);
 static int64_t rows[4 * 32];
 int main() {
+    unsigned char data[35] = {3, 5, 9};
+    if (repeat(data + 3, data, 32) != data + 35) return 120;
+    for (int i = 3; i < 35; ++i) if (data[i] != data[i % 3]) return 121;
+    if (repeat(data, data, 0) != data) return 122;
     for (int i = 0; i < 4 * 32; ++i) rows[i] = i * 1000003LL;
     int64_t total = 0;
     for (int i = 0; i < 4; ++i) {

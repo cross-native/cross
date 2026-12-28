@@ -19943,6 +19943,29 @@ private:
                 schedule_region(block.instructions, begin, end, block.id, exits[i],
                                 favor_integer_copy, region_reads);
             }
+            // A store ends a scheduling region. Place an independent
+            // cursor advance after the store through its old address so
+            // the backedge can reuse the register of the incoming phi.
+            auto& code = block.instructions;
+            for (std::size_t i = 1; i < code.size(); ++i) {
+                const auto& store = code[i];
+                if (store.opcode != Opcode::PointerStore || store.uses.size() != 2 ||
+                    store.patch || store.uses[0].kind != machine::RegisterKind::Virtual) continue;
+                for (auto j = i; j != 0; ) {
+                    const auto& step = code[--j];
+                    if ((step.opcode != Opcode::AddImm && step.opcode != Opcode::SubImm) ||
+                        step.defs.size() != 1 || step.uses.size() != 1 ||
+                        step.defs[0].kind != machine::RegisterKind::Virtual ||
+                        step.defs[0].mode != machine::i64 || scheduling_barrier(step) ||
+                        step.defs[0] == store.uses[0] || step.defs[0] == store.uses[1]) break;
+                    if (step.uses[0] != store.uses[0]) continue;
+                    if (std::ranges::any_of(code, [&](const auto& phi) {
+                            return phi.opcode == Opcode::Phi && phi.defs.front() == store.uses[0];
+                        }))
+                        std::rotate(code.begin() + j, code.begin() + i, code.begin() + i + 1);
+                    break;
+                }
+            }
         }
     }
 
