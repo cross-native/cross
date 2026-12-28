@@ -189,6 +189,20 @@ union half_view { u16 unsigned_half; i16 signed_half; };
            (u32)constant_pair.high + table[i];
 }
 
+// The copy's unsigned transfer and a pointer-sized integer are two
+// integer views of the same bytes on both 32- and 64-bit targets.
+[[noinline]] global uptr word_at(const void *p) {
+    uptr part;
+    $::memcpy(&part, p, sizeof(part));
+    return part;
+}
+
+[[noinline]] global iptr signed_word_at(const void *p) {
+    iptr part;
+    $::memcpy(&part, p, sizeof(part));
+    return part;
+}
+
 global u32 test_entry() {
     counter = 0u32;
     state[0] = 5u32;
@@ -243,5 +257,8 @@ global u32 test_entry() {
     const u8 *half_bytes = (const u8 *)(const void *)halves;
     if (half_bytes[2] != $::runtime(byte_at(half_bytes, 2u32))) return 20u32;
     if (replaceable != 6u32) return 21u32;
+    iptr negative = -27;
+    if (word_at(&negative) != (uptr)negative || signed_word_at(&negative) != negative)
+        return 22u32;
     return 0u32;
 }

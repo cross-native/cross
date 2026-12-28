@@ -1799,6 +1799,8 @@ std::optional<unsigned> reinterpretable_bits(const hir::Module& module,
     case BuiltinType::I64:
     case BuiltinType::U64:
     case BuiltinType::F64: return 64U;
+    case BuiltinType::Iptr:
+    case BuiltinType::Uptr: return module.address_bits;
     default: return std::nullopt;
     }
 }
