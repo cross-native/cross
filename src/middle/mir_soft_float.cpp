@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "middle/mir_share.hpp"
 
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
@@ -1042,6 +1043,256 @@ private:
         return bor(merged, *output.sign);
     }
 
+    // A shared body can afford different control flow for ordinary
+    // operands. Only the slow path needs the original NaN payloads.
+    void divert(ValueId condition, BlockId slow) {
+        const auto next = new_block();
+        branch(unlikely(condition), {slow, next});
+        enter(next);
+    }
+
+    ValueId top_word(ValueId raw, Format f) {
+        if (f.width() == 32) return raw;
+        return resize(count_, shr(raw, n(f.width() - 32)));
+    }
+
+    ValueId normal_exponent(ValueId raw, Format f, BlockId slow) {
+        const auto top = top_word(raw, f);
+        const auto mag = shl(top, n(1));
+        const auto field = shr(mag, n(f.fraction + 33 - f.width()));
+        const auto base = sub(field, n(1));
+        divert(op(Binary::UnsignedGreaterEqual, base, n(2 * f.bias)), slow);
+        return base;
+    }
+
+    // Put the leading bit at the top. Leave one extra bit of headroom
+    // in both operands so the cross products and the low product's
+    // carry fit together in a single doubleword.
+    ValueId significand(ValueId x, Format f) {
+        const auto aligned = shl(x, n(f.width() - 1 - f.fraction));
+        return bor(aligned, c(f.sign()));
+    }
+
+    ValueId high_product(ValueId x, ValueId y, Format f, ValueId& sticky) {
+        if (f.width() == 64 && subtarget_.integer_register_bits() == 32) {
+            const auto xl = fraction(x, 32);
+            const auto yl = fraction(y, 32);
+            const auto xh = shr(x, n(32));
+            const auto yh = shr(y, n(32));
+            const auto low = mul(xl, yl);
+            const auto first = mul(xh, yl);
+            const auto second = mul(yh, xl);
+            const auto cross = add(first, second);
+            const auto middle = add(cross, shr(low, n(32)));
+            const auto bottom = resize(count_, low);
+            const auto discarded = bor(bottom, resize(count_, middle));
+            sticky = ne(discarded, n(0));
+            const auto high = mul(xh, yh);
+            return add(high, shr(middle, n(32)));
+        }
+        const auto full = integer(2 * f.width());
+        const auto a = resize(full, x);
+        const auto b = resize(full, y);
+        const auto product = mul(a, b);
+        const auto low = resize(work_, product);
+        sticky = ne(low, c(0));
+        return resize(work_, shr(product, n(f.width())));
+    }
+
+    ValueId normal_product(ValueId x, ValueId y, ValueId ex, ValueId ey, Format f, BlockId slow) {
+        const auto fields = add(ex, ey);
+        const auto base = sub(fields, n(f.bias - 1));
+        // Leave room for normalization and the last rounding carry.
+        divert(op(Binary::UnsignedGreaterEqual, base, n(2 * f.bias - 1)), slow);
+        const auto signs = op(Binary::BitXor, x, y);
+        const auto sign = band(signs, c(f.sign()));
+        const auto a = significand(x, f);
+        const auto b = significand(y, f);
+        ValueId high;
+        std::optional<ValueId> sticky;
+        unsigned point;
+        if (f.width() == 128) {
+            const auto left = shr(a, n(15));
+            const auto right = shr(b, n(15));
+            high = wide_product(left, right);
+            point = 117;
+        } else {
+            ValueId tail;
+            const auto left = shr(a, n(1));
+            const bool split = f.width() > subtarget_.integer_register_bits();
+            const auto right = split ? shr(b, n(1)) : b;
+            high = high_product(left, right, f, tail);
+            sticky = tail;
+            point = f.width() - 2 - split;
+        }
+        const auto carry = resize(count_, shr(high, n(point)));
+        const auto raised = shl(high, n(1));
+        auto sig = choose(eq(carry, n(0)), raised, high);
+        if (sticky) sig = bor(sig, flag(*sticky));
+        const auto field = add(base, carry);
+        return bor(sign, round(sig, field, f, point - f.fraction));
+    }
+
+    // Add a signed, aligned significand directly to the encoding of the
+    // larger operand. While the exponent stays put, the encoding is
+    // already the truncated result, including its sign. Keep the next
+    // 32 bits separately for rounding. A gap below 32 makes this exact.
+    ValueId normal_sum(ValueId x, ValueId y, Format f, BlockId slow) {
+        const auto left = fraction(x, f.logical_bits() - 1);
+        const auto right = fraction(y, f.logical_bits() - 1);
+        const auto swap = lt(left, right);
+        const auto large = choose(swap, y, x);
+        const auto small = choose(swap, x, y);
+        const auto high = top_word(large, f);
+        const auto low = top_word(small, f);
+        const auto big = shl(high, n(1));
+        const auto little = shl(low, n(1));
+        const auto shift = n(f.fraction + 33 - f.width());
+        const auto ex = shr(big, shift);
+        const auto ey = shr(little, shift);
+        // The last exponent also covers possible overflow on a carry.
+        divert(op(Binary::UnsignedGreaterEqual, ex, n(2 * f.bias)), slow);
+        divert(eq(ey, n(0)), slow);
+        const auto gap = sub(ex, ey);
+        const auto head = block_;
+        const auto done = new_block();
+        const auto close = new_block();
+        branch(lt(n(f.fraction + 2), gap), {done, close});
+        enter(close);
+        if (f.width() > 32) divert(lt(n(31), gap), slow);
+        const auto distance = band(gap, n(31));
+        const auto hidden = bit_at(f.fraction);
+        const auto significand = bor(fraction(small, f.fraction), hidden);
+        const auto signs = op(Binary::BitXor, high, low);
+        const auto minus = op(Binary::SignedLess, signs, n(0));
+        const auto negated = sub(c(0), significand);
+        const auto term = choose(minus, negated, significand);
+        const auto amount = resize(work_, distance);
+        const auto upper = op(Binary::ShiftRightArithmetic, term, amount);
+        const auto fraction_bits = resize(count_, term);
+        const auto complement = sub(n(31), distance);
+        const auto top = shl(fraction_bits, n(1));
+        const auto tail = shl(top, complement);
+        const auto truncated = add(large, upper);
+        const auto different = op(Binary::BitXor, truncated, large);
+        const auto regular = block_;
+        const auto normalize = new_block();
+        const auto finish = new_block();
+        branch(lt(different, hidden), {finish, normalize});
+        enter(normalize);
+        const auto carry = new_block();
+        const auto cancel = new_block();
+        const auto part = fraction(truncated, f.fraction);
+        branch(minus, {cancel, carry});
+
+        enter(carry);
+        // The two fractions can carry again. Average the sum with
+        // the encoding of the next power, rounding down. The latter
+        // has no low bits, so shifting both halves first is exact.
+        const auto base = shr(large, n(f.fraction));
+        const auto next = add(base, c(1));
+        const auto half = shl(next, n(f.fraction - 1));
+        const auto smaller = add(half, shr(truncated, n(1)));
+        const auto bottom = resize(count_, part);
+        const auto guard = shl(bottom, n(31));
+        const auto rest = bor(guard, shr(tail, n(1)));
+        branch({}, {finish});
+
+        enter(cancel);
+        // On a borrow, the fraction stores the full difference without
+        // an implicit one. Double it until that one reappears or the
+        // exponent reaches zero. Only the first shift can bring in a
+        // nonzero bit. Deeper cancellation requires a gap of zero or one.
+        const auto zero = c(0);
+        const auto empty = eq(part, zero);
+        const auto vanished = band(empty, eq(tail, n(0)));
+        const auto test = new_block();
+        const auto raise = new_block();
+        const auto tiny = new_block();
+        branch(unlikely(vanished), {done, test});
+        enter(test);
+        const auto word = phi(work_, {{cancel, truncated}});
+        const auto below = phi(count_, {{cancel, tail}});
+        const auto mantissa = fraction(word, f.fraction);
+        const auto field = band(word, c(f.infinity()));
+        branch(unlikely(eq(field, c(0))), {tiny, raise});
+        enter(tiny);
+        const auto subnormal = environment_.flush_denormal_results ? band(word, c(f.sign())) : word;
+        branch({}, {done});
+        enter(raise);
+        const auto digit = resize(work_, shr(below, n(31)));
+        const auto extra = add(mantissa, digit);
+        const auto raised = add(word, sub(extra, hidden));
+        const auto shifted = shl(below, n(1));
+        const auto more = lt(add(mantissa, extra), hidden);
+        function_.values[word.value].incoming.push_back({raise, raised});
+        function_.values[below.value].incoming.push_back({raise, shifted});
+        branch(unlikely(more), {test, finish});
+
+        enter(finish);
+        const auto bits = phi(work_, {{regular, truncated}, {carry, smaller}, {raise, raised}});
+        const auto residue = phi(count_, {{regular, tail}, {carry, rest}, {raise, shifted}});
+        const auto bottom_word = resize(count_, bits);
+        const auto odd = band(bottom_word, n(1));
+        const auto tie = eq(residue, n(1U << 31));
+        const auto up = choose(tie, odd, shr(residue, n(31)));
+        const auto result = add(bits, resize(work_, up));
+        branch({}, {done});
+        enter(done);
+        return phi(work_, {{head, large}, {cancel, zero}, {tiny, subnormal}, {finish, result}});
+    }
+
+    ValueId normal_compare(Binary operation, ValueId x, ValueId y, Format f, BlockId slow) {
+        const auto a = top_word(x, f);
+        const auto b = top_word(y, f);
+        const auto left = shl(a, n(1));
+        const auto right = shl(b, n(1));
+        // Equal leading magnitudes include opposite signed zeros. Only
+        // this case needs the lower limbs of a wide operand.
+        divert(eq(left, right), slow);
+        if (operation == Binary::Equal || operation == Binary::NotEqual)
+            return literal(bool_, operation == Binary::NotEqual);
+        if (!options_.finite_math_only) {
+            const auto limit = n(unsigned(2 * f.bias + 1) << (f.fraction + 33 - f.width()));
+            divert(op(Binary::UnsignedGreaterEqual, left, limit), slow);
+            divert(op(Binary::UnsignedGreaterEqual, right, limit), slow);
+        }
+        const bool reverse = operation == Binary::SignedGreater || operation == Binary::SignedGreaterEqual;
+        const auto ordered = op(Binary::SignedLess, reverse ? b : a, reverse ? a : b);
+        const auto both = band(a, b);
+        const auto negative = shr(both, n(31));
+        const auto result = op(Binary::BitXor, resize(count_, ordered), negative);
+        return resize(bool_, result);
+    }
+
+    ValueId shared_binary(const ManagedValue& v, Format f) {
+        const auto x = raw(v.operands[0], f);
+        const auto y = raw(v.operands[1], f);
+        const auto slow = new_block();
+        const auto done = new_block();
+        ValueId result;
+        if (is_comparison(v.binary)) {
+            result = normal_compare(v.binary, x, y, f, slow);
+        } else if (v.binary == Binary::Multiply) {
+            const auto ex = normal_exponent(x, f, slow);
+            const auto ey = normal_exponent(y, f, slow);
+            result = normal_product(x, y, ex, ey, f, slow);
+        } else {
+            const auto right = v.binary == Binary::Subtract ? op(Binary::BitXor, y, c(f.sign())) : y;
+            result = normal_sum(x, right, f, slow);
+        }
+        const auto ordinary = block_;
+        branch({}, {done});
+        enter(slow);
+        const auto a = decode(v.operands[0], f);
+        const auto b = decode(v.operands[1], f);
+        const auto special = is_comparison(v.binary) ? compare(v.binary, a, b) : arithmetic(v, a, b, f);
+        const auto last = block_;
+        branch({}, {done});
+        enter(done);
+        return phi(type(result), {{ordinary, result}, {last, special}});
+    }
+
     ValueId square_root(const Number& a, Format f) {
         const auto zero = is_zero(a);
         const auto special = options_.finite_math_only ? zero
@@ -1240,6 +1491,11 @@ private:
             return choose(input, first, second);
         }
         if (!from) return {};
+        if (v.kind == ValueKind::Binary && !from->extended() &&
+            (is_comparison(v.binary) || v.binary == Binary::Add || v.binary == Binary::Subtract ||
+             v.binary == Binary::Multiply) && options_.optimize_for == OptimizationGoal::Speed &&
+            shared_operation(module_.function(function_.source)))
+            return shared_binary(v, *from);
         const auto a = decode(input, *from);
         if (v.kind == ValueKind::Cast) {
             if (v.cast == Cast::FloatToSignedInteger || v.cast == Cast::FloatToUnsignedInteger)

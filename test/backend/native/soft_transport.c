@@ -8,6 +8,9 @@ double cross_value(float, int, double, float, double, double, int, int, float, d
 float cross_single(double, float);
 int cross_check(void);
 double cross_sum(double, double, double);
+float cross_product(float, float, float);
+double cross_difference(double, double, double);
+int cross_order(double, double, int);
 
 double external_value(float x, int tag, double y, float z, double a, double b,
                       int u, int v, float t, double d) {
@@ -70,6 +73,21 @@ int run(void) {
     if (((Double){d}).u != 0) return 35;
     d = cross_sum(0x1.0000000000001p0, 0x1p-53, -1.0);
     if (((Double){d}).u != 0x3cc0000000000000ULL) return 36;
+    // Ties with both parities and a nonzero tail just below a tie.
+    s = cross_product(1.5f, 0x1.000002p0f, -1.0f);
+    if (((Single){s}).u != 0xbfc00002) return 37;
+    s = cross_product(1.5f, 0x1.000006p0f, 1.0f);
+    if (((Single){s}).u != 0x3fc00004) return 38;
+    s = cross_product(0x1.000002p0f, 0x1.fffffep-1f, 1.0f);
+    if (((Single){s}).u != 0x3f800000) return 39;
+    d = cross_difference(0x1p-1022, 0x1.0000000000001p-1022, 0.0);
+    if (((Double){d}).u != 0x8000000000000001ULL) return 40;
+    if (cross_order(-1.0, -0x1.0000000000001p0, 1) != 2 ||
+        cross_order(-2.0, -1.0, 1) != 1 || cross_order(-0.0, 0.0, 1) ||
+        cross_order(((Double){.u = 0x7ff0000000000001ULL}).f, -1.0, 1)) return 41;
+    // The two fractions can carry into the exponent a second time.
+    d = cross_sum(-1.75, -1.75, -1.75);
+    if (((Double){d}).u != 0xc015000000000000ULL) return 42;
     return cross_check();
 }
 

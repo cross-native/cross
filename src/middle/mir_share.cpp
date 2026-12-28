@@ -280,7 +280,9 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                     // normal inputs. On common paths charge moves against
                     // that fraction. With a restricted operand bank the
                     // call also saves staging and spills inside the body.
-                    if (!limited && frequency >= branch_certain / 2 && cost <= 24 * traffic &&
+                    const bool fast = v.kind == ValueKind::Binary &&
+                        (v.binary == Binary::Add || v.binary == Binary::Subtract || v.binary == Binary::Multiply);
+                    if (!limited && !fast && frequency >= branch_certain / 2 && cost <= 24 * traffic &&
                         (hir::is_floating(hir, v.type) ||
                          hir::is_floating(hir, function.values[v.operands.front().value].type))) continue;
                 }
