@@ -41,3 +41,7 @@ assert taken == 0 and size < 8000, (taken, size)
 # The speed goals spend their budget for growth on such calls, no more.
 taken, fast = build(*soft, "-O2")
 assert taken < 40 and fast < 2 * size, (taken, fast, size)
+# Without a group budget every copy must still have a payer.
+for flags in (("-O1",), ("-O2", "-finline-unit-growth=0")):
+    taken, total = build(*soft, *flags)
+    assert taken == 0, (flags, taken, total)

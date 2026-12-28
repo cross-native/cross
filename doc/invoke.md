@@ -490,8 +490,9 @@ calls and spending the ordinary expansion budget.
 
 Counts are estimates after folding the arguments. A floating operation
 computed in software counts as the integer instructions that replace it.
-The speed goals charge these to the growth budget of the group, not to
-the limits per call and caller. Growth deducts the call, argument and
+With a group budget, speed goals charge the extra instructions only to
+that budget. Without one, the per-call and per-caller limits include
+them. Growth deducts the call, argument and
 result transfers and eliminated local accesses.
 With `-ftree-sra`, fixed field accesses to unescaped by-value record
 parameters count as local accesses after inlining when ranking calls

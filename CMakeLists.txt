@@ -11707,7 +11707,7 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> "${CMAKE_CURRENT_BINARY_DIR}/inline-software-floats-${arch}.x"
                 "${${arch}_soft}" "${${arch}_hard}")
         set_tests_properties(cross_inline_software_floats_${arch} PROPERTIES
-            LABELS "check.compile;arch.${arch};middle;backend.native;feature.floating;feature.inline;feature.optimization;opt.O2;opt.Os")
+            LABELS "check.compile;arch.${arch};middle;backend.native;feature.floating;feature.inline;feature.optimization;opt.O1;opt.O2;opt.Os")
     endforeach()
     set(context_source "${CMAKE_SOURCE_DIR}/test/middle/inline_context.x")
     foreach(arch x86_64 aarch64 mips)

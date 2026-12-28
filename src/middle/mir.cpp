@@ -13664,9 +13664,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         }
         return *cost;
     };
-    // The part of a body that software floating point adds. A call saves
-    // no less for it, so at speed goals only the group's budget charges it.
-    const bool software_floats = options.optimize_for == OptimizationGoal::Speed &&
+    // A speed goal can leave the extra cost of software floating point
+    // to the group budget only when the group actually has one.
+    const bool software_floats = budget && options.optimize_for == OptimizationGoal::Speed &&
         subtarget.target().software_float_expansion &&
         subtarget.target().software_float_expansion(subtarget, true) == SoftwareFloatExpansion::Binary32_64_128;
     std::map<std::pair<std::uint32_t, std::size_t>, std::size_t> software_sizes;
