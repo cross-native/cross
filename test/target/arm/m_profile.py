@@ -92,13 +92,15 @@ illegal = [".arm", ".code 32", "blx label", "ldrexd r0,r1,[r2]", "setend be", "m
 dsp = ["umaal r0,r1,r2,r3", "sadd16 r0,r1,r2", "smlad r0,r1,r2,r3", "uxtab r1,r2,r3", "msr apsr_g,r0"]
 for triple, more in [(m0, dsp + ["it eq\nmoveq r0,r1", "cbz r0,label", "clz r0,r1", "umull r1,r2,r3,r4",
                                   "ldrex r0,[r1]", "sdiv r1,r2,r3", "mrs r2,basepri", "cpsie f"]),
-                     (m3, dsp), (m4, ["vadd.f32 s1,s2,s3"]), (m4f, ["vadd.f64 d1,d2,d3"])]:
+                     (m3, dsp + [".arch_extension noidiv"]), (m4, ["vadd.f32 s1,s2,s3"]), (m4f, ["vadd.f64 d1,d2,d3"])]:
     for line in illegal + more:
         (out / "bad.s").write_text(line + "\nlabel: nop\n")
         reject(assembler, "-target", triple, "bad.s", "-o", "bad.o")
 
 for option in ["-marm", "-ma32", "-munaligned-access", "-midiv"]:
     code(m0, "global u32 f() { return 0; }", option, fail=True)
+for option in ["-mno-idiv", "-mno-v7-m", "-mvfpv2", "-mfpv4-sp-d16"]:
+    code(m3, "global u32 f() { return 0; }", option, fail=True)
 for cpu in ("cortex-m0", "cortex-m0plus", "cortex-m0-small"):
     body = "global u64 product(u32 x,u32 y) { return (u64)x*y; }"
     text = code(m0, body, "-march=" + cpu)

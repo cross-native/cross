@@ -672,7 +672,7 @@ cpu "cortex-m0plus" {
 cpu "armv7-m" {
     architecture = "arm";
     inherits = "armv6-m";
-    features = ["v6-m", "v7-m"];
+    features = ["v6-m", "mainline-m", "v7-m"];
     schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=2", "multiple-setup=1"];
     instruction "b" { latency = 2; }
     instruction "mla" { latency = 2; }
@@ -687,7 +687,7 @@ cpu "cortex-m3" { architecture = "arm"; inherits = "armv7-m"; }
 cpu "armv7e-m" {
     architecture = "arm";
     inherits = "armv7-m";
-    features = ["v6-m", "v7e-m"];
+    features = ["v6-m", "enhanced-m", "v7e-m"];
     instruction "umull" { latency = 1; }
     instruction "smull" { latency = 1; }
     instruction "umlal" { latency = 1; }
@@ -698,7 +698,7 @@ cpu "cortex-m4" { architecture = "arm"; inherits = "armv7e-m"; }
 cpu "cortex-m4f" {
     architecture = "arm";
     inherits = "cortex-m4";
-    features = ["v6-m", "v7e-m", "fpv4-sp-d16"];
+    features = ["v6-m", "enhanced-m", "v7e-m", "fpv4-sp-d16"];
 }
 cpu "cortex-m7" {
     architecture = "arm";

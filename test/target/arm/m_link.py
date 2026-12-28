@@ -84,5 +84,15 @@ for fpu, tag, single in [("fpv4-sp-d16", 6, True), ("fpv5-sp-d16", 8, True), ("f
     assert tags(fpu)[10] == tag and bool(tags(fpu).get(27)) == single
 run(linker, "-r", "fpv5-d16", "fpv4-sp-d16", "-o", "merge.o")
 assert tags("merge.o")[10] == 8 and not tags("merge.o").get(27)
+assemble("changes.o", "thumbv7em", """
+    .fpu fpv5-d16
+    vadd.f64 d0,d1,d2
+    .fpu fpv4-sp-d16
+    vadd.f32 s0,s1,s2
+    .cpu cortex-m0
+    bx lr
+""")
+attrs = tags("changes.o")
+assert (attrs[6], attrs[9], attrs[10]) == (13, 2, 8) and not attrs.get(27)
 if not shutil.which("qemu-arm"):
     raise SystemExit(77)

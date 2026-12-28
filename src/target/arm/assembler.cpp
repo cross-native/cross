@@ -1042,6 +1042,7 @@ private:
     };
     std::map<SectionKey, Pool> literals_;
     Attributes tags_;
+    bool double_precision_{};
     bool thumb_{}, has_thumb_{}, thumb_function_{};
     unsigned it_{};
     SourceLocation it_location_, function_location_;
@@ -1457,13 +1458,21 @@ void ArmAssembler::pool(Assembler& as) {
 
 void ArmAssembler::attributes() {
     if (micro()) {
-        tags_[6] = features_.contains("v7e-m") ? 13 : thumb2() ? 10 : 12;
+        // Keep the strongest requirements across changes of .cpu and
+        // .fpu. The architecture tags are not in instruction set order.
+        if (features_.contains("v7e-m")) tags_[6] = 13;
+        else if (thumb2() && tags_[6] != 13) tags_[6] = 10;
+        else if (!tags_[6]) tags_[6] = 12;
         tags_[7] = 'M';
-        tags_[9] = thumb2() ? 2 : 1;
+        tags_[9] = std::max(tags_[9], thumb2() ? 2U : 1U);
         if (features_.contains("unaligned-access")) tags_[34] = 1;
         if (features_.contains("fpv4-sp-d16")) tags_[10] = std::max(tags_[10], 6U);
         if (features_.contains("fpv5-sp-d16") || features_.contains("fpv5-d16")) tags_[10] = 8;
-        if (features_.contains("fpv4-sp-d16") || features_.contains("fpv5-sp-d16")) tags_[27] = 1;
+        if (features_.contains("fpv5-d16")) {
+            double_precision_ = true;
+            tags_.erase(27);
+        } else if (!double_precision_ && (features_.contains("fpv4-sp-d16") || features_.contains("fpv5-sp-d16")))
+            tags_[27] = 1;
         return;
     }
     const auto cpu = features_.contains("v7-a")   ? 10U
@@ -1603,7 +1612,7 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
         if (features_.contains("v7-m") && rest == "idiv") return true;
         if ((rest == "idiv" || rest == "mp" || rest == "sec" || rest == "virt") && features_.contains("v7-a"))
             features_.insert(rest);
-        else if (rest == "noidiv")
+        else if (rest == "noidiv" && !micro())
             features_.erase("idiv");
         else
             as.error(statement.location, "unsupported ARM architecture extension");
