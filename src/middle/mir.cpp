@@ -13564,6 +13564,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         bool bound{};
         bool priced{};
         bool constant_control{};
+        std::size_t composed_values{};
         InlineCleanup cleanup;
 
         Caller(ManagedFunction& function, std::ptrdiff_t estimate) : body(function), size(estimate) {}
@@ -14047,6 +14048,51 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         return candidate;
     };
 
+    // Ranking can splice hundreds of small helpers into one caller. Below
+    // 2,000 values keep the exact price, including folds across the call.
+    // For larger bodies rebuild once more than a quarter is newly copied.
+    constexpr std::size_t compose_from_values = 2000;
+    const auto compose = [&](Caller& state, const Candidate& site, const ManagedFunction& callee,
+                             std::size_t before, std::size_t call_cost, std::span<const BlockId> added) {
+        const auto id = state.body.source.value;
+        const auto source = callee.source.value;
+        if (!rank_time || site.mandatory || site.guarded || headers || state.bound ||
+            before - state.cleanup.removed.size() < compose_from_values ||
+            !run_times[id] || !run_times[source]) return false;
+        const auto copied = state.body.values.size() - before;
+        if (state.composed_values + copied >
+            (state.body.values.size() - state.cleanup.removed.size() - 1) / 4) return false;
+        state.composed_values += copied;
+        auto& visits = frequencies[id];
+        const auto old_blocks = visits.size();
+        const auto count = std::min(visits[site.block], most_visits);
+        // The entry continues the call block. Clones were numbered in
+        // callee order skipping the entry, but layout puts the return
+        // last. A separate join gets the call's own frequency.
+        visits.insert(visits.begin() + site.block + 1, added.size(), count);
+        for (std::size_t i = 0; i < added.size(); ++i) {
+            auto block = added[i].value - old_blocks;
+            if (block >= callee.entry.value) ++block;
+            if (block >= callee.blocks.size()) continue;
+            const auto per_entry = std::min(frequencies[source][block], most_visits);
+            visits[site.block + 1 + i] = std::clamp(count * per_entry / entry_visits,
+                                                     std::uint64_t{1}, most_visits);
+        }
+        auto& size = *body_costs[id];
+        size = size - std::min(size, site.own) + site.cost;
+        // Keep the callee's loop weights. Deduct the entry charge and
+        // the site's specialization discount once per call, splitting
+        // the product to stay within 64 bits.
+        const auto full = *body_costs[source];
+        const auto discount = (full - std::min(full, site.cost)) * entry_visits;
+        const auto duration = *run_times[source] - entry_visits;
+        const auto work = duration - std::min(duration, discount);
+        const auto extra = work / entry_visits * count + work % entry_visits * count / entry_visits;
+        auto& time = *run_times[id];
+        time = std::min(most_visits * entry_visits,
+                        time - std::min(time - entry_visits, count * call_cost) + extra);
+        return true;
+    };
     const auto splice = [&](Caller& state, const Candidate& candidate, bool update_sites) {
         auto& caller = state.body;
         auto block_index = candidate.block;
@@ -14074,6 +14120,10 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             state.constant_control = std::ranges::any_of(caller.values[call_id.value].call_arguments,
                 [&](const auto& argument) { return argument.value && fold(*argument.value); });
         }
+        // The block estimate prices a call by argument count. Its ABI
+        // transport price is used separately in the growth budget.
+        const auto call_cost = 1 + caller.values[call_id.value].call_arguments.size();
+        const auto before = caller.values.size();
         const auto added = inline_call(caller, {block_index}, position,
                                        *callee, hir_module, state.cleanup.removed);
         std::vector<hir::FunctionId> bound;
@@ -14082,11 +14132,14 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         state.bound |= !bound.empty();
         blockers[caller.source.value].reset();
         ++revisions[caller.source.value];
-        body_costs[caller.source.value].reset();
+        if (!compose(state, candidate, *callee, before, call_cost, added)) {
+            state.composed_values = 0;
+            body_costs[caller.source.value].reset();
+            run_times[caller.source.value].reset();
+        }
         if (budget) {
             state.prices.clear();
             contributions[caller.source.value].clear();
-            run_times[caller.source.value].reset();
             required_edges[caller.source.value].reset();
         }
         state.layout.insert(std::find(state.layout.begin(), state.layout.end(),
@@ -14127,7 +14180,14 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             state.cleanup.finish(caller);
         }
         if (std::exchange(state.bound, false)) binder.clean(caller);
-        blockers[caller.source.value].reset();
+        // Pruning a path invalidates the composed layout.
+        const auto id = caller.source.value;
+        if (run_times[id] && frequencies[id].size() != caller.blocks.size()) {
+            state.composed_values = 0;
+            body_costs[id].reset();
+            run_times[id].reset();
+        }
+        blockers[id].reset();
         state.layout.clear();
         state.loop_depth.clear();
         state.rare.clear();

@@ -63,6 +63,14 @@ def wide_lanes(n):
             "global void f(V *p, const V *q, const V *r) { *p = (*q ^ *r) + *p; }\n")
 
 
+def ranked_calls(n):
+    # Many calls at the end of a large caller. Each splice adds a branch.
+    return ("static u32 step(u32 x, u32 y) { return x < y ? x + y : x ^ y; }\n"
+            "global u32 chain(u32 x, u32 y, const u32 *p) {\n"
+            + "".join(f"x += (p[{i}] ^ y) * 7u32;\n" for i in range(4 * n))
+            + "x = step(x, y);\n" * n + "return x;\n}\n")
+
+
 def dot(n):
     # ARMv4T lowers each soft-float operation to code that includes
     # several small loops to count leading zeroes.
@@ -112,6 +120,9 @@ def main(cc, *args):
     }[arch]
     if cases == ["schedule"]:
         check(qemu, plugin, cc, target, destructive_updates, 48, 2.5, jobs=3)
+        return 0
+    if cases == ["ranked"]:
+        check(qemu, plugin, cc, target, ranked_calls, 16, 2.6, jobs=3)
         return 0
     if cases == ["cells"]:
         check(qemu, plugin, cc, target, local_cells, 48, 2.5, jobs=3)

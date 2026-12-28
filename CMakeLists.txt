@@ -2520,6 +2520,11 @@ if(BUILD_TESTING)
             LABELS check.compile feature.compile_time feature.inline backend.native opt.O2
             ARGS $<TARGET_FILE:cross_cc> cells)
         set_tests_properties(cross_compile_cells_aarch64 PROPERTIES PROCESSORS 3)
+        cross_target_tests(cross_compile_ranked "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
+            ARCHS aarch64 SKIP_RETURN_CODE 77
+            LABELS check.compile feature.compile_time feature.inline backend.native opt.O2
+            ARGS $<TARGET_FILE:cross_cc> ranked)
+        set_tests_properties(cross_compile_ranked_aarch64 PROPERTIES PROCESSORS 3)
         cross_target_tests(cross_compile_reloads "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
             ARCHS arm SKIP_RETURN_CODE 77
             LABELS check.compile feature.compile_time feature.register_allocation backend.native opt.O2
