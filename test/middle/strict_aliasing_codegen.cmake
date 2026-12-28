@@ -80,7 +80,9 @@ foreach(architecture IN LISTS architectures_${TEST_ARCH})
                     list(APPEND flags -fno-strict-aliasing)
                 endif()
             endif()
-            execute_process(COMMAND "${CC}" -S -fno-eval-calls ${${architecture}_flags} ${flags}
+            # Count every load between this function's own labels.
+            execute_process(COMMAND "${CC}" -S -fno-eval-calls -fno-merge-function-tails
+                                    ${${architecture}_flags} ${flags}
                                     "${SOURCE}" -o "${OUTPUT}/${architecture}-${mode}-${variant}.s"
                 RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
             if(NOT status EQUAL 0)

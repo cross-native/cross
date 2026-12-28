@@ -15,8 +15,9 @@ FLAGS = {
 
 def multiplies(*flags):
     """The functions with a multiplication, by source name."""
-    text = subprocess.check_output([cc, "-S", "-O2", "-fno-eval-calls", *FLAGS[arch], *flags, source, "-o", "-"],
-                                   text=True)
+    # Keep the callers of unread and read_once separate for result liveness.
+    text = subprocess.check_output([cc, "-S", "-O2", "-fno-eval-calls", "-fno-merge-functions",
+                                    *FLAGS[arch], *flags, source, "-o", "-"], text=True)
     found = set()
     name = None
     for line in text.splitlines():

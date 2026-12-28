@@ -88,8 +88,9 @@ if(NOT body MATCHES "\tcsel w" OR body MATCHES "\tcset w")
     message(FATAL_ERROR "expected selection at the outer condition\n${body}")
 endif()
 
+# signed_ratio and full can both branch to the division in observe_sign.
 execute_process(COMMAND "${CC}" -target aarch64-none-elf -Oz -fno-eval-calls
-                -S "${CMAKE_CURRENT_LIST_DIR}/narrow_results.x" -o "${OUTPUT}/narrow_results.s"
+                -fno-merge-function-tails -S "${CMAKE_CURRENT_LIST_DIR}/narrow_results.x" -o "${OUTPUT}/narrow_results.s"
                 COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${OUTPUT}/narrow_results.s" assembly)
 function_body(residue body)

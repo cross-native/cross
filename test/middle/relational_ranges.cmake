@@ -53,7 +53,8 @@ if(NOT checked EQUAL unchecked)
     message(FATAL_ERROR "offset_element has ${checked} trap sites checked and ${unchecked} unchecked")
 endif()
 foreach(setting "-Oz" "-fno-tree-ccp" "-mtune=short-divide")
-    execute_process(COMMAND "${CC}" ${FLAGS} -O2
+    # Keep the selected divide in sum_rem_u32's own range.
+    execute_process(COMMAND "${CC}" ${FLAGS} -O2 -fno-merge-function-tails
         "--model=${CMAKE_CURRENT_LIST_DIR}/relational_costs.xm" ${setting} -S "${SOURCE}" -o -
         OUTPUT_VARIABLE assembly COMMAND_ERROR_IS_FATAL ANY)
     check(sum_rem_u32 "${divide}" TRUE)

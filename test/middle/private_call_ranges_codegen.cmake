@@ -4,7 +4,8 @@
 cmake_minimum_required(VERSION 3.20)
 
 function(compile label)
-    execute_process(COMMAND "${CC}" -O2 -S ${FLAGS} ${ARGN} "${SOURCE}" -o -
+    # joined_compare and tail_compare can end up identical after propagation.
+    execute_process(COMMAND "${CC}" -O2 -S -fno-merge-functions ${FLAGS} ${ARGN} "${SOURCE}" -o -
         RESULT_VARIABLE status OUTPUT_VARIABLE assembly ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${label} failed to compile\n${stderr}")

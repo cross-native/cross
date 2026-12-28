@@ -46,9 +46,11 @@ function(body output assembly name)
     set(${output} "${text}" PARENT_SCOPE)
 endfunction()
 
-emit(avx x86-64-v3 "${SOURCE}")
-emit(sse x86-64 "${SOURCE}")
-emit(scalar x86-64-v3 "${SOURCE}" -fno-tree-slp-vectorize)
+# Measure packing in isolation. Sharing scalar stores between functions
+# can make the unvectorized group cheaper after literal alignment.
+emit(avx x86-64-v3 "${SOURCE}" -fno-merge-function-tails)
+emit(sse x86-64 "${SOURCE}" -fno-merge-function-tails)
+emit(scalar x86-64-v3 "${SOURCE}" -fno-merge-function-tails -fno-tree-slp-vectorize)
 foreach(mode avx sse)
     if(mode STREQUAL "sse")
         set(move "movups")
