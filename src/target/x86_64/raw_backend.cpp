@@ -140,8 +140,12 @@ public:
     }
 
 private:
+    const Subtarget& processor() const {
+        return current_function_ ? current_function_->processor(subtarget_) : subtarget_;
+    }
+
     bool feature_enabled(std::string_view feature) const {
-        return subtarget_.supports_registry_feature(feature);
+        return processor().supports_registry_feature(feature);
     }
 
     std::optional<InstructionFeatureConflict> missing_feature(
@@ -158,7 +162,7 @@ private:
         if (missing != instruction.required_features.end()) {
             return InstructionFeatureConflict{*missing};
         }
-        const auto conflict = subtarget_.form_conflict(instruction);
+        const auto conflict = processor().form_conflict(instruction);
         return conflict && conflict->unavailable ? conflict : std::nullopt;
     }
 
@@ -250,7 +254,7 @@ private:
         }
         memory.base = register_fact(*pointer);
         memory.element_bytes = hir::layout_size(hir_, type->second->pointee, target_);
-        const auto selected = select_instruction_address(target_, subtarget_, memory);
+        const auto selected = select_instruction_address(target_, processor(), memory);
         if (!selected.error.empty()) return fail(source.location, selected.error);
         const auto displacement = relocation_addend_i64(selected.displacement);
         if (selected.deferred || !displacement)
@@ -371,7 +375,7 @@ private:
                                    "' " +
                                    instruction_conflict_reason(
                                        *first_missing_feature,
-                                       subtarget_.cpu()));
+                                       processor().cpu()));
             return nullptr;
         }
         if (arity_matches.empty()) {
@@ -712,7 +716,7 @@ private:
             return hir_.label(current_function_->id, expression);
         const auto address = data::relocatable_address(hir_,
             {current_function_->source_name, current_function_->source_unit},
-            expression, subtarget_, false);
+            expression, processor(), false);
         if (!address || address->kind != data::AddressKind::Label || !address->label)
             return nullptr;
         return &hir_.labels.at(address->label->value);
@@ -1366,7 +1370,7 @@ private:
         if (!initial.evaluated_integer) {
             if (materializer->supports_symbol_relocation && !reads_bound_object(initial))
                 immediate.address = data::relocatable_address(hir_, {lexical.source_name, lexical.source_unit},
-                                                               initial, subtarget_, true);
+                                                               initial, processor(), true);
             if (!immediate.address || (immediate.address->object && hir_.object(*immediate.address->object).is_thread_local)) {
                 diagnostics_.error(initial.location, "$::patch initial value must be a translation-time integer or relocatable address");
                 return std::nullopt;
@@ -2279,7 +2283,7 @@ private:
             }
             value = *parsed;
         }
-        value = floating::convert(value, format, subtarget_.nan_encoding());
+        value = floating::convert(value, format, processor().nan_encoding());
         const auto* bits = acquire_scratch(
             builtin_type(type->builtin == BuiltinType::F32
                              ? BuiltinType::U32 : BuiltinType::U64),
@@ -3232,6 +3236,11 @@ private:
         if (!callee || !callee->definition || !callee->definition->body) {
             naked_call_error(expression, expression.left->text,
                 "ordinary or indirect calls are not permitted in a naked function");
+            return false;
+        }
+        if (!processor().includes(callee->processor(subtarget_))) {
+            diagnostics_.error(expression.location, "incompatible target features for raw_inline call to '" +
+                callee->source_name + "' from '" + current_function_->source_name + "'");
             return false;
         }
         if (expression.arguments.size() != callee->definition->parameters.size()) {

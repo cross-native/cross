@@ -6,6 +6,7 @@
 
 #include "target/abi_lowering.hpp"
 #include "target/target.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -65,11 +66,13 @@ std::string floating_flags(const CompilerOptions& options) {
     return result;
 }
 
-std::string target_features(const CompilerOptions& options) {
+std::string target_features(const CompilerOptions& options, const Subtarget* cpu) {
     std::string result;
     for (const auto& feature : options.target_features) {
         if (!result.empty()) result += ',';
-        result += feature;
+        const auto name = std::string_view(feature).substr(1);
+        result += cpu ? (cpu->has_feature(name) ? '+' : '-') : feature.front();
+        result += name;
     }
     return result;
 }
@@ -461,7 +464,7 @@ public:
             out_ << "...";
         }
         out_ << ") \"no-builtins\" \"target-cpu\"=" << llvm_string(options_.cpu);
-        const auto features = target_features(options_);
+        const auto features = target_features(options_, entity_.target_override);
         if (!features.empty()) {
             out_ << " \"target-features\"=" << llvm_string(features);
         }

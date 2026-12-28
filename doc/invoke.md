@@ -274,6 +274,11 @@ in the order the modifiers appear: `-march=armv8-a+nofp+sve` enables `sve`
 and, again, the `fp` and `simd` that it requires. Explicit `-mFEATURE` and
 `-mno-FEATURE` options override the CPU's features and the modifiers alike.
 
+Use [`target`](language.md#processor-features) on a function to apply
+`-mFEATURE` or `-mno-FEATURE` to its body. `--print-features` lists the
+translation settings. Names marked `target extension` are selectable.
+The ABI, CPU, tuning and object format still come from the command line.
+
 Without `-target` or `-mprofile`, `cc` uses the default target configured at
 build time; `cc --version` prints it. Explicit options override a profile's
 settings, independently of their order. [targets.md](targets.md) describes

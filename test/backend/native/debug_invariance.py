@@ -181,7 +181,7 @@ def main():
                     "middle/partial_inline.x",
                     "target/aarch64/codegen/frame_addresses.x",
                     "middle/loaded_loop_bounds.x", "middle/floating_identities.x", BRANCH_LOOP],
-        "x86_64": ["middle/wide_division_policy.x", "backend/native/debug_info.x",
+        "x86_64": ["target/x86_64/dispatch.x", "middle/wide_division_policy.x", "backend/native/debug_info.x",
                    "language/semantics/bit_intrinsics.x",
                    "backend/native/debug_info_copies.x", "backend/machine/loop_constants.x",
                    "target/x86_64/integer_forms.x", "target/x86_64/phi_homes.x",

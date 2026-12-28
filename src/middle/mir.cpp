@@ -888,6 +888,7 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
             attribute.name != "link_name" &&
             attribute.name != "section" &&
             attribute.name != "raw_inline" &&
+            attribute.name != "target" &&
             attribute.name != "always_inline" &&
             attribute.name != "cold" &&
             attribute.name != "hot" &&
@@ -1374,6 +1375,7 @@ private:
         variadic_copies_.clear();
         current_ = {};
         current_.source = function.id;
+        current_.target_override = function.target_override;
         address_taken_names_.clear();
         collect_address_taken_names(*function.definition->body,
                                     address_taken_names_);
@@ -1575,7 +1577,7 @@ private:
         for (auto& value : current_.values)
             if (value.kind == ValueKind::ConstantInteger) value.object.reset();
         promote_scalar_slots(body, hir_);
-        fold_constants(body, hir_, options_.floating_environment, subtarget_.nan_encoding());
+        fold_constants(body, hir_, options_.floating_environment, current_.processor(subtarget_).nan_encoding());
         fold_constant_branches(body);
         const AccessAnalysis analysis(body, hir_, target_);
         enum class Storage { Frame, Transport, Argument, Constant, LocalStatic, Named, Unknown };
@@ -2131,7 +2133,7 @@ private:
         const auto type = hir_.intern_type(variadic_read_type(read.type));
         if (!scalar_type(hir_, type)) return {};
         const auto value = hir::abi_value_for(hir_, type, target_, abi);
-        const auto plan = classify_variadic_read(abi, state, value, subtarget_.enabled_features());
+        const auto plan = classify_variadic_read(abi, state, value, subtarget_.abi_features());
         if (!plan || !plan->stack || plan->pieces.size() != 1 || plan->cursor_alignment != 1 ||
             plan->stack_alignment > abi.stack_slot_bytes) return {};
         const auto& piece = plan->pieces.front();
@@ -2454,7 +2456,7 @@ private:
             co_return std::nullopt;
         }
         const auto value = hir::abi_value_for(hir_, type, target_, *abi);
-        const auto plan = classify_variadic_read(*abi, *state, value, subtarget_.enabled_features());
+        const auto plan = classify_variadic_read(*abi, *state, value, subtarget_.abi_features());
         if (!plan) {
             diagnostics_.error(location, "variadic state '" + state->canonical_name +
                 "' cannot traverse this argument type under ABI '" + abi->canonical_name + "'");
@@ -4119,7 +4121,7 @@ private:
                 // Runs of equal units, each in a loop unless short.
                 auto units = plan_memory_units(
                     region.size, aligned(source_alignment, region.offset),
-                    aligned(alignment, region.offset), subtarget_, options_);
+                    aligned(alignment, region.offset), current_.processor(subtarget_), options_);
                 if (backwards) std::ranges::reverse(units);
                 for (std::size_t first = 0; first < units.size();) {
                     auto last = first;
@@ -4215,10 +4217,10 @@ private:
         const auto natural = std::max(storage_alignment(hir_, type, target_),
             static_cast<unsigned>(hir::natural_alignment(hir_, type, target_).value_or(1)));
         const auto unit = static_cast<unsigned>(std::min<std::uint64_t>(
-            std::bit_floor(std::max<std::uint64_t>(size, 1)), subtarget_.integer_register_bits() / 8U));
+            std::bit_floor(std::max<std::uint64_t>(size, 1)), current_.processor(subtarget_).integer_register_bits() / 8U));
         return unit > natural &&
-                       subtarget_.memory_access_instructions(options_, {unit, natural, true, false}) != 1 &&
-                       subtarget_.memory_access_instructions(options_, {unit, unit, true, false}) == 1
+                       current_.processor(subtarget_).memory_access_instructions(options_, {unit, natural, true, false}) != 1 &&
+                       current_.processor(subtarget_).memory_access_instructions(options_, {unit, unit, true, false}) == 1
                    ? unit : 1U;
     }
 
@@ -4367,7 +4369,7 @@ private:
             auto aligned = alignment;
             while (aligned > 1 && offset % aligned) aligned /= 2;
             for (auto unit : plan_memory_units(static_cast<std::uint64_t>(last - first),
-                                               std::nullopt, aligned, subtarget_, options_,
+                                               std::nullopt, aligned, current_.processor(subtarget_), options_,
                                                MemoryUnitUse::Initializer)) {
                 unit.offset += offset;
                 units.push_back(unit);
@@ -4469,7 +4471,7 @@ private:
             };
             // With stack-backed addresses, cap straight fills by the same
             // byte budget even when the target can store a wider zero.
-            const auto scalar_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
+            const auto scalar_bytes = std::max(1U, current_.processor(subtarget_).integer_register_bits() / 8U);
             const auto cost = !options_.register_allocation && units[unit].vector
                 ? units[unit].bytes / scalar_bytes : 1U;
             if (last - unit + 1 > limit / cost) {
@@ -6997,7 +6999,7 @@ private:
         const auto operation = compound_operation(spelling, *common, location);
         if (!operation) return std::nullopt;
         if (reverses_bytes(type) || floating_type(hir_, type) ||
-            type_bits(hir_, type) > subtarget_.integer_register_bits() ||
+            type_bits(hir_, type) > current_.processor(subtarget_).integer_register_bits() ||
             !representation_compatible(hir_, type, *common)) {
             // Arithmetic that the target cannot do in a primitive update runs
             // in a CAS loop. The address and RHS are captured once.
@@ -7530,7 +7532,7 @@ private:
     }
 
     bool lock_free_atomic_type(hir::TypeId type) const {
-        return hir::lock_free_atomic_type(hir_, type, target_, subtarget_);
+        return hir::lock_free_atomic_type(hir_, type, target_, current_.processor(subtarget_));
     }
 
     bool valid_failure_order(MemoryOrder success,
@@ -7717,7 +7719,7 @@ private:
         }
         if (operation != AtomicOperation::Exchange &&
             (reverses_bytes(value_type) ||
-             type_bits(hir_, value_type) > subtarget_.integer_register_bits())) {
+             type_bits(hir_, value_type) > current_.processor(subtarget_).integer_register_bits())) {
             const auto binary = operation == AtomicOperation::FetchAdd ? BinaryOperation::Add :
                                 operation == AtomicOperation::FetchSub ? BinaryOperation::Subtract :
                                 operation == AtomicOperation::FetchAnd ? BinaryOperation::BitAnd :
@@ -7859,7 +7861,7 @@ private:
                 }
             }
             if (!matches || !instruction_constraints_hold(*form, immediates)) continue;
-            if (const auto missing = subtarget_.form_conflict(*form)) {
+            if (const auto missing = current_.processor(subtarget_).form_conflict(*form)) {
                 if (!conflict) conflict = missing;
                 continue;
             }
@@ -7877,7 +7879,7 @@ private:
             return selected;
         } else if (conflict) {
             message = prefix + instruction_conflict_reason(*conflict,
-                                                           subtarget_.cpu());
+                                                           current_.processor(subtarget_).cpu());
         } else if (forms.empty()) {
             const auto* unexposed = find_unexposed_instruction(target_, name);
             message = prefix + (unexposed ? unexposed->reason
@@ -8939,7 +8941,7 @@ private:
             if (!names_runtime_cell(initial_expression)) {
                 initial_address = data::relocatable_address(
                     hir_, {caller.source_name, caller.source_unit},
-                    initial_expression, subtarget_, true);
+                    initial_expression, current_.processor(subtarget_), true);
             }
             if (initial_address) {
                 const auto inferred = infer_type(initial_expression);
@@ -8982,7 +8984,7 @@ private:
         const auto source_type = builtin_type(initial_type);
         const auto materializer = find_patch_value_materializer(
             target_, type_name(source_type));
-        if (!materializer || !subtarget_.supports_registry_feature(materializer->feature)) {
+        if (!materializer || !current_.processor(subtarget_).supports_registry_feature(materializer->feature)) {
             diagnostics_.error(
                 expression.arguments.front()->location,
                 "selected target has no contiguous $::patch materializer for " +
@@ -9880,7 +9882,7 @@ private:
         // On a word-only target, compare each distinct high word once.
         // The matching group is then an ordinary narrow switch, which can
         // use a table or stay a ladder. The two words are in value order.
-        if (type_bits(hir_, type) == 64 && subtarget_.selected_integer_bits() == 32 &&
+        if (type_bits(hir_, type) == 64 && current_.processor(subtarget_).selected_integer_bits() == 32 &&
             cases.size() > 1) {
             using Cases = decltype(cases);
             std::vector<std::pair<std::uint32_t, Cases>> groups;
@@ -13493,10 +13495,6 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     // the target can fold memory operands into other instructions.
     const bool record_size = preset_limit && options.risc_cisc_balance <= 50 &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
-    const bool vectors = !subtarget.vector_widths().empty();
-    const bool credit_retirement = speed && vectors && (options.tree_loop_vectorize || options.tree_slp_vectorize);
-    const bool credit_transport = options.tree_sra &&
-        (speed || (record_size && (options.tree_slp_vectorize || !vectors)));
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -13651,7 +13649,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     const auto body_cost = [&](const ManagedFunction& body) {
         // A partial inline body shares the source ID of the full function.
         if (headers && !budget && headers->contains(body.source.value))
-            return estimated_instructions(body, hir_module, subtarget, options);
+            return estimated_instructions(body, hir_module, body.processor(subtarget), options);
         const auto id = body.source.value;
         auto& cost = body_costs[id];
         if (cost) return *cost;
@@ -13661,7 +13659,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         } else {
             auto& blocks = contributions[id];
             if (rank_time) blocks.resize(body.blocks.size());
-            cost = estimated_instructions(body, hir_module, subtarget, options, {}, {}, blocks);
+            cost = estimated_instructions(body, hir_module, body.processor(subtarget), options, {}, {}, blocks);
             if (initial) *initial = cost;
         }
         return *cost;
@@ -13678,7 +13676,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (added) {
             for (const auto& block : body.blocks) {
                 for (const auto id : block.values) {
-                    const auto size = software_float_instructions(body, hir_module, subtarget, body.values[id.value]);
+                    const auto size = software_float_instructions(body, hir_module, body.processor(subtarget), body.values[id.value]);
                     if (size) found->second += size - 1;
                 }
             }
@@ -13692,7 +13690,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         auto& costs = contributions[id];
         if (costs.empty()) {
             costs.resize(body.blocks.size());
-            body_costs[id] = estimated_instructions(body, hir_module, subtarget, options, {}, {}, costs);
+            body_costs[id] = estimated_instructions(body, hir_module, body.processor(subtarget), options, {}, {}, costs);
         }
         auto& visited = frequencies[id];
         visited = block_frequencies(module, body, hir_module, entry_visits);
@@ -13838,6 +13836,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             return std::nullopt;
         };
         if (!callee) return reject("no-body");
+        if (!caller.processor(subtarget).includes(callee->processor(subtarget))) {
+            if (mandatory) state.failures.emplace(call_id.value,
+                "incompatible target features in caller '" + caller_entity.source_name + "'");
+            return reject("target-features");
+        }
         if (has_function_attribute(entity, "noinline")) return reject("noinline");
         if (!mandatory && !options.inline_functions) return reject("disabled");
         if (!mandatory && naked) return reject("naked-caller");
@@ -13873,7 +13876,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 const bool records = (relative || record_size) && record_parameters;
                 if (!records && std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
                 const auto priced = [&] {
-                    return estimated_instructions(*callee, hir_module, subtarget, options, arguments, {}, {}, records);
+                    return estimated_instructions(*callee, hir_module, caller.processor(subtarget), options, arguments, {}, {}, records);
                 };
                 std::vector<std::uint64_t> key{callee->source.value, revisions[callee->source.value]};
                 for (const auto& argument : arguments) {
@@ -13953,6 +13956,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // A full splice can eliminate the record transfers at this call.
         // Compare the folded site cost before any credit for retiring a body
         // elsewhere. A guarded splice keeps the original call as a fallback.
+        const auto& cpu = caller.processor(subtarget);
+        const bool vectors = !cpu.vector_widths().empty();
+        const bool credit_retirement = speed && vectors && (options.tree_loop_vectorize || options.tree_slp_vectorize);
+        const bool credit_transport = options.tree_sra &&
+            (speed || (record_size && (options.tree_slp_vectorize || !vectors)));
         candidate.fits_call = credit_transport && !candidate.guarded && cost <= own &&
             (record_parameters || record_value_type(hir_module, callee->result_type));
         const auto measure = [&] {
@@ -14013,7 +14021,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                     return true;
                 }
                 const bool result = inline_enables_pack(caller, {block_index}, position, *callee,
-                                                        hir_module, subtarget, options);
+                                                        hir_module, cpu, options);
                 if (budget) state.prices.at(call_id.value).packs = result;
                 return result;
             };
@@ -14253,7 +14261,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // pointer may now name just one body.
         if (state.constant_control && !naked) {
             promote_scalar_slots(caller, hir_module);
-            (void)fold_constants(caller, hir_module, options.floating_environment, subtarget.nan_encoding());
+            (void)fold_constants(caller, hir_module, options.floating_environment, caller.processor(subtarget).nan_encoding());
             if (fold_constant_branches(caller) && state.indirect && !binder(caller).empty())
                 binder.clean(caller);
             state.size = static_cast<std::ptrdiff_t>(body_cost(caller));
@@ -14504,8 +14512,8 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
     const auto size_of = [&](const ManagedFunction& body) -> InlineSize {
         auto& size = current_sizes[body.source.value];
         if (!size) {
-            const auto operations = estimated_instructions(body, hir_module, subtarget, options);
-            size = inline_size(body, hir_module, subtarget, operations);
+            const auto operations = estimated_instructions(body, hir_module, body.processor(subtarget), options);
+            size = inline_size(body, hir_module, body.processor(subtarget), operations);
         }
         return *size;
     };
@@ -14576,7 +14584,8 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                 const auto& call = caller.values[caller.blocks[site.value].values[position].value];
                 const auto target = *call.callee;
                 const auto* callee = bodies[target.value];
-                if (!callee || kept[target.value]) continue;
+                if (!callee || kept[target.value] ||
+                    !caller.processor(subtarget).includes(callee->processor(subtarget))) continue;
                 const bool once = calls[target.value] == 1;
                 if (!once && !wrapper_overhead) continue;
                 const auto size = size_of(*callee);
@@ -14610,7 +14619,7 @@ void inline_single_call_functions(ManagedModule& module, hir::Module& hir_module
                         ++local_calls;
                         const auto arguments = known_arguments(caller, other, hir_module);
                         expanded += std::ranges::any_of(arguments, &KnownArgument::constant)
-                            ? estimated_instructions(*callee, hir_module, subtarget, options, arguments)
+                            ? estimated_instructions(*callee, hir_module, caller.processor(subtarget), options, arguments)
                             : body;
                     }
                     if (local_calls != calls[target.value] ||
@@ -31884,7 +31893,7 @@ bool reduce_affine_address_inductions(
                     return (access.element_offset - group.anchor) * width;
                 };
                 for (const auto& carrier : group.accesses) {
-                    if (!costs.address_writeback(options, transfer_bytes(carrier), offset(carrier), step) ||
+                    if (!costs.address_writeback(subtarget, options, transfer_bytes(carrier), offset(carrier), step) ||
                         (carrier.block == loop.header && !tests_update) ||
                         !dominators.dominates(carrier.block, latch) ||
                         forest.innermost_loop(carrier.block) != forest.innermost_loop(loop.header) ||
@@ -41201,8 +41210,9 @@ void inline_guarded_returns(ManagedModule& module, hir::Module& hir, const Subta
             })) continue;
         const auto call = 1 + (transport ? transport(entity) : std::nullopt)
                                   .value_or(body.parameters.size());
-        auto header = guarded_return(body, hir, subtarget, options, call,
-                                     std::max(1U, subtarget.instruction_cost(branch).issue));
+        const auto& cpu = body.processor(subtarget);
+        auto header = guarded_return(body, hir, cpu, options, call,
+                                     std::max(1U, cpu.instruction_cost(branch).issue));
         if (!header) continue;
         if (!sites) sites = count_call_sites(module, hir, data);
         if (!sites->calls[id] || sites->kept[id] ||
@@ -41281,11 +41291,11 @@ void inline_calls(ManagedModule& module, hir::Module& hir_context,
             auto& function = module.functions[index];
             const auto id = function.source.value;
             const auto operations = !prices.empty() && prices[id] ? *prices[id]
-                : estimated_instructions(function, hir_context, subtarget, options);
+                : estimated_instructions(function, hir_context, function.processor(subtarget), options);
             if (options.print_inlining)
                 function.estimated_inline_bytes = operations * subtarget.target().cost_model.inline_instruction_bytes;
             if (options.inline_functions_called_once)
-                original[id] = inline_size(function, hir_context, subtarget, operations);
+                original[id] = inline_size(function, hir_context, function.processor(subtarget), operations);
         });
     }
     // Specialization cleanup has no complete data-reference graph and must
@@ -41352,7 +41362,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         FunctionPassManager promotion(options);
         if (options.register_allocation && options.tree_copy_prop)
             promotion.add(PassId::TailMerging, [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return join_indirect_branches(function, hir_context, subtarget, options)
+                return join_indirect_branches(function, hir_context, function.processor(subtarget), options)
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
         promotion.add(
@@ -41375,18 +41385,20 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (constant_objects && options.whole_program && options.ipa_reference_addressable)
         fold_private_object_reads(module, hir_context, *constant_objects, subtarget.target());
     const auto bind_calls = [&](ManagedFunction& function) {
+        const auto& cpu = function.processor(subtarget);
         return options.tree_ccp && has_indirect_calls(function) &&
-            !bind_known_calls(function, hir_context, subtarget.target(),
+            !bind_known_calls(function, hir_context, cpu.target(),
                               constant_objects ? &*constant_objects : nullptr).empty();
     };
     const auto propagate_constants = [&](ManagedFunction& function) {
+        const auto& cpu = function.processor(subtarget);
         const auto fold = [&] {
             return fold_constants(function, hir_context, options.floating_environment,
-                                  subtarget.nan_encoding());
+                                  cpu.nan_encoding());
         };
         bool changed = fold();
         if (constant_objects && fold_constant_object_reads(
-                                    function, hir_context, *constant_objects, subtarget.target())) {
+                                    function, hir_context, *constant_objects, cpu.target())) {
             (void)fold();
             changed = true;
         }
@@ -41402,6 +41414,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         }
     };
     for (auto& function : module.functions) {
+        const auto& cpu = function.processor(subtarget);
         if (module.settled(function) || !has_memory_intrinsics(function)) continue;
         // Inlining and slot promotion may have exposed a count or a base
         // address. Expand before the memory and loop passes price the result.
@@ -41417,7 +41430,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 counts = sample_block_counts(module, function, hir_context, true);
             }
         }
-        if (expand_memory_intrinsics(function, hir_context, subtarget, options,
+        if (expand_memory_intrinsics(function, hir_context, cpu, options,
                                      MemoryExpansion::Codegen, counts))
             refresh_debug_bindings(function);
     }
@@ -41427,6 +41440,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // pass forwards a record, which the order of their units relies on.
     if (options.tree_sra) {
         for (auto& function : module.functions) {
+            const auto& cpu = function.processor(subtarget);
             if (module.settled(function)) continue;
             // Neither a constant choice nor a record that nothing reads
             // leaves one to join.
@@ -41437,16 +41451,16 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if (options.tree_dce)
                     remove_dead_values(function, hir_context, options.floating_environment);
             }
-            const bool copies = copy_records_by_units(function, hir_context, subtarget, options);
+            const bool copies = copy_records_by_units(function, hir_context, cpu, options);
             refresh_debug_bindings(function);
             if (copies && options.tree_fre) {
-                const auto room = call_register_room(function, hir_context, subtarget, options);
-                (void)forward_memory_values(function, hir_context, subtarget.target(), nullptr,
+                const auto room = call_register_room(function, hir_context, cpu, options);
+                (void)forward_memory_values(function, hir_context, cpu.target(), nullptr,
                                             &room);
                 refresh_debug_bindings(function);
             }
             const bool scalars = recover_scalar_slots(function, hir_context);
-            if (scalarize_local_records(function, hir_context, subtarget) || scalars) {
+            if (scalarize_local_records(function, hir_context, cpu) || scalars) {
                 refresh_debug_bindings(function);
                 promote_scalar_slots(function, hir_context);
                 refresh_debug_bindings(function);
@@ -41455,8 +41469,6 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     }
     const bool native = options.emit == EmitKind::Assembly || options.emit == EmitKind::Object ||
                         options.emit == EmitKind::Link;
-    const auto float_expansion = subtarget.target().software_float_expansion
-        ? subtarget.target().software_float_expansion(subtarget, native) : SoftwareFloatExpansion::None;
     const bool lower_vectors = native && subtarget.target().select_vector &&
         std::ranges::any_of(hir_context.types, [](const auto& type) {
             return type.kind == hir::Type::Kind::Vector && !type.scalable;
@@ -41464,23 +41476,26 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // Integers wider than the target selects become pairs of halves at
     // every level, before the passes that optimize the halves.
     for (auto& function : module.functions) {
+        const auto& cpu = function.processor(subtarget);
         if (module.settled(function)) continue;
-        if (options.tree_ccp && subtarget.selected_integer_bits() < 64) {
+        const auto float_expansion = cpu.target().software_float_expansion
+            ? cpu.target().software_float_expansion(cpu, native) : SoftwareFloatExpansion::None;
+        if (options.tree_ccp && cpu.selected_integer_bits() < 64) {
             FunctionAnalysisManager analyses(function);
-            (void)simplify_relational_ranges(function, hir_context, analyses, subtarget, options,
+            (void)simplify_relational_ranges(function, hir_context, analyses, cpu, options,
                                              RangeOperations::WideDivisions);
         }
         // Preserve reciprocal multiplication before word expansion hides
         // doubleword divisions from scalar strength reduction.
-        if (subtarget.selected_integer_bits() < 64 && options.div_by_constant) {
-            (void)reduce_constant_divisions(function, hir_context, subtarget, options,
-                                             subtarget.selected_integer_bits() + 1);
+        if (cpu.selected_integer_bits() < 64 && options.div_by_constant) {
+            (void)reduce_constant_divisions(function, hir_context, cpu, options,
+                                             cpu.selected_integer_bits() + 1);
             refresh_debug_bindings(function);
         }
-        if (native && subtarget.target().expand_wide_integer_vector_lanes)
-            expand_wide_vector_lanes(function, hir_context, subtarget.target().data_layout.byte_order);
+        if (native && cpu.target().expand_wide_integer_vector_lanes)
+            expand_wide_vector_lanes(function, hir_context, cpu.target().data_layout.byte_order);
         if (lower_vectors)
-            lower_fixed_vectors(function, hir_context, subtarget, options);
+            lower_fixed_vectors(function, hir_context, cpu, options);
         if (float_expansion != SoftwareFloatExpansion::None && (options.tree_ccp || options.tree_pre) &&
             std::ranges::any_of(function.values, [&](const ManagedValue& value) {
                 return value.kind == ValueKind::Binary && floating_type(hir_context, value.type) &&
@@ -41489,10 +41504,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (options.tree_ccp) {
                 (void)propagate_constants(function);
                 fold_floating_identities(function, hir_context, options.floating_environment,
-                                         subtarget.nan_encoding());
+                                         cpu.nan_encoding());
             }
             if (options.tree_pre)
-                distribute_floating_operations(function, module, hir_context, subtarget, options);
+                distribute_floating_operations(function, module, hir_context, cpu, options);
         }
     }
 
@@ -41503,37 +41518,40 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     for (auto& function : module.functions) {
         if (module.settled(function)) continue;
+        const auto& cpu = function.processor(subtarget);
+        const auto float_expansion = cpu.target().software_float_expansion
+            ? cpu.target().software_float_expansion(cpu, native) : SoftwareFloatExpansion::None;
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
-            expand_software_floating(function, hir_context, float_expansion, subtarget, options, diagnostics);
+            expand_software_floating(function, hir_context, float_expansion, cpu, options, diagnostics);
         // Combine whole constants before splitting a wide add into halves and a carry.
         if (options.tree_ccp)
-            fold_constant_additions(function, hir_context, subtarget, options,
-                                     subtarget.selected_integer_bits() + 1);
+            fold_constant_additions(function, hir_context, cpu, options,
+                                     cpu.selected_integer_bits() + 1);
         // Keep wide reductions whole until the loop planner has seen
         // them. After expansion each update would be two phis and a carry.
-        const auto word = subtarget.selected_integer_bits();
+        const auto word = cpu.selected_integer_bits();
         if (native && options.tree_loop_vectorize && options.optimize_for == OptimizationGoal::Speed &&
-            word < 64 && preferred_vector_bits(subtarget, options, false, 64) >= 128 &&
+            word < 64 && preferred_vector_bits(cpu, options, false, 64) >= 128 &&
             std::ranges::any_of(function.values, [&](const auto& v) {
                 return v.kind == ValueKind::Phi && integer_type(hir_context, v.type) &&
                        type_bits(hir_context, v.type) == 64;
             })) {
             auto trial = function;
             if (options.tree_ccp) {
-                (void)fold_constants(trial, hir_context, options.floating_environment, subtarget.nan_encoding());
-                simplify_integer_operations(trial, hir_context, subtarget, options, false);
+                (void)fold_constants(trial, hir_context, options.floating_environment, cpu.nan_encoding());
+                simplify_integer_operations(trial, hir_context, cpu, options, false);
             }
             decide_constant_branches(trial);
             if (options.tree_cfg_cleanup) (void)merge_block_chains(trial);
             if (options.tree_dce) remove_dead_values(trial, hir_context, options.floating_environment);
             FunctionAnalysisManager analyses(trial);
-            if (vectorize_loop_maps(trial, hir_context, subtarget, options,
+            if (vectorize_loop_maps(trial, hir_context, cpu, options,
                                     analyses.loops().canonical_loops(), analyses.uses(), module, true)) {
                 (void)fold_constant_branches(trial);
                 function = std::move(trial);
             }
         }
-        (void)expand_wide_integers(function, hir_context, subtarget, diagnostics, options, software_float);
+        (void)expand_wide_integers(function, hir_context, cpu, diagnostics, options, software_float);
         refresh_debug_bindings(function);
     }
 
@@ -41541,6 +41559,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // helpers and its dead temporaries disappear at every level.
     run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
         auto& function = module.functions[index];
+        const auto& cpu = function.processor(subtarget);
         if (!hir_context.function(function.source).naked) return;
         if (!options.tree_copy_prop) {
             promote_scalar_slots(function, hir_context);
@@ -41549,8 +41568,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         if (!options.tree_ccp) {
             (void)fold_constants(function, hir_context,
                                  options.floating_environment,
-                                 subtarget.nan_encoding());
-            simplify_integer_operations(function, hir_context, subtarget, options, size_goal);
+                                 cpu.nan_encoding());
+            simplify_integer_operations(function, hir_context, cpu, options, size_goal);
         }
         if (!options.tree_dce) {
             eliminate_dead_values(function, hir_context,
@@ -41594,12 +41613,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             byte_pointers.emplace(space, hir_context.pointer_to(byte, space));
     }
     const auto number = [&](ManagedFunction& function) {
-        eliminate_fully_redundant_expressions(function, hir_module, subtarget, options, byte_pointers);
+        const auto& cpu = function.processor(subtarget);
+        eliminate_fully_redundant_expressions(function, hir_module, cpu, options, byte_pointers);
     };
     // Forwarded values can make later operations and tests constant.
     const auto forward_memory = [&](ManagedFunction& function) {
-        const auto room = call_register_room(function, hir_module, subtarget, options);
-        if (!forward_memory_values(function, hir_module, subtarget.target(), group_effects, &room,
+        const auto& cpu = function.processor(subtarget);
+        const auto room = call_register_room(function, hir_module, cpu, options);
+        if (!forward_memory_values(function, hir_module, cpu.target(), group_effects, &room,
                                    &options.floating_environment)) return PassResult::unchanged();
         (void)bind_calls(function);
         return options.tree_ccp && propagate_constants(function) && fold_constant_branches(function)
@@ -41619,7 +41640,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::PromoteScalarSlots,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return promote_call_fields(function, module, hir_module, subtarget, options,
+                const auto& cpu = function.processor(subtarget);
+                return promote_call_fields(function, module, hir_module, cpu, options,
                                            *group_effects, borrowers)
                     ? PassResult::changed_values() : PassResult::unchanged();
             });
@@ -41628,8 +41650,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::DeadStoreElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 eliminate_dead_stores(function);
-                (void)eliminate_overwritten_stores(function, hir_module, subtarget.target(), group_effects);
+                (void)eliminate_overwritten_stores(function, hir_module, cpu.target(), group_effects);
                 return PassResult::changed_values();
             });
     }
@@ -41654,19 +41677,21 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                simplify_integer_operations(function, hir_module, subtarget, options, size_goal);
+                const auto& cpu = function.processor(subtarget);
+                simplify_integer_operations(function, hir_module, cpu, options, size_goal);
                 return PassResult::changed_values();
             });
         pipeline.add(
             PassId::BranchFolding,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 const bool changed = fold_constant_branches(function);
                 if (changed && options.tree_copy_prop) {
                     propagate_trivial_copies(function, hir_module);
                     // Removing an edge makes single-input PHIs constant.
                     (void)fold_constants(function, hir_module,
                                          options.floating_environment,
-                                         subtarget.nan_encoding());
+                                         cpu.nan_encoding());
                 }
                 return changed ? PassResult::changed_cfg()
                                : PassResult::unchanged();
@@ -41676,7 +41701,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::BranchThreading,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool changed = thread_boolean_phi_branches(function, module, hir_module, subtarget, options);
+                const auto& cpu = function.processor(subtarget);
+                const bool changed = thread_boolean_phi_branches(function, module, hir_module, cpu, options);
                 if (changed && options.tree_copy_prop) {
                     propagate_trivial_copies(function, hir_module);
                 }
@@ -41695,8 +41721,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::RedundantExpressionElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 eliminate_fully_redundant_expressions(
-                    function, hir_module, subtarget,
+                    function, hir_module, cpu,
                     options, byte_pointers, options.ipa_pure_const ? &group_effects_table : nullptr);
                 return PassResult::changed_values();
             });
@@ -41712,8 +41739,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // a select between the values would no longer see them.
     if (options.tree_cfg_cleanup) {
         pipeline.add(PassId::ForwardingBlockElimination, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            const auto& cpu = function.processor(subtarget);
             if (!merge_block_chains(function, ChainMerge::Returns)) return PassResult::unchanged();
-            if (options.thread_jumps && fold_decided_branches(function, module, hir_module, subtarget, options)) {
+            if (options.thread_jumps && fold_decided_branches(function, module, hir_module, cpu, options)) {
                 (void)fold_constant_branches(function);
                 if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
                 (void)merge_block_chains(function, ChainMerge::Returns);
@@ -41725,7 +41753,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::ConditionalReplacement,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                if (!replace_conditional_constants(function, hir_module, subtarget, options, false))
+                const auto& cpu = function.processor(subtarget);
+                if (!replace_conditional_constants(function, hir_module, cpu, options, false))
                     return PassResult::unchanged();
                 // The tests that it combined no longer count as readers.
                 if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
@@ -41744,8 +41773,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::IfConversion,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 const bool changed = if_convert_diamonds(
-                    function, module, hir_module, subtarget, options, nullptr,
+                    function, module, hir_module, cpu, options, nullptr,
                     false, price_size_selects);
                 if (changed && options.tree_copy_prop) {
                     propagate_trivial_copies(function, hir_module);
@@ -41766,7 +41796,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::RangeTestCombining,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return combine_tests(function, hir_module, subtarget,
+                const auto& cpu = function.processor(subtarget);
+                return combine_tests(function, hir_module, cpu,
                                      options, CombinedTests::Ranges)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
@@ -41812,7 +41843,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::BranchThreading,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                if (!thread_decided_branches(function, module, hir_module, subtarget, options)) {
+                const auto& cpu = function.processor(subtarget);
+                if (!thread_decided_branches(function, module, hir_module, cpu, options)) {
                     return PassResult::unchanged();
                 }
                 (void)fold_constant_branches(function);
@@ -41823,8 +41855,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_ccp) {
         pipeline.add(PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 if (!simplify_relational_ranges(function, hir_module, analyses,
-                                                subtarget, options)) return PassResult::unchanged();
+                                                cpu, options)) return PassResult::unchanged();
                 if (!fold_constant_branches(function)) return PassResult::changed_values();
                 if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
                 return PassResult::changed_cfg();
@@ -41837,7 +41870,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::ConditionalReplacement,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return replace_conditional_constants(function, hir_module, subtarget, options, true)
+                const auto& cpu = function.processor(subtarget);
+                return replace_conditional_constants(function, hir_module, cpu, options, true)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
@@ -41858,7 +41892,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::LoopCanonicalization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                return canonicalize_loops(function, hir_module, subtarget, options.floating_environment,
+                const auto& cpu = function.processor(subtarget);
+                return canonicalize_loops(function, hir_module, cpu, options.floating_environment,
                                           analyses.loops(), analyses.dominators())
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
@@ -41882,8 +41917,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::DeadStoreElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 eliminate_dead_stores(function);
-                (void)eliminate_overwritten_stores(function, hir_module, subtarget.target(), group_effects);
+                (void)eliminate_overwritten_stores(function, hir_module, cpu.target(), group_effects);
                 return PassResult::changed_values();
             });
     }
@@ -41906,8 +41942,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 const bool cfg = move_loop_invariants(
-                    function, module, hir_module, subtarget, options,
+                    function, module, hir_module, cpu, options,
                     analyses.loops().canonical_loops(), group_effects);
                 if (options.ivopts && options.combine_addresses &&
                     options.optimize_for == OptimizationGoal::Speed) {
@@ -41915,9 +41952,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         const DominatorTree dominators(function);
                         const LoopForest forest(function, dominators);
                         factor_loop_address_bases(
-                            function, hir_module, subtarget, options, forest, dominators);
+                            function, hir_module, cpu, options, forest, dominators);
                     } else {
-                        factor_loop_address_bases(function, hir_module, subtarget, options,
+                        factor_loop_address_bases(function, hir_module, cpu, options,
                                                   analyses.loops(), analyses.dominators());
                     }
                 }
@@ -41938,6 +41975,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.if_conversion && options.optimize_for == OptimizationGoal::Speed &&
         subtarget.target().cost_model.conditional_branch) {
         pipeline.add(PassId::IfConversion, [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+            const auto& cpu = function.processor(subtarget);
             // Threading and CFG cleanup expose diamonds with an additional
             // incoming edge. Revisit the branches immediately above them.
             std::unordered_set<std::uint32_t> owners;
@@ -41968,7 +42006,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     for (const auto owner : arm.predecessors) add_owner(owner);
                 }
             }
-            if (owners.empty() || !if_convert_diamonds(function, module, hir_module, subtarget, options, &owners,
+            if (owners.empty() || !if_convert_diamonds(function, module, hir_module, cpu, options, &owners,
                                                         !options.if_conversion_limit_explicit))
                 return PassResult::unchanged();
             if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
@@ -41979,6 +42017,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::ZeroScan,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 if (size_goal || hir_module.function(function.source).temperature == hir::FunctionTemperature::Cold)
                     return PassResult::unchanged();
                 const auto& loops = analyses.loops().canonical_loops();
@@ -41988,18 +42027,19 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 bool changed = false;
                 for (const auto& loop : loops) {
                     const auto scan = find_zero_scan(function, hir_module, loop, definitions, uses);
-                    if (scan) changed |= widen_zero_scan(function, hir_context, subtarget, options, *scan);
+                    if (scan) changed |= widen_zero_scan(function, hir_context, cpu, options, *scan);
                 }
                 return changed ? PassResult::changed_cfg() : PassResult::unchanged();
             });
         pipeline.add_serial(
             PassId::LoopFill,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 const auto& loops = analyses.loops().canonical_loops();
-                if (loops.empty() || !form_loop_fills(function, hir_context, subtarget, options,
+                if (loops.empty() || !form_loop_fills(function, hir_context, cpu, options,
                                                        loops, analyses.uses()))
                     return PassResult::unchanged();
-                (void)expand_memory_intrinsics(function, hir_context, subtarget, options);
+                (void)expand_memory_intrinsics(function, hir_context, cpu, options);
                 propagate_trivial_copies(function, hir_module);
                 (void)merge_block_chains(function);
                 if (options.tree_ccp) (void)propagate_constants(function);
@@ -42010,8 +42050,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::IfConversion,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 return if_convert_vectorizable_loops(function, module, hir_module,
-                                                     subtarget, options)
+                                                     cpu, options)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
@@ -42020,15 +42061,16 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::MemoryVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 bool outputs = false;
-                const auto vectors = !subtarget.vector_widths().empty();
+                const auto vectors = !cpu.vector_widths().empty();
                 if ((vectors || options.tree_early_exit_vectorize) && options.optimize_for == OptimizationGoal::Speed) {
                     while ((vectors && options.tree_loop_vectorize &&
-                           (vectorize_interleaved_loops(function, hir_context, subtarget, options,
+                           (vectorize_interleaved_loops(function, hir_context, cpu, options,
                                analyses.loops().canonical_loops(), analyses.uses()) ||
-                           vectorize_output_loops(function, hir_context, subtarget, options,
+                           vectorize_output_loops(function, hir_context, cpu, options,
                                analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses()))) ||
-                           vectorize_loop_maps(function, hir_context, subtarget, options,
+                           vectorize_loop_maps(function, hir_context, cpu, options,
                                analyses.loops().canonical_loops(), analyses.uses(), module)) {
                         // A constant count can rule out the scalar remainder.
                         (void)fold_constant_branches(function);
@@ -42036,7 +42078,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         outputs = true;
                     }
                 }
-                return (options.tree_loop_vectorize && vectorize_memory_loops(function, hir_context, subtarget,
+                return (options.tree_loop_vectorize && vectorize_memory_loops(function, hir_context, cpu,
                                                options, analyses.loops().canonical_loops())) || outputs
                     ? PassResult::changed_cfg() : PassResult::unchanged();
             });
@@ -42045,19 +42087,23 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // would hide a loop's trip count. Folding then makes each pass's
     // induction values constant, and the later value numbering and memory
     // forwarding see the accesses at constant offsets.
-    const auto* pack_peels = options.peel_loops && options.peel_limit &&
+    const bool packing = options.peel_loops && options.peel_limit &&
         options.tree_slp_vectorize && options.tree_ccp && options.tree_dce &&
         options.optimize_for == OptimizationGoal::Speed &&
-        options.floating_environment.behavior == floating::ExceptionBehavior::Ignore
-        ? slp_width(subtarget) : nullptr;
+        options.floating_environment.behavior == floating::ExceptionBehavior::Ignore;
+    const auto* width = packing ? slp_width(subtarget) : nullptr;
+    const auto pack_peels = [&](const ManagedFunction& f) {
+        return packing && f.target_override ? slp_width(*f.target_override) : width;
+    };
     const auto growth_entry_threshold =
         (options.peel_loops || options.unroll_loops) && options.optimize_for == OptimizationGoal::Speed
         ? sample_working_set_count(module, 990) : 0;
     const auto peel = [&, pack_peels](ManagedFunction& function, ScalarPeelPhase phase) {
+        const auto& cpu = function.processor(subtarget);
         if (!peel_loops_completely(
-                function, module, hir_module, subtarget, options,
+                function, module, hir_module, cpu, options,
                 constant_objects ? &*constant_objects : nullptr, byte_pointers,
-                pack_peels, phase, growth_entry_threshold)) {
+                pack_peels(function), phase, growth_entry_threshold)) {
             return PassResult::unchanged();
         }
         if (options.tree_ccp) {
@@ -42067,24 +42113,24 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                  round < std::max(1U, options.ccp_rounds); ++round) {
                 bool folded = fold_constants(
                     function, hir_module, options.floating_environment,
-                    subtarget.nan_encoding());
+                    cpu.nan_encoding());
                 if (constant_objects &&
                     fold_constant_object_reads(function, hir_module,
                                                *constant_objects,
-                                               subtarget.target())) {
+                                               cpu.target())) {
                     folded = true;
                 }
                 if (!folded) break;
             }
-            simplify_integer_operations(function, hir_module, subtarget, options, size_goal);
+            simplify_integer_operations(function, hir_module, cpu, options, size_goal);
             (void)fold_constant_branches(function);
         }
         if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
         // The passes form one straight-line chain of blocks.
         (void)merge_block_chains(function);
         if (options.tree_ccp && options.tree_dce && options.optimize_for == OptimizationGoal::Speed &&
-            fold_tested_joins(function, hir_module, subtarget)) {
-            (void)fold_constants(function, hir_module, options.floating_environment, subtarget.nan_encoding());
+            fold_tested_joins(function, hir_module, cpu)) {
+            (void)fold_constants(function, hir_module, options.floating_environment, cpu.nan_encoding());
             (void)fold_constant_branches(function);
         }
         return PassResult::changed_cfg();
@@ -42092,17 +42138,19 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.peel_loops) {
         pipeline.add(PassId::CompleteLoopPeeling,
             [peel, pack_peels](ManagedFunction& function, FunctionAnalysisManager&) {
-                return peel(function, pack_peels ? ScalarPeelPhase::BeforePacking : ScalarPeelPhase::Only);
+                return peel(function, pack_peels(function) ? ScalarPeelPhase::BeforePacking : ScalarPeelPhase::Only);
             });
     }
-    if (pack_peels) {
+    if (packing && (width || std::ranges::any_of(module.functions, pack_peels))) {
         pipeline.add_serial(PassId::PackedLoopPeeling,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
+                if (!pack_peels(function)) return PassResult::unchanged();
                 bool changed = false;
                 for (;;) {
                     const auto& dominators = analyses.dominators();
                     const auto& forest = analyses.loops();
-                    if (!peel_packed_loop(function, hir_context, subtarget, options,
+                    if (!peel_packed_loop(function, hir_context, cpu, options,
                             constant_objects ? &*constant_objects : nullptr,
                             byte_pointers, forest, dominators, native)) break;
                     analyses.invalidate(PreservedAnalyses::none());
@@ -42111,8 +42159,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return changed ? PassResult::changed_cfg() : PassResult::unchanged();
             });
         pipeline.add(PassId::CompleteLoopPeeling,
-            [peel](ManagedFunction& function, FunctionAnalysisManager&) {
-                return peel(function, ScalarPeelPhase::AfterPacking);
+            [peel, pack_peels](ManagedFunction& function, FunctionAnalysisManager&) {
+                return pack_peels(function) ? peel(function, ScalarPeelPhase::AfterPacking) : PassResult::unchanged();
             });
     }
     // Preserve vectorizable reductions before expanding scalar bodies. The
@@ -42123,11 +42171,12 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::LoopUnrolling,
             [&, growth_entry_threshold](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 const auto& forest = analyses.loops();
                 if (!forest.canonical_loops().empty()) {
                     const auto& dominators = analyses.dominators();
                     const auto counts = sample_block_counts(module, function, hir_module);
-                    unroll_loops(function, hir_module, options, subtarget, forest, dominators, counts,
+                    unroll_loops(function, hir_module, options, cpu, forest, dominators, counts,
                                  growth_entry_threshold);
                 }
                 return PassResult::changed_cfg();
@@ -42161,7 +42210,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     pipeline.add(
         PassId::BitOperationLowering,
         [&](ManagedFunction& function, FunctionAnalysisManager&) {
-            return lower_bit_operations(function, hir_module, subtarget)
+            const auto& cpu = function.processor(subtarget);
+            return lower_bit_operations(function, hir_module, cpu)
                 ? PassResult::changed_values()
                 : PassResult::unchanged();
         });
@@ -42173,15 +42223,16 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::DivisionByConstant,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 // Unrolled digits and other constant divisors can acquire a
                 // small dividend only after the loop has been expanded.
                 const bool ranged = options.tree_ccp && simplify_relational_ranges(
-                    function, hir_module, analyses, subtarget, options,
+                    function, hir_module, analyses, cpu, options,
                     RangeOperations::ConstantDivisions);
                 const bool floating =
                     reduce_floating_divisions(function, hir_module);
                 return reduce_constant_divisions(function, hir_module,
-                                                 subtarget, options) ||
+                                                 cpu, options) ||
                                floating || ranged
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
@@ -42193,9 +42244,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::PartialRedundancyElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                bool changed = forward_indexed_phi_loads(function, module, hir_module, subtarget, options);
-                changed |= distribute_floating_operations(function, module, hir_module, subtarget, options);
-                return promote_loop_loads(function, module, hir_module, subtarget, options,
+                const auto& cpu = function.processor(subtarget);
+                bool changed = forward_indexed_phi_loads(function, module, hir_module, cpu, options);
+                changed |= distribute_floating_operations(function, module, hir_module, cpu, options);
+                return promote_loop_loads(function, module, hir_module, cpu, options,
                                           group_effects) || changed
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
@@ -42206,8 +42258,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 return move_loop_invariants(
-                           function, module, hir_module, subtarget, options,
+                           function, module, hir_module, cpu, options,
                            analyses.loops().canonical_loops(), group_effects)
                     ? PassResult::changed_cfg()
                     : PassResult::changed_values();
@@ -42238,7 +42291,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::DeadStoreElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return eliminate_overwritten_stores(function, hir_module, subtarget.target(), group_effects)
+                const auto& cpu = function.processor(subtarget);
+                return eliminate_overwritten_stores(function, hir_module, cpu.target(), group_effects)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -42249,11 +42303,12 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::SlpVectorization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                if (!vectorize_slp(function, hir_context, subtarget, analyses.loops(), options, native)) {
+                const auto& cpu = function.processor(subtarget);
+                if (!vectorize_slp(function, hir_context, cpu, analyses.loops(), options, native)) {
                     return PassResult::unchanged();
                 }
                 if (options.move_loop_invariants &&
-                    move_loop_invariants(function, module, hir_context, subtarget, options,
+                    move_loop_invariants(function, module, hir_context, cpu, options,
                                          analyses.loops().canonical_loops(),
                                          group_effects)) {
                     return PassResult::changed_cfg();
@@ -42265,14 +42320,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::IntegerSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                simplify_integer_operations(function, hir_module, subtarget, options, size_goal);
-                const auto indexed_displacement = subtarget.target().cost_model.indexed_displacement;
-                if (widen_index_additions(function, hir_module, options, subtarget.selected_integer_bits(),
+                const auto& cpu = function.processor(subtarget);
+                simplify_integer_operations(function, hir_module, cpu, options, size_goal);
+                const auto indexed_displacement = cpu.target().cost_model.indexed_displacement;
+                if (widen_index_additions(function, hir_module, options, cpu.selected_integer_bits(),
                                           indexed_displacement && indexed_displacement(1, 1)) &&
                     options.tree_fre) {
                     // The widened operand is often extended already.
                     eliminate_fully_redundant_expressions(
-                        function, hir_module, subtarget,
+                        function, hir_module, cpu,
                         options, byte_pointers);
                 }
                 if (options.tree_copy_prop) {
@@ -42285,8 +42341,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::StraightLineStrengthReduction,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 return reduce_constant_multiplications(
-                           function, hir_module, subtarget, options,
+                           function, hir_module, cpu, options,
                            analyses.loops().canonical_loops(), analyses.uses())
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
@@ -42296,8 +42353,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::RecurrenceRebalancing,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 return rebalance_recurrence_expressions(
-                           function, hir_module, subtarget, options,
+                           function, hir_module, cpu, options,
                            analyses.loops().canonical_loops())
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
@@ -42307,8 +42365,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add_serial(
             PassId::BitwiseValueNarrowing,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 return narrow_bitwise_values(
-                           function, hir_context, subtarget.target())
+                           function, hir_context, cpu.target())
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -42321,8 +42380,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::BitwiseCanonicalization,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager&) {
-                const bool moved = simplify_byte_moves(function, hir_module, subtarget);
-                if (!canonicalize_bitwise_operations(function, hir_module, subtarget) && !moved)
+                const auto& cpu = function.processor(subtarget);
+                const bool moved = simplify_byte_moves(function, hir_module, cpu);
+                if (!canonicalize_bitwise_operations(function, hir_module, cpu) && !moved)
                     return PassResult::unchanged();
                 // What they replaced no longer counts as a reader.
                 if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
@@ -42331,8 +42391,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::BitwiseCanonicalization,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool tests = fold_shifted_mask_tests(function, hir_module, subtarget);
-                return simplify_bit_moves(function, hir_module, subtarget) || tests
+                const auto& cpu = function.processor(subtarget);
+                const bool tests = fold_shifted_mask_tests(function, hir_module, cpu);
+                return simplify_bit_moves(function, hir_module, cpu) || tests
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -42341,7 +42402,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::BitOperationLowering,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return lower_bit_operations(function, hir_module, subtarget)
+                const auto& cpu = function.processor(subtarget);
+                return lower_bit_operations(function, hir_module, cpu)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });
@@ -42376,9 +42438,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::AddressInductionStrengthReduction,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 const auto blocks = function.blocks.size();
                 const bool changed = reduce_affine_address_inductions(
-                    function, hir_module, subtarget, options, analyses.loops(), byte_pointers);
+                    function, hir_module, cpu, options, analyses.loops(), byte_pointers);
                 if (function.blocks.size() != blocks) return PassResult::changed_cfg();
                 return changed ? PassResult::changed_values()
                                : PassResult::unchanged();
@@ -42388,8 +42451,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::UnitInductionExitSelection,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 const auto blocks = function.blocks.size();
-                if (!test_counters_for_equality(function, hir_module, subtarget, options, analyses.loops()))
+                if (!test_counters_for_equality(function, hir_module, cpu, options, analyses.loops()))
                     return PassResult::unchanged();
                 return function.blocks.size() != blocks ? PassResult::changed_cfg() : PassResult::changed_values();
             });
@@ -42397,9 +42461,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::UnitInductionExitSelection,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 return count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
-                           native && options.compare_branch_fusion && subtarget.target().cost_model.cheaper_zero_branch,
+                           native && options.compare_branch_fusion && cpu.target().cost_model.cheaper_zero_branch,
                            options.floating_environment)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
@@ -42411,13 +42476,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::AddressIndexSplitting,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 if (!split_constant_address_indices(function, hir_module,
                                                     options)) {
                     return PassResult::unchanged();
                 }
                 if (options.tree_fre) {
                     eliminate_fully_redundant_expressions(
-                        function, hir_module, subtarget,
+                        function, hir_module, cpu,
                         options, byte_pointers);
                 }
                 // The indices it replaced no longer count as readers.
@@ -42431,14 +42497,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::StraightLineStrengthReduction,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 const bool folded = fold_shifted_index_scales(
-                    function, hir_module, subtarget, options, byte_pointers);
+                    function, hir_module, cpu, options, byte_pointers);
                 const bool expanded = expand_address_scales(
-                    function, hir_module, subtarget, options, byte_pointers);
+                    function, hir_module, cpu, options, byte_pointers);
                 if (!folded && !expanded) return PassResult::unchanged();
                 if (options.tree_fre) {
                     eliminate_fully_redundant_expressions(
-                        function, hir_module, subtarget,
+                        function, hir_module, cpu,
                         options, byte_pointers);
                 }
                 return PassResult::changed_values();
@@ -42450,14 +42517,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::CodeHoisting,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 bool changed = false;
                 for (unsigned round = 0; round < 8; ++round) {
-                    if (!hoist_successor_expressions(function, hir_module, subtarget,
+                    if (!hoist_successor_expressions(function, hir_module, cpu,
                                                      options)) {
                         break;
                     }
                     eliminate_fully_redundant_expressions(
-                        function, hir_module, subtarget, options, byte_pointers);
+                        function, hir_module, cpu, options, byte_pointers);
                     changed = true;
                 }
                 return changed ? PassResult::changed_values() : PassResult::unchanged();
@@ -42471,30 +42539,31 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::LoopRotation,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 bool changed = false;
                 if (options.tree_loop_rotate) {
                     // Every accepted copy serves a surviving exit read. Rebuild
                     // loop information after each change, within the original
                     // block budget just as for guarded rotation.
                     for (auto left = function.blocks.size(); left > 0; --left) {
-                        if (!copy_loaded_loop_test(function, module, hir_module, subtarget, options,
+                        if (!copy_loaded_loop_test(function, module, hir_module, cpu, options,
                                                    byte_pointers, group_effects)) break;
                         changed = true;
                     }
                     const auto price = [&](const NaturalLoop& loop, std::span<const ValueId> guard,
                                            unsigned live_outs, unsigned carried_copies) {
-                        return profitable_loop_rotation(function, module, hir_module, subtarget, options,
+                        return profitable_loop_rotation(function, module, hir_module, cpu, options,
                                                         loop, guard, live_outs, carried_copies);
                     };
                     changed |= rotate_guarded_loops(function, hir_module, size_goal,
                                                     options.floating_environment, false, price);
-                    if (changed) simplify_rotated_loop(function, hir_module, subtarget, options, size_goal);
+                    if (changed) simplify_rotated_loop(function, hir_module, cpu, options, size_goal);
                 }
                 // A test in front of a loop decides others on the way around it.
                 if (options.thread_jumps) {
                     const bool latches = options.thread_jumps_limit &&
-                        thread_loop_latches(function, module, hir_module, subtarget, options);
-                    const bool decided = thread_decided_branches(function, module, hir_module, subtarget, options);
+                        thread_loop_latches(function, module, hir_module, cpu, options);
+                    const bool decided = thread_decided_branches(function, module, hir_module, cpu, options);
                     if (decided) (void)fold_constant_branches(function);
                     if (latches || decided) {
                         if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
@@ -42515,7 +42584,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if (options.move_loop_invariants) {
                     const DominatorTree dominators(function);
                     const LoopForest forest(function, dominators);
-                    (void)move_loop_invariants(function, module, hir_module, subtarget, options,
+                    (void)move_loop_invariants(function, module, hir_module, cpu, options,
                                                forest.canonical_loops(), group_effects);
                 }
                 return PassResult::changed_cfg();
@@ -42527,9 +42596,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::LoopInvariantMotion,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 const bool promoted = promote_loop_stores(module, function, hir_module,
-                                                          subtarget, options, group_effects);
-                const bool sunk = sink_loop_stores(function, hir_module, subtarget.target(),
+                                                          cpu, options, group_effects);
+                const bool sunk = sink_loop_stores(function, hir_module, cpu.target(),
                                                   options);
                 return promoted || sunk ? PassResult::changed_cfg()
                                         : PassResult::unchanged();
@@ -42539,7 +42609,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::FloatingSimplification,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const auto encoding = subtarget.nan_encoding();
+                const auto& cpu = function.processor(subtarget);
+                const auto encoding = cpu.nan_encoding();
                 if (options.tree_ccp) {
                     (void)fold_floating_signs(function, hir_module);
                     fold_floating_identities(function, hir_module, options.floating_environment, encoding);
@@ -42564,7 +42635,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // The remaining load diamonds can now share a selected address.
     if (options.tree_sink && (if_conversion || size_goal)) {
         pipeline.add(PassId::CodeSinking, [&](ManagedFunction& function, FunctionAnalysisManager&) {
-            return sink_load_choices(function, module, hir_module, subtarget, options, if_conversion,
+            const auto& cpu = function.processor(subtarget);
+            return sink_load_choices(function, module, hir_module, cpu, options, if_conversion,
                                      price_size_selects) ? PassResult::changed_cfg() : PassResult::unchanged();
         });
     }
@@ -42573,7 +42645,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::CodeSinking,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return sink_partially_dead_stores(function, hir_module, subtarget, options,
+                const auto& cpu = function.processor(subtarget);
+                return sink_partially_dead_stores(function, hir_module, cpu, options,
                                                   group_effects)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
@@ -42581,7 +42654,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::CodeSinking,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return sink_code(function, hir_module, subtarget.target(),
+                const auto& cpu = function.processor(subtarget);
+                return sink_code(function, hir_module, cpu.target(),
                                  options.floating_environment, group_effects)
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
@@ -42616,8 +42690,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.thread_jumps && options.tree_dce && !size_goal) {
         pipeline.add(PassId::BranchThreading,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
                 bool changed = false;
-                while (thread_boolean_phi_branch_once(function, module, hir_module, subtarget,
+                while (thread_boolean_phi_branch_once(function, module, hir_module, cpu,
                                                       options, /*move_phis=*/true)) {
                     changed = true;
                     if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
@@ -42633,24 +42708,25 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // constants or test bits of one word. Only now does nothing dead hide it.
     pipeline.add(PassId::BranchFolding,
         [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            const auto& cpu = function.processor(subtarget);
             bool changed = false;
             if (options.thread_jumps && options.tree_copy_prop &&
-                thread_boolean_phi_branches(function, module, hir_module, subtarget, options)) {
+                thread_boolean_phi_branches(function, module, hir_module, cpu, options)) {
                 propagate_trivial_copies(function, hir_module);
                 (void)fold_constant_branches(function);
                 changed = true;
             }
-            if (options.tree_ccp) changed |= replace_conditional_constants(function, hir_module, subtarget, options, false);
+            if (options.tree_ccp) changed |= replace_conditional_constants(function, hir_module, cpu, options, false);
             if (options.tree_reassoc)
-                changed |= combine_tests(function, hir_module, subtarget, options, CombinedTests::LateRanges);
+                changed |= combine_tests(function, hir_module, cpu, options, CombinedTests::LateRanges);
             if (if_conversion && options.tree_reassoc)
-                changed |= combine_tests(function, hir_module, subtarget, options, CombinedTests::Bits);
+                changed |= combine_tests(function, hir_module, cpu, options, CombinedTests::Bits);
             if (!changed) return PassResult::unchanged();
             if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
             if (options.tree_ccp) (void)propagate_constants(function);
             if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
             if (options.tree_cfg_cleanup) (void)eliminate_forwarding_blocks(function);
-            if (options.tree_sink && sink_code(function, hir_module, subtarget.target(),
+            if (options.tree_sink && sink_code(function, hir_module, cpu.target(),
                                                options.floating_environment, group_effects) && options.tree_dce)
                 eliminate_dead_values(function, hir_module, options.floating_environment);
             return PassResult::changed_cfg();
@@ -42670,8 +42746,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_loop_distribute_patterns && options.optimize_for == OptimizationGoal::Speed &&
         (native || options.emit == EmitKind::LlvmTextDebug)) {
         pipeline.add(PassId::ShiftCount, [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+            const auto& cpu = function.processor(subtarget);
             const auto& loops = analyses.loops().canonical_loops();
-            if (loops.empty() || !fold_shift_counts(function, hir_module, subtarget, loops, analyses.uses()))
+            if (loops.empty() || !fold_shift_counts(function, hir_module, cpu, loops, analyses.uses()))
                 return PassResult::unchanged();
             eliminate_unreachable_blocks(function);
             eliminate_dead_values(function, hir_module, options.floating_environment);
@@ -42683,7 +42760,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (native && options.compare_branch_fusion) {
         pipeline.add(PassId::BranchFolding,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
-                const bool repeated = repeat_comparisons(function, hir_module, subtarget.target(),
+                const auto& cpu = function.processor(subtarget);
+                const bool repeated = repeat_comparisons(function, hir_module, cpu.target(),
                                                          options.floating_environment, analyses);
                 if (repeated) {
                     if (options.tree_dce)
@@ -42702,14 +42780,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     const auto& input = function.values[v.operands.front().value];
                     return input.kind == ValueKind::Phi ||
                            (input.kind == ValueKind::Cast && input.cast == CastOperation::Truncate);
-                }) || !simplify_demanded_bits(function, hir_module, &subtarget)) return PassResult::unchanged();
+                }) || !simplify_demanded_bits(function, hir_module, &function.processor(subtarget))) return PassResult::unchanged();
             eliminate_dead_values(function, hir_module, options.floating_environment);
             return PassResult::changed_values();
         });
     }
     if (native && options.peephole2) {
         pipeline.add(PassId::ShiftCount, [&](ManagedFunction& function, FunctionAnalysisManager&) {
-            if (!simplify_shift_counts(function, hir_module, subtarget)) return PassResult::unchanged();
+            const auto& cpu = function.processor(subtarget);
+            if (!simplify_shift_counts(function, hir_module, cpu)) return PassResult::unchanged();
             if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
             return PassResult::changed_values();
         });
@@ -42725,10 +42804,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
 
     if (native && options.store_merging) {
         for (auto& function : module.functions) {
+            const auto& cpu = function.processor(subtarget);
             if (module.settled(function)) continue;
-            const bool loads = options.tree_dce && merge_loads(function, hir_context, subtarget, options);
+            const bool loads = options.tree_dce && merge_loads(function, hir_context, cpu, options);
             if (loads) eliminate_dead_values(function, hir_context, options.floating_environment);
-            const bool stores = merge_stores(function, hir_context, subtarget, options);
+            const bool stores = merge_stores(function, hir_context, cpu, options);
             if (stores && options.tree_dce)
                 eliminate_dead_values(function, hir_context, options.floating_environment);
             if (loads || stores) refresh_debug_bindings(function);
@@ -42740,17 +42820,23 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (native && size_goal && options.tree_slp_vectorize && module.allow_constant_store_packs &&
         subtarget.target().cost_model.constant_store_pack_saving) {
         for (auto& function : module.functions) {
-            if (!vectorize_constant_stores_for_size(function, hir_context, subtarget, options)) continue;
+            const auto& cpu = function.processor(subtarget);
+            if (!vectorize_constant_stores_for_size(function, hir_context, cpu, options)) continue;
             module.has_constant_store_packs = true;
             if (options.tree_dce)
                 eliminate_dead_values(function, hir_context, options.floating_environment);
             refresh_debug_bindings(function);
         }
     }
-    if (preferred_vector_bits(subtarget, options, false, 8) >= 64) {
+    const bool byte_vectors = preferred_vector_bits(subtarget, options, false, 8) >= 64;
+    const auto packs_bytes = [&](const ManagedFunction& f) {
+        return f.target_override ? preferred_vector_bits(*f.target_override, options, false, 8) >= 64 : byte_vectors;
+    };
+    if (byte_vectors || std::ranges::any_of(module.functions, packs_bytes)) {
         run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
             auto& function = module.functions[index];
-            if (keep_packed_byte_division(function, hir_context, subtarget)) refresh_debug_bindings(function);
+            if (packs_bytes(function) && keep_packed_byte_division(function, hir_context, function.processor(subtarget)))
+                refresh_debug_bindings(function);
         });
     }
     if (!options.tree_dce)
@@ -42890,7 +42976,7 @@ bool specialize_surviving_calls(ManagedModule& module,
             if (kind == ValueKind::ConstantInteger) arguments[param].integer = UInt128{low, high};
         }
         std::vector<std::optional<std::size_t>> blocks(body.blocks.size());
-        variant.size = 1 + estimated_instructions(body, hir_module, subtarget, options,
+        variant.size = 1 + estimated_instructions(body, hir_module, body.processor(subtarget), options,
                                                   arguments, {}, blocks);
         if (variant.size > price.remaining || variant.size > remaining) continue;
         if (price.visits.empty())

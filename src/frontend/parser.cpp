@@ -2502,11 +2502,13 @@ EvaluationTask<std::vector<Attribute>> Parser::parse_attributes_impl_async(bool 
                         // sequence. Its core shape does not depend on macro
                         // output; retain it without deferring the entire owner.
                         if (!parsing_public_fragment_) (co_await expand_inline_macro_fragments_async());
+                        if (attribute.name == "target" && depth == 1 && argument.empty())
+                            attribute.argument_locations.push_back((co_await current_async()).location);
                         if ((co_await current_async()).is("(") ) { ++depth; argument += (co_await current_async()).text; ++index_; continue; }
                         if ((co_await current_async()).is(")")) {
                             --depth;
                             if (depth == 0) {
-                                if (!argument.empty() || attribute.name == "effects" || attribute.name == "expand")
+                                if (!argument.empty() || attribute.name == "target" || attribute.name == "effects" || attribute.name == "expand")
                                     attribute.arguments.push_back(argument);
                                 ++index_;
                                 break;
@@ -5802,7 +5804,7 @@ void Parser::apply_region_attributes(std::vector<Attribute>& attributes, const R
         const bool global = target.linkage == Linkage::Global;
         switch (target.subject) {
         case RegionSubject::Function:
-            if (among({"abi", "clobber", "stack_cleanup", "always_inline", "noinline", "hot",
+            if (among({"target", "abi", "clobber", "stack_cleanup", "always_inline", "noinline", "hot",
                        "cold", "noreturn", "returns_twice", "interrupt", "naked", "raw_inline",
                        "runtime_only", "no_stack_protector", "no_sanitize", "section",
                        "link_name", "check", "expand", "effects", "maybe_unused"})) return true;

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -79,6 +80,8 @@ struct SubtargetTable {
     std::string_view architecture;
     std::vector<SubtargetFeature> features;
     std::vector<ScheduleParameter> schedule_parameters{};
+    // A change of instruction set in either direction requires a call.
+    std::string_view instruction_state{};
 };
 
 class Subtarget {
@@ -91,6 +94,11 @@ public:
     [[nodiscard]] std::string_view cpu() const { return cpu_; }
     [[nodiscard]] std::string_view tune() const { return tune_; }
     [[nodiscard]] bool has_feature(TargetFeatureId feature) const;
+    [[nodiscard]] bool includes(const Subtarget& callee) const;
+    [[nodiscard]] const Subtarget& translation() const { return translation_ ? *translation_ : *this; }
+    [[nodiscard]] const std::vector<std::string>& abi_features() const {
+        return translation().enabled_features();
+    }
 
     template <typename TargetFeature>
         requires std::is_enum_v<TargetFeature>
@@ -183,6 +191,8 @@ public:
 
 private:
     Subtarget() = default;
+    friend class FunctionTargets;
+    const Subtarget* translation_{};
     // The summed -mtune latencies of an instruction path, or no value when
     // it is empty or the -march CPU lacks one of its instructions.
     [[nodiscard]] std::optional<unsigned> path_latency(
@@ -242,7 +252,27 @@ struct CpuSelection {
 // lowering. It runs after model/profile/common option resolution.
 bool normalize_subtarget_options(const TargetInfo& target,
                                  CompilerOptions& options,
-                                 Diagnostics& diagnostics);
+                                 Diagnostics& diagnostics,
+                                 const CompilerOptions* inherited = nullptr);
+
+bool function_target_options(CompilerOptions& options, const CompilerOptions& base,
+                             std::span<const std::string> features, Diagnostics& diagnostics,
+                             std::size_t& index);
+
+class FunctionTargets {
+public:
+    const Subtarget* resolve(const Subtarget& base, const CompilerOptions& options,
+                             std::span<const std::string> features, Diagnostics& diagnostics,
+                             std::size_t& index);
+private:
+    struct Selection {
+        const Subtarget* base;
+        std::vector<std::string> names;
+        const Subtarget* processor;
+    };
+    std::vector<Selection> selections_;
+    std::vector<std::unique_ptr<Subtarget>> processors_;
+};
 
 [[nodiscard]] std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
                                                           const CompilerOptions& options,

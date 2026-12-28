@@ -129,6 +129,12 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 
 The defaults are those of the `arm7tdmi`. A CPU enables the features it has.
 
+Use `[[target("thumb")]]` for a Thumb function and `[[target("no-thumb")]]`
+for A32. For example, with `-mprofile=gba` put
+`[[section(".iwram"), target("no-thumb")]]` on a fast loop's function.
+The other functions stay in Thumb state. M-profile CPUs require Thumb.
+On ARMv7-A, `[[target("neon")]]` permits Advanced SIMD in just that body.
+
 Without `-midiv`, speed optimization aligns a word divisor with the
 dividend and tests only possible quotient bits. Other goals use a compact
 32-step loop. Both forms compute quotient and remainder without a call.

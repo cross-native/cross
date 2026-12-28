@@ -217,6 +217,10 @@ only the ISA level of the selected CPU.
 
 ## x86-64 assembly
 
+`.arch .FEATURE` and `.arch .noFEATURE` enable and disable one extension.
+The compiler writes each changed feature explicitly, including prerequisites,
+and restores the original settings after the function.
+
 On x86-64, the default is 64-bit AT&T syntax. Source operands precede the
 destination, registers take `%`, immediates take `$`, and memory uses
 `disp(base,index,scale)`. The suffixes `b`, `w`, `l`, and `q` select the

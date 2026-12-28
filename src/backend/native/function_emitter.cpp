@@ -45,16 +45,18 @@ FunctionEmitter::FunctionEmitter(const hir::Module& module, const Subtarget& sub
 
 mir::ManagedAssembly FunctionEmitter::run(const machine::Module& module) {
     mir::ManagedAssembly result;
-    for (const auto& function : module.functions) {
-        out_.str({});
-        out_.clear();
-        if (!emit_function(function)) continue;
-        result.functions.push_back(
-            {function.source, out_.str(),
-             {function.frame.program ? function.frame.program->stack_size + function.frame.program->body_alignment -
-                                       function.frame.program->entry_alignment : 0U, function.frame.dynamic_stack}});
-    }
+    for (const auto& function : module.functions) append(result, function);
     return result;
+}
+
+void FunctionEmitter::append(mir::ManagedAssembly& result, const machine::Function& function) {
+    out_.str({});
+    out_.clear();
+    if (!emit_function(function)) return;
+    result.functions.push_back(
+        {function.source, out_.str(),
+         {function.frame.program ? function.frame.program->stack_size + function.frame.program->body_alignment -
+                                   function.frame.program->entry_alignment : 0U, function.frame.dynamic_stack}});
 }
 
 std::uint32_t FunctionEmitter::physical(const Register& value) {

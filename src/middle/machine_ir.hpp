@@ -731,6 +731,7 @@ struct JumpTable {
 }
 
 struct Function {
+    const Subtarget* target_override{};
     hir::FunctionId source;
     std::optional<mir::BlockId> source_entry;
     SourceLocation location;

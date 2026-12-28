@@ -665,9 +665,9 @@ std::optional<ReturnAssignment> classify_function_result(
     const auto classified = entity.variadic
         ? classify_variadic_signature(
               *abi, arguments, results, entity.parameters.size(),
-              subtarget.enabled_features())
+              subtarget.abi_features())
         : classify_signature(
-              *abi, arguments, results, subtarget.enabled_features());
+              *abi, arguments, results, subtarget.abi_features());
     if (!classified || classified.layout.results.size() != 1) {
         return std::nullopt;
     }
@@ -7603,6 +7603,9 @@ public:
           diagnostics_(diagnostics) {}
 
     machine::Module run(const mir::ManagedFunction* only) {
+        if (only && only->target_override && only->target_override != &subtarget_)
+            return MachineLowerer(managed_, hir_, manual_plans_, dynamic_plans_,
+                                  *only->target_override, options_, diagnostics_).run(only);
         if (only) {
             machine::Module result;
             if (auto body = lower_function(*only)) result.functions.push_back(std::move(*body));
@@ -7613,11 +7616,11 @@ public:
         native::run_function_jobs(lowered.size(), jobs, diagnostics_,
             [&](std::size_t index, Diagnostics& local) {
                 const auto& function = managed_.functions[index];
-                if (&local == &diagnostics_) {
+                if (&local == &diagnostics_ && !function.target_override) {
                     lowered[index] = lower_function(function);
                 } else {
                     MachineLowerer worker(managed_, hir_, manual_plans_, dynamic_plans_,
-                                          subtarget_, options_, local);
+                                          function.processor(subtarget_), options_, local);
                     lowered[index] = worker.lower_function(function);
                 }
             });
@@ -26407,9 +26410,9 @@ private:
         auto classified = callee->variadic
             ? classify_variadic_signature(*abi, arguments, results,
                                           callee->parameters.size(),
-                                          subtarget_.enabled_features())
+                                          subtarget_.abi_features())
             : classify_signature(*abi, arguments, results,
-                                 subtarget_.enabled_features());
+                                 subtarget_.abi_features());
         if (!classified) {
             if (diagnose) {
                 diagnostics_.error(
@@ -26892,9 +26895,9 @@ private:
         const auto classified = signature.variadic
             ? classify_variadic_signature(
                   *abi, arguments, results, signature.parameters.size(),
-                  subtarget_.enabled_features())
+                  subtarget_.abi_features())
             : classify_signature(*abi, arguments, results,
-                                 subtarget_.enabled_features());
+                                 subtarget_.abi_features());
         if (classified) return true;
         const auto index = classified.error_value;
         std::string value = "the result";
@@ -27027,6 +27030,7 @@ private:
             return std::nullopt;
         }
         current_.source = source.source;
+        current_.target_override = source.target_override;
         current_.source_entry = source.entry;
         current_.location = source.location;
         current_.symbol = entity.link_symbol;
@@ -27454,8 +27458,8 @@ std::optional<SignatureLayout> stable_function_layout(
         results.push_back(abi_value_for(module, entity.result_type, *abi));
     auto layout = entity.variadic
         ? classify_variadic_signature(*abi, arguments, results, entity.parameters.size(),
-                                      subtarget.enabled_features())
-        : classify_signature(*abi, arguments, results, subtarget.enabled_features());
+                                      subtarget.abi_features())
+        : classify_signature(*abi, arguments, results, subtarget.abi_features());
     if (!layout) return std::nullopt;
     return std::move(layout.layout);
 }
@@ -27496,7 +27500,7 @@ std::optional<SignatureLayout> record_call_layout(const hir::Module& hir_module,
         results.push_back(abi_value_for(hir_module, callee->result_type, *abi));
     return classify_abi_layout(*abi, values, results,
         callee->variadic ? std::optional<std::size_t>(callee->parameters.size()) : std::nullopt,
-        subtarget.enabled_features());
+        subtarget.abi_features());
 }
 
 bool record_argument_in_memory(const hir::Module& hir_module, const Subtarget& subtarget,
@@ -28020,7 +28024,7 @@ std::string_view tail_call_failure(
                 ? std::optional<std::size_t>(
                       entity.parameters.size())
                 : std::nullopt,
-            subtarget.enabled_features());
+            subtarget.abi_features());
     };
     const auto caller_stable = stable_function_layout(module, caller, subtarget);
     const auto callee_stable = stable_signature(callee);
@@ -28189,7 +28193,7 @@ public:
                     Diagnostics& diagnostics,
                     native::DebugInfo* debug = nullptr)
         : module_(module), hir_(hir_module), manual_plans_(manual_plans),
-          dynamic_plans_(dynamic_plans), subtarget_(subtarget),
+          dynamic_plans_(dynamic_plans), base_(subtarget),
           options_(options),
           diagnostics_(diagnostics),
           format_(subtarget.object_format()),
@@ -28223,6 +28227,7 @@ public:
                 instruction.opcode == Opcode::IntrinsicNoop;
         };
         for (auto& function : module_.functions) {
+            active_ = function.target_override;
             if (!native::may_partition(function, hir_.function(function.source))) continue;
             policy.stays = [&](machine::BlockId block) {
                 return std::ranges::any_of(function.labels, [&](const auto& label) {
@@ -28235,6 +28240,7 @@ public:
 
     void prepare_frames() {
         for (auto& function : module_.functions) {
+            active_ = function.target_override;
             const auto& entity = hir_.function(function.source);
             prepare_frame(function);
             // A pushed save gets its offset only when the pushes are ordered.
@@ -28319,6 +28325,7 @@ public:
 
     void select_block_instructions() {
         for (auto& function : module_.functions) {
+            active_ = function.target_override;
             index_storage(function);
             plan_fused_integer_address_adds(function);
             plan_speculative_vector_advances(function);
@@ -28329,7 +28336,7 @@ public:
             if (options_.machine_combine && options_.compare_select_fusion &&
                 options_.optimize_for == OptimizationGoal::Speed)
                 fold_carry_addresses(function);
-            if (options_.machine_combine && subtarget_.has_feature(Feature::Movbe))
+            if (options_.machine_combine && processor().has_feature(Feature::Movbe))
                 fold_byte_reversing_accesses(function);
             select_vector_literals(function);
             if (options_.peephole2) reuse_edge_register_copies(function);
@@ -28494,7 +28501,7 @@ public:
             return std::nullopt;
         };
         const native::DispatchPolicy policy{Opcode::LayoutJump, Opcode::LayoutJumpIndirect, 1, price};
-        for (const auto site : native::dispatch_copies(function, subtarget_, options_, policy)) {
+        for (const auto site : native::dispatch_copies(function, processor(), options_, policy)) {
             auto& code = function.blocks[site.source.value].instructions;
             code[code.size() - 2].opcode = Opcode::LayoutDispatch;
         }
@@ -28502,6 +28509,7 @@ public:
 
     void prepare_control() {
         for (auto& function : module_.functions) {
+            active_ = function.target_override;
             index_storage(function);
             const auto align = aligned_loop_headers(function);
             const bool wide = uses_wide_vectors(function);
@@ -28644,6 +28652,7 @@ public:
             return result;
         }
         for (auto& function : module_.functions) {
+            active_ = function.target_override;
             next_label_ = 0;
             const auto& entity = hir_.function(function.source);
             const bool split = !entity.section && native::own_section(entity, options_);
@@ -28812,7 +28821,7 @@ private:
 
     std::int64_t variadic_home_reservation(const hir::Function& entity) const {
         if (entity.variadic_bindings.empty()) return 0;
-        const auto layout = stable_function_layout(hir_, entity, subtarget_);
+        const auto layout = stable_function_layout(hir_, entity, processor());
         return x86_64::variadic_home_reservation(entity, *abi_model(entity.abi), layout->call);
     }
 
@@ -28915,7 +28924,7 @@ private:
                         return slot.saved_register && slot.saved_register->id == reg.id;
                     }) || boundary_may_clobber(hir_, dynamic_plans_, function.source,
                                                *canonical_storage_view({reg.id})) ||
-                    register_reserved(subtarget_.target(), options_, *abi_model(function.abi), name))
+                    register_reserved(processor().target(), options_, *abi_model(function.abi), name))
                     continue;
                 pushed_saves.push_back(add_save(reg, 0, "call alignment"));
                 break;
@@ -29470,7 +29479,7 @@ private:
             dynamic && dynamic->result) {
             result = *dynamic->result;
         } else {
-            result = classify_function_result(hir_, entity, subtarget_);
+            result = classify_function_result(hir_, entity, processor());
         }
         return !(result && *result && result->indirect);
     }
@@ -29855,7 +29864,7 @@ private:
                     (index + 1 < block.instructions.size() && offsets.contains(&block.instructions[index + 1])))
                     continue;
                 const auto first = code.size();
-                SimdSelection selection(function, subtarget_, options_, homes, operation, code);
+                SimdSelection selection(function, processor(), options_, homes, operation, code);
                 const bool dword_sum = options_.peephole2 &&
                     options_.optimize_for == OptimizationGoal::Speed &&
                     bounded_dword_sum(operation, bounds);
@@ -29931,7 +29940,7 @@ private:
                 if (op.kind == machine::InstructionKind::ImplicitDef) continue;
                 if (op.opcode == Opcode::Patch) {
                     const bool first = op.patch && selected_patch_cells_.insert(op.patch->identity).second;
-                    SimdSelection(function, subtarget_, options_, homes, op, code).patch_cell(first, diagnostics_);
+                    SimdSelection(function, processor(), options_, homes, op, code).patch_cell(first, diagnostics_);
                     continue;
                 }
                 const auto* symbol = op.operands.empty() ? nullptr
@@ -29939,7 +29948,7 @@ private:
                 const auto kind = symbol ? select_symbol_address(*symbol, op.opcode == Opcode::PrepareCall)
                                          : SymbolAddress::Rip;
                 const auto count = code.size();
-                if (!SimdSelection(function, subtarget_, options_, homes, op, code, &next_local_label)
+                if (!SimdSelection(function, processor(), options_, homes, op, code, &next_local_label)
                         .storage_access(kind, symbol, elf_large_pic_model(), next_anchor, diagnostics_)) {
                     code.push_back(std::move(op));
                 } else if (symbol && !safe_assembly_text(symbol->name)) {
@@ -30036,8 +30045,8 @@ private:
                              : (wide ? Instruction::Addq : Instruction::Addl);
         if (compare.opcode != Opcode::SimdCmpl && compare.opcode != Opcode::SimdCmpq) return false;
         const auto cmp = compare.opcode == Opcode::SimdCmpq ? Instruction::Cmpq : Instruction::Cmpl;
-        const auto cost = [&](Instruction insn) { return subtarget_.instruction_cost(insn); };
-        if (!subtarget_.has_instruction(lea) || cost(lea).latency > cost(alu).latency + cost(cmp).latency ||
+        const auto cost = [&](Instruction insn) { return processor().instruction_cost(insn); };
+        if (!processor().has_instruction(lea) || cost(lea).latency > cost(alu).latency + cost(cmp).latency ||
             cost(lea).issue >= cost(alu).issue + cost(cmp).issue) return false;
         base.mode = machine::i64;
         if (const auto* imm = std::get_if<machine::ImmediateOperand>(&op.operands[0])) {
@@ -30311,7 +30320,7 @@ private:
                          zero_extended_dwords.contains(input.id));
                 }
                 const auto first = code.size();
-                if (!SimdSelection(function, subtarget_, options_, homes, op, code)
+                if (!SimdSelection(function, processor(), options_, homes, op, code)
                         .residual_scalar(proven, !absolute_data_model(), diagnostics_))
                     code.push_back(std::move(op));
                 else debug_result(function, op, std::span(code).subspan(first));
@@ -30758,7 +30767,7 @@ private:
                 if (op.opcode == Opcode::IntrinsicNoop && std::ranges::all_of(op.defs, same)) continue;
                 auto named = op;
                 if (readers.size() == limit ||
-                    !name_base_symbol(function, named, *base, *symbol, absolute_indexed_address(subtarget_, options_)))
+                    !name_base_symbol(function, named, *base, *symbol, absolute_indexed_address(processor(), options_)))
                     return 0;
                 // Folding a symbol into a store saves a byte but makes
                 // every exit storing a different address end differently.
@@ -31181,8 +31190,8 @@ private:
         const auto add = wide ? I::Addq : I::Addl;
         const auto lea = wide ? I::Leaq : I::Leal;
         if (!optimizing_for_size(options_) &&
-            (subtarget_.latency(add) > subtarget_.latency(lea) ||
-             subtarget_.instruction_cost(add).issue > subtarget_.instruction_cost(lea).issue)) return;
+            (processor().latency(add) > processor().latency(lea) ||
+             processor().instruction_cost(add).issue > processor().instruction_cost(lea).issue)) return;
         auto other = base.id == dest.id ? index : base;
         other.mode = dest.mode;
         op.opcode = wide ? O::SimdAddq : O::SimdAddl;
@@ -31276,7 +31285,7 @@ private:
             !std::ranges::all_of(op.defs, [&](auto def) { return same_storage(function, to->value, def); }) ||
             (wide && stack_move_bytes(function, op) == 2) ||
             !boundary_may_clobber(hir_, dynamic_plans_, function.source, *canonical_storage_view({src->storage_id})) ||
-            register_reserved(subtarget_.target(), options_, *abi_model(function.abi), src->storage_name))
+            register_reserved(processor().target(), options_, *abi_model(function.abi), src->storage_name))
             return;
         op.opcode = wide ? Opcode::ScalarXchgq : Opcode::ScalarXchgl;
         op.clobbers.push_back(machine::Register::physical_register({src->storage_id}, machine::i64));
@@ -31406,10 +31415,10 @@ private:
         const auto move = wide ? I::Movq : I::Movl;
         const auto shift = op.opcode == SimdSelection::alu_form(O::Shl, bits);
         const auto alu = shift ? (wide ? I::Shlq : I::Shll) : (wide ? I::Addq : I::Addl);
-        if (!subtarget_.has_instruction(lea) || (!optimizing_for_size(options_) &&
-            (subtarget_.latency(lea) > subtarget_.latency(alu) + subtarget_.latency(move) ||
-             subtarget_.instruction_cost(lea).issue >= subtarget_.instruction_cost(alu).issue +
-                                                      subtarget_.instruction_cost(move).issue))) return false;
+        if (!processor().has_instruction(lea) || (!optimizing_for_size(options_) &&
+            (processor().latency(lea) > processor().latency(alu) + processor().latency(move) ||
+             processor().instruction_cost(lea).issue >= processor().instruction_cost(alu).issue +
+                                                      processor().instruction_cost(move).issue))) return false;
         const auto* literal = std::get_if<machine::ImmediateOperand>(&op.operands.front());
         from.mode = machine::i64;
         if (shift) {
@@ -31880,9 +31889,9 @@ private:
     // SBB r,r gives -1 for the lower offset and 0 for the higher one.
     void fold_carry_addresses(machine::Function& function) const {
         if (!function.labels.empty()) return;
-        const bool use_index = subtarget_.has_instruction(Instruction::Sbbq) &&
-            subtarget_.latency(Instruction::Sbbq) <= subtarget_.latency(Instruction::Addq) +
-                subtarget_.latency(Instruction::Cmovneq);
+        const bool use_index = processor().has_instruction(Instruction::Sbbq) &&
+            processor().latency(Instruction::Sbbq) <= processor().latency(Instruction::Addq) +
+                processor().latency(Instruction::Cmovneq);
         const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
         std::optional<native::MachineLiveness> live;
         for (auto& block : function.blocks) {
@@ -31949,7 +31958,7 @@ private:
             } else if (select.uses[1] != tied) continue;
             if (!std::in_range<std::int32_t>(high) || high <= address->offset) continue;
             const auto scale = static_cast<std::uint64_t>(high - address->offset);
-            if (!subtarget_.target().cost_model.indexed_displacement(scale, high)) continue;
+            if (!processor().target().cost_model.indexed_displacement(scale, high)) continue;
 
             if (!live) live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
             const auto& out = live->blocks[live->index(block.id)].out;
@@ -31999,7 +32008,7 @@ private:
             code.reserve(block.instructions.size());
             for (auto& op : block.instructions) {
                 if (op.opcode == Opcode::Vconstant) {
-                    SimdSelection(function, subtarget_, options_, homes, op, code).vector_literal();
+                    SimdSelection(function, processor(), options_, homes, op, code).vector_literal();
                 } else {
                     code.push_back(std::move(op));
                 }
@@ -32045,7 +32054,7 @@ private:
                 else exit->instructions.insert(exit->instructions.begin(), std::move(restore));
             }
 
-            SimdSelection selection(function, subtarget_, options_, homes, branch, prefix);
+            SimdSelection selection(function, processor(), options_, homes, branch, prefix);
             auto selected = Opcode::FlagsNe;
             if (predicate.empty()) selection.zero_test();
             else selected = selection.predicate(std::move(advance));
@@ -32067,7 +32076,7 @@ private:
     }
 
     void emit_jump_tables(const machine::Function& function, bool in_code) {
-        const auto form = jump_table_form(subtarget_, options_);
+        const auto form = jump_table_form(processor(), options_);
         if (!emitted_tables_.empty()) output_ << (form == JumpTableForm::Qword ? ".p2align 3\n" : ".p2align 2\n");
         for (const auto index : emitted_tables_) {
             const auto label = jump_table_label(function, index);
@@ -32284,7 +32293,7 @@ private:
     }
 
     bool automatic_interface_uses_stack(const hir::Function& entity) const {
-        const auto signature = stable_function_layout(hir_, entity, subtarget_);
+        const auto signature = stable_function_layout(hir_, entity, processor());
         if (!signature) return true;
         const auto piece_uses_stack = [](const ValuePiece& piece) {
             return piece.location.kind == LocationKind::Stack;
@@ -32643,7 +32652,7 @@ private:
             diagnostics_.error(pending_location_,
                                "this operation needs instruction '" +
                                    std::string(opcode) + "', which CPU '" +
-                                   std::string(subtarget_.cpu()) +
+                                   std::string(processor().cpu()) +
                                    "' does not have");
         }
         if (debug_) debug_->row(output_, pending_location_, pending_site_);
@@ -32705,7 +32714,7 @@ private:
     // for, the destination's previous value.
     std::string vector_move_opcode(unsigned width) const {
         if (width == 512) return "vmovdqu64";
-        if (width == 256 || subtarget_.has_feature(Feature::Avx)) return "vmovdqu";
+        if (width == 256 || processor().has_feature(Feature::Avx)) return "vmovdqu";
         return short_vector_moves() ? "movups" : "movdqu";
     }
 
@@ -32715,7 +32724,7 @@ private:
             instruction("vpxord", "%" + std::string(reg_name) + ", %" +
                                       std::string(reg_name) + ", %" +
                                       std::string(reg_name));
-        } else if (subtarget_.has_feature(Feature::Avx)) {
+        } else if (processor().has_feature(Feature::Avx)) {
             instruction("vxorps", "%" + std::string(reg_name) + ", %" +
                                       std::string(reg_name) + ", %" +
                                       std::string(reg_name));
@@ -33226,7 +33235,7 @@ private:
         }
         if (value.opcode == Opcode::IndexedAddress) {
             return value.operands.size() == 4 ||
-                scaled_by_lea(std::get<machine::ImmediateOperand>(value.operands[2]).value, options_, subtarget_);
+                scaled_by_lea(std::get<machine::ImmediateOperand>(value.operands[2]).value, options_, processor());
         }
         if (value.opcode == Opcode::GlobalAddress) {
             // The other forms add the thread pointer or the GOT's address.
@@ -33586,7 +33595,7 @@ private:
         };
         const bool vector = copy.phi == Opcode::Vphi;
         const auto bytes = representation_bytes(copy.mode);
-        const auto limit = vector ? memory_vector_width(subtarget_, {machine::RegisterKind::Virtual, 0, copy.mode}) / 8U : 16U;
+        const auto limit = vector ? memory_vector_width(processor(), {machine::RegisterKind::Virtual, 0, copy.mode}) / 8U : 16U;
         for (unsigned offset = 0; offset < bytes;) {
             const auto size = std::min(limit, std::bit_floor(bytes - offset));
             const machine::IntegerMode width{static_cast<std::uint16_t>(size * 8)};
@@ -33653,15 +33662,15 @@ private:
                 return source && source->value.id == id;
             });
         };
-        const unsigned simd_width = subtarget_.has_feature(Feature::Avx512f) ? 512
-                                  : subtarget_.has_feature(Feature::Avx) ? 256 : 128;
+        const unsigned simd_width = processor().has_feature(Feature::Avx512f) ? 512
+                                  : processor().has_feature(Feature::Avx) ? 256 : 128;
         const auto choose = [&](bool simd, const RegisterView* preferred, const native::LiveSet& occupied, bool borrow) -> const RegisterView* {
             const auto available = [&](const RegisterView* reg) {
                 if (!reg || occupied.contains(reg->storage_id) || (simd ? reg->register_class != RegisterClass::simd || reg->storage_id >= 32
                                   : reg->register_class != RegisterClass::integer) ||
                     reg->storage_name == "rsp" || reg->storage_name == "rbp" ||
                     function.frame.cfa_anchor_register == machine::PhysicalRegisterId{reg->storage_id} ||
-                    register_reserved(subtarget_.target(), options_, *abi_model(function.abi), reg->storage_name) ||
+                    register_reserved(processor().target(), options_, *abi_model(function.abi), reg->storage_name) ||
                     std::ranges::any_of(function.stack_slots, [&](const auto& slot) {
                         return slot.hard_register && machine_register_view(*slot.hard_register)->storage_id == reg->storage_id;
                     })) return false;
@@ -33892,7 +33901,7 @@ private:
     }
 
     bool uses_wide_vectors(const machine::Function& function) const {
-        if (!subtarget_.has_feature(Feature::Avx)) return false;
+        if (!processor().has_feature(Feature::Avx)) return false;
         for (std::size_t id = 0; id < function.virtual_register_classes.size(); ++id)
             if (function.virtual_register_classes[id] == machine::VirtualRegisterClass::Vector &&
                 function.virtual_registers[id].bits > 128)
@@ -34474,7 +34483,7 @@ private:
                 };
                 for (auto& target : table.entries) target = edge_target(target);
                 if (table.bounded) table.fallback = edge_target(table.fallback);
-                SimdSelection(function, subtarget_, options_, homes, transfer, code)
+                SimdSelection(function, processor(), options_, homes, transfer, code)
                     .layout_dispatch(table, static_cast<std::uint32_t>(*index));
             } else {
                 auto& indirect = code.emplace_back(layout_step(transfer, Opcode::LayoutJumpIndirect));
@@ -35404,7 +35413,7 @@ private:
         if (!hir_.function(function.source).naked) {
             for (const auto name : {"rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
                                     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4"}) {
-                if (register_reserved(subtarget_.target(), options_, *abi_model(function.abi), name))
+                if (register_reserved(processor().target(), options_, *abi_model(function.abi), name))
                     requested_staging_.insert(find_register_view(name)->storage_id);
             }
         }
@@ -35415,12 +35424,12 @@ private:
                 return std::nullopt;
             };
             audit_reserved_ = native::build_register_file(
-                subtarget_.target(), options_, *abi_model(function.abi), identity).reserved;
+                processor().target(), options_, *abi_model(function.abi), identity).reserved;
         }
         check_vector_encoding_ = false;
         unsavable_vector_views_.fill(false);
-        const auto available = subtarget_.has_feature(Feature::Avx512f) ? 512U
-                             : subtarget_.has_feature(Feature::Avx) ? 256U : 128U;
+        const auto available = processor().has_feature(Feature::Avx512f) ? 512U
+                             : processor().has_feature(Feature::Avx) ? 256U : 128U;
         const auto& ranges = dynamic_plans_.preserved_ranges(hir_, function.source);
         if (!function.frame.elide_incoming_saves) {
             for (unsigned storage = 16; storage < 48; ++storage) {
@@ -35496,7 +35505,7 @@ private:
         } else if (optimizing_for_size(options_)) {
             alignment_power = 0;
         } else if (const auto preferred =
-                       subtarget_.function_alignment()) {
+                       processor().function_alignment()) {
             // The -mtune CPU's alignment for speed.
             alignment_power =
                 static_cast<unsigned>(std::countr_zero(*preferred));
@@ -35549,7 +35558,7 @@ private:
             debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
                 if (const auto* plan = dynamic_plans_.find(callee.id)) return plan->call;
                 if (manual_plans_.find(callee.id)) return {};
-                auto layout = stable_function_layout(hir_, callee, subtarget_);
+                auto layout = stable_function_layout(hir_, callee, processor());
                 if (!layout) return {};
                 return std::move(layout->call);
             }, [](const std::string& name) -> std::optional<unsigned> {
@@ -35691,7 +35700,9 @@ private:
     const hir::Module& hir_;
     const ManualAbiPlans& manual_plans_;
     const DynamicAbiPlans& dynamic_plans_;
-    const Subtarget& subtarget_;
+    const Subtarget& base_;
+    const Subtarget* active_{};
+    const Subtarget& processor() const { return active_ ? *active_ : base_; }
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     ObjectFormat format_;

@@ -939,6 +939,7 @@ class ArmAssembler final : public assembler::Target {
 public:
     explicit ArmAssembler(const Subtarget& st) : target_(st.target()) {
         thumb_ = has_thumb_ = st.has_feature("thumb");
+        require_micro_ = st.has_feature("v6-m");
         for (auto& feature : target_.subtargets->features)
             if (st.has_feature(feature.name)) features_.emplace(feature.name);
     }
@@ -994,6 +995,7 @@ public:
                                                           const assembler::Section*) const override;
 
 private:
+    bool require_micro_{};
     bool micro() const { return features_.contains("v6-m"); }
     bool thumb2() const { return features_.contains("v6t2") || features_.contains("v7-m"); }
     bool available(const ModelInstruction& form) const {
@@ -1490,10 +1492,13 @@ void ArmAssembler::attributes() {
     if (features_.contains("idiv")) tags_[44] = 2;
     if (features_.contains("sec")) tags_[68] |= 1;
     if (features_.contains("virt")) tags_[68] |= 2;
-    if (features_.contains("neon")) tags_[12] = features_.contains("neon-vfpv4") ? 2 : 1;
+    if (features_.contains("neon")) tags_[12] = std::max(tags_[12], features_.contains("neon-vfpv4") ? 2U : 1U);
     if (features_.contains("neon-fp16")) tags_[36] = 1;
-    if (features_.contains("vfpv3")) tags_[10] = features_.contains("neon-vfpv4") ? 5 : 3;
-    else if (features_.contains("vfpv3-d16")) tags_[10] = 4;
+    if (features_.contains("vfpv3")) {
+        if (tags_[10] != 5) tags_[10] = features_.contains("neon-vfpv4") ? 5 : 3;
+    } else if (features_.contains("vfpv3-d16")) {
+        if (tags_[10] < 3) tags_[10] = 4;
+    }
     else if (features_.contains("vfpv2"))
         tags_[10] = std::max(tags_[10], 2U);
 }
@@ -1574,7 +1579,7 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
         options.cpu = rest;
         options.tune = "generic";
         if (!normalize_subtarget_options(target_, options, as.diagnostics())) return true;
-        if (micro() && !resolved_target_feature(options, "v6-m")) {
+        if (require_micro_ && !resolved_target_feature(options, "v6-m")) {
             as.error(statement.location, "cannot leave M-profile");
             return true;
         }
@@ -1610,10 +1615,11 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
             as.error(statement.location, "unknown ARM FPU");
     } else if (name == ".arch_extension") {
         if (features_.contains("v7-m") && rest == "idiv") return true;
-        if ((rest == "idiv" || rest == "mp" || rest == "sec" || rest == "virt") && features_.contains("v7-a"))
+        if (((rest == "idiv" || rest == "mp" || rest == "virt") && features_.contains("v7-a")) ||
+            (rest == "sec" && features_.contains("v6k")))
             features_.insert(rest);
-        else if (rest == "noidiv" && !micro())
-            features_.erase("idiv");
+        else if ((rest == "noidiv" || rest == "nomp" || rest == "nosec" || rest == "novirt") && !micro())
+            features_.erase(rest.substr(2));
         else
             as.error(statement.location, "unsupported ARM architecture extension");
     } else if (name == ".eabi_attribute") {

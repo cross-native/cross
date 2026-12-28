@@ -28,6 +28,7 @@ std::unique_ptr<Expr> copy_expression(const Expr& source);
 // inspection. Attribute spellings are contextual and therefore omit "$::".
 std::span<const std::string_view> core_attribute_names();
 bool is_known_attribute(std::string_view name);
+bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right);
 // Expansion declarations use ordinary source attribute constraints before
 // registration, including when the expansion is never invoked.
 bool validate_expansion_function_declaration(const FunctionDecl& function,

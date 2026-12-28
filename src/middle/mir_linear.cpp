@@ -1034,14 +1034,22 @@ void lower_crc_loops(ManagedModule& module, hir::Module& hir, NativeTables& tabl
                      const Subtarget& subtarget, const CompilerOptions& options) {
     Recurrences recurrences(hir, tables, subtarget, options);
     for (auto& function : module.functions)
-        if (!module.settled(function)) recurrences.loops(function);
+        if (!module.settled(function)) {
+            if (function.target_override)
+                Recurrences(hir, tables, *function.target_override, options).loops(function);
+            else recurrences.loops(function);
+        }
 }
 
 void lower_linear_recurrences(ManagedModule& module, hir::Module& hir, NativeTables& tables,
                               const Subtarget& subtarget, const CompilerOptions& options) {
     if (!options.optimize_crc || options.optimize_for != OptimizationGoal::Speed) return;
     Recurrences recurrences(hir, tables, subtarget, options);
-    for (auto& function : module.functions) recurrences.run(function);
+    for (auto& function : module.functions) {
+        if (function.target_override)
+            Recurrences(hir, tables, *function.target_override, options).run(function);
+        else recurrences.run(function);
+    }
 }
 
 } // namespace cross::mir

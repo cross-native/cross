@@ -1,0 +1,148 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check per-function switches against the command line and across calls."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+cc, assembler, arch = sys.argv[1:]
+root = Path(__file__).resolve().parents[2]
+triple, feature = {
+    "x86_64": ("x86_64-unknown-linux-gnu", "avx2"),
+    "arm": ("arm-none-eabi", "thumb"),
+}[arch]
+target = ["-target", triple]
+
+
+def run(*args, fail=False):
+    p = subprocess.run(args, text=True, capture_output=True, timeout=30)
+    assert bool(p.returncode) == fail, (args, p.stderr)
+    return p.stderr if fail else p.stdout
+
+
+def compile_x(text, *options, fail=False):
+    Path("input.x").write_text(text)
+    return run(cc, *target, "-O2", *options, "input.x", fail=fail)
+
+
+def reject(text, message, *opts):
+    err = compile_x(text, "-S", "-o", "bad.s", *opts, fail=True)
+    assert err.count("error:") == 1 and message in err and "input.x:" in err, err
+    return err
+
+
+def assemble(text, *opts):
+    compile_x(text, "-S", "-o", "test.s", *opts)
+    run(assembler, *target, *[o for o in opts if o.startswith("-m")], "test.s", "-o", "round.o")
+    compile_x(text, "-c", "-o", "test.o", *opts)
+    assert Path("round.o").read_bytes() == Path("test.o").read_bytes()
+    return Path("test.s").read_text()
+
+
+attr = f'[[target("{feature}")]]'
+bad = f'[[target("{feature}", "unknown-cpu-option")]] global void bad() {{}}'
+assert f':1:{bad.index(chr(34) + "unknown") + 1}: error:' in reject(bad, "unknown-cpu-option")
+reject("[[target(42)]] void f();", "feature strings")
+reject("[[target()]] void f();", "feature strings")
+reject(f"{attr} global u32 invalid;", "only on a function")
+reject(f"u32 f(); {attr} u32 f() {{ return 0; }}", "conflicting target")
+reject(f'{attr} [[always_inline]] static u32 inner(u32 a) {{ return a+1; }}\n'
+       'global u32 outer(u32 a) { return inner(a); }', "caller 'outer'")
+source = f"""
+#if !$::has_attribute("target")
+#error missing attribute
+#endif
+namespace Math {{
+    {attr} [[noinline]] static T twice<T>(T n) {{
+#if !$::has_feature($::feature::{feature})
+#error missing local feature
+#endif
+        return n + n;
+    }}
+}}
+{attr} global u32 special(u32 x);
+global u32 special(u32 x) {attr} {{ return Math::twice(x); }}
+#if $::has_feature($::feature::{feature})
+#error leaked feature
+#endif
+global u32 base(u32 x) {{ return special(x); }}
+"""
+assemble(source, "-j2")
+
+if arch == "x86_64":
+    asm = assemble("""
+[[always_inline]] static u32 bump(u32 n) { return n+1; }
+[[target("avx2", "no-fma")]] global u32 advanced(u32 n) {
+    $::static_assert($::has_feature($::feature::avx), "avx");
+    return bump(n) + $::has_feature($::feature::fma);
+}
+global u32 caller(u32 n) { return advanced(n); }
+""", "-g")
+    assert "bump:" not in asm and re.search(r'(call|jmp)\w*\s+advanced', asm)
+    asm = assemble("""
+[[target("no-avx")]] global f64 legacy(f64 a, f64 b) { return a+b; }
+global f64 modern(f64 a, f64 b) { return a+b; }
+""", "-mavx2")
+    assert re.search(r'\saddsd\s', asm) and "vaddsd" in asm
+    reject('typedef u32 vec [[vector_size(32)]]; [[target("no-avx")]] global vec f(vec x) { return x; }',
+           "ABI register", "-mavx", "-mabi=sysv_abi")
+    # VEX writes clear the upper lanes, even in a private helper called
+    # only from a baseline body. Its caller must see those clobbers.
+    assemble("""
+typedef u32 v [[vector_size(32)]];
+[[target("avx2"), noinline]] static void step(v *p, v *x, v *y) { *p = *x + *y; }
+[[abi("sysv_abi")]] global void call(v *p, v *x, v *y) { step(p, x, y); }
+""", "-fcheck-machine-writes")
+    dispatch = (root / "target/x86_64/dispatch.x").read_text()
+    reject(dispatch.replace('target("xsave"), ', ""), "requires feature 'xsave'")
+    asm = assemble(dispatch, "-fcheck-machine-writes")
+    assert "cpuid" in asm and "xgetbv" in asm and "%ymm" in asm and "%zmm" in asm
+else:
+    asm = assemble("""
+typedef u32 v4 [[vector_size(16)]];
+[[target("neon")]] global void packed(v4 *x, v4 *y) { *x = *x + *y; }
+global void scalar(v4 *x, v4 *y) { *x = *x + *y; }
+""", "-march=armv7-a")
+    assert ".fpu neon" in asm and asm.count("vadd.i32") == 1
+    compile_x("""
+[[target("neon")]] global f32 ping(f32 a, f32 b, u32 n) {
+    while (n--) { f32 t = a; a = b; b = t; }
+    return a;
+}
+""", "-march=armv7-a", "-mthumb", "-mabi=aapcs_vfp", "-mvfpv3-d16", "-c", "-o", "ping.o",
+              *(f"-ffixed-s{i}" for i in range(2, 32)))
+    reject('[[target("no-thumb")]] global void f() {}', "cannot be disabled", "-march=cortex-m0")
+
+
+def extensions(*opts):
+    listing = run(cc, *target, *opts, "--print-features")
+    return dict(re.findall(r'^\$::feature::(\S+) target extension \[(\w+)\]', listing, re.M))
+
+
+# Toggle every switch, including features that imply other features. Check
+# the resulting feature set in the preprocessor and compare machine code.
+for name, state in extensions().items():
+    opts = []
+    if arch == "arm":
+        if name in ("vfp-abi", "idiv", "mp", "sec", "virt"):
+            opts = ["-march=armv7-a"]
+        if name in ("v7-m", "v7e-m"):
+            opts = ["-mthumb"]
+        if name in ("fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"):
+            opts = ["-march=cortex-m7"]
+    if opts:
+        state = extensions(*opts)[name]
+    setting = ("no-" if state == "enabled" else "") + name
+    switch = "-m" + setting
+    expected = extensions(*opts, switch)
+    checks = "".join(f"#if $::has_feature($::feature::{k}) != {int(v == 'enabled')}\n"
+                     f"#error {k}\n#endif\n" for k, v in expected.items())
+    body = "global u32 test(u32 a, u32 b) {\n" + checks + "return a*23 + (b >> 7) + $::popcount(a); }\n"
+    code = []
+    for prefix, flags in [("", [*opts, switch]), (f'[[target("{setting}")]] ', opts)]:
+        compile_x(prefix + body, *flags, "-S", "-o", "feature.s")
+        text = Path("feature.s").read_text().split("test:\n", 1)[1]
+        code.append(text.split(".size", 1)[0])
+    assert code[0] == code[1], setting
+    run(assembler, *target, *opts, "feature.s", "-o", "feature.o")

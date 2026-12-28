@@ -13,6 +13,7 @@
 #include <array>
 #include <bit>
 #include <charconv>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -455,6 +456,14 @@ private:
 
     Model model_;
     const Subtarget& subtarget_;
+    std::map<std::string_view, bool> extensions_;
+    bool has_feature(std::string_view name) const {
+        if (!extensions_.empty()) {
+            const auto found = extensions_.find(name);
+            if (found != extensions_.end()) return found->second;
+        }
+        return subtarget_.has_feature(name);
+    }
     const InstructionTable* instructions_;
     std::unique_ptr<AssemblyLookups> lookups_;
     std::uint8_t mode_{64};
@@ -1376,21 +1385,21 @@ const enc::Form* X86Target::match(Assembler& as, Instruction& instruction,
             }
             if (!ok) continue;
             if (((form.apx != Apx::None || has_egpr || instruction.force_rex2) &&
-                 (mode_ != 64 || !subtarget_.has_feature("apx-f"))) ||
-                !subtarget_.supports_registry_feature(form.required_feature)) {
+                 (mode_ != 64 || !has_feature("apx-f"))) ||
+                (!baseline_registry_feature(&subtarget_.target(), form.required_feature) && !has_feature(form.required_feature))) {
                 unavailable = true;
                 continue;
             }
             if (!model->features.empty() || !model->x86->requires_features.empty() || !model->excludes.empty()) {
                 const auto enabled = [&](std::string_view feature) {
-                    if (subtarget_.has_feature(feature)) return true;
+                    if (has_feature(feature)) return true;
                     // AVX10.1 includes these AVX-512 families at every vector length.
                     constexpr std::string_view avx10_1[] = {
                         "avx512f", "avx512vl", "avx512dq", "avx512cd", "avx512bw", "avx512vbmi",
                         "avx512ifma", "avx512vnni", "avx512bf16", "avx512vpopcntdq", "avx512vbmi2",
                         "avx512bitalg", "avx512fp16",
                     };
-                    return model->shipped && subtarget_.has_feature("avx10.1") &&
+                    return model->shipped && has_feature("avx10.1") &&
                            std::ranges::find(avx10_1, feature) != std::end(avx10_1);
                 };
                 if ((!model->features.empty() && std::ranges::none_of(model->features, enabled)) ||
@@ -2666,6 +2675,22 @@ void X86Target::emit_unwind_info(Assembler& as, UnwindFrame& frame) {
 
 bool X86Target::directive(Assembler& as, Statement& statement) {
     const auto name = lower(statement.name);
+    if (name == ".arch") {
+        auto& at = statement.operands;
+        at.skip_space();
+        auto spelling = lower(at.rest());
+        while (!spelling.empty() && std::isspace(static_cast<unsigned char>(spelling.back()))) spelling.pop_back();
+        std::string_view feature = spelling;
+        const bool extension = feature.starts_with('.');
+        if (extension) feature.remove_prefix(1);
+        const bool enable = !feature.starts_with("no");
+        if (!enable) feature.remove_prefix(2);
+        const auto id = subtarget_.feature_id(feature);
+        if (!extension || !id || !subtarget_table_for(subtarget_.target())->features[id->value].selectable)
+            as.error(statement.location, "unknown x86-64 architecture extension '" + spelling + "'");
+        else extensions_[subtarget_.feature_name(*id)] = enable;
+        return true;
+    }
     if (name.starts_with(".seh_")) return seh_directive(as, name, statement);
     if (name == ".code64" || name == ".code32" || name == ".code16") {
         if (!statement.operands.at_end()) as.error(statement.operands.location(), "unexpected text after code mode");

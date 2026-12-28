@@ -24,6 +24,7 @@
 
 namespace cross {
 class Subtarget;
+class FunctionTargets;
 namespace native { struct JumpTableCosts; }
 namespace sample {
 struct Profile;
@@ -593,6 +594,10 @@ using InterfaceRegisters = std::optional<std::vector<std::string_view>> (*)(
     const ManagedFunction&, const hir::Module&, const Subtarget&, const CompilerOptions&);
 
 struct ManagedFunction {
+    const Subtarget* target_override{};
+    [[nodiscard]] const Subtarget& processor(const Subtarget& base) const {
+        return target_override ? *target_override : base;
+    }
     // Target ABI service for pressure queries, retained by function copies.
     InterfaceRegisters interface_registers{};
     // Immutable entry and direct-call bounds during scalar optimization.
@@ -663,6 +668,7 @@ struct ManagedModule {
     [[nodiscard]] bool settled(const ManagedFunction& function) const {
         return !unsettled.empty() && !unsettled[static_cast<std::size_t>(&function - functions.data())];
     }
+    FunctionTargets* function_targets{}; // Interns processors for generated routines.
     FitCache* fit_cache{}; // Borrowed from the driver for size observations.
     bool allow_constant_store_packs{};
     bool has_constant_store_packs{};

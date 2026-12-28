@@ -112,7 +112,7 @@ private:
                             std::optional<OpenInvocation>* open = nullptr,
                             std::vector<ExpandedOrigin>* origins = nullptr,
                             std::span<const TextRun> runs = {}, std::size_t text_offset = 0) const;
-    std::string evaluate_query(std::string_view name,
+    std::string evaluate_query(const CompilerOptions& options, std::string_view name,
                                const std::vector<std::string>& arguments,
                                std::optional<SourceLocation> origin) const;
 

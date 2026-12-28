@@ -53,7 +53,7 @@ std::span<const std::string_view> core_attribute_names() {
         "musttail", "naked", "no_sanitize", "no_stack_protector", "noinit",
         "noinline", "noreturn", "operator", "packed", "raw_inline",
         "retain", "returns_twice", "runtime_only", "scalable_vector",
-        "section", "stack_cleanup", "storage", "syntax_expander", "thread_local", "tls_model",
+        "section", "stack_cleanup", "storage", "syntax_expander", "target", "thread_local", "tls_model",
         "underlying", "unlikely", "used", "variadic", "vector_size", "visibility",
         "weak", "weakref",
     };
@@ -91,6 +91,12 @@ std::optional<MemoryEffects> declared_effects(std::span<const std::string> claus
 bool is_known_attribute(std::string_view name) {
     const auto names = core_attribute_names();
     return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right) {
+    return left.name == right.name && left.fresh == right.fresh &&
+        ((left.linkage != Linkage::Static && right.linkage != Linkage::Static) ||
+         left.source_unit == right.source_unit);
 }
 
 namespace {
@@ -206,12 +212,6 @@ std::string literal_diagnostic(const Expr& node, std::string_view reason) {
     if (last == text.npos || last + 1 == text.size()) return std::string(reason);
     return std::string(reason) + ": unsupported suffix '" + std::string(text.substr(last + 1)) +
         (floating ? "', use f32, f64, f80, f128 or fptr" : "', use a typed suffix such as u32 or i64");
-}
-
-bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right) {
-    return left.name == right.name && left.fresh == right.fresh &&
-        ((left.linkage != Linkage::Static && right.linkage != Linkage::Static) ||
-         left.source_unit == right.source_unit);
 }
 
 const Attribute* function_entity_attribute(const Program& program,
@@ -394,7 +394,7 @@ std::optional<std::string> function_attribute_error(const Attribute& attribute) 
 // Attributes that only a function, a statement, or a declared object or
 // parameter can carry.
 const char* misplaced_attribute_subject(std::string_view name) {
-    if (name == "check" || name == "checker" || name == "fp_exceptions" ||
+    if (name == "target" || name == "check" || name == "checker" || name == "fp_exceptions" ||
         name == "expand" || name == "effects") return "a function";
     if (name == "likely" || name == "unlikely") return "a statement or label";
     if (name == "fallthrough") return "an empty statement";
@@ -424,7 +424,7 @@ std::optional<std::string> function_attribute_conflict(const FunctionDecl& funct
     // These are source contracts, not lowering constraints. Check them before
     // evaluation or generic-template erasure, including the implicit eval-only
     // contract of a direct meta signature. No physical ABI is needed here.
-    for (const auto name : {"effects", "expand"}) {
+    for (const auto name : {"effects", "expand", "target"}) {
         if (std::ranges::count(function.attributes, name, &Attribute::name) > 1)
             return "duplicate function attribute '" + std::string(name) + "'";
     }

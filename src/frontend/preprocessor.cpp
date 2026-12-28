@@ -376,12 +376,53 @@ struct Preprocessor::MacroScope {
     std::string header_name;
     bool needs_component{};
 
+    // Only expanded source tokens change the lexical target. The parser
+    // validates the attribute and owns its diagnostics.
+    enum class Position { Source, Bracket, Attribute, Target, Arguments };
+    Position position{};
+    std::vector<std::string> arguments;
+    struct Selection {
+        std::size_t depth;
+        std::vector<std::string> names;
+        std::shared_ptr<CompilerOptions> resolved;
+    };
+    std::vector<Selection> targets;
     void consume(const Token& token);
+    const CompilerOptions& query_options(const CompilerOptions& base, Diagnostics& diagnostics) {
+        if (targets.empty()) return base;
+        auto& current = targets.back();
+        if (!current.resolved) {
+            auto local = std::make_shared<CompilerOptions>(base);
+            std::size_t index = 0;
+            if (!diagnostics.probe([&] {
+                    return function_target_options(*local, base, current.names, diagnostics, index);
+                })) return base;
+            current.resolved = std::move(local);
+        }
+        return *current.resolved;
+    }
 };
 
 void Preprocessor::MacroScope::consume(const Token& token) {
     if (token.space) return;
     const auto& text = token.text;
+    if (position == Position::Arguments) {
+        if (text == ")") {
+            targets.push_back({braces.size(), std::move(arguments), {}});
+            position = Position::Attribute;
+        } else if (auto name = decode_string_literal(text)) arguments.push_back(std::move(*name));
+    } else if (position == Position::Target && text == "(") {
+        arguments.clear();
+        position = Position::Arguments;
+    } else if (position == Position::Attribute) {
+        if (text == "target") position = Position::Target;
+        else if (text == "]") position = Position::Source;
+    } else if (text == "[") {
+        position = position == Position::Bracket ? Position::Attribute : Position::Bracket;
+    } else position = Position::Source;
+    if (text == ";" || text == "}")
+        while (!targets.empty() && targets.back().depth + (text == "}") >= braces.size())
+            targets.pop_back();
     std::string nested;
     if (header != Header::None) {
         if (needs_component && token.identifier && valid_macro_name(text, Dialect::Cross) &&
@@ -681,6 +722,7 @@ std::vector<Preprocessor::Token> Preprocessor::substitute(
 }
 
 std::string Preprocessor::evaluate_query(
+    const CompilerOptions& options,
     std::string_view name, const std::vector<std::string>& arguments,
     std::optional<SourceLocation> origin) const {
     const auto normalized_argument = [&](std::size_t index) {
@@ -688,16 +730,16 @@ std::string Preprocessor::evaluate_query(
         if (const auto decoded = decode_string_literal(result)) result = *decoded;
         return result;
     };
-    const auto* target = target_for_triple(options_.target);
+    const auto* target = target_for_triple(options.target);
     const auto* abi = target
-        ? find_abi(*target, options_.abi, options_.target)
+        ? find_abi(*target, options.abi, options.target)
         : nullptr;
     const auto address_bits = abi && abi->address_bits != 0
                                   ? abi->address_bits
                                   : 64U;
     // The -march CPU entry decides which instructions its features allow.
     const auto* cpu = target
-        ? model_registry().find_cpu(target->architecture, options_.cpu)
+        ? model_registry().find_cpu(target->architecture, options.cpu)
         : nullptr;
     std::optional<ResolvedCpu> cpu_model;
     const auto resolved_cpu = [&]() -> const ResolvedCpu& {
@@ -705,7 +747,7 @@ std::string Preprocessor::evaluate_query(
         return *cpu_model;
     };
     const auto feature_enabled = [&](std::string_view feature) {
-        return baseline_registry_feature(target, feature) || resolved_target_feature(options_, feature);
+        return baseline_registry_feature(target, feature) || resolved_target_feature(options, feature);
     };
     const auto instruction_enabled = [&](const InstructionEntry& instruction) {
         if (instruction_feature_conflict(instruction, feature_enabled)) {
@@ -788,7 +830,7 @@ std::string Preprocessor::evaluate_query(
     // square root does not require its target instruction.
     const auto software_root = [&] {
         if (argument != "$::sqrt" || !target->software_float_expansion) return false;
-        const auto subtarget = resolve_subtarget(*target, options_, diagnostics_);
+        const auto subtarget = resolve_subtarget(*target, options, diagnostics_);
         return subtarget && target->software_float_expansion(*subtarget, true) ==
                                 SoftwareFloatExpansion::Binary32_64_128;
     };
@@ -814,13 +856,13 @@ std::string Preprocessor::evaluate_query(
         constexpr std::string_view prefix = "$::feature::";
         if (!argument.starts_with(prefix)) return "0";
         const auto feature = std::string_view(argument).substr(prefix.size());
-        const auto features = language_features(options_);
+        const auto features = language_features(options);
         return std::find(features.begin(), features.end(), feature) != features.end() ||
                        feature_enabled(feature)
                    ? "1" : "0";
     }
     if (name == "$::has_abi") {
-        return target && find_abi(*target, argument, options_.target) ? "1" : "0";
+        return target && find_abi(*target, argument, options.target) ? "1" : "0";
     }
     if (name == "$::has_mangling") {
         return model_registry().find_mangling(argument) ? "1" : "0";
@@ -934,7 +976,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
                             spelling += part.text;
                         spellings.push_back(std::move(spelling));
                     }
-                    replacement = tokenize(evaluate_query(name, spellings, origin));
+                    replacement = tokenize(evaluate_query(scope.query_options(options_, diagnostics_), name, spellings, origin));
                 } else replacement = substitute(macro, arguments, scope, depth + 1, condition, origin);
             }
             hidden.push_back(found->first);

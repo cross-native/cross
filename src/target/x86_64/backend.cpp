@@ -227,6 +227,21 @@ public:
 
     std::string_view architecture() const override { return "x86-64"; }
 
+    void function_directives(std::string& text, const Subtarget& cpu) const override {
+        std::string enter, leave;
+        for (const auto& feature : subtarget_table_for(cpu.target())->features) {
+            const bool enabled = cpu.has_feature(feature.name);
+            if (enabled == cpu.translation().has_feature(feature.name)) continue;
+            const auto directive = [&](bool on) {
+                return std::string(on ? ".arch ." : ".arch .no") + std::string(feature.name) + "\n";
+            };
+            enter += directive(enabled);
+            leave.insert(0, directive(!enabled));
+        }
+        text.insert(0, enter);
+        text += leave;
+    }
+
     native::MachineNames machine_names() const override {
         return x86_64::machine_names();
     }
@@ -561,7 +576,7 @@ public:
     }
 
     bool verify_machine(
-        const machine::Module& module, const Subtarget& subtarget,
+        const machine::Module& module, const Subtarget& base,
         const CompilerOptions&, Diagnostics& diagnostics) const override {
         bool valid = true;
         const auto frame_base = [](machine::Register reg) {
@@ -569,6 +584,7 @@ public:
                    reg.mode == machine::i64;
         };
         for (const auto& function : module.functions) {
+            const auto& subtarget = function.target_override ? *function.target_override : base;
             if (!function.frame.program || !function.frame.program->addresses ||
                 !frame_base(function.frame.program->addresses->local.base) ||
                 !frame_base(function.frame.program->addresses->return_address.base) ||

@@ -226,6 +226,7 @@ Key body_key(const ManagedFunction& body, std::size_t layout, std::size_t first,
              const FitCache::Passes& inputs, bool probe, bool portable) {
     KeyWriter out;
     if (portable) out.locations = KeyWriter::Locations::PortableKey;
+    if (body.target_override) out(body.target_override->enabled_features());
     out(inputs.phase, first, layout, probe, inputs.cleanup, inputs.effects != nullptr, body);
     if (inputs.borrowers && body.source.value < inputs.borrowers->results.size())
         out(inputs.borrowers->results[body.source.value]);
@@ -552,6 +553,7 @@ bool FitCache::run(const Passes& inputs, ManagedModule& module, unsigned jobs, b
             ManagedFunction candidate;
             reader(previous_changed, candidate);
             if (reader.finished() && candidate.source == body.source) {
+                candidate.target_override = body.target_override;
                 candidate.interface_registers = body.interface_registers;
                 previous = std::move(candidate);
             }

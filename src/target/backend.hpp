@@ -100,11 +100,6 @@ public:
         const Subtarget& subtarget, const CompilerOptions& options,
         native::DebugInfo& debug, Diagnostics& diagnostics) const;
 
-    // An alternate instruction set for out-of-line numerical operations
-    // with the same calling convention as their callers.
-    [[nodiscard]] virtual std::optional<Subtarget> operation_subtarget(
-        const Subtarget&, const CompilerOptions&, Diagnostics&) const;
-
     virtual std::optional<mir::ManagedAssembly> incremental_assembly(
         mir::ManagedModule&, hir::Module&, const Subtarget&, const CompilerOptions&,
         native::DebugInfo&, Diagnostics&) const { return std::nullopt; }
@@ -136,6 +131,9 @@ public:
 
     // Final spelling of assembler directives shared with data and debug output.
     virtual void format_directives(std::string&, const Subtarget&) const {}
+    // Enter a function's instruction set and restore the translation's
+    // after its last literal, independent of the final function order.
+    virtual void function_directives(std::string&, const Subtarget&) const {}
 
     // Targets that plan layout with their assembly lowering print the final
     // dump after that plan has been selected.

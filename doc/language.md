@@ -1279,6 +1279,92 @@ the first unreachable statement.
 `[[raw_inline]]` functions can be inlined into naked functions. `$::patch(value, site)`
 creates a value that a loader can rewrite after linking.
 
+### Processor features
+
+`[[target("avx2", "no-fma")]]` enables AVX2 and disables FMA for one
+function. Write the names as in `-mavx2` and `-mno-fma`, dropping `-m`.
+See [Targets](targets.md) and `cc --print-features`. Repeat the selection
+on forward declarations. Generic instances inherit it. Inside the body
+instruction built-ins and queries such as `$::has_feature($::feature::avx2)`
+use the local features.
+
+Any caller can call the function or take its address. The ABI stays the
+same, including for vectors. The function must still have the registers
+that carry its arguments and results. The compiler can inline a call only
+when the caller has all the callee's features and uses the same instruction
+set state. This rule also applies to `always_inline`.
+
+Choose a compatible function before calling it. This x86-64 example checks
+CPUID for AVX and OSXSAVE before reading XCR0. The operating system must
+save XMM and YMM state for AVX2, plus the mask and additional vector state
+for AVX-512. The result of `choose()` is an ordinary function pointer.
+Keep the translation at the baseline supported by every machine that will
+run it.
+
+```x
+typedef u32 block [[vector_size(64)]];
+typedef void (*adder)(block *a, block *b);
+
+static void basic(block *a, block *b) { *a = *a + *b; }
+[[target("avx2")]]
+static void wide(block *a, block *b) { *a = *a + *b; }
+[[target("avx512f")]]
+static void widest(block *a, block *b) { *a = *a + *b; }
+
+[[naked, clobber("rax", "rbx", "rcx", "rdx")]]
+static u32 max_leaf() -> "eax" {
+    register u32 a "eax" = 0;
+    register u32 b "ebx";
+    register u32 c "ecx" = 0;
+    register u32 d "edx";
+    $::_cpuid();
+    $::_ret();
+}
+
+[[naked, clobber("rax", "rbx", "rcx", "rdx")]]
+static u32 cpuid(u32 leaf "eax") -> "ecx" {
+    register u32 b "ebx";
+    register u32 c "ecx" = 0;
+    register u32 d "edx";
+    $::_cpuid();
+    $::_ret();
+}
+
+[[naked, clobber("rax", "rbx", "rcx", "rdx")]]
+static u32 extensions() -> "ebx" {
+    register u32 a "eax" = 7;
+    register u32 b "ebx";
+    register u32 c "ecx" = 0;
+    register u32 d "edx";
+    $::_cpuid();
+    $::_ret();
+}
+
+[[target("xsave"), naked, clobber("rax", "rcx", "rdx")]]
+static u32 xcr0() -> "eax" {
+    register u32 a "eax";
+    register u32 c "ecx" = 0;
+    register u32 d "edx";
+    $::_xgetbv();
+    $::_ret();
+}
+
+global adder choose() {
+    if (max_leaf() < 7) return basic;
+    if ((cpuid(1) & 0x18000000) != 0x18000000) return basic;
+    u32 state = xcr0();
+    u32 flags = extensions();
+    if ((state & 0xe6) == 0xe6 && (flags & 0x10000)) return widest;
+    if ((state & 6) == 6 && (flags & 32)) return wide;
+    return basic;
+}
+
+global void add_block(block *x, block *y) {
+    adder add = choose();
+    add(x, y);
+}
+```
+
 ### Other attributes
 
 | Attribute | Effect |

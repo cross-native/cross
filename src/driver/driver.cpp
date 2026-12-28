@@ -12,6 +12,7 @@
 #endif
 #include "backend/native/data_emitter.hpp"
 #include "backend/native/function_cache.hpp"
+#include "backend/native/interfaces.hpp"
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/machine_pipeline.hpp"
 #include "backend/native/debug_info.hpp"
@@ -1546,11 +1547,24 @@ bool check_group_symbols(const std::vector<std::unique_ptr<CompilationGroup>>& g
                                         " and in " + spelling(*found->second.group));
         diagnostics.note(found->second.location, "first defined here");
     };
+    std::unordered_map<std::string, const hir::Function*> declarations;
     for (const auto& group : groups) {
         const auto& module = *group->hir;
-        for (const auto& function : module.functions)
-            if (function.linkage == Linkage::Global && (function.definition || function.alias_target))
+        for (const auto& function : module.functions) {
+            if (function.linkage != Linkage::Global) continue;
+            const auto [first, inserted] = declarations.try_emplace(function.link_symbol, &function);
+            const auto specified = [](const hir::Function& f) {
+                return !f.declarations.empty() && f.declarations.front()->attribute("target");
+            };
+            if (!inserted && (first->second->target_override != function.target_override ||
+                              specified(*first->second) != specified(function))) {
+                diagnostics.error(function.location, "conflicting target attributes for '" + function.source_name + "'");
+                diagnostics.note(first->second->location, "other declaration is here");
+                return false;
+            }
+            if (function.definition || function.alias_target)
                 define(*group, function.link_symbol, function.location);
+        }
         for (const auto& object : module.objects)
             if (object.linkage == Linkage::Global && (object.definition || object.alias_target))
                 define(*group, object.link_symbol, object.location);
@@ -1919,6 +1933,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     };
 
     // Parses, expands, and lays out one group, through its static assertions.
+    FunctionTargets function_targets;
     const auto analyze = [&](CompilationGroup& group) {
         auto& program = group.program;
         const auto& group_options = group.options;
@@ -2167,12 +2182,76 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 co_return required;
             });
         };
+        // Check templates too, before instantiation can discard them.
+        const auto processor = [&](const Attribute& attribute) -> const Subtarget* {
+            const auto at = [&](std::size_t i) {
+                return i < attribute.argument_locations.size() ? attribute.argument_locations[i] : attribute.location;
+            };
+            std::vector<std::string> names;
+            for (const auto& spelling : attribute.arguments) {
+                const auto name = decode_string_literal(spelling);
+                if (!name || name->empty()) break;
+                names.push_back(*name);
+            }
+            if (names.empty() || names.size() != attribute.arguments.size()) {
+                diagnostics.error(at(names.size()), "target requires nonempty feature strings");
+                return nullptr;
+            }
+            std::string error;
+            std::size_t index = 0;
+            const Subtarget* result = nullptr;
+            if (!diagnostics.probe([&] {
+                    result = function_targets.resolve(*subtarget, group_options, names, diagnostics, index);
+                    return result != nullptr;
+                }, &error))
+                diagnostics.error(at(index), error);
+            return result;
+        };
+        for (const auto& source : program.functions) {
+            const auto* attribute = source->attribute("target");
+            if (!attribute) continue;
+            const auto* selected = processor(*attribute);
+            if (!selected) return false;
+            for (const auto* previous : program.functions_named(source->name)) {
+                if (previous == source.get() || !same_function_entity(*source, *previous)) continue;
+                const auto* other = previous->attribute("target");
+                if (!other || processor(*other) != selected) {
+                    if (!diagnostics.errors()) {
+                        diagnostics.error(attribute->location, "conflicting target attributes for '" + source->name + "'");
+                        diagnostics.note(previous->name_location, "other declaration is here");
+                    }
+                    return false;
+                }
+            }
+        }
         if (!expand_semantics(program, diagnostics, options.evaluate_calls,
                               options.mangling, options.abi, group.pointer_resolver,
                               canonical_abi, group.install_layout, group_options.jobs)) return false;
         group.constant_addresses = {};
         if (options.verbose) std::cerr << "cc: building HIR\n";
         group.hir = hir::build(program, group_options, *target, diagnostics);
+        if (diagnostics.errors()) return false;
+        for (auto& function : group.hir->functions) {
+            if (function.declarations.empty()) continue;
+            const auto* declaration = function.definition ? function.definition : function.declarations.front();
+            if (const auto* attribute = declaration->attribute("target")) {
+                const auto* selected = processor(*attribute);
+                if (!selected || selected == &*subtarget) continue;
+                function.target_override = selected;
+                const auto* abi = find_abi(*target, function.abi);
+                if (!abi) continue;
+                const auto layout = native::interfaces::classify_function(*group.hir, function, *subtarget, *abi);
+                if (!layout) continue;
+                for (const auto& reg : target->registers) {
+                    if (!subtarget->supports_registry_feature(reg.feature) ||
+                        selected->supports_registry_feature(reg.feature) ||
+                        !layout_uses_register(*layout, reg.name)) continue;
+                    diagnostics.error(attribute->location, "target of '" + function.source_name +
+                        "' disables ABI register '" + std::string(reg.name) + "'");
+                    return false;
+                }
+            }
+        }
         if (diagnostics.errors() != 0) return false;
         // The enumerators of every unit's headers have their values, and only
         // `$::eval` items still name those that repeat another unit's.
@@ -2309,6 +2388,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                                 diagnostics)) return false;
         if (group_options.profile_sample_capture || (sample_profile && !sample_profile->probes.empty()))
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
+        managed_mir.function_targets = &function_targets;
         managed_mir.sample_profile = sample_profile;
         mir::match_stale_probes(managed_mir);
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
@@ -2508,11 +2588,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto functions = std::move(managed.functions);
         functions.insert(functions.end(), raw_assembly.functions.begin(),
                          raw_assembly.functions.end());
+        for (auto& body : functions)
+            if (const auto* cpu = hir_module.function(body.function).target_override)
+                backend->function_directives(body.text, *cpu);
         if (group_options.print_inlining) {
             std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> estimates;
             for (const auto& f : managed_mir.functions)
                 estimates.emplace(f.source.value, std::pair{f.estimated_inline_bytes,
-                    mir::estimated_body_bytes(f, hir_module, *subtarget, group_options)});
+                    mir::estimated_body_bytes(f, hir_module, f.processor(*subtarget), group_options)});
             for (const auto& f : raw_mir.functions) {
                 std::uint64_t estimate = 0;
                 for (const auto& block : f.blocks)

@@ -324,7 +324,8 @@ std::optional<CpuSelection> parse_cpu_selection(
 
 bool normalize_subtarget_options(const TargetInfo& target,
                                  CompilerOptions& options,
-                                 Diagnostics& diagnostics) {
+                                 Diagnostics& diagnostics,
+                                 const CompilerOptions* inherited) {
     for (const auto* names : {&options.fixed_registers, &options.reserved_registers}) {
         for (const auto& name : *names) {
             if (!find_register(target, name)) {
@@ -489,6 +490,19 @@ bool normalize_subtarget_options(const TargetInfo& target,
         abi_features.insert(name);
     }
 
+    // Apply file switches as defaults for this function. Recompute their
+    // prerequisites and implications after the local choices: a feature
+    // that was merely off by default must still be available by implication.
+    if (inherited) {
+        for (auto& [name, enabled] : states) {
+            const auto* option = find_resolved_option(*inherited, "m." + name);
+            if (!option || option->source.starts_with("implied by m.") ||
+                option->source.starts_with("required by m.")) continue;
+            const bool on = resolved_target_feature(*inherited, name);
+            if (!on && (enabled || option->source.starts_with("-mno-"))) modifier_disabled.insert(name);
+            enabled = on;
+        }
+    }
     const auto arch_origin = arch_option ? arch_option->origin
                                          : OptionOrigin::Default;
     std::unordered_map<std::string, bool> explicit_features;
@@ -502,7 +516,7 @@ bool normalize_subtarget_options(const TargetInfo& target,
         auto found = options.resolved_options.find(name);
         if (found == options.resolved_options.end()) continue;
         auto& selection = found->second;
-        const bool explicitly_selected =
+        const bool explicitly_selected = inherited ? selection.source == "target" :
             rank(selection.origin) > rank(arch_origin) ||
             (selection.origin == arch_origin && selection.source != "default");
         if (explicitly_selected) {
@@ -1003,6 +1017,71 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
         return std::nullopt;
     }
     return resolve_subtarget(target, options, *table, diagnostics);
+}
+
+bool Subtarget::includes(const Subtarget& callee) const {
+    if (this == &callee) return true;
+    if (!table_->instruction_state.empty() &&
+        has_feature(table_->instruction_state) != callee.has_feature(table_->instruction_state))
+        return false;
+    for (std::size_t i = 0; i < enabled_feature_words_.size(); ++i)
+        if (callee.enabled_feature_words_[i] & ~enabled_feature_words_[i]) return false;
+    return true;
+}
+
+bool function_target_options(CompilerOptions& options, const CompilerOptions& base,
+                             std::span<const std::string> features, Diagnostics& diagnostics,
+                             std::size_t& index) {
+    const auto& target = *target_for_triple(base.target);
+    const auto& table = *subtarget_table_for(target);
+    for (std::size_t i = 0; i < features.size(); ++i) {
+        index = i;
+        std::string_view name = features[i];
+        const bool enable = !name.starts_with("no-");
+        if (!enable) name.remove_prefix(3);
+        const auto* feature = find_feature(table, name);
+        if (!feature || !feature->selectable) {
+            diagnostics.command_error("unknown " + std::string(target.architecture) +
+                                      " target feature '" + features[i] + "'");
+            return false;
+        }
+        options.resolved_options["m." + std::string(name)] =
+            {enable, OptionOrigin::CommandLine, "target"};
+    }
+    return normalize_subtarget_options(target, options, diagnostics, &base);
+}
+
+const Subtarget* FunctionTargets::resolve(const Subtarget& base, const CompilerOptions& options,
+                                          std::span<const std::string> features, Diagnostics& diagnostics,
+                                          std::size_t& index) {
+    for (const auto& selection : selections_)
+        if (selection.base == &base && std::ranges::equal(selection.names, features))
+            return selection.processor;
+    CompilerOptions local = options;
+    if (&base == &base.translation()) {
+        if (!function_target_options(local, options, features, diagnostics, index)) return nullptr;
+    } else {
+        // A generated routine can inherit a function's local switches.
+        // Treat them as defaults for the routine's own selection.
+        CompilerOptions inherited = options;
+        for (auto& setting : inherited.target_features)
+            setting.front() = base.has_feature(std::string_view(setting).substr(1)) ? '+' : '-';
+        if (!function_target_options(local, inherited, features, diagnostics, index)) return nullptr;
+    }
+    const Subtarget* processor = &base.translation();
+    if (local.target_features != options.target_features || local.cpu_facts != options.cpu_facts) {
+        auto resolved = resolve_subtarget(base.target(), local, diagnostics);
+        if (!resolved) return nullptr;
+        resolved->translation_ = &base.translation();
+        const auto found = std::ranges::find_if(processors_, [&](const auto& other) {
+            return resolved->enabled_feature_words_ == other->enabled_feature_words_;
+        });
+        processor = found == processors_.end()
+            ? processors_.emplace_back(std::make_unique<Subtarget>(std::move(*resolved))).get()
+            : found->get();
+    }
+    selections_.push_back({&base, {features.begin(), features.end()}, processor});
+    return processor;
 }
 
 } // namespace cross

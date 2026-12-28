@@ -41,6 +41,7 @@ public:
     FunctionEmitter& operator=(const FunctionEmitter&) = delete;
 
     mir::ManagedAssembly run(const machine::Module& module);
+    void append(mir::ManagedAssembly& result, const machine::Function& function);
 
 protected:
     using Instruction = machine::Instruction;

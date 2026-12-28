@@ -567,7 +567,7 @@ void convert_switches(ManagedModule& module, hir::Module& hir, data::Module& dat
                       const native::JumpTableCosts& costs) {
     const auto hot = sample_working_set_count(module, 990);
     for (auto& function : module.functions)
-        Switches(module, function, hir, data, hot, subtarget, options, costs).run();
+        Switches(module, function, hir, data, hot, function.processor(subtarget), options, costs).run();
 }
 
 } // namespace cross::mir

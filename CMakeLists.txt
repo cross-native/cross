@@ -581,6 +581,12 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
     endif()
+    if(Python3_Interpreter_FOUND)
+        cross_target_tests(cross_function_target "${CMAKE_SOURCE_DIR}/test/backend/native/function_target.py"
+            ARCHS x86_64 arm
+            LABELS feature.attributes feature.codegen feature.assembler feature.inlining check.compile check.diagnostic
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+    endif()
     cross_target_tests(cross_declaration_attributes "${CMAKE_SOURCE_DIR}/test/language/declaration_attributes.cmake"
         ARCHS x86_64 aarch64 mips powerpc
         LABELS feature.attributes feature.declarations check.compile check.diagnostic
@@ -16872,6 +16878,12 @@ if(BUILD_TESTING)
     set_tests_properties(cross_x86_64_feature_codegen PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.optimization")
     if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        add_test(NAME cross_x86_64_function_dispatch
+            COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DOUT=${CMAKE_CURRENT_BINARY_DIR}/x86-64-function-dispatch
+                -P "${CMAKE_SOURCE_DIR}/test/target/x86_64/dispatch.cmake")
+        set_tests_properties(cross_x86_64_function_dispatch PROPERTIES
+            LABELS "arch.x86_64;backend.native;feature.attributes;feature.incremental;feature.vector;check.runtime")
         add_test(NAME cross_x86_64_movbe
             COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DHOST_CXX=${CMAKE_CXX_COMPILER}

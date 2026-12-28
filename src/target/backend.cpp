@@ -4,7 +4,6 @@
 
 #include "backend/native/machine_pipeline.hpp"
 #include "target/target.hpp"
-#include "target/subtarget.hpp"
 #include "target/aarch64/backend.hpp"
 #include "target/arm/backend.hpp"
 #include "target/mips/backend.hpp"
@@ -12,11 +11,6 @@
 #include "target/x86_64/backend.hpp"
 
 namespace cross {
-
-std::optional<Subtarget> TargetBackend::operation_subtarget(
-    const Subtarget&, const CompilerOptions&, Diagnostics&) const {
-    return {};
-}
 
 mir::ManagedAssembly TargetBackend::emit_managed_assembly(
     mir::ManagedModule& managed_module, hir::Module& hir_module,

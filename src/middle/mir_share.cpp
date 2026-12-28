@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <bit>
 #include <map>
+#include <optional>
 #include <unordered_set>
 
 namespace cross::mir {
@@ -27,6 +28,7 @@ struct Operation {
     CastOperation cast;
     std::uint32_t result;
     std::vector<std::uint32_t> arguments;
+    std::size_t processor{};
 
     auto operator<=>(const Operation&) const = default;
 };
@@ -117,13 +119,14 @@ std::string name(const ManagedValue& v) {
 
 hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
-                             const GroupSections* group) {
+                             const GroupSections* group, const Subtarget* processor) {
     const auto& caller = module.functions[site.function];
     const auto& owner = hir.function(caller.source);
     const auto& original = caller.values[site.value.value];
     const auto id = hir::FunctionId{static_cast<std::uint32_t>(hir.functions.size())};
     hir::Function entity;
     entity.id = id;
+    entity.target_override = processor;
     entity.location = original.location;
     entity.source_unit = owner.source_unit;
     entity.unit_index = owner.unit_index;
@@ -153,6 +156,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
 
     ManagedFunction body;
     body.source = id;
+    body.target_override = processor;
     body.location = original.location;
     body.interface_registers = caller.interface_registers;
     body.entry = {0};
@@ -206,10 +210,27 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         return;
     }
     const bool speed = options.optimize_for == OptimizationGoal::Speed;
-    const auto word = target.integer_register_bits();
-    const auto words = [&](hir::TypeId type) { return (type_bits(hir, type) + word - 1) / word; };
-    const auto operand_registers = target.target().cost_model.integer_operand_registers;
-    const bool limited = operand_registers && operand_registers(target);
+    // Number processors in encounter order. Pointer order must never
+    // determine the order or the names of the emitted local symbols.
+    std::vector<const Subtarget*> processors;
+    std::map<const Subtarget*, std::size_t> routines;
+    const auto routine_processor = [&](const Subtarget& cpu) -> std::optional<std::size_t> {
+        if (const auto found = routines.find(&cpu); found != routines.end()) return found->second;
+        const auto* processor = &cpu;
+        if (const auto adjust = cpu.target().shared_operation_features; adjust && module.function_targets) {
+            const auto features = adjust(cpu);
+            if (!features.empty()) {
+                std::size_t index = 0;
+                processor = module.function_targets->resolve(cpu, options, features, diagnostics, index);
+                if (!processor) return {};
+            }
+        }
+        const auto pos = std::ranges::find(processors, processor);
+        const auto index = static_cast<std::size_t>(pos - processors.begin());
+        if (pos == processors.end()) processors.push_back(processor);
+        routines.emplace(&cpu, index);
+        return index;
+    };
     std::map<Operation, std::vector<Site>> uses;
     for (std::size_t i = 0; i < module.functions.size(); ++i) {
         auto& function = module.functions[i];
@@ -218,18 +239,24 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             std::ranges::any_of(entity.declarations, [](const auto* decl) {
                 return decl && decl->attribute("interrupt");
             })) continue;
+        const auto& cpu = function.processor(target);
+        const auto word = cpu.integer_register_bits();
+        const auto words = [&](hir::TypeId type) { return (type_bits(hir, type) + word - 1) / word; };
+        const auto operand_registers = cpu.target().cost_model.integer_operand_registers;
+        const bool limited = operand_registers && operand_registers(cpu);
         // Expose constant expression trees before a call could hide them
         // from the constant folder in the software expansion.
         if (options.tree_ccp && std::ranges::any_of(function.values, [&](const auto& v) {
-                return software_float_instructions(function, hir, target, v) != 0;
+                return software_float_instructions(function, hir, cpu, v) != 0;
             }))
-            (void)fold_constants(function, hir, options.floating_environment, target.nan_encoding());
+            (void)fold_constants(function, hir, options.floating_environment, cpu.nan_encoding());
+        std::optional<std::size_t> processor;
         std::vector<std::uint64_t> visits;
         for (const auto& block : function.blocks) {
             DivisionResults results;
             for (const auto id : block.values) {
                 const auto& v = function.values[id.value];
-                const auto cost = instructions(v, function, hir, target, speed, block, results);
+                const auto cost = instructions(v, function, hir, cpu, speed, block, results);
                 if (!cost || v.effect_output ||
                     traps_where_speculated(v, function, hir, options.floating_environment)) continue;
                 Operation op{v.kind, v.kind == ValueKind::Binary ? v.binary : Binary::Add,
@@ -256,6 +283,11 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                         (hir::is_floating(hir, v.type) ||
                          hir::is_floating(hir, function.values[v.operands.front().value].type))) continue;
                 }
+                if (!processor) {
+                    processor = routine_processor(cpu);
+                    if (!processor) return;
+                }
+                op.processor = *processor;
                 uses[std::move(op)].push_back({i, id});
             }
         }
@@ -268,7 +300,9 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
     std::vector<bool> changed(module.functions.size());
     for (const auto& [op, sites] : uses) {
         if (sites.size() < 2) continue;
-        const auto callee = make_routine(module, hir, sites.front(), symbols, section, options.group_sections.get());
+        const auto* processor = processors[op.processor];
+        const auto callee = make_routine(module, hir, sites.front(), symbols, section,
+                                         options.group_sections.get(), processor == &target ? nullptr : processor);
         for (const auto site : sites) {
             auto& function = module.functions[site.function];
             auto& v = function.values[site.value.value];

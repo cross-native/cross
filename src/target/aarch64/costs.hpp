@@ -151,7 +151,7 @@ inline unsigned indexed_address_cost(const Subtarget&, std::uint64_t scale,
 
 // index_updates can write back a signed nine-bit byte step on a scalar
 // or vector transfer at the old (post-index) or new (pre-index) base.
-inline bool address_writeback(const CompilerOptions& options, std::uint64_t bytes,
+inline bool address_writeback(const Subtarget&, const CompilerOptions& options, std::uint64_t bytes,
                               std::int64_t offset, std::int64_t step) {
     return options.peephole2 && options.register_allocation &&
            bytes <= 16 && std::has_single_bit(bytes) && step >= -256 && step <= 255 &&

@@ -1083,7 +1083,7 @@ struct TargetCostModel {
     bool (*base_displacement)(std::uint64_t access_bytes, std::int64_t bytes){};
     // Can a memory access at this byte offset also advance its base?
     // Without writeback the pointer step costs one instruction.
-    bool (*address_writeback)(const CompilerOptions&, std::uint64_t access_bytes,
+    bool (*address_writeback)(const Subtarget&, const CompilerOptions&, std::uint64_t access_bytes,
                               std::int64_t offset, std::int64_t step){};
     // A restricted subset of the integer bank for ordinary ALU and
     // address operands (zero means no additional restriction).
@@ -1414,6 +1414,8 @@ struct TargetInfo {
     bool vector_float_requires_fast_math{};
     unsigned narrow_before_vector_split{};
     SoftwareFloatExpansion (*software_float_expansion)(const Subtarget&, bool native_output){};
+    // Extra feature switches for an out-of-line arithmetic routine.
+    std::vector<std::string> (*shared_operation_features)(const Subtarget&){};
     bool reusable_native_fit_results{};
     bool supports_sample_capture{};
     bool supports_assembler_small_data{};

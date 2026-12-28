@@ -104,3 +104,42 @@ global u64 second(u64 a, u64 b) { return (a ^ 5) / b; }
         text = subprocess.check_output([cc, "-target", "mips-unknown-elf", "-march=" + cpu, "-mabi=o32",
                                         "-Os", "-S", source, "-o", "-"], text=True)
         assert "\n__cross_div_u64:" in text and "$f" not in text
+
+if arch == "x86_64":
+    # Put the stronger caller first. Its division helper must never
+    # become the baseline caller's implementation.
+    source.write_text("""
+[[target("avx2", "fma")]]
+global u128 wide(u128 a, u128 b, u128 c) { return a / b + b / c; }
+global u128 base(u128 a, u128 b, u128 c) { return a / b + c / a; }
+""")
+    text = compile_source("-Os", "-j2")
+    helpers = set(re.findall(r"^(__cross_div_u128\w*):", text, re.M))
+    assert len(helpers) == 2
+    for caller in ("wide", "base"):
+        body = text.split("\n" + caller + ":")[1].split(".size")[0]
+        calls = re.findall(r"\bcall\s+(__cross_div_u128\w*)", body)
+        assert len(calls) == 2 and calls[0] == calls[1]
+        helpers.remove(calls[0])
+        before = text.split("\n" + calls[0] + ":")[0]
+        for feature in ("avx2", "fma"):
+            enabled = before.rfind(".arch ." + feature + "\n")
+            disabled = before.rfind(".arch .no" + feature + "\n")
+            assert (enabled > disabled) == (caller == "wide")
+    compile_source("-O2", "-g", obj=True)
+
+if arch == "arm":
+    # One use per state. Both must agree on an A32 routine with a Thumb
+    # entry. An explicitly A32 source function still has an A32 entry.
+    source.write_text("""
+global f64 narrow(f64 a, f64 b) { return a + b; }
+[[target("no-thumb")]] global f64 full(f64 a, f64 b) { return b + a; }
+""")
+    text = compile_source("-Os", "-mthumb", "-ma32", "-j2")
+    assert text.count("\n__cross_add_f64:") == 1
+    assert ".arm\n.thumb\n" not in text  # .arm would pad the preceding Thumb code with zeroes.
+    assert re.search(r"__cross_add_f64:\s+bx pc\s+nop\s+[.]arm", text)
+    for caller in ("narrow", "full"):
+        body = text.split("\n" + caller + ":")[1].split(".size")[0]
+        assert "__cross_add_f64" in body and "bx pc" not in body
+    compile_source("-Os", "-mthumb", "-ma32", "-g", obj=True)

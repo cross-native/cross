@@ -364,7 +364,7 @@ private:
         const auto& result = module_.type(function_.result_type);
         if (result.kind != hir::Type::Kind::Builtin || result.builtin != BuiltinType::Void)
             results.push_back(hir::abi_value_for(module_, function_.result_type, target_, abi));
-        auto classified = classify_signature(abi, arguments, results, subtarget_.enabled_features());
+        auto classified = classify_signature(abi, arguments, results, subtarget_.abi_features());
         incoming_parameters_.emplace(entity.parameters.size());
         if (classified) *incoming_parameters_ = std::move(classified.layout.call.arguments);
         return *incoming_parameters_;

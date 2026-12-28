@@ -4908,6 +4908,30 @@ does both when supported. A TLS model whose access sequence requires a resolver
 call is unavailable in standalone translation; user code may instead declare
 and call its own resolver explicitly.
 
+### Processor features of a function
+
+`target` takes one or more nonempty string literals. Each names a selectable
+feature of the translation target, with an optional `no-` prefix to disable
+it. Unknown names are errors. The function starts with the translation's
+resolved features. Apply the selections as explicit target switches,
+including their prerequisites, conflicts and dependent features. There
+shall be at most one such attribute per function declaration. Declarations
+and definitions of one entity shall agree on its presence and resolved
+selection. Instances of a generic function inherit the selection.
+
+The selection controls instruction availability and code generation for the
+body. Preprocessing queries in a body enclosed by a written `target`
+selection use that selection, including in conditional directives. A later
+syntax expansion does not repeat preprocessing.
+
+The attribute is outside the function type. Argument and result transport
+use the translation's target settings. Disabling a register required by
+that interface is an error. Calls through names and pointers impose no
+feature check. Executing an instruction requires a processor and execution
+environment that support it. Inlining requires the caller to have every
+feature of the callee and the same instruction state. A required inline
+call that fails this condition is an error.
+
 ### Named sections
 
 `[[section("name")]]` places a `static` (including a function-local static),
@@ -4999,6 +5023,7 @@ The following function and statement attributes are normative:
 | `variadic(binding, ...)` | Names incoming ABI state used to traverse variadic arguments. |
 | `constructor`, `constructor(P)` | Places the function in the profile's initializer table, which the program's runtime calls before `main`; see [Initializer tables](#initializer-tables). |
 | `destructor`, `destructor(P)` | Places the function in the profile's finalizer table, which the program's runtime calls at normal exit. |
+| `target("feature", ...)` | Selects processor features for this function. |
 | `always_inline` | Every call that can legally be inlined must be inlined; otherwise diagnose. |
 | `noinline` | Calls to the function are not inlined. |
 | `cold` / `hot` | Supplies a layout and optimization-frequency hint. |

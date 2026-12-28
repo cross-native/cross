@@ -868,16 +868,6 @@ class Backend final : public native::FunctionBackend {
 public:
     Backend() : FunctionBackend(facts()) {}
     std::string_view architecture() const override { return "arm"; }
-    std::optional<Subtarget> operation_subtarget(const Subtarget& cpu, const CompilerOptions& options,
-                                                  Diagnostics& diagnostics) const override {
-        if (!Encoding(cpu).t16 || !cpu.has_feature("a32")) return {};
-        auto arm = options;
-        arm.target_features.push_back("-thumb");
-        // Keep the integer-only register file of the T16 caller, even
-        // on a processor that offers VFP instructions in ARM state.
-        if (cpu.has_feature("vfpv2")) arm.target_features.push_back("-vfpv2");
-        return resolve_subtarget(cpu.target(), arm, diagnostics);
-    }
     native::MachineNames machine_names() const override {
         return {mnemonic, [](machine::PhysicalRegisterId id, machine::IntegerMode mode) {
             return name(hard(id.value, mode.bits));
@@ -885,6 +875,39 @@ public:
     }
     native::JumpTableCosts dispatch_costs(const Subtarget& cpu, const CompilerOptions& options, unsigned) const override {
         return costs(cpu, options.optimize_for);
+    }
+    static std::string fpu(const Subtarget& cpu) {
+        if (Encoding(cpu).vfp(cpu))
+            for (auto f : {"fpv5-d16", "fpv5-sp-d16", "fpv4-sp-d16", "neon-vfpv4", "neon-fp16",
+                           "neon", "vfpv3", "vfpv3-d16", "vfpv2"})
+                if (cpu.has_feature(f)) return std::string(".fpu ") + f + "\n";
+        return ".fpu softvfp\n";
+    }
+    void function_directives(std::string& text, const Subtarget& cpu) const override {
+        const auto arch = [](const Subtarget& target) {
+            for (auto name : {"v7e-m", "v7-m", "v6-m", "v7-a", "v6t2", "v6k", "v6", "v5te", "v5t"})
+                if (target.has_feature(name)) return std::string(".arch arm") + name + "\n";
+            return std::string(".arch armv4t\n");
+        };
+        const auto change = [&](const Subtarget& from, const Subtarget& to) {
+            std::string directives;
+            const bool reset = arch(from) != arch(to);
+            if (reset) directives += arch(to);
+            for (auto extension : {"idiv", "mp", "sec", "virt"}) {
+                if (to.has_feature("v7-m") || (!reset && from.has_feature(extension) == to.has_feature(extension)))
+                    continue;
+                if (to.has_feature(extension)) directives += std::string(".arch_extension ") + extension + "\n";
+                else if (!reset) directives += std::string(".arch_extension no") + extension + "\n";
+            }
+            if (reset || fpu(from) != fpu(to)) directives += fpu(to);
+            return directives;
+        };
+        text.insert(0, change(cpu.translation(), cpu));
+        text += change(cpu, cpu.translation());
+        // The emitter chooses the entry state, which can differ from
+        // the body. Always restore the translation's state on exit.
+        if (Encoding(cpu).thumb != Encoding(cpu.translation()).thumb)
+            text += Encoding(cpu.translation()).thumb ? ".thumb\n" : ".arm\n";
     }
     void format_directives(std::string& text, const Subtarget& cpu) const override {
         // GNU ARM uses @ for comments and % for ELF directive arguments.
@@ -904,13 +927,7 @@ public:
         std::string prefix = ".syntax unified\n";
         prefix += Encoding(cpu).thumb ? ".thumb\n" : ".arm\n";
         if (cpu.has_feature("idiv") && !cpu.has_feature("v7-m")) prefix += ".arch_extension idiv\n";
-        if (Encoding(cpu).vfp(cpu)) {
-            for (auto f : {"fpv5-d16", "fpv5-sp-d16", "fpv4-sp-d16", "neon-vfpv4", "neon-fp16", "neon", "vfpv3", "vfpv3-d16", "vfpv2"}) {
-                if (!cpu.has_feature(f)) continue;
-                prefix += std::string(".fpu ") + f + "\n";
-                break;
-            }
-        }
+        if (Encoding(cpu).vfp(cpu)) prefix += fpu(cpu);
         if (cpu.has_feature("v6-m")) prefix += ".eabi_attribute 24,1\n.eabi_attribute 25,1\n.eabi_attribute 23,3\n";
         if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
@@ -932,6 +949,12 @@ public:
                 if (abi && floating_arguments(*abi))
                     diagnostics.error(entity.location, "ARM floating argument registers require VFP");
             }
+        }
+        for (const auto& f : module.functions) {
+            if (!f.target_override) continue;
+            const auto& local = *f.target_override;
+            if (Encoding(local).thumb && !Encoding(local).t16 && !Encoding::v7(local))
+                diagnostics.error(f.location, "target thumb code generation requires ARMv7-A");
         }
         validate_interfaces(module, cpu, diagnostics);
         return !diagnostics.errors();
@@ -1056,10 +1079,11 @@ private:
         }
         return 32;
     }
-    bool finalize_machine(machine::Module& module, const hir::Module& hir, const Subtarget& cpu,
+    bool finalize_machine(machine::Module& module, const hir::Module& hir, const Subtarget& base,
                           const CompilerOptions& options, Diagnostics& diagnostics) const override {
         if (!machine::verify(module, diagnostics)) return false;
         for (auto& f : module.functions) {
+            const auto& cpu = hir.function(f.source).processor(base);
             const auto& abi = *native::interfaces::abi_model(f.abi, cpu.target());
             auto file = register_file(cpu, options, abi);
             if (Encoding(cpu).t16) {
@@ -1069,6 +1093,15 @@ private:
             if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
             reserve_phi_units(f, file, cpu);
+            // A copy cycle without a frame slot can borrow a single lane
+            // of a high D register through IP. These lanes are legal for
+            // copies only, never for allocating scalar VFP instructions.
+            if (file.part_bits && cpu.has_feature("neon") &&
+                std::ranges::none_of(f.stack_slots, [](const auto& slot) { return slot.name == "$phi.cycle"; })) {
+                native::RegisterClass lanes;
+                for (std::uint16_t id = 16; id < apsr; ++id) lanes.order.push_back({id});
+                file.classes.push_back(std::move(lanes));
+            }
             std::vector<machine::Register> scratch;
             if (Encoding(cpu).t16 && !f.virtual_register_homes.empty()) {
                 scratch.resize(f.blocks.size());
@@ -1128,8 +1161,8 @@ private:
     }
     bool verify_machine(const machine::Module& module, const Subtarget& cpu, const CompilerOptions&,
                         Diagnostics& diagnostics) const override {
-        const Encoding encoding(cpu);
         for (const auto& f : module.functions) {
+            const Encoding encoding(f.target_override ? *f.target_override : cpu);
             if (!f.frame.finalized || !f.frame.program || f.frame.program->stack_pointer != hard(sp))
                 diagnostics.error(f.location, "ARM frame must use r13");
             if (encoding.t16) verify_thumb1(f, diagnostics);

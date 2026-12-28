@@ -288,6 +288,10 @@ enum class FunctionTemperature { Normal, Hot, Cold };
 enum class SymbolVisibility { Default, Hidden, Protected, Internal };
 
 struct Function {
+    const Subtarget* target_override{};
+    [[nodiscard]] const Subtarget& processor(const Subtarget& base) const {
+        return target_override ? *target_override : base;
+    }
     std::optional<MemoryEffects> effects;
     [[nodiscard]] bool read_only() const {
         return effects && effects->writes.empty();

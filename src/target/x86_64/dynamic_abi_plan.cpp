@@ -637,7 +637,7 @@ void weigh_private_calls(const mir::ManagedModule& managed, const hir::Module& m
         const auto kept = choice.choose(false, charges);
         for (std::size_t i = kept; i < names.size() - unavailable.count(); ++i) {
             auto& range = plan.preserved_ranges[units[choice.rank[i]]];
-            if (!subtarget.has_feature(Feature::Avx))
+            if (!entity.processor(subtarget).has_feature(Feature::Avx))
                 range = {128, 512};
             else range = {};
         }
@@ -777,7 +777,8 @@ DynamicAbiPlans build_dynamic_abi_plans(
         });
         plan.preserved_ranges = register_preservation(
             plan.clobbers, plan.preserved_views, 64U);
-        if (!subtarget.has_feature(Feature::Avx)) {
+        const auto& cpu = hir_module.function(plan.function).processor(subtarget);
+        if (!cpu.has_feature(Feature::Avx)) {
             // Legacy SSE writes only the low 128 bits. Even a private
             // volatile scratch retains the upper lanes on this subtarget.
             for (unsigned storage = 16; storage < 32; ++storage) {
@@ -790,7 +791,7 @@ DynamicAbiPlans build_dynamic_abi_plans(
                            hir_module.function(plan.function).clobbers);
         }
         const auto* body = managed.find(plan.function);
-        if (options.ipa_ra && subtarget.has_feature(Feature::Avx) &&
+        if (options.ipa_ra && cpu.has_feature(Feature::Avx) &&
             !has_precise_straight_line_scalar_clobbers(
                 hir_module, *body, hir_module.function(plan.function))) {
             // Selection may introduce wide vectors, including from scalar
@@ -845,7 +846,7 @@ DynamicAbiPlans build_dynamic_abi_plans(
                             const auto* view = find_register_view(piece.location.reg);
                             auto& range = ranges[view->storage_id];
                             if (view->register_class == RegisterClass::simd &&
-                                !subtarget.has_feature(Feature::Avx)) {
+                                !hir_module.function(plan.function).processor(subtarget).has_feature(Feature::Avx)) {
                                 range.begin = std::max(range.begin, 128U);
                                 if (range.begin >= range.end) range = {};
                             } else {

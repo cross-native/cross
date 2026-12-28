@@ -167,7 +167,7 @@ std::optional<ValuePiece> manual_piece(const hir::Module& module, const Subtarge
     // Only registers that the allocator hands out carry values.
     if (!view || (view->hard_scalar_modes.empty() && !view->instruction_vector_values)) return {};
     const bool general = view->register_class == "integer";
-    if (!general && !subtarget.has_feature(view->feature)) return {};
+    if (!general && !subtarget.translation().has_feature(view->feature)) return {};
     if (indirect) {
         if (!general || view->bits != abi.address_bits) return {};
         part.indirect_value_bits = part.value_bits;
@@ -222,8 +222,8 @@ SignatureClassificationResult classify_call(const hir::Module& module,
     }
     auto classified = signature.variadic
         ? classify_variadic_signature(abi, arguments, results, signature.parameters.size(),
-                                      subtarget.enabled_features())
-        : classify_signature(abi, arguments, results, subtarget.enabled_features());
+                                      subtarget.abi_features())
+        : classify_signature(abi, arguments, results, subtarget.abi_features());
     if (!classified || !hir::manual_interface(signature)) return classified;
     const auto invalid = [] {
         SignatureClassificationResult error;
@@ -293,7 +293,7 @@ SignatureClassificationResult classify_call(const hir::Module& module,
     std::set<std::string_view> inputs, results_used, unnamed;
     bool unnamed_stack = false;
     if (signature.variadic) {
-        const auto active = [&](const auto& feature) { return subtarget.has_feature(feature); };
+        const auto active = [&](const auto& feature) { return subtarget.translation().has_feature(feature); };
         const auto reachable = [&](const AbiRule& rule) {
             return rule.variadic_arguments && rule.variadic_functions &&
                 (!rule.argument_limit || signature.parameters.size() < rule.argument_limit) &&

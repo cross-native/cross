@@ -67,3 +67,17 @@ if not emulator:
     raise SystemExit(77)
 status = subprocess.run([emulator, "-S", "42", "-R", "r0", rom], cwd=out, timeout=10)
 assert status.returncode == expected() & 255 and status.returncode > 1, status
+
+# Both instruction sets in one unit, direct calls and function pointers in
+# both directions. fast(x) = (3*x+1) + (3*(x+1)+1).
+call(cc, "-mprofile=gba", "-O2", "-g", "-c", src / "states.x", "-o", "states.o")
+assemble("check", """
+        .text
+        .global run
+run:    bl compute
+        svc #42
+stop:   b stop
+""")
+call(ld, "--oformat=gba", "start.o", "check.o", "states.o", "-o", "states.gba")
+status = subprocess.run([emulator, "-S", "42", "-R", "r0", "states.gba"], cwd=out, timeout=10)
+assert status.returncode == 70, status

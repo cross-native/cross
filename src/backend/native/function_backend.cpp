@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/function_backend.hpp"
 #include "middle/mir_slp.hpp"
-#include "middle/mir_share.hpp"
 
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/function_jobs.hpp"
@@ -464,8 +463,9 @@ mir::AssemblyBundle FunctionBackend::emit_raw_assembly(const mir::RawModule&, co
 std::optional<SelectedFunction> FunctionBackend::select_body(
     const mir::ManagedFunction& function, std::span<const sample::BlockCount> counts, const hir::Module& module,
     const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics) const {
-    auto body = select_function(function, module, subtarget, options, diagnostics);
+    auto body = select_function(function, module, function.processor(subtarget), options, diagnostics);
     if (!body) return {};
+    body->function.target_override = function.target_override;
     const auto predictions = mir::predict_branches(function, module);
     for (auto& block : body->function.blocks) {
         if (block.id.value < counts.size()) block.count = counts[block.id.value];
@@ -521,12 +521,6 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
     machine::Module result;
     const MachinePrinter printer(options, machine_names(), hir_module, diagnostics);
     printer.check(selected_passes());
-    const auto operations = std::ranges::any_of(managed_module.functions, [&](const auto& f) {
-        return mir::shared_operation(hir_module.function(f.source));
-    }) ? operation_subtarget(subtarget, options, diagnostics) : std::nullopt;
-    const auto cpu = [&](hir::FunctionId id) -> const Subtarget& {
-        return operations && mir::shared_operation(hir_module.function(id)) ? *operations : subtarget;
-    };
     // Without a cache a job selects its function itself, so that no more
     // machine functions than workers exist at a time.
     const auto* cached = printed && printed->cache ? printed : nullptr;
@@ -541,12 +535,12 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         std::vector<std::optional<SelectedFunction>> prepared(count);
         run_function_jobs(count, options.jobs, diagnostics, [&](std::size_t index, Diagnostics& local) {
             const auto& body = managed_module.functions[index];
-            FunctionInputs inputs{body, hir_module, cpu(body.source), options, nullptr, false,
+            FunctionInputs inputs{body, hir_module, subtarget, options, nullptr, false,
                                           mir::sample_block_counts(managed_module, body, hir_module), {}};
             auto& key = keys[index];
             key = cached->cache->key(inputs);
             FunctionKey::ReadScope scope(key);
-            prepared[index] = select_body(body, inputs.counts, hir_module, cpu(body.source), options, local);
+            prepared[index] = select_body(body, inputs.counts, hir_module, subtarget, options, local);
             if (scope.reads.outside) throw UnmodeledCacheRead{};
         });
         for (auto& body : prepared) {
@@ -558,7 +552,7 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         run_function_jobs(bodies.size(), options.jobs, diagnostics, [&](std::size_t index, Diagnostics& local) {
             const auto& body = managed_module.functions[index];
             const auto counts = mir::sample_block_counts(managed_module, body, hir_module);
-            bodies[index] = select_body(body, counts, hir_module, cpu(body.source), options, local);
+            bodies[index] = select_body(body, counts, hir_module, subtarget, options, local);
         });
         for (auto& body : bodies)
             if (body) selected.push_back(std::move(*body));
@@ -605,7 +599,8 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         const MachinePrinter local_printer(options, machine_names(), hir_module, local);
         auto& function = selected[position];
         const auto& entity = hir_module.function(function.function.source);
-        const auto* abi = abi_model(entity.abi, subtarget.target());
+        const auto& cpu = entity.processor(subtarget);
+        const auto* abi = abi_model(entity.abi, cpu.target());
         const auto callee_summary = [&](hir::FunctionId callee) -> const PrivateCallSummary* {
             if (!summaries) return nullptr;
             const auto found = calls.indices.find(callee.value);
@@ -619,11 +614,10 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
                 return fact ? &fact->clobbers : nullptr;
             });
         }
-        const auto& target = cpu(entity.id);
-        auto file = register_file(target, options, *abi);
+        auto file = register_file(cpu, options, *abi);
         constrain_naked_registers(file, entity, function.result_registers, facts_);
-        const auto own = preserved_by_function(file, target, options, hir_module, entity, facts_);
-        FunctionLowering lowering{function, hir_module, entity, *abi, target, options, local_printer, local, file, own,
+        const auto own = preserved_by_function(file, cpu, options, hir_module, entity, facts_);
+        FunctionLowering lowering{function, hir_module, entity, *abi, cpu, options, local_printer, local, file, own,
             [&](hir::FunctionId callee) {
                 const auto* fact = callee_summary(callee);
                 return fact ? fact->result_width : facts_.word_bits;
@@ -644,11 +638,11 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
             std::ranges::sort(written, {}, &machine::PhysicalRegisterId::value);
             written.erase(std::unique(written.begin(), written.end()), written.end());
             if (printed || options.call_interfaces) {
-                const auto layout = classify_function(hir_module, entity, target, *abi);
+                const auto layout = classify_function(hir_module, entity, cpu, *abi);
                 for (const auto& name : abi->call_clobbers) {
                     const auto unit = facts_.unit(name);
                     if (!unit || file.reserved.contains(*unit) || own.preserved_bits[*unit] ||
-                        (facts_.floating(*unit) && !target.supports_registry_feature("fp")) ||
+                        (facts_.floating(*unit) && !cpu.supports_registry_feature("fp")) ||
                         std::ranges::binary_search(written, *unit, {}, &machine::PhysicalRegisterId::value) ||
                         (layout && layout_uses_register(*layout, name))) continue;
                     interface.kept.push_back(name);
@@ -664,9 +658,8 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         machine::Module module;
         module.functions.push_back(std::move(*lowered[position]));
         lowered[position].reset();
-        const auto& target = cpu(module.functions.front().source);
         auto emitted = finish_machine_pipeline(std::move(module), *this, managed_module,
-            hir_module, target, options, printed->debug, local);
+            hir_module, subtarget, options, printed->debug, local);
         if (emitted.functions.size() != 1) return {};
         return FunctionResult{std::move(emitted.functions.front()), summary[position], std::move(interface)};
     };
@@ -674,7 +667,7 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         if (alone) {
             const auto& body = managed_module.functions[position];
             const auto counts = mir::sample_block_counts(managed_module, body, hir_module);
-            auto function = select_body(body, counts, hir_module, cpu(body.source), options, local);
+            auto function = select_body(body, counts, hir_module, subtarget, options, local);
             if (!function) return;
             selected[position] = std::move(*function);
             printed->results[position] = print_one(position, local);

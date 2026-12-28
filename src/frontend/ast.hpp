@@ -287,6 +287,7 @@ struct Attribute {
         ValueBinding binding{};
     };
     std::vector<VariadicBinding> variadic_bindings{};
+    CompactVector<SourceLocation> argument_locations{};
 };
 
 struct StringLiteralStorage {

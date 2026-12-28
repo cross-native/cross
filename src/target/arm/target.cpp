@@ -65,6 +65,7 @@ const SubtargetTable subtargets{
 #undef FACT
     },
     {{"alu", 1, 32}, {"load", 1, 64}, {"multiply", 1, 64}, {"branch-penalty", 0, 64}, {"multiple-setup", 0, 64}},
+    "thumb",
 };
 #undef LIST
 
@@ -305,6 +306,12 @@ TargetInfo make_target() {
         if (!arm::Encoding(cpu).vfp(cpu)) return SoftwareFloatExpansion::Binary32_64_128;
         return arm::Encoding::single_only(cpu) ? SoftwareFloatExpansion::Binary64_128 : SoftwareFloatExpansion::None;
     };
+    result.shared_operation_features = [](const Subtarget& cpu) -> std::vector<std::string> {
+        if (!arm::Encoding(cpu).t16 || !cpu.has_feature("a32")) return {};
+        // Keep the Thumb-1 caller's integer-only register file in A32.
+        if (cpu.has_feature("vfpv2")) return {"no-thumb", "no-vfpv2"};
+        return {"no-thumb"};
+    };
     result.select_pair_arithmetic = true;
     result.cost_model.cheaper_zero_branch = true;
     result.cost_model.integer_operation = integer_operation;
@@ -348,12 +355,12 @@ TargetInfo make_target() {
         return std::has_single_bit(scale) && arm::Encoding(cpu).index(op, static_cast<unsigned>(std::countr_zero(scale)))
             ? 0U : 1U;
     };
-    result.cost_model.address_writeback = [](const CompilerOptions& options, std::uint64_t bytes,
+    result.cost_model.address_writeback = [](const Subtarget& cpu, const CompilerOptions& options, std::uint64_t bytes,
                                              std::int64_t offset, std::int64_t step) {
-        const arm::Encoding state(resolved_bool(options, "m.thumb", false));
-        if (resolved_bool(options, "m.neon") && options.peephole2 && options.register_allocation &&
+        const arm::Encoding state(cpu);
+        if (cpu.has_feature("neon") && options.peephole2 && options.register_allocation &&
             (bytes == 8 || bytes == 16) && !offset && step == static_cast<std::int64_t>(bytes)) return true;
-        return !arm::Encoding::thumb1(options) && options.peephole2 && options.register_allocation && bytes <= 4 && step &&
+        return !state.t16 && options.peephole2 && options.register_allocation && bytes <= 4 && step &&
                state.update(bytes == 4 ? arm::Op::Ldr : arm::Op::Ldrh, step) && (!offset || offset == step);
     };
     result.native_vector_widths = {{64, "neon", "neon", 32}, {128, "neon", "neon", 64, true, 32}};

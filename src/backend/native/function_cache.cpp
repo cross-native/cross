@@ -82,7 +82,7 @@ public:
         fields(b.name, b.type, b.state, b.fields, b.record_bytes, b.record_alignment);
     }
     void put(const mir::ManagedFunction& node) {
-        const auto& [interface_registers, private_call_ranges, inline_listing_estimate, source,
+        const auto& [target_override, interface_registers, private_call_ranges, inline_listing_estimate, source,
             location, result_type, entry, parameters, slots, values, effects, blocks, body_labels,
             inline_sites, debug_variables, debug_bindings] = node;
         // Scalar optimization has already consumed the range seeds.
@@ -414,6 +414,8 @@ FunctionKey FunctionCache::key(const FunctionInputs& inputs) const {
     const auto& hir = inputs.hir;
     const auto* effects = inputs.effects;
     Encoder out;
+    if (const auto* cpu = inputs.body.target_override)
+        out.fields(cpu->cpu(), cpu->tune(), cpu->enabled_features());
     out.fields(inputs.body, inputs.called, inputs.counts, effects != nullptr, inputs.callees.size());
     for (const auto& [id, summary] : inputs.callees) {
         out.fields(id, summary);
