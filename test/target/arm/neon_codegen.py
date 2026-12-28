@@ -62,3 +62,8 @@ for mode in ("-marm", "-mthumb"):
     subprocess.run([*args, "-c", loops, "-o", asm.with_suffix(".o")], check=True)
     for mnemonic in ("vld1.8", "vst1.8", "vpaddl.u8", "vmull.u8", "vpadal.u16"):
         assert mnemonic in asm.read_text(), (mode, mnemonic)
+
+for cpu, delay in (("cortex-a8", 20), ("cortex-a9", 11)):
+    costs = subprocess.check_output([cc, "-target", "arm-linux-gnueabihf", "-mneon",
+                                     "-mtune=" + cpu, "--print-costs"], text=True)
+    assert re.search(r"^vmov\.32\s+latency: " + str(delay) + r"\b", costs, re.M), cpu

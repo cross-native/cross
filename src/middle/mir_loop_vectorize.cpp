@@ -2503,6 +2503,8 @@ struct Prices {
             s.size += ic * work * (map.parts(map.bits) - 1);
             // Reduce the carriers, then the lanes. An incoming seed
             // participates once, except in an idempotent min or max.
+            if (const auto delay = target.target().cost_model.vector_to_integer_delay; delay && !map.fp)
+                s.setup += delay(target);
             s.setup += 1 + fold.mask_term + (ic - 1) * work + 2U * static_cast<unsigned>(std::bit_width(s.vf - 1));
         }
         s.issued = s.work;
@@ -2692,9 +2694,11 @@ struct Prices {
         const auto minimum = words ? std::max(2 * step, map.sentinel ? 0U : 9U) :
             guard && !masked ? step * 2 - 1 : step;
         if (minimum > map.upper) return;
+        const auto delay = target.target().cost_model.vector_to_integer_delay;
         const unsigned extract = density == 1 ? 1 : 2;
         const unsigned tests = static_cast<unsigned>(map.exits.size());
-        const auto chunk = sequential || words ? s.work : s.work + s.ic * tests + extract + masked;
+        const auto chunk = sequential || words ? s.work :
+            s.work + s.ic * tests + extract + masked + (delay ? delay(target) : 0);
         const auto start = s.setup + (map.trips ? 0U : 3U + 2U * (map.extent != UINT64_MAX)) +
                            4U * static_cast<unsigned>(map.checks.size());
         const auto locate = words ? s.size - s.work : map.replay() || sequential ? 0U : extract + 2 + (map.bits > 8 || density > 1) +

@@ -325,6 +325,10 @@ TargetInfo make_target() {
         if (!id) return {};
         return {q.count * cpu.instruction_cost(*id).issue, 2 * q.count};
     };
+    result.cost_model.vector_to_integer_delay = [](const Subtarget& cpu) {
+        const auto cost = find_instruction_cost(cpu.target(), "vmov.32");
+        return cost && cpu.has_feature("neon") ? cpu.latency(*cost) : 0U;
+    };
     result.cost_model.packed_mask_bits = [](const Subtarget& cpu, unsigned width) {
         return cpu.has_feature("neon") && width == 128 ? 4U : 0U;
     };

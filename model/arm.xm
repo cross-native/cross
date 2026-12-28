@@ -363,12 +363,52 @@ cpu "armv7-a" {
     inherits = "armv6k";
     features = ["a32", "v7-a"];
 }
+# Representative Q operations. VMOV.32 prices the SIMD-to-integer
+# interlock. Cortex-A9 MPE DDI 0409G tables 3-4 to 3-10, Cortex-A8
+# DEN0018A. The A7 and A15 entries are estimates (see doc/targets.md).
 cpu "cortex-a9" {
     architecture = "arm";
     inherits = "armv7-a";
     features = ["a32", "v7-a", "vfpv3-d16", "mp", "sec"];
     issue_width = 2;
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8", "multiple-setup=1"];
+    instruction "vmov.32" { latency = 11; issue = 1; }
+    instruction "vadd.i8" { latency = 3; issue = 1; }
+    instruction "vadd.i16" { latency = 3; issue = 1; }
+    instruction "vadd.i32" { latency = 3; issue = 1; }
+    instruction "vadd.i64" { latency = 3; issue = 1; }
+    instruction "vsub.i8" { latency = 3; issue = 1; }
+    instruction "vsub.i16" { latency = 3; issue = 1; }
+    instruction "vsub.i32" { latency = 3; issue = 1; }
+    instruction "vsub.i64" { latency = 3; issue = 1; }
+    instruction "vand" { latency = 3; issue = 1; }
+    instruction "veor" { latency = 3; issue = 1; }
+    instruction "vorr" { latency = 3; issue = 1; }
+    instruction "vpaddl.u8" { latency = 3; issue = 1; }
+    instruction "vpaddl.u16" { latency = 3; issue = 1; }
+    instruction "vmul.i8" { latency = 6; issue = 2; }
+    instruction "vmul.i16" { latency = 6; issue = 2; }
+    instruction "vmul.i32" { latency = 7; issue = 4; }
+    instruction "vcgt.s8" { latency = 4; issue = 1; }
+    instruction "vcgt.s16" { latency = 4; issue = 1; }
+    instruction "vcgt.s32" { latency = 4; issue = 1; }
+    instruction "vcgt.u8" { latency = 4; issue = 1; }
+    instruction "vcgt.u16" { latency = 4; issue = 1; }
+    instruction "vcgt.u32" { latency = 4; issue = 1; }
+    instruction "vceq.i8" { latency = 4; issue = 1; }
+    instruction "vadd.f32" { latency = 5; issue = 2; }
+    instruction "vsub.f32" { latency = 5; issue = 2; }
+    instruction "vmul.f32" { latency = 6; issue = 2; }
+    instruction "vzip.8" { latency = 4; issue = 3; }
+    instruction "vzip.16" { latency = 4; issue = 3; }
+    instruction "vzip.32" { latency = 4; issue = 3; }
+    instruction "vuzp.8" { latency = 4; issue = 3; }
+    instruction "vuzp.16" { latency = 4; issue = 3; }
+    instruction "vuzp.32" { latency = 4; issue = 3; }
+    instruction "vshrn.i16" { latency = 3; issue = 1; }
+    instruction "vshrn.i32" { latency = 3; issue = 1; }
+    instruction "vmovl.u8" { latency = 3; issue = 1; }
+    instruction "vmovl.s16" { latency = 3; issue = 1; }
 }
 
 # Advanced SIMD is optional on the A9. Preserve the base CPU's D16
@@ -402,6 +442,43 @@ cpu "cortex-a7" {
     instruction "mla" { latency = 3; }
     instruction "umull" { latency = 4; }
     instruction "smull" { latency = 4; }
+    instruction "vmov.32" { latency = 4; issue = 1; }
+    instruction "vadd.i8" { latency = 4; issue = 2; }
+    instruction "vadd.i16" { latency = 4; issue = 2; }
+    instruction "vadd.i32" { latency = 4; issue = 2; }
+    instruction "vadd.i64" { latency = 4; issue = 2; }
+    instruction "vsub.i8" { latency = 4; issue = 2; }
+    instruction "vsub.i16" { latency = 4; issue = 2; }
+    instruction "vsub.i32" { latency = 4; issue = 2; }
+    instruction "vsub.i64" { latency = 4; issue = 2; }
+    instruction "vand" { latency = 4; issue = 2; }
+    instruction "veor" { latency = 4; issue = 2; }
+    instruction "vorr" { latency = 4; issue = 2; }
+    instruction "vpaddl.u8" { latency = 4; issue = 2; }
+    instruction "vpaddl.u16" { latency = 4; issue = 2; }
+    instruction "vmul.i8" { latency = 4; issue = 4; }
+    instruction "vmul.i16" { latency = 4; issue = 4; }
+    instruction "vmul.i32" { latency = 6; issue = 4; }
+    instruction "vcgt.s8" { latency = 4; issue = 2; }
+    instruction "vcgt.s16" { latency = 4; issue = 2; }
+    instruction "vcgt.s32" { latency = 4; issue = 2; }
+    instruction "vcgt.u8" { latency = 4; issue = 2; }
+    instruction "vcgt.u16" { latency = 4; issue = 2; }
+    instruction "vcgt.u32" { latency = 4; issue = 2; }
+    instruction "vceq.i8" { latency = 4; issue = 2; }
+    instruction "vadd.f32" { latency = 4; issue = 2; }
+    instruction "vsub.f32" { latency = 4; issue = 2; }
+    instruction "vmul.f32" { latency = 5; issue = 2; }
+    instruction "vzip.8" { latency = 4; issue = 3; }
+    instruction "vzip.16" { latency = 4; issue = 3; }
+    instruction "vzip.32" { latency = 4; issue = 3; }
+    instruction "vuzp.8" { latency = 4; issue = 3; }
+    instruction "vuzp.16" { latency = 4; issue = 3; }
+    instruction "vuzp.32" { latency = 4; issue = 3; }
+    instruction "vshrn.i16" { latency = 3; issue = 1; }
+    instruction "vshrn.i32" { latency = 3; issue = 1; }
+    instruction "vmovl.u8" { latency = 3; issue = 1; }
+    instruction "vmovl.s16" { latency = 3; issue = 1; }
 }
 cpu "cortex-a8" {
     architecture = "arm";
@@ -413,6 +490,43 @@ cpu "cortex-a8" {
     instruction "mla" { latency = 5; }
     instruction "umull" { latency = 5; }
     instruction "smull" { latency = 5; }
+    instruction "vmov.32" { latency = 20; issue = 1; }
+    instruction "vadd.i8" { latency = 3; issue = 2; }
+    instruction "vadd.i16" { latency = 3; issue = 2; }
+    instruction "vadd.i32" { latency = 3; issue = 2; }
+    instruction "vadd.i64" { latency = 3; issue = 2; }
+    instruction "vsub.i8" { latency = 3; issue = 2; }
+    instruction "vsub.i16" { latency = 3; issue = 2; }
+    instruction "vsub.i32" { latency = 3; issue = 2; }
+    instruction "vsub.i64" { latency = 3; issue = 2; }
+    instruction "vand" { latency = 3; issue = 2; }
+    instruction "veor" { latency = 3; issue = 2; }
+    instruction "vorr" { latency = 3; issue = 2; }
+    instruction "vpaddl.u8" { latency = 3; issue = 2; }
+    instruction "vpaddl.u16" { latency = 3; issue = 2; }
+    instruction "vmul.i8" { latency = 6; issue = 2; }
+    instruction "vmul.i16" { latency = 6; issue = 2; }
+    instruction "vmul.i32" { latency = 7; issue = 4; }
+    instruction "vcgt.s8" { latency = 4; issue = 2; }
+    instruction "vcgt.s16" { latency = 4; issue = 2; }
+    instruction "vcgt.s32" { latency = 4; issue = 2; }
+    instruction "vcgt.u8" { latency = 4; issue = 2; }
+    instruction "vcgt.u16" { latency = 4; issue = 2; }
+    instruction "vcgt.u32" { latency = 4; issue = 2; }
+    instruction "vceq.i8" { latency = 4; issue = 2; }
+    instruction "vadd.f32" { latency = 5; issue = 2; }
+    instruction "vsub.f32" { latency = 5; issue = 2; }
+    instruction "vmul.f32" { latency = 6; issue = 2; }
+    instruction "vzip.8" { latency = 4; issue = 3; }
+    instruction "vzip.16" { latency = 4; issue = 3; }
+    instruction "vzip.32" { latency = 4; issue = 3; }
+    instruction "vuzp.8" { latency = 4; issue = 3; }
+    instruction "vuzp.16" { latency = 4; issue = 3; }
+    instruction "vuzp.32" { latency = 4; issue = 3; }
+    instruction "vshrn.i16" { latency = 3; issue = 1; }
+    instruction "vshrn.i32" { latency = 3; issue = 1; }
+    instruction "vmovl.u8" { latency = 3; issue = 1; }
+    instruction "vmovl.s16" { latency = 3; issue = 1; }
 }
 cpu "cortex-a15" {
     architecture = "arm";
@@ -424,6 +538,43 @@ cpu "cortex-a15" {
     instruction "mla" { latency = 3; }
     instruction "umull" { latency = 4; }
     instruction "smull" { latency = 4; }
+    instruction "vmov.32" { latency = 3; issue = 1; }
+    instruction "vadd.i8" { latency = 3; issue = 1; }
+    instruction "vadd.i16" { latency = 3; issue = 1; }
+    instruction "vadd.i32" { latency = 3; issue = 1; }
+    instruction "vadd.i64" { latency = 3; issue = 1; }
+    instruction "vsub.i8" { latency = 3; issue = 1; }
+    instruction "vsub.i16" { latency = 3; issue = 1; }
+    instruction "vsub.i32" { latency = 3; issue = 1; }
+    instruction "vsub.i64" { latency = 3; issue = 1; }
+    instruction "vand" { latency = 3; issue = 1; }
+    instruction "veor" { latency = 3; issue = 1; }
+    instruction "vorr" { latency = 3; issue = 1; }
+    instruction "vpaddl.u8" { latency = 3; issue = 1; }
+    instruction "vpaddl.u16" { latency = 3; issue = 1; }
+    instruction "vmul.i8" { latency = 7; issue = 1; }
+    instruction "vmul.i16" { latency = 7; issue = 1; }
+    instruction "vmul.i32" { latency = 9; issue = 2; }
+    instruction "vcgt.s8" { latency = 3; issue = 1; }
+    instruction "vcgt.s16" { latency = 3; issue = 1; }
+    instruction "vcgt.s32" { latency = 3; issue = 1; }
+    instruction "vcgt.u8" { latency = 3; issue = 1; }
+    instruction "vcgt.u16" { latency = 3; issue = 1; }
+    instruction "vcgt.u32" { latency = 3; issue = 1; }
+    instruction "vceq.i8" { latency = 3; issue = 1; }
+    instruction "vadd.f32" { latency = 6; issue = 1; }
+    instruction "vsub.f32" { latency = 6; issue = 1; }
+    instruction "vmul.f32" { latency = 6; issue = 1; }
+    instruction "vzip.8" { latency = 3; issue = 2; }
+    instruction "vzip.16" { latency = 3; issue = 2; }
+    instruction "vzip.32" { latency = 3; issue = 2; }
+    instruction "vuzp.8" { latency = 3; issue = 2; }
+    instruction "vuzp.16" { latency = 3; issue = 2; }
+    instruction "vuzp.32" { latency = 3; issue = 2; }
+    instruction "vshrn.i16" { latency = 3; issue = 1; }
+    instruction "vshrn.i32" { latency = 3; issue = 1; }
+    instruction "vmovl.u8" { latency = 3; issue = 1; }
+    instruction "vmovl.s16" { latency = 3; issue = 1; }
 }
 
 unwind "ehabi" { format = "ehabi"; }

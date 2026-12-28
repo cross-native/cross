@@ -145,12 +145,22 @@ without changing arithmetic options. Packed `f32` arithmetic requires
 `-ffast-math` because NEON flushes subnormals and rounds to nearest.
 The compiler uses scalar operations for `f64` lanes.
 
-The 64- and 128-bit
-containerized vectors of `aapcs` return in r0–r1 and r0–r3. For a
+The 64- and 128-bit containerized vectors of `aapcs` return in r0–r1 and r0–r3. For a
 nonvariadic `aapcs_vfp` call they use one double register or an aligned
 pair of double registers, subject to the same overflow rule as floating
 arguments. With NEON, nonvariadic `x` calls also use D and Q registers
 for these vectors. Enable NEON consistently on both sides of an `x` call.
+
+`-mtune=cortex-a7`, `cortex-a8`, `cortex-a9` and `cortex-a15` price
+packed arithmetic, permutations and transfers to the integer core.
+A mask test crosses to the core once per search group. An integer
+reduction crosses at the end. The A9 model uses the Cortex-A9 NEON MPE
+timings (DDI 0409G), including the eleven-cycle interlock. The A8
+transfer cost uses the NEON Programmer's Guide (DEN0018A). The other
+A8 costs and the A7 and A15 costs are estimates, informed by instruction
+measurements on A7 and the LLVM scheduling model selected for A15.
+LLVM 21 models A15 using A9 resources. The costs
+represent Q operations where the mnemonic has several widths.
 
 The `x` ABI uses core registers for integer arguments and returns
 records of up to four words in r0–r3. All three conventions preserve

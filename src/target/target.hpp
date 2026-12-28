@@ -1120,6 +1120,9 @@ struct TargetCostModel {
     // Bits contributed by each byte of a comparison mask in a GPR.
     // Zero where no such operation exists for the vector width.
     unsigned (*packed_mask_bits)(const Subtarget&, unsigned width){};
+    // Additional delay when an integer operation consumes a packed
+    // result. A search pays once per group, a reduction at the exit.
+    unsigned (*vector_to_integer_delay)(const Subtarget&){};
     FloatingInstructions (*floating_instructions)(const Subtarget& target, unsigned bits){};
     // Estimated bytes per instruction of growth before instruction selection.
     unsigned inline_instruction_bytes{4};
