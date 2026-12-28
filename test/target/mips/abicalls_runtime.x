@@ -91,8 +91,15 @@ global volatile u32 pic_loop_cell = 19u32;
     return first + scramble_gp(x + 1u32);
 }
 
+// An immutable automatic table may be moved to a private data object.
+[[noinline]] global u32 pic_table(u32 i) {
+    u32 values[8] = {37, 11, 83, 29, 42, 65, 15, 97};
+    return values[i];
+}
+
 global u32 runtime_check(u32 round) {
     u32 ok = 1u32;
+    if (pic_table(round) != (round == 0 ? 37u32 : round == 1 ? 11u32 : 83u32)) ok = 0u32;
     hidden_table[round] = round + 1u32;
     exported = exported + 1u32;
     hidden = hidden + exported_table[round & 3u32];

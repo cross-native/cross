@@ -1414,11 +1414,16 @@ unsigned gpr_preserved_view_bits(const AbiEntry& abi, std::string_view name,
 // weakref; a %got of it gives a 64 KiB page that the low part completes.
 bool local_symbol(const hir::Module& module, const machine::SymbolOperand& symbol) {
     if (symbol.label) return !module.labels.at(symbol.label->value).is_global;
-    const auto local = [](const auto& entity) {
-        return entity.definition && entity.linkage != Linkage::Global && !entity.weak &&
-               !entity.weakref_target;
+    // MIR can create a literal directly in the data module. Such an
+    // object has a definition in this unit but no source declaration.
+    const auto local = [](const auto& entity, bool literal = false) {
+        return (entity.definition || literal) && entity.linkage != Linkage::Global &&
+               !entity.weak && !entity.weakref_target;
     };
-    if (symbol.object) return local(module.object(*symbol.object));
+    if (symbol.object) {
+        const auto& object = module.object(*symbol.object);
+        return local(object, object.literal);
+    }
     if (symbol.function) return local(module.function(*symbol.function));
     return true;
 }
@@ -1430,10 +1435,13 @@ bool got_symbol(PicModel pic, const hir::Module& module,
                 const machine::SymbolOperand& symbol) {
     if (pic != PicModel::Executable) return pic == PicModel::Pic;
     if (symbol.label) return false;
-    const auto defined = [](const auto& entity) {
-        return entity.definition && !entity.weak && !entity.weakref_target;
+    const auto defined = [](const auto& entity, bool literal = false) {
+        return (entity.definition || literal) && !entity.weak && !entity.weakref_target;
     };
-    if (symbol.object) return !defined(module.object(*symbol.object));
+    if (symbol.object) {
+        const auto& object = module.object(*symbol.object);
+        return !defined(object, object.literal);
+    }
     if (symbol.function) return !defined(module.function(*symbol.function));
     return false;
 }
