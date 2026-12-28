@@ -844,6 +844,80 @@ bool rare_loop_use_test() {
     return true;
 }
 
+bool spilled_join_test() {
+    bool ok = true;
+    for (bool read : {false, true}) {
+        auto f = pressure_function(3, true);
+        machine::Instruction fixed;
+        fixed.opcode = 2;
+        fixed.clobbers = {phys(0), phys(1)};
+        const auto update = f.blocks[0].instructions[2];
+        f.blocks.resize(6);
+        for (unsigned i = 1; i < 6; ++i) {
+            f.blocks[i].id = {i};
+            f.layout.push_back({i});
+        }
+        const auto branch = [&](unsigned target) {
+            machine::Instruction jump;
+            jump.kind = machine::InstructionKind::Branch;
+            jump.operands = {machine::BlockOperand{{target}}};
+            return jump;
+        };
+        auto& entry = f.blocks.front();
+        entry.instructions = {entry.instructions.front(), branch(1)};
+        entry.successors = {{1}};
+        machine::Instruction header, dispatch, join;
+        header.opcode = join.opcode = 1;
+        header.defs = {reg(1)};
+        header.uses = {reg(0), reg(3)};
+        header.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(0)},
+                           machine::BlockOperand{{5}}, machine::RegisterOperand{reg(3)}};
+        dispatch.kind = machine::InstructionKind::IndirectBranch;
+        f.blocks[1].predecessors = {{0}, {5}};
+        f.blocks[1].instructions = {header, fixed, dispatch};
+        f.blocks[1].successors = {{2}, {3}, {4}};
+        for (unsigned i = 2; i <= 4; ++i) {
+            f.blocks[i].predecessors = {{1}};
+            f.blocks[i].successors = {{5}};
+            if (i == 4) f.blocks[i].instructions.push_back(update);
+            f.blocks[i].instructions.push_back(branch(5));
+        }
+        join.defs = {reg(3)};
+        join.uses = {reg(1), reg(1), reg(2)};
+        join.operands = {machine::BlockOperand{{2}}, machine::RegisterOperand{reg(1)},
+                         machine::BlockOperand{{3}}, machine::RegisterOperand{reg(1)},
+                         machine::BlockOperand{{4}}, machine::RegisterOperand{reg(2)}};
+        auto& latch = f.blocks[5];
+        latch.predecessors = {{2}, {3}, {4}};
+        latch.successors = {{1}};
+        latch.instructions = {join};
+        if (read) {
+            machine::Instruction use;
+            use.uses = {reg(3)};
+            use.opcode = 3;
+            latch.instructions.push_back(use);
+        }
+        latch.instructions.push_back(branch(1));
+
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        policy.forward_spilled_phis = true;
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        if (!native::allocate_registers(f, tiny_file(2), {{0, 0}}, policy, diagnostics).valid)
+            return expect(false, "allocate dispatch with a spilled header");
+        std::optional<unsigned> first, second;
+        for (const auto& slot : f.stack_slots) if (slot.spill_for) {
+            if (slot.spill_for->value == 1) first = slot.frame_color;
+            if (slot.spill_for->value == 3) second = slot.frame_color;
+        }
+        ok &= expect(first.has_value(), "header spills across the fixed clobbers");
+        if (read) ok &= expect(f.virtual_register_assignments[3].has_value(), "keep a join read before the latch");
+        else ok &= expect(second == first, "forward unchanged arms through the header home");
+    }
+    return ok;
+}
+
 bool phi_entry_cost_test() {
     const auto file = tiny_file(2);
     auto function = pressure_function(2, true);
@@ -1744,4 +1818,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

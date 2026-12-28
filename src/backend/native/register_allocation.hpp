@@ -61,6 +61,8 @@ struct AllocationPolicy {
     bool coalesce_colored_copies{};
     // Recolor forwarding joins when that reduces static and weighted copies.
     bool price_loop_phi_copies{};
+    // Keep a forwarding loop join in the spilled header's frame slot.
+    bool forward_spilled_phis{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
     // At speed, try to keep dispatch values in registers. Price the
@@ -242,7 +244,8 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
 // PHI of its block takes.
 void color_home_slots(machine::Function& function, const machine::Function& memory,
     const std::vector<bool>& used, const InstructionPredicate& is_phi,
-    bool phi_copies_by_value = false, const LivenessIdentity& home = {});
+    bool phi_copies_by_value = false, const LivenessIdentity& home = {},
+    std::span<const std::optional<machine::StackSlotId>> preferred = {});
 
 void add_callee_save(machine::Function& function, machine::Register saved,
     std::string name = {});

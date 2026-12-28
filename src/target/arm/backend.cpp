@@ -792,6 +792,7 @@ private:
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
         const bool size = options.optimize_for == OptimizationGoal::Size ||
                           options.optimize_for == OptimizationGoal::MinimumSize;
+        policy.forward_spilled_phis = speed && options.register_allocation && !lowering.entity.naked;
         policy.keep_region_reloads = speed ||
             (size && options.peephole2 && options.register_allocation && !lowering.entity.naked);
         // The state shared by the arms of a switch can stay live across

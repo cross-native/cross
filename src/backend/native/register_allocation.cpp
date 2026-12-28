@@ -2489,7 +2489,7 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
 
 void color_home_slots(machine::Function& function, const machine::Function& memory,
     const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value,
-    const LivenessIdentity& home) {
+    const LivenessIdentity& home, std::span<const std::optional<machine::StackSlotId>> preferred) {
     for (auto& slot : function.stack_slots) {
         if (slot.kind == machine::StackSlotKind::Spill) slot.frame_color.reset();
     }
@@ -2559,11 +2559,16 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
             if (auto color = function.stack_slots[other].frame_color; color && *color >= base)
                 blocked[*color - base] = slot.id.value + 1U;
         }
-        std::size_t color = 0;
-        for (; color < colors.size(); ++color) {
+        const auto available = [&](std::size_t color) {
             const auto& first = function.stack_slots[colors[color]];
-            if (slot.size == first.size && slot.alignment == first.alignment && blocked[color] != slot.id.value + 1U) break;
+            return slot.size == first.size && slot.alignment == first.alignment && blocked[color] != slot.id.value + 1U;
+        };
+        std::size_t color = 0;
+        if (slot.id.value < preferred.size() && preferred[slot.id.value]) {
+            const auto other = function.stack_slots[preferred[slot.id.value]->value].frame_color;
+            if (other && *other >= base && available(*other - base)) color = *other - base;
         }
+        while (color < colors.size() && !available(color)) ++color;
         if (color == colors.size()) colors.push_back(slot.id.value);
         slot.frame_color = static_cast<std::uint32_t>(base + color);
     }
@@ -2740,6 +2745,8 @@ private:
             if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == from) reg->value = to;
         }
     }
+    void forward_spilled_phis(const AllocationProblem&, std::vector<bool>&);
+    std::vector<std::optional<machine::StackSlotId>> preferred_homes_;
     void rewrite_spills(const std::vector<bool>& newly_spilled);
     void keep_region_reloads(bool across_blocks, const AllocationProblem& original);
     std::unordered_set<std::uint32_t> call_spills_;
@@ -2759,6 +2766,34 @@ private:
     AllocationResult result_;
     std::vector<std::optional<machine::StackSlotId>> homes_;
 };
+
+// Suppose H = phi(initial, J) spills and J = phi(H, H, ..., update)
+// only feeds H. In a register J loads H on every unchanged arm and
+// stores it back on the latch. Give J a home before scratch selection.
+// When the slots can share storage, only the updating arms write it.
+void Allocator::forward_spilled_phis(const AllocationProblem& problem, std::vector<bool>& newly_spilled) {
+    std::vector<std::optional<Register>> targets(problem.values.size());
+    for (const auto& block : function_.blocks) for (const auto& phi : block.instructions) {
+        if (!is_phi(phi) || !newly_spilled[phi.defs.front().id]) continue;
+        for (auto use : phi.uses)
+            if (virtual_reg(use) && !spilled_[use.id] && problem.values[use.id].uses == 1)
+                targets[use.id] = phi.defs.front();
+    }
+    for (const auto& block : function_.blocks) for (const auto& phi : block.instructions) {
+        if (!is_phi(phi)) continue;
+        const auto join = phi.defs.front();
+        const auto target = targets[join.id];
+        if (!target || unspillable_[join.id] || join.mode != target->mode ||
+            !problem.values[join.id].calls.empty()) continue;
+        const auto unchanged = std::ranges::count(phi.uses, *target);
+        if (static_cast<std::size_t>(unchanged) <= phi.uses.size() / 2) continue;
+        spilled_[join.id] = newly_spilled[join.id] = true;
+        const auto first = home(*target);
+        const auto second = home(join);
+        preferred_homes_.resize(function_.stack_slots.size());
+        preferred_homes_[second.value] = first;
+    }
+}
 
 void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
     // A copy may take only the low bits of a value. Its home holds all of
@@ -3161,7 +3196,7 @@ void Allocator::color_homes() {
     for (auto& slot : function_.stack_slots) {
         if (slot.kind == machine::StackSlotKind::Spill && slot.name != "$phi.cycle") slot.elided = !used[slot.id.value];
     }
-    color_home_slots(function_, memory, used, policy_.is_phi);
+    color_home_slots(function_, memory, used, policy_.is_phi, false, {}, preferred_homes_);
 }
 
 void Allocator::finish() {
@@ -3324,6 +3359,8 @@ AllocationResult Allocator::run() {
             progress = true;
         }
         if (!progress) break;
+        if (policy_.forward_spilled_phis && !function_.calls_returns_twice)
+            forward_spilled_phis(problem, newly_spilled);
         rewrite_spills(newly_spilled);
     }
     diagnostics_.error(function_.location, "register allocation did not converge");
