@@ -19961,8 +19961,10 @@ private:
                     if (step.uses[0] != store.uses[0]) continue;
                     if (std::ranges::any_of(code, [&](const auto& phi) {
                             return phi.opcode == Opcode::Phi && phi.defs.front() == store.uses[0];
-                        }))
-                        std::rotate(code.begin() + j, code.begin() + i, code.begin() + i + 1);
+                        })) {
+                        const auto at = code.begin() + static_cast<std::ptrdiff_t>(i);
+                        std::rotate(code.begin() + static_cast<std::ptrdiff_t>(j), at, at + 1);
+                    }
                     break;
                 }
             }
