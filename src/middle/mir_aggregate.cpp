@@ -1346,7 +1346,24 @@ private:
                     const auto dest = analysis.access(function_.values[store.value]);
                     return local(dest) && scalar_reads[dest->address.id];
                 });
-            copy.units = split_units(copy, source, size, load_alignment, store_alignment, analysis, locals, limits);
+            const auto& layout = module_.record(*module_.type(value.type).record);
+            // Two words stored separately cannot forward to a wider read.
+            // Split the copy where integer operations can use spills directly.
+            // Keep pairs of nested records available for packed transfers,
+            // e.g. two points each holding a pair of coordinates.
+            const auto word = subtarget_.integer_register_bits() / 8U;
+            const bool pair = options_.optimize_for == OptimizationGoal::Speed &&
+                target_.cost_model.integer_spill_operand && size == 2 * word &&
+                layout.members.size() == 2 && layout.members[1].offset == word &&
+                !(copied_record(module_, layout.members[0].type) && copied_record(module_, layout.members[1].type)) &&
+                std::ranges::all_of(layout.members, [&](const auto& member) {
+                    return !member.bit_width && hir::layout_size(module_, member.type, target_) == word;
+                });
+            if (pair)
+                copy.units = plan_memory_units(size, load_alignment, store_alignment, subtarget_, options_,
+                                              MemoryUnitUse::ScalarTransfer);
+            else
+                copy.units = split_units(copy, source, size, load_alignment, store_alignment, analysis, locals, limits);
             if (copy.units.empty())
                 copy.units = parameter_units(copy, source, size, load_alignment, store_alignment, analysis);
             const bool split = !copy.units.empty();

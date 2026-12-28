@@ -38,7 +38,35 @@ next:
     }
 }
 
+typedef struct Point { f32 x, y; } Point;
+typedef struct Bounds { Point start, end; } Bounds;
+
+[[noinline, runtime_only]]
+global void copy_bounds(Bounds *slots) {
+    slots[1] = slots[0];
+}
+
+typedef union Payload { u64 word; f64 number; } Payload;
+typedef struct Padded { Payload value; u8 tag; } Padded;
+
+[[noinline, runtime_only]]
+global void copy_padded(Padded *slots) {
+    slots[1] = slots[0];
+}
+
+typedef struct Tagged { Payload value; u64 kind; } Tagged;
+
+[[noinline, runtime_only]]
+global void duplicate(Tagged *slots) {
+    slots[1] = slots[0];
+}
+
 global u32 test_main() {
+    Tagged slots[2];
+    slots[0].value.word = 0xf123456789abcdefu64;
+    slots[0].kind = 27;
+    duplicate(slots);
+    if (slots[1].kind != 27 || slots[1].value.word != slots[0].value.word) return 2;
     u32 values[12] = {7, 3, 1, 5, 0, 8, 4, 13, 10, 15, 11, 23};
     u32 ops[16] = {17, 34, 51, 4, 21, 38, 55, 8, 25, 42, 59, 12, 29, 46, 63, 0};
     return scan(ops, values, 41) != 4294966970u32;

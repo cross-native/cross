@@ -134,6 +134,12 @@ fixture = source.with_name("dispatch_stream.x")
 for extra in ([], ["-ffixed-r12", "-ffixed-r13", "-ffixed-r14"]):
     command = [*args, "-O3", *extra]
     asm = subprocess.check_output([*command, "-S", fixture, "-o", "-"], text=True)
+    # Two nested points can still travel as one packed value.
+    assert "%xmm" in body("copy_bounds"), body("copy_bounds")
+    # Tail padding does not turn a byte field into a word store.
+    assert "%xmm" in body("copy_padded"), body("copy_padded")
+    # Duplicate both words without a wide read after separate writes.
+    assert "%xmm" not in body("duplicate"), body("duplicate")
     loop = body("scan")
     if abi == "sysv_abi" and not extra:
         header, jump, _ = loop.partition("jmp\t*")
