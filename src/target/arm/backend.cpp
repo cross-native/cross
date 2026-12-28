@@ -385,7 +385,84 @@ bool fold_offsets(machine::Function& f, bool updates, Encoding encoding) {
     return changed;
 }
 
-enum class Pass { Copies, Expressions, Products, Offsets, Operands, Dead, Tables, Flags };
+// Expose immediate operands and extending loads after the two halves
+// of a wide operation have become ordinary word definitions.
+bool fold_words(machine::Function& f, Encoding state) {
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    std::vector<unsigned> uses(f.virtual_registers.size());
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions)
+        for (auto r : i.uses) if (virt(r)) ++uses[r.id];
+    std::vector<machine::Instruction*> defs(uses.size());
+    const auto unique = [&](auto r) -> machine::Instruction* {
+        return virt(r) && uses[r.id] == 1 ? defs[r.id] : nullptr;
+    };
+    bool changed = false;
+    for (auto& b : f.blocks) {
+        machine::Instruction* prev = nullptr;
+        for (auto& i : b.instructions) {
+            // The upper halves of a wide compare can coincide after
+            // propagation, e.g. a masked value compared with zero.
+            if (i.opcode == Op::CmpEq && prev && prev->opcode == Op::Cmp &&
+                prev->uses.size() == 2 && prev->uses[0] == prev->uses[1] && prev->operands.size() == 2) {
+                *prev = {};
+                i.opcode = Op::Cmp;
+                i.uses.pop_back();
+                changed = true;
+            }
+            // A word pair often materializes zero for the carry or
+            // comparison. Keep the carry input after removing Operand2.
+            const auto op = opcode(i.opcode);
+            if ((op == Op::Cmp || op == Op::CmpEq || op == Op::Adds || op == Op::Subs ||
+                 op == Op::Adc || op == Op::Sbc) && i.operands.size() == 2 && i.uses.size() >= 2 &&
+                i.uses[0] != i.uses[1] && virt(i.uses[1])) {
+                const auto* c = defs[i.uses[1].id];
+                if (c && c->opcode == Op::Mov && c->uses.empty()) {
+                    const auto value = static_cast<unsigned>(std::get<machine::ImmediateOperand>(c->operands[0]).value);
+                    const auto form = op == Op::Adds ? Op::Add : op == Op::Subs ? Op::Sub :
+                                      op == Op::CmpEq ? Op::Cmp : op;
+                    if (state.immediate(form, value)) {
+                        i.operands[1] = immediate_operand(value);
+                        i.uses.erase(i.uses.begin() + 1);
+                        changed = true;
+                    }
+                }
+            }
+            prev = &i;
+            if (i.defs.size() != 1 || !virt(i.defs[0])) continue;
+            defs[i.defs[0].id] = &i;
+            if (i.uses.size() != 1 || (i.opcode != Op::Asr && i.opcode != Op::Lsr)) continue;
+            auto* left = unique(i.uses[0]);
+            if (!left || left->opcode != Op::Lsl || left->uses.size() != 1) continue;
+            auto* load = unique(left->uses[0]);
+            if (!load || (load->opcode != Op::Ldrb && load->opcode != Op::Ldrh)) continue;
+            const unsigned bytes = load->opcode == Op::Ldrb ? 1 : 2;
+            const auto shift = [=](const auto& insn) {
+                return std::get<machine::ImmediateOperand>(insn.operands.back()).value == 32 - 8 * bytes;
+            };
+            if (!shift(i) || !shift(*left)) continue;
+            if (i.opcode == Op::Asr) {
+                const auto signed_load = access(true, bytes, true);
+                if (load->operands.size() != 2) continue;
+                if (auto* imm = std::get_if<machine::ImmediateOperand>(&load->operands[1]))
+                    if (!state.displacement(signed_load, static_cast<std::int32_t>(imm->value))) continue;
+                load->opcode = signed_load;
+            }
+            defs[load->defs[0].id] = defs[left->defs[0].id] = nullptr;
+            load->defs = i.defs;
+            *left = {};
+            i = {};
+            changed = true;
+        }
+        for (const auto& i : b.instructions)
+            if (i.defs.size() == 1 && virt(i.defs[0])) defs[i.defs[0].id] = nullptr;
+        std::erase_if(b.instructions, [](const auto& i) {
+            return i.kind == InstructionKind::Target && i.opcode.empty();
+        });
+    }
+    return changed;
+}
+
+enum class Pass { Copies, Expressions, Products, Offsets, Operands, Dead, Tables, Flags, Constants };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
@@ -396,6 +473,7 @@ constexpr native::MachinePassInfo passes[] = {
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::Tables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::Flags, Stage::ControlFlow, "reuse-branch-flags"},
+    {Pass::Constants, Stage::ControlFlow, "hoist-loop-constants"},
 };
 bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
 
@@ -413,6 +491,17 @@ bool branch_flags(machine::Function& f, Encoding encoding) {
         } else if (test.opcode != Op::Tst || test.uses[0] != test.uses[1]) continue;
         const auto input = test.uses.front();
         if (input.kind != machine::RegisterKind::Virtual) continue;
+        if (encoding.t16) {
+            if (input.mode.bits != 32) continue;
+            auto& def = code[code.size() - 3];
+            if (def.defs.size() != 1 || def.defs[0] != input ||
+                (def.opcode != Op::Lsl && def.opcode != Op::Lsr && def.opcode != Op::Asr &&
+                 def.opcode != Op::Add && def.opcode != Op::Sub && def.opcode != Op::And)) continue;
+            def.defs.push_back(hard(apsr));
+            code.erase(code.end() - 2);
+            changed = true;
+            continue;
+        }
         // A hint may widen a Boolean before testing it. Both copies
         // and masks retaining bit zero preserve 0 and 1 without writing
         // flags, so branch on the condition that produced the Boolean.
@@ -487,8 +576,10 @@ void optimize(native::FunctionLowering& lowering) {
                fold_offsets(f, !state.t16 && options.peephole2 && options.register_allocation, state);
     });
     manager.add(passes[4], [&](auto& f) {
-        return options.machine_combine && options.register_allocation && !lowering.entity.naked &&
-               !state.t16 && fold_operands(f, lowering.subtarget);
+        if (!options.machine_combine || !options.register_allocation || lowering.entity.naked) return false;
+        bool changed = !lowering.subtarget.has_feature("v5t") && fold_words(f, state);
+        if (!state.t16) changed |= fold_operands(f, lowering.subtarget);
+        return changed;
     });
     manager.add(passes[5], [&](auto& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
@@ -528,7 +619,25 @@ void optimize(native::FunctionLowering& lowering) {
     });
     manager.add(passes[7], [&](auto& f) {
         return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked &&
-               !state.t16 && branch_flags(f, state);
+               branch_flags(f, state);
+    });
+    manager.add(passes[8], [&](auto& f) {
+        if (!options.move_loop_invariants || !options.register_allocation || lowering.entity.naked ||
+            options.optimize_for != OptimizationGoal::Speed || lowering.subtarget.has_feature("v5t")) return false;
+        native::LoopConstantPolicy policy;
+        policy.is_constant = [](const auto& i) { return i.opcode == Op::Literal; };
+        policy.is_phi = phi;
+        policy.bank = [](machine::Register r) -> std::optional<unsigned> {
+            if (r.kind != machine::RegisterKind::Virtual) return {};
+            return 0;
+        };
+        unsigned colors = 0;
+        for (auto r : lowering.file.classes.front().order)
+            if (lowering.file.available(r)) ++colors;
+        if (colors <= 2) return false;
+        policy.capacity = {colors};
+        policy.colors = {colors};
+        return native::hoist_loop_constants(f, policy);
     });
     (void)manager.run(lowering.selected.function, lowering.printer, lowering.diagnostics, phi);
 }
@@ -742,7 +851,9 @@ private:
         for (;;) {
             if (!native::allocate_registers(f, file, own, policy, lowering.diagnostics).valid) return {};
             reserve_exchange_slot(f, file, own);
-            if (state.t16 && options.register_allocation && !lowering.entity.naked) thumb_homes(f, file);
+            if (state.t16 && options.register_allocation && !lowering.entity.naked)
+                thumb_homes(f, file, speed, options.move_loop_invariants,
+                            thumb_scratch(lowering.subtarget, options));
             lowering.printer.print(native::MachinePoint::Allocation, f);
             if (!arm::frame(lowering)) return {};
             if (state.t16 || file.reserved.contains(ip) || !frame_needs_ip(f, Encoding(lowering.subtarget))) break;
@@ -763,8 +874,16 @@ private:
             } else if (hir.function(f.source).naked || frame_needs_ip(f, Encoding(cpu))) file.reserved.insert(ip);
             if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
+            std::vector<machine::Register> scratch;
+            if (Encoding(cpu).t16 && !f.virtual_register_homes.empty()) {
+                scratch.resize(f.blocks.size());
+                for (const auto& block : f.blocks) for (const auto& i : block.instructions)
+                    if (i.kind == InstructionKind::Scratch)
+                        scratch[block.id.value] = hard(f.virtual_register_assignments[i.defs[0].id]->value);
+            }
             if (!finish_allocation(f, file, hir.function(f.source), abi, hir, cpu, options, diagnostics, fp,
                                    Op::Eor, constraints)) return false;
+            if (!scratch.empty()) thumb_transfers(f, scratch);
             if (options.register_allocation && options.reorder_blocks) {
                 (void)native::thread_jumps(f);
                 (void)native::schedule_block_layout(f, options.optimize_for);

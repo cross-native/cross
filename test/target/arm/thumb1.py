@@ -64,6 +64,18 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
     for level in ("-O0", "-O2", "-Os"):
         for name in ("thumb1", "integer", "division", "products", "thumb_narrow"):
             check(source / (name + ".x"), level, "-ffunction-sections")
+    hot = source / "hot_homes.x"
+    limited = ("-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r10")
+    check(hot, "-O2", *limited)
+    check(hot, "-O2", "-fno-move-loop-invariants")
+    plain = check(hot, "-O2")
+    assert code_lines(plain.encode()) == code_lines(check(hot, "-O2", "-g").encode())
+    assert "lsls" in plain.split("bump:")[1].split(".size")[0]
+    loop = plain.split("scramble:")[1].split(".size")[0]
+    assert re.search(r"\bmov r(?:8|9|10|11),r[0-7]", loop)
+    if arch == "armv4t":
+        run(cc, *target, "-marm", "-O2", "-fcheck-machine-writes", "-S", hot, "-o", work / "hot.s")
+        assert "ldrsh" in (work / "hot.s").read_text().split("extend:")[1].split(".size")[0]
     wide = source / "long_products.x"
     products = check(wide, "-O2")
     assert "bx pc" in products and ".arm\n" in products and "mla " in products

@@ -1,8 +1,11 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "backend/native/machine_liveness.hpp"
+#include "backend/native/machine_transform.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 #include <ranges>
 
@@ -86,54 +89,219 @@ void constrain_thumb1(machine::Function& f, native::AllocationPolicy& policy) {
     policy.destructive = [](const Instruction& i) { return std::vector<machine::OperandTie>(i.ties.begin(), i.ties.end()); };
 }
 
-// A spill color can live in a high register if every access is a
-// move. Keep homes used for parallel edge copies in the frame.
-void thumb_homes(machine::Function& f, const native::RegisterFile& file) {
-    std::vector<bool> phis(f.virtual_registers.size());
+// All the slots in a spill color have disjoint lifetimes, including
+// parallel copies. Count PHI inputs where the copies actually run.
+void thumb_homes(machine::Function& f, const native::RegisterFile& file, bool speed,
+                 bool invariants, unsigned scratch) {
     std::vector<unsigned> available;
     if (!file.reserved.contains(ip)) available.push_back(ip);
     for (unsigned r = 8; r <= fp; ++r)
         if (!file.reserved.contains(r)) available.push_back(r);
-    std::map<unsigned, unsigned> counts;
+    const auto weights = speed ? native::estimated_block_frequencies(f, 1024) : std::vector<std::uint64_t>{};
+    const auto weight = [&](machine::BlockId b) { return speed ? weights[b.value] : 1; };
+    std::vector<std::optional<unsigned>> color(f.virtual_registers.size());
+    for (const auto& s : f.stack_slots)
+        if (!s.elided && s.spill_for && s.frame_color) color[s.spill_for->value] = s.frame_color;
+    std::map<unsigned, std::uint64_t> counts;
+    struct Word {
+        machine::Operand value;
+        std::uint64_t count = 0;
+    };
+    using Key = std::pair<std::string, std::int64_t>;
+    std::map<Key, Word> literals;
+    const auto literal = [](const Instruction& i) -> std::optional<Key> {
+        if (i.opcode != Op::Literal || !i.uses.empty() || i.defs.size() != 1 ||
+            i.defs.front().kind != machine::RegisterKind::Virtual || i.operands.size() != 1) return {};
+        if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0]))
+            return Key{"", static_cast<unsigned>(imm->value)};
+        if (const auto* sym = std::get_if<machine::SymbolOperand>(&i.operands[0]);
+            sym && !sym->name.empty() && !sym->is_function && !sym->patch_cell && !sym->jump_table)
+            return Key{sym->name, sym->addend};
+        return {};
+    };
     for (const auto& b : f.blocks) for (const auto& i : b.instructions) {
-        if (unassigned_phi(f, i, phis)) continue;
         for (const auto* list : {&i.uses, &i.defs, &i.clobbers})
             for (auto r : *list) if (r.kind == machine::RegisterKind::Physical) std::erase(available, r.id);
-        if (!i.spill_value) continue;
-        const auto at = std::get<machine::StackSlotOperand>(i.operands.front());
-        const auto& s = f.stack_slots[at.slot.value];
-        if (s.frame_color && !s.elided && s.size == 4) ++counts[*s.frame_color];
+        if (speed && invariants) {
+            if (const auto key = literal(i)) {
+                auto& word = literals[*key];
+                word.value = i.operands[0];
+                word.count += weight(b.id);
+            }
+        }
+        if (i.opcode == Op::Phi && speed) {
+            const auto dest = color[i.defs[0].id];
+            for (std::size_t j = 0; j < i.operands.size(); j += 2) {
+                const auto r = std::get<machine::RegisterOperand>(i.operands[j + 1]).value;
+                const auto src = r.kind == machine::RegisterKind::Virtual ? color[r.id] : std::nullopt;
+                if (src == dest) continue;
+                const auto w = weight(std::get<machine::BlockOperand>(i.operands[j]).target);
+                if (src) counts[*src] += w;
+                if (dest) counts[*dest] += w;
+            }
+        }
+        if (i.spill_value && color[i.spill_value->value])
+            counts[*color[i.spill_value->value]] += weight(b.id);
     }
-    std::map<unsigned, unsigned> homes;
+    std::vector<bool> phis(f.virtual_registers.size());
+    if (!speed) for (const auto& b : f.blocks) for (const auto& i : b.instructions) unassigned_phi(f, i, phis);
     for (const auto& s : f.stack_slots) {
         if (!s.frame_color || s.elided) continue;
         if (!s.spill_for || phis[s.spill_for->value] || s.size != 4 ||
             f.virtual_register_assignments[s.spill_for->value]) counts.erase(*s.frame_color);
     }
+    // A repeated pool load stalls instruction fetch in a narrow ROM.
+    // Keep the hottest words in preserved registers across the loop.
+    const auto preserve = [&](unsigned r) {
+        const auto reg = hard(r);
+        native::add_callee_save(f, reg, "$save." + name(reg));
+    };
+    std::map<unsigned, machine::Operand> cached;
+    for (const auto r : available) {
+        if (literals.empty() || r == ip) continue;
+        const auto best = std::ranges::max_element(literals, {}, [](const auto& p) { return p.second.count; });
+        if (best->second.count < 4 * weight(f.entry)) break;
+        cached.emplace(r, best->second.value);
+        literals.erase(best);
+        preserve(r);
+    }
+    for (const auto& [r, word] : cached) std::erase(available, r);
+    std::map<unsigned, unsigned> homes;
     for (auto r : available) {
         if (counts.empty()) break;
         const auto best = std::ranges::max_element(counts, {}, [](auto p) { return p.second; });
         homes.emplace(best->first, r);
         counts.erase(best);
-        if (r != ip) native::add_callee_save(f, hard(r), "$save." + name(hard(r)));
+        if (r != ip) preserve(r);
     }
-    f.virtual_register_homes.resize(f.virtual_registers.size());
+    f.virtual_register_homes.resize(color.size());
+    for (auto& s : f.stack_slots) {
+        if (s.elided || !s.frame_color || !homes.contains(*s.frame_color)) continue;
+        f.virtual_register_homes[s.spill_for->value] = machine::PhysicalRegisterId{homes.at(*s.frame_color)};
+        s.elided = true;
+    }
+    const auto map = [&](Register& r) {
+        if (r.kind != machine::RegisterKind::Virtual) return;
+        if (auto h = machine::home_register(f, r.id)) r = Register::physical_register(*h, r.mode);
+    };
     for (auto& b : f.blocks) for (auto& i : b.instructions) {
+        if (!cached.empty() && literal(i)) {
+            for (const auto& [r, word] : cached) {
+                if (i.operands[0] != word) continue;
+                const auto high = hard(r);
+                i.opcode = Op::Mov;
+                i.uses = {high};
+                i.operands = {register_operand(high)};
+                break;
+            }
+        }
+        if (i.opcode == Op::Phi) {
+            for (auto& r : i.uses) map(r);
+            for (auto& r : i.defs) map(r);
+            for (auto& op : i.operands)
+                if (auto* r = std::get_if<machine::RegisterOperand>(&op)) map(r->value);
+        }
         if (!i.spill_value) continue;
-        const auto at = std::get<machine::StackSlotOperand>(i.operands.front());
-        auto& s = f.stack_slots[at.slot.value];
-        if (!s.frame_color || !homes.contains(*s.frame_color)) continue;
-        (i.may_load ? i.uses : i.defs).push_back(hard(homes.at(*s.frame_color)));
+        const auto home = machine::home_register(f, i.spill_value->value);
+        if (!home) continue;
+        (i.may_load ? i.uses : i.defs).push_back(hard(home->value));
         i.may_load = i.may_store = i.has_side_effects = false;
         i.operands.clear();
         i.spill_value.reset();
-        s.elided = true;
-        f.virtual_register_homes[s.spill_for->value] = machine::PhysicalRegisterId{homes.at(*s.frame_color)};
+    }
+    if (!cached.empty()) {
+        auto& entry = f.blocks[f.entry.value].instructions;
+        std::vector<Instruction> setup;
+        for (const auto& [r, word] : cached) {
+            auto& load = setup.emplace_back();
+            load.opcode = Op::Literal;
+            load.location = f.location;
+            load.defs = {hard(scratch)};
+            load.operands = {word};
+            auto& save = setup.emplace_back();
+            save.opcode = Op::Mov;
+            save.location = f.location;
+            save.defs = {hard(r)};
+            save.uses = {hard(scratch)};
+            save.operands = {register_operand(hard(scratch))};
+        }
+        entry.insert(entry.begin(), setup.begin(), setup.end());
+    }
+}
+
+// A spilled PHI reserves a low scratch on each incoming edge. Reuse
+// it for transfers between a high home and a remaining stack home.
+void thumb_transfers(machine::Function& f, const std::vector<Register>& scratch) {
+    for (auto& b : f.blocks) {
+        auto temp = scratch[b.id.value];
+        if (temp.kind != machine::RegisterKind::Physical) continue;
+        std::vector<Instruction> code;
+        for (auto& i : b.instructions) {
+            if (i.kind == InstructionKind::Copy && (i.may_load || i.may_store)) {
+                auto& data = i.may_load ? i.defs[0] : i.uses[0];
+                if (data.kind == machine::RegisterKind::Physical && data.id >= 8) {
+                    temp.mode = data.mode;
+                    Instruction move;
+                    move.kind = InstructionKind::Copy;
+                    move.location = i.location;
+                    move.inline_site = i.inline_site;
+                    move.defs = {i.may_load ? data : temp};
+                    move.uses = {i.may_load ? temp : data};
+                    data = temp;
+                    if (i.may_load) {
+                        code.push_back(std::move(i));
+                        code.push_back(std::move(move));
+                        continue;
+                    }
+                    code.push_back(std::move(move));
+                }
+            }
+            code.push_back(std::move(i));
+        }
+        b.instructions.swap(code);
+    }
+}
+
+// A high operand can go directly into CMP or the two-address ADD.
+// Drop the reload only if both its value and any replaced flags die.
+static void fold_high(Instruction& move, Instruction& i, const native::LiveSet& out) {
+    if (move.opcode != Op::Mov || move.frame_effect || move.uses.size() != 1 ||
+        move.uses[0].id < 8 || move.uses[0].id > ip || move.defs[0].id >= 8 ||
+        out.contains(move.defs[0].id)) return;
+    if (i.frame_effect || i.uses.size() != 2 || i.operands.size() != 2 || i.uses[0] == i.uses[1]) return;
+    const unsigned at = i.uses[0] == move.defs[0] ? 0 : 1;
+    if (i.uses[at] != move.defs[0]) return;
+    if (i.opcode == Op::Cmp) {
+        i.uses[at] = move.uses[0];
+        i.operands[at] = register_operand(move.uses[0]);
+    } else if (i.opcode == Op::Adds && !out.contains(apsr) && i.defs[0] == i.uses[1 - at]) {
+        i.opcode = Op::Add;
+        i.defs.resize(1);
+        i.uses = {i.defs[0], move.uses[0]};
+        i.operands = {register_operand(i.defs[0]), register_operand(move.uses[0])};
+    } else return;
+    move = {};
+}
+
+static void high_operands(machine::Function& f) {
+    const auto live = native::unit_liveness(f, fpscr + 1, [](const auto&) { return false; });
+    for (auto& b : f.blocks) {
+        auto out = live.blocks[live.index(b.id)].out;
+        auto& code = b.instructions;
+        if (std::ranges::any_of(code, [](const auto& i) { return i.opcode == Op::Label; })) continue;
+        for (auto n = code.size(); n > 0; --n) {
+            auto& i = code[n - 1];
+            if (n >= 2) fold_high(code[n - 2], i, out);
+            for (auto r : i.defs) out.erase(r.id);
+            for (auto r : i.uses) out.insert(r.id);
+        }
+        std::erase_if(code, [](const auto& i) { return i.kind == InstructionKind::Target && i.opcode.empty(); });
     }
 }
 
 void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, const CompilerOptions& options,
                   Diagnostics& diagnostics) {
+    if (options.peephole2 && options.register_allocation) high_operands(f);
     const Encoding state(cpu);
     const auto scratch = thumb_scratch(cpu, options);
     const auto fixed = [&](unsigned r) {
@@ -158,6 +326,13 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                 i.uses[0].id < 8 && i.defs[0].id < 8) {
                 i.opcode = Op::Movs;
                 i.defs.push_back(hard(apsr));
+            }
+            if (!live && i.opcode == Op::Literal && options.peephole2 && options.optimize_for == OptimizationGoal::Speed) {
+                if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0])) {
+                    const auto n = static_cast<unsigned>(imm->value);
+                    if (n > 255 && (n <= 510 || ~n <= 255 || (n >> std::countr_zero(n)) <= 255))
+                        i.opcode = Op::Constant;
+                }
             }
             if (writes_flags(i)) live = false;
             if (std::ranges::find(i.uses, hard(apsr)) != i.uses.end()) live = true;
@@ -230,6 +405,18 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                 i.opcode = Op::Bx;
                 result.push_back(std::move(i));
                 continue;
+            }
+            if (i.opcode == Op::Constant) {
+                const auto n = static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[0]).value);
+                const auto shift = static_cast<unsigned>(std::countr_zero(n));
+                const auto op = ~n <= 255 ? Op::Mvns : (n >> shift) <= 255 ? Op::Lsls : Op::Adds;
+                auto& first = put(Op::Movs, {immediate_operand(op == Op::Mvns ? ~n : op == Op::Lsls ? n >> shift : 255)});
+                first.defs = {i.defs.front(), hard(apsr)};
+                i.opcode = op;
+                i.uses = {i.defs.front()};
+                i.operands = {register_operand(i.defs.front())};
+                if (op != Op::Mvns) i.operands.push_back(immediate_operand(op == Op::Lsls ? shift : n - 255));
+                i.defs.push_back(hard(apsr));
             }
             if (i.opcode == Op::CmpEq) {
                 const auto done = immediate_operand(label++);

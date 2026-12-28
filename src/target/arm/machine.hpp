@@ -28,7 +28,8 @@ std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, cons
 bool frame(native::FunctionLowering& lowering);
 unsigned thumb_scratch(const Subtarget&, const CompilerOptions&);
 void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
-void thumb_homes(machine::Function&, const native::RegisterFile&);
+void thumb_homes(machine::Function&, const native::RegisterFile&, bool speed, bool invariants, unsigned scratch);
+void thumb_transfers(machine::Function&, const std::vector<machine::Register>&);
 void thumb1_words(machine::Function&, unsigned& label, const Subtarget&, const CompilerOptions&, Diagnostics&);
 unsigned thumb1_max_bytes(const machine::Instruction&);
 void thumb1_branches(machine::Function&, unsigned scratch);
