@@ -32667,23 +32667,25 @@ private:
         }
         if (debug_) debug_->row(output_, pending_location_, pending_site_);
         check_staging_operands(operands);
+        const auto start = endings_.active() ? output_.tellp() : std::streampos{};
         // While a function's 256- or 512-bit registers are live, a legacy SSE
         // instruction merges with their upper halves (and on some cores
         // stalls), so such a function spells its SSE instructions with VEX.
         if (uses_wide_vectors_) {
             if (const auto vex = vex_spelling(opcode, operands)) {
-                endings_.barrier();
                 verify_preserved_vector_encoding(vex->first, vex->second);
                 if (audit_writes_ || requested_staging_.count())
                     check_writes(vex->first, vex->second, opcode);
                 output_ << '\t' << vex->first << '\t' << vex->second << '\n';
+                // Count this instruction even though it ends the candidate
+                // suffix. A later return cannot stand for the entire body.
+                if (endings_.active()) endings_.word(start, output_.tellp(), 0);
                 if (debug_) debug_->instruction_end(output_);
                 return;
             }
         }
         verify_preserved_vector_encoding(opcode, operands);
         if (audit_writes_ || requested_staging_.count()) check_writes(opcode, operands);
-        const auto start = endings_.active() ? output_.tellp() : std::streampos{};
         output_ << '\t' << opcode;
         if (!operands.empty()) output_ << '\t' << operands;
         output_ << '\n';

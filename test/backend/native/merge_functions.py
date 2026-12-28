@@ -121,10 +121,10 @@ Path("start.s").write_text(".text\n.globl _start\n_start:\n" + entry + "\n")
 sp.run([clang, "-target", machine, *(["-march=mips3", "-mabi=32", "-mno-abicalls", "-fno-pic"] if arch == "mips" else []),
         "-c", "start.s", "-o", "start.o"], check=True)
 if arch == "x86_64":
-    def run_size_case(name, program):
+    def run_size_case(name, program, *options):
         path = Path(name + ".x")
         path.write_text(program)
-        sp.run([*flags[:-1], str(path), "-Os", "-c", "-o", "body.o"], check=True)
+        sp.run([*flags[:-1], str(path), "-Os", *options, "-c", "-o", "body.o"], check=True)
         sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start.o", "body.o", "-o", "test"],
                check=True)
         sp.run([qemu, "./test"], check=True, timeout=10)
@@ -155,6 +155,28 @@ global i32 test_main() {
     return 0;
 }
 """)
+
+    # The scalar store uses VEX encoding before a shared vector copy.
+    # Moving the entry to the copy would drop the store.
+    run_size_case("store", """\
+typedef f32 Big [[ext_vector_type(8)]];
+[[noinline]] global void put_i32(i32 *dst, Big *result, Big *a) {
+    *dst = 23;
+    *result = *a;
+}
+[[noinline]] global void put_f32(f32 *dst, Big *result, Big *a, f32 value) {
+    *dst = value;
+    *result = *a;
+}
+static Big source, copy;
+global i32 test_main() {
+    f32 value = 0.0f32;
+    source[6] = 5.0f32;
+    put_f32(&value, &copy, &source, 3.0f32);
+    if (value != 3.0f32) return 1;
+    return copy[6] != 5.0f32;
+}
+""", "-march=x86-64-v3")
 
 for opt in ("-Os", "-O2"):
     sp.run([*flags, opt, "-g", "-c", "-fwhole-program", "-o", "body.o"], check=True)
