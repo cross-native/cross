@@ -41005,7 +41005,7 @@ static PassObserver pass_checks(const hir::Module& hir_module, Diagnostics& diag
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              Diagnostics& diagnostics, const data::Module* data_module,
-                             const SwitchConversion* switches) {
+                             NativeTables* tables) {
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                            options.optimize_for == OptimizationGoal::MinimumSize;
     const auto checked = pass_checks(hir_context, diagnostics);
@@ -41049,6 +41049,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             reuse.emplace(*module.fit_cache, hir_context, nullptr, "promotion", !data_module);
         (void)promotion.run(module, checked, options.jobs, reuse ? &*reuse : nullptr);
     }
+    // Before widening, peeling or if-conversion hides the shift register.
+    if (tables && options.optimize_crc)
+        lower_crc_loops(module, hir_context, *tables, subtarget, options);
     std::optional<ConstantObjects> constant_objects;
     if (options.tree_ccp && data_module)
         constant_objects.emplace(hir_context, *data_module, options);
@@ -41420,6 +41423,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     : PassResult::unchanged();
             });
     }
+    const auto* switches = options.tree_switch_conversion || options.bit_tests ? tables : nullptr;
     if (options.ipa_vrp || switches) {
         // Expose the normalized call operands and return selects before
         // solving the group. Keep the seeds through the later range queries.
@@ -42397,10 +42401,10 @@ void optimize(ManagedModule& module, hir::Module& hir_context,
               const Subtarget& subtarget, const CompilerOptions& options,
               Diagnostics& diagnostics, const data::Module* data_module,
               const CallTransport& call_transport, InlineBudgetUsage* usage,
-              const SwitchConversion* switches) {
+              NativeTables* tables) {
     inline_calls(module, hir_context, subtarget, options, diagnostics, data_module,
                  call_transport, usage);
-    optimize_after_inlining(module, hir_context, subtarget, options, diagnostics, data_module, switches);
+    optimize_after_inlining(module, hir_context, subtarget, options, diagnostics, data_module, tables);
 }
 
 void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,

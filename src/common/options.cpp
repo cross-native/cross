@@ -672,6 +672,9 @@ std::span<const OptionDefinition> common_option_definitions() {
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "replace loops whose trip count is a known constant, or bounded by "
          "an object they access, with copies of their bodies"},
+        {"f.optimize-crc", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "replace proven cyclic redundancy checks with costed register or table updates"},
         {"f.tree-reassoc", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "rebalance legal associative SSA expressions and combine range tests "
@@ -1367,6 +1370,7 @@ bool resolve_registered_options(
     options.peel_loops = resolved_bool(options, "f.peel-loops");
     options.loop_bounds_from_extents =
         resolved_bool(options, "f.loop-bounds-from-extents");
+    options.optimize_crc = resolved_bool(options, "f.optimize-crc");
     options.tree_reassoc = resolved_bool(options, "f.tree-reassoc");
     options.tree_slsr = resolved_bool(options, "f.tree-slsr");
     options.div_by_constant = resolved_bool(options, "f.div-by-constant");

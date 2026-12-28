@@ -289,8 +289,8 @@ TargetInfo make_target() {
     };
     result.selected_integer_bits = [](const Subtarget&) { return 64U; };
     result.cost_model.polynomial_byte =
-        [](const Subtarget& subtarget, unsigned bits, std::uint64_t feedback)
-            -> std::optional<TargetCostModel::PolynomialByteInstruction> {
+        [](const Subtarget& subtarget, const CompilerOptions&, AbiId, unsigned bits,
+           std::uint64_t feedback) -> std::optional<TargetCostModel::PolynomialByteInstruction> {
         if (bits != 32 || !subtarget.has_feature("crc")) return std::nullopt;
         const auto* name = feedback == 0xedb88320U ? "$::_crc32b" :
                            feedback == 0x82f63b78U ? "$::_crc32cb" : nullptr;

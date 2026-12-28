@@ -11,6 +11,7 @@
 #include "common/probe_map.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -714,15 +715,19 @@ void inline_calls(ManagedModule& module, hir::Module& hir_module,
                   const Subtarget& subtarget, const CompilerOptions& options,
                   Diagnostics& diagnostics, const data::Module* data_module,
                   const CallTransport& call_transport, InlineBudgetUsage* usage);
-// Native switch conversion adds private objects to the current data image.
-struct SwitchConversion {
+// Native passes can synthesize private objects in the current data image.
+using PolynomialTables = std::map<
+    std::tuple<unsigned, unsigned, std::array<std::uint64_t, 8>>, hir::ObjectId>;
+struct NativeTables {
     data::Module& data;
     const native::JumpTableCosts& costs;
+    // Share the same basis images between rolled and straight-line updates.
+    PolynomialTables polynomials{};
 };
 void optimize_after_inlining(ManagedModule& module, hir::Module& hir_module,
                              const Subtarget& subtarget, const CompilerOptions& options,
                              Diagnostics& diagnostics, const data::Module* data_module,
-                             const SwitchConversion* switches = nullptr);
+                             NativeTables* tables = nullptr);
 
 // `data_module` supplies const initializers and the complete data-reference
 // graph for called-once inlining. Without it, cleanup keeps the function set.
@@ -733,12 +738,14 @@ void optimize(ManagedModule& module, hir::Module& hir_module,
               Diagnostics& diagnostics,
               const data::Module* data_module = nullptr,
               const CallTransport& call_transport = {}, InlineBudgetUsage* usage = nullptr,
-              const SwitchConversion* switches = nullptr);
+              NativeTables* tables = nullptr);
 
 void convert_switches(ManagedModule& module, hir::Module& hir, data::Module& data,
                       const Subtarget& subtarget, const CompilerOptions& options,
                       const native::JumpTableCosts& costs);
-void lower_linear_recurrences(ManagedModule& module, hir::Module& hir, data::Module& data,
+void lower_crc_loops(ManagedModule& module, hir::Module& hir, NativeTables& tables,
+                     const Subtarget& subtarget, const CompilerOptions& options);
+void lower_linear_recurrences(ManagedModule& module, hir::Module& hir, NativeTables& tables,
                               const Subtarget& subtarget, const CompilerOptions& options);
 // Drops masks and extensions that clear or fill only bits known to be clear,
 // once no pass looks for steps on narrow integers.

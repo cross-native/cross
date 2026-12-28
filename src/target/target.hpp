@@ -1096,8 +1096,9 @@ struct TargetCostModel {
     };
     // An instruction for one reflected, byte-at-a-time polynomial update.
     // Its arguments are the state and the byte in the specified carrier.
+    // Reject expansions whose staging registers are reserved by the caller.
     std::optional<PolynomialByteInstruction> (*polynomial_byte)(
-        const Subtarget&, unsigned bits, std::uint64_t feedback){};
+        const Subtarget&, const CompilerOptions&, AbiId, unsigned bits, std::uint64_t feedback){};
     // Cost of a bit-preserving scalar floating load or store for record
     // copies, or zero when the target has no such modeled access.
     unsigned (*floating_copy_access)(const Subtarget&, unsigned bytes,

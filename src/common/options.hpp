@@ -289,6 +289,7 @@ struct CompilerOptions {
     bool unroll_register_pressure{};
     bool peel_loops{};
     bool loop_bounds_from_extents{};
+    bool optimize_crc{};
     bool tree_reassoc{};
     bool tree_slsr{};
     bool div_by_constant{};

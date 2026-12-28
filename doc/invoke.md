@@ -592,6 +592,7 @@ Zero for either prevents cloning.
 | `-ftree-dse` | O1 O2 O3 Os Oz | Remove stores whose results cannot be read. |
 | `-ftree-fre` | Og O1 O2 O3 Os Oz | Reuse an expression or load already available on every path. |
 | `-ftree-pre` | O2 O3 | Compute missing values on some paths to avoid repeating work on others. A loop can reload only after a possible write. |
+| `-foptimize-crc` | O2 O3 Os Oz | Replace proven bitwise cyclic redundancy checks with target instructions, shifts and XORs, or shared read-only tables. Size goals charge for the table as well as code. |
 | `-ftree-reassoc` | O2 O3 Os Oz | Regroup integer expressions to expose constants or independent work. Signed wrapping uses `-fwrapv`. |
 | `-ftree-sink` | O1 O2 O3 Os Oz | Delay computations and loads until the paths that need them. |
 | `-ftree-slsr` | O2 O3 Os Oz | Replace multiplication by constants and index scaling with cheaper shifts, additions or subtractions. |

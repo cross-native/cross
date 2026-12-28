@@ -60,6 +60,11 @@ if not args.baseline:
         v3 = assembly("O2", "-march=x86-64-v3")
         assert re.search(r"\bcrc32b\b", body(v3, "crc_castagnoli")), case
         assert ".Lcross.linear." in body(v3, "crc_ieee"), case
+        staging = source.with_name("crc_staging.x")
+        restricted = run(args.cc, *flags, "-O2", "-march=x86-64-v3", "-ffixed-r11",
+                         "-S", staging, "-o", "-")
+        assert ".Lcross.linear." in body(restricted, "update"), case
+        assert not re.search(r"\bcrc32b\b", restricted), case
         assert ".Lcross.linear." in body(speed, "crc_castagnoli"), case
     if arm:
         for width in (8, 16, 32, 64):
@@ -75,6 +80,15 @@ if not args.baseline:
     if not (x86 or arm):
         for name in ("carry32", "carry64", "borrow32", "borrow64"):
             assert re.search(r"\bsltu\b", body(speed, name)), (case, name)
+    rolled = assembly("O2", "-fno-unroll-loops", "-fno-peel-loops")
+    for pair in (("serial_byte", "serial_word"), ("straight_byte", "crc_normal32")):
+        shared = [set(re.findall(r"\.Lcross\.linear\.[.\w]+", body(rolled, name)))
+                  for name in pair]
+        assert len(shared[0]) == 1 and shared[0] == shared[1], (case, shared)
+    assert ".Lcross.linear." not in body(rolled, "serial_observer"), case
+    disabled = assembly("O2", "-fno-optimize-crc")
+    assert ".Lcross.linear." not in disabled, case
+    assert not re.search(r"\bcrc32c?b\b", disabled), case
     sparse = body(speed, "sparse_linear")
     assert ".Lcross.linear." not in sparse, case
     if x86:

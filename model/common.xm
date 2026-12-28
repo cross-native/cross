@@ -29,6 +29,7 @@ optimization "O0" {
     f.unroll-loops = false;
     f.peel-loops = false;
     f.loop-bounds-from-extents = false;
+    f.optimize-crc = false;
     f.tree-reassoc = false;
     f.tree-slsr = false;
     f.div-by-constant = false;
@@ -177,6 +178,7 @@ optimization "O2" {
     f.tree-slp-vectorize = true;
     f.unroll-loops = true;
     f.peel-loops = true;
+    f.optimize-crc = true;
     f.tree-reassoc = true;
     f.tree-slsr = true;
     f.tree-loop-distribute-patterns = true;

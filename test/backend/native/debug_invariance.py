@@ -195,6 +195,7 @@ def main():
                     "target/powerpc/codegen/dispatch_order.x", "target/powerpc/codegen/memory.x"],
     }[args.arch])
     variants = [(name, flags) for name in cases]
+    variants.append(("middle/carry_linear.x", [*flags, "-fno-eval-calls"]))
     if args.arch in ("arm", "powerpc"):
         variants.append(("backend/native/word_copies.x", flags))
     if args.arch == "arm":

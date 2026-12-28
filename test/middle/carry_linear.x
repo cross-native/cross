@@ -67,6 +67,47 @@ CRC(crc_normal64, u64, (u64)data[i] << 56, state << 1, state >> 63, 0x42f0e1eba9
 CRC(nonlinear_mask, u32, data[i], state >> 1, (state & (state >> 1)) & 1u32, 0xedb88320u32)
 CRC(nonlinear_shift, u32, data[i], state >> (state & 1u32), state & 1u32, 0xedb88320u32)
 
+// Same polynomial as crc_normal32, visible only to the straight-line pass.
+[[noinline]] global u32 straight_byte(u32 s) {
+#define ADVANCE s = (s << 1) ^ (0x04c11db7u32 & (0u32 - (s >> 31)))
+    ADVANCE; ADVANCE; ADVANCE; ADVANCE;
+    ADVANCE; ADVANCE; ADVANCE; ADVANCE;
+#undef ADVANCE
+    return s;
+}
+
+// Carry out of the low end becomes the high bit after the shift.
+[[noinline]] global u16 serial_byte(u16 x, u8 d) {
+    for (u8 i = 0; i < 8; i++) {
+        u8 carry;
+        if (((x ^ d) & 1) != 0) {
+            carry = 1;
+            x ^= 0x1022;
+        } else carry = 0;
+        d >>= 1;
+        x >>= 1;
+        if (carry) x |= 0x8000;
+    }
+    return x;
+}
+
+[[noinline]] global u16 serial_word(u16 x, u16 d) {
+    for (i32 i = 16; i > 0; i--) {
+        u16 take = (x ^ d) & 1;
+        d >>= 1;
+        x = (x >> 1) ^ (0x8811 & -take);
+    }
+    return x;
+}
+
+[[noinline]] global u16 serial_observer(u16 x, u16 *p) {
+    for (u32 i = 0; i < 8; ++i) {
+        x = (x >> 1) ^ (0x8811 & -(x & 1));
+        p[i] = x;
+    }
+    return x;
+}
+
 // The four outgoing input bits produce only one nonzero correction.
 [[noinline]] global u8 sparse_linear(in u8 state) {
     state = (u8)(state >> 1) ^ (1u8 & (0u8 - (state & 1u8)));
@@ -149,11 +190,26 @@ global u32 test_entry() {
         if (crc_ieee(buffer, n, s) != crc_oracle(buffer, n, s, 0xedb88320u64, 32, 1)) return 100;
         if (crc_castagnoli(buffer, n, s) != crc_oracle(buffer, n, s, 0x82f63b78u64, 32, 1)) return 101;
         if (crc_normal32(buffer, n, s) != crc_oracle(buffer, n, s, 0x04c11db7u64, 32, 0)) return 102;
+        if (straight_byte(s ^ ((u32)buffer[0] << 24)) != crc_normal32(buffer, 1, s)) return 114;
         if (crc_normal16(buffer, n, (u16)s) != crc_oracle(buffer, n, (u16)s, 0x1021u64, 16, 0)) return 103;
         if (crc_reflected8(buffer, n, (u8)s) != crc_oracle(buffer, n, (u8)s, 0x8cu64, 8, 1)) return 104;
         if (crc_normal64(buffer, n, random) != crc_oracle(buffer, n, random, 0x42f0e1eba9ea3693u64, 64, 0)) return 105;
         if (nonlinear_mask(buffer, n, s) != crc_oracle(buffer, n, s, 0xedb88320u64, 32, 2)) return 106;
         if (nonlinear_shift(buffer, n, s) != crc_oracle(buffer, n, s, 0xedb88320u64, 32, 3)) return 107;
+    }
+    for (u32 i = 0; i < 256; ++i) {
+        u16 x = (u16)(random + i);
+        u16 word = (u16)(257 * i);
+        u8 bytes[2] = {(u8)i, (u8)i};
+        if (serial_byte(x, bytes[0]) != crc_oracle(bytes, 1, x, 0x8811, 16, 1)) return 110;
+        if (serial_word(x, word) != crc_oracle(bytes, 2, x, 0x8811, 16, 1)) return 111;
+        u16 trace[8];
+        u16 last = serial_observer(x, trace);
+        for (u32 j = 0; j < 8; j++) {
+            x = (x >> 1) ^ ((x & 1) ? 0x8811 : 0);
+            if (trace[j] != x) return 112;
+        }
+        if (last != x) return 113;
     }
     u64 left[4] = {~0u64, ~0u64, ~0u64, ~0u64};
     u64 right[4] = {0u64, 0u64, 0u64, 0u64};

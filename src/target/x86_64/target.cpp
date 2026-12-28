@@ -175,9 +175,15 @@ std::vector<InstructionCostId> integer_operation_instructions(
 }
 
 std::optional<TargetCostModel::PolynomialByteInstruction> polynomial_byte(
-    const Subtarget& subtarget, unsigned bits, std::uint64_t feedback) {
+    const Subtarget& subtarget, const CompilerOptions& options, AbiId function_abi,
+    unsigned bits, std::uint64_t feedback) {
     if (bits != 32 || feedback != 0x82f63b78U) return std::nullopt;
     const auto& target = subtarget.target();
+    // CrcByte stages a spilled result in RAX and a rematerialized or
+    // overlapping byte in R11. Both must be available before allocation.
+    const auto* abi = find_abi(target, function_abi);
+    if (!abi || register_reserved(target, options, *abi, "rax") ||
+        register_reserved(target, options, *abi, "r11")) return std::nullopt;
     for (const auto* form : find_instruction_forms(target, "$::_crc32")) {
         if (form->operands.size() != 2 || form->operands[0].register_bits != 32 ||
             form->operands[1].register_bits != 8 || subtarget.form_conflict(*form)) continue;

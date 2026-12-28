@@ -2405,15 +2405,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         const bool native_output = group_options.emit == EmitKind::Assembly ||
             group_options.emit == EmitKind::Object || group_options.emit == EmitKind::Link;
         const auto costs = backend->dispatch_costs(*subtarget, group_options, hir_module.address_bits);
-        const mir::SwitchConversion switches{data_module, costs};
+        mir::NativeTables tables{data_module, costs};
         mir::optimize(
             managed_mir, hir_module, *subtarget, group_options, messages,
             &data_module, [&](const hir::Function& callee) {
                 return backend->call_transport(hir_module, *subtarget, group_options, callee);
-            }, usage, native_output && (group_options.tree_switch_conversion || group_options.bit_tests)
-                ? &switches : nullptr);
+            }, usage, native_output ? &tables : nullptr);
         if (native_output) {
-            mir::lower_linear_recurrences(managed_mir, hir_module, data_module, *subtarget, group_options);
+            mir::lower_linear_recurrences(managed_mir, hir_module, tables, *subtarget, group_options);
             mir::clear_known_bits(managed_mir, hir_module, group_options);
         }
         mir::share_immutable_aggregates(managed_mir, hir_module, data_module,
