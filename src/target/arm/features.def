@@ -1,5 +1,6 @@
 // Model spelling, description and prerequisites.
 X("thumb", "generate Thumb code", ())
+X("a32", "allow ARM state in Thumb code", ())
 X("v5t", "ARMv5T instructions", ())
 X("v5te", "ARMv5TE instructions", ("v5t"))
 X("v6", "ARMv6 instructions", ("v5te"), "unaligned-access")

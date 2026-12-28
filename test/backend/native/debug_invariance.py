@@ -197,6 +197,7 @@ def main():
     variants = [(name, flags) for name in cases]
     if args.arch == "arm":
         variants.append(("middle/floating_environment/soft_arithmetic.x", ["-target", "arm-none-eabi"]))
+        variants.append(("target/arm/long_products.x", ["-target", "arm-none-eabi", "-mthumb"]))
     if args.arch == "powerpc":
         linux = ["-target", "powerpc-unknown-linux-gnu"]
         variants.append(("backend/native/tls_models.x", linux))

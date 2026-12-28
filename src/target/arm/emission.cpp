@@ -92,6 +92,26 @@ private:
         const auto arg = [&](unsigned n) { return operand(i.operands[n]); };
         switch (op) {
         case Op::None: case Op::DebugAnchor: case Op::DebugExit: return;
+        case Op::ArmBegin:
+            out_ << ".p2align 2\n";
+            line("bx pc");
+            line("nop");
+            out_ << ".arm\n";
+            return;
+        case Op::ArmEnd:
+            line("add r12,pc,#1");
+            line("bx r12");
+            out_ << ".thumb\n";
+            return;
+        case Op::LongProduct: {
+            // Read the cross terms before either destination is written.
+            const auto hi = name(i.defs[1]);
+            line("mul r12," + arg(2) + "," + arg(3));
+            if (i.uses.size() == 6) line("mla r12," + arg(4) + "," + arg(5) + ",r12");
+            line("umull " + name(i.defs[0]) + "," + hi + "," + arg(0) + "," + arg(1));
+            line("add " + hi + "," + hi + ",r12");
+            return;
+        }
         case Op::It: {
             const auto cc = immediate_at(i, 0);
             for (unsigned n = 1; n < i.operands.size(); ++n)

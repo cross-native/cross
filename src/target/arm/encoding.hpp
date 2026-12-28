@@ -30,6 +30,20 @@ struct Encoding {
     static bool thumb1(const CompilerOptions& options) {
         return resolved_bool(options, "m.thumb", false) && !resolved_bool(options, "m.v6t2", false);
     }
+    bool interwork_product(const Subtarget& cpu) const {
+        if (!t16 || !cpu.has_feature("a32")) return false;
+        const auto latency = [&](std::string_view op) { return cpu.latency(*find_instruction_cost(cpu.target(), op)); };
+        // Compare at both ends: one-cycle word fetch, and a 16-bit
+        // bus with 2-cycle sequential and 4-cycle first accesses.
+        // Allow a Thumb alignment NOP and a refill at each BX.
+        const auto profitable = [&](unsigned half, unsigned word, unsigned refill) {
+            const auto visit = 2 * half + 3 * word + latency("umull") - 1 +
+                               2 * (latency("bx") - 1 + refill);
+            const auto parts = 18 * half + 4 * (latency("mul") - 1);
+            return visit <= parts;
+        };
+        return profitable(1, 1, 0) && profitable(2, 4, 2);
+    }
     bool vfp(const Subtarget& cpu) const { return !t16 && cpu.has_feature("vfpv2"); }
     bool sp_offset(Op op, std::int64_t n) const {
         if (!t16) return displacement(op, n);

@@ -32,7 +32,8 @@ def check(path, level, *options):
     asm = obj.with_suffix(".s")
     text = asm.read_text()
     assert text.startswith(".syntax unified\n.thumb\n")
-    assert not re.search(r"^\s*(it[te]*|[su]mull|clz|[su]div|blx?\.w|v\w+\.f\d+)\s", text, re.M)
+    thumb = re.sub(r"\.arm\n.*?\.thumb\n", "", text, flags=re.S)
+    assert not re.search(r"^\s*(it[te]*|[su]mull|clz|[su]div|blx?\.w|v\w+\.f\d+)\s", thumb, re.M)
     objects = [obj]
     if shutil.which("arm-none-eabi-as") and "-g" not in options:
         objects.append(work / "gnu.o")
@@ -63,6 +64,21 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
     for level in ("-O0", "-O2", "-Os"):
         for name in ("thumb1", "integer", "division", "products", "thumb_narrow"):
             check(source / (name + ".x"), level, "-ffunction-sections")
+    wide = source / "long_products.x"
+    products = check(wide, "-O2")
+    assert "bx pc" in products and ".arm\n" in products and "mla " in products
+    assert "add r12,pc,#1" in products and "bx r12" in products
+    body = lambda name: products.split(name + ":")[1].split(".size")[0]
+    assert body("chain").count("bx pc") == 1
+    for name in ("triple", "decimal", "sparse"):
+        assert "mul" not in body(name)
+    if objdump := shutil.which("arm-none-eabi-objdump"):
+        disasm = subprocess.check_output([objdump, "-d", work / "target.o"], text=True)
+        assert "umull" in disasm and "mla" in disasm
+    assert ".arm\n" not in check(wide, "-O2", "-mno-a32")
+    assert ".arm\n" not in check(wide, "-O2", "-ffixed-r12")
+    check(wide, "-Os", "-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r10")
+    check(wide, "-O2", "-fno-machine-combine")
     frame = ("-ffixed-r7", "-fasynchronous-unwind-tables", "-ffunction-sections")
     plain = check(source / "thumb1.x", "-O2", *frame)
     debug = check(source / "thumb1.x", "-O2", *frame, "-g")

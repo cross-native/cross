@@ -19,6 +19,10 @@ bool writes_flags(const Instruction& i) {
     return std::ranges::find(i.defs, hard(apsr)) != i.defs.end();
 }
 
+bool arm_product(const Instruction& i) {
+    return i.opcode == Op::Umull || i.opcode == Op::Smull || i.opcode == Op::LongProduct;
+}
+
 bool commutes(Op op) {
     return op == Op::Adds || op == Op::Adcs || op == Op::Muls || op == Op::Ands || op == Op::Orrs || op == Op::Eors;
 }
@@ -76,6 +80,7 @@ bool unassigned_phi(const machine::Function& f, const Instruction& i, std::vecto
 
 void constrain_thumb1(machine::Function& f, native::AllocationPolicy& policy) {
     for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (arm_product(i)) i.clobbers.push_back(hard(ip));
         if (i.kind == InstructionKind::Target) arithmetic(i);
     }
     policy.destructive = [](const Instruction& i) { return std::vector<machine::OperandTie>(i.ties.begin(), i.ties.end()); };
@@ -270,6 +275,14 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
 // replacement of a CFG edge, including alignment of its address word.
 unsigned thumb1_max_bytes(const Instruction& i) {
     if (!facts().emits_word(i)) return 0;
+    // Before pool placement each product may need its own state
+    // transitions. The branch walk sees the actual shared transitions.
+    if (arm_product(i)) {
+        const unsigned body = i.opcode != Op::LongProduct ? 4 : i.uses.size() == 4 ? 12 : 16;
+        return body + (i.clobbers.empty() ? 0 : 14);
+    }
+    if (i.opcode == Op::ArmBegin) return 6;
+    if (i.opcode == Op::ArmEnd) return 8;
     if (i.opcode == Op::PoolWord) return 6;
     if (i.opcode == Op::Blx) return 8;
     if (i.opcode == Op::Bl || i.opcode == Op::Builtin || i.frame_effect) return 4;
@@ -278,6 +291,40 @@ unsigned thumb1_max_bytes(const Instruction& i) {
 }
 
 void thumb1_branches(machine::Function& f, unsigned scratch) {
+    // Pools are fixed now. No branch, label or pool can split a visit.
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        if (std::ranges::none_of(code, arm_product)) continue;
+        std::vector<Instruction> words;
+        bool arm = false;
+        for (auto& i : code) {
+            if (arm_product(i)) {
+                if (!arm) {
+                    auto& begin = words.emplace_back();
+                    begin.opcode = Op::ArmBegin;
+                    begin.location = i.location;
+                    begin.inline_site = i.inline_site;
+                    arm = true;
+                }
+                i.clobbers.clear();
+                if (i.opcode == Op::LongProduct) i.defs.push_back(hard(ip));
+            } else if (arm && i.opcode != Op::DebugAnchor && i.opcode != Op::DebugExit) {
+                auto& end = words.emplace_back();
+                end.opcode = Op::ArmEnd;
+                end.defs = {hard(ip)};
+                end.debug_continuation = true;
+                arm = false;
+            }
+            words.push_back(std::move(i));
+        }
+        if (arm) {
+            auto& end = words.emplace_back();
+            end.opcode = Op::ArmEnd;
+            end.defs = {hard(ip)};
+            end.debug_continuation = true;
+        }
+        code.swap(words);
+    }
     // A pool can separate a short compare or divide branch from its
     // local label too.
     std::vector<std::int64_t> position(f.blocks.size());

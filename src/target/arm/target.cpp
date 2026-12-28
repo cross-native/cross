@@ -61,6 +61,10 @@ std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedInt
         return std::vector<InstructionCostId>(4, cost("umull"));
     if (query.bits != 32) return {};
     if (arm::Encoding(cpu).t16 && op == O::MultiplyHigh) {
+        if (arm::Encoding(cpu).interwork_product(cpu)) {
+            // Two interworking branches, a return address and a long multiply.
+            return {cost("bx"), cost(query.is_signed ? "smull" : "umull"), cost("add"), cost("bx")};
+        }
         if (query.native_only) return {};
         // Four halfword products plus their shifts and carries.
         std::vector<InstructionCostId> path(4, cost("mul"));

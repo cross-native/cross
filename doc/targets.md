@@ -84,6 +84,7 @@ Compiler PIC and thread-local storage are unavailable. The
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| `-ma32` | on | Allow inline ARM state for long products in T16 code. Use `-mno-a32` to disable these state changes. |
 | `-mthumb` | off | Generate T16 on ARMv4T through ARMv6K or T32 on ARMv7-A. Use `-marm` to return to A32. |
 | `-mv5t`, `-mv5te`, `-mv6` | off | Enable the instructions of the named architecture and earlier ones. |
 | `-mv6k`, `-mv6t2` | off | Extend ARMv6 with byte to doubleword exclusives, or with bit fields and wide Thumb instructions. |
@@ -140,8 +141,13 @@ information.
 In T16 the compiler uses core registers for floating-point arguments
 and integer expansions for floating-point arithmetic, even on ARMv6K
 with VFP. The floating-point register ABI and atomic operations other
-than signal fences are unavailable. The compiler expands full products
-using halfword parts and counts leading zeros in software.
+than signal fences are unavailable. The compiler counts leading zeros in
+software. For long products it can switch to A32 at a word boundary
+with `bx pc`, multiply and return to T16 through r12. No helper or
+stack adjustment is needed for the state change. A CPU without the
+`a32` feature, a fixed r12 or a naked function uses halfword products
+instead. With `-fmachine-combine` the compiler can also use shifts and
+carry chains for products by small constants.
 
 T16 arithmetic and memory operands use r0–r7. High registers can hold
 spill values through moves. The compiler saves high registers through a

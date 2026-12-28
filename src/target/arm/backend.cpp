@@ -9,6 +9,7 @@
 #include "target/arm/machine.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 
 namespace cross::arm {
@@ -134,13 +135,169 @@ bool floating_arguments(const AbiEntry& abi) {
     });
 }
 
+// Two set bits need just a shift and a pair sum, with an optional
+// final doubling. Keep carry edges explicit through allocation.
+void scaled_pair(machine::Function& f, std::vector<machine::Instruction>& out,
+                 const machine::Instruction& product, machine::Register x,
+                 machine::Register high, unsigned n) {
+    using machine::Register;
+    const auto temp = [&] { return native::clone_register(f, x); };
+    const auto put = [&](Op op, Register dest, Register src, machine::Operand rhs) -> machine::Instruction& {
+        auto& i = out.emplace_back();
+        i.location = product.location;
+        i.inline_site = product.inline_site;
+        i.opcode = op;
+        i.defs = {dest};
+        i.uses = {src};
+        if (const auto* r = std::get_if<machine::RegisterOperand>(&rhs)) i.uses.push_back(r->value);
+        i.operands = {register_operand(src), rhs};
+        return i;
+    };
+    const auto sum = [&](Register lo, Register hi, Register a, Register b, Register c, Register d) {
+        put(Op::Adds, lo, a, register_operand(c)).defs.push_back(hard(apsr));
+        put(Op::Adc, hi, b, register_operand(d)).uses.push_back(hard(apsr));
+    };
+    const bool twice = !(n & 1);
+    const auto shift = static_cast<unsigned>(std::countr_zero((n >> twice) - 1));
+    const auto l = temp(), h = temp();
+    if (shift == 1) sum(l, h, x, high, x, high);
+    else {
+        const auto upper = temp(), carry = temp();
+        put(Op::Lsl, l, x, immediate_operand(shift));
+        put(Op::Lsl, upper, high, immediate_operand(shift));
+        put(Op::Lsr, carry, x, immediate_operand(32 - shift));
+        put(Op::Orr, h, upper, register_operand(carry));
+    }
+    const auto lo = product.defs[0], hi = product.defs[1];
+    if (twice) {
+        const auto a = temp(), b = temp();
+        sum(a, b, l, h, x, high);
+        sum(lo, hi, a, b, a, b);
+    } else sum(lo, hi, l, h, x, high);
+}
+
+// The wide legalizer adds up to two partial products to the high
+// word. In T16, do all of them in the same visit to ARM state.
+bool extend_products(machine::Function& f, machine::Block& block, const std::vector<unsigned>& uses,
+                     bool t16, const std::vector<unsigned>& constants) {
+    auto& code = block.instructions;
+    if (std::ranges::none_of(code, [](const auto& i) { return i.opcode == Op::Umull; })) return false;
+    std::vector<machine::Instruction> out;
+    out.reserve(code.size());
+    bool changed = false;
+    for (std::size_t j = 0; j < code.size(); ++j) {
+        auto& i = code[j];
+        if (i.opcode == Op::Umull) {
+            while (j + 2 < code.size() && i.uses.size() < 6 && uses[i.defs[1].id] == 1) {
+                const auto& mul = code[j + 1];
+                const auto& add = code[j + 2];
+                if (mul.opcode != Op::Mul || uses[mul.defs[0].id] != 1 ||
+                    add.opcode != Op::Add || add.uses.size() != 2 ||
+                    !((add.uses[0] == i.defs[1] && add.uses[1] == mul.defs[0]) ||
+                      (add.uses[1] == i.defs[1] && add.uses[0] == mul.defs[0])) ||
+                    std::ranges::any_of(mul.uses, [&](auto r) {
+                        return r.kind != machine::RegisterKind::Virtual || r == i.defs[0] || r == i.defs[1];
+                    })) break;
+                if (!t16) {
+                    if (i.uses[1] != mul.uses[1] || i.uses.size() != 2) break;
+                    const auto n = constants[i.uses[1].id];
+                    if (std::popcount(n) != 2 || !(n & 3)) break;
+                }
+                i.defs[1] = add.defs[0];
+                for (auto r : mul.uses) {
+                    i.uses.push_back(r);
+                    i.operands.push_back(register_operand(r));
+                }
+                j += 2;
+                changed = true;
+            }
+            if (i.uses.size() == 4 && i.uses[1] == i.uses[3]) {
+                const auto n = constants[i.uses[1].id];
+                if (std::popcount(n) == 2 && (n & 3)) {
+                    scaled_pair(f, out, i, i.uses[0], i.uses[2], n);
+                    continue;
+                }
+            }
+            if (i.uses.size() > 2) i.opcode = Op::LongProduct;
+        }
+        out.push_back(std::move(i));
+    }
+    code.swap(out);
+    return changed;
+}
+
+// A32 can fold the first shift into Operand2. A short constant
+// multiplier terminates after the last significant byte on ARM7TDMI.
+bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& cpu,
+                 OptimizationGoal goal, const std::vector<unsigned>& constants) {
+    using machine::Register;
+    const Encoding state(cpu);
+    const auto minimum = cpu.latency(*find_instruction_cost(cpu.target(), "mul"));
+    const auto maximum = cpu.schedule().empty() ? minimum : cpu.schedule()[2];
+    auto& code = block.instructions;
+    std::vector<machine::Instruction> out;
+    for (std::size_t j = 0; j < code.size(); ++j) {
+        auto& i = code[j];
+        if (i.opcode == Op::Mul && i.uses[0].kind == machine::RegisterKind::Virtual &&
+            i.uses[1].kind == machine::RegisterKind::Virtual) {
+            const auto n = constants[i.uses[1].id];
+            const auto shift = static_cast<unsigned>(std::countr_zero(n));
+            const auto odd = n ? n >> shift : 0;
+            const bool sub = std::has_single_bit(odd + 1);
+            const bool add = std::has_single_bit(odd - 1);
+            const auto count = odd == 1 ? 1U : (state.t16 ? 2U : 1U) + (shift != 0);
+            const auto width = static_cast<unsigned>(std::bit_width(std::min(n, ~n)));
+            const auto cycles = std::min(maximum, minimum + (width ? (width - 1) / 8 : 0));
+            if (n > 1 && (sub || add || odd == 1) &&
+                count <= (goal == OptimizationGoal::Speed ? cycles : 2U)) {
+                if (out.empty()) {
+                    out.reserve(code.size() + 2);
+                    std::move(code.begin(), code.begin() + static_cast<std::ptrdiff_t>(j), std::back_inserter(out));
+                }
+                const auto x = i.uses[0], to = i.defs[0];
+                const auto put = [&](Op op, Register dest, Register src, machine::Operand rhs) {
+                    auto& word = out.emplace_back();
+                    word.location = i.location;
+                    word.inline_site = i.inline_site;
+                    word.opcode = op;
+                    word.defs = {dest};
+                    word.uses = {src};
+                    if (op != Op::Lsl) word.uses.push_back(x);
+                    word.operands = {register_operand(src), rhs};
+                };
+                auto value = x;
+                if (odd != 1) {
+                    const auto t = native::clone_register(f, x);
+                    const auto k = static_cast<unsigned>(std::countr_zero(add ? odd - 1 : odd + 1));
+                    put(Op::Lsl, t, x, immediate_operand(k));
+                    value = shift ? native::clone_register(f, x) : to;
+                    put(add ? Op::Add : Op::Sub, value, t, register_operand(x));
+                }
+                if (shift) put(Op::Lsl, to, value, immediate_operand(shift));
+                continue;
+            }
+        }
+        if (!out.empty()) out.push_back(std::move(i));
+    }
+    if (out.empty()) return false;
+    code.swap(out);
+    return true;
+}
+
 // Match both results before folding a low product into an accumulator.
 // An ordinary multiply has the same low bits for either signedness.
-bool combine_products(machine::Function& f) {
+bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGoal goal) {
     bool changed = false;
     std::vector<unsigned> uses(f.virtual_registers.size());
     for (const auto& block : f.blocks) for (const auto& i : block.instructions)
         for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+    const Encoding state(cpu);
+    std::vector<unsigned> constants(uses.size());
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions)
+        if ((i.opcode == Op::Mov || i.opcode == Op::Literal) && i.uses.empty() &&
+            i.defs[0].kind == machine::RegisterKind::Virtual)
+            if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0]))
+                constants[i.defs[0].id] = static_cast<unsigned>(imm->value);
     std::vector<const machine::Instruction*> low_products(f.virtual_registers.size());
     for (auto& block : f.blocks) {
         std::map<std::pair<unsigned, unsigned>, machine::Instruction*> products;
@@ -163,13 +320,21 @@ bool combine_products(machine::Function& f) {
             i = {};
             changed = true;
         }
+        std::erase_if(block.instructions, [](const auto& i) {
+            return i.kind == InstructionKind::Target && i.opcode.empty();
+        });
+        if (state.t16 || !state.thumb)
+            changed |= extend_products(f, block, uses, state.t16, constants);
+        if (state.t16 || !state.thumb)
+            changed |= scale_words(f, block, cpu, goal, constants);
+        if (state.t16) continue;
         for (auto& i : block.instructions) {
             if (i.opcode == Op::Mul && i.defs[0].kind == machine::RegisterKind::Virtual)
                 low_products[i.defs[0].id] = &i;
             if (i.opcode != Op::Add || i.uses.size() != 2) continue;
             for (unsigned n : {0U, 1U}) {
                 const auto x = i.uses[n];
-                if (x.kind != machine::RegisterKind::Virtual || uses[x.id] != 1 || !low_products[x.id]) continue;
+                if (x.kind != machine::RegisterKind::Virtual || x.id >= uses.size() || uses[x.id] != 1 || !low_products[x.id]) continue;
                 const auto& mul = *low_products[x.id];
                 const auto acc = i.uses[1 - n];
                 i.opcode = Op::Mla;
@@ -182,9 +347,6 @@ bool combine_products(machine::Function& f) {
         for (const auto& i : block.instructions)
             if (i.opcode == Op::Mul && i.defs[0].kind == machine::RegisterKind::Virtual)
                 low_products[i.defs[0].id] = nullptr;
-        std::erase_if(block.instructions, [](const auto& i) {
-            return i.kind == InstructionKind::Target && i.opcode.empty();
-        });
     }
     return changed;
 }
@@ -317,7 +479,8 @@ void optimize(native::FunctionLowering& lowering) {
         });
     });
     manager.add(passes[2], [&](auto& f) {
-        return options.machine_combine && options.register_allocation && !lowering.entity.naked && !state.t16 && combine_products(f);
+        return options.machine_combine && options.register_allocation && !lowering.entity.naked &&
+               combine_products(f, lowering.subtarget, options.optimize_for);
     });
     manager.add(passes[3], [&](auto& f) {
         return options.combine_addresses && !lowering.entity.naked &&
@@ -373,7 +536,8 @@ void optimize(native::FunctionLowering& lowering) {
 native::InstructionConstraints constraints(const machine::Instruction& i) {
     native::InstructionConstraints result;
     // Before ARMv6, Rm must differ from the destination(s) of a multiply.
-    if (i.opcode == Op::Mul || i.opcode == Op::Mla || i.opcode == Op::Smull || i.opcode == Op::Umull)
+    if (i.opcode == Op::Mul || i.opcode == Op::Mla || i.opcode == Op::Smull ||
+        i.opcode == Op::Umull || i.opcode == Op::LongProduct)
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses.front());
     if (i.opcode == Op::Atomic || i.opcode == Op::AtomicPair)
         for (auto d : i.defs) {

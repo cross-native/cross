@@ -66,7 +66,10 @@ private:
             (is_floating(hir_, type) && (type_bits(hir_, type) == 32 || type_bits(hir_, type) == 64))) return {};
         return "this scalar or vector type";
     }
-    void prepare(const hir::Function&) override {
+    bool arm_products{};
+    void prepare(const hir::Function& entity) override {
+        arm_products = encoding.interwork_product(subtarget_) && !entity.naked &&
+            !register_reserved(subtarget_.target(), options_, subtarget_.abi_info(), "r12");
         count_uses();
         find_fused_comparisons(true);
     }
@@ -621,7 +624,7 @@ private:
         }
         case B::Multiply: define(Op::Mul, to, {a, b}); return;
         case B::SignedMultiplyHigh: case B::UnsignedMultiplyHigh: {
-            if (encoding.t16) return high_product(to, a, b, op == B::SignedMultiplyHigh);
+            if (encoding.t16 && !arm_products) return high_product(to, a, b, op == B::SignedMultiplyHigh);
             const auto low = new_register(32);
             define(op == B::SignedMultiplyHigh ? Op::Smull : Op::Umull, low, {a, b}).defs.push_back(to);
             return;

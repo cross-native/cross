@@ -244,6 +244,7 @@ abi "x" {
 # Initial estimates of dependent latencies and branch penalties.
 cpu "generic" {
     architecture = "arm";
+    features = ["a32"];
     issue_width = 1;
     schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=2"];
 }
@@ -251,13 +252,22 @@ cpu "armv4t" { architecture = "arm"; inherits = "generic"; }
 cpu "arm7tdmi" {
     architecture = "arm";
     inherits = "armv4t";
+    instruction "ldr" { latency = 3; }
+    instruction "str" { latency = 2; }
+    instruction "b" { latency = 3; }
+    instruction "bx" { latency = 3; }
+    # Minimum latency for a byte multiplier. The schedule gives the maximum.
+    instruction "mul" { latency = 2; }
+    instruction "mla" { latency = 3; }
+    instruction "umull" { latency = 3; }
+    instruction "smull" { latency = 3; }
     schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=3"];
 }
-cpu "armv5t" { architecture = "arm"; inherits = "generic"; features = ["v5t"]; }
+cpu "armv5t" { architecture = "arm"; inherits = "generic"; features = ["a32", "v5t"]; }
 cpu "armv5te" {
     architecture = "arm";
     inherits = "generic";
-    features = ["v5te"];
+    features = ["a32", "v5te"];
     schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3", "multiple-setup=2"];
 }
 cpu "arm946e-s" { architecture = "arm"; inherits = "armv5te"; }
@@ -268,19 +278,19 @@ cpu "arm926ej-s" {
     instruction "mla" { latency = 3; }
 }
 cpu "arm9e" { architecture = "arm"; inherits = "armv5te"; }
-cpu "armv6" { architecture = "arm"; inherits = "armv5te"; features = ["v6"]; }
-cpu "armv6t2" { architecture = "arm"; inherits = "armv6"; features = ["v6t2"]; }
+cpu "armv6" { architecture = "arm"; inherits = "armv5te"; features = ["a32", "v6"]; }
+cpu "armv6t2" { architecture = "arm"; inherits = "armv6"; features = ["a32", "v6t2"]; }
 cpu "armv6k" {
     architecture = "arm";
     inherits = "armv6";
-    features = ["v6k"];
+    features = ["a32", "v6k"];
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=6", "multiple-setup=1"];
 }
-cpu "arm11mpcore" { architecture = "arm"; inherits = "armv6k"; features = ["v6k", "vfpv2"]; }
+cpu "arm11mpcore" { architecture = "arm"; inherits = "armv6k"; features = ["a32", "v6k", "vfpv2"]; }
 cpu "arm1176jzf-s" {
     architecture = "arm";
     inherits = "armv6k";
-    features = ["v6k", "vfpv2", "sec"];
+    features = ["a32", "v6k", "vfpv2", "sec"];
     schedule = ["alu=1", "load=3", "multiply=4", "branch-penalty=6", "multiple-setup=1"];
     instruction "mul" { latency = 4; }
     instruction "mla" { latency = 4; }
@@ -291,12 +301,12 @@ cpu "mpcore" { architecture = "arm"; inherits = "arm11mpcore"; }
 cpu "armv7-a" {
     architecture = "arm";
     inherits = "armv6k";
-    features = ["v7-a"];
+    features = ["a32", "v7-a"];
 }
 cpu "cortex-a9" {
     architecture = "arm";
     inherits = "armv7-a";
-    features = ["v7-a", "vfpv3-d16", "mp", "sec"];
+    features = ["a32", "v7-a", "vfpv3-d16", "mp", "sec"];
     issue_width = 2;
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8", "multiple-setup=1"];
 }
@@ -304,7 +314,7 @@ cpu "cortex-a9" {
 cpu "cortex-a5" {
     architecture = "arm";
     inherits = "armv7-a";
-    features = ["v7-a", "vfpv3-d16", "mp", "sec"];
+    features = ["a32", "v7-a", "vfpv3-d16", "mp", "sec"];
     issue_width = 1;
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=7", "multiple-setup=1"];
     instruction "mul" { latency = 3; }
@@ -315,7 +325,7 @@ cpu "cortex-a5" {
 cpu "cortex-a7" {
     architecture = "arm";
     inherits = "armv7-a";
-    features = ["v7-a", "vfpv3-d16", "mp", "sec", "virt", "idiv"];
+    features = ["a32", "v7-a", "vfpv3-d16", "mp", "sec", "virt", "idiv"];
     issue_width = 2;
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=7", "multiple-setup=1"];
     instruction "sdiv" { latency = 12; }
@@ -328,7 +338,7 @@ cpu "cortex-a7" {
 cpu "cortex-a8" {
     architecture = "arm";
     inherits = "armv7-a";
-    features = ["v7-a", "vfpv3-d16", "sec"];
+    features = ["a32", "v7-a", "vfpv3-d16", "sec"];
     issue_width = 2;
     schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=13", "multiple-setup=1"];
     instruction "mul" { latency = 5; }
@@ -339,7 +349,7 @@ cpu "cortex-a8" {
 cpu "cortex-a15" {
     architecture = "arm";
     inherits = "armv7-a";
-    features = ["v7-a", "vfpv3-d16", "mp", "sec", "virt", "idiv"];
+    features = ["a32", "v7-a", "vfpv3-d16", "mp", "sec", "virt", "idiv"];
     issue_width = 3;
     schedule = ["alu=1", "load=4", "multiply=3", "branch-penalty=15", "multiple-setup=1"];
     instruction "mul" { latency = 3; }
