@@ -157,6 +157,35 @@ bool verifier_test() {
         return native::verify_allocation(f, file, own, is_phi, diagnostics);
     };
     bool ok = expect(verify(), "valid allocation");
+    // A value crosses a long chain laid out opposite to the direction
+    // of control flow. Count instruction visits through the PHI predicate.
+    {
+        auto chain = f;
+        constexpr unsigned count = 128;
+        chain.blocks.resize(count);
+        for (unsigned i = 0; i < count; ++i) {
+            auto& block = chain.blocks[i];
+            block.id = {i};
+            if (i) block.successors = {{i - 1}};
+            if (i + 1 < count) block.predecessors = {{i + 1}};
+            machine::Instruction nop;
+            nop.opcode = 2;
+            block.instructions = {nop};
+        }
+        chain.entry = chain.blocks.back().id;
+        chain.blocks.back().instructions = {a};
+        chain.blocks.front().instructions = {b, use};
+        std::size_t visits = 0;
+        const auto classify = [&](const machine::Instruction& i) { ++visits; return is_phi(i); };
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        ok &= expect(native::verify_allocation(chain, file, own, classify, diagnostics),
+                     "verify a reverse chain");
+        ok &= expect(visits < 32 * count, "avoid rescanning stable blocks in a reverse chain");
+        chain.blocks[count / 2].instructions[0].clobbers = {phys(0)};
+        ok &= expect(!native::verify_allocation(chain, file, own, is_phi, diagnostics),
+                     "reject a clobber in the middle of a reverse chain");
+    }
     f.virtual_register_assignments[1] = machine::PhysicalRegisterId{0};
     ok &= expect(!verify(), "reject overlapping live assignments");
     f.virtual_register_assignments[1] = machine::PhysicalRegisterId{1};

@@ -24,29 +24,44 @@ MachineLiveness verification_liveness(const machine::Function& function, std::si
         result.block_indices.emplace(function.blocks[b].id.value, b);
         result.blocks.emplace_back();
     }
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::size_t b = function.blocks.size(); b-- > 0;) {
-            LiveSet needed;
-            for (auto successor : function.blocks[b].successors) {
-                const auto next = result.index(successor);
-                needed.unite(result.blocks[next].in);
-                for (const auto& phi : function.blocks[next].instructions) {
-                    if (!is_phi(phi)) continue;
-                    for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
-                        if (std::get<machine::BlockOperand>(phi.operands[i]).target != function.blocks[b].id) continue;
-                        if (auto id = identity(std::get<machine::RegisterOperand>(phi.operands[i + 1]).value)) needed.insert(*id);
-                    }
+    // A block only depends on the live-ins of its successors. In
+    // particular, a chain of backward jumps must not force one scan
+    // of the entire function for each edge that carries a demand.
+    std::vector<std::vector<std::size_t>> predecessors(function.blocks.size());
+    for (std::size_t b = 0; b < function.blocks.size(); ++b)
+        for (auto successor : function.blocks[b].successors)
+            predecessors[result.index(successor)].push_back(b);
+    std::vector<std::size_t> work(function.blocks.size());
+    std::iota(work.begin(), work.end(), std::size_t{0});
+    std::vector<bool> queued(function.blocks.size(), true);
+    while (!work.empty()) {
+        const auto b = work.back();
+        work.pop_back();
+        queued[b] = false;
+        LiveSet needed;
+        for (auto successor : function.blocks[b].successors) {
+            const auto next = result.index(successor);
+            needed.unite(result.blocks[next].in);
+            for (const auto& phi : function.blocks[next].instructions) {
+                if (!is_phi(phi)) continue;
+                for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+                    if (std::get<machine::BlockOperand>(phi.operands[i]).target != function.blocks[b].id) continue;
+                    if (auto id = identity(std::get<machine::RegisterOperand>(phi.operands[i + 1]).value)) needed.insert(*id);
                 }
             }
-            result.blocks[b].out = needed;
-            for (auto point = function.blocks[b].instructions.rbegin(); point != function.blocks[b].instructions.rend(); ++point) {
-                for (auto reg : point->defs) if (auto id = identity(reg)) needed.erase(*id);
-                for (auto reg : point->clobbers) if (auto id = identity(reg)) needed.erase(*id);
-                if (!is_phi(*point)) for (auto reg : point->uses) if (auto id = identity(reg)) needed.insert(*id);
-            }
-            if (needed != result.blocks[b].in) { result.blocks[b].in = std::move(needed); changed = true; }
+        }
+        result.blocks[b].out = needed;
+        for (auto point = function.blocks[b].instructions.rbegin(); point != function.blocks[b].instructions.rend(); ++point) {
+            for (auto reg : point->defs) if (auto id = identity(reg)) needed.erase(*id);
+            for (auto reg : point->clobbers) if (auto id = identity(reg)) needed.erase(*id);
+            if (!is_phi(*point)) for (auto reg : point->uses) if (auto id = identity(reg)) needed.insert(*id);
+        }
+        if (needed == result.blocks[b].in) continue;
+        result.blocks[b].in = std::move(needed);
+        for (auto predecessor : predecessors[b]) {
+            if (queued[predecessor]) continue;
+            work.push_back(predecessor);
+            queued[predecessor] = true;
         }
     }
     return result;
