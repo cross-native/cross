@@ -2515,6 +2515,11 @@ if(BUILD_TESTING)
             LABELS check.compile feature.compile_time feature.scheduling backend.native opt.O2
             ARGS $<TARGET_FILE:cross_cc> schedule)
         set_tests_properties(cross_compile_schedule_x86_64 PROPERTIES PROCESSORS 3)
+        cross_target_tests(cross_compile_cells "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
+            ARCHS aarch64 SKIP_RETURN_CODE 77
+            LABELS check.compile feature.compile_time feature.inline backend.native opt.O2
+            ARGS $<TARGET_FILE:cross_cc> cells)
+        set_tests_properties(cross_compile_cells_aarch64 PROPERTIES PROCESSORS 3)
     endif()
 
     add_executable(cross_allocation_loops_test test/backend/native/allocation_loops_test.cpp)

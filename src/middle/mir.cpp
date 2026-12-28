@@ -12040,7 +12040,6 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                         bool inlined_parameters = false) {
     const auto& target = subtarget.target();
     const auto& values = function.values;
-    std::optional<UseLists> uses;
     IntegerFolder known(function, hir_module, arguments);
     // Whether a value folds to a constant.
     std::vector<std::int8_t> folds(values.size(), -1);
@@ -12058,34 +12057,54 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         }
         return folds[id.value] != 0;
     };
-    // Whether every use of an address folds it into the address of an
-    // access: a load or store through it, or a reinterpretation or constant
-    // offset of it that does.
-    std::vector<std::int8_t> folded_addresses(values.size(), -1);
-    const std::function<bool(ValueId)> address_only = [&](ValueId id) {
-        if (folded_addresses[id.value] < 0) {
-            if (!uses) uses.emplace(function);
-            const auto& list = uses->uses(id);
-            folded_addresses[id.value] =
-                !list.empty() &&
-                std::all_of(list.begin(), list.end(), [&](const ValueUse& use) {
-                    if (use.kind != UseKind::Operand || !use.user) return false;
-                    const auto& user = values[use.user->value];
-                    switch (user.kind) {
-                    case ValueKind::PointerLoad:
-                    case ValueKind::PointerStore: return use.index == 0;
-                    case ValueKind::Cast:
-                        return user.cast == CastOperation::Reinterpret &&
-                               pointer_type(hir_module, user.type) &&
-                               address_only(*use.user);
-                    case ValueKind::IndexedAddress:
-                        return use.index == 0 && constant(user.operands[1]) &&
-                               address_only(*use.user);
-                    default: return false;
+    // Only an address used exclusively by loads and stores folds. Record
+    // just the chains of casts and constant offsets through which a use
+    // can disqualify its base, without building all the function's use lists.
+    enum class AddressUse : std::uint8_t { None, Folded, Other };
+    std::vector<AddressUse> addresses;
+    const auto address_only = [&](ValueId id) {
+        if (!addresses.empty()) return addresses[id.value] == AddressUse::Folded;
+        addresses.resize(values.size());
+        std::vector<ValueId> derived;
+        for (const auto& block : function.blocks) {
+            for (const auto user : block.values) {
+                const auto& op = values[user.value];
+                if (!op.operands.empty()) {
+                    const bool forwards =
+                        (op.kind == ValueKind::Cast && op.cast == CastOperation::Reinterpret &&
+                         pointer_type(hir_module, op.type)) ||
+                        (op.kind == ValueKind::IndexedAddress && constant(op.operands[1]));
+                    if (forwards) derived.push_back(user);
+                    const bool folds_base = forwards || op.kind == ValueKind::PointerLoad ||
+                                            op.kind == ValueKind::PointerStore;
+                    for (std::size_t i = 0; i < op.operands.size(); ++i) {
+                        auto& use = addresses[op.operands[i].value];
+                        if (i != 0 || !folds_base) use = AddressUse::Other;
+                        else if (use == AddressUse::None) use = AddressUse::Folded;
                     }
-                });
+                }
+                for (const auto& arg : op.call_arguments)
+                    if (arg.value) addresses[arg.value->value] = AddressUse::Other;
+                for (const auto& edge : op.incoming)
+                    addresses[edge.value.value] = AddressUse::Other;
+            }
+            if (block.terminator.value)
+                addresses[block.terminator.value->value] = AddressUse::Other;
         }
-        return folded_addresses[id.value] != 0;
+        // Each derived address has just one base. Stop at an already
+        // disqualified use, or at the start of its chain.
+        for (auto user : derived) {
+            if (addresses[user.value] == AddressUse::Folded) continue;
+            for (;;) {
+                const auto base = values[user.value].operands.front();
+                if (addresses[base.value] != AddressUse::Folded) break;
+                addresses[base.value] = AddressUse::Other;
+                const auto& op = values[base.value];
+                if (op.kind != ValueKind::Cast && op.kind != ValueKind::IndexedAddress) break;
+                user = base;
+            }
+        }
+        return addresses[id.value] == AddressUse::Folded;
     };
     // The earlier value that value numbering below finds a value to be.
     std::vector<std::uint32_t> same;
@@ -12306,11 +12325,15 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                 (inlined_parameters || !slot.source_parameter) && !slot.result &&
                 !accesses.addressed(slot.id);
         }
+    }
+    if (std::ranges::find(replaced, true) != replaced.end()) {
         for (const auto& value : values) {
             if (value.slot && value.kind != ValueKind::SlotAddress &&
                 value.kind != ValueKind::Load && value.kind != ValueKind::Store &&
                 value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd)
                 replaced[value.slot->value] = false;
+            if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::PointerStore &&
+                value.kind != ValueKind::IndexedLoad) continue;
             const auto access = accesses.access(value);
             if (access && access->address.base == MemoryAddress::Base::Slot &&
                 access->address.index)
@@ -12362,10 +12385,60 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     struct Flow {
         std::vector<std::pair<MemoryAccess, std::uint32_t>> available;
         std::map<std::uint32_t, std::uint32_t> cells;
+        std::uint32_t missing{UINT32_MAX};
     };
     same.resize(values.size());
     std::iota(same.begin(), same.end(), 0U);
     std::vector<std::optional<Flow>> ends(function.blocks.size());
+    // Ask for a cell only at a load. A block records its own writes and
+    // first reads, and memoizes any incoming values its successors need.
+    // Edges go strictly backwards in visit order, even in loops.
+    struct Query {
+        std::uint32_t block;
+        std::size_t next{};
+        std::uint32_t common{UINT32_MAX};
+    };
+    std::vector<Query> queries;
+    std::vector<bool> defined(function.slots.size());
+    const auto read_cell = [&](std::uint32_t block, std::uint32_t cell, ValueId load) {
+        auto& result = ends[block]->cells;
+        if (const auto it = result.find(cell); it != result.end()) return it->second;
+        // A first read without any prior definition needs no search.
+        // Never fill the predecessor maps with absent cells. Remember
+        // the last miss per block so sibling queries can stop there too.
+        if (defined[cell]) queries.push_back({block});
+        while (!queries.empty()) {
+            auto& query = queries.back();
+            const auto& from = reached_from[query.block];
+            if (query.next < from.size()) {
+                const auto pred = from[query.next];
+                if (ends[pred]->missing == cell) break;
+                const auto& cells = ends[pred]->cells;
+                const auto found = cells.find(cell);
+                if (found == cells.end()) {
+                    queries.push_back({pred});
+                    continue;
+                }
+                if (!query.next) query.common = found->second;
+                else if (query.common != found->second) break;
+                ++query.next;
+                continue;
+            }
+            if (!query.next) break;
+            const auto value = query.common;
+            ends[query.block]->cells.emplace(cell, value);
+            queries.pop_back();
+            if (queries.empty()) return value;
+        }
+        // An absent value or disagreement propagates to the whole
+        // pending path. At the load itself we now have a value.
+        for (const auto& query : queries)
+            if (query.block != block) ends[query.block]->missing = cell;
+        queries.clear();
+        defined[cell] = true;
+        result.emplace(cell, load.value);
+        return load.value;
+    };
     std::map<std::vector<std::uint64_t>, std::uint32_t> done;
     const DominatorTree dominators(function);
     std::vector<std::size_t> position(function.blocks.size());
@@ -12436,24 +12509,13 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         for (const auto child : children) visits.push_back({child, false});
         const auto& block = function.blocks[index];
         const auto before = total;
-        Flow state;
-        const auto& from = reached_from[index];
-        if (from.size() == 1 && dominators.immediate_dominator(BlockId{index}) == BlockId{from[0]} &&
-            ends[from[0]]) {
-            state = *ends[from[0]];
-        } else if (!from.empty() &&
-                   std::all_of(from.begin(), from.end(), [&](std::uint32_t predecessor) {
-                       return ends[predecessor].has_value();
-                   })) {
-            state.cells = ends[from[0]]->cells;
-            for (std::size_t other = 1; other < from.size(); ++other) {
-                const auto& cells = ends[from[other]]->cells;
-                std::erase_if(state.cells, [&](const auto& entry) {
-                    const auto found = cells.find(entry.first);
-                    return found == cells.end() || found->second != entry.second;
-                });
-            }
-        }
+        auto& from = reached_from[index];
+        // A back edge, or a predecessor in a subtree not yet visited,
+        // makes the whole incoming set unknown for this estimate.
+        if (std::ranges::any_of(from, [&](auto pred) { return !ends[pred]; })) from.clear();
+        auto& state = ends[index].emplace();
+        if (from.size() == 1 && dominators.immediate_dominator(BlockId{index}) == BlockId{from[0]})
+            state.available = ends[from[0]]->available;
         for (const auto id : block.values) {
             const auto& value = values[id.value];
             const bool load = value.kind == ValueKind::Load ||
@@ -12463,10 +12525,12 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
             if (value.slot && (value.kind == ValueKind::Load || value.kind == ValueKind::Store) &&
                 promotable_scalar_slot(function.slots[value.slot->value], hir_module)) {
                 const auto cell = value.slot->value;
-                if (value.kind == ValueKind::Store)
+                if (value.kind == ValueKind::Store) {
+                    defined[cell] = true;
                     state.cells[cell] = canonical(value.operands.back().value);
-                else
-                    same[id.value] = state.cells.emplace(cell, id.value).first->second;
+                } else {
+                    same[id.value] = read_cell(index, cell, id);
+                }
                 continue;
             }
             if (auto key = operation(value)) {
@@ -12518,7 +12582,6 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
             terminator.kind == TerminatorKind::IndirectBranch)
             ++total;
         if (!block_costs.empty()) block_costs[index] = total - before;
-        ends[index] = std::move(state);
     }
     return total;
 }
@@ -14867,8 +14930,16 @@ private:
                 if (multiple) break;
             }
         }
+        // If every block starts by defining the slot or its lifetime,
+        // no load can observe an incoming value. Debug locations can
+        // still need a binding at an otherwise unread join.
+        const bool local = !variables_[slot.value] && std::ranges::none_of(groups, [&](const Group& group) {
+            return function_.values[group.second.front().value].kind == ValueKind::Load;
+        });
         std::vector<BlockId> region;
-        if (multiple) {
+        if (local) {
+            for (const auto& group : groups) region.push_back(BlockId{group.first});
+        } else if (multiple) {
             // An assignment can reach only successors of a store, up to
             // the next lifetime boundary. Other blocks enter unassigned.
             std::unordered_set<std::uint32_t> kills;
@@ -14913,7 +14984,8 @@ private:
 
         std::vector<bool> assigned_in;
         std::vector<bool> assigned_out;
-        definitely_assigned(region, by_block, assigned_in, assigned_out);
+        if (local) assigned_in.resize(region.size());
+        else definitely_assigned(region, by_block, assigned_in, assigned_out);
         // Keep the usual phi placement for assigned paths. Where a load
         // can also see an indeterminate value, include the paths from
         // conditional stores outside the ordinary dominance region.

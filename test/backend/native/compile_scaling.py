@@ -34,6 +34,16 @@ def destructive_updates(n):
     return "global u32 updates(u32 a, u32 x) {\n" + body + "return x;\n}\n"
 
 
+def local_cells(n):
+    # None of these initializations needs a value at a later join.
+    cells = "".join(f"u32 a{i} = x + {i}u32;\n" for i in range(4 * n))
+    body = "".join(f"if (y & {i + 1}u32) x ^= {i + 7}u32;\n" for i in range(n))
+    # Compile only. A first read of an uninitialized slot also has no
+    # predecessor value, so it should not fill a cache at every join.
+    reads = "".join(f"u32 v{i}; x ^= v{i};\n" for i in range(n))
+    return "global u32 f(u32 x, u32 y) {\n" + cells + body + reads + "return x;\n}\n"
+
+
 def checksum(n):
     body = "".join(f"x = x * 31u32 + p[{i}];\n" for i in range(n))
     return "global u32 checksum(u32 x, const u32 *p) {\n" + body + "return x;\n}\n"
@@ -79,6 +89,9 @@ def main(cc, *args):
     }[arch]
     if cases == ["schedule"]:
         check(qemu, plugin, cc, target, destructive_updates, 48, 2.5, jobs=3)
+        return 0
+    if cases == ["cells"]:
+        check(qemu, plugin, cc, target, local_cells, 48, 2.5, jobs=3)
         return 0
     check(qemu, plugin, cc, target, generate, 512, limit)
     if arch == "mips":
