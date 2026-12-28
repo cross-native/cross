@@ -31,3 +31,11 @@ global void high_##T(in T *dst, in const T *src, in uptr n) { \
 
 EXTREMA(f32)
 EXTREMA(f64)
+
+global f32 magnitude(f32 x, f32 y) {
+    return (f32)$::fabs((f64)(x + y));
+}
+
+global f32 raw_magnitude(f32 x) {
+    return (f32)$::fabs((f64)x);
+}

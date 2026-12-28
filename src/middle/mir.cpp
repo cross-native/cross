@@ -20546,6 +20546,35 @@ bool floating_identity(BinaryOperation operation, unsigned position,
     }
 }
 
+// Extending an arithmetic result and converting it back changes no bits
+// apart from the explicit sign operation. A raw signaling NaN is different:
+// conversion quiets it, but negation and absolute value need not.
+bool narrow_floating_sign(ManagedValue& result, const ManagedFunction& function,
+                          const hir::Module& module, const floating::Environment& environment) {
+    if (result.kind != ValueKind::Cast || result.cast != CastOperation::FloatTruncate ||
+        result.operands.size() != 1 || environment.flush_denormal_results ||
+        traps_where_speculated(result, function, module, environment)) return false;
+    const auto& sign = function.values[result.operands.front().value];
+    if (!(sign.kind == ValueKind::Intrinsic && sign.intrinsic == IntrinsicOperation::Fabs) &&
+        !(sign.kind == ValueKind::Unary && sign.unary == UnaryOperation::Negate)) return false;
+    const auto& extend = function.values[sign.operands.front().value];
+    if (extend.kind != ValueKind::Cast || extend.cast != CastOperation::FloatExtend) return false;
+    const auto& input = function.values[extend.operands.front().value];
+    if (input.type != result.type || !floating_type(module, input.type) ||
+        type_bits(module, input.type) != 32 || type_bits(module, extend.type) != 64) return false;
+    if (!(input.kind == ValueKind::Intrinsic && input.intrinsic == IntrinsicOperation::Sqrt) &&
+        !(input.kind == ValueKind::Binary &&
+          (input.binary == BinaryOperation::Add || input.binary == BinaryOperation::Subtract ||
+           input.binary == BinaryOperation::Multiply || input.binary == BinaryOperation::SignedDivide)))
+        return false;
+    result.kind = sign.kind;
+    result.cast = CastOperation::Reinterpret;
+    result.intrinsic = sign.intrinsic;
+    result.unary = sign.unary;
+    result.operands.front() = input.id;
+    return true;
+}
+
 bool fold_floating_identities(ManagedFunction& function, const hir::Module& module,
                               const floating::Environment& environment,
                               const floating::NanEncoding& encoding) {
@@ -20567,10 +20596,14 @@ bool fold_floating_identities(ManagedFunction& function, const hir::Module& modu
             break;
         }
     }
-    if (removed.empty()) return false;
-    replacements.apply(function);
-    remove_replaced_values(function, removed);
-    return true;
+    if (!removed.empty()) {
+        replacements.apply(function);
+        remove_replaced_values(function, removed);
+    }
+    bool changed = !removed.empty();
+    for (auto& value : function.values)
+        changed |= narrow_floating_sign(value, function, module, environment);
+    return changed;
 }
 
 // A negation leaves the factors of a product or quotient and the operands

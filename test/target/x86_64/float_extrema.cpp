@@ -61,7 +61,13 @@ void check(U quiet, U signaling, T (*lesser)(T, T), T (*greater)(T, T),
     }
 }
 
+extern "C" float magnitude(float, float), raw_magnitude(float);
+
 int main() {
+    assert(magnitude(-2.0f, -5.0f) == 7.0f);
+    assert(bits<uint32_t>(magnitude(-0.0f, -0.0f)) == 0);
+    assert(bits<uint32_t>(magnitude(bits<float>(0xff800017u), 1.0f)) == 0x7fc00017u);
+    assert(bits<uint32_t>(raw_magnitude(bits<float>(0xff800017u))) == 0x7fc00017u);
     check(0x7fc00013u, 0x7f800017u, lesser_f32, greater_f32, read_low_f32, read_high_f32,
           reversed_f32, tied_f32, low_f32, high_f32);
     check(0x7ff8000000000013ull, 0x7ff0000000000017ull, lesser_f64, greater_f64,

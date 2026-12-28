@@ -6,6 +6,9 @@ static f32 real(u32 bits) { union Word w; w.bits = bits; return w.value; }
 static u32 bits(f32 value) { union Word w; w.value = value; return w.bits; }
 
 #define API [[noinline, runtime_only]] global
+API f32 magnitude(f32 x, f32 y) { return (f32)$::fabs((f64)(x + y)); }
+API f32 reversed_sign(f32 x, f32 y) { return (f32)-(f64)(x - y); }
+API f32 raw_sign(f32 x) { return (f32)$::fabs((f64)x); }
 API f32 product(f32 x) { return x * 1.0f32; }
 API f32 quotient(f32 x) { return x / 1.0f32; }
 API f32 sum(f32 x) { return -0.0f32 + x; }

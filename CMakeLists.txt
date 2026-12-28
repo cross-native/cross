@@ -12521,10 +12521,14 @@ if(BUILD_TESTING)
         endforeach()
     endif()
     cross_target_tests(cross_floating_identities_codegen "${CMAKE_SOURCE_DIR}/test/middle/floating_identities.cmake"
-        ARCHS x86_64 mips aarch64
+        ARCHS x86_64 mips aarch64 arm powerpc
         LABELS check.compile middle backend.native feature.optimization feature.floating feature.model
-               endian.little opt.O2
-        MIPS_LABELS isa.vr4300 isa.mips32r6 endian.big
+               opt.O2
+        X86_64_LABELS endian.little
+        AARCH64_LABELS endian.little
+        ARM_LABELS isa.a32 endian.little
+        POWERPC_LABELS endian.big
+        MIPS_LABELS isa.vr4300 isa.mips32r6 endian.big endian.little
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/floating_identities.x
              -DMODEL=${CMAKE_SOURCE_DIR}/test/middle/floating_environment/environments.xm)
     cross_target_tests(cross_mir_folding_codegen "${CMAKE_SOURCE_DIR}/test/middle/mir_folding_codegen.cmake"

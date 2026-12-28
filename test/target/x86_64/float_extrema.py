@@ -28,7 +28,13 @@ for mode, flags in (("speed", ["-O2"]), ("sse", ["-O3"]), ("avx", ["-O3", "-mavx
         exe = obj.with_suffix("")
         subprocess.run([cxx, "-no-pie", source.with_suffix(".cpp"), obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)
+    # Only arithmetic has already quieted a possible signaling NaN.
+    if mode in ("speed", "sse", "avx"):
+        area = body(code, "magnitude")
+        assert "cvtss2sd" not in area and "cvtsd2ss" not in area, area
+        assert "cvtss2sd" in body(code, "raw_magnitude")
     if mode == "strict":
+        assert "cvtss2sd" in body(code, "magnitude")
         assert not re.search(r"\bv?m(?:in|ax)[sp][sd]\b", code), code
         continue
     prefix = "v" if mode == "avx" else ""
