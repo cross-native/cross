@@ -576,6 +576,23 @@ private:
         case Op::SignalFence: keep_ = false; return;
         case Op::AtomicPair: debug_anchor(); atomic_pair(i); keep_ = false; return;
         case Op::Atomic: debug_anchor(); atomic(i); keep_ = false; return;
+        case Op::Vmov:
+            // Keep the Q register whole until the allocator has chosen
+            // both consecutive D registers. The banks are disjoint.
+            if (i.defs.size() != 4 && i.uses.size() != 4) return;
+            debug_anchor();
+            for (unsigned n : {0U, 2U}) {
+                if (i.defs.size() == 4) {
+                    const auto d = hard(i.uses[0].id + n, 64);
+                    word(Op::Vmov, {i.defs[n], i.defs[n + 1]}, {d}, {register_operand(d)});
+                } else {
+                    const auto d = hard(i.defs[0].id + n, 64);
+                    word(Op::Vmov, {d}, {i.uses[n], i.uses[n + 1]},
+                         {register_operand(i.uses[n]), register_operand(i.uses[n + 1])});
+                }
+            }
+            keep_ = false;
+            return;
         case Op::Bfi:
             if (i.defs[0] != i.uses[0]) {
                 debug_anchor();
@@ -589,6 +606,32 @@ private:
             i.operands[0] = register_operand(i.uses[0]);
             i.operands.pop_back();
             return;
+        case Op::NldFields: case Op::NstFields: {
+            // VLD3/4 and VST3/4 transfer one D per field. For Q
+            // columns use alternate Ds and advance after the low half.
+            if (i.ties.empty()) return;
+            const auto next = i.defs.back();
+            const bool store = i.opcode == Op::NstFields;
+            debug_anchor();
+            if (next != i.uses[0])
+                word(Op::Mov, {next}, {i.uses[0]}, {register_operand(i.uses[0])});
+            i.ties.clear();
+            i.defs.pop_back();
+            i.uses[0] = next;
+            i.operands[0] = register_operand(next);
+            auto low = i;
+            auto& lo = store ? low.uses : low.defs;
+            auto& hi = store ? i.uses : i.defs;
+            for (unsigned n = store; n < lo.size(); ++n) {
+                lo[n] = hard(lo[n].id, 64);
+                hi[n] = hard(hi[n].id + 2, 64);
+            }
+            low.defs.push_back(next);
+            low.operands.push_back(imm(1));
+            extra_.push_back(std::move(low));
+            i.debug_continuation = true;
+            return;
+        }
         case Op::Nxtn: case Op::Nsqxtn: case Op::Nuqxtn: case Op::Nsqxtun:
         case Op::NshiftNarrow: case Op::NroundNarrow: {
             // A narrowing operation writes one D per source. Keep the

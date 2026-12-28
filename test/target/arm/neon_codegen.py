@@ -39,6 +39,21 @@ for mode in ("-marm", "-mthumb"):
         ]:
             assert bool(re.search(pattern, text)) == expected, (mode, flags, pattern, text)
 
+# Base AAPCS carries one packed argument and result in core words.
+core = work / "core.x"
+core.write_text("""
+typedef u32 W [[vector_size(16)]];
+typedef u8 B [[vector_size(8)]];
+global W twice(W a) { return a + a; }
+global B twice_bytes(B a) { return a + a; }
+""")
+for mode in ("-marm", "-mthumb"):
+    asm = work / ("core" + mode + ".s")
+    subprocess.run([cc, "-target", "arm-linux-gnueabihf", "-mabi=aapcs", mode, "-O2",
+                    "-mneon", "-fcheck-machine-writes", "-S", core, "-o", asm], check=True)
+    text = asm.read_text()
+    assert text.count("vmov ") == 6 and "[sp" not in text, mode
+
 # The banks that only vectors use do not make a hard-float convention.
 for abi, hard in (("aapcs", False), ("x", False), ("aapcs_vfp", True)):
     text = subprocess.check_output([cc, "-target", "arm-linux-gnueabihf", "-mabi=" + abi, "-O2", "-mneon",
@@ -55,6 +70,25 @@ global uptr scan(const u8 *a, uptr n) {
 }
 global void product(u16 *d, const u8 *a, const u8 *b) {
     for (uptr i = 0; i < 1024; ++i) d[i] = a[i] * b[i];
+}
+global void rgb(u8 *d, const u8 *a) {
+    for (uptr i = 0; i < 1365; ++i)
+        d[i] = (u8)((77 * (u32)a[3*i] + 150 * (u32)a[3*i+1] + 29 * (u32)a[3*i+2] + 128) >> 8);
+}
+global void swap3(u8 *d, const u8 *a) {
+    for (uptr i = 0; i < 517; ++i) {
+        d[3*i] = a[3*i+2];
+        d[3*i+1] = a[3*i+1];
+        d[3*i+2] = a[3*i];
+    }
+}
+global void rgba(u8 *d, const u8 *a) {
+    for (uptr i = 0; i < 1024; ++i) {
+        d[4*i] = a[4*i+2];
+        d[4*i+1] = a[4*i+1];
+        d[4*i+2] = a[4*i];
+        d[4*i+3] = a[4*i+3];
+    }
 }
 global void blend(u8 *d, const u8 *a, const u8 *b) {
     for (uptr i = 0; i < 4096; ++i)
@@ -95,10 +129,16 @@ for mode in ("-marm", "-mthumb"):
     args = [cc, "-target", "arm-linux-gnueabihf", mode, "-O3", "-mneon", "-fcheck-machine-writes"]
     subprocess.run([*args, "-S", loops, "-o", asm], check=True)
     subprocess.run([*args, "-c", loops, "-o", asm.with_suffix(".o")], check=True)
+    text = asm.read_text()
     for mnemonic in ("vld1.8", "vst1.8", "vpaddl.u8", "vmull.u8", "vmlal.u8",
                      "vqmovun.s16", "vpadal.u16", "vpadal.u32", "vpadal.s32"):
-        assert mnemonic in asm.read_text(), (mode, mnemonic)
-    assert "vmax.f32" not in asm.read_text()
+        assert mnemonic in text, (mode, mnemonic)
+    for name, mnemonics in (("rgb", ("vld3.8",)), ("swap3", ("vld3.8", "vst3.8")),
+                            ("rgba", ("vld4.8", "vst4.8"))):
+        body = text.split(name + ":", 1)[1].split(".size", 1)[0]
+        for mnemonic in mnemonics:
+            assert mnemonic in body, (mode, name, mnemonic)
+    assert "vmax.f32" not in text
     subprocess.run([*args, "-ffast-math", "-S", loops, "-o", asm], check=True)
     assert "vmax.f32" in asm.read_text()
     # The instruction propagates a NaN of either input and orders the zeros.

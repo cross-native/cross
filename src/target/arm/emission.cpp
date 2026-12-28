@@ -64,7 +64,9 @@ private:
             }
             args = end == args.npos ? std::string_view{} : args.substr(end + 1);
         };
-        if ((op.starts_with("ldr") || op.starts_with("str") || op == "vld1" || op == "vst1" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2") &&
+        const bool structure = op.size() == 4 && (op.starts_with("vld") || op.starts_with("vst")) &&
+                               op.back() >= '1' && op.back() <= '4';
+        if ((op.starts_with("ldr") || op.starts_with("str") || structure) &&
             (args.ends_with("]!") || args.find("],") != args.npos)) {
             const auto start = args.rfind('[') + 1;
             if (auto id = unit(args.substr(start, args.find_first_of(",]", start) - start))) writes.insert(*id);
@@ -72,7 +74,7 @@ private:
         if (op == "vzip" || op == "vuzp" || op == "vtrn") {
             take();
             take();
-        } else if (op == "vld1" || op == "vld2") {
+        } else if (structure && op.starts_with("vld")) {
             args = args.substr(1, args.find('}') - 1);
             while (!args.empty()) take();
         } else if (op == "mrc") {
@@ -278,6 +280,17 @@ private:
             if (high_lane(i.defs[0])) return line("vmov.32 " + lane_name(i.defs[0]) + "," + arg(0));
             if (high_lane(i.uses[0])) return line("vmov.32 " + name(i.defs[0]) + "," + lane_name(i.uses[0]));
             break;
+        case Op::NldFields: case Op::NstFields: {
+            const bool store = op == Op::NstFields;
+            const auto n = immediate_at(i, 2);
+            auto list = text + std::to_string(n) + "." + std::to_string(immediate_at(i, 1)) + " {";
+            for (unsigned k = 0; k < n; ++k) {
+                if (k) list += ",";
+                list += name(store ? i.uses[k + 1] : i.defs[k]);
+            }
+            line(list + "},[" + arg(0) + (i.operands.size() == 4 ? "]!" : "]"));
+            return;
+        }
         case Op::Nld2: case Op::Nst2: {
             const auto& pair = op == Op::Nld2 ? i.defs : i.uses;
             line(text + std::to_string(immediate_at(i, 1)) + " {" + name(pair[0]) + "," +

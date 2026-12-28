@@ -75,11 +75,14 @@ private:
         arm_products = encoding.interwork_product(subtarget_) && !entity.naked &&
             !register_reserved(subtarget_.target(), options_, subtarget_.abi_info(), "r12");
         count_uses();
-        if (!vector_parts_.empty() && options_.machine_combine) find_long_products();
+        if (!vector_parts_.empty() && options_.machine_combine) {
+            find_long_products();
+            if (accesses_) find_structures();
+        }
         find_fused_comparisons(true);
         if (!entity.naked) find_extending_loads();
     }
-    bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value); }
+    bool absorbed(mir::ValueId id) const override { return fused_.contains(id.value) || structure_members_.contains(id.value); }
     bool compared_type(hir::TypeId type) const override { return !vector(type); }
 
     void constant(Register to, std::uint64_t n) override {
@@ -112,8 +115,20 @@ private:
         if (piece.value_bits != 32 || piece.value_bit_offset >= 64) return {};
         return split_bits(from)[piece.value_bit_offset / 32];
     }
+    bool vector_core_words() const override { return true; }
+    std::vector<Register> split_vector_words(Register from) override {
+        std::vector<Register> words;
+        for (unsigned i = 0; i < from.mode.bits; i += 32) words.push_back(new_register(32));
+        auto& inst = define(Op::Vmov, words[0], {from});
+        for (unsigned i = 1; i < words.size(); ++i) inst.defs.push_back(words[i]);
+        return words;
+    }
     void compose_vector(Register to, const std::vector<std::pair<Register, const ValuePiece*>>& pieces) override {
         if (pieces.size() == 1 && pieces.front().second->value_bits == 64) move(to, pieces.front().first);
+        else if (pieces.size() == 2 && to.mode.bits == 64)
+            join_pair(to, pieces[0].first, pieces[1].first);
+        else if (pieces.size() == 4 && to.mode.bits == 128)
+            define(Op::Vmov, to, {pieces[0].first, pieces[1].first, pieces[2].first, pieces[3].first});
         else unsupported(location_, "vector arguments");
     }
     bool vector(hir::TypeId type) const { return native::interfaces::is_vector(hir_, type); }
@@ -407,7 +422,79 @@ private:
         }
         if (plan->steps.empty()) copy(to, first);
     }
+    struct Structure {
+        mir::ValueId pointer;
+        unsigned start, bits, element;
+        bool store;
+        std::vector<mir::ValueId> columns;
+    };
+    std::map<unsigned, Structure> structures_;
+    std::unordered_set<unsigned> structure_members_;
+
+    void find_structures() {
+        using K = mir::ValueKind;
+        std::optional<native::RegisterFile> file;
+        std::vector<unsigned> palette[2];
+        unsigned cursor[2]{};
+        for (const auto& block : source_->blocks) {
+            // Discover stores before matching the loads which feed
+            // them. The load columns remain usable by a store.
+            for (auto i = block.values.size(); i-- != 0;) {
+                const auto& first = value(block.values[i]);
+                const auto n = unsigned(first.rare->interleave);
+                const bool store = first.kind == K::PointerStore;
+                if (n < 2 || n > 4 || (!store && first.kind != K::PointerLoad)) continue;
+                const auto id = store ? first.operands[1] : first.id;
+                if (!vector_parts_.contains(id.value)) continue;
+                const auto bits = bits_of(id);
+                const auto lanes = unsigned(hir_.type(value(id).type).lanes);
+                if ((bits != 64 && bits != 128) || !lanes || bits / lanes > 32) continue;
+                auto group = match_interleave(std::span(block.values).subspan(i), lanes, bits / 8);
+                if (!group) continue;
+                // Constrain just the transfer. Copies coalesce when the
+                // surrounding operations can use the same tuple.
+                if (!file) file = register_file(*abi_);
+                const unsigned q = bits == 128;
+                if (palette[q].empty()) palette[q] = file->tuple_candidates(2 + q);
+                const unsigned start = next_tuple(palette[q], cursor[q], n, bits / 32);
+                if (!start) continue;
+                const auto at = store ? group->rows.back() : group->rows.front();
+                for (auto v : group->inner) structure_members_.insert(v.value);
+                for (auto row : group->rows) if (row != at) structure_members_.insert(row.value);
+                structures_.emplace(at.value, Structure{first.operands[0], start, bits, bits / lanes, store,
+                                                         std::move(group->columns)});
+            }
+        }
+    }
+
+    void lower_structure(const Structure& group) {
+        const auto base = address_register(address_of(group.pointer, group.bits / 8));
+        const auto n = unsigned(group.columns.size());
+        auto i = target(group.store ? Op::NstFields : Op::NldFields);
+        i.operands = {register_operand(base), immediate_operand(group.element), immediate_operand(n)};
+        i.may_store = group.store;
+        i.may_load = !group.store;
+        i.has_side_effects = true;
+        i.uses = {base};
+        const auto fixed = [&](unsigned k) { return native::hard_register(group.start + k * (group.bits / 32), group.bits); };
+        for (unsigned k = 0; k < n; ++k) {
+            if (group.store) {
+                copy(fixed(k), simd(group.columns[k]));
+                i.uses.push_back(fixed(k));
+            } else i.defs.push_back(fixed(k));
+        }
+        if (n > 2 && group.bits == 128) {
+            i.ties.push_back({static_cast<std::uint16_t>(i.defs.size()), 0});
+            i.defs.push_back(new_register(32));
+        }
+        emit(std::move(i));
+        if (!group.store)
+            for (unsigned k = 0; k < n; ++k)
+                if (group.columns[k] != mir::ValueId{}) copy(simd(group.columns[k]), fixed(k));
+    }
+
     void lower_vector_parts(const V& item) override {
+        if (auto it = structures_.find(item.id.value); it != structures_.end()) return lower_structure(it->second);
         using K = mir::ValueKind;
         if (lower_vector_transfer(item)) return;
         if (item.kind == K::ExtractElement || item.kind == K::InsertElement)

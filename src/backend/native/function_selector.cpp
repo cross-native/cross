@@ -6,6 +6,8 @@
 #include "backend/native/preservation.hpp"
 #include "backend/native/symbols.hpp"
 #include "target/tail_transport.hpp"
+#include "middle/mir_analysis.hpp"
+#include "middle/mir_permutation.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -1653,6 +1655,164 @@ void FunctionSelector::memory_value(mir::ValueId id, const Address& address, boo
     }
 }
 
+bool FunctionSelector::vector_word_pieces(mir::ValueId id, const auto& assignment) const {
+    if (!vector_core_words() || assignment.indirect || big_endian_) return false;
+    const auto it = vector_parts_.find(id.value);
+    if (it == vector_parts_.end() || it->second.size() != 1) return false;
+    if constexpr (requires { assignment.shadows; })
+        if (!assignment.shadows.empty()) return false;
+    const auto bits = it->second.front().mode.bits;
+    if (assignment.pieces.size() * word_bits_ != bits || bits != bits_of(id)) return false;
+    unsigned offset = 0;
+    for (const auto& p : assignment.pieces) {
+        if (p.value_bits != word_bits_ || p.value_bit_offset != offset ||
+            p.location.kind != LocationKind::Register) return false;
+        const auto unit = facts_.unit(p.location.reg);
+        if (!unit || facts_.floating(*unit) || !facts_.transports(*unit)) return false;
+        offset += word_bits_;
+    }
+    return true;
+}
+
+// Prove the layout again at the last consumer of MIR. The hint is
+// neither an alias promise nor a reference to any other SSA value.
+// In particular CSE can have shared a row or a partial transpose.
+std::optional<FunctionSelector::Interleave> FunctionSelector::match_interleave(
+        std::span<const mir::ValueId> block, unsigned lanes, unsigned bytes) const {
+    using Id = mir::ValueId;
+    const auto& first = value(block.front());
+    const auto n = unsigned(first.rare->interleave);
+    const bool store = first.kind == mir::ValueKind::PointerStore;
+    const auto base = accesses_->decompose(first.operands[0]);
+    std::vector<Id> rows;
+    unsigned position = 0;
+    while (rows.size() < n) {
+        if (position == block.size()) return {};
+        const auto& item = value(block[position++]);
+        if (item.kind != first.kind) {
+            if (item.effect_input || item.effect_output ||
+                mir::traps_where_speculated(item, *source_, hir_, options_.floating_environment)) return {};
+            continue;
+        }
+        if (item.is_volatile_access || item.partial_update_read || item.bit_field_region || item.lane_access ||
+            item.access_offset.value_or(0) || item.rare->patch_sink || absorbed(item.id)) return {};
+        const auto id = store ? item.operands[1] : item.id;
+        if (value(id).type != value(store ? first.operands[1] : first.id).type) return {};
+        const auto addr = accesses_->decompose(item.operands[0]);
+        if (addr.base != base.base || addr.id != base.id || addr.index != base.index || addr.scale != base.scale ||
+            std::uint64_t(addr.offset) - std::uint64_t(base.offset) != rows.size() * bytes) return {};
+        rows.push_back(item.id);
+    }
+    // For a load, find the first permutation producing each column.
+    // For a store, start at the rows and recover the source columns.
+    // A three-way transpose may use a deeper network of VEXT/VZIP.
+    const unsigned levels = n == 3 ? 12 : 2;
+    std::vector<Id> columns(n);
+    std::vector<Id> inner;
+    const auto trace = [&](Id id, unsigned lane, unsigned depth) {
+        for (unsigned level = 0; level < depth && mir::is_permutation(value(id)); ++level) {
+            const auto& op = value(id);
+            if (value(id).type != value(store ? first.operands[1] : first.id).type)
+                return std::pair{Id{}, 0U};
+            const auto index = mir::permutation_mask(op)[lane];
+            id = op.operands[index / lanes];
+            lane = index % lanes;
+        }
+        return std::pair{id, lane};
+    };
+    if (store) {
+        // A triple can take a column directly in one row and
+        // through an intermediate permutation in another. Stop
+        // at the common column even if it too is a permutation.
+        for (unsigned k = 0; k < n; ++k) {
+            bool match = false;
+            for (unsigned depth = 1; depth <= levels; ++depth) {
+                const auto [id, lane] = trace(value(rows[k / lanes]).operands[1], k % lanes, depth);
+                if (lane || id == Id{} || absorbed(id)) continue;
+                match = true;
+                for (unsigned i = k + n; i < n * lanes && match; i += n) {
+                    const auto op = value(rows[i / lanes]).operands[1];
+                    const auto want = std::pair{id, i / n};
+                    match = false;
+                    for (unsigned d = 1; d <= levels && !match; ++d)
+                        match = trace(op, i % lanes, d) == want;
+                }
+                if (match) {
+                    columns[k] = id;
+                    break;
+                }
+            }
+            if (!match) return {};
+        }
+    } else {
+        unsigned found = 0;
+        for (; found < n && position < block.size(); ++position) {
+            const auto id = block[position];
+            if (!mir::is_permutation(value(id)) || value(id).type != first.type || absorbed(id)) break;
+            const auto [root, lane] = trace(id, 0, levels);
+            const auto reg = std::ranges::find(rows, root);
+            if (reg == rows.end()) return {};
+            const auto k = static_cast<unsigned>(reg - rows.begin()) * lanes + lane;
+            if (k >= n || columns[k] != Id{}) continue;
+            bool match = true;
+            for (unsigned i = 1; i < lanes; ++i) {
+                const auto index = i * n + k;
+                match &= trace(id, i, levels) == std::pair{rows[index / lanes], index % lanes};
+            }
+            if (match) {
+                columns[k] = id;
+                ++found;
+            }
+        }
+        // Unused columns may disappear before selection. The
+        // original loads must still cover the entire tuple and
+        // every use must be accounted for below.
+        if (found < 2) return {};
+    }
+    // Account for every use of each eliminated load or permutation.
+    const auto& leaves = store ? columns : rows;
+    for (auto id : store ? rows : columns) {
+        if (id == Id{}) continue;
+        const auto op = store ? value(id).operands[1] : id;
+        if (!mir::is_permutation(value(op))) return {};
+        if (std::ranges::find(inner, op) == inner.end()) inner.push_back(op);
+    }
+    for (unsigned j = 0; j < inner.size(); ++j) {
+        const auto id = inner[j];
+        if (inner.size() > 64 || !mir::is_permutation(value(id)) || absorbed(id)) return {};
+        for (auto input : value(id).operands)
+            if (std::ranges::find(leaves, input) == leaves.end() && std::ranges::find(inner, input) == inner.end())
+                inner.push_back(input);
+    }
+    const auto local = [&](Id id) {
+        unsigned uses = 0;
+        for (auto op : inner)
+            for (auto input : value(op).operands) uses += input == id;
+        if (store)
+            for (auto row : rows) uses += value(row).operands[1] == id;
+        return uses == uses_[id.value];
+    };
+    if (!store) for (auto row : rows) if (!local(row)) return {};
+    for (auto id : inner)
+        if ((store || std::ranges::find(columns, id) == columns.end()) && !local(id)) return {};
+    return Interleave{std::move(rows), std::move(columns), std::move(inner)};
+}
+
+unsigned FunctionSelector::next_tuple(std::span<const unsigned> order, unsigned& cursor,
+                                      unsigned count, unsigned stride) {
+    const auto size = static_cast<unsigned>(order.size());
+    for (unsigned j = 0; j < size; ++j) {
+        const auto k = (cursor + j) % size;
+        if (k + count > size) continue;
+        unsigned i = 1;
+        while (i < count && order[k + i] == order[k] + i * stride) ++i;
+        if (i != count) continue;
+        cursor = k + count;
+        return order[k];
+    }
+    return 0;
+}
+
 bool FunctionSelector::vector_register_pieces(mir::ValueId id, const auto& assignment) const {
     if (assignment.indirect || !vector_parts_.contains(id.value)) return false;
     if constexpr (requires { assignment.shadows; })
@@ -1727,8 +1887,8 @@ bool FunctionSelector::lower_vector_transfer(const mir::ManagedValue& item) {
 }
 
 machine::StackSlotId FunctionSelector::vector_slot(mir::ValueId id, bool spill) {
-    const auto slot = temporary_slot(bits_of(id) / 8, 16, "$vector", location_);
-    if (spill) vector_memory(id, Address::in_slot(slot), false, 16);
+    const auto slot = temporary_slot(bits_of(id) / 8, vector_slot_alignment(), "$vector", location_);
+    if (spill) vector_memory(id, Address::in_slot(slot), false, vector_slot_alignment());
     return slot;
 }
 
@@ -2445,13 +2605,21 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
         if (whole_indirect(assignment, bits_of(item.id))) {
             const auto address = incoming_piece(assignment.pieces.front(), word_bits_, item.location);
             if (address) vector_memory(item.id, Address::at(*address), true, aggregate_alignment(item.type));
+        } else if (vector_word_pieces(item.id, assignment)) {
+            std::vector<std::pair<Register, const ValuePiece*>> words;
+            for (const auto& piece : assignment.pieces) {
+                const auto word = incoming_piece(piece, word_bits_, item.location);
+                if (!word) return;
+                words.emplace_back(*word, &piece);
+            }
+            compose_vector(parts->second.front(), words);
         } else if (vector_register_pieces(item.id, assignment)) {
             for (const auto& piece : assignment.pieces)
                 capture_into(parts->second[piece.value_bit_offset / facts_.vector_bits], *facts_.unit(piece.location.reg));
         } else {
             const auto slot = vector_slot(item.id, false);
             lower_aggregate_parameter(item, assignment, slot);
-            vector_memory(item.id, Address::in_slot(slot), true, 16);
+            vector_memory(item.id, Address::in_slot(slot), true, vector_slot_alignment());
         }
         return;
     }
@@ -2792,6 +2960,12 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
         }
         if (argument.value) {
             const auto id = *argument.value;
+            if (vector_word_pieces(id, assignment)) {
+                const auto words = split_vector_words(vector_parts_.at(id.value).front());
+                for (const auto& piece : assignment.pieces)
+                    placements.push_back({words[piece.value_bit_offset / word_bits_], &piece});
+                continue;
+            }
             if (vector_register_pieces(id, assignment)) {
                 for (const auto& piece : assignment.pieces)
                     placements.push_back({vector_parts_.at(id.value)[piece.value_bit_offset / facts_.vector_bits], &piece});
@@ -2890,7 +3064,8 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
     const bool vector_result = vector_parts_.contains(item.id.value);
     if (has_result(item) && !tail && layout.results.size() == 1) {
         if (const auto found = aggregates_.find(item.id.value); found != aggregates_.end()) result_slot = found->second;
-        else if (vector_result && !vector_register_pieces(item.id, layout.results.front()))
+        else if (vector_result && !vector_register_pieces(item.id, layout.results.front()) &&
+                 !vector_word_pieces(item.id, layout.results.front()))
             result_slot = vector_slot(item.id, false);
     }
     const bool memory_result = !layout.results.empty() &&
@@ -3120,10 +3295,20 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
         }
     }
     if (results.empty()) {
-        if (vector_result && result_slot) vector_memory(item.id, Address::in_slot(*result_slot), true, 16);
+        if (vector_result && result_slot) vector_memory(item.id, Address::in_slot(*result_slot), true, vector_slot_alignment());
         return;
     }
     if (vector_result && !result_slot) {
+        if (vector_word_pieces(item.id, layout.results.front())) {
+            std::vector<std::pair<Register, const ValuePiece*>> words;
+            for (const auto& [physical, piece] : results) {
+                auto word = new_register(word_bits_);
+                move(word, hard_register(physical.id, word_bits_));
+                words.emplace_back(word, piece);
+            }
+            compose_vector(vector_parts_.at(item.id.value).front(), words);
+            return;
+        }
         for (const auto& [physical, piece] : results)
             move(vector_parts_.at(item.id.value)[piece->value_bit_offset / facts_.vector_bits], physical);
         return;
@@ -3143,7 +3328,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             store_piece(part, Address::in_slot(slot, offset), piece->value_bits,
                         offset_alignment(offset), false, piece->carrier_bits);
         }
-        if (vector_result) vector_memory(item.id, Address::in_slot(slot), true, 16);
+        if (vector_result) vector_memory(item.id, Address::in_slot(slot), true, vector_slot_alignment());
         return;
     }
     const auto targets = chunks(item.id);
@@ -3487,7 +3672,14 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
             if (!return_aggregate(terminator, result, source)) return;
         } else if (terminator.value && !tail_call_ && vector_parts_.contains(terminator.value->value)) {
             const auto id = *terminator.value;
-            if (layout_->results.size() == 1 && vector_register_pieces(id, layout_->results.front())) {
+            if (layout_->results.size() == 1 && vector_word_pieces(id, layout_->results.front())) {
+                const auto words = split_vector_words(vector_parts_.at(id.value).front());
+                for (const auto& piece : layout_->results.front().pieces) {
+                    const auto physical = hard_register(*facts_.unit(piece.location.reg), word_bits_);
+                    move(physical, words[piece.value_bit_offset / word_bits_]);
+                    result.uses.push_back(physical);
+                }
+            } else if (layout_->results.size() == 1 && vector_register_pieces(id, layout_->results.front())) {
                 for (const auto& piece : layout_->results.front().pieces) {
                     const auto part = vector_parts_.at(id.value)[piece.value_bit_offset / facts_.vector_bits];
                     const auto physical = hard_register(*facts_.unit(piece.location.reg), part.mode.bits);

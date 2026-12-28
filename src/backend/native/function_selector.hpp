@@ -197,6 +197,10 @@ protected:
     // The piece of a vector register that an interface places apart, and a
     // vector register from such pieces.
     virtual std::optional<Register> vector_piece(Register vector, const ValuePiece& piece) = 0;
+    // Targets with direct transfers between a packed register and a
+    // sequence of core registers can avoid the ABI staging slot.
+    virtual bool vector_core_words() const { return false; }
+    virtual std::vector<Register> split_vector_words(Register) { return {}; }
     virtual void compose_vector(Register to, const std::vector<std::pair<Register, const ValuePiece*>>& parts) = 0;
 
     // --- What the target supplies: memory and control ---
@@ -280,6 +284,15 @@ protected:
     Register either(Register left, Register right, unsigned bits);
     // The value of a constant integer operand, if it is one.
     [[nodiscard]] std::optional<std::uint64_t> constant_of(mir::ValueId id) const;
+
+    struct Interleave {
+        std::vector<mir::ValueId> rows, columns, inner;
+    };
+    [[nodiscard]] std::optional<Interleave> match_interleave(std::span<const mir::ValueId> block,
+                                                            unsigned lanes, unsigned bytes) const;
+    // Rotate fixed tuples to let allocation coalesce disjoint groups.
+    static unsigned next_tuple(std::span<const unsigned> order, unsigned& cursor,
+                               unsigned count, unsigned stride);
 
     // --- Values and types ---
 
@@ -392,6 +405,8 @@ protected:
     // has read its source.
     void flush_phi_copies();
     void memory_value(mir::ValueId id, const Address& address, bool read);
+    [[nodiscard]] bool vector_word_pieces(mir::ValueId id, const auto& assignment) const;
+    unsigned vector_slot_alignment() const { return vector_core_words() ? facts_.stack_alignment : 16; }
     [[nodiscard]] bool vector_register_pieces(mir::ValueId id, const auto& assignment) const;
     machine::StackSlotId vector_slot(mir::ValueId id, bool spill);
 

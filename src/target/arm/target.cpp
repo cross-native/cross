@@ -366,11 +366,14 @@ TargetInfo make_target() {
     result.cost_model.interleaved_access = [](const Subtarget& cpu, const CompilerOptions& options,
             const MemoryAccessCostQuery& q, unsigned fields, unsigned bytes) -> InterleavedAccessCost {
         if (!cpu.has_feature("neon") || !options.peephole2 || !options.register_allocation ||
-            !q.vector || q.bytes != 16 || fields != 2 || bytes > 4) return {};
-        const auto id = find_instruction_cost(cpu.target(), std::string(q.store ? "vst2." : "vld2.") +
+            !options.machine_combine || !q.vector || (q.bytes != 8 && q.bytes != 16) ||
+            fields < 2 || fields > 4 || bytes > 4) return {};
+        const auto id = find_instruction_cost(cpu.target(), std::string(q.store ? "vst" : "vld") +
+                                                            std::to_string(fields) + "." +
                                                             std::to_string(bytes * 8));
         if (!id) return {};
-        return {q.count * cpu.instruction_cost(*id).issue, 2 * q.count};
+        const unsigned count = q.count * (q.bytes == 16 && fields > 2 ? 2 : 1);
+        return {count * cpu.instruction_cost(*id).issue, 2 * count};
     };
     result.cost_model.vector_to_integer_delay = [](const Subtarget& cpu) {
         const auto cost = find_instruction_cost(cpu.target(), "vmov.32");

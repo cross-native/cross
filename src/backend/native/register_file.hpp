@@ -87,6 +87,12 @@ struct RegisterFile {
     }
     [[nodiscard]] DenseSet candidate_units(RegisterCandidate candidate) const;
     [[nodiscard]] bool available(RegisterCandidate candidate) const;
+    [[nodiscard]] std::vector<unsigned> tuple_candidates(unsigned bank) const {
+        std::vector<unsigned> order;
+        for (auto color : classes[bank].order)
+            if (available(color)) order.push_back(color.first);
+        return order;
+    }
 
 };
 using RegisterIdentity = std::function<std::optional<machine::PhysicalRegisterId>(std::string_view)>;

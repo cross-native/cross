@@ -110,12 +110,25 @@ struct Transpose {
                 outputs[row] = x;
             }
         }
-        if (!valid && order.empty() && !store && fields == 3 && bits == 8 && std::has_single_bit(n)) {
+        if (!valid && order.empty() && fields == 3 && std::has_single_bit(n) &&
+            ((!store && bits == 8) || (n * bits <= 128 && target.target().cost_model.interleaved_access))) {
             steps.clear();
             outputs = {0, 1, 2, 3};
             issue = instructions = 0;
             valid = true;
-            if (n == 32) {
+            if (store) {
+                // Invert the triple deinterleave below, one index bit at
+                // a time. The first column is the even lanes of A and B,
+                // the last is the odd lanes of B and C. The middle takes
+                // even lanes of C followed by odd lanes of A.
+                for (unsigned span = 1; span < n; span *= 2) {
+                    const auto a = outputs[0], b = outputs[1], c = outputs[2];
+                    const auto swapped = shuffle(a, a, [](unsigned i) { return i ^ 1U; });
+                    outputs[0] = shuffle(a, b, [](unsigned i) { return 2 * i; });
+                    outputs[1] = shuffle(c, swapped, [](unsigned i) { return 2 * i; });
+                    outputs[2] = shuffle(b, c, [](unsigned i) { return 2 * i + 1; });
+                }
+            } else if (n == 32) {
                 // Form two independent rows of three half registers.
                 // Every following permutation stays in its own half.
                 const auto half = n / 2;
