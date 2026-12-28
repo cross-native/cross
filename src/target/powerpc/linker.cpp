@@ -563,6 +563,11 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
     }
 }
 
+// Adapted from the default linker script of GNU ld:
+// Copyright (C) 2014-2026 Free Software Foundation, Inc.
+// Copying and distribution of this script, with or without modification,
+// are permitted in any medium without royalty provided the copyright
+// notice and this notice are preserved.
 std::string PowerPcLinker::default_script(linker::OutputKind kind) const {
     if (kind == linker::OutputKind::Relocatable) {
         return "SECTIONS\n{\n"

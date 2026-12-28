@@ -755,6 +755,11 @@ public:
         }
     }
 
+    // Adapted from the default linker script of GNU ld:
+    // Copyright (C) 2014-2026 Free Software Foundation, Inc.
+    // Copying and distribution of this script, with or without modification,
+    // are permitted in any medium without royalty provided the copyright
+    // notice and this notice are preserved.
     [[nodiscard]] std::string default_script(linker::OutputKind kind) const override {
         if (kind == linker::OutputKind::Relocatable) {
             // GNU ld's relocatable layout for the MIPS emulations.
