@@ -252,19 +252,7 @@ std::optional<std::pair<unsigned, std::string>> conditional_trap(std::string_vie
 
 class PowerPcTarget final : public assembler::Target {
 public:
-    explicit PowerPcTarget(const Subtarget& subtarget) {
-        const auto& table = *model_registry().instruction_table(subtarget.target().architecture);
-        const auto has = [&](std::string_view feature) { return subtarget.has_feature(feature); };
-        for (const auto& [mnemonic, indices] : table.forms) {
-            auto& forms = forms_[std::string(mnemonic)];
-            for (const auto index : indices) {
-                const auto& spelled = table.entries[index];
-                const auto& entry = table.entries[spelled.is_alias() ? spelled.alias_entry : index];
-                forms.push_back({&entry, (entry.features.empty() || std::ranges::any_of(entry.features, has)) &&
-                                             std::ranges::none_of(entry.excludes, has)});
-            }
-        }
-    }
+    explicit PowerPcTarget(const Subtarget& subtarget) : subtarget_(subtarget) {}
 
     [[nodiscard]] assembler::ObjectInfo object() const override { return {false, true, em_ppc, true}; }
     [[nodiscard]] std::uint32_t elf_flags() const override { return 0; }
@@ -353,9 +341,29 @@ private:
     Outcome parse_target(Assembler& as, const Cursor& cursor, Item item, OperandValue& value, Field field, bool report);
     void emit(Assembler& as, const ModelInstruction& entry, const std::vector<OperandValue>& values);
 
-    const ModelInstruction& entry(const std::string& name) const { return *forms_.at(name).front().entry; }
+    void load_forms(const std::string& spelling) const {
+        if (forms_.contains(spelling)) return;
+        const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
+        const auto has = [&](std::string_view feature) { return subtarget_.has_feature(feature); };
+        const auto group = table.forms.find(spelling);
+        if (group == table.forms.end()) return;
+        const auto& [mnemonic, indices] = *group;
+        auto& forms = forms_[std::string(mnemonic)];
+        for (const auto index : indices) {
+            const auto& spelled = table.entry(index);
+            const auto& entry = table.entry(spelled.is_alias() ? spelled.alias_entry : index);
+            forms.push_back({&entry, (entry.features.empty() || std::ranges::any_of(entry.features, has)) &&
+                                         std::ranges::none_of(entry.excludes, has)});
+        }
+    }
 
-    std::unordered_map<std::string, std::vector<Form>> forms_;
+    const ModelInstruction& entry(const std::string& name) const {
+        load_forms(name);
+        return *forms_.at(name).front().entry;
+    }
+
+    const Subtarget& subtarget_;
+    mutable std::unordered_map<std::string, std::vector<Form>> forms_;
     // How far the last parse got before its text did not suit the form.
     std::size_t failure_{};
 };
@@ -669,6 +677,7 @@ void PowerPcTarget::instruction(Assembler& as, Statement& statement) {
     }
     const auto items = split_items(cursor.text(), cursor.position());
     std::vector<OperandValue> values;
+    load_forms(name);
     const auto found = forms_.find(name);
     if (found == forms_.end() || (hint && conditional_branch(name))) {
         if (const auto branch = conditional_branch(name)) {

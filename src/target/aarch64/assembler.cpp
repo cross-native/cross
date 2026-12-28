@@ -872,29 +872,10 @@ enum class Outcome : std::uint8_t { Parsed, Mismatch, Misfit, Abort };
 class Aarch64Target final : public assembler::Target {
 public:
     explicit Aarch64Target(const Subtarget& subtarget) : subtarget_(subtarget) {
-        const auto& table = *model_registry().instruction_table(subtarget.target().architecture);
         const auto& features = subtarget.target().subtargets->features;
-        const auto index_of = [&](std::string_view name) {
-            for (std::size_t index = 0; index < features.size(); ++index) {
-                if (features[index].name == name) return index;
-            }
-            return features.size();
-        };
-        for (const auto& [mnemonic, indices] : table.forms) {
-            auto& forms = forms_[std::string(mnemonic)];
-            for (const auto index : indices) {
-                const auto& spelled = table.entries[index];
-                const auto& entry =
-                    table.entries[spelled.is_alias() ? spelled.alias_entry : index];
-                Form form{&spelled, &entry, {}, {}};
-                for (const auto& name : entry.features) form.features.push_back(index_of(name));
-                for (const auto& name : entry.excludes) form.excludes.push_back(index_of(name));
-                forms.push_back(std::move(form));
-            }
-        }
         enabled_.assign(features.size(), false);
         for (const auto& name : subtarget.enabled_features()) {
-            const auto index = index_of(name);
+            const auto index = feature_index(name);
             if (index < enabled_.size()) enabled_[index] = true;
         }
     }
@@ -1019,6 +1000,32 @@ private:
 
     // Directives.
     bool select(Assembler& as, std::string_view text, SourceLocation location, bool extension);
+
+    std::size_t feature_index(std::string_view name) const {
+        const auto& features = subtarget_.target().subtargets->features;
+        for (std::size_t index = 0; index < features.size(); ++index) {
+            if (features[index].name == name) return index;
+        }
+        return features.size();
+    }
+
+    void load_forms(const std::string& spelling) {
+        if (forms_.contains(spelling)) return;
+        const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
+        const auto group = table.forms.find(spelling);
+        if (group == table.forms.end()) return;
+        const auto& [mnemonic, indices] = *group;
+        auto& forms = forms_[std::string(mnemonic)];
+        for (const auto index : indices) {
+            const auto& spelled = table.entry(index);
+            const auto& entry =
+                table.entry(spelled.is_alias() ? spelled.alias_entry : index);
+            Form form{&spelled, &entry, {}, {}};
+            for (const auto& name : entry.features) form.features.push_back(feature_index(name));
+            for (const auto& name : entry.excludes) form.excludes.push_back(feature_index(name));
+            forms.push_back(std::move(form));
+        }
+    }
 
     const Subtarget& subtarget_;
     std::unordered_map<std::string, std::vector<Form>> forms_;
@@ -2148,6 +2155,7 @@ void Aarch64Target::instruction(Assembler& as, Statement& statement) {
         emit_word(as, extension->word, fixup);
         return;
     }
+    load_forms(name);
     const auto found = forms_.find(name);
     if (found == forms_.end()) {
         if (has_extension_mnemonic(name)) {

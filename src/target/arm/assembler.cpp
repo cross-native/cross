@@ -916,12 +916,6 @@ public:
         thumb_ = has_thumb_ = st.has_feature("thumb");
         for (auto& feature : target_.subtargets->features)
             if (st.has_feature(feature.name)) features_.emplace(feature.name);
-        const auto& table = *model_registry().instruction_table("arm");
-        for (auto& [name, indices] : table.forms)
-            for (auto i : indices) {
-                auto& entry = table.entries[i];
-                forms_[std::string(name)].push_back(&table.entries[entry.is_alias() ? entry.alias_entry : i]);
-            }
     }
     assembler::ObjectInfo object() const override { return {false, false, em_arm, false}; }
     std::uint32_t elf_flags() const override { return eabi5; }
@@ -994,7 +988,19 @@ private:
     void pool(Assembler&);
     void attributes();
     const TargetInfo& target_;
-    std::unordered_map<std::string, std::vector<const ModelInstruction*>> forms_;
+    void load_forms(const std::string& name) const {
+        if (forms_.contains(name)) return;
+        const auto& table = *model_registry().instruction_table("arm");
+        const auto group = table.forms.find(name);
+        if (group == table.forms.end()) return;
+        auto& forms = forms_[name];
+        for (auto i : group->second) {
+            const auto& entry = table.entry(i);
+            forms.push_back(&table.entry(entry.is_alias() ? entry.alias_entry : i));
+        }
+    }
+
+    mutable std::unordered_map<std::string, std::vector<const ModelInstruction*>> forms_;
     std::set<std::string, std::less<>> features_;
     std::map<SectionKey, char> mapping_;
     std::set<unsigned> thumb_sections_, arm_sections_;
@@ -1077,6 +1083,7 @@ void ArmAssembler::emit_thumb(Assembler& as, Statement& st, Operands& parsed, co
         if (!extended && field == Field::TBlx) field = Field::LegacyBlx;
         if (!width && extended && size == 2 && field != Field::TCompare) {
             // Both alternatives use the same expression, including a pooled literal.
+            load_forms(std::string(name));
             for (const auto* wide : forms_.at(std::string(name))) {
                 if (wide->thumb_bytes != 4 || wide->operands.size() != parsed.values.size() || !available(*wide))
                     continue;
@@ -1118,7 +1125,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
     if (thumb_ && name.starts_with("it")) {
         it_mask = name.substr(2);
         name = "it";
-    } else if (!forms_.contains(name) && name != "lsls" && name != "asls") {
+    } else if (!model_registry().instruction_table("arm")->forms.contains(name) && name != "lsls" && name != "asls") {
         condition = suffix(name).value_or(14);
     }
     const bool extended = features_.contains("v6t2");
@@ -1341,6 +1348,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
             }
         }
     }
+    load_forms(name);
     const auto found = forms_.find(name);
     if (found == forms_.end()) return as.error(statement.location, "unknown ARM instruction '" + name + "'");
     bool unavailable = false;

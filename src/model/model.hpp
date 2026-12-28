@@ -327,6 +327,13 @@ struct ModelInstruction {
 struct InstructionTable {
     std::string architecture;
     std::vector<ModelInstruction> entries;
+    // The prepared catalog decodes individual entries on first use. The
+    // text loader uses entries directly while completing the table.
+    struct Prepared;
+    std::shared_ptr<Prepared> prepared;
+    [[nodiscard]] std::size_t size() const;
+    [[nodiscard]] const ModelInstruction& entry(std::size_t index) const;
+    [[nodiscard]] std::string_view mnemonic_for(std::string_view name) const;
     // The forms of each mnemonic, in table order.
     std::unordered_map<std::string_view, std::vector<std::size_t>> forms;
     struct X86Form {
@@ -334,11 +341,7 @@ struct InstructionTable {
         const ModelInstruction* source;
     };
     std::unordered_map<std::string_view, std::vector<X86Form>> x86_encodings;
-    [[nodiscard]] std::span<const X86Form> x86_forms(std::string_view mnemonic) const {
-        const auto found = x86_encodings.find(mnemonic);
-        if (found == x86_encodings.end()) return {};
-        return found->second;
-    }
+    [[nodiscard]] std::span<const X86Form> x86_forms(std::string_view mnemonic) const;
     // The target's instruction costs, registry forms, and their costs.
     std::vector<InstructionCostEntry> costs;
     std::vector<InstructionCostId> cost_listing;
@@ -513,9 +516,17 @@ public:
 
 private:
     friend bool configure_models(CompilerOptions&, Diagnostics&);
+    template<bool> friend class ModelImage;
+    std::string_view prepared_architecture_;
+    // Retain the original bytes for an incremental load after an overlay.
+    std::vector<std::pair<std::string, std::string>> prepared_files_;
+    bool restore_shipped(const CompilerOptions& options);
+    bool load_text(CompilerOptions& options, Diagnostics& diagnostics);
+    bool expand_shipped(Diagnostics& diagnostics);
     bool load_sources(std::span<IndexedModel> sources, Diagnostics& diagnostics,
                       bool profiles_only = false,
-                      std::optional<std::string_view> architecture = {});
+                      std::optional<std::string_view> architecture = {},
+                      ModelRegistry* prepared = nullptr);
     bool install_document(ModelDocument& document, const std::string& origin, Diagnostics& diagnostics);
     std::vector<std::shared_ptr<ModelDeclaration>> declarations_;
 

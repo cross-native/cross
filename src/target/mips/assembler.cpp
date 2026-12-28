@@ -815,36 +815,6 @@ public:
         if (subtarget.has_feature(Feature::Mips16)) file_.mode = IsaMode::Mips16;
         if (subtarget.has_feature(Feature::MicroMips)) file_.mode = IsaMode::MicroMips;
         options_ = file_;
-        // The forms of each mnemonic in the loaded instruction table.
-        const auto& table = *model_registry().instruction_table(subtarget.target().architecture);
-        const auto& features = *subtarget.target().subtargets;
-        std::vector<EffectPlan> plans;
-        plans.reserve(table.entries.size());
-        for (const auto& entry : table.entries) {
-            plans.push_back(entry.encoded && !entry.compressed ? effect_plan(entry) : EffectPlan{});
-        }
-        for (const auto& [mnemonic, indices] : table.forms) {
-            for (const auto index : indices) {
-                const auto& spelled = table.entries[index];
-                const auto encoded = spelled.is_alias() ? spelled.alias_entry : index;
-                const auto& entry = table.entries[encoded];
-                Form form{&spelled, &entry, 0, 0, plans[encoded]};
-                for (const auto& name : entry.features) form.features |= feature_bit(features, name);
-                // The assembler also accepts the word encodings on
-                // pre-Release 2 CPUs that advertise standalone rotates.
-                if (entry.mnemonic == "rotr" || entry.mnemonic == "rotrv")
-                    form.features |= bit(Feature::Rotate);
-                for (const auto& name : entry.excludes) form.excludes |= feature_bit(features, name);
-                auto& forms = entry.compressed ? compressed_forms_ : forms_;
-                forms[mnemonic].push_back(std::move(form));
-            }
-        }
-        for (const auto& [mnemonic, forms] : forms_) {
-            for (const auto& form : forms) {
-                named_.emplace(form.spelled->name, &form);
-                if (form.spelled == form.entry) encoded_forms_.emplace(form.entry, &form);
-            }
-        }
         nan2008_ = model.nan2008;
         // -mabicalls starts as `.abicalls` does (GNU as's -KPIC).
         pic_ = abicalls_ = subtarget.has_feature(Feature::AbiCalls);
@@ -1147,8 +1117,43 @@ private:
     // Encodes and appends an instruction of the form; false after a
     // diagnostic.
     bool emit(Assembler& as, const Form& form, const std::vector<OperandValue>& values);
+    void load_forms(std::string_view spelling) const {
+        if (forms_.contains(spelling) || compressed_forms_.contains(spelling)) return;
+        const auto& table = *model_registry().instruction_table(subtarget_.target().architecture);
+        const auto& features = *subtarget_.target().subtargets;
+        const auto group = table.forms.find(spelling);
+        if (group == table.forms.end()) return;
+        const auto& [mnemonic, indices] = *group;
+        for (const auto index : indices) {
+            const auto& spelled = table.entry(index);
+            const auto encoded = spelled.is_alias() ? spelled.alias_entry : index;
+            const auto& entry = table.entry(encoded);
+            Form form{&spelled, &entry, 0, 0,
+                      entry.encoded && !entry.compressed ? effect_plan(entry) : EffectPlan{}};
+            for (const auto& name : entry.features) form.features |= feature_bit(features, name);
+            // The assembler also accepts the word encodings on
+            // pre-Release 2 CPUs that advertise standalone rotates.
+            if (entry.mnemonic == "rotr" || entry.mnemonic == "rotrv")
+                form.features |= bit(Feature::Rotate);
+            for (const auto& name : entry.excludes) form.excludes |= feature_bit(features, name);
+            auto& forms = entry.compressed ? compressed_forms_ : forms_;
+            forms[mnemonic].push_back(std::move(form));
+        }
+        // Publish pointers only after both vectors for this spelling are complete.
+        if (const auto found = forms_.find(mnemonic); found != forms_.end()) {
+            for (const auto& form : found->second) {
+                named_.emplace(form.spelled->name, &form);
+                if (form.spelled == form.entry) encoded_forms_.emplace(form.entry, &form);
+            }
+        }
+    }
+
     // The form of a shipped or model entry by name, as macros emit it.
-    const Form& named(std::string_view name) const { return *named_.at(name); }
+    const Form& named(std::string_view name) const {
+        if (!named_.contains(name))
+            load_forms(model_registry().instruction_table(subtarget_.target().architecture)->mnemonic_for(name));
+        return *named_.at(name);
+    }
     // Expands an entry with `expands` or `otherwise`.
     void expand(Assembler& as, const ModelInstruction& entry, const std::vector<OperandValue>& values,
                 SourceLocation location);
@@ -1210,11 +1215,11 @@ private:
     Settings file_;
     Settings options_;
     std::vector<Settings> stack_;
-    std::unordered_map<std::string_view, std::vector<Form>> forms_;
-    std::unordered_map<std::string_view, std::vector<Form>> compressed_forms_;
+    mutable std::unordered_map<std::string_view, std::vector<Form>> forms_;
+    mutable std::unordered_map<std::string_view, std::vector<Form>> compressed_forms_;
     // Forms by entry name, and the form of each encoded entry.
-    std::unordered_map<std::string_view, const Form*> named_;
-    std::unordered_map<const ModelInstruction*, const Form*> encoded_forms_;
+    mutable std::unordered_map<std::string_view, const Form*> named_;
+    mutable std::unordered_map<const ModelInstruction*, const Form*> encoded_forms_;
     bool noreorder_{};
     // GNU as's SVR4 PIC mode (`.abicalls`, `.option pic2`), and whether the
     // file is abicalls code at all, which `.option pic0` leaves on.
@@ -2483,7 +2488,7 @@ void MipsTarget::expand(Assembler& as, const ModelInstruction& entry,
             result.push_back(item);
         }
         // Optional operands that the line leaves out take their defaults.
-        const auto& target = table.entries[line.entry];
+        const auto& target = table.entry(line.entry);
         for (auto index = result.size(); index < target.operands.size(); ++index) {
             const auto& omitted = target.operands[index];
             OperandValue item;
@@ -2496,7 +2501,7 @@ void MipsTarget::expand(Assembler& as, const ModelInstruction& entry,
     };
     // An immediate that its instruction cannot hold.
     const auto misfit = [&](const ModelExpansion& line) -> std::optional<std::size_t> {
-        const auto& target = table.entries[line.entry];
+        const auto& target = table.entry(line.entry);
         const auto bound = bind(line);
         for (std::size_t index = 0; index < line.operands.size(); ++index) {
             const auto& type = target.operands[index].type;
@@ -2509,7 +2514,8 @@ void MipsTarget::expand(Assembler& as, const ModelInstruction& entry,
     };
     const auto emit_lines = [&](const std::vector<ModelExpansion>& lines) {
         for (const auto& line : lines) {
-            const auto& target = table.entries[line.entry];
+            const auto& target = table.entry(line.entry);
+            load_forms(target.mnemonic);
             const auto* form = encoded_forms_.at(&target);
             if (!available(*form)) {
                 as.error(location, "macro '" + entry.mnemonic + "' needs instruction '" +
@@ -2534,7 +2540,7 @@ void MipsTarget::expand(Assembler& as, const ModelInstruction& entry,
     if (entry.otherwise.empty()) {
         for (const auto& line : entry.expands) {
             if (const auto index = misfit(line)) {
-                const auto& type = table.entries[line.entry].operands[*index].type;
+                const auto& type = table.entry(line.entry).operands[*index].type;
                 as.error(values[line.operands[*index].operand].location,
                          "immediate " + std::to_string(bind(line)[*index].value) +
                              " is out of range [" + std::to_string(type.minimum) + ", " +
@@ -2557,7 +2563,7 @@ void MipsTarget::expand(Assembler& as, const ModelInstruction& entry,
             for (std::size_t index = 0; index < line.operands.size(); ++index) {
                 const auto& operand = line.operands[index];
                 if (operand.kind != Kind::Register || operand.register_number != 1) continue;
-                const auto& widths = table.entries[line.entry].operands[index].type.widths;
+                const auto& widths = table.entry(line.entry).operands[index].type.widths;
                 return widths.size() > 1 ? options_.gp64
                                          : !widths.empty() && widths.front().bits == 64;
             }
@@ -3167,6 +3173,7 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
     std::string widthless;
     const auto dot = mnemonic.find('.');
     const auto named_available = [&] {
+        load_forms(mnemonic);
         const auto bucket = compressed_forms_.find(mnemonic);
         return bucket != compressed_forms_.end() &&
                std::ranges::any_of(bucket->second, [&](const Form& form) {
@@ -3202,6 +3209,7 @@ void MipsTarget::compressed_instruction(Assembler& as, Statement& statement,
         as.error(location, "MIPS16e is unavailable on Release 6");
         return;
     }
+    load_forms(mnemonic);
     const auto bucket = compressed_forms_.find(mnemonic);
     const auto forms = bucket == compressed_forms_.end() ? std::span<const Form>{}
                                                          : std::span<const Form>(bucket->second);
@@ -3566,7 +3574,9 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
             return;
         }
     }
-    const auto found = forms_.find(pair ? (name == "ld" ? "lw" : "sw") : name);
+    const auto& spelling = pair ? (name == "ld" ? "lw" : "sw") : name;
+    load_forms(spelling);
+    const auto found = forms_.find(spelling);
     if (found == forms_.end()) {
         as.error(location, "unknown instruction '" + std::string(statement.name) + "'");
         return;

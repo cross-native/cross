@@ -19,7 +19,7 @@ public:
 
     IssuedInstruction word(std::string_view op, std::string_view operands = {}) const {
         IssuedInstruction w;
-        w.form = &table.entries.at(table.forms.at(op).front());
+        w.form = &table.entry(table.forms.at(op).front());
         w.mnemonic = w.form->mnemonic;
         w.opcode = find_instruction_cost(target, op).value();
         w.flow = word_flow(*w.form);

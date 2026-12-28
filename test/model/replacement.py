@@ -101,6 +101,16 @@ for kind, name in [
         assert "f.inline-limit" in after and "f.inline-limit" in before
     assert "inherits =" not in after
 
+# A price-only replacement keeps the selected forms. Adding an encoding
+# beside it must also preserve the price when the table is checked again.
+price = model("price.xm", 'instruction "addu" { architecture = "mips"; '
+              'replaces = true; inherits = "addu"; latency = 7; }')
+extra = "--model=" + str(Path(__file__).parent / "instruction_entries" / "vmix.xm")
+for models in [(price,), (price, extra)]:
+    costs = run("--print-costs", *models)
+    assert "addu  latency: 7  issue: 1" in costs
+    assert ("vmix  latency: 4" in costs) == (extra in models)
+
 # Rebinding a formerly ambiguous alias also affects architecture inference.
 aliases = model("old-alias.xm", '''
 abi "word-a" { inherits = "x32"; aliases = ["public-word"]; }

@@ -3014,8 +3014,8 @@ bool select_integer_branches(machine::Function& function, bool duplicated = fals
 
 const ModelInstruction& registry_entry(const TargetInfo& target, const InstructionEntry& form) {
     const auto& table = *model_registry().instruction_table(target.architecture);
-    const auto& entry = table.entries[table.builtin_entries[instruction_form_id(target, form).value]];
-    return entry.is_alias() ? table.entries[entry.alias_entry] : entry;
+    const auto& entry = table.entry(table.builtin_entries[instruction_form_id(target, form).value]);
+    return entry.is_alias() ? table.entry(entry.alias_entry) : entry;
 }
 
 // Keep omitted encoding operands in Machine IR. A default inherited from

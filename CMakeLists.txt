@@ -202,7 +202,8 @@ configure_file(
     @ONLY
 )
 
-add_library(cross_targets
+add_library(cross_target_objects OBJECT
+    src/model/model_image.cpp
     src/model/declarations.cpp
     src/model/print_entry.cpp
     src/model/instructions.cpp
@@ -235,6 +236,31 @@ add_library(cross_targets
     src/target/x86_64/model_instruction.cpp
     src/target/x86_64/target.cpp
 )
+target_link_libraries(cross_target_objects PUBLIC cross_common cross_assembler cross_linker)
+cross_component(cross_target_objects)
+
+# The generator links the same loader, with no image of its own. A tool
+# built for another host cannot run here. Keep the text loader in that case.
+if(CMAKE_CROSSCOMPILING OR MSVC OR MINGW)
+    set(cross_image src/model/no_image.cpp)
+else()
+    add_executable(cross_prepare_models src/model/prepare.cpp src/model/no_image.cpp)
+    set_target_properties(cross_prepare_models PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(cross_prepare_models PRIVATE cross_target_objects)
+    cross_component(cross_prepare_models)
+    set(cross_image "${CMAKE_CURRENT_BINARY_DIR}/generated/model_image.cpp")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set_source_files_properties("${cross_image}" PROPERTIES COMPILE_OPTIONS -Wno-overlength-strings)
+    endif()
+    add_custom_command(OUTPUT "${cross_image}"
+        COMMAND cross_prepare_models "${cross_image}"
+        DEPENDS cross_prepare_models
+        COMMENT "Checking and preparing the shipped models"
+        VERBATIM)
+endif()
+
+add_library(cross_targets $<TARGET_OBJECTS:cross_target_objects> "${cross_image}")
 target_link_libraries(cross_targets PUBLIC cross_common cross_assembler cross_linker)
 cross_component(cross_targets)
 
@@ -8551,15 +8577,17 @@ if(BUILD_TESTING)
     add_executable(cross_model_loading_test test/model/loading.cpp)
     target_link_libraries(cross_model_loading_test PRIVATE cross_targets)
     cross_component(cross_model_loading_test)
-    foreach(architecture x86-64 mips aarch64)
+    foreach(architecture x86-64 mips aarch64 arm powerpc)
         set(loading_architecture "${architecture}")
         if(architecture STREQUAL "x86-64")
             set(loading_architecture x86_64)
             set(loading_flags -target x86_64-unknown-linux-gnu)
         elseif(architecture STREQUAL "mips")
             set(loading_flags -mprofile=vr4300-o32)
-        else()
+        elseif(architecture STREQUAL "aarch64")
             set(loading_flags -mprofile=switch)
+        else()
+            set(loading_flags -target ${architecture}-none-eabi)
         endif()
         add_test(NAME cross_model_loading_${architecture}
             COMMAND $<TARGET_FILE:cross_model_loading_test> ${architecture} ${loading_flags})

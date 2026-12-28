@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "model/model.hpp"
+#include "model/model_image.hpp"
 #include "model/inheritance.hpp"
 #include "model/model_syntax.hpp"
 
@@ -4392,7 +4393,9 @@ static bool index_replacements(std::span<IndexedModel> sources,
 
 bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& diagnostics,
                                  bool profiles_only,
-                                 std::optional<std::string_view> architecture) {
+                                 std::optional<std::string_view> architecture,
+                                 ModelRegistry* prepared) {
+    auto* catalog = prepared ? &prepared->instruction_tables_.front() : nullptr;
     // Locating versions may need a derived ABI's architecture. Infer it
     // provisionally, then resolve ordinary references using the final aliases.
     std::vector<ModelEntrySource*> inferred;
@@ -4411,6 +4414,37 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
         if (!index_abi_architectures(sources, declarations_, diagnostics, !abi_replaced)) return false;
     }
     DeclarationSlots slots;
+    if (catalog) {
+        std::unordered_set<std::string_view> replaced;
+        for (const auto& source : sources) {
+            for (auto i : source.replacements)
+                if (source.entries[i].domain == "instruction") replaced.insert(source.entries[i].name);
+        }
+        for (auto& source : sources) {
+            const auto* file = source.instruction_catalog;
+            if (!file) continue;
+            source.instruction_catalog = nullptr;
+            if (replaced.empty()) continue;
+            ModelImage<false> index;
+            index.input = shipped_model_image(source.origin);
+            while (!index.input.empty()) {
+                std::string_view name;
+                std::size_t offset{};
+                unsigned line{};
+                index(name, offset, line);
+                if (!replaced.contains(name)) continue;
+                auto& entry = source.entries.emplace_back();
+                entry.domain = "instruction";
+                entry.name = name;
+                entry.offset = offset;
+                entry.line = line;
+                entry.size = std::string_view::npos;
+                entry.architecture = file->instruction_architecture;
+            }
+            if (!source.entries.empty() && file->instruction_architecture == catalog->architecture)
+                for (auto piece : file->text) source.text += piece;
+        }
+    }
     if (!index_replacements(sources, declarations_, profiles_only, slots, diagnostics)) return false;
     if (abi_replaced) {
         for (auto* entry : inferred)
@@ -4420,10 +4454,10 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
     auto active = declarations_;
     std::vector<std::pair<const std::string*, std::size_t>> parsed;
     for (auto& source : sources) {
-        if (const auto* catalog = source.instruction_catalog) {
-            if (profiles_only || (architecture && catalog->instruction_architecture != *architecture)) continue;
+        if (const auto* file = source.instruction_catalog) {
+            if (profiles_only || (architecture && file->instruction_architecture != *architecture)) continue;
             if (source.text.empty()) {
-                for (const auto piece : catalog->text) source.text += piece;
+                for (const auto piece : file->text) source.text += piece;
                 index_model(source);
             }
         }
@@ -4464,7 +4498,7 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
             if (indexed.superseded) slots[{source.origin, indexed.offset}] = index;
         }
     }
-    if (parsed.empty()) return true;
+    if (parsed.empty() && !catalog) return true;
     // Rebinding a name can change an already resolved descendant. Stage
     // the new registry, keeping the old one usable if validation fails.
     for (auto& item : active) {
@@ -4483,6 +4517,10 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
     // Install in the original slots, including same-file width-specific
     // alias precedence. Diagnostics refer to the replacement's actual file.
     ModelRegistry next(false);
+    if (catalog) {
+        prepare_edits(*catalog, active);
+        next = std::move(*prepared);
+    }
     for (auto group = active.begin(); group != active.end();) {
         const auto& origin = (*group)->first_definition().origin;
         const auto end = std::find_if(group, active.end(), [&](const auto& entry) {
@@ -4495,6 +4533,13 @@ bool ModelRegistry::load_sources(std::span<IndexedModel> sources, Diagnostics& d
         document.instructions.reserve(static_cast<std::size_t>(instructions));
         for (; group != end; ++group)
             if (!finish_version(document, **group, diagnostics)) return false;
+        if (catalog && origin.starts_with("shipped:") && !document.instructions.empty()) {
+            auto& table = next.instruction_tables_.front();
+            for (auto& replacement : document.instructions)
+                replace_instruction(table, std::move(replacement));
+            document.instructions.clear();
+            if (!table.prepared) next.instructions_pending_ = true;
+        }
         if (!next.install_document(document, origin, diagnostics)) return false;
     }
     if (!instruction_tables_.empty() && !instructions_pending_) {
@@ -4735,7 +4780,7 @@ bool ModelRegistry::load_files(std::span<const std::filesystem::path> paths, Dia
         if (!validate_model_text(source, diagnostics)) return false;
         index_model(source, true);
     }
-    if (!load_sources(sources, diagnostics)) return false;
+    if (!expand_shipped(diagnostics) || !load_sources(sources, diagnostics)) return false;
     loaded_files_.insert(names.begin(), names.end());
     return true;
 }
@@ -5101,12 +5146,15 @@ bool check_cpu_options(const ModelRegistry& registry,
 }
 
 template<class Entry>
-std::vector<const Entry*> model_versions(const std::vector<Entry>& entries) {
+std::vector<const Entry*> model_versions(const std::vector<Entry>& entries, std::size_t first = 0) {
     std::vector<const Entry*> versions;
-    for (const auto& entry : entries)
+    for (const auto& entry : std::span(entries).subspan(first))
         for (const Entry* item = &entry; item; item = item->previous.get()) versions.push_back(item);
     return versions;
 }
+
+bool check_cpus(const ModelRegistry& registry, Diagnostics& diagnostics,
+                std::span<const IndexedModel> sources, std::size_t first);
 
 // Checks the names that presets and profiles use, once every file is loaded:
 // parents, architectures, targets, ABIs, manglings, presets, and options.
@@ -5281,10 +5329,15 @@ bool check_entries(const ModelRegistry& registry, Diagnostics& diagnostics,
             return false;
         }
     }
+    return check_cpus(registry, diagnostics, sources, 0);
+}
+
+bool check_cpus(const ModelRegistry& registry, Diagnostics& diagnostics,
+                std::span<const IndexedModel> sources, std::size_t first) {
     const auto cpu_base = [&](const CpuEntry& item, std::string_view name) {
         return model_base(registry, item, name);
     };
-    const auto cpus = model_versions(registry.cpus());
+    const auto cpus = model_versions(registry.cpus(), first);
     const auto cpu_failure = [&](const CpuEntry& cpu, std::string message) {
         diagnostics.file_error(cpu.source, "cpu '" + cpu.canonical_name +
                                                "' " + std::move(message));
@@ -5477,20 +5530,64 @@ bool select_data_bases(const ModelRegistry& registry, const TargetInfo& target,
 
 } // namespace
 
-bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
-    auto& registry = model_registry(false);
+static std::vector<IndexedModel> shipped_sources(bool instructions_only = false) {
     std::vector<IndexedModel> sources;
     for (const auto& shipped : shipped_model_sources()) {
         IndexedModel source;
         source.origin = shipped.name;
-        if (shipped.instruction_architecture.empty()) {
+        if (!shipped.instruction_architecture.empty()) {
+            source.instruction_catalog = &shipped;
+        } else if (!instructions_only) {
             for (const auto piece : shipped.text) source.text += piece;
             index_model(source);
-        } else {
-            source.instruction_catalog = &shipped;
         }
         sources.push_back(std::move(source));
     }
+    return sources;
+}
+
+// The image omits syntax trees. Recreate the original declaration order
+// before adding another architecture or rebinding a name.
+bool ModelRegistry::expand_shipped(Diagnostics& diagnostics) {
+    if (prepared_architecture_.empty()) return true;
+    auto sources = shipped_sources();
+    ModelRegistry full(false);
+    for (const auto& [origin, text] : prepared_files_) {
+        auto& source = sources.emplace_back();
+        source.origin = origin;
+        source.text = text;
+        index_model(source, true);
+    }
+    if (!full.load_sources(sources, diagnostics, true) ||
+        !full.load_sources(sources, diagnostics, false, prepared_architecture_) ||
+        !full.complete_instructions(diagnostics, prepared_architecture_)) return false;
+    full.loaded_files_ = std::move(loaded_files_);
+    full.install_instruction_tables();
+    *this = std::move(full);
+    return true;
+}
+
+std::optional<std::string_view> selected_model_architecture(
+    const ModelRegistry& registry, const CompilerOptions& options) {
+    const auto* requested_profile =
+        options.profile_explicit && options.profile != "default"
+            ? registry.find_profile(options.profile) : nullptr;
+    const auto triple = !options.target_explicit && requested_profile && requested_profile->target
+                            ? std::string_view(*requested_profile->target)
+                            : std::string_view(options.target);
+    const auto* requested_target = target_for_triple(triple);
+    const bool all = options.print_targets || options.print_models || options.print_profiles ||
+                     options.print_manglings || options.print_optimizations ||
+                     options.print_data_bases || options.print_init_tables ||
+                     (options.print_cpus && !options.target_explicit);
+    return all ? std::nullopt : std::optional<std::string_view>(
+                                requested_target ? requested_target->architecture : std::string_view{});
+}
+
+bool ModelRegistry::load_text(CompilerOptions& options, Diagnostics& diagnostics) {
+    if (!expand_shipped(diagnostics)) return false;
+    const bool initial = origins_.empty();
+    std::vector<IndexedModel> user;
     for (const auto& path : options.model_paths) {
         std::error_code error;
         if (!std::filesystem::is_directory(path, error)) {
@@ -5533,31 +5630,74 @@ bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
         contents << input.rdbuf();
         auto text = std::move(contents).str();
         options.model_text += std::to_string(text.size()) + ':' + text;
-        if (registry.loaded_files_.contains(identity)) continue;
+        if (loaded_files_.contains(identity)) continue;
         IndexedModel source{std::move(text), identity, {}};
         if (!validate_model_text(source, diagnostics)) return false;
         index_model(source, true);
-        sources.push_back(std::move(source));
+        user.push_back(std::move(source));
     }
-    if (!registry.load_sources(sources, diagnostics, true)) return false;
-    const auto* requested_profile =
-        options.profile_explicit && options.profile != "default"
-            ? registry.find_profile(options.profile) : nullptr;
-    const auto triple = !options.target_explicit && requested_profile && requested_profile->target
-                            ? std::string_view(*requested_profile->target)
-                            : std::string_view(options.target);
-    const auto* requested_target = target_for_triple(triple);
-    const bool all = options.print_targets || options.print_models || options.print_profiles ||
-                     options.print_manglings || options.print_optimizations ||
-                     options.print_data_bases || options.print_init_tables ||
-                     (options.print_cpus && !options.target_explicit);
-    const std::optional<std::string_view> architecture =
-        all ? std::nullopt : std::optional<std::string_view>(
-                                requested_target ? requested_target->architecture : std::string_view{});
-    if (!registry.load_sources(sources, diagnostics, false, architecture)) return false;
-    if (!registry.complete_instructions(diagnostics, architecture)) return false;
-    registry.install_instruction_tables();
-    if (!check_entries(registry, diagnostics, registry.declarations_, sources, architecture)) return false;
+
+    // Adding a CPU or editing instructions cannot rebind a profile,
+    // ABI or existing CPU. Start with the checked registry in that case.
+    const bool can_prepare = initial && options.print_model_entries.empty() &&
+                             !shipped_model_image({}).empty();
+    ModelRegistry defaults(false);
+    bool extend = false;
+    if (can_prepare && !user.empty() && std::ranges::all_of(user, [](const auto& source) {
+            return std::ranges::all_of(source.entries, [](const auto& e) {
+                return e.domain == "instruction" || (e.domain == "cpu" && !e.replaces);
+            });
+        })) {
+        ModelImage<false> common;
+        common.input = shipped_model_image({});
+        common.common(defaults);
+        const auto selected = selected_model_architecture(defaults, options);
+        extend = selected && !selected->empty() && !shipped_model_image(*selected).empty();
+    }
+    auto sources = shipped_sources(extend);
+    const auto shipped = sources.size();
+    for (auto& source : user) sources.push_back(std::move(source));
+    if (!extend && !load_sources(sources, diagnostics, true)) return false;
+    const auto architecture = selected_model_architecture(extend ? defaults : *this, options);
+    ModelImage<false> image;
+    if (can_prepare && architecture && !architecture->empty())
+        image.input = shipped_model_image(*architecture);
+    const bool prepared = !image.input.empty();
+    if (prepared) {
+        image(defaults.abis_, defaults.cpus_);
+        if (!extend) defaults = ModelRegistry(false);
+        read_catalog(defaults.instruction_tables_.emplace_back(), image.input);
+    }
+    const auto prior_cpus = defaults.cpus_.size();
+    if (!load_sources(sources, diagnostics, false, architecture, prepared ? &defaults : nullptr)) return false;
+    if (prepared) {
+        prepared_architecture_ = *architecture;
+        for (std::size_t i = shipped; i < sources.size(); ++i)
+            prepared_files_.emplace_back(sources[i].origin, std::move(sources[i].text));
+    }
+    if (!complete_instructions(diagnostics, architecture)) return false;
+    install_instruction_tables();
+    if (!extend) return check_entries(*this, diagnostics, declarations_, sources, architecture);
+    // Unknown bases can name CPUs from another architecture. Recover
+    // their indexed names only when needed to distinguish the diagnostics.
+    for (const auto& cpu : std::span(cpus_).subspan(prior_cpus)) {
+        for (const auto& name : cpu.inherits) {
+            if (find_cpu(cpu.architecture, name)) continue;
+            auto all = shipped_sources();
+            for (std::size_t i = shipped; i < sources.size(); ++i) all.push_back(std::move(sources[i]));
+            return check_cpus(*this, diagnostics, all, prior_cpus);
+        }
+    }
+    return check_cpus(*this, diagnostics, sources, prior_cpus);
+}
+
+bool configure_models(CompilerOptions& options, Diagnostics& diagnostics) {
+    auto& registry = model_registry(false);
+    if (!registry.restore_shipped(options)) {
+        if (!registry.load_text(options, diagnostics)) return false;
+    } else {
+        options.model_text.clear();
+    }
 
     const ProfileEntry* profile{};
     if (options.profile_explicit && options.profile != "default") {

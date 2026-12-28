@@ -50,6 +50,11 @@ and `ld.exe` on Windows). Add `-G Ninja` to choose a generator, or
 gigabytes of memory per job on the largest sources, so on a machine with many
 cores limit the parallelism, for example `cmake --build build -j 6`.
 
+Native builds run a helper that checks the shipped files in `model/` and
+embeds the resolved tables in the tools. Editing a model regenerates the
+tables on the next build. Cross builds, MinGW and MSVC use the embedded
+model text at run time. Neither build needs model files at installation.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | `CROSS_DEFAULT_TARGET` | host | Target triple used when neither `-target` nor `-mprofile` is given. |

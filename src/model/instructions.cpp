@@ -2719,12 +2719,20 @@ bool ModelRegistry::complete_instructions(
 
 void ModelRegistry::install_instruction_tables() {
     instruction_tables_installed_ = !instruction_tables_.empty();
-    for (const auto& table : instruction_tables_) {
+    for (auto& table : instruction_tables_) {
+        const TargetInfo* first = nullptr;
         for (const auto* target : all_targets()) {
             if (target->architecture != table.architecture) continue;
             // The targets that take models' tables are not const objects.
             auto& installed = const_cast<TargetInfo&>(*target);
-            installed.instructions = table.builtins;
+            // Prepared forms are complete. Transfer their nested vectors
+            // once, even when two targets share the architecture (MIPS).
+            if (!table.prepared) installed.instructions = table.builtins;
+            else if (first) installed.instructions = first->instructions;
+            else {
+                installed.instructions = std::move(table.builtins);
+                first = target;
+            }
             installed.instruction_costs = table.costs;
             installed.form_instructions = table.builtin_costs;
             installed.cost_listing = table.cost_listing;

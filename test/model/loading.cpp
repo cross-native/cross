@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
+#include "common/workers.hpp"
 #include "model/model.hpp"
 
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <string_view>
 
@@ -35,6 +37,21 @@ int main(int argc, char** argv) {
     }
     if (!registry.find_profile("switch") || !registry.find_profile("vr4300-o32") ||
         !registry.find_profile("x86_64-elf") || !registry.find_mangling("itanium")) return 1;
+
+    // Workers can request the same instruction and spelling for the first
+    // time. The returned pointers have to agree and remain stable.
+    if (const auto* table = registry.instruction_table(expected)) {
+        if (!table->size()) return 1;
+        std::array<const cross::ModelInstruction*, 16> rows{};
+        std::array<const cross::InstructionTable::X86Form*, 16> groups{};
+        cross::run_jobs(rows.size(), 4, [&](std::size_t i) {
+            rows[i] = &table->entry(table->size() - 1);
+            if (expected == "x86-64") groups[i] = table->x86_forms("mov").data();
+        });
+        if (rows.front()->name.empty() || (expected == "x86-64" && !groups.front())) return 1;
+        for (std::size_t i = 1; i < rows.size(); ++i)
+            if (rows[i] != rows.front() || groups[i] != groups.front()) return 1;
+    }
 
     // Reconfiguration can add an architecture without duplicating entries or
     // changing the identity of a previously resolved ABI.

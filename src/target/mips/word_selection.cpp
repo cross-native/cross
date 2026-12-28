@@ -33,7 +33,7 @@ static std::uint32_t data_encoding(const Subtarget& subtarget, std::string_view 
         *model_registry().instruction_table(subtarget.target().architecture);
     const ModelInstruction* chosen = nullptr;
     for (const auto index : table.forms.at(mnemonic)) {
-        const auto& entry = table.entries[index];
+        const auto& entry = table.entry(index);
         if (!entry.encoded || entry.compressed || entry.operands.size() != values.size()) continue;
         const auto has = [&](const std::string& feature) {
             return subtarget.has_feature(feature);

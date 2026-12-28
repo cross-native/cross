@@ -678,9 +678,10 @@ void print_builtins(const CompilerOptions& options) {
 void print_model_instructions(const TargetInfo& target) {
     const auto* table = model_registry().instruction_table(target.architecture);
     if (!table) return;
-    for (const auto& entry : table->entries) {
+    for (std::size_t i = 0; i < table->size(); ++i) {
+        const auto& entry = table->entry(i);
         if (entry.assembler_family()) continue;
-        const auto& form = entry.is_alias() ? table->entries[entry.alias_entry] : entry;
+        const auto& form = entry.is_alias() ? table->entry(entry.alias_entry) : entry;
         std::cout << entry.mnemonic;
         for (std::size_t index = 0; index < form.operands.size(); ++index) {
             std::cout << (index == 0 ? " " : ", ") << form.operands[index].spelling;
