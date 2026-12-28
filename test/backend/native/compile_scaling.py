@@ -49,6 +49,14 @@ def checksum(n):
     return "global u32 checksum(u32 x, const u32 *p) {\n" + body + "return x;\n}\n"
 
 
+def reloads(n):
+    # Overlapping pairs of reloads compete for the same caller-saved registers.
+    loads = "".join(f"u32 v{i} = p[{i}];\n" for i in range(n))
+    reads = "".join(f"x = (x * 33u32) ^ v{i};\n" for i in range(n))
+    return ("global u32 barrier(u32);\nglobal u32 f(const u32 *p, u32 x) {\n"
+            + loads + "x = barrier(x);\n" + reads * 2 + "return x;\n}\n")
+
+
 def dot(n):
     # ARMv4T lowers each soft-float operation to code that includes
     # several small loops to count leading zeroes.
@@ -78,6 +86,9 @@ def main(cc, *args):
     if not plugin.is_file():
         return 77
 
+    if cases == ["reloads"]:
+        check(qemu, plugin, cc, ["arm-linux-gnueabihf"], reloads, 16, 2.7, jobs=3)
+        return 0
     if arch == "arm":
         check(qemu, plugin, cc, ["arm-none-eabi", "-ffp-contract=off"], dot, 8, 2.5)
         return 0
