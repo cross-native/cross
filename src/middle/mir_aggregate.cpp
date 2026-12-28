@@ -2290,9 +2290,12 @@ private:
         return id.value < positions_.size() && positions_[id.value].has_value();
     }
 
-    // Whether nothing uses the chain's values but each other and `consumer`.
+    // Whether nothing uses the chain's values but each other and `consumer`,
+    // which reads the outermost one. Another argument of a call can pass
+    // the same load without the cast.
     template <typename Consumer>
     bool consumed_by(const Chain& chain, const UseLists& uses, const Consumer& consumer) const {
+        const auto outer = chain.casts.empty() ? chain.load : chain.casts.front();
         std::unordered_set<std::uint32_t> members{chain.load.value};
         for (const auto cast : chain.casts) members.insert(cast.value);
         for (const auto member : members) {
@@ -2301,7 +2304,7 @@ private:
                 !std::all_of(list.begin(), list.end(), [&](const ValueUse& use) {
                     return (use.user && use.kind == UseKind::Operand &&
                             members.contains(use.user->value)) ||
-                           consumer(use);
+                           (member == outer.value && consumer(use));
                 }))
                 return false;
         }
@@ -2836,10 +2839,13 @@ bool split_record_arguments(ManagedFunction& function, hir::Module& module,
                     std::vector<ValueId> chain;
                     bool sole_use = true;
                     for (;;) {
+                        // A second argument may use the same load without
+                        // the qualifier cast. Only the outermost value may
+                        // reach the call directly.
+                        const auto user = chain.empty() ? call.id : chain.back();
                         chain.push_back(id);
                         for (const auto& use : uses.uses(id))
-                            sole_use &= use.user && (*use.user == call.id ||
-                                std::find(chain.begin(), chain.end(), *use.user) != chain.end());
+                            sole_use &= use.user == user;
                         const auto& value = function.values[id.value];
                         if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret ||
                             value.operands.size() != 1 ||

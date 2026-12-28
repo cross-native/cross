@@ -58,6 +58,12 @@ struct outer { u32 head; struct w64 inner; u32 tail; };
 [[noinline]] static u32 snapshot8(in struct w8 *r) { return add8(*r, change8(r)); }
 [[noinline]] static u64 take16(in struct w16 r) { return r.first * 3u64 + r.second; }
 [[noinline]] static u64 from_pointer16(in const struct w16 *r) { return take16(*r); }
+
+// Only the first argument strips the qualifier on the shared load.
+[[noinline]] static u64 combine16(struct w16 a, const struct w16 b) {
+    return a.first * 3u64 + b.second;
+}
+[[noinline]] static u64 twice16(const struct w16 *r) { return combine16(*r, *r); }
 [[noinline]] static u32 take13(in struct w13 r) { return bytes_digest(r.v, 13u32); }
 [[noinline]] static f64 take_mixed(in struct mixed r) { return r.x + (f64)r.n + (f64)r.y; }
 [[noinline]] static u32 take24(in struct w24 r) { return digest(r.v, 6u32); }
@@ -118,6 +124,7 @@ static i32 arguments() {
     if (take8(r8) != 21u32 || snapshot8(&r8) != 28u32 || r8.a != 999u32) return 11;
     struct w16 r16 = { 0x100000003u64, 0x100000005u64 };
     if (from_pointer16(&r16) != 0x40000000eu64) return 29;
+    if (twice16(&r16) != 0x40000000eu64) return 82;
     struct w13 r13;
     for (u32 i = 0u32; i < 13u32; ++i) r13.v[i] = (u8)(i * 9u32 + 1u32);
     if (take13(r13) != bytes_digest(r13.v, 13u32)) return 12;
