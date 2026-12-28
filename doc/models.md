@@ -2386,6 +2386,7 @@ These are the additional operand types.
 | Type | Value |
 | --- | --- |
 | `itcond`, `then`, `outside` | Implicit condition. `itcond` accepts the current IT condition or AL outside IT. `then` requires an IT block and `outside` excludes one. |
+| `mspecial`, `mspecial_mask` | Eight-bit M-profile SYSm register selector. The masked form adds the two-bit MSR mask above it. |
 | `itstate`, `bcond` | First condition above the four-bit IT mask, or an explicit branch condition from 0 to 13 outside IT. |
 | `low`, `treg`, `core_sp` | r0–r7, r0–r12 or LR, and r0–r14 respectively. |
 | `sp`, `lr`, `pc` | Fixed register r13, r14 or r15. |

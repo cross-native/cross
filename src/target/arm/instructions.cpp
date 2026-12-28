@@ -94,6 +94,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "al") return type(Always, {Kind::Immediate, {}, 14, 14});
     if (name == "uncond") return type(Unconditional, {Kind::Immediate, {}, 15, 15});
     static constexpr struct { std::string_view name; Operand id; unsigned maximum; } types[] = {
+        {"mspecial", Special, 255}, {"mspecial_mask", SpecialMask, 1023},
         {"itcond", ItCondition, 14}, {"then", Then, 14}, {"bcond", BranchCondition, 13},
         {"itstate", ItState, 255}, {"tmodified", ThumbModified, 4095}, {"tshift", ThumbShift, 127},
         {"right", Right, 31}, {"words7", Words7, 127}, {"words8", Words8, 255},

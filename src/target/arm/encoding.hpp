@@ -19,7 +19,8 @@ enum class Op : std::uint16_t {
 // each addressing mode, including accesses introduced after allocation.
 struct Encoding {
     explicit Encoding(const Subtarget& cpu) : thumb(cpu.has_feature("thumb")), idiv(cpu.has_feature("idiv")),
-        t16(thumb && !cpu.has_feature("v6t2")), low_move(cpu.has_feature("v6")), blx(cpu.has_feature("v5t")) {}
+        t16(thumb && !cpu.has_feature("v6t2") && !cpu.has_feature("v7-m")),
+        low_move(cpu.has_feature("v6") || cpu.has_feature("v6-m")), blx(cpu.has_feature("v5t")) {}
     explicit Encoding(bool t) : thumb(t) {}
     bool thumb;
     bool idiv{};
@@ -28,7 +29,17 @@ struct Encoding {
     bool blx{};
 
     static bool thumb1(const CompilerOptions& options) {
-        return resolved_bool(options, "m.thumb", false) && !resolved_bool(options, "m.v6t2", false);
+        return resolved_bool(options, "m.thumb", false) && !resolved_bool(options, "m.v6t2", false) &&
+               !resolved_bool(options, "m.v7-m");
+    }
+    static bool single_only(const Subtarget& cpu) {
+        return cpu.has_feature("fpv4-sp-d16") || cpu.has_feature("fpv5-sp-d16");
+    }
+    static bool dsp(const Subtarget& cpu) {
+        return cpu.has_feature("v6") && (!cpu.has_feature("v6-m") || cpu.has_feature("v7e-m"));
+    }
+    static bool v7(const Subtarget& cpu) {
+        return cpu.has_feature("v7-a") || cpu.has_feature("v7-m");
     }
     bool interwork_product(const Subtarget& cpu) const {
         if (!t16 || !cpu.has_feature("a32")) return false;

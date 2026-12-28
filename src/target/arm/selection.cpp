@@ -553,7 +553,8 @@ private:
             return;
         }
         if (encoding.t16) return unsupported(item.location, "atomic operations in Thumb-1 state");
-        if (!subtarget_.has_feature("v6k")) return unsupported(item.location, "atomics before ARMv6K");
+        if (!subtarget_.has_feature("v6k") && !subtarget_.has_feature("v7-m"))
+            return unsupported(item.location, "atomics before ARMv6K");
         const auto barrier = [&] {
             if (item.memory_order == MemoryOrder::Relaxed) return;
             auto i = target(Op::Barrier);
@@ -566,6 +567,7 @@ private:
         const auto bits = std::max(8U, type_bits(hir_, type));
         const auto address = reg(item.operands[0]);
         if (bits == 64) {
+            if (!subtarget_.has_feature("v6k")) return unsupported(item.location, "64-bit atomic operations");
             atomic_pair(item);
             barrier();
             return;
@@ -614,7 +616,7 @@ private:
 
     Register extend(Register from, unsigned bits, bool sign, unsigned = 32) override {
         if (bits >= 32) return from;
-        if (subtarget_.has_feature("v6") && (bits == 8 || bits == 16))
+        if (encoding.low_move && (bits == 8 || bits == 16))
             return compute(sign ? (bits == 8 ? Op::Sxtb : Op::Sxth) : (bits == 8 ? Op::Uxtb : Op::Uxth), 32, {from});
         if (!encoding.t16 && !sign && bits <= 8) return compute(Op::And, 32, {from}, {(1U << bits) - 1U});
         const auto high = compute(Op::Lsl, 32, {from}, {32 - bits});
@@ -750,7 +752,7 @@ private:
     }
     void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol, unsigned align = 16) override {
         if (bytes == 16) return simd_memory(to, a, true, align, vol);
-        if (encoding.t16 && sign && bytes < 4) {
+        if (sign && bytes < 4 && (encoding.t16 || (align < bytes && subtarget_.has_feature("v7-m")))) {
             auto raw = new_register(32);
             load_bytes(raw, a, bytes, false, vol, align);
             copy(to, extend(raw, bytes * 8, true));
@@ -1079,7 +1081,7 @@ private:
         define(Op::Add, to, {result, zero});
     }
     void swap_bytes(Register to, Register from, unsigned bits) {
-        if (subtarget_.has_feature("v6")) {
+        if (encoding.low_move) {
             define(bits == 16 ? Op::Rev16 : Op::Rev, to, {from});
             return;
         }

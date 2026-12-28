@@ -21,7 +21,7 @@ instruction "lsl/t16/imm" {
     mnemonic = "lsl";
     operands = ["cc:then", "rd:low", "rm:low", "amount:uimm5"];
     encoding = "00000 amount:5 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -44,7 +44,7 @@ instruction "lsr/t16/imm" {
     mnemonic = "lsr";
     operands = ["cc:then", "rd:low", "rm:low", "amount:right"];
     encoding = "00001 amount:5 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -67,7 +67,7 @@ instruction "asr/t16/imm" {
     mnemonic = "asr";
     operands = ["cc:then", "rd:low", "rm:low", "amount:right"];
     encoding = "00010 amount:5 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -91,7 +91,7 @@ instruction "add/t16/imm8" {
     mnemonic = "add";
     operands = ["cc:then", "rd:low", "rn:tied", "imm:uimm8"];
     encoding = "00110 rd:3 imm:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -115,7 +115,7 @@ instruction "add/t16/imm3" {
     mnemonic = "add";
     operands = ["cc:then", "rd:low", "rn:low", "imm:uimm3"];
     encoding = "0001110 imm:3 rn:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -138,7 +138,7 @@ instruction "add/t16/reg" {
     mnemonic = "add";
     operands = ["cc:then", "rd:low", "rn:low", "rm:low"];
     encoding = "0001100 rm:3 rn:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -162,7 +162,7 @@ instruction "sub/t16/imm8" {
     mnemonic = "sub";
     operands = ["cc:then", "rd:low", "rn:tied", "imm:uimm8"];
     encoding = "00111 rd:3 imm:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -186,7 +186,7 @@ instruction "sub/t16/imm3" {
     mnemonic = "sub";
     operands = ["cc:then", "rd:low", "rn:low", "imm:uimm3"];
     encoding = "0001111 imm:3 rn:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -209,7 +209,7 @@ instruction "sub/t16/reg" {
     mnemonic = "sub";
     operands = ["cc:then", "rd:low", "rn:low", "rm:low"];
     encoding = "0001101 rm:3 rn:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -242,7 +242,7 @@ instruction "mov/t16/imm" {
     mnemonic = "mov";
     operands = ["cc:then", "rd:low", "imm:uimm8"];
     encoding = "00100 rd:3 imm:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["rd"];
     builtin = false;
@@ -277,7 +277,7 @@ instruction "and/t16/reg" {
     mnemonic = "and";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0000 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -302,7 +302,7 @@ instruction "eor/t16/reg" {
     mnemonic = "eor";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0001 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -327,7 +327,7 @@ instruction "lsl/t16/reg" {
     mnemonic = "lsl";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0010 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -352,7 +352,7 @@ instruction "lsr/t16/reg" {
     mnemonic = "lsr";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0011 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -377,7 +377,7 @@ instruction "asr/t16/reg" {
     mnemonic = "asr";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0100 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -402,7 +402,7 @@ instruction "adc/t16/reg" {
     mnemonic = "adc";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0101 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -427,7 +427,7 @@ instruction "sbc/t16/reg" {
     mnemonic = "sbc";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0110 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -452,7 +452,7 @@ instruction "ror/t16/reg" {
     mnemonic = "ror";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 0111 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -487,7 +487,7 @@ instruction "rsb/t16/reg" {
     mnemonic = "rsb";
     operands = ["cc:then", "rd:low", "rm:low", "imm:zero"];
     encoding = "010000 1001 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -533,7 +533,7 @@ instruction "orr/t16/reg" {
     mnemonic = "orr";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 1100 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -558,7 +558,7 @@ instruction "mul/t16/reg" {
     mnemonic = "mul";
     operands = ["cc:then", "rd:low", "rm:low", "rn:tied"];
     encoding = "010000 1101 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -583,7 +583,7 @@ instruction "bic/t16/reg" {
     mnemonic = "bic";
     operands = ["cc:then", "rd:low", "rn:tied", "rm:low"];
     encoding = "010000 1110 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     constraints = ["rd-rn == 0"];
@@ -607,7 +607,7 @@ instruction "mvn/t16/reg" {
     mnemonic = "mvn";
     operands = ["cc:then", "rd:low", "rm:low"];
     encoding = "010000 1111 rm:3 rd:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -955,7 +955,7 @@ instruction "sxth/t16" {
     mnemonic = "sxth";
     operands = ["cc:itcond", "rd:low", "rm:low"];
     encoding = "10110010 00 rm:3 rd:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -967,7 +967,7 @@ instruction "sxtb/t16" {
     mnemonic = "sxtb";
     operands = ["cc:itcond", "rd:low", "rm:low"];
     encoding = "10110010 01 rm:3 rd:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -979,7 +979,7 @@ instruction "uxth/t16" {
     mnemonic = "uxth";
     operands = ["cc:itcond", "rd:low", "rm:low"];
     encoding = "10110010 10 rm:3 rd:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -991,7 +991,7 @@ instruction "uxtb/t16" {
     mnemonic = "uxtb";
     operands = ["cc:itcond", "rd:low", "rm:low"];
     encoding = "10110010 11 rm:3 rd:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1003,7 +1003,7 @@ instruction "rev/t16" {
     mnemonic = "rev";
     operands = ["cc:itcond", "rd:low", "rm:low"];
     encoding = "10111010 00 rm:3 rd:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1015,7 +1015,7 @@ instruction "rev16/t16" {
     mnemonic = "rev16";
     operands = ["cc:itcond", "rd:low", "rm:low"];
     encoding = "10111010 01 rm:3 rd:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1027,7 +1027,7 @@ instruction "revsh/t16" {
     mnemonic = "revsh";
     operands = ["cc:itcond", "rd:low", "rm:low"];
     encoding = "10111010 11 rm:3 rd:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1041,7 +1041,7 @@ instruction "it/t16" {
     mnemonic = "it";
     operands = ["cc:outside", "block:itstate"];
     encoding = "10111111 block:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["itstate"];
     builtin = false;
@@ -1053,7 +1053,7 @@ instruction "nop/t16" {
     mnemonic = "nop";
     operands = ["cc:itcond"];
     encoding = "10111111 0000 0000";
-    features = ["v6t2"];
+    features = ["v6t2", "v6-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -1065,7 +1065,7 @@ instruction "yield/t16" {
     mnemonic = "yield";
     operands = ["cc:itcond"];
     encoding = "10111111 0001 0000";
-    features = ["v7-a"];
+    features = ["v7-a", "v6-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -1077,7 +1077,7 @@ instruction "wfe/t16" {
     mnemonic = "wfe";
     operands = ["cc:itcond"];
     encoding = "10111111 0010 0000";
-    features = ["v7-a"];
+    features = ["v7-a", "v6-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -1089,7 +1089,7 @@ instruction "wfi/t16" {
     mnemonic = "wfi";
     operands = ["cc:itcond"];
     encoding = "10111111 0011 0000";
-    features = ["v7-a"];
+    features = ["v7-a", "v6-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -1101,7 +1101,7 @@ instruction "sev/t16" {
     mnemonic = "sev";
     operands = ["cc:itcond"];
     encoding = "10111111 0100 0000";
-    features = ["v7-a"];
+    features = ["v7-a", "v6-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -1113,7 +1113,7 @@ instruction "cpsie/t16" {
     mnemonic = "cpsie";
     operands = ["cc:outside", "flags:interrupts"];
     encoding = "1011011001100 flags:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     writes = ["status"];
     builtin = false;
 }
@@ -1124,7 +1124,7 @@ instruction "cpsid/t16" {
     mnemonic = "cpsid";
     operands = ["cc:outside", "flags:interrupts"];
     encoding = "1011011001110 flags:3";
-    features = ["v6"];
+    features = ["v6", "v6-m"];
     writes = ["status"];
     builtin = false;
 }
@@ -1136,6 +1136,7 @@ instruction "setend/t16" {
     operands = ["cc:outside", "order:endian"];
     encoding = "101101100101 order:1 000";
     features = ["v6"];
+    excludes = ["v6-m"];
     writes = ["status"];
     builtin = false;
 }
@@ -1179,7 +1180,7 @@ instruction "cbz/t16" {
     mnemonic = "cbz";
     operands = ["cc:outside", "rn:low", "dest:cb"];
     encoding = "1011 0 0 dest[5] 1 dest[4:0] rn:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["rn"];
     writes = ["r15"];
     builtin = false;
@@ -1191,7 +1192,7 @@ instruction "cbnz/t16" {
     mnemonic = "cbnz";
     operands = ["cc:outside", "rn:low", "dest:cb"];
     encoding = "1011 1 0 dest[5] 1 dest[4:0] rn:3";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["rn"];
     writes = ["r15"];
     builtin = false;
@@ -1225,7 +1226,7 @@ instruction "b/t32/cond" {
     mnemonic = "b";
     operands = ["cc:bcond", "dest:jump19"];
     encoding = "11110 dest[19] cc:4 dest[16:11] 10 dest[17] 0 dest[18] dest[10:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["r15"];
     builtin = false;
@@ -1237,7 +1238,7 @@ instruction "b/t32" {
     mnemonic = "b";
     operands = ["cc:itcond", "dest:jump24"];
     encoding = "11110 dest[23] dest[20:11] 10 dest[22] 1 dest[21] dest[10:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["r15"];
     builtin = false;
@@ -1261,6 +1262,7 @@ instruction "blx/t32" {
     operands = ["cc:itcond", "dest:jump24"];
     encoding = "11110 dest[23] dest[20:11] 11 dest[22] 0 dest[21] dest[10:0]";
     features = ["v5t"];
+    excludes = ["v6-m"];
     reads = ["apsr"];
     writes = ["r15", "r14"];
     builtin = false;
@@ -1272,7 +1274,7 @@ instruction "tbb/t32" {
     mnemonic = "tbb";
     operands = ["cc:itcond", "mem:table"];
     encoding = "111010001101 mem.base:4 111100000000 mem.offset:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "memory"];
     writes = ["r15"];
     builtin = false;
@@ -1284,7 +1286,7 @@ instruction "tbh/t32" {
     mnemonic = "tbh";
     operands = ["cc:itcond", "mem:table"];
     encoding = "111010001101 mem.base:4 111100000001 mem.offset:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "memory"];
     writes = ["r15"];
     builtin = false;
@@ -1298,7 +1300,7 @@ instruction "and/t32/imm" {
     mnemonic = "and";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0000 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1310,7 +1312,7 @@ instruction "and/t32/reg" {
     mnemonic = "and";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0000 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1322,7 +1324,7 @@ instruction "ands/t32/imm" {
     mnemonic = "ands";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0000 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1334,7 +1336,7 @@ instruction "ands/t32/reg" {
     mnemonic = "ands";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0000 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1346,7 +1348,7 @@ instruction "tst/t32/imm" {
     mnemonic = "tst";
     operands = ["cc:itcond", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0000 1 rn:4 0 imm[10:8] 1111 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["apsr"];
     builtin = false;
@@ -1358,7 +1360,7 @@ instruction "tst/t32/reg" {
     mnemonic = "tst";
     operands = ["cc:itcond", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0000 1 rn:4 0 sh[6:4] 1111 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["apsr"];
     builtin = false;
@@ -1370,7 +1372,7 @@ instruction "bic/t32/imm" {
     mnemonic = "bic";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0001 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1382,7 +1384,7 @@ instruction "bic/t32/reg" {
     mnemonic = "bic";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0001 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1394,7 +1396,7 @@ instruction "bics/t32/imm" {
     mnemonic = "bics";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0001 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1406,7 +1408,7 @@ instruction "bics/t32/reg" {
     mnemonic = "bics";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0001 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1418,7 +1420,7 @@ instruction "orr/t32/imm" {
     mnemonic = "orr";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0010 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1430,7 +1432,7 @@ instruction "orr/t32/reg" {
     mnemonic = "orr";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0010 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1442,7 +1444,7 @@ instruction "orrs/t32/imm" {
     mnemonic = "orrs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0010 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1454,7 +1456,7 @@ instruction "orrs/t32/reg" {
     mnemonic = "orrs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0010 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1466,7 +1468,7 @@ instruction "mov/t32/imm" {
     mnemonic = "mov";
     operands = ["cc:itcond", "rd:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0010 0 1111 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["rd"];
     builtin = false;
@@ -1478,7 +1480,7 @@ instruction "mov/t32/reg" {
     mnemonic = "mov";
     operands = ["cc:itcond", "rd:core_sp", "rm:core_sp", "sh:tshift=0"];
     encoding = "1110101 0010 0 1111 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1490,7 +1492,7 @@ instruction "movs/t32/imm" {
     mnemonic = "movs";
     operands = ["cc:itcond", "rd:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0010 1 1111 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1502,7 +1504,7 @@ instruction "movs/t32/reg" {
     mnemonic = "movs";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0010 1 1111 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1514,7 +1516,7 @@ instruction "orn/t32/imm" {
     mnemonic = "orn";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0011 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1526,7 +1528,7 @@ instruction "orn/t32/reg" {
     mnemonic = "orn";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0011 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1538,7 +1540,7 @@ instruction "orns/t32/imm" {
     mnemonic = "orns";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0011 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1550,7 +1552,7 @@ instruction "orns/t32/reg" {
     mnemonic = "orns";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0011 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1562,7 +1564,7 @@ instruction "mvn/t32/imm" {
     mnemonic = "mvn";
     operands = ["cc:itcond", "rd:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0011 0 1111 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["rd"];
     builtin = false;
@@ -1574,7 +1576,7 @@ instruction "mvn/t32/reg" {
     mnemonic = "mvn";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0011 0 1111 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1586,7 +1588,7 @@ instruction "mvns/t32/imm" {
     mnemonic = "mvns";
     operands = ["cc:itcond", "rd:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0011 1 1111 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1598,7 +1600,7 @@ instruction "mvns/t32/reg" {
     mnemonic = "mvns";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0011 1 1111 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1610,7 +1612,7 @@ instruction "eor/t32/imm" {
     mnemonic = "eor";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0100 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1622,7 +1624,7 @@ instruction "eor/t32/reg" {
     mnemonic = "eor";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0100 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1634,7 +1636,7 @@ instruction "eors/t32/imm" {
     mnemonic = "eors";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0100 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1646,7 +1648,7 @@ instruction "eors/t32/reg" {
     mnemonic = "eors";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0100 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1658,7 +1660,7 @@ instruction "teq/t32/imm" {
     mnemonic = "teq";
     operands = ["cc:itcond", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 0100 1 rn:4 0 imm[10:8] 1111 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["apsr"];
     builtin = false;
@@ -1670,7 +1672,7 @@ instruction "teq/t32/reg" {
     mnemonic = "teq";
     operands = ["cc:itcond", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 0100 1 rn:4 0 sh[6:4] 1111 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["apsr"];
     builtin = false;
@@ -1682,7 +1684,7 @@ instruction "add/t32/imm" {
     mnemonic = "add";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1000 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1694,7 +1696,7 @@ instruction "add/t32/reg" {
     mnemonic = "add";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1000 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1706,7 +1708,7 @@ instruction "adds/t32/imm" {
     mnemonic = "adds";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1000 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1718,7 +1720,7 @@ instruction "adds/t32/reg" {
     mnemonic = "adds";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1000 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1730,7 +1732,7 @@ instruction "cmn/t32/imm" {
     mnemonic = "cmn";
     operands = ["cc:itcond", "rn:core_sp", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1000 1 rn:4 0 imm[10:8] 1111 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["apsr"];
     builtin = false;
@@ -1742,7 +1744,7 @@ instruction "cmn/t32/reg" {
     mnemonic = "cmn";
     operands = ["cc:itcond", "rn:core_sp", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1000 1 rn:4 0 sh[6:4] 1111 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["apsr"];
     builtin = false;
@@ -1754,7 +1756,7 @@ instruction "adc/t32/imm" {
     mnemonic = "adc";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1010 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1766,7 +1768,7 @@ instruction "adc/t32/reg" {
     mnemonic = "adc";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1010 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1778,7 +1780,7 @@ instruction "adcs/t32/imm" {
     mnemonic = "adcs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1010 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1790,7 +1792,7 @@ instruction "adcs/t32/reg" {
     mnemonic = "adcs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1010 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1802,7 +1804,7 @@ instruction "sbc/t32/imm" {
     mnemonic = "sbc";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1011 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1814,7 +1816,7 @@ instruction "sbc/t32/reg" {
     mnemonic = "sbc";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1011 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1826,7 +1828,7 @@ instruction "sbcs/t32/imm" {
     mnemonic = "sbcs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1011 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1838,7 +1840,7 @@ instruction "sbcs/t32/reg" {
     mnemonic = "sbcs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1011 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1850,7 +1852,7 @@ instruction "sub/t32/imm" {
     mnemonic = "sub";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1101 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1862,7 +1864,7 @@ instruction "sub/t32/reg" {
     mnemonic = "sub";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1101 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1874,7 +1876,7 @@ instruction "subs/t32/imm" {
     mnemonic = "subs";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1101 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1886,7 +1888,7 @@ instruction "subs/t32/reg" {
     mnemonic = "subs";
     operands = ["cc:itcond", "rd:core_sp", "rn:core_sp", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1101 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1898,7 +1900,7 @@ instruction "cmp/t32/imm" {
     mnemonic = "cmp";
     operands = ["cc:itcond", "rn:core_sp", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1101 1 rn:4 0 imm[10:8] 1111 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["apsr"];
     builtin = false;
@@ -1910,7 +1912,7 @@ instruction "cmp/t32/reg" {
     mnemonic = "cmp";
     operands = ["cc:itcond", "rn:core_sp", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1101 1 rn:4 0 sh[6:4] 1111 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["apsr"];
     builtin = false;
@@ -1922,7 +1924,7 @@ instruction "rsb/t32/imm" {
     mnemonic = "rsb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1110 0 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1934,7 +1936,7 @@ instruction "rsb/t32/reg" {
     mnemonic = "rsb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1110 0 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -1946,7 +1948,7 @@ instruction "rsbs/t32/imm" {
     mnemonic = "rsbs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "imm:tmodified"];
     encoding = "11110 imm[11] 0 1110 1 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1958,7 +1960,7 @@ instruction "rsbs/t32/reg" {
     mnemonic = "rsbs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:tshift=0"];
     encoding = "1110101 1110 1 rn:4 0 sh[6:4] rd:4 sh[3:0] rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -1970,7 +1972,7 @@ instruction "addw/t32" {
     mnemonic = "addw";
     operands = ["cc:itcond", "rd:core_sp", "rn:gpr", "imm:uimm12"];
     encoding = "11110 imm[11] 100000 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -1982,7 +1984,7 @@ instruction "movw/t32" {
     mnemonic = "movw";
     operands = ["cc:itcond", "rd:treg", "imm:half"];
     encoding = "11110 imm[11] 100100 imm[15:12] 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["rd"];
     builtin = false;
@@ -1994,7 +1996,7 @@ instruction "subw/t32" {
     mnemonic = "subw";
     operands = ["cc:itcond", "rd:core_sp", "rn:gpr", "imm:uimm12"];
     encoding = "11110 imm[11] 101010 rn:4 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -2006,7 +2008,7 @@ instruction "movt/t32" {
     mnemonic = "movt";
     operands = ["cc:itcond", "rd:treg", "imm:half"];
     encoding = "11110 imm[11] 101100 imm[15:12] 0 imm[10:8] rd:4 imm[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rd"];
     writes = ["rd"];
     builtin = false;
@@ -2018,7 +2020,7 @@ instruction "adr/t32" {
     mnemonic = "adr";
     operands = ["cc:itcond", "rd:treg", "dest:adr12"];
     encoding = "11110 dest[11] 100000 1111 0 dest[10:8] rd:4 dest[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "r15"];
     writes = ["rd"];
     builtin = false;
@@ -2030,7 +2032,7 @@ instruction "lsl/t32/reg" {
     mnemonic = "lsl";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0000 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2042,7 +2044,7 @@ instruction "lsl/t32/imm" {
     mnemonic = "lsl";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:uimm5"];
     encoding = "111010100100 1111 0 amount[4:2] rd:4 amount[1:0] 00 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2054,7 +2056,7 @@ instruction "lsls/t32/reg" {
     mnemonic = "lsls";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0001 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2066,7 +2068,7 @@ instruction "lsls/t32/imm" {
     mnemonic = "lsls";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:uimm5"];
     encoding = "111010100101 1111 0 amount[4:2] rd:4 amount[1:0] 00 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2078,7 +2080,7 @@ instruction "lsr/t32/reg" {
     mnemonic = "lsr";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0010 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2090,7 +2092,7 @@ instruction "lsr/t32/imm" {
     mnemonic = "lsr";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:right"];
     encoding = "111010100100 1111 0 amount[4:2] rd:4 amount[1:0] 01 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2102,7 +2104,7 @@ instruction "lsrs/t32/reg" {
     mnemonic = "lsrs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0011 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2114,7 +2116,7 @@ instruction "lsrs/t32/imm" {
     mnemonic = "lsrs";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:right"];
     encoding = "111010100101 1111 0 amount[4:2] rd:4 amount[1:0] 01 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2126,7 +2128,7 @@ instruction "asr/t32/reg" {
     mnemonic = "asr";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0100 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2138,7 +2140,7 @@ instruction "asr/t32/imm" {
     mnemonic = "asr";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:right"];
     encoding = "111010100100 1111 0 amount[4:2] rd:4 amount[1:0] 10 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2150,7 +2152,7 @@ instruction "asrs/t32/reg" {
     mnemonic = "asrs";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0101 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2162,7 +2164,7 @@ instruction "asrs/t32/imm" {
     mnemonic = "asrs";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:right"];
     encoding = "111010100101 1111 0 amount[4:2] rd:4 amount[1:0] 10 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2174,7 +2176,7 @@ instruction "ror/t32/reg" {
     mnemonic = "ror";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0110 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2186,7 +2188,7 @@ instruction "ror/t32/imm" {
     mnemonic = "ror";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:uimm5"];
     encoding = "111010100100 1111 0 amount[4:2] rd:4 amount[1:0] 11 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     constraints = ["amount != 0"];
@@ -2199,7 +2201,7 @@ instruction "rrx/t32" {
     mnemonic = "rrx";
     operands = ["cc:itcond", "rd:treg", "rm:treg"];
     encoding = "111010100100 1111 0000 rd:4 0011 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2211,7 +2213,7 @@ instruction "rors/t32/reg" {
     mnemonic = "rors";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "11111010 0111 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2223,7 +2225,7 @@ instruction "rors/t32/imm" {
     mnemonic = "rors";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "amount:uimm5"];
     encoding = "111010100101 1111 0 amount[4:2] rd:4 amount[1:0] 11 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd", "apsr"];
     constraints = ["amount != 0"];
@@ -2236,7 +2238,7 @@ instruction "rrxs/t32" {
     mnemonic = "rrxs";
     operands = ["cc:itcond", "rd:treg", "rm:treg"];
     encoding = "111010100101 1111 0000 rd:4 0011 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2248,7 +2250,7 @@ instruction "pkhbt/t32" {
     mnemonic = "pkhbt";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:lsl=0"];
     encoding = "111010101100 rn:4 0 sh[4:2] rd:4 sh[1:0] 00 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2260,7 +2262,7 @@ instruction "ssat/t32" {
     mnemonic = "ssat";
     operands = ["cc:itcond", "rd:treg", "imm:uimm5", "rn:treg", "sh:satshift=0"];
     encoding = "11110011 00 sh[0] 0 rn:4 0 sh[5:3] rd:4 sh[2:1] 0 imm:5";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2272,7 +2274,7 @@ instruction "ssat16/t32" {
     mnemonic = "ssat16";
     operands = ["cc:itcond", "rd:treg", "imm:uimm4", "rn:treg"];
     encoding = "11110011 0010 rn:4 0000 rd:4 0000 imm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2284,7 +2286,7 @@ instruction "pkhtb/t32" {
     mnemonic = "pkhtb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "sh:asr"];
     encoding = "111010101100 rn:4 0 sh[4:2] rd:4 sh[1:0] 10 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2296,7 +2298,7 @@ instruction "usat/t32" {
     mnemonic = "usat";
     operands = ["cc:itcond", "rd:treg", "imm:uimm5", "rn:treg", "sh:satshift=0"];
     encoding = "11110011 10 sh[0] 0 rn:4 0 sh[5:3] rd:4 sh[2:1] 0 imm:5";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2308,7 +2310,7 @@ instruction "usat16/t32" {
     mnemonic = "usat16";
     operands = ["cc:itcond", "rd:treg", "imm:uimm4", "rn:treg"];
     encoding = "11110011 1010 rn:4 0000 rd:4 0000 imm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2320,7 +2322,7 @@ instruction "sbfx/t32" {
     mnemonic = "sbfx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "lsb:uimm5", "width:uimm5"];
     encoding = "11110011 0100 rn:4 0 lsb[4:2] rd:4 lsb[1:0] 0 width:5";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -2332,7 +2334,7 @@ instruction "ubfx/t32" {
     mnemonic = "ubfx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "lsb:uimm5", "width:uimm5"];
     encoding = "11110011 1100 rn:4 0 lsb[4:2] rd:4 lsb[1:0] 0 width:5";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -2344,7 +2346,7 @@ instruction "bfi/t32" {
     mnemonic = "bfi";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "lsb:uimm5", "width:uimm5"];
     encoding = "11110011 0110 rn:4 0 lsb[4:2] rd:4 lsb[1:0] 0 width:5";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rd", "rn"];
     writes = ["rd"];
     builtin = false;
@@ -2356,7 +2358,7 @@ instruction "bfc/t32" {
     mnemonic = "bfc";
     operands = ["cc:itcond", "rd:treg", "lsb:uimm5", "width:uimm5"];
     encoding = "11110011 0110 1111 0 lsb[4:2] rd:4 lsb[1:0] 0 width:5";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rd"];
     writes = ["rd"];
     builtin = false;
@@ -2370,7 +2372,7 @@ instruction "sxth/t32" {
     mnemonic = "sxth";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0000 1111 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2382,7 +2384,7 @@ instruction "sxtah/t32" {
     mnemonic = "sxtah";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0000 rn:4 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2394,7 +2396,7 @@ instruction "uxth/t32" {
     mnemonic = "uxth";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0001 1111 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2406,7 +2408,7 @@ instruction "uxtah/t32" {
     mnemonic = "uxtah";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0001 rn:4 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2418,7 +2420,7 @@ instruction "sxtb16/t32" {
     mnemonic = "sxtb16";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0010 1111 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2430,7 +2432,7 @@ instruction "sxtab16/t32" {
     mnemonic = "sxtab16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0010 rn:4 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2442,7 +2444,7 @@ instruction "uxtb16/t32" {
     mnemonic = "uxtb16";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0011 1111 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2454,7 +2456,7 @@ instruction "uxtab16/t32" {
     mnemonic = "uxtab16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0011 rn:4 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2466,7 +2468,7 @@ instruction "sxtb/t32" {
     mnemonic = "sxtb";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0100 1111 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2478,7 +2480,7 @@ instruction "sxtab/t32" {
     mnemonic = "sxtab";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0100 rn:4 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2490,7 +2492,7 @@ instruction "uxtb/t32" {
     mnemonic = "uxtb";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0101 1111 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2502,7 +2504,7 @@ instruction "uxtab/t32" {
     mnemonic = "uxtab";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "rot:rotation=0"];
     encoding = "11111010 0101 rn:4 1111 rd:4 10 rot:2 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2514,7 +2516,7 @@ instruction "sadd8/t32" {
     mnemonic = "sadd8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 000 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2526,7 +2528,7 @@ instruction "qadd8/t32" {
     mnemonic = "qadd8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 000 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2538,7 +2540,7 @@ instruction "shadd8/t32" {
     mnemonic = "shadd8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 000 rn:4 1111 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2550,7 +2552,7 @@ instruction "uadd8/t32" {
     mnemonic = "uadd8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 000 rn:4 1111 rd:4 0100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2562,7 +2564,7 @@ instruction "uqadd8/t32" {
     mnemonic = "uqadd8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 000 rn:4 1111 rd:4 0101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2574,7 +2576,7 @@ instruction "uhadd8/t32" {
     mnemonic = "uhadd8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 000 rn:4 1111 rd:4 0110 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2586,7 +2588,7 @@ instruction "sadd16/t32" {
     mnemonic = "sadd16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 001 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2598,7 +2600,7 @@ instruction "qadd16/t32" {
     mnemonic = "qadd16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 001 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2610,7 +2612,7 @@ instruction "shadd16/t32" {
     mnemonic = "shadd16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 001 rn:4 1111 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2622,7 +2624,7 @@ instruction "uadd16/t32" {
     mnemonic = "uadd16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 001 rn:4 1111 rd:4 0100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2634,7 +2636,7 @@ instruction "uqadd16/t32" {
     mnemonic = "uqadd16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 001 rn:4 1111 rd:4 0101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2646,7 +2648,7 @@ instruction "uhadd16/t32" {
     mnemonic = "uhadd16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 001 rn:4 1111 rd:4 0110 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2658,7 +2660,7 @@ instruction "sasx/t32" {
     mnemonic = "sasx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 010 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2670,7 +2672,7 @@ instruction "qasx/t32" {
     mnemonic = "qasx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 010 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2682,7 +2684,7 @@ instruction "shasx/t32" {
     mnemonic = "shasx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 010 rn:4 1111 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2694,7 +2696,7 @@ instruction "uasx/t32" {
     mnemonic = "uasx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 010 rn:4 1111 rd:4 0100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2706,7 +2708,7 @@ instruction "uqasx/t32" {
     mnemonic = "uqasx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 010 rn:4 1111 rd:4 0101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2718,7 +2720,7 @@ instruction "uhasx/t32" {
     mnemonic = "uhasx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 010 rn:4 1111 rd:4 0110 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2730,7 +2732,7 @@ instruction "ssub8/t32" {
     mnemonic = "ssub8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 100 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2742,7 +2744,7 @@ instruction "qsub8/t32" {
     mnemonic = "qsub8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 100 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2754,7 +2756,7 @@ instruction "shsub8/t32" {
     mnemonic = "shsub8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 100 rn:4 1111 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2766,7 +2768,7 @@ instruction "usub8/t32" {
     mnemonic = "usub8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 100 rn:4 1111 rd:4 0100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2778,7 +2780,7 @@ instruction "uqsub8/t32" {
     mnemonic = "uqsub8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 100 rn:4 1111 rd:4 0101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2790,7 +2792,7 @@ instruction "uhsub8/t32" {
     mnemonic = "uhsub8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 100 rn:4 1111 rd:4 0110 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2802,7 +2804,7 @@ instruction "ssub16/t32" {
     mnemonic = "ssub16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 101 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2814,7 +2816,7 @@ instruction "qsub16/t32" {
     mnemonic = "qsub16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 101 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2826,7 +2828,7 @@ instruction "shsub16/t32" {
     mnemonic = "shsub16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 101 rn:4 1111 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2838,7 +2840,7 @@ instruction "usub16/t32" {
     mnemonic = "usub16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 101 rn:4 1111 rd:4 0100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2850,7 +2852,7 @@ instruction "uqsub16/t32" {
     mnemonic = "uqsub16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 101 rn:4 1111 rd:4 0101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2862,7 +2864,7 @@ instruction "uhsub16/t32" {
     mnemonic = "uhsub16";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 101 rn:4 1111 rd:4 0110 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2874,7 +2876,7 @@ instruction "ssax/t32" {
     mnemonic = "ssax";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 110 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2886,7 +2888,7 @@ instruction "qsax/t32" {
     mnemonic = "qsax";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 110 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2898,7 +2900,7 @@ instruction "shsax/t32" {
     mnemonic = "shsax";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 110 rn:4 1111 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2910,7 +2912,7 @@ instruction "usax/t32" {
     mnemonic = "usax";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 110 rn:4 1111 rd:4 0100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2922,7 +2924,7 @@ instruction "uqsax/t32" {
     mnemonic = "uqsax";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 110 rn:4 1111 rd:4 0101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2934,7 +2936,7 @@ instruction "uhsax/t32" {
     mnemonic = "uhsax";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101 110 rn:4 1111 rd:4 0110 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -2946,7 +2948,7 @@ instruction "qadd/t32" {
     mnemonic = "qadd";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rn:treg"];
     encoding = "111110101000 rn:4 1111 rd:4 1000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rm", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2958,7 +2960,7 @@ instruction "qdadd/t32" {
     mnemonic = "qdadd";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rn:treg"];
     encoding = "111110101000 rn:4 1111 rd:4 1001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rm", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2970,7 +2972,7 @@ instruction "qsub/t32" {
     mnemonic = "qsub";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rn:treg"];
     encoding = "111110101000 rn:4 1111 rd:4 1010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rm", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2982,7 +2984,7 @@ instruction "qdsub/t32" {
     mnemonic = "qdsub";
     operands = ["cc:itcond", "rd:treg", "rm:treg", "rn:treg"];
     encoding = "111110101000 rn:4 1111 rd:4 1011 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rm", "rn"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -2994,7 +2996,7 @@ instruction "rev/t32" {
     mnemonic = "rev";
     operands = ["cc:itcond", "rd:treg", "rm:treg"];
     encoding = "111110101001 rm:4 1111 rd:4 1000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3006,7 +3008,7 @@ instruction "rev16/t32" {
     mnemonic = "rev16";
     operands = ["cc:itcond", "rd:treg", "rm:treg"];
     encoding = "111110101001 rm:4 1111 rd:4 1001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3018,7 +3020,7 @@ instruction "rbit/t32" {
     mnemonic = "rbit";
     operands = ["cc:itcond", "rd:treg", "rm:treg"];
     encoding = "111110101001 rm:4 1111 rd:4 1010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3030,7 +3032,7 @@ instruction "revsh/t32" {
     mnemonic = "revsh";
     operands = ["cc:itcond", "rd:treg", "rm:treg"];
     encoding = "111110101001 rm:4 1111 rd:4 1011 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3042,7 +3044,7 @@ instruction "clz/t32" {
     mnemonic = "clz";
     operands = ["cc:itcond", "rd:treg", "rm:treg"];
     encoding = "111110101011 rm:4 1111 rd:4 1000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3054,7 +3056,7 @@ instruction "sel/t32" {
     mnemonic = "sel";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110101010 rn:4 1111 rd:4 1000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3068,7 +3070,7 @@ instruction "mul/t32" {
     mnemonic = "mul";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 000 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3080,7 +3082,7 @@ instruction "mla/t32" {
     mnemonic = "mla";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 000 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd"];
     builtin = false;
@@ -3092,7 +3094,7 @@ instruction "mls/t32" {
     mnemonic = "mls";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 000 rn:4 ra:4 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd"];
     builtin = false;
@@ -3104,7 +3106,7 @@ instruction "smulbb/t32" {
     mnemonic = "smulbb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 001 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3116,7 +3118,7 @@ instruction "smulbt/t32" {
     mnemonic = "smulbt";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 001 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3128,7 +3130,7 @@ instruction "smultb/t32" {
     mnemonic = "smultb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 001 rn:4 1111 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3140,7 +3142,7 @@ instruction "smultt/t32" {
     mnemonic = "smultt";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 001 rn:4 1111 rd:4 0011 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3152,7 +3154,7 @@ instruction "smlabb/t32" {
     mnemonic = "smlabb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 001 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3164,7 +3166,7 @@ instruction "smlabt/t32" {
     mnemonic = "smlabt";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 001 rn:4 ra:4 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3176,7 +3178,7 @@ instruction "smlatb/t32" {
     mnemonic = "smlatb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 001 rn:4 ra:4 rd:4 0010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3188,7 +3190,7 @@ instruction "smlatt/t32" {
     mnemonic = "smlatt";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 001 rn:4 ra:4 rd:4 0011 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3200,7 +3202,7 @@ instruction "smuad/t32" {
     mnemonic = "smuad";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 010 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3212,7 +3214,7 @@ instruction "smuadx/t32" {
     mnemonic = "smuadx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 010 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3224,7 +3226,7 @@ instruction "smlad/t32" {
     mnemonic = "smlad";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 010 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3236,7 +3238,7 @@ instruction "smladx/t32" {
     mnemonic = "smladx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 010 rn:4 ra:4 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3248,7 +3250,7 @@ instruction "smulwb/t32" {
     mnemonic = "smulwb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 011 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3260,7 +3262,7 @@ instruction "smulwt/t32" {
     mnemonic = "smulwt";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 011 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3272,7 +3274,7 @@ instruction "smlawb/t32" {
     mnemonic = "smlawb";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 011 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3284,7 +3286,7 @@ instruction "smlawt/t32" {
     mnemonic = "smlawt";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 011 rn:4 ra:4 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3296,7 +3298,7 @@ instruction "smusd/t32" {
     mnemonic = "smusd";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 100 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3308,7 +3310,7 @@ instruction "smusdx/t32" {
     mnemonic = "smusdx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 100 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3320,7 +3322,7 @@ instruction "smlsd/t32" {
     mnemonic = "smlsd";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 100 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3332,7 +3334,7 @@ instruction "smlsdx/t32" {
     mnemonic = "smlsdx";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 100 rn:4 ra:4 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd", "apsr"];
     builtin = false;
@@ -3344,7 +3346,7 @@ instruction "smmul/t32" {
     mnemonic = "smmul";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 101 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3356,7 +3358,7 @@ instruction "smmulr/t32" {
     mnemonic = "smmulr";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 101 rn:4 1111 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3368,7 +3370,7 @@ instruction "smmla/t32" {
     mnemonic = "smmla";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 101 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd"];
     builtin = false;
@@ -3380,7 +3382,7 @@ instruction "smmlar/t32" {
     mnemonic = "smmlar";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 101 rn:4 ra:4 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd"];
     builtin = false;
@@ -3392,7 +3394,7 @@ instruction "smmls/t32" {
     mnemonic = "smmls";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 110 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd"];
     builtin = false;
@@ -3404,7 +3406,7 @@ instruction "smmlsr/t32" {
     mnemonic = "smmlsr";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 110 rn:4 ra:4 rd:4 0001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd"];
     builtin = false;
@@ -3416,7 +3418,7 @@ instruction "usad8/t32" {
     mnemonic = "usad8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg"];
     encoding = "111110110 111 rn:4 1111 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["rd"];
     builtin = false;
@@ -3428,7 +3430,7 @@ instruction "usada8/t32" {
     mnemonic = "usada8";
     operands = ["cc:itcond", "rd:treg", "rn:treg", "rm:treg", "ra:treg"];
     encoding = "111110110 111 rn:4 ra:4 rd:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "ra"];
     writes = ["rd"];
     builtin = false;
@@ -3440,7 +3442,7 @@ instruction "smull/t32" {
     mnemonic = "smull";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 000 rn:4 lo:4 hi:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3465,7 +3467,7 @@ instruction "umull/t32" {
     mnemonic = "umull";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 010 rn:4 lo:4 hi:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3490,7 +3492,7 @@ instruction "smlal/t32" {
     mnemonic = "smlal";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 100 rn:4 lo:4 hi:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3503,7 +3505,7 @@ instruction "smlalbb/t32" {
     mnemonic = "smlalbb";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 100 rn:4 lo:4 hi:4 1000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3516,7 +3518,7 @@ instruction "smlalbt/t32" {
     mnemonic = "smlalbt";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 100 rn:4 lo:4 hi:4 1001 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3529,7 +3531,7 @@ instruction "smlaltb/t32" {
     mnemonic = "smlaltb";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 100 rn:4 lo:4 hi:4 1010 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3542,7 +3544,7 @@ instruction "smlaltt/t32" {
     mnemonic = "smlaltt";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 100 rn:4 lo:4 hi:4 1011 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3555,7 +3557,7 @@ instruction "smlald/t32" {
     mnemonic = "smlald";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 100 rn:4 lo:4 hi:4 1100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3568,7 +3570,7 @@ instruction "smlaldx/t32" {
     mnemonic = "smlaldx";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 100 rn:4 lo:4 hi:4 1101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3581,7 +3583,7 @@ instruction "smlsld/t32" {
     mnemonic = "smlsld";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 101 rn:4 lo:4 hi:4 1100 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3594,7 +3596,7 @@ instruction "smlsldx/t32" {
     mnemonic = "smlsldx";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 101 rn:4 lo:4 hi:4 1101 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3607,7 +3609,7 @@ instruction "umlal/t32" {
     mnemonic = "umlal";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 110 rn:4 lo:4 hi:4 0000 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3620,7 +3622,7 @@ instruction "umaal/t32" {
     mnemonic = "umaal";
     operands = ["cc:itcond", "lo:treg", "hi:treg", "rn:treg", "rm:treg"];
     encoding = "111110111 110 rn:4 lo:4 hi:4 0110 rm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7e-m"];
     reads = ["apsr", "rn", "rm", "lo", "hi"];
     writes = ["lo", "hi"];
     constraints = ["lo-hi != 0"];
@@ -3635,7 +3637,7 @@ instruction "strb/t32/imm12" {
     mnemonic = "strb";
     operands = ["cc:itcond", "rt:treg", "mem:taddr"];
     encoding = "11111000 1 000 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3647,7 +3649,7 @@ instruction "strb/t32/imm8" {
     mnemonic = "strb";
     operands = ["cc:itcond", "rt:treg", "mem:tupdate"];
     encoding = "11111000 0 000 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory", "mem.base"];
     builtin = false;
@@ -3659,7 +3661,7 @@ instruction "strb/t32/reg" {
     mnemonic = "strb";
     operands = ["cc:itcond", "rt:treg", "mem:tindex"];
     encoding = "11111000 0 000 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3671,7 +3673,7 @@ instruction "strbt/t32/imm8" {
     mnemonic = "strbt";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111000 0 000 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3683,7 +3685,7 @@ instruction "ldrb/t32/imm12" {
     mnemonic = "ldrb";
     operands = ["cc:itcond", "rt:treg", "mem:taddr"];
     encoding = "11111000 1 001 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3695,7 +3697,7 @@ instruction "ldrb/t32/imm8" {
     mnemonic = "ldrb";
     operands = ["cc:itcond", "rt:treg", "mem:tupdate"];
     encoding = "11111000 0 001 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "mem.base"];
     builtin = false;
@@ -3707,7 +3709,7 @@ instruction "ldrb/t32/reg" {
     mnemonic = "ldrb";
     operands = ["cc:itcond", "rt:treg", "mem:tindex"];
     encoding = "11111000 0 001 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3719,7 +3721,7 @@ instruction "ldrb/t32/literal" {
     mnemonic = "ldrb";
     operands = ["cc:itcond", "rt:treg", "mem:tliteral"];
     encoding = "11111000 mem.offset[12] 001 1111 rt:4 mem.offset[11:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3731,7 +3733,7 @@ instruction "ldrbt/t32/imm8" {
     mnemonic = "ldrbt";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111000 0 001 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3743,7 +3745,7 @@ instruction "strh/t32/imm12" {
     mnemonic = "strh";
     operands = ["cc:itcond", "rt:treg", "mem:taddr"];
     encoding = "11111000 1 010 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3755,7 +3757,7 @@ instruction "strh/t32/imm8" {
     mnemonic = "strh";
     operands = ["cc:itcond", "rt:treg", "mem:tupdate"];
     encoding = "11111000 0 010 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory", "mem.base"];
     builtin = false;
@@ -3767,7 +3769,7 @@ instruction "strh/t32/reg" {
     mnemonic = "strh";
     operands = ["cc:itcond", "rt:treg", "mem:tindex"];
     encoding = "11111000 0 010 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3779,7 +3781,7 @@ instruction "strht/t32/imm8" {
     mnemonic = "strht";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111000 0 010 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3791,7 +3793,7 @@ instruction "ldrh/t32/imm12" {
     mnemonic = "ldrh";
     operands = ["cc:itcond", "rt:treg", "mem:taddr"];
     encoding = "11111000 1 011 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3803,7 +3805,7 @@ instruction "ldrh/t32/imm8" {
     mnemonic = "ldrh";
     operands = ["cc:itcond", "rt:treg", "mem:tupdate"];
     encoding = "11111000 0 011 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "mem.base"];
     builtin = false;
@@ -3815,7 +3817,7 @@ instruction "ldrh/t32/reg" {
     mnemonic = "ldrh";
     operands = ["cc:itcond", "rt:treg", "mem:tindex"];
     encoding = "11111000 0 011 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3827,7 +3829,7 @@ instruction "ldrh/t32/literal" {
     mnemonic = "ldrh";
     operands = ["cc:itcond", "rt:treg", "mem:tliteral"];
     encoding = "11111000 mem.offset[12] 011 1111 rt:4 mem.offset[11:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3839,7 +3841,7 @@ instruction "ldrht/t32/imm8" {
     mnemonic = "ldrht";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111000 0 011 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3851,7 +3853,7 @@ instruction "str/t32/imm12" {
     mnemonic = "str";
     operands = ["cc:itcond", "rt:core_sp", "mem:taddr"];
     encoding = "11111000 1 100 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3863,7 +3865,7 @@ instruction "str/t32/imm8" {
     mnemonic = "str";
     operands = ["cc:itcond", "rt:core_sp", "mem:tupdate"];
     encoding = "11111000 0 100 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory", "mem.base"];
     builtin = false;
@@ -3875,7 +3877,7 @@ instruction "str/t32/reg" {
     mnemonic = "str";
     operands = ["cc:itcond", "rt:core_sp", "mem:tindex"];
     encoding = "11111000 0 100 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3887,7 +3889,7 @@ instruction "strt/t32/imm8" {
     mnemonic = "strt";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111000 0 100 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt"];
     writes = ["memory"];
     builtin = false;
@@ -3899,7 +3901,7 @@ instruction "ldr/t32/imm12" {
     mnemonic = "ldr";
     operands = ["cc:itcond", "rt:gpr", "mem:taddr"];
     encoding = "11111000 1 101 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3911,7 +3913,7 @@ instruction "ldr/t32/imm8" {
     mnemonic = "ldr";
     operands = ["cc:itcond", "rt:gpr", "mem:tupdate"];
     encoding = "11111000 0 101 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "mem.base"];
     builtin = false;
@@ -3923,7 +3925,7 @@ instruction "ldr/t32/reg" {
     mnemonic = "ldr";
     operands = ["cc:itcond", "rt:gpr", "mem:tindex"];
     encoding = "11111000 0 101 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3935,7 +3937,7 @@ instruction "ldr/t32/literal" {
     mnemonic = "ldr";
     operands = ["cc:itcond", "rt:gpr", "mem:tliteral"];
     encoding = "11111000 mem.offset[12] 101 1111 rt:4 mem.offset[11:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3947,7 +3949,7 @@ instruction "ldrt/t32/imm8" {
     mnemonic = "ldrt";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111000 0 101 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3959,7 +3961,7 @@ instruction "ldrsb/t32/imm12" {
     mnemonic = "ldrsb";
     operands = ["cc:itcond", "rt:treg", "mem:taddr"];
     encoding = "11111001 1 001 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3971,7 +3973,7 @@ instruction "ldrsb/t32/imm8" {
     mnemonic = "ldrsb";
     operands = ["cc:itcond", "rt:treg", "mem:tupdate"];
     encoding = "11111001 0 001 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "mem.base"];
     builtin = false;
@@ -3983,7 +3985,7 @@ instruction "ldrsb/t32/reg" {
     mnemonic = "ldrsb";
     operands = ["cc:itcond", "rt:treg", "mem:tindex"];
     encoding = "11111001 0 001 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -3995,7 +3997,7 @@ instruction "ldrsb/t32/literal" {
     mnemonic = "ldrsb";
     operands = ["cc:itcond", "rt:treg", "mem:tliteral"];
     encoding = "11111001 mem.offset[12] 001 1111 rt:4 mem.offset[11:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -4007,7 +4009,7 @@ instruction "ldrsbt/t32/imm8" {
     mnemonic = "ldrsbt";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111001 0 001 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -4019,7 +4021,7 @@ instruction "ldrsh/t32/imm12" {
     mnemonic = "ldrsh";
     operands = ["cc:itcond", "rt:treg", "mem:taddr"];
     encoding = "11111001 1 011 mem.base:4 rt:4 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -4031,7 +4033,7 @@ instruction "ldrsh/t32/imm8" {
     mnemonic = "ldrsh";
     operands = ["cc:itcond", "rt:treg", "mem:tupdate"];
     encoding = "11111001 0 011 mem.base:4 rt:4 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "mem.base"];
     builtin = false;
@@ -4043,7 +4045,7 @@ instruction "ldrsh/t32/reg" {
     mnemonic = "ldrsh";
     operands = ["cc:itcond", "rt:treg", "mem:tindex"];
     encoding = "11111001 0 011 mem.base:4 rt:4 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -4055,7 +4057,7 @@ instruction "ldrsh/t32/literal" {
     mnemonic = "ldrsh";
     operands = ["cc:itcond", "rt:treg", "mem:tliteral"];
     encoding = "11111001 mem.offset[12] 011 1111 rt:4 mem.offset[11:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -4067,7 +4069,7 @@ instruction "ldrsht/t32/imm8" {
     mnemonic = "ldrsht";
     operands = ["cc:itcond", "rt:treg", "mem:tuser"];
     encoding = "11111001 0 011 mem.base:4 rt:4 1110 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt"];
     builtin = false;
@@ -4079,7 +4081,7 @@ instruction "pld/t32/imm12" {
     mnemonic = "pld";
     operands = ["cc:itcond", "mem:taddr"];
     encoding = "11111000 1 001 mem.base:4 1111 mem.offset:12";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base"];
     builtin = false;
 }
@@ -4090,7 +4092,7 @@ instruction "pld/t32/imm8" {
     mnemonic = "pld";
     operands = ["cc:itcond", "mem:tupdate"];
     encoding = "11111000 0 001 mem.base:4 1111 1 mem.offset:11";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base"];
     builtin = false;
 }
@@ -4101,7 +4103,7 @@ instruction "pld/t32/reg" {
     mnemonic = "pld";
     operands = ["cc:itcond", "mem:tindex"];
     encoding = "11111000 0 001 mem.base:4 1111 000000 mem.offset:6";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "index"];
     builtin = false;
 }
@@ -4112,7 +4114,7 @@ instruction "pld/t32/literal" {
     mnemonic = "pld";
     operands = ["cc:itcond", "mem:tliteral"];
     encoding = "11111000 mem.offset[12] 001 1111 1111 mem.offset[11:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base"];
     builtin = false;
 }
@@ -4156,7 +4158,7 @@ instruction "pli/t32/imm12" {
     mnemonic = "pli";
     operands = ["cc:itcond", "mem:taddr"];
     encoding = "11111001 1 001 mem.base:4 1111 mem.offset:12";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base"];
     builtin = false;
 }
@@ -4167,7 +4169,7 @@ instruction "pli/t32/imm8" {
     mnemonic = "pli";
     operands = ["cc:itcond", "mem:tupdate"];
     encoding = "11111001 0 001 mem.base:4 1111 1 mem.offset:11";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base"];
     builtin = false;
 }
@@ -4178,7 +4180,7 @@ instruction "pli/t32/reg" {
     mnemonic = "pli";
     operands = ["cc:itcond", "mem:tindex"];
     encoding = "11111001 0 001 mem.base:4 1111 000000 mem.offset:6";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base", "index"];
     builtin = false;
 }
@@ -4189,7 +4191,7 @@ instruction "pli/t32/literal" {
     mnemonic = "pli";
     operands = ["cc:itcond", "mem:tliteral"];
     encoding = "11111001 mem.offset[12] 001 1111 1111 mem.offset[11:0]";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base"];
     builtin = false;
 }
@@ -4200,7 +4202,7 @@ instruction "strd/t32/pair" {
     mnemonic = "strd";
     operands = ["cc:itcond", "rt:treg", "rt2:treg", "mem:tdual"];
     encoding = "1110100 mem.offset[10:9] 1 mem.offset[8] 0 mem.base:4 rt:4 rt2:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt", "rt2"];
     writes = ["memory", "mem.base"];
     builtin = false;
@@ -4212,7 +4214,7 @@ instruction "strex/t32" {
     mnemonic = "strex";
     operands = ["cc:itcond", "rd:treg", "rt:treg", "mem:texcl"];
     encoding = "111010000100 mem.base:4 rt:4 rd:4 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "rt", "exclusive"];
     writes = ["rd", "memory", "exclusive"];
     constraints = ["rd-rt != 0"];
@@ -4225,7 +4227,7 @@ instruction "strexb/t32" {
     mnemonic = "strexb";
     operands = ["cc:itcond", "rd:treg", "rt:treg", "mem:base"];
     encoding = "111010001100 mem.base:4 rt:4 1111 0100 rd:4";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base", "rt", "exclusive"];
     writes = ["rd", "memory", "exclusive"];
     constraints = ["rd-rt != 0"];
@@ -4238,7 +4240,7 @@ instruction "strexh/t32" {
     mnemonic = "strexh";
     operands = ["cc:itcond", "rd:treg", "rt:treg", "mem:base"];
     encoding = "111010001100 mem.base:4 rt:4 1111 0101 rd:4";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base", "rt", "exclusive"];
     writes = ["rd", "memory", "exclusive"];
     constraints = ["rd-rt != 0"];
@@ -4264,7 +4266,7 @@ instruction "stmia/t32" {
     mnemonic = "stmia";
     operands = ["cc:itcond", "rn:multiple", "regs:tlist"];
     encoding = "1110100 01 0 rn.offset:1 0 rn.base:4 regs:16";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn.base", "registers"];
     writes = ["rn.base", "memory"];
     builtin = false;
@@ -4288,7 +4290,7 @@ instruction "stmdb/t32" {
     mnemonic = "stmdb";
     operands = ["cc:itcond", "rn:multiple", "regs:tlist"];
     encoding = "1110100 10 0 rn.offset:1 0 rn.base:4 regs:16";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn.base", "registers"];
     writes = ["rn.base", "memory"];
     builtin = false;
@@ -4312,7 +4314,7 @@ instruction "ldrd/t32/pair" {
     mnemonic = "ldrd";
     operands = ["cc:itcond", "rt:treg", "rt2:treg", "mem:tdual"];
     encoding = "1110100 mem.offset[10:9] 1 mem.offset[8] 1 mem.base:4 rt:4 rt2:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "rt2", "mem.base"];
     builtin = false;
@@ -4324,7 +4326,7 @@ instruction "ldrex/t32" {
     mnemonic = "ldrex";
     operands = ["cc:itcond", "rt:treg", "mem:texcl"];
     encoding = "111010000101 mem.base:4 rt:4 1111 mem.offset:8";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "exclusive"];
     builtin = false;
@@ -4336,7 +4338,7 @@ instruction "ldrexb/t32" {
     mnemonic = "ldrexb";
     operands = ["cc:itcond", "rt:treg", "mem:base"];
     encoding = "111010001101 mem.base:4 rt:4 1111 0100 1111";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "exclusive"];
     builtin = false;
@@ -4348,7 +4350,7 @@ instruction "ldrexh/t32" {
     mnemonic = "ldrexh";
     operands = ["cc:itcond", "rt:treg", "mem:base"];
     encoding = "111010001101 mem.base:4 rt:4 1111 0101 1111";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["rt", "exclusive"];
     builtin = false;
@@ -4373,7 +4375,7 @@ instruction "ldmia/t32" {
     mnemonic = "ldmia";
     operands = ["cc:itcond", "rn:multiple", "regs:tlist"];
     encoding = "1110100 01 0 rn.offset:1 1 rn.base:4 regs:16";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn.base", "memory"];
     writes = ["rn.base", "registers"];
     builtin = false;
@@ -4397,7 +4399,7 @@ instruction "ldmdb/t32" {
     mnemonic = "ldmdb";
     operands = ["cc:itcond", "rn:multiple", "regs:tlist"];
     encoding = "1110100 10 0 rn.offset:1 1 rn.base:4 regs:16";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rn.base", "memory"];
     writes = ["rn.base", "registers"];
     builtin = false;
@@ -4423,7 +4425,7 @@ instruction "nop/t32" {
     mnemonic = "nop";
     operands = ["cc:itcond"];
     encoding = "11110011101011111000000000000000";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -4435,7 +4437,7 @@ instruction "yield/t32" {
     mnemonic = "yield";
     operands = ["cc:itcond"];
     encoding = "11110011101011111000000000000001";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -4447,7 +4449,7 @@ instruction "wfe/t32" {
     mnemonic = "wfe";
     operands = ["cc:itcond"];
     encoding = "11110011101011111000000000000010";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -4459,7 +4461,7 @@ instruction "wfi/t32" {
     mnemonic = "wfi";
     operands = ["cc:itcond"];
     encoding = "11110011101011111000000000000011";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -4471,7 +4473,7 @@ instruction "sev/t32" {
     mnemonic = "sev";
     operands = ["cc:itcond"];
     encoding = "11110011101011111000000000000100";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -4483,7 +4485,7 @@ instruction "dbg/t32" {
     mnemonic = "dbg";
     operands = ["cc:itcond", "imm:uimm4"];
     encoding = "1111001110101111100000001111 imm:4";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr"];
     writes = ["system"];
     builtin = false;
@@ -4495,7 +4497,7 @@ instruction "clrex/t32" {
     mnemonic = "clrex";
     operands = ["cc:itcond"];
     encoding = "11110011101111111000111100101111";
-    features = ["v7-a"];
+    features = ["v7-a", "v7-m"];
     reads = ["apsr"];
     writes = ["exclusive"];
     builtin = false;
@@ -4507,7 +4509,7 @@ instruction "dsb/t32" {
     mnemonic = "dsb";
     operands = ["cc:itcond", "option:barrier=15"];
     encoding = "1111001110111111100011110100 option:4";
-    features = ["v7-a"];
+    features = ["v7-a", "v6-m"];
     reads = ["apsr", "memory"];
     writes = ["memory"];
     builtin = false;
@@ -4519,7 +4521,7 @@ instruction "dmb/t32" {
     mnemonic = "dmb";
     operands = ["cc:itcond", "option:barrier=15"];
     encoding = "1111001110111111100011110101 option:4";
-    features = ["v7-a"];
+    features = ["v7-a", "v6-m"];
     reads = ["apsr", "memory"];
     writes = ["memory"];
     builtin = false;
@@ -4531,7 +4533,7 @@ instruction "isb/t32" {
     mnemonic = "isb";
     operands = ["cc:itcond", "option:barrier=15"];
     encoding = "1111001110111111100011110110 option:4";
-    features = ["v7-a"];
+    features = ["v7-a", "v6-m"];
     reads = ["apsr", "memory"];
     writes = ["memory"];
     builtin = false;
@@ -4669,7 +4671,7 @@ instruction "udf/t32" {
     mnemonic = "udf";
     operands = ["cc:itcond", "imm:uimm16"];
     encoding = "111101111111 imm[15:12] 1010 imm[11:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr"];
     writes = ["trap"];
     builtin = false;
@@ -4719,7 +4721,7 @@ instruction "cdp/t32" {
     mnemonic = "cdp";
     operands = ["cc:itcond", "cp:coproc", "op:uimm4", "cd:creg", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "1110 1110 op:4 cn:4 cd:4 cp:4 op2:3 0 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "coprocessor"];
     writes = ["coprocessor"];
     builtin = false;
@@ -4731,7 +4733,7 @@ instruction "mcr/t32" {
     mnemonic = "mcr";
     operands = ["cc:itcond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "1110 1110 op:3 0 cn:4 rt:4 cp:4 op2:3 1 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rt"];
     writes = ["coprocessor"];
     builtin = false;
@@ -4743,7 +4745,7 @@ instruction "mcrr/t32" {
     mnemonic = "mcrr";
     operands = ["cc:itcond", "cp:coproc", "op:uimm4", "rt:gpr", "rt2:gpr", "cm:creg"];
     encoding = "1110 11000100 rt2:4 rt:4 cp:4 op:4 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rt", "rt2"];
     writes = ["coprocessor"];
     builtin = false;
@@ -4755,7 +4757,7 @@ instruction "stc/t32" {
     mnemonic = "stc";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1110 110 mem.offset[10:9] 0 mem.offset[8] 0 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "coprocessor"];
     writes = ["mem.base", "memory"];
     builtin = false;
@@ -4767,7 +4769,7 @@ instruction "stcl/t32" {
     mnemonic = "stcl";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1110 110 mem.offset[10:9] 1 mem.offset[8] 0 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "coprocessor"];
     writes = ["mem.base", "memory"];
     builtin = false;
@@ -4779,7 +4781,7 @@ instruction "mrc/t32" {
     mnemonic = "mrc";
     operands = ["cc:itcond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "1110 1110 op:3 1 cn:4 rt:4 cp:4 op2:3 1 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "coprocessor"];
     writes = ["rt"];
     builtin = false;
@@ -4791,7 +4793,7 @@ instruction "mrrc/t32" {
     mnemonic = "mrrc";
     operands = ["cc:itcond", "cp:coproc", "op:uimm4", "rt:gpr", "rt2:gpr", "cm:creg"];
     encoding = "1110 11000101 rt2:4 rt:4 cp:4 op:4 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "coprocessor"];
     writes = ["rt", "rt2"];
     builtin = false;
@@ -4803,7 +4805,7 @@ instruction "ldc/t32" {
     mnemonic = "ldc";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1110 110 mem.offset[10:9] 0 mem.offset[8] 1 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["mem.base", "coprocessor"];
     builtin = false;
@@ -4815,7 +4817,7 @@ instruction "ldcl/t32" {
     mnemonic = "ldcl";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1110 110 mem.offset[10:9] 1 mem.offset[8] 1 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["mem.base", "coprocessor"];
     builtin = false;
@@ -4827,7 +4829,7 @@ instruction "cdp2/t32" {
     mnemonic = "cdp2";
     operands = ["cc:itcond", "cp:coproc", "op:uimm4", "cd:creg", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "1111 1110 op:4 cn:4 cd:4 cp:4 op2:3 0 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "coprocessor"];
     writes = ["coprocessor"];
     builtin = false;
@@ -4839,7 +4841,7 @@ instruction "mcr2/t32" {
     mnemonic = "mcr2";
     operands = ["cc:itcond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "1111 1110 op:3 0 cn:4 rt:4 cp:4 op2:3 1 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rt"];
     writes = ["coprocessor"];
     builtin = false;
@@ -4851,7 +4853,7 @@ instruction "mcrr2/t32" {
     mnemonic = "mcrr2";
     operands = ["cc:itcond", "cp:coproc", "op:uimm4", "rt:gpr", "rt2:gpr", "cm:creg"];
     encoding = "1111 11000100 rt2:4 rt:4 cp:4 op:4 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "rt", "rt2"];
     writes = ["coprocessor"];
     builtin = false;
@@ -4863,7 +4865,7 @@ instruction "stc2/t32" {
     mnemonic = "stc2";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1111 110 mem.offset[10:9] 0 mem.offset[8] 0 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "coprocessor"];
     writes = ["mem.base", "memory"];
     builtin = false;
@@ -4875,7 +4877,7 @@ instruction "stc2l/t32" {
     mnemonic = "stc2l";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1111 110 mem.offset[10:9] 1 mem.offset[8] 0 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "coprocessor"];
     writes = ["mem.base", "memory"];
     builtin = false;
@@ -4887,7 +4889,7 @@ instruction "mrc2/t32" {
     mnemonic = "mrc2";
     operands = ["cc:itcond", "cp:coproc", "op:uimm3", "rt:gpr", "cn:creg", "cm:creg", "op2:uimm3=0"];
     encoding = "1111 1110 op:3 1 cn:4 rt:4 cp:4 op2:3 1 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "coprocessor"];
     writes = ["rt"];
     builtin = false;
@@ -4899,7 +4901,7 @@ instruction "mrrc2/t32" {
     mnemonic = "mrrc2";
     operands = ["cc:itcond", "cp:coproc", "op:uimm4", "rt:gpr", "rt2:gpr", "cm:creg"];
     encoding = "1111 11000101 rt2:4 rt:4 cp:4 op:4 cm:4";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "coprocessor"];
     writes = ["rt", "rt2"];
     builtin = false;
@@ -4911,7 +4913,7 @@ instruction "ldc2/t32" {
     mnemonic = "ldc2";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1111 110 mem.offset[10:9] 0 mem.offset[8] 1 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["mem.base", "coprocessor"];
     builtin = false;
@@ -4923,7 +4925,7 @@ instruction "ldc2l/t32" {
     mnemonic = "ldc2l";
     operands = ["cc:itcond", "cp:coproc", "cd:creg", "mem:caddr"];
     encoding = "1111 110 mem.offset[10:9] 1 mem.offset[8] 1 mem.base:4 cd:4 cp:4 mem.offset[7:0]";
-    features = ["v6t2"];
+    features = ["v6t2", "v7-m"];
     reads = ["apsr", "mem.base", "memory"];
     writes = ["mem.base", "coprocessor"];
     builtin = false;
@@ -5308,6 +5310,7 @@ instruction "vcvt.f64.f32/t32" {
     operands = ["cc:itcond", "vd:dreg", "vm:sreg"];
     encoding = "1110 11101 vd[4] 11 0111 vd[3:0] 1010 11 vm[0] 0 vm[4:1]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5428,6 +5431,7 @@ instruction "vmla.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5440,6 +5444,7 @@ instruction "vmls.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5452,6 +5457,7 @@ instruction "vnmla.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 01 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5464,6 +5470,7 @@ instruction "vnmls.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 01 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr", "vd"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5476,6 +5483,7 @@ instruction "vmul.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 10 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5488,6 +5496,7 @@ instruction "vnmul.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 10 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5500,6 +5509,7 @@ instruction "vadd.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 11 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5512,6 +5522,7 @@ instruction "vsub.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 0 vd[4] 11 vn[3:0] vd[3:0] 1011 vn[4] 1 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5524,6 +5535,7 @@ instruction "vdiv.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vn:dreg", "vm:dreg"];
     encoding = "1110 1110 1 vd[4] 00 vn[3:0] vd[3:0] 1011 vn[4] 0 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vn", "vm", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5536,6 +5548,7 @@ instruction "vmov.f64/t32/reg" {
     operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
     encoding = "1110 11101 vd[4] 11 0000 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5548,6 +5561,7 @@ instruction "vabs.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
     encoding = "1110 11101 vd[4] 11 0000 vd[3:0] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5560,6 +5574,7 @@ instruction "vneg.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
     encoding = "1110 11101 vd[4] 11 0001 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5572,6 +5587,7 @@ instruction "vsqrt.f64/t32" {
     operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
     encoding = "1110 11101 vd[4] 11 0001 vd[3:0] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5584,6 +5600,7 @@ instruction "vcmp.f64/t32/reg" {
     operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
     encoding = "1110 11101 vd[4] 11 0100 vd[3:0] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm", "vd"];
     writes = ["fpscr"];
     builtin = false;
@@ -5596,6 +5613,7 @@ instruction "vcmp.f64/t32/zero" {
     operands = ["cc:itcond", "vd:dreg", "zero:zero"];
     encoding = "1110 11101 vd[4] 11 0101 vd[3:0] 1011 01 000000";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vd"];
     writes = ["fpscr"];
     builtin = false;
@@ -5608,6 +5626,7 @@ instruction "vcvt.f64.u32/t32/int" {
     operands = ["cc:itcond", "vd:dreg", "vm:sreg"];
     encoding = "1110 11101 vd[4] 11 1000 vd[3:0] 1011 01 vm[0] 0 vm[4:1]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5620,6 +5639,7 @@ instruction "vcvtr.u32.f64/t32/int" {
     operands = ["cc:itcond", "vd:sreg", "vm:dreg"];
     encoding = "1110 11101 vd[0] 11 1100 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5632,6 +5652,7 @@ instruction "vcvt.u32.f64/t32/int" {
     operands = ["cc:itcond", "vd:sreg", "vm:dreg"];
     encoding = "1110 11101 vd[0] 11 1100 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5644,6 +5665,7 @@ instruction "vcvt.f64.s16/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed16"];
     encoding = "1110 11101 vd[4] 11 1010 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5656,6 +5678,7 @@ instruction "vcvt.s16.f64/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed16"];
     encoding = "1110 11101 vd[4] 11 1110 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5668,6 +5691,7 @@ instruction "vcvt.f64.s32/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed32"];
     encoding = "1110 11101 vd[4] 11 1010 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5680,6 +5704,7 @@ instruction "vcvt.s32.f64/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed32"];
     encoding = "1110 11101 vd[4] 11 1110 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5692,6 +5717,7 @@ instruction "vcmpe.f64/t32/reg" {
     operands = ["cc:itcond", "vd:dreg", "vm:dreg"];
     encoding = "1110 11101 vd[4] 11 0100 vd[3:0] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm", "vd"];
     writes = ["fpscr"];
     builtin = false;
@@ -5704,6 +5730,7 @@ instruction "vcmpe.f64/t32/zero" {
     operands = ["cc:itcond", "vd:dreg", "zero:zero"];
     encoding = "1110 11101 vd[4] 11 0101 vd[3:0] 1011 11 000000";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vd"];
     writes = ["fpscr"];
     builtin = false;
@@ -5716,6 +5743,7 @@ instruction "vcvt.f64.s32/t32/int" {
     operands = ["cc:itcond", "vd:dreg", "vm:sreg"];
     encoding = "1110 11101 vd[4] 11 1000 vd[3:0] 1011 11 vm[0] 0 vm[4:1]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5728,6 +5756,7 @@ instruction "vcvtr.s32.f64/t32/int" {
     operands = ["cc:itcond", "vd:sreg", "vm:dreg"];
     encoding = "1110 11101 vd[0] 11 1101 vd[4:1] 1011 01 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5740,6 +5769,7 @@ instruction "vcvt.s32.f64/t32/int" {
     operands = ["cc:itcond", "vd:sreg", "vm:dreg"];
     encoding = "1110 11101 vd[0] 11 1101 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5752,6 +5782,7 @@ instruction "vcvt.f64.u16/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed16"];
     encoding = "1110 11101 vd[4] 11 1011 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5764,6 +5795,7 @@ instruction "vcvt.u16.f64/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed16"];
     encoding = "1110 11101 vd[4] 11 1111 vd[3:0] 1011 01 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5776,6 +5808,7 @@ instruction "vcvt.f64.u32/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed32"];
     encoding = "1110 11101 vd[4] 11 1011 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5788,6 +5821,7 @@ instruction "vcvt.u32.f64/t32/fixed" {
     operands = ["cc:itcond", "vd:dreg", "scale:fixed32"];
     encoding = "1110 11101 vd[4] 11 1111 vd[3:0] 1011 11 scale[0] 0 scale[4:1]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "vd", "fpscr"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5800,6 +5834,7 @@ instruction "vcvt.f32.f64/t32" {
     operands = ["cc:itcond", "vd:sreg", "vm:dreg"];
     encoding = "1110 11101 vd[0] 11 0111 vd[4:1] 1011 11 vm[4] 0 vm[3:0]";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "fpscr", "vm"];
     writes = ["vd", "fpscr"];
     builtin = false;
@@ -5812,6 +5847,7 @@ instruction "vmov.f64/t32/imm" {
     operands = ["cc:itcond", "vd:dreg", "imm:vimm"];
     encoding = "1110 11101 vd[4] 11 imm[7:4] vd[3:0] 1011 0000 imm[3:0]";
     features = ["vfpv3-d16"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr"];
     writes = ["vd"];
     builtin = false;
@@ -5932,6 +5968,7 @@ instruction "vmov.32/t32/write" {
     operands = ["cc:itcond", "vn:lane", "rt:gpr"];
     encoding = "1110 111000 vn[4] 0 vn[3:0] rt:4 1011 vn[5] 0010000";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "rt"];
     writes = ["registers"];
     builtin = false;
@@ -5968,6 +6005,7 @@ instruction "vmov.32/t32/read" {
     operands = ["cc:itcond", "rt:gpr", "vn:lane"];
     encoding = "1110 111000 vn[4] 1 vn[3:0] rt:4 1011 vn[5] 0010000";
     features = ["vfpv2"];
+    excludes = ["fpv4-sp-d16", "fpv5-sp-d16"];
     reads = ["apsr", "registers"];
     writes = ["rt"];
     builtin = false;
@@ -5982,5 +6020,31 @@ instruction "vmrs/t32" {
     features = ["vfpv2"];
     reads = ["apsr", "fpscr"];
     writes = ["rt"];
+    builtin = false;
+}
+
+# M-profile system registers, DDI 0419 B4 and DDI 0403 B5.
+
+instruction "mrs/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "mrs";
+    operands = ["cc:itcond", "rd:treg", "sys:mspecial"];
+    encoding = "1111001111101111 1000 rd:4 sys:8";
+    features = ["v6-m"];
+    reads = ["apsr", "status"];
+    writes = ["rd"];
+    builtin = false;
+}
+
+instruction "msr/t32/m" {
+    architecture = "arm";
+    isa_mode = "thumb";
+    mnemonic = "msr";
+    operands = ["cc:itcond", "sys:mspecial_mask", "rn:treg"];
+    encoding = "111100111000 rn:4 1000 sys[9:8] 00 sys[7:0]";
+    features = ["v6-m"];
+    reads = ["apsr", "rn"];
+    writes = ["status", "apsr"];
     builtin = false;
 }

@@ -13669,7 +13669,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     // to the group budget only when the group actually has one.
     const bool software_floats = budget && options.optimize_for == OptimizationGoal::Speed &&
         subtarget.target().software_float_expansion &&
-        subtarget.target().software_float_expansion(subtarget, true) == SoftwareFloatExpansion::Binary32_64_128;
+        software_float_width(subtarget.target().software_float_expansion(subtarget, true), 64);
     std::map<std::pair<std::uint32_t, std::size_t>, std::size_t> software_sizes;
     const auto software_size = [&](const ManagedFunction& body) {
         if (!software_floats) return std::size_t{0};
@@ -41368,11 +41368,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             expand_wide_vector_lanes(function, hir_context, subtarget.target().data_layout.byte_order);
         if (lower_vectors)
             lower_fixed_vectors(function, hir_context, subtarget, options);
-        const bool soft_scalar = float_expansion == SoftwareFloatExpansion::Binary32_64_128;
         if (float_expansion != SoftwareFloatExpansion::None && (options.tree_ccp || options.tree_pre) &&
             std::ranges::any_of(function.values, [&](const ManagedValue& value) {
                 return value.kind == ValueKind::Binary && floating_type(hir_context, value.type) &&
-                       (soft_scalar || type_bits(hir_context, value.type) == 128);
+                       software_float_width(float_expansion, type_bits(hir_context, value.type));
             })) {
             if (options.tree_ccp) {
                 (void)propagate_constants(function);
@@ -41383,7 +41382,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 distribute_floating_operations(function, module, hir_context, subtarget, options);
         }
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
-            expand_software_floating(function, hir_context, soft_scalar, subtarget, options, diagnostics);
+            expand_software_floating(function, hir_context, float_expansion, subtarget, options, diagnostics);
         // Combine whole constants before splitting a wide add into halves and a carry.
         if (options.tree_ccp)
             fold_constant_additions(function, hir_context, subtarget, options,

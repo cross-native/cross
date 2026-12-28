@@ -1034,7 +1034,7 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 const auto bytes = 4 * static_cast<int>(regs.size());
                 const bool list = encoding.multiple(offset, bytes);
                 const bool pair = regs.size() == 2 && cpu.has_feature("v5te") &&
-                    (cpu.has_feature("v7-a") || (base.id == sp && aligned_sp && offset % 8 == 0)) &&
+                    (Encoding::v7(cpu) || (base.id == sp && aligned_sp && offset % 8 == 0)) &&
                     encoding.dual(offset, regs[0].id, regs[1].id);
                 // Estimate one transfer per word plus startup. Lose
                 // independent work between accesses only if it pays.
@@ -1185,7 +1185,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         thumb1_branches(f, temp, options.position_independent);
         return;
     }
-    if (cpu.has_feature("v7-a") && options.machine_combine) constants(f);
+    if (Encoding::v7(cpu) && options.machine_combine) constants(f);
     if (options.peephole2 && options.register_allocation) {
         if (cpu.has_feature("neon")) stream_updates(f);
         fold_updates(f, encoding);

@@ -281,7 +281,7 @@ bool fold_constants(ManagedFunction& function, const hir::Module& module,
 // `function` in instructions, or zero where the target computes it.
 std::size_t software_float_instructions(const ManagedFunction& function, const hir::Module& module,
                                         const Subtarget& subtarget, const ManagedValue& value);
-bool expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
+bool expand_software_floating(ManagedFunction& function, const hir::Module& module, SoftwareFloatExpansion mode,
                               const Subtarget& subtarget, const CompilerOptions& options,
                               Diagnostics& diagnostics);
 

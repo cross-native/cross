@@ -311,7 +311,12 @@ def generate():
             yield f'    mnemonic = "{op}";'
             yield f'    operands = {json.dumps(operands)};'
             yield f'    encoding = "{bits}";'
-            yield f'    features = ["{feature}"];'
+            features = [feature]
+            if thumb and feature == 'neon-vfpv4' and args[0] == 'dd' and op.endswith('.f64'):
+                features.append('fpv5-d16')
+            if thumb and feature in ('neon-vfpv4', 'neon-fp16') and args[0] == 'sd':
+                features.extend(['fpv4-sp-d16', 'fpv5-sp-d16', 'fpv5-d16'])
+            yield f'    features = {json.dumps(features)};'
             if reads:
                 yield f'    reads = {json.dumps(reads)};'
             yield f'    writes = {json.dumps(writes)};'

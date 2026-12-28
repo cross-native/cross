@@ -64,7 +64,7 @@ On ARMv7-A, `cc -target armv7-none-eabi -mthumb` selects Thumb-2
 inline instructions. The [assembler](assembly.md#arm-assembly) chooses
 between 16-bit and 32-bit forms. On ARMv4T, ARMv5TE and ARMv6K,
 `-mthumb` selects the original Thumb instruction set (T16). The
-default is `-marm` (A32) except on `gba`. The [linker](invoke.md#arm)
+default is `-marm` (A32) except on `gba` and Cortex-M. The [linker](invoke.md#arm)
 supports calls in both directions and keeps the state bit in function
 pointers and the entry point.
 The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
@@ -75,6 +75,10 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 | `armv5te-eabi` | `armv5te-none-eabi` | `arm946e-s` | `aapcs` |
 | `armv6k-eabi` | `armv6k-none-eabi` | `arm11mpcore` with VFPv2 | `aapcs` |
 | `armv7-eabi` | `armv7-none-eabi` | `cortex-a9` with VFPv3-D16 | `aapcs` |
+| `thumbv6m-eabi` | `thumbv6m-none-eabi` | `cortex-m0` | `aapcs` |
+| `thumbv7m-eabi` | `thumbv7m-none-eabi` | `cortex-m3` | `aapcs` |
+| `thumbv7em-eabi` | `thumbv7em-none-eabi` | `cortex-m4` | `aapcs` |
+| `thumbv7em-eabihf` | `thumbv7em-none-eabihf` | `cortex-m4f` with FPv4-SP | `aapcs_vfp` |
 | `armv7-linux` | `armv7-unknown-linux-gnueabihf` | `cortex-a9` with VFPv3-D16 | `aapcs_vfp` |
 | `gba` | `arm-none-eabi` | `arm7tdmi` (T16) | `x` |
 | `nds7` | `arm-none-eabi` | `arm7tdmi` | `x` |
@@ -98,7 +102,7 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 | `-mvfpv2`, `-mvfpv3-d16` | off | Use hardware floating point with sixteen double registers. |
 | `-midiv` | off | Use `sdiv` and `udiv` in A32 and T32 code and assembly. |
 | `-mmp`, `-msec`, `-mvirt` | off | Accept multiprocessing, security or virtualization instructions. |
-| `-munaligned-access` | off | Enabled by default on ARMv6 and later. Allow ordinary integer word and halfword transfers at any byte address. |
+| `-munaligned-access` | off | Enabled by default on ARMv6 and later except ARMv6-M. Allow ordinary integer word and halfword transfers at any byte address. |
 
 The defaults are those of the `arm7tdmi`. A CPU enables the features it has.
 
@@ -106,7 +110,7 @@ Without `-midiv`, speed optimization aligns a word divisor with the
 dividend and tests only possible quotient bits. Other goals use a compact
 32-step loop. Both forms compute quotient and remainder without a call.
 
-On ARMv6 and later, A32, T32 and T16 code assumes normal memory with
+On ARMv6 and later, except ARMv6-M, A32, T32 and T16 code assumes normal memory with
 alignment checking disabled and, on ARMv6, SCTLR.U set. This applies to
 `ldr`, `str`, `ldrh` and `strh`, including copies and merged byte accesses.
 Doubleword, multiple-register, VFP and exclusive transfers still require
@@ -128,6 +132,35 @@ index tables. Each ordinary function has an entry in `.ARM.exidx`.
 Longer unwind programs use `.ARM.extab`. Link with a runtime supplying
 `__aeabi_unwind_cpp_pr0` and `__aeabi_unwind_cpp_pr1`. EHABI describes
 the frame at calls. Use the default `cfi` for asynchronous unwinding.
+
+### Cortex-M processors
+
+These processors execute Thumb instructions only. Use `-march` to choose
+the processor and `-mtune` to change only the timing estimates.
+
+* `armv6-m`, `cortex-m0`, `cortex-m0plus` and `cortex-m0-small` use T16
+  with register `blx`, byte reversal, sign and zero extension, barriers
+  and special registers. They have no IT blocks, compare-and-branch,
+  leading-zero count, long multiply, hardware division, unaligned word
+  access or exclusive transfers. Only signal fences are available.
+  The M0 tune assumes a one-cycle multiply. Use `cortex-m0-small` for
+  the 32-cycle multiplier.
+* `armv7-m` and `cortex-m3` add Thumb-2, integer division, long products
+  and accumulating long products, and atomic operations through 32 bits.
+  Ordinary halfword and word transfers may be unaligned in normal
+  memory with CCR.UNALIGN_TRP clear. Use `-mno-unaligned-access` when
+  trapping unaligned transfers.
+* `armv7e-m`, `cortex-m4`, `cortex-m4f` and `cortex-m7` also support DSP
+  arithmetic and `umaal`. Only `cortex-m4f` enables floating point by
+  default. Choose `-mfpv4-sp-d16`, `-mfpv5-sp-d16` or `-mfpv5-d16` to
+  match the installed unit. Enable CP10 and CP11 in CPACR before using it.
+  A single-precision unit uses integer code for double arithmetic.
+  With `aapcs_vfp`, double arguments and results still use D registers.
+
+The timing models assume zero wait states and a short branch refill.
+They price division at the upper end of its 2–12 cycle range. The M7
+model allows two instructions per cycle. Cache and flash wait states
+are outside these estimates.
 
 ### ARM interfaces
 

@@ -351,7 +351,7 @@ private:
             return;
         }
         case Op::Barrier:
-            line(subtarget_.has_feature("v7-a") ? "dmb ish" : "mcr p15,0,r12,c7,c10,5", false);
+            line(subtarget_.has_feature("v7-m") ? "dmb sy" : subtarget_.has_feature("v7-a") ? "dmb ish" : "mcr p15,0,r12,c7,c10,5", false);
             return;
         case Op::Clrex: line(text, false); return;
         case Op::Ldrexd:

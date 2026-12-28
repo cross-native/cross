@@ -19492,7 +19492,7 @@ instruction "vfma.f32/t32/neon-sd-sn-sm" {
     mnemonic = "vfma.f32";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg", "op2:sreg"];
     encoding = "111011101 op0[0] 10 op1[4:1] op0[4:1] 1010 op1[0] 0 op2[0] 0 op2[4:1]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19504,7 +19504,7 @@ instruction "vfma.f64/t32/neon-dd-dn-dm" {
     mnemonic = "vfma.f64";
     operands = ["cc:itcond", "op0:dreg", "op1:dreg", "op2:dreg"];
     encoding = "111011101 op0[4] 10 op1[3:0] op0[3:0] 1011 op1[4] 0 op2[4] 0 op2[3:0]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19516,7 +19516,7 @@ instruction "vfms.f32/t32/neon-sd-sn-sm" {
     mnemonic = "vfms.f32";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg", "op2:sreg"];
     encoding = "111011101 op0[0] 10 op1[4:1] op0[4:1] 1010 op1[0] 1 op2[0] 0 op2[4:1]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19528,7 +19528,7 @@ instruction "vfms.f64/t32/neon-dd-dn-dm" {
     mnemonic = "vfms.f64";
     operands = ["cc:itcond", "op0:dreg", "op1:dreg", "op2:dreg"];
     encoding = "111011101 op0[4] 10 op1[3:0] op0[3:0] 1011 op1[4] 1 op2[4] 0 op2[3:0]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19540,7 +19540,7 @@ instruction "vfnma.f32/t32/neon-sd-sn-sm" {
     mnemonic = "vfnma.f32";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg", "op2:sreg"];
     encoding = "111011101 op0[0] 01 op1[4:1] op0[4:1] 1010 op1[0] 1 op2[0] 0 op2[4:1]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19552,7 +19552,7 @@ instruction "vfnma.f64/t32/neon-dd-dn-dm" {
     mnemonic = "vfnma.f64";
     operands = ["cc:itcond", "op0:dreg", "op1:dreg", "op2:dreg"];
     encoding = "111011101 op0[4] 01 op1[3:0] op0[3:0] 1011 op1[4] 1 op2[4] 0 op2[3:0]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19564,7 +19564,7 @@ instruction "vfnms.f32/t32/neon-sd-sn-sm" {
     mnemonic = "vfnms.f32";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg", "op2:sreg"];
     encoding = "111011101 op0[0] 01 op1[4:1] op0[4:1] 1010 op1[0] 0 op2[0] 0 op2[4:1]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19576,7 +19576,7 @@ instruction "vfnms.f64/t32/neon-dd-dn-dm" {
     mnemonic = "vfnms.f64";
     operands = ["cc:itcond", "op0:dreg", "op1:dreg", "op2:dreg"];
     encoding = "111011101 op0[4] 01 op1[3:0] op0[3:0] 1011 op1[4] 0 op2[4] 0 op2[3:0]";
-    features = ["neon-vfpv4"];
+    features = ["neon-vfpv4", "fpv5-d16"];
     reads = ["op0", "op1", "op2", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19588,7 +19588,7 @@ instruction "vcvtb.f16.f32/t32/neon-sd-sm" {
     mnemonic = "vcvtb.f16.f32";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg"];
     encoding = "111011101 op0[0] 110011 op0[4:1] 101001 op1[0] 0 op1[4:1]";
-    features = ["neon-fp16"];
+    features = ["neon-fp16", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op0", "op1", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19600,7 +19600,7 @@ instruction "vcvtt.f16.f32/t32/neon-sd-sm" {
     mnemonic = "vcvtt.f16.f32";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg"];
     encoding = "111011101 op0[0] 110011 op0[4:1] 101011 op1[0] 0 op1[4:1]";
-    features = ["neon-fp16"];
+    features = ["neon-fp16", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op0", "op1", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19612,7 +19612,7 @@ instruction "vcvtb.f32.f16/t32/neon-sd-sm" {
     mnemonic = "vcvtb.f32.f16";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg"];
     encoding = "111011101 op0[0] 110010 op0[4:1] 101001 op1[0] 0 op1[4:1]";
-    features = ["neon-fp16"];
+    features = ["neon-fp16", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op1", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;
@@ -19624,7 +19624,7 @@ instruction "vcvtt.f32.f16/t32/neon-sd-sm" {
     mnemonic = "vcvtt.f32.f16";
     operands = ["cc:itcond", "op0:sreg", "op1:sreg"];
     encoding = "111011101 op0[0] 110010 op0[4:1] 101011 op1[0] 0 op1[4:1]";
-    features = ["neon-fp16"];
+    features = ["neon-fp16", "fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16"];
     reads = ["op1", "apsr", "fpscr"];
     writes = ["op0", "fpscr"];
     builtin = false;

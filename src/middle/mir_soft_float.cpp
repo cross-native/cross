@@ -40,7 +40,7 @@ std::optional<Format> format(const hir::Module& module, hir::TypeId id) {
     }
 }
 
-bool expands(const ManagedFunction& function, const hir::Module& module, bool soft_scalar, const ManagedValue& v) {
+bool expands(const ManagedFunction& function, const hir::Module& module, SoftwareFloatExpansion mode, const ManagedValue& v) {
     using Op = IntrinsicOperation;
     if (v.operands.empty() || (v.kind != ValueKind::Binary && v.kind != ValueKind::Unary &&
         v.kind != ValueKind::Select && v.kind != ValueKind::Intrinsic &&
@@ -49,7 +49,7 @@ bool expands(const ManagedFunction& function, const hir::Module& module, bool so
         v.intrinsic != Op::Copysign && v.intrinsic != Op::Fmin && v.intrinsic != Op::Fmax) return false;
     const auto software = [&](hir::TypeId id) {
         const auto f = format(module, id);
-        return f && (soft_scalar || f->bits == 128);
+        return f && software_float_width(mode, f->bits);
     };
     return software(v.type) || software(function.values[v.operands.front().value].type);
 }
@@ -64,9 +64,9 @@ floating::Format ieee_format(Format f) {
 // and twice the storage width only for the exact product.
 class Expansion {
 public:
-    Expansion(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
+    Expansion(ManagedFunction& function, const hir::Module& module, SoftwareFloatExpansion mode,
               const Subtarget& subtarget, const CompilerOptions& options)
-        : function_(function), module_(module), soft_scalar_(soft_scalar), subtarget_(subtarget),
+        : function_(function), module_(module), mode_(mode), subtarget_(subtarget),
           options_(options), environment_(options.floating_environment), encoding_(subtarget.nan_encoding()),
           wide_(*module.builtin(BuiltinType::U128)),
           word_(*module.builtin(BuiltinType::U64)), count_(*module.builtin(BuiltinType::U32)),
@@ -154,7 +154,7 @@ public:
 private:
     hir::TypeId type(ValueId id) const { return function_.values[id.value].type; }
 
-    bool needs_expansion(const ManagedValue& v) const { return expands(function_, module_, soft_scalar_, v); }
+    bool needs_expansion(const ManagedValue& v) const { return expands(function_, module_, mode_, v); }
 
     ValueId emit(ManagedValue node) {
         node.id = {static_cast<std::uint32_t>(function_.values.size())};
@@ -1279,7 +1279,7 @@ private:
 
     ManagedFunction& function_;
     const hir::Module& module_;
-    bool soft_scalar_;
+    SoftwareFloatExpansion mode_;
     const Subtarget& subtarget_;
     const CompilerOptions& options_;
     const floating::Environment& environment_;
@@ -1299,7 +1299,7 @@ std::size_t software_float_instructions(const ManagedFunction& function, const h
     const auto query = subtarget.target().software_float_expansion;
     const auto mode = query ? query(subtarget, true) : SoftwareFloatExpansion::None;
     if (mode == SoftwareFloatExpansion::None ||
-        !expands(function, module, mode == SoftwareFloatExpansion::Binary32_64_128, v)) return 0;
+        !expands(function, module, mode, v)) return 0;
     const auto from = format(module, function.values[v.operands.front().value].type);
     const auto to = format(module, v.type);
     // Sizes at -Os, averaged over the targets with 32-bit registers for
@@ -1322,9 +1322,9 @@ std::size_t software_float_instructions(const ManagedFunction& function, const h
     }
 }
 
-bool expand_software_floating(ManagedFunction& function, const hir::Module& module, bool soft_scalar,
+bool expand_software_floating(ManagedFunction& function, const hir::Module& module, SoftwareFloatExpansion mode,
                               const Subtarget& subtarget, const CompilerOptions& options, Diagnostics& diagnostics) {
-    return Expansion(function, module, soft_scalar, subtarget, options).run(options.tree_ccp, diagnostics);
+    return Expansion(function, module, mode, subtarget, options).run(options.tree_ccp, diagnostics);
 }
 
 } // namespace cross::mir

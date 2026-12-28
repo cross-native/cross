@@ -1,0 +1,123 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""M-profile features, code generation and Thumb encodings."""
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import sys
+
+from arm_forms import forms, run, section
+from thumb_forms import operand_example, round_trip
+
+cc, assembler, directory = sys.argv[1:]
+out = Path(directory).resolve()
+out.mkdir(parents=True, exist_ok=True)
+root = Path(__file__).resolve().parents[3]
+m0, m3, m4 = ("thumb" + v + "-none-eabi" for v in ("v6m", "v7m", "v7em"))
+m4f = m4 + "hf"
+
+
+def reject(*args):
+    p = subprocess.run(args, cwd=out, capture_output=True, text=True, timeout=10)
+    assert p.returncode == 1 and "error:" in p.stderr, (args, p.stderr)
+
+
+def check_forms(triple, cpu, arch, lines, fpu=None):
+    header = ".syntax unified\n" + (".cpu " + cpu if triple == m0 else ".arch " + arch) + "\n.thumb\n"
+    if fpu:
+        header += ".fpu " + fpu + "\n"
+    src = out / "code.s"
+    src.write_text(header + "\n".join(line for _, line in lines) + "\n")
+    obj = out / "code.o"
+    flags = [assembler, "-target", triple]
+    run(*flags, src, "-o", obj)
+    for tool, options in [("arm-none-eabi-as", ["-mcpu=" + cpu]),
+                          ("llvm-mc", ["-triple=" + triple, "-mcpu=" + cpu, "-filetype=obj"])]:
+        if shutil.which(tool):
+            other = out / "ref.o"
+            run(tool, *options, src, "-o", other)
+            assert section(obj, ".text") == section(other, ".text"), (tool, cpu)
+    for tool, options in [("arm-none-eabi-objdump", ["-M", "reg-names-std"]),
+                          ("llvm-objdump", ["--triple=" + triple, "--mcpu=" + cpu])]:
+        if shutil.which(tool):
+            round_trip(flags, obj, out, lines, tool, options, header)
+
+
+def code(triple, body, *args, fail=False):
+    source = out / "code.x"
+    source.write_text(body)
+    flags = [cc, "-target", triple, "-O2", *args, "-fcheck-machine-writes"]
+    if fail:
+        return reject(*flags, "-c", source, "-o", out / "bad.o")
+    run(*flags, "-c", source, "-o", out / "program.o")
+    text = run(*flags, "-S", source, "-o", "-")
+    if shutil.which("arm-none-eabi-as"):
+        src = out / "program.s"
+        src.write_text(text)
+        arch = {m0: "armv6-m", m3: "armv7-m", m4: "armv7e-m", m4f: "armv7e-m"}[triple]
+        run("arm-none-eabi-as", "-march=" + arch, src, "-o", out / "gnu.o")
+    return text
+
+
+systems = "apsr iapsr eapsr xpsr ipsr epsr iepsr msp psp primask control".split()
+narrow = [(2, op) for op in ("cpsie i", "cpsid i", "svc #37", "bkpt #171", "mov r8,r8",
+                             "wfi", "wfe", "sev", "yield", "rev r0,r2", "blx r3")]
+common = narrow + [(4, op + " sy") for op in ("dmb", "dsb", "isb")]
+for triple, cpu, arch in [(m0, "cortex-m0", "armv6-m"), (m3, "cortex-m3", "armv7-m"),
+                          (m4f, "cortex-m4", "armv7e-m")]:
+    names = systems + ([] if triple == m0 else ["basepri", "basepri_max", "faultmask"])
+    lines = common + [(4, "mrs r3," + name) for name in names]
+    lines += [(4, "msr " + name + ",r4") for name in names if not name.endswith("psr")]
+    lines += [(4, "msr apsr_nzcvq,r0"), (2, "bx lr")]
+    if triple != m0:
+        lines += [(2, "cpsid if"), (2, "cpsie f")]
+        lines += [(4, s) for s in ("sdiv r2,r3,r4", "udiv r0,r3,r4", "umull r1,r2,r3,r4",
+                                    "umlal r1,r2,r3,r4", "ldrexb r1,[r4]", "strexh r1,r3,[r4]", "clrex")]
+    if triple == m4f:
+        rng = random.Random(660000)
+        table = root / "model/arm_thumb.xm"
+        source = table.read_text()
+        for name, types in forms(table):
+            body = source.split('instruction "' + name + '"')[1].split('}')[0]
+            if '"v7e-m"' in body or (name.startswith("v") and ".f64" not in name and not name.startswith("vmov.32")):
+                lines.extend(operand_example(rng, name, types, 0, set()))
+        lines += [(4, s) for s in ("msr apsr_g,r3", "msr apsr_nzcvqg,r2", "vfma.f32 s0,s1,s2",
+                                    "vfnms.f32 s3,s4,s5", "vcvtb.f32.f16 s0,s1", "vcvtt.f16.f32 s3,s4")]
+    if sum(n for n, _ in lines) % 4:
+        lines.append((2, "mov r8,r8"))
+    check_forms(triple, cpu, arch, lines, "fpv4-sp-d16" if triple == m4f else None)
+
+illegal = [".arm", ".code 32", "blx label", "ldrexd r0,r1,[r2]", "setend be", "mrs r0,cpsr"]
+dsp = ["umaal r0,r1,r2,r3", "sadd16 r0,r1,r2", "smlad r0,r1,r2,r3", "uxtab r1,r2,r3", "msr apsr_g,r0"]
+for triple, more in [(m0, dsp + ["it eq\nmoveq r0,r1", "cbz r0,label", "clz r0,r1", "umull r1,r2,r3,r4",
+                                  "ldrex r0,[r1]", "sdiv r1,r2,r3", "mrs r2,basepri", "cpsie f"]),
+                     (m3, dsp), (m4, ["vadd.f32 s1,s2,s3"]), (m4f, ["vadd.f64 d1,d2,d3"])]:
+    for line in illegal + more:
+        (out / "bad.s").write_text(line + "\nlabel: nop\n")
+        reject(assembler, "-target", triple, "bad.s", "-o", "bad.o")
+
+for option in ["-marm", "-ma32", "-munaligned-access", "-midiv"]:
+    code(m0, "global u32 f() { return 0; }", option, fail=True)
+for cpu in ("cortex-m0", "cortex-m0plus", "cortex-m0-small"):
+    body = "global u64 product(u32 x,u32 y) { return (u64)x*y; }"
+    text = code(m0, body, "-march=" + cpu)
+    assert "\n.arm\n" not in text and "umull" not in text
+for triple in [m0, m3, m4f]:
+    body = "global u32 f(u32 x,u32 y) { return x/y; }"
+    assert ("udiv" in code(triple, body)) == (triple != m0)
+    body = "[[atomic]] global u64 n; global u64 inc() { return ++n; }"
+    code(triple, body, fail=True)
+    text = code(triple, body.replace("u64", "u32"), fail=triple == m0)
+    if text:
+        assert "ldrex" in text and "dmb sy" in text
+mixed = """
+global f32 single(f32 x, f32 y) { return x+y; }
+global f64 wide(f64 x, f64 y) { return x+y; }
+global f64 convert(f32 x) { return (f64)x; }
+"""
+for options, dp in [((), False), (("-march=cortex-m7", "-mfpv5-sp-d16"), False),
+                    (("-march=cortex-m7", "-mfpv5-d16"), True)]:
+    text = code(m4f, mixed, *options)
+    assert "vadd.f32" in text and ("vadd.f64" in text) == dp
+    assert ("vcvt.f64.f32" in text) == dp

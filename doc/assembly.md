@@ -397,7 +397,7 @@ AArch64 assembler output uses little-endian ELF64 with LP64.
 ## ARM assembly
 
 For an [ARM](targets.md#arm) target `as` reads GNU unified syntax
-(`.syntax unified`). It starts in A32 state. Use `.thumb` or `.code 16` for
+(`.syntax unified`). It starts in Thumb state on Cortex-M and in A32 state otherwise. Use `.thumb` or `.code 16` for
 Thumb and `.arm` or `.code 32` to return to A32. The CPU determines which
 instructions are available in each state. ARMv4T has the original Thumb
 instructions including `bl`, ARMv5T adds `blx`, and ARMv6T2 and ARMv7-A
@@ -426,6 +426,18 @@ choose:
     movne r0, #2
     bx lr
 ```
+
+The M-profile architecture names are `armv6-m`, `armv7-m` and
+`armv7e-m`. A Cortex-M `.cpu` or `.arch` selects Thumb state and excludes
+`.arm`, `.code 32` and `blx` to a label. Register `blx` remains available.
+ARMv6-M has `bl`, `bkpt`, `svc`, `wfi`, `wfe`, `sev`, `yield`, `cpsie i`,
+`cpsid i`, `dmb`, `dsb` and `isb`. Use `mrs r0,primask` to read an interrupt
+mask and `msr primask,r0` to restore it. Other special registers include
+`control`, `msp`, `psp`, `xpsr`, `apsr`, `ipsr`, `epsr`, `iapsr`, `eapsr`
+and `iepsr`. ARMv7-M adds `basepri`, `basepri_max`, `faultmask` and the
+`f` mask for CPS. ARMv7E-M adds packed arithmetic, DSP multiplies and
+the GE flags. Select the optional unit with `.fpu fpv4-sp-d16`,
+`.fpu fpv5-sp-d16` or `.fpu fpv5-d16`.
 
 IT blocks cannot nest. A branch or other write to PC must end the block.
 `bkpt` occupies one position but always executes and takes no condition.

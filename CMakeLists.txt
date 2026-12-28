@@ -10351,6 +10351,11 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/pic")
     set_tests_properties(cross_arm_pic PROPERTIES SKIP_RETURN_CODE 77
         LABELS "arch.arm;isa.a32;isa.t16;isa.t32;endian.little;feature.codegen;feature.pic;feature.tls;check.compile")
+    add_test(NAME cross_arm_m_profile
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/m_profile.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> "${CMAKE_CURRENT_BINARY_DIR}/arm/m-profile")
+    set_tests_properties(cross_arm_m_profile PROPERTIES
+        LABELS "arch.arm;isa.t16;isa.t32;endian.little;feature.model;feature.codegen;feature.assembler;feature.atomics;feature.floating;check.compile")
     add_test(NAME cross_arm_models
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/models.py" $<TARGET_FILE:cross_cc>
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/models")

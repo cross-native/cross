@@ -16,7 +16,7 @@ enum class Operand : std::uint16_t {
     ItCondition, Then, Outside, BranchCondition, ItState, Low, Tied, ThumbRegister, CoreSp, Sp, Lr, Pc,
     ThumbModified, ThumbShift, Right, Words7, Words8, Jump8, Jump11, Jump19, Jump24, CompareBranch,
     Adr8, Adr12, LowAddress, LowIndex, Stack, PcLiteral, LowBase, LowList, StackList, ThumbList,
-    ThumbAddress, ThumbUpdate, ThumbIndex, ThumbLiteral, ThumbUser, Dual, Exclusive, Table,
+    ThumbAddress, ThumbUpdate, ThumbIndex, ThumbLiteral, ThumbUser, Dual, Exclusive, Table, Special, SpecialMask,
 };
 
 std::optional<unsigned> thumb_modified(std::uint32_t value);

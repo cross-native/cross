@@ -394,7 +394,7 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
         if (state.t16 || !state.thumb)
             changed |= scale_words(f, block, cpu, goal, constants);
         if (state.t16) continue;
-        changed |= accumulate_products(block, uses, low_products, zero, cpu.has_feature("v6"));
+        changed |= accumulate_products(block, uses, low_products, zero, Encoding::dsp(cpu));
         for (auto& i : block.instructions) {
             if (i.opcode == Op::Mul && i.defs[0].kind == machine::RegisterKind::Virtual)
                 low_products[i.defs[0].id] = &i;
@@ -822,21 +822,22 @@ public:
         }
         std::string prefix = ".syntax unified\n";
         prefix += Encoding(cpu).thumb ? ".thumb\n" : ".arm\n";
-        if (cpu.has_feature("idiv")) prefix += ".arch_extension idiv\n";
+        if (cpu.has_feature("idiv") && !cpu.has_feature("v7-m")) prefix += ".arch_extension idiv\n";
         if (Encoding(cpu).vfp(cpu)) {
-            for (auto f : {"neon-vfpv4", "neon-fp16", "neon", "vfpv3", "vfpv3-d16", "vfpv2"}) {
+            for (auto f : {"fpv5-d16", "fpv5-sp-d16", "fpv4-sp-d16", "neon-vfpv4", "neon-fp16", "neon", "vfpv3", "vfpv3-d16", "vfpv2"}) {
                 if (!cpu.has_feature(f)) continue;
                 prefix += std::string(".fpu ") + f + "\n";
                 break;
             }
         }
+        if (cpu.has_feature("v6-m")) prefix += ".eabi_attribute 24,1\n.eabi_attribute 25,1\n.eabi_attribute 23,3\n";
         if (floating_arguments(cpu.abi_info())) prefix += ".eabi_attribute 28,1\n";
         text.insert(0, prefix);
     }
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions&,
                       Diagnostics& diagnostics) const override {
         if (cpu.object_format() != ObjectFormat::Elf) diagnostics.command_error("ARM code generation requires ELF");
-        if (Encoding(cpu).thumb && !Encoding(cpu).t16 && !cpu.has_feature("v7-a"))
+        if (Encoding(cpu).thumb && !Encoding(cpu).t16 && !Encoding::v7(cpu))
             diagnostics.command_error("-mthumb code generation requires ARMv7-A");
         for (const auto& object : module.objects)
             if (object.is_thread_local && (!cpu.has_feature("v6k") ||

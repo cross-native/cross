@@ -163,7 +163,7 @@ def compare(lines, expected, actual):
     assert len(expected) == len(actual) == offset, (len(expected), len(actual), offset)
 
 
-def round_trip(flags, obj, out, lines, tool, options):
+def round_trip(flags, obj, out, lines, tool, options, header=HEADER):
     text = run(tool, "-d", "--no-show-raw-insn", *options, obj)
     decoded = []
     # GNU displays the raw VMOV immediate, LLVM an expanded number.
@@ -194,10 +194,15 @@ def round_trip(flags, obj, out, lines, tool, options):
         if insn.startswith("adr"):
             first, offset = insn.split("#")
             insn = first + f".+{int(offset, 0) + 4 - address % 4}"
+        if header != HEADER and insn.startswith(("mrs", "msr")):
+            # GNU objdump prints the A-profile aliases even for Thumb-only CPUs.
+            insn = re.sub(r"\bPSR\b", "xpsr", insn)
+            for suffix, mask in [("_fs", "_nzcvqg"), ("_f", "_nzcvq"), ("_s", "_g"), ("", "")]:
+                insn = insn.replace("CPSR" + suffix, "apsr" + mask)
         decoded.append(insn)
     assert len(decoded) == len(lines), (tool, len(decoded), len(lines))
     listing = out / (Path(tool).name + ".s")
-    listing.write_text(HEADER + "\n".join(decoded) + "\n")
+    listing.write_text(header + "\n".join(decoded) + "\n")
     other = listing.with_suffix(".o")
     run(*flags, listing, "-o", other)
     compare(
@@ -210,7 +215,7 @@ def round_trip(flags, obj, out, lines, tool, options):
 
 def check(assembler, table, out, mc, rounds, start):
     out.mkdir(exist_ok=True, parents=True)
-    entries = list(forms(table))
+    entries = [(name, types) for name, types in forms(table) if not name.endswith("/m")]
     both = {name.split("/")[0] for name, _ in entries if "/t16" in name}
     lines = []
     pc = 0

@@ -313,7 +313,7 @@ struct Operands {
     bool in_it{};
     std::string_view it_mask{};
     bool writeback{};
-    bool d32{};
+    bool d32{}, micro{}, mainline{}, dsp{};
 
     bool thumb_address(Operand id, Value& v);
     bool address(Operand id, Value& v);
@@ -753,11 +753,36 @@ bool Operands::operand(Operand id, unsigned maximum, Value& v) {
         }
         return false;
     }
+    case Special:
+    case SpecialMask: {
+        const auto text = token(at);
+        const auto split = text.find('_');
+        const auto prefix = text.substr(0, split);
+        static constexpr std::string_view names[] = {
+            "apsr", "iapsr", "eapsr", "xpsr", "", "ipsr", "epsr", "iepsr", "msp", "psp",
+            "", "", "", "", "", "", "primask", "basepri", "basepri_max", "faultmask", "control"
+        };
+        for (unsigned i = 0; i < std::size(names); ++i) {
+            if (names[i].empty() || (text != names[i] && (i > 3 || prefix != names[i]))) continue;
+            if (i >= 17 && i <= 19 && !mainline) return false;
+            if (id == Special) return text == names[i] && take(i);
+            unsigned mask = 2;
+            if (i < 4 && split != text.npos) {
+                const auto suffix = text.substr(split + 1);
+                if (dsp && suffix == "g") mask = 1;
+                else if (dsp && suffix == "nzcvqg") mask = 3;
+                else if (suffix != "nzcvq") return false;
+            }
+            return take((mask << 8) | i);
+        }
+        return false;
+    }
     case Interrupts: {
         auto s = token(at);
         for (char c : s) {
             auto i = std::string_view("fia").find(c);
             if (i == std::string_view::npos) return false;
+            if (micro && (i == 2 || (!mainline && i == 0))) return false;
             v.value |= 1U << i;
         }
         return v.value != 0;
@@ -939,7 +964,7 @@ public:
         return reg(at);
     }
     std::uint8_t code_mode() const override {
-        if (thumb_) return features_.contains("v6t2") ? 3 : 2;
+        if (thumb_) return thumb2() || micro() ? 3 : 2;
         return features_.contains("v7-a");
     }
     void code_padding(std::span<std::uint8_t> bytes, std::uint8_t mode) const override {
@@ -969,6 +994,8 @@ public:
                                                           const assembler::Section*) const override;
 
 private:
+    bool micro() const { return features_.contains("v6-m"); }
+    bool thumb2() const { return features_.contains("v6t2") || features_.contains("v7-m"); }
     bool available(const ModelInstruction& form) const {
         const auto has = [&](std::string_view f) { return features_.contains(f); };
         return (form.features.empty() || std::ranges::any_of(form.features, has)) &&
@@ -1078,8 +1105,8 @@ void ArmAssembler::emit_thumb(Assembler& as, Statement& st, Operands& parsed, co
     as.begin_instruction();
     if (parsed.pending) {
         auto [field, expr] = *parsed.pending;
-        const bool extended = features_.contains("v6t2");
-        if (!extended && field == Field::TLink) field = Field::LegacyLink;
+        const bool extended = thumb2();
+        if (!extended && !micro() && field == Field::TLink) field = Field::LegacyLink;
         if (!extended && field == Field::TBlx) field = Field::LegacyBlx;
         if (!width && extended && size == 2 && field != Field::TCompare) {
             // Both alternatives use the same expression, including a pooled literal.
@@ -1128,7 +1155,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
     } else if (!model_registry().instruction_table("arm")->forms.contains(name) && name != "lsls" && name != "asls") {
         condition = suffix(name).value_or(14);
     }
-    const bool extended = features_.contains("v6t2");
+    const bool extended = thumb2();
     if (thumb_) {
         if (it_ && name == "it") return as.error(statement.location, "nested IT block");
         if (it_ && name != "bkpt" && condition != (it_ >> 4))
@@ -1188,7 +1215,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
             name.replace(3, 2, load ? "db" : "ia");
     } else if (name == "swi")
         name = "svc";
-    else if (name == "nop" && !(thumb_ ? extended : features_.contains("v6k"))) {
+    else if (name == "nop" && !(thumb_ ? extended || micro() : features_.contains("v6k"))) {
         name = "mov";
         alias = thumb_ ? "r8,r8" : "r0,r0";
     } else if (thumb_ && (name == "neg" || name == "negs")) {
@@ -1354,12 +1381,16 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
     bool unavailable = false;
     for (const auto* entry : found->second) {
         if (thumb_ != bool(entry->thumb_bytes) || (width && width != entry->thumb_bytes)) continue;
-        if (thumb_ && !extended && entry->thumb_bytes == 4 && name != "bl" && name != "blx") {
+        if (thumb_ && !extended && entry->thumb_bytes == 4 && name != "bl" && name != "blx" &&
+            !micro()) {
             unavailable = true;
             continue;
         }
         Operands parsed{as, at, name, condition, {}, {}, {}, thumb_, it_ != 0, it_mask};
         parsed.d32 = features_.contains("vfpv3");
+        parsed.micro = micro();
+        parsed.mainline = features_.contains("v7-m");
+        parsed.dsp = features_.contains("v7e-m");
         if (!parsed.parse(*entry)) continue;
         if (!available(*entry)) {
             unavailable = true;
@@ -1368,7 +1399,7 @@ void ArmAssembler::instruction(Assembler& as, Statement& statement) {
         if (thumb_) {
             if (entry->thumb_bytes == 2 && (name == "mov" || name == "add") &&
                 entry->operands.back().type.id == static_cast<unsigned>(Operand::Core) && parsed.values[1].value < 8 &&
-                parsed.values.back().value < 8 && !(name == "mov" ? features_.contains("v6") : extended)) {
+                parsed.values.back().value < 8 && !(name == "mov" ? features_.contains("v6") || micro() : extended)) {
                 unavailable = true;
                 continue;
             }
@@ -1425,6 +1456,16 @@ void ArmAssembler::pool(Assembler& as) {
 }
 
 void ArmAssembler::attributes() {
+    if (micro()) {
+        tags_[6] = features_.contains("v7e-m") ? 13 : thumb2() ? 10 : 12;
+        tags_[7] = 'M';
+        tags_[9] = thumb2() ? 2 : 1;
+        if (features_.contains("unaligned-access")) tags_[34] = 1;
+        if (features_.contains("fpv4-sp-d16")) tags_[10] = std::max(tags_[10], 6U);
+        if (features_.contains("fpv5-sp-d16") || features_.contains("fpv5-d16")) tags_[10] = 8;
+        if (features_.contains("fpv4-sp-d16") || features_.contains("fpv5-sp-d16")) tags_[27] = 1;
+        return;
+    }
     const auto cpu = features_.contains("v7-a")   ? 10U
                      : features_.contains("v6t2") ? 8U
                      : features_.contains("v6k")  ? 9U
@@ -1496,6 +1537,10 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
         if (name == ".code" ? rest != "16" && rest != "32" : !rest.empty())
             as.error(statement.location, "expected .arm, .thumb, .thumb_func, .code 16 or .code 32");
         const bool next = name == ".thumb" || name == ".thumb_func" || rest == "16";
+        if (!next && micro()) {
+            as.error(statement.location, "M-profile has no ARM state");
+            return true;
+        }
         if (thumb_ && !next) as.emit_alignment(4, 0, 0);
         thumb_ = next;
         has_thumb_ |= next;
@@ -1520,13 +1565,29 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
         options.cpu = rest;
         options.tune = "generic";
         if (!normalize_subtarget_options(target_, options, as.diagnostics())) return true;
+        if (micro() && !resolved_target_feature(options, "v6-m")) {
+            as.error(statement.location, "cannot leave M-profile");
+            return true;
+        }
         features_.clear();
         for (auto& feature : target_.subtargets->features)
             if (resolved_target_feature(options, feature.name)) features_.emplace(feature.name);
+        if (micro()) {
+            if (!arm_sections_.empty()) as.error(statement.location, "M-profile has no ARM state");
+            thumb_ = has_thumb_ = true;
+        }
     } else if (name == ".fpu") {
-        for (auto f : {"vfpv2", "vfpv3-d16", "vfpv3", "neon", "neon-fp16", "neon-vfpv4"})
+        for (auto f : {"fpv4-sp-d16", "fpv5-sp-d16", "fpv5-d16", "vfpv2", "vfpv3-d16", "vfpv3", "neon", "neon-fp16", "neon-vfpv4"})
             features_.erase(f);
-        if (rest == "vfpv3-d16" || rest == "vfpv3" || rest == "neon" ||
+        if (rest == "fpv4-sp-d16" || rest == "fpv5-sp-d16" || rest == "fpv5-d16") {
+            if (!features_.contains("v7e-m"))
+                as.error(statement.location, "M-profile FPU requires ARMv7E-M");
+            features_.insert(rest);
+            features_.insert("vfpv2");
+            features_.insert("vfpv3-d16");
+        } else if (micro() && rest != "softvfp" && rest != "none")
+            as.error(statement.location, "unsupported M-profile FPU");
+        else if (rest == "vfpv3-d16" || rest == "vfpv3" || rest == "neon" ||
             rest == "neon-fp16" || rest == "neon-vfpv4") {
             features_.insert("vfpv2");
             features_.insert("vfpv3-d16");
@@ -1539,6 +1600,7 @@ bool ArmAssembler::directive(Assembler& as, Statement& statement) {
         else if (rest != "softvfp" && rest != "none")
             as.error(statement.location, "unknown ARM FPU");
     } else if (name == ".arch_extension") {
+        if (features_.contains("v7-m") && rest == "idiv") return true;
         if ((rest == "idiv" || rest == "mp" || rest == "sec" || rest == "virt") && features_.contains("v7-a"))
             features_.insert(rest);
         else if (rest == "noidiv")

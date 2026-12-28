@@ -1317,7 +1317,13 @@ struct TriplePrefix {
 // Record extent and offsets in ABI layouts are measured in bits.
 inline constexpr std::uint32_t max_record_transfer_bytes = std::numeric_limits<std::uint32_t>::max() / 8U;
 
-enum class SoftwareFloatExpansion { None, Binary128, Binary32_64_128 };
+enum class SoftwareFloatExpansion { None, Binary128, Binary32_64_128, Binary64_128 };
+
+constexpr bool software_float_width(SoftwareFloatExpansion mode, unsigned bits) {
+    return mode == SoftwareFloatExpansion::Binary32_64_128 ||
+           (mode == SoftwareFloatExpansion::Binary64_128 && bits == 64) ||
+           (mode != SoftwareFloatExpansion::None && bits == 128);
+}
 
 struct TargetInfo {
     std::string_view architecture;

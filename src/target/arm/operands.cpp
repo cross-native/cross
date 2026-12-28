@@ -26,7 +26,7 @@ class Operands {
     std::vector<const Instruction*> defs;
     std::vector<unsigned> uses;
     const Encoding encoding;
-    const bool extend, fields;
+    const bool extend, fields, dsp;
 
     const Instruction* source(Register r) const {
         return virt(r) ? defs[r.id] : nullptr;
@@ -127,7 +127,7 @@ class Operands {
         return true;
     }
     bool add_extended(Instruction& i) const {
-        if (!extend || i.opcode != Op::Add || i.uses.size() != 2) return false;
+        if (!dsp || i.opcode != Op::Add || i.uses.size() != 2) return false;
         for (unsigned n : {0U, 1U}) {
             const auto* src = source(i.uses[n]);
             if (!src || (src->opcode != Op::Uxtb && src->opcode != Op::Uxth)) continue;
@@ -211,7 +211,7 @@ class Operands {
 public:
     Operands(const machine::Function& f, const Subtarget& cpu)
         : defs(f.virtual_registers.size()), uses(defs.size()), encoding(cpu),
-          extend(cpu.has_feature("v6")), fields(cpu.has_feature("v7-a")) {
+          extend(cpu.has_feature("v6")), fields(Encoding::v7(cpu)), dsp(Encoding::dsp(cpu)) {
         for (const auto& b : f.blocks) for (const auto& i : b.instructions)
             for (auto r : i.uses) if (virt(r)) ++uses[r.id];
     }

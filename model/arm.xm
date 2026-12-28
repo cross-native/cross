@@ -640,3 +640,94 @@ profile "n3ds" {
     default_for = [];
     abi = "x";
 }
+
+# Zero wait states. DDI 0432, 0484, 0337, 0439 and 0489. Use the
+# upper end of the 2-12 cycle division and the shortest branch refill.
+cpu "armv6-m" {
+    architecture = "arm";
+    features = ["v6-m", "baseline-m"];
+    issue_width = 1;
+    in_order = true;
+    schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=3", "multiple-setup=1"];
+    instruction "ldr" { latency = 2; }
+    instruction "str" { latency = 2; }
+    instruction "b" { latency = 3; }
+    instruction "bx" { latency = 3; }
+    instruction "mul" { latency = 1; }
+}
+cpu "cortex-m0" { architecture = "arm"; inherits = "armv6-m"; }
+cpu "cortex-m0-small" {
+    architecture = "arm";
+    inherits = "cortex-m0";
+    schedule = ["alu=1", "load=2", "multiply=32", "branch-penalty=3", "multiple-setup=1"];
+    instruction "mul" { latency = 32; }
+}
+cpu "cortex-m0plus" {
+    architecture = "arm";
+    inherits = "armv6-m";
+    schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=2", "multiple-setup=1"];
+    instruction "b" { latency = 2; }
+    instruction "bx" { latency = 2; }
+}
+cpu "armv7-m" {
+    architecture = "arm";
+    inherits = "armv6-m";
+    features = ["v6-m", "v7-m"];
+    schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=2", "multiple-setup=1"];
+    instruction "b" { latency = 2; }
+    instruction "mla" { latency = 2; }
+    instruction "umull" { latency = 5; }
+    instruction "smull" { latency = 5; }
+    instruction "umlal" { latency = 7; }
+    instruction "smlal" { latency = 7; }
+    instruction "sdiv" { latency = 12; }
+    instruction "udiv" { latency = 12; }
+}
+cpu "cortex-m3" { architecture = "arm"; inherits = "armv7-m"; }
+cpu "armv7e-m" {
+    architecture = "arm";
+    inherits = "armv7-m";
+    features = ["v6-m", "v7e-m"];
+    instruction "umull" { latency = 1; }
+    instruction "smull" { latency = 1; }
+    instruction "umlal" { latency = 1; }
+    instruction "smlal" { latency = 1; }
+    instruction "umaal" { latency = 1; }
+}
+cpu "cortex-m4" { architecture = "arm"; inherits = "armv7e-m"; }
+cpu "cortex-m4f" {
+    architecture = "arm";
+    inherits = "cortex-m4";
+    features = ["v6-m", "v7e-m", "fpv4-sp-d16"];
+}
+cpu "cortex-m7" {
+    architecture = "arm";
+    inherits = "armv7e-m";
+    issue_width = 2;
+}
+
+profile "thumbv6m-eabi" {
+    inherits = "arm-eabi";
+    default_for = ["thumbv6m-*"];
+    target = "thumbv6m-none-eabi";
+    m.arch = "cortex-m0";
+}
+profile "thumbv7m-eabi" {
+    inherits = "arm-eabi";
+    default_for = ["thumbv7m-*"];
+    target = "thumbv7m-none-eabi";
+    m.arch = "cortex-m3";
+}
+profile "thumbv7em-eabi" {
+    inherits = "arm-eabi";
+    default_for = ["thumbv7em-*-eabi"];
+    target = "thumbv7em-none-eabi";
+    m.arch = "cortex-m4";
+}
+profile "thumbv7em-eabihf" {
+    inherits = "arm-eabi";
+    default_for = ["thumbv7em-*-eabihf"];
+    target = "thumbv7em-none-eabihf";
+    m.arch = "cortex-m4f";
+    abi = "aapcs_vfp";
+}

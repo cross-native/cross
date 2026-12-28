@@ -52,9 +52,15 @@ std::vector<RegisterEntry> registers() {
 const SubtargetTable subtargets{
     "arm",
     {
+#define FACT(name, prereq, conflicts) {name, false, false, LIST prereq, LIST conflicts},
+#define ANY(name, description, choices) {name, false, true, {}, {}, {LIST choices}},
+#define UNIT(name, description, conflicts) {name, false, true, {"v7e-m", "vfpv3-d16"}, LIST conflicts},
 #define X(spelling, description, prerequisites, ...) {spelling, false, true, LIST prerequisites, {}, {}, {__VA_ARGS__}},
 #include "target/arm/features.def"
 #undef X
+#undef UNIT
+#undef ANY
+#undef FACT
     },
     {{"alu", 1, 32}, {"load", 1, 64}, {"multiply", 1, 64}, {"branch-penalty", 0, 64}, {"multiple-setup", 0, 64}},
 };
@@ -235,7 +241,8 @@ TargetInfo make_target() {
     TargetInfo result;
     result.architecture = "arm";
     result.triple_prefixes = {{"arm-", 32}, {"armv4t-", 32}, {"armv5te-", 32}, {"armv6k-", 32},
-                              {"armv7-", 32}, {"armv7a-", 32}};
+                              {"armv7-", 32}, {"armv7a-", 32}, {"thumbv6m-", 32},
+                              {"thumbv7m-", 32}, {"thumbv7em-", 32}};
     result.data_layout = {ByteOrder::Little, 8, 16, 8, BitFieldOrder::LeastSignificantFirst,
                           CodeAddressRepresentation::Flat, {}};
     result.registers = registers();
@@ -250,11 +257,17 @@ TargetInfo make_target() {
          OptionCategory::Target, true, OptionImplementation::Partial,
          "continuous MIR cost position: 0 is RISC-like, 100 is CISC-like"},
     };
+#define FACT(...)
+#define ANY(spelling, description, ...) X(spelling, description, ())
+#define UNIT ANY
 #define X(spelling, description, prerequisites, ...) \
     result.options.push_back({"m." spelling, {}, OptionValueKind::Boolean, false, {}, 0, 0, \
                               OptionCategory::Target, false, OptionImplementation::Partial, description});
 #include "target/arm/features.def"
 #undef X
+#undef UNIT
+#undef ANY
+#undef FACT
     result.subtargets = &subtargets;
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.instruction_model = &instructions;
@@ -264,11 +277,15 @@ TargetInfo make_target() {
     result.supports_manual_tail_outputs = true;
     result.descriptor_tls = true;
     result.language_features = {{"thread_local", "m.v6k"}, {"fixed_vectors", {}}, {"integer128", {}}, {"variadics", {}},
-        {"atomics", "m.v6k", [](const CompilerOptions& o) { return !arm::Encoding::thumb1(o); }}};
-    result.lock_free_atomic_widths = {{8, {"v6k"}}, {16, {"v6k"}}, {32, {"v6k"}}, {64, {"v6k"}, false, 8}};
+        {"atomics", {}, [](const CompilerOptions& o) {
+            return (resolved_bool(o, "m.v6k") || resolved_bool(o, "m.v7-m")) && !arm::Encoding::thumb1(o);
+        }}};
+    result.lock_free_atomic_widths = {{8, {"v6k"}}, {16, {"v6k"}}, {32, {"v6k"}},
+                                      {8, {"v7-m"}}, {16, {"v7-m"}}, {32, {"v7-m"}}, {64, {"v6k"}, false, 8}};
     result.software_float_expansion = [](const Subtarget& cpu, bool native) {
-        return native && !arm::Encoding(cpu).vfp(cpu) ? SoftwareFloatExpansion::Binary32_64_128
-                                                  : SoftwareFloatExpansion::None;
+        if (!native) return SoftwareFloatExpansion::None;
+        if (!arm::Encoding(cpu).vfp(cpu)) return SoftwareFloatExpansion::Binary32_64_128;
+        return arm::Encoding::single_only(cpu) ? SoftwareFloatExpansion::Binary64_128 : SoftwareFloatExpansion::None;
     };
     result.select_pair_arithmetic = true;
     result.cost_model.cheaper_zero_branch = true;
@@ -277,7 +294,7 @@ TargetInfo make_target() {
         std::vector<InstructionCostId> path;
         if (op == CostedBitOperation::CountLeadingZeros && bits == 32 && !arm::Encoding(cpu).t16 && cpu.has_feature("v5te"))
             path.push_back(*find_instruction_cost(cpu.target(), "clz"));
-        if (op == CostedBitOperation::ByteSwap && (bits == 16 || bits == 32) && cpu.has_feature("v6"))
+        if (op == CostedBitOperation::ByteSwap && (bits == 16 || bits == 32) && arm::Encoding(cpu).low_move)
             path.push_back(*find_instruction_cost(cpu.target(), bits == 16 ? "rev16" : "rev"));
         return path;
     };
