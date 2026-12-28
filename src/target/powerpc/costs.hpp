@@ -69,6 +69,12 @@ inline std::vector<InstructionCostId> vector_operation(const Subtarget& target, 
 inline std::vector<InstructionCostId> integer_operation(const Subtarget& subtarget, CostedIntegerOperation op,
                                                        const IntegerOperationCostQuery& query) {
     using O = CostedIntegerOperation;
+    if (query.bits == 64 && !query.native_only && op == O::MultiplyHigh) {
+        // The low-low product contributes only its high word.
+        const auto high = *find_instruction_cost(subtarget.target(), "mulhwu");
+        const auto low = *find_instruction_cost(subtarget.target(), "mullw");
+        return {high, low, high, low, high, low, high};
+    }
     if (query.bits != 32 && op != O::Load) return {};
     std::string_view name;
     switch (op) {

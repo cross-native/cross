@@ -72,7 +72,19 @@ global volatile u64 pair = 0x89abcdef12345678u64;
     return (x / y) ^ (x % y);
 }
 
+[[noinline]] global u64 decimal(u64 x) {
+    return x / 10u64 ^ (x % 10u64);
+}
+
+[[noinline]] global i64 negative(i64 x) {
+    return x / -7i64;
+}
+
 global i32 test() {
+    if (decimal(0xffffffffffffffffu64) != (1844674407370955161u64 ^ 5u64)) return 17;
+    if (decimal(0x100000000u64) != (429496729u64 ^ 6u64)) return 18;
+    if (negative(-9223372036854775807i64) != 1317624576693539401i64) return 19;
+    if (negative(9223372036854775807i64) != -1317624576693539401i64) return 20;
     if (divrem(-4294967295i64, 13i64) != ((-4294967295i64 / 13i64) ^ (-4294967295i64 % 13i64))) return 14;
     if (divrem(4294967296i64, 7i64) != (613566756i64 ^ 4i64)) return 15;
     if (divrem(17i64, -4294967296i64) != 17i64) return 16;

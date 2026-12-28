@@ -2188,6 +2188,12 @@ in a caller-owned copy. For a result, the caller passes its address first in `r3
 Memory holds the most significant word first. Converting an `i128` result
 to a `u128` argument preserves all four words.
 
+At speed goals, `-fdiv-by-constant` can replace a 64-bit division by a
+constant with word products and carries. With `-fwide-digit-division`,
+variable 64-bit division can use `divwu` to estimate quotient digits.
+A quotient and remainder of the same operands in one block can share
+the division.
+
 Fixed vectors use scalar lanes where paired singles do not apply.
 Atomics wider than 32 bits are unsupported.
 

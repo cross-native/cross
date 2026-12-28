@@ -56,6 +56,13 @@ for name, used in {"load_word": "lwbrx", "half_at": "lhbrx", "store_at": "stwbrx
 # The bytes of a value with two readers are exchanged in registers.
 assert "brx" not in bodies["both"] and "cmplw" not in bodies["clamp"], (bodies["both"], bodies["clamp"])
 
+for option in ("-fdiv-by-constant", "-fno-div-by-constant"):
+    text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", option, "-S",
+                                    root / "integers.x", "-o", "-"], text=True)
+    decimal = text.split("\ndecimal:\n")[1].split(".size")[0]
+    assert ("mulhwu " in decimal) == (option == "-fdiv-by-constant")
+    assert "divwu " in text.split("\ndivrem:\n")[1].split(".size")[0]
+
 # The live-across-call cases below execute both return paths with up
 # to 18 saved registers. Check how a run of seven is transferred.
 for level in ("-O2", "-Os"):

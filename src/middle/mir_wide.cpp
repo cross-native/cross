@@ -1107,9 +1107,12 @@ private:
         // its control flow separates a quotient from a following remainder.
         const bool share = digits || narrow || options_.tree_fre;
         if (share) {
+            // Two occurrences of the same literal may still have different
+            // identities before value numbering.
+            const auto literal = constant_of(value.operands[1]);
             for (const auto& result : divisions_)
-                if (result.dividend == value.operands[0] &&
-                    result.divisor == value.operands[1] && result.is_signed == is_signed)
+                if (result.dividend == value.operands[0] && result.is_signed == is_signed &&
+                    (result.divisor == value.operands[1] || (literal && is_constant(result.divisor, *literal))))
                     return remainder ? result.rest : result.quotient;
         }
         std::optional<ValueId> dividend_negative;
