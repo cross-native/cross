@@ -663,6 +663,9 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
             // the result registers have had their last use.
             result.distinct.emplace_back(d, hard(ip));
         }
+    // Narrowing consumes the second Q after defining the low D.
+    if (opcode(i.opcode) >= Op::Nxtn && opcode(i.opcode) <= Op::NroundNarrow && i.uses.size() == 2)
+        result.distinct.emplace_back(i.defs[0], i.uses[1]);
     // The preparatory copy into Rd must preserve the field source.
     if (i.opcode == Op::Bfi) result.distinct.emplace_back(i.defs[0], i.uses[1]);
     if (i.opcode == Op::Divide)
@@ -671,6 +674,18 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
         for (unsigned n = 0; n < i.uses.size(); ++n)
             if (n != tie.use) result.distinct.emplace_back(i.defs[tie.definition], i.uses[n]);
     return result;
+}
+
+// Parallel copies without SIMD lane transfers can only use doubles
+// with addressable S aliases. Apply this to the scratch search too.
+void reserve_phi_units(const machine::Function& f, native::RegisterFile& file, const Subtarget& cpu) {
+    if (!cpu.has_feature("vfpv3") || cpu.has_feature("neon")) return;
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
+        if (phi(i) && f.virtual_register_classes[i.defs.front().id] == machine::VirtualRegisterClass::Floating) {
+            for (unsigned id = 48; id < apsr; ++id) file.reserved.insert(id);
+            return;
+        }
+    }
 }
 
 // Spills can push a slot beyond the immediate range of its access.
@@ -846,13 +861,7 @@ private:
             };
         auto& file = lowering.file;
         if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) file.reserved.insert(fp);
-        // Parallel copies with no SIMD lane load/store can only use
-        // doubles that have addressable S aliases.
-        if (lowering.subtarget.has_feature("vfpv3") && !lowering.subtarget.has_feature("neon"))
-            machine::for_each_instruction(f, [&](const auto& i) {
-                if (phi(i) && f.virtual_register_classes[i.defs.front().id] == machine::VirtualRegisterClass::Floating)
-                    for (unsigned id = 48; id < apsr; ++id) file.reserved.insert(id);
-            });
+        reserve_phi_units(f, file, lowering.subtarget);
         auto own = lowering.own;
         bool link = false, tail = false, read_link = false;
         for (auto& block : f.blocks) for (auto& i : block.instructions) {
@@ -915,11 +924,7 @@ private:
             } else if (hir.function(f.source).naked || frame_needs_ip(f, cpu)) file.reserved.insert(ip);
             if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
-            if (cpu.has_feature("vfpv3") && !cpu.has_feature("neon"))
-                machine::for_each_instruction(f, [&](const auto& i) {
-                    if (phi(i) && f.virtual_register_classes[i.defs.front().id] == machine::VirtualRegisterClass::Floating)
-                        for (unsigned id = 48; id < apsr; ++id) file.reserved.insert(id);
-                });
+            reserve_phi_units(f, file, cpu);
             std::vector<machine::Register> scratch;
             if (Encoding(cpu).t16 && !f.virtual_register_homes.empty()) {
                 scratch.resize(f.blocks.size());

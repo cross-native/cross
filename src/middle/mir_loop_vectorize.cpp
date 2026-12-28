@@ -2682,13 +2682,16 @@ struct Prices {
         // Discarding an aligned prefix is cheap for one pure input.
         // An update needs the scalar prefix, as do unrelated inputs
         // whose preceding bytes need not be readable.
-        const bool can_mask = guard && !words && map.streams.size() == 1 && !map.replay() && s.ic == 1;
+        // The masked prefix introduces a variable shift after wide
+        // integer expansion. Peel instead if it would need two words.
+        const auto density = words || sequential ? 1U : map.mask_bits(s.vf * map.bits);
+        const bool can_mask = guard && !words && map.streams.size() == 1 && !map.replay() && s.ic == 1 &&
+                              (density == 1 || target.selected_integer_bits() >= 64);
         const auto peel = guard ? (step - 1) * scalar / 2 : 0;
         const bool masked = can_mask && 5 <= peel + 2;
         const auto minimum = words ? std::max(2 * step, map.sentinel ? 0U : 9U) :
             guard && !masked ? step * 2 - 1 : step;
         if (minimum > map.upper) return;
-        const auto density = words || sequential ? 1U : map.mask_bits(s.vf * map.bits);
         const unsigned extract = density == 1 ? 1 : 2;
         const unsigned tests = static_cast<unsigned>(map.exits.size());
         const auto chunk = sequential || words ? s.work : s.work + s.ic * tests + extract + masked;

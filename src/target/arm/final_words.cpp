@@ -506,6 +506,47 @@ private:
                 i.debug_continuation = true;
             }
             return;
+        case Op::Nsmull: case Op::Numull: {
+            const auto high = std::get<machine::ImmediateOperand>(i.operands.back()).value;
+            for (unsigned n : {0U, 1U}) {
+                i.uses[n] = hard(i.uses[n].id + (high ? 2 : 0), 64);
+                i.operands[n] = register_operand(i.uses[n]);
+            }
+            i.operands.pop_back();
+            return;
+        }
+        case Op::Nsxtl: case Op::Nuxtl:
+            i.uses[0] = hard(i.uses[0].id + 2 * static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[2]).value), 64);
+            i.operands[0] = register_operand(i.uses[0]);
+            i.operands.pop_back();
+            return;
+        case Op::Nxtn: case Op::Nsqxtn: case Op::Nuqxtn: case Op::Nsqxtun:
+        case Op::NshiftNarrow: case Op::NroundNarrow: {
+            // A narrowing operation writes one D per source. Keep the
+            // pair together through allocation to place both halves.
+            const auto base = i.defs[0].id;
+            debug_anchor();
+            auto low = i;
+            low.defs[0] = hard(base, 64);
+            low.uses.pop_back();
+            low.operands.erase(low.operands.begin() + 1);
+            i.defs[0] = hard(base + 2, 64);
+            i.uses.erase(i.uses.begin());
+            i.operands.erase(i.operands.begin());
+            i.debug_continuation = true;
+            extra_.push_back(std::move(low));
+            return;
+        }
+        case Op::Nzip: case Op::Nuzp: case Op::Ntrn:
+            for (unsigned n = 0; n < 2; ++n) if (i.defs[n] != i.uses[n]) {
+                debug_anchor();
+                word(Op::Vcopy, {i.defs[n]}, {i.uses[n]}, {register_operand(i.uses[n])});
+                i.uses[n] = i.defs[n];
+                i.operands[n] = register_operand(i.defs[n]);
+                i.debug_continuation = true;
+            }
+            return;
+        case Op::Npadal:
         case Op::Ninsert: case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
             if (i.defs[0] != i.uses[0]) {
                 debug_anchor();
@@ -684,6 +725,119 @@ void group_lanes(machine::Function& f, bool quads) {
     }
 }
 
+// An unrolled access often has one base plus independent ADDs for
+// offsets 16, 32, ... . A sequence of VLD1/VST1 writebacks implements
+// the same address progression. Prove the final base value and the last
+// use of every temporary before changing any address.
+void stream_updates(machine::Function& f) {
+    const auto access = [](const Instruction& i) {
+        return (i.opcode == Op::Nload || i.opcode == Op::Nstore) && i.operands.size() == 1 &&
+               !i.has_side_effects && !i.is_volatile_access && !i.frame_effect;
+    };
+    const auto size = [](const Instruction& i) {
+        return (i.opcode == Op::Nstore ? i.uses[0] : i.defs[0]).mode.bits / 8U;
+    };
+    const auto live = native::unit_liveness(f, fpscr + 1, [](const auto&) { return false; });
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        const auto& out = live.blocks[live.index(block.id)].out;
+        const auto dead = [&](std::size_t after, Register r) {
+            for (auto k = after + 1; k < code.size(); ++k) {
+                const auto& i = code[k];
+                if (mentions(i.uses, r)) return false;
+                if (mentions(i.defs, r) || mentions(i.clobbers, r)) return true;
+            }
+            return !out.contains(r.id);
+        };
+        for (std::size_t start = 0; start < code.size(); ++start) {
+            if (!access(code[start])) continue;
+            const auto base = code[start].uses.back();
+            if (base.id >= sp) continue;
+            std::vector<std::size_t> transfers{start}, remove;
+            auto next = size(code[start]);
+            bool advance = false;
+            for (auto k = start + 1; k < code.size(); ++k) {
+                auto& i = code[k];
+                if (i.opcode == Op::DebugAnchor) continue;
+                if (i.kind != machine::InstructionKind::Target || i.patch || i.frame_effect ||
+                    i.condition_predicate.valid() || !i.clobbers.empty()) break;
+                if (!mentions(i.uses, base) && !mentions(i.defs, base)) continue;
+                if (i.opcode != Op::Add || i.uses.size() != 1 || i.uses[0] != base || i.defs.size() != 1 ||
+                    i.operands.size() != 2 || !straight_line(i)) break;
+                const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
+                if (!offset || offset->value != next) break;
+                const auto tmp = i.defs[0];
+                if (tmp == base) {
+                    advance = true;
+                    remove.push_back(k);
+                    break;
+                }
+                if (k + 1 == code.size() || !access(code[k + 1]) || code[k + 1].uses.back() != tmp ||
+                    tmp.id >= sp || !dead(k + 1, tmp)) break;
+                remove.push_back(k);
+                transfers.push_back(++k);
+                next += size(code[k]);
+            }
+            if (transfers.size() < 2 || (!advance && !dead(transfers.back(), base))) continue;
+            restrict_range(f, code, start, std::max(transfers.back(), remove.back()));
+            for (const auto index : remove) code[index] = {};
+            for (const auto index : transfers) {
+                auto& i = code[index];
+                i.uses.back() = base;
+                i.operands[0] = register_operand(base);
+                if (advance || index != transfers.back()) {
+                    i.operands.push_back(imm(size(i)));
+                    i.defs.push_back(base);
+                }
+            }
+        }
+        std::erase_if(code, [](const Instruction& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+        // Four consecutive D registers fit in one transfer.
+        for (std::size_t k = 1; k < code.size(); ++k) {
+            auto& a = code[k - 1];
+            auto& b = code[k];
+            if ((a.opcode != Op::Nload && a.opcode != Op::Nstore) || b.opcode != a.opcode ||
+                a.operands.size() != 2 || b.operands.size() != 2 || a.uses.back() != b.uses.back() ||
+                size(a) != 16 || size(b) != 16 || a.is_volatile_access || b.is_volatile_access ||
+                a.has_side_effects || b.has_side_effects) continue;
+            const bool store = a.opcode == Op::Nstore;
+            auto& x = store ? a.uses : a.defs;
+            const auto& y = store ? b.uses : b.defs;
+            if (x.size() != 2 || y.size() != 2 || x[0].id + 4 != y[0].id) continue;
+            restrict_range(f, code, k - 1, k);
+            x.insert(x.begin() + 1, y[0]);
+            a.operands.back() = imm(32);
+            b = {};
+            // VLD2/VST2 deinterleave/interleave the same four D
+            // registers in one transfer. A store must be the last
+            // use of the transposed values, including D and S views.
+            if (store ? k < 2 : k + 1 == code.size()) continue;
+            auto& shuffle = code[store ? k - 2 : k + 1];
+            if (shuffle.opcode != (store ? Op::Nzip : Op::Nuzp) ||
+                shuffle.defs[0] != x[0] || shuffle.defs[1] != x[1]) continue;
+            const auto killed = [&](Register q) {
+                if (!store) return true;
+                for (auto n = k + 1; n < code.size(); ++n) {
+                    for (auto u : code[n].uses) if (u.id - q.id < 4) return false;
+                    for (auto d : code[n].defs) if (d.id - q.id < 4) return d == q;
+                }
+                for (unsigned j = 0; j != 4; ++j) if (out.contains(q.id + j)) return false;
+                return true;
+            };
+            if (!killed(x[0]) || !killed(x[1])) continue;
+            restrict_range(f, code, store ? k - 2 : k - 1, store ? k : k + 1);
+            a.opcode = store ? Op::Nst2 : Op::Nld2;
+            a.operands.back() = shuffle.operands[2];
+            shuffle = {};
+        }
+        std::erase_if(code, [](const Instruction& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
+}
+
 void fold_updates(machine::Function& f, Encoding encoding) {
     std::vector<Instruction*> rebase;
     for (auto& block : f.blocks) {
@@ -706,9 +860,24 @@ void fold_updates(machine::Function& f, Encoding encoding) {
                     earlier ? --k : ++k;
                     auto& i = code[k];
                     if (i.opcode == Op::DebugAnchor) continue;
+                    const auto op = opcode(i.opcode);
+                    if (op >= Op::Nload && !i.has_side_effects && !i.is_volatile_access && !i.frame_effect &&
+                        !i.patch && i.clobbers.empty() && !mentions(i.defs, base)) {
+                        if (!mentions(i.uses, base)) continue;
+                        // VLD1/VST1 advance by precisely the length of
+                        // the register list. They cannot absorb offsets.
+                        if (!earlier || !rebase.empty() || (op != Op::Nload && op != Op::Nstore) ||
+                            i.uses.back() != base || i.operands.size() != 1) break;
+                        const auto data = op == Op::Nload ? i.defs[0] : i.uses[0];
+                        if (delta != data.mode.bits / 8) break;
+                        i.defs.push_back(base);
+                        i.operands.push_back(imm(delta));
+                        restrict_range(f, code, k, n);
+                        update = {};
+                        return true;
+                    }
                     if (!straight_line(i) || mentions(i.defs, base)) break;
                     if (!mentions(i.uses, base)) continue;
-                    const auto op = opcode(i.opcode);
                     const auto b = i.may_store ? 1U : 0U;
                     if (op < Op::Ldr || op > Op::Strh || i.operands.size() != b + 2 ||
                         i.uses[b] != base || (b && i.uses[0].id == base.id)) break;
@@ -939,6 +1108,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     }
     if (cpu.has_feature("v7-a") && options.machine_combine) constants(f);
     if (options.peephole2 && options.register_allocation) {
+        if (cpu.has_feature("neon")) stream_updates(f);
         fold_updates(f, encoding);
         group_words(f, cpu, options);
     }

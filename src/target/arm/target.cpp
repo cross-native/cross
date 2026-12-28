@@ -9,6 +9,7 @@
 #include "target/arm/instructions.hpp"
 #include "target/arm/linker.hpp"
 #include "target/subtarget.hpp"
+#include "target/permutation.hpp"
 
 #include <bit>
 #include <deque>
@@ -122,10 +123,112 @@ std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const Vect
     case O::ShiftRightLogical: op = "vshr.u" + std::to_string(bits); break;
     case O::Compare: if (bits == 64) return {}; op = "vcgt" + order; break;
     case O::Select: op = "vbsl"; break;
+    case O::ByteSum: case O::ByteDistanceSum: case O::EqualByteCount: {
+        if (q.vector_bits != 128 || bits != 32 || q.floating) return {};
+        const auto cost = [&](std::string_view name) { return *find_instruction_cost(cpu.target(), name); };
+        std::vector<InstructionCostId> path;
+        if (q.operation == O::ByteDistanceSum) path.push_back(cost("vabd.u8"));
+        if (q.operation == O::EqualByteCount) path = {cost("vceq.i8"), cost("vneg.s8")};
+        path.push_back(cost("vpaddl.u8"));
+        path.push_back(cost("vpaddl.u16"));
+        return path;
+    }
+    case O::Extremum: if (bits == 64) return {}; op = "vmin" + order; break;
+    case O::LaneBswap:
+        if (bits != 16 && bits != 32 && bits != 64) return {};
+        op = "vrev" + std::to_string(bits) + ".8"; break;
+    case O::LaneClz: if (bits == 64) return {}; op = "vclz" + type; break;
+    case O::WideningMultiply:
+        if (bits < 16 || q.vector_bits != 128 || q.floating) return {};
+        op = "vmull.s" + std::to_string(bits / 2);
+        break;
+    case O::SignedFractionalMultiply: case O::SignedMultiplyHigh: case O::UnsignedMultiplyHigh: {
+        if (bits == 64 || q.vector_bits != 128 || q.floating) return {};
+        const auto name = q.operation == O::UnsignedMultiplyHigh ? "vmull.u" : "vmull.s";
+        const auto mul = find_instruction_cost(cpu.target(), name + std::to_string(bits));
+        const auto narrow = find_instruction_cost(cpu.target(), "vshrn.i" + std::to_string(2 * bits));
+        if (!mul || !narrow) return {};
+        return {*mul, *mul, *narrow, *narrow};
+    }
+    case O::LanePopcount: {
+        std::vector<InstructionCostId> path{*find_instruction_cost(cpu.target(), "vcnt.8")};
+        for (unsigned n = 8; n < bits; n *= 2)
+            path.push_back(*find_instruction_cost(cpu.target(), "vpaddl.u" + std::to_string(n)));
+        return path;
+    }
+    case O::SignExtendLow: case O::SignExtendHigh: case O::SignExtendHalfWidth:
+    case O::ZeroExtendLow: case O::ZeroExtendHigh: case O::ZeroExtendHalfWidth:
+    case O::SignedPairSum: case O::UnsignedPairSum: {
+        if (q.vector_bits != 128 || bits < 16 || q.floating) return {};
+        const bool sign = q.operation == O::SignExtendLow || q.operation == O::SignExtendHigh ||
+                          q.operation == O::SignExtendHalfWidth || q.operation == O::SignedPairSum;
+        op = q.operation == O::SignedPairSum || q.operation == O::UnsignedPairSum ? "vpaddl." : "vmovl.";
+        op += sign ? "s" : "u";
+        op += std::to_string(bits / 2);
+        break;
+    }
+    case O::TruncateLanes: case O::SaturateSigned: case O::SaturateUnsigned: case O::SaturateSignedToUnsigned:
+    case O::ShiftNarrow: case O::RoundShiftNarrow: {
+        if (q.vector_bits != 128 || bits == 64 || q.floating) return {};
+        op = q.operation == O::TruncateLanes ? "vmovn.i" : q.operation == O::SaturateSigned ? "vqmovn.s" :
+             q.operation == O::SaturateUnsigned ? "vqmovn.u" : q.operation == O::SaturateSignedToUnsigned ?
+             "vqmovun.s" : q.operation == O::ShiftNarrow ? "vshrn.i" : "vrshrn.i";
+        if (const auto cost = find_instruction_cost(cpu.target(), op + std::to_string(2 * bits)))
+            return {*cost, *cost};
+        return {};
+    }
+    case O::UnsignedRoundedAverage: if (bits == 64) return {}; op = "vrhadd.u" + std::to_string(bits); break;
+    case O::UnsignedSaturatingAdd: if (bits == 64) return {}; op = "vqadd.u" + std::to_string(bits); break;
+    case O::SignedAbsoluteDifference: if (bits == 64) return {}; op = "vabd.s" + std::to_string(bits); break;
+    case O::UnsignedAbsoluteDifference: if (bits == 64) return {}; op = "vabd.u" + std::to_string(bits); break;
     default: return {};
     }
     if (const auto cost = find_instruction_cost(cpu.target(), op)) return {*cost};
     return {};
+}
+
+// A register permutation may join the end of one input to the start
+// of another. Reversing a Q needs one reversal per D, then a half swap.
+std::optional<PermutationRecipe> permutation(const Subtarget& cpu, const LanePermutation& q) {
+    if (!cpu.has_feature("neon") || (q.bits() != 64 && q.bits() != 128) ||
+        q.element_bits > 32 || (q.floating && !cpu.vector_float_allowed())) return {};
+    const auto cost = [&](const std::string& name) { return *find_instruction_cost(cpu.target(), name); };
+    const auto lanes = q.count(), width = q.element_bits;
+    const auto first = q.lanes.front() / lanes, last = q.lanes.back() / lanes;
+    const auto start = q.lanes.front() % lanes;
+    const auto matches = [&](auto lane) {
+        for (unsigned i = 0; i < lanes; ++i) if (q.lanes[i] != lane(i)) return false;
+        return true;
+    };
+    PermutationChoice choice{cpu};
+    const auto bits = std::to_string(width);
+    if (matches([&](unsigned) { return q.lanes[0]; }))
+        choice.offer({{cost("vdup." + bits), first, first, start, width}});
+    if (matches([&](unsigned i) {
+            return (i + start < lanes ? first : last) * lanes + (i + start) % lanes;
+        })) choice.offer({{cost("vext.8"), first, last, start * width / 8, 8}});
+    for (unsigned group = 2 * width; group <= 64; group *= 2) {
+        const auto mask = group / width - 1;
+        const PermutationStep step{cost("vrev" + std::to_string(group) + "." + bits), first, first, 0, width};
+        if (matches([&](unsigned i) { return first * lanes + (i ^ mask); })) choice.offer({step});
+        if (group == 64 && q.bits() == 128 &&
+            matches([&](unsigned i) { return first * lanes + lanes - 1 - i; }))
+            choice.offer({step, {cost("vext.8"), 2, 2, 8, 8}});
+    }
+    for (unsigned h = 0; h != 2; ++h) {
+        const auto test = [&](std::string op, unsigned other, auto index) {
+            if (!matches([&](unsigned i) {
+                    const auto j = index(i);
+                    return (j < lanes ? first : other) * lanes + j % lanes;
+                })) return;
+            if (width == 32 && lanes == 2) op = "vtrn.";
+            choice.offer({{cost(op + bits), first, other, h, width}}, 1);
+        };
+        test("vzip.", q.lanes[1] / lanes, [&](unsigned i) { return (i % 2) * lanes + h * (lanes / 2) + i / 2; });
+        test("vuzp.", q.lanes[lanes / 2] / lanes, [&](unsigned i) { return 2 * i + h; });
+        test("vtrn.", q.lanes[1] / lanes, [&](unsigned i) { return (i % 2) * lanes + (i & ~1U) + h; });
+    }
+    return choice.best;
 }
 
 TargetInfo make_target() {
@@ -201,15 +304,30 @@ TargetInfo make_target() {
     result.cost_model.address_writeback = [](const CompilerOptions& options, std::uint64_t bytes,
                                              std::int64_t offset, std::int64_t step) {
         const arm::Encoding state(resolved_bool(options, "m.thumb", false));
+        if (resolved_bool(options, "m.neon") && options.peephole2 && options.register_allocation &&
+            (bytes == 8 || bytes == 16) && !offset && step == static_cast<std::int64_t>(bytes)) return true;
         return !arm::Encoding::thumb1(options) && options.peephole2 && options.register_allocation && bytes <= 4 && step &&
                state.update(bytes == 4 ? arm::Op::Ldr : arm::Op::Ldrh, step) && (!offset || offset == step);
     };
-    result.native_vector_widths = {{64, "neon", "neon", 32}, {128, "neon", "neon", 32}};
+    result.native_vector_widths = {{64, "neon", "neon", 32}, {128, "neon", "neon", 64, true, 32}};
     result.native_vectors_available = [](const Subtarget& cpu) { return cpu.has_feature("neon"); };
     result.vector_float_requires_fast_math = true;
     result.legalize_vector_arithmetic = true;
     result.narrow_before_vector_split = 64;
     result.cost_model.vector_operation = vector_operation;
+    result.cost_model.lane_permutation = permutation;
+    result.cost_model.interleaved_access = [](const Subtarget& cpu, const CompilerOptions& options,
+            const MemoryAccessCostQuery& q, unsigned fields, unsigned bytes) -> InterleavedAccessCost {
+        if (!cpu.has_feature("neon") || !options.peephole2 || !options.register_allocation ||
+            !q.vector || q.bytes != 16 || fields != 2 || bytes > 4) return {};
+        const auto id = find_instruction_cost(cpu.target(), std::string(q.store ? "vst2." : "vld2.") +
+                                                            std::to_string(bytes * 8));
+        if (!id) return {};
+        return {q.count * cpu.instruction_cost(*id).issue, 2 * q.count};
+    };
+    result.cost_model.packed_mask_bits = [](const Subtarget& cpu, unsigned width) {
+        return cpu.has_feature("neon") && width == 128 ? 4U : 0U;
+    };
     result.select_vector = [](const Subtarget& cpu, unsigned bits, unsigned lanes, bool fp) {
         if (!cpu.has_feature("neon") || (bits * lanes != 64 && bits * lanes != 128)) return false;
         return fp ? bits == 32 && cpu.vector_float_allowed() :

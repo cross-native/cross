@@ -34,3 +34,31 @@ for mode in ("-marm", "-mthumb"):
             (r"vmul\.f32\s+[qd]", "-ffast-math" in flags), (r"vmul\.f64\s+q", False),
         ]:
             assert bool(re.search(pattern, text)) == expected, (mode, flags, pattern, text)
+
+# A variable trip count can need a masked first block. The mask
+# fits two core registers, but its prefix shift would be a wide op.
+loops = work / "loops.x"
+loops.write_text("""
+global uptr scan(const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) if (a[i] == 0) return i;
+    return n;
+}
+global void product(u16 *d, const u8 *a, const u8 *b) {
+    for (uptr i = 0; i < 1024; ++i) d[i] = a[i] * b[i];
+}
+global void zero(u8 *d) {
+    for (uptr i = 0; i < 1024; ++i) d[i] = 0;
+}
+global u32 sum8(const u8 *a) {
+    u32 s = 0;
+    for (uptr i = 0; i < 1024; ++i) s += a[i];
+    return s;
+}
+""")
+for mode in ("-marm", "-mthumb"):
+    asm = work / ("loops" + mode + ".s")
+    args = [cc, "-target", "arm-linux-gnueabihf", mode, "-O3", "-mneon", "-fcheck-machine-writes"]
+    subprocess.run([*args, "-S", loops, "-o", asm], check=True)
+    subprocess.run([*args, "-c", loops, "-o", asm.with_suffix(".o")], check=True)
+    for mnemonic in ("vld1.8", "vst1.8", "vpaddl.u8", "vmull.u8", "vpadal.u16"):
+        assert mnemonic in asm.read_text(), (mode, mnemonic)

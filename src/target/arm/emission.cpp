@@ -58,14 +58,17 @@ private:
             }
             args = end == args.npos ? std::string_view{} : args.substr(end + 1);
         };
-        if ((op.starts_with("ldr") || op.starts_with("str")) &&
+        if ((op.starts_with("ldr") || op.starts_with("str") || op == "vld1" || op == "vst1" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2" || op == "vld2" || op == "vst2") &&
             (args.ends_with("]!") || args.find("],") != args.npos)) {
-            const auto start = args.find('[') + 1;
+            const auto start = args.rfind('[') + 1;
             if (auto id = unit(args.substr(start, args.find_first_of(",]", start) - start))) writes.insert(*id);
         }
-        if (op == "vld1") {
-            args.remove_prefix(1);
+        if (op == "vzip" || op == "vuzp" || op == "vtrn") {
             take();
+            take();
+        } else if (op == "vld1" || op == "vld2") {
+            args = args.substr(1, args.find('}') - 1);
+            while (!args.empty()) take();
         } else if (op == "mrc") {
             args.remove_prefix(args.find(',', args.find(',') + 1) + 1);
             take();
@@ -265,12 +268,25 @@ private:
             if (high_lane(i.defs[0])) return line("vmov.32 " + lane_name(i.defs[0]) + "," + arg(0));
             if (high_lane(i.uses[0])) return line("vmov.32 " + name(i.defs[0]) + "," + lane_name(i.uses[0]));
             break;
-        case Op::Nload: case Op::Nstore: {
-            const auto data = op == Op::Nload ? i.defs[0] : i.uses[0];
-            if (high_lane(data)) text.replace(text.find('.'), 2, ".32");
-            line(text + " {" + (high_lane(data) ? lane_name(data) : name(data)) + "},[" + arg(0) + "]");
+        case Op::Nld2: case Op::Nst2: {
+            const auto& pair = op == Op::Nld2 ? i.defs : i.uses;
+            line(text + std::to_string(immediate_at(i, 1)) + " {" + name(pair[0]) + "," +
+                 name(pair[1]) + "},[" + arg(0) + "]!");
             return;
         }
+        case Op::Nload: case Op::Nstore: {
+            const auto& regs = op == Op::Nload ? i.defs : i.uses;
+            const auto data = regs[0];
+            if (high_lane(data)) text.replace(text.find('.'), 2, ".32");
+            auto list = high_lane(data) ? lane_name(data) : name(data);
+            if (regs.size() == 3) list += "," + name(regs[1]);
+            line(text + " {" + list + "},[" + arg(0) +
+                 (i.operands.size() == 2 ? "]!" : "]"));
+            return;
+        }
+        case Op::Nzip: case Op::Nuzp: case Op::Ntrn:
+            line(text + std::to_string(immediate_at(i, 2)) + " " + name(i.defs[0]) + "," + name(i.defs[1]));
+            return;
         case Op::Ndup:
             line(text + "." + std::to_string(immediate_at(i, 1)) + " " + name(i.defs[0]) + "," + arg(0));
             return;
@@ -288,6 +304,9 @@ private:
             line(text + (op == Op::Ninsert ? lane + "," + arg(1) : name(i.defs[0]) + "," + lane));
             return;
         }
+        case Op::Npadal:
+            line(text + " " + name(i.defs[0]) + "," + arg(1));
+            return;
         case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
             if (op == Op::Nmla || op == Op::Nmls) text += std::to_string(immediate_at(i, 3));
             line(text + " " + name(i.defs[0]) + "," + arg(1) + "," + arg(2));
@@ -352,7 +371,7 @@ private:
             return;
         default: break;
         }
-        if ((op >= Op::Nadd && op <= Op::Nrev64) || (op >= Op::Npadd && op <= Op::Nclz)) {
+        if ((op >= Op::Nround && op <= Op::Nrev64) || (op >= Op::Nmin && op <= Op::Nclz)) {
             const auto n = unsigned(i.uses.size());
             text += std::to_string(immediate_at(i, n)) + " " + name(i.defs[0]);
             for (unsigned k = 0; k < i.operands.size(); ++k)

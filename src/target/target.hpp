@@ -720,6 +720,7 @@ struct VectorWidthEntry {
     std::string_view floating_feature;
     unsigned lane_bits{64};
     bool integer_lanes{true};
+    unsigned floating_lane_bits{64};
     bool supports(const Subtarget& subtarget, bool floating, unsigned element_bits) const;
 };
 

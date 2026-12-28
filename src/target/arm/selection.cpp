@@ -1,11 +1,13 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "middle/mir_permutation.hpp"
 #include "backend/native/symbols.hpp"
 #include "backend/native/tls.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <map>
 
 namespace cross::arm {
 namespace {
@@ -187,6 +189,17 @@ private:
             if (dest != out) move(out, dest);
         }
     }
+    Register byte_pairs(const V& item) {
+        using I = mir::IntrinsicOperation;
+        auto data = simd(item.operands[0]);
+        if (item.intrinsic == I::ByteDistanceSum)
+            data = compute_floating(Op::Nudiff, 128, {data, simd(item.operands[1])}, {8});
+        if (item.intrinsic == I::EqualByteCount) {
+            data = compute_floating(Op::Neq, 128, {data, simd(item.operands[1])}, {8});
+            data = compute_floating(Op::Nneg, 128, {data}, {8});
+        }
+        return compute_floating(Op::Npaddl, 128, {data}, {8});
+    }
     void simd_binary(const V& item, Register to) {
         using K = mir::ValueKind;
         auto left = item.operands[0], right = item.operands[1];
@@ -221,6 +234,49 @@ private:
             return;
         }
         const auto b = simd(right);
+        using I = mir::IntrinsicOperation;
+        if (options_.machine_combine && !fp && op == B::Multiply && to.mode.bits == 128) {
+            const auto& x = value(left);
+            const auto& y = value(right);
+            const bool cast = x.kind == K::Cast && y.kind == K::Cast && x.cast == y.cast &&
+                (x.cast == mir::CastOperation::SignExtend || x.cast == mir::CastOperation::ZeroExtend);
+            const bool split = x.kind == K::Intrinsic && y.kind == K::Intrinsic && x.intrinsic == y.intrinsic &&
+                (x.intrinsic == I::SignExtendLow || x.intrinsic == I::SignExtendHigh ||
+                 x.intrinsic == I::ZeroExtendLow || x.intrinsic == I::ZeroExtendHigh);
+            if (cast || split) {
+                const bool sign = cast ? x.cast == mir::CastOperation::SignExtend :
+                    x.intrinsic == I::SignExtendLow || x.intrinsic == I::SignExtendHigh;
+                const bool high = split && (x.intrinsic == I::SignExtendHigh || x.intrinsic == I::ZeroExtendHigh);
+                define(sign ? Op::Nsmull : Op::Numull, to,
+                       {simd(x.operands[0]), simd(y.operands[0])}, {bits / 2, high});
+                return;
+            }
+        }
+        if (options_.machine_combine && !fp && op == B::Add) {
+            for (unsigned i : {0U, 1U}) {
+                const auto& sum = value(item.operands[i]);
+                if (sum.kind != K::Intrinsic || uses_[sum.id.value] != 1 || block_of(sum.id) != block_of(item.id) ||
+                    (sum.intrinsic != I::ByteSum && sum.intrinsic != I::ByteDistanceSum &&
+                     sum.intrinsic != I::EqualByteCount)) continue;
+                const auto pairs = byte_pairs(sum);
+                define(Op::Npadal, to, {i ? a : b, pairs}).ties.push_back({0, 0});
+                return;
+            }
+        }
+        if (options_.machine_combine && bits <= 32 && (op == B::Add || (!fp && op == B::Subtract))) {
+            for (unsigned i = op == B::Subtract ? 1U : 0U; i < 2; ++i) {
+                const auto product = item.operands[i];
+                const auto& mul = value(product);
+                if (mul.kind != K::Binary || mul.binary != B::Multiply || uses_[product.value] != 1 ||
+                    block_of(product) != block_of(item.id)) continue;
+                auto code = op == B::Subtract ? Op::Nmls : Op::Nmla;
+                if (fp) code = subtarget_.has_feature("neon-vfpv4") && floating_contraction(options_) ?
+                                    Op::Nfma : Op::Nfmla;
+                define(code, to, {i ? a : b, simd(mul.operands[0]), simd(mul.operands[1])}, {bits})
+                    .ties.push_back({0, 0});
+                return;
+            }
+        }
         Op code{};
         switch (op) {
         case B::Add: code = fp ? Op::Nfadd : Op::Nadd; break;
@@ -240,11 +296,58 @@ private:
             define(Op::Nnot, to, {compute_floating(code, to.mode.bits, {a, b}, {bits})});
         else define(code, to, {a, b}, {bits});
     }
+    // Both results of VZIP, VUZP and VTRN are available to later
+    // permutations of the same two values in this block.
+    using Transpose = std::tuple<unsigned, Op, unsigned, unsigned, unsigned>;
+    std::map<Transpose, std::array<Register, 2>> transposes;
+    void permutation(const V& item, Register to, unsigned bits) {
+        const auto mask = mir::permutation_mask(item);
+        const auto lanes = hir_.type(item.type).lanes;
+        const auto plan = subtarget_.lane_permutation(
+            {bits, is_floating(hir_, *hir_.type(item.type).element), {mask.data(), lanes}});
+        if (!plan) return unsupported(item.location, "this vector permutation");
+        const auto first = simd(item.operands[0]);
+        std::vector<Register> values{first, item.operands.size() == 2 ? simd(item.operands[1]) : first};
+        for (const auto& step : plan->steps) {
+            const auto a = values[step.left], b = values[step.right];
+            const auto op = target_.instruction_costs[step.instruction.value].name;
+            const auto dst = &step == &plan->steps.back() ? to : new_floating(to.mode.bits);
+            if (op.starts_with("vdup")) define(Op::Nlane, dst, {a}, {bits, step.immediate});
+            else if (op.starts_with("vext")) define(Op::Next, dst, {a, b}, {step.immediate});
+            else if (op.starts_with("vrev"))
+                define(op.starts_with("vrev16") ? Op::Nrev16 : op.starts_with("vrev32") ? Op::Nrev32 : Op::Nrev64,
+                       dst, {a}, {step.element_bits});
+            else {
+                const auto code = op.starts_with("vzip") ? Op::Nzip : op.starts_with("vuzp") ? Op::Nuzp : Op::Ntrn;
+                const Transpose key{block_->id.value, code, a.id, b.id, step.element_bits};
+                if (auto found = transposes.find(key); found != transposes.end()) {
+                    copy(dst, found->second[step.immediate]);
+                    values.push_back(dst);
+                    continue;
+                }
+                const auto other = new_floating(to.mode.bits);
+                auto& i = define(code, step.immediate ? other : dst, {a, b}, {step.element_bits});
+                i.defs.push_back(step.immediate ? dst : other);
+                i.ties = {{0, 0}, {1, 1}};
+                transposes.emplace(key, std::array{i.defs[0], i.defs[1]});
+            }
+            values.push_back(dst);
+        }
+        if (plan->steps.empty()) copy(to, first);
+    }
     void lower_vector_parts(const V& item) override {
         using K = mir::ValueKind;
         if (lower_vector_transfer(item)) return;
         if (item.kind == K::ExtractElement || item.kind == K::InsertElement)
             return vector_lane(item, item.kind == K::InsertElement);
+        using I = mir::IntrinsicOperation;
+        if (item.kind == K::Intrinsic && item.intrinsic == I::PackMask) {
+            // Keep four bits of each boolean byte, in memory order.
+            const auto mask = compute_floating(Op::Nshrn, 64, {simd(item.operands[0])}, {4});
+            const auto [lo, hi] = wide_.at(item.id.value);
+            split_pair(lo, hi, mask);
+            return;
+        }
         if (!vector(item.type)) return unsupported(item.location, "this operation on vector lanes");
         const auto to = simd(item.id);
         const auto element = *hir_.type(item.type).element;
@@ -252,7 +355,11 @@ private:
         const auto input = [&](unsigned i) { return simd(item.operands[i]); };
         switch (item.kind) {
         case K::Undefined: emit(machine::implicit_def(to, item.location)); return;
-        case K::Cast: copy(to, input(0)); return;
+        case K::Cast:
+            if (item.cast == mir::CastOperation::ZeroExtend || item.cast == mir::CastOperation::SignExtend)
+                define(item.cast == mir::CastOperation::SignExtend ? Op::Nsxtl : Op::Nuxtl, to, {input(0)}, {bits / 2, 0});
+            else copy(to, input(0));
+            return;
         case K::Binary: return simd_binary(item, to);
         case K::Splat: {
             const auto arg = item.operands.front();
@@ -278,8 +385,23 @@ private:
         }
         case K::Select: {
             const auto cond = item.operands[0];
+            const auto& compare = value(cond);
+            if (vector(compare.type) && compare.kind == K::Binary && compare.binary >= B::SignedLess &&
+                !is_floating(hir_, element) && bits < 64) {
+                const auto x = compare.operands[0], y = compare.operands[1];
+                const bool forward = x == item.operands[1] && y == item.operands[2];
+                if (forward || (y == item.operands[1] && x == item.operands[2])) {
+                    const auto op = forward ? compare.binary : mir::swapped_comparison(compare.binary);
+                    const bool less = op == B::SignedLess || op == B::SignedLessEqual ||
+                                      op == B::UnsignedLess || op == B::UnsignedLessEqual;
+                    const auto code = op >= B::UnsignedLess ? (less ? Op::Numin : Op::Numax) :
+                                                              (less ? Op::Nmin : Op::Nmax);
+                    define(code, to, {input(1), input(2)}, {bits});
+                    return;
+                }
+            }
             Register mask;
-            if (vector(value(cond).type)) mask = input(0);
+            if (vector(compare.type)) mask = input(0);
             else {
                 auto test = new_register(32);
                 boolean(test, flags(cond));
@@ -290,9 +412,63 @@ private:
             return;
         }
         case K::Intrinsic:
-            if (item.intrinsic == mir::IntrinsicOperation::Fabs) {
-                define(Op::Nabs, to, {input(0)}, {32});
+            switch (item.intrinsic) {
+            case I::Fabs: define(Op::Nabs, to, {input(0)}, {32}); return;
+            case I::PermuteLanes: return permutation(item, to, bits);
+            case I::LaneClz: define(Op::Nclz, to, {input(0)}, {bits}); return;
+            case I::SignedFractionalMultiply: case I::SignedMultiplyHigh: case I::UnsignedMultiplyHigh: {
+                // The fractional product wraps for MIN * MIN. VQDMULH
+                // would saturate it. Keep both long products instead.
+                const auto mul = item.intrinsic == I::UnsignedMultiplyHigh ? Op::Numull : Op::Nsmull;
+                const auto shift = bits - (item.intrinsic == I::SignedFractionalMultiply);
+                const auto low = compute_floating(mul, 128, {input(0), input(1)}, {bits, 0});
+                const auto high = compute_floating(mul, 128, {input(0), input(1)}, {bits, 1});
+                define(Op::NshiftNarrow, to, {low, high}, {2 * bits, shift});
                 return;
+            }
+            case I::LanePopcount: {
+                auto r = input(0);
+                for (unsigned n = 8; n <= bits; n *= 2) {
+                    const auto dst = n == bits ? to : new_floating(to.mode.bits);
+                    if (n == 8) define(Op::Npop, dst, {r});
+                    else define(Op::Npaddl, dst, {r}, {n / 2});
+                    r = dst;
+                }
+                return;
+            }
+            case I::SignExtendLow: case I::SignExtendHigh: case I::ZeroExtendLow: case I::ZeroExtendHigh: {
+                const bool sign = item.intrinsic == I::SignExtendLow || item.intrinsic == I::SignExtendHigh;
+                const bool high = item.intrinsic == I::SignExtendHigh || item.intrinsic == I::ZeroExtendHigh;
+                define(sign ? Op::Nsxtl : Op::Nuxtl, to, {input(0)}, {bits / 2, high});
+                return;
+            }
+            case I::SignedPairSum: case I::UnsignedPairSum:
+                define(item.intrinsic == I::SignedPairSum ? Op::Nspaddl : Op::Npaddl, to, {input(0)}, {bits / 2});
+                return;
+            case I::TruncateLanes: case I::SaturateSigned: case I::SaturateUnsigned: case I::SaturateSignedToUnsigned: {
+                const auto op = item.intrinsic == I::TruncateLanes ? Op::Nxtn :
+                                item.intrinsic == I::SaturateSigned ? Op::Nsqxtn :
+                                item.intrinsic == I::SaturateUnsigned ? Op::Nuqxtn : Op::Nsqxtun;
+                define(op, to, {input(0), input(1)}, {2 * bits});
+                return;
+            }
+            case I::ShiftNarrow: case I::RoundShiftNarrow:
+                define(item.intrinsic == I::ShiftNarrow ? Op::NshiftNarrow : Op::NroundNarrow,
+                       to, {input(0), input(1)}, {2 * bits, item.integer});
+                return;
+            case I::LaneBswap:
+                define(bits == 16 ? Op::Nrev16 : bits == 32 ? Op::Nrev32 : Op::Nrev64, to, {input(0)}, {8});
+                return;
+            case I::ByteSum: case I::ByteDistanceSum: case I::EqualByteCount: {
+                const auto pairs = byte_pairs(item);
+                define(Op::Npaddl, to, {pairs}, {16});
+                return;
+            }
+            case I::UnsignedRoundedAverage: define(Op::Nround, to, {input(0), input(1)}, {bits}); return;
+            case I::UnsignedSaturatingAdd: define(Op::Nsat, to, {input(0), input(1)}, {bits}); return;
+            case I::SignedAbsoluteDifference: define(Op::Ndiff, to, {input(0), input(1)}, {bits}); return;
+            case I::UnsignedAbsoluteDifference: define(Op::Nudiff, to, {input(0), input(1)}, {bits}); return;
+            default: break;
             }
             break;
         default: break;
