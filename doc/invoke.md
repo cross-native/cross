@@ -672,6 +672,9 @@ adds more than one instruction fetch group.
 
 The instruction set and tuning costs determine the width. Even without
 SIMD, byte and halfword operations can share an integer register.
+A word search with no measured iteration count must also cost at most
+1.1 times its scalar loop over lengths 4 through 16 (geometric mean).
+With sample counts, the estimated saving at the observed length decides.
 PowerPC can pack two `f32` values with [paired singles](targets.md#paired-singles).
 
 A packed loop reads and writes consecutive elements. A subscript can add

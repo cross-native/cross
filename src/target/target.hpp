@@ -1084,6 +1084,9 @@ struct TargetCostModel {
     // Without writeback the pointer step costs one instruction.
     bool (*address_writeback)(const CompilerOptions&, std::uint64_t access_bytes,
                               std::int64_t offset, std::int64_t step){};
+    // A restricted subset of the integer bank for ordinary ALU and
+    // address operands (zero means no additional restriction).
+    unsigned (*integer_operand_registers)(const Subtarget&){};
     MemoryAccessInstructions memory_access{};
     struct PolynomialByteInstruction {
         InstructionFormId form;

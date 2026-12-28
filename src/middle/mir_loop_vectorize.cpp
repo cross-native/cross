@@ -2543,11 +2543,16 @@ struct Prices {
             if (input.alignment < input.bytes || !type ||
                 map.m.type(*type).byte_order.value_or(order) != order) return;
         }
+        const bool big = order == ByteOrder::Big;
         WordScan scan;
         const auto stream = [&](ValueId id) {
             return std::ranges::find(map.streams, id, &Stream::access) != map.streams.end();
         };
         unsigned setup = 0, work = static_cast<unsigned>(map.streams.size());
+        const auto ones = mask(width) / mask(map.bits);
+        const auto literal = [&](std::uint64_t value) {
+            return target.integer_constant_materialization_cost({width, value});
+        };
         const auto collect = [&](auto& self, ValueId id, bool stop) -> bool {
             const auto& v = map.get(id);
             const bool unary = v.kind == K::Unary && v.unary == UnaryOperation::IsZero;
@@ -2563,13 +2568,15 @@ struct Prices {
                 if (!stream(*right)) {
                     if (!map.invariant(*right)) return false;
                     if (map.constant(*right) && !map.get(*right).integer) right.reset();
-                    else setup += map.constant(*right) ? 2U : step;
+                    else setup += map.constant(*right) ?
+                        literal((map.get(*right).integer & mask(map.bits)) * ones) :
+                        2U * static_cast<unsigned>(std::countr_zero(step));
                 }
             }
             if (!stream(left)) return false;
             const auto equal = (unary || v.binary == B::Equal) == stop;
-            work += right.has_value() + (equal ? 4U : 0U) + !scan.tests.empty();
-            if (equal) setup += 4;
+            // Big-endian equality first sets the high bits to stop borrow.
+            work += right.has_value() + (equal ? 4U + (big && step > 2) : 0U) + !scan.tests.empty();
             scan.tests.push_back({left, right, equal});
             return true;
         };
@@ -2577,10 +2584,11 @@ struct Prices {
             if (!collect(collect, exit.predicate, exit.stop_on_true)) return;
         if (map.deferred_read && (scan.tests.size() != 2 || !scan.tests[0].equal ||
             scan.tests[0].right || scan.tests[0].left != map.streams.front().access)) return;
-        if (step == 2 && scan.tests.size() == 1 && scan.tests[0].equal) {
-            // Two direct half tests need no repeated high-bit masks.
-            setup -= 4;
-        }
+        // Share the two repeated literals between equality tests. Two
+        // direct half tests extract their lanes without those literals.
+        const bool halves = step == 2 && scan.tests.size() == 1 && scan.tests[0].equal;
+        if (!halves && std::ranges::any_of(scan.tests, &WordScan::Test::equal))
+            setup += literal(ones) + literal(ones << (map.bits - 1));
         if (map.sentinel && options.peel_loops && map.extent == UINT64_MAX &&
             map.upper >= mask(map.m.address_bits)) {
             const auto body = 2U + static_cast<unsigned>(map.streams.size() + map.exits.size());
@@ -2588,23 +2596,73 @@ struct Prices {
                                     std::min(budget.growth, growth) / body});
         }
         using Op = CostedBitOperation;
-        const bool big = order == ByteOrder::Big;
         if (!big && target.bit_operation_cost(Op::CountTrailingZeros, width)) scan.count = LaneOp::Ctz;
         else if (target.bit_operation_cost(Op::CountLeadingZeros, width)) scan.count = LaneOp::Clz;
-        // On in-order targets a scalar load feeds the branch. Also
-        // price forming the subscript and the branch back to the test.
-        const auto latency = target.integer_reload_latency(width).value_or(1);
-        const auto address = target.target().cost_model.indexed_address;
-        const auto index = address ? address(target, map.bits / 8, map.bits / 8) : 0U;
-        const auto wait = latency - std::min(1U, latency);
-        scalar += wait + index + map.sentinel;
-        work += wait + index;
-        // One increment, the mask branch, and a bound unless the
-        // sentinel supplies the only stop. Include the hit path in size.
-        work += map.sentinel ? 2 : 3;
-        const auto locate = scan.count ? 3U + 3U * (!big && scan.count == LaneOp::Clz) :
+        const auto& costs = target.target().cost_model;
+        const auto index = costs.indexed_address ? costs.indexed_address(target, map.bits / 8, map.bits / 8) : 0U;
+        // Price issued instructions here. A compare-and-branch or
+        // counted latch saves one instruction on each scalar iteration.
+        scalar += index;
+        if (!map.sentinel && (costs.equality_branch || costs.count_register)) --scalar;
+        work += index + (map.sentinel ? 2 : 3);
+        const auto locate = halves ? 1U : scan.count ? 3U + 3U * (!big && scan.count == LaneOp::Clz) :
             4U * static_cast<unsigned>(std::countr_zero(step));
         consider_search(Shape{step, 1, setup, work, work + locate}, scalar, std::move(scan));
+    }
+
+    // Short words often never reach the main loop. Include the scalar
+    // fallback, prefix and hit path, charging setup only on paths that
+    // execute it. Average over the possible alignments of the first load.
+    double word_ratio(const WordScan& scan, const Shape& s, double scalar,
+                      bool probe, unsigned minimum, std::uint64_t n) const {
+        const auto& costs = target.target().cost_model;
+        const auto step = s.step();
+        const bool pair = map.streams.size() == 2;
+        const auto direct = map.returns_index.has_value();
+        const auto regs = costs.integer_operand_registers ? costs.integer_operand_registers(target) : 0U;
+        const auto delay = costs.branch_words - 1;
+        // Bases, position, end and current loads compete with literals
+        // and the broadcast key. Live values that cannot use the low
+        // bank need copies or saves even on an immediate hit.
+        const bool key = std::ranges::any_of(scan.tests, [&](const auto& test) {
+            return test.right && map.invariant(*test.right) && !map.constant(*test.right);
+        });
+        // A broadcast keeps the key for scalar cleanup, a shifted
+        // copy and the repeated word in addition to the mask pair.
+        const auto live = 5U + 2 * pair + 2 * (s.setup != 0) + !map.sentinel + !direct + 3 * key;
+        const auto saves = regs ? 2 * (1 + live - std::min(live, regs)) : 0U;
+        const double entry = map.sentinel ? 0 : 2 + probe + 4 * delay + 3 * costs.count_register;
+        const auto base = double(n) * scalar + 3;
+        const auto fixed = entry + saves + 2 * !direct;
+        if (!map.sentinel && !map.trips && n < minimum) return (base + fixed) / base;
+        const auto prefix = map.sentinel ? scan.prefix : unsigned(probe);
+        const auto test = scalar - (map.sentinel && costs.equality_branch);
+        const auto replay = direct ? 0.0 : scalar + double(map.streams.size());
+        const auto paid = fixed + double(std::min<std::uint64_t>(prefix, n)) * test + 3;
+        if (n <= prefix) return (paid + replay) / base;
+        n -= prefix;
+        const auto bound = map.sentinel ? 0U : 5U;
+        // Recover the subscript from the advancing word pointer.
+        const auto cursor = !pair && map.options.ivopts ? 1U + (map.bits == 16) : 0U;
+        const auto locate = s.size - s.work + cursor;
+        double cost = 0;
+        for (unsigned i = 0; i < step; ++i) {
+            // The unconditional peel executes one to STEP iterations.
+            // When lane zero was shared the peel can instead be empty.
+            const auto head = i + !(probe && !pair);
+            const auto rest = n > head ? n - head : 0;
+            cost += 4 + 3 * pair + double(std::min<std::uint64_t>(head, n)) * (scalar + 1);
+            if (!rest) continue;
+            const auto tail = map.sentinel || map.trips ? 0 : rest % step;
+            const auto groups = rest / step + (!tail && rest % step != 0);
+            cost += s.setup + bound + double(groups) * s.work +
+                    (tail ? double(tail) * scalar + 3 : locate + 2);
+        }
+        cost /= step;
+        // Different phases keep the scalar loop after the alignment test.
+        // Give equal weight to related streams and independent addresses.
+        if (pair) cost = (cost + 3 + double(n) * scalar) / 2;
+        return (paid + cost + replay) / base;
     }
 
     // A hit only needs the first lane unless the group has effects
@@ -2652,6 +2710,7 @@ struct Prices {
         // long sample must not hide a regression at the smaller sizes.
         const auto score = [&](std::uint64_t n) {
             n = std::clamp(n, std::uint64_t{1}, map.upper);
+            if (words) return 1.0 - word_ratio(*words, s, scalar, test_first, minimum, n);
             if (n < minimum && !map.sentinel) return -1.0 / (double(n) * scalar);
             // A sentinel can hit anywhere in a complete group. The
             // original loop tests the residual elements at the end.
@@ -2659,27 +2718,20 @@ struct Prices {
             const auto tail = groups * step < n ? n - groups * step : 0;
             const auto finish = tail ? double(tail) * scalar :
                 map.replay() ? (step + 1) * scalar / 2 : locate + (map.returns_index ? 1 : scalar);
-            // A sentinel word walk begins with one to STEP scalar
-            // tests through the first aligned address. A hit there
-            // bypasses the entire word loop, including its setup.
-            if (words && map.sentinel) {
-                const auto first = std::min<std::uint64_t>(words->prefix, n);
-                const auto prefix = double(first) * (scalar - 1);
-                n -= first;
-                double ratio = 0;
-                for (unsigned head = 1; head <= step; ++head) {
-                    const auto rest = n > head ? n - head : 0;
-                    const auto packed = rest ? setup + start + double(chunk + setup + start) / budget.fetch +
-                        double((rest + step - 1) / step) * chunk + finish : 0;
-                    ratio += (prefix + double(std::min<std::uint64_t>(head, n)) * (scalar + 1) + packed) /
-                             (double(n + first) * scalar);
-                }
-                return 1.0 - ratio / step;
-            }
             const auto work = start + setup + (masked ? 0 : peel) +
                               double(added) / budget.fetch + double(groups) * chunk + finish;
             return 1.0 - work / (double(n) * scalar);
         };
+        if (words && !observed) {
+            // A long win cannot pay for slowing the common short lengths.
+            // Compare geometric means without a root or transcendental.
+            double product = 1, limit = 1;
+            for (unsigned n = 4; n <= 16; ++n) {
+                product *= 1 - score(n);
+                limit *= 1.1;
+            }
+            if (product > limit) return;
+        }
         double gain = 0;
         if (observed) gain = score(*observed);
         else if (map.trips && !map.sentinel) gain = score(*map.trips);
@@ -4422,7 +4474,15 @@ struct Emit {
                 const auto phase = b.binary(entry, word, B::BitAnd, delta, low);
                 require(b.binary(entry, truth, B::Equal, phase, zero));
             }
-            peel(primary, low);
+            if (probed && bases.size() == 1) {
+                // The first probe already supplied the first iteration.
+                // Peel only the remaining lanes up to alignment.
+                consumed = b.constant(pre, word, 1);
+                const auto distance = b.binary(entry, word, B::Subtract, zero, primary);
+                const auto skip = b.binary(entry, word, B::Subtract, distance, consumed);
+                const auto rest = b.binary(entry, word, B::BitAnd, skip, low);
+                peel(b.binary(entry, word, B::Add, consumed, rest));
+            } else peel(primary, low);
             if (map.sentinel && map.extent == UINT64_MAX && map.upper >= mask(m.address_bits)) {
                 stage(s, Stage::Sentinel);
                 return;

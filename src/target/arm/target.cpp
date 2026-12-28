@@ -138,6 +138,9 @@ TargetInfo make_target() {
             path.push_back(*find_instruction_cost(cpu.target(), bits == 16 ? "rev16" : "rev"));
         return path;
     };
+    result.cost_model.integer_operand_registers = [](const Subtarget& cpu) {
+        return arm::Encoding(cpu).t16 ? 8U : 0U;
+    };
     result.cost_model.memory_access = [](const Subtarget& cpu, const CompilerOptions&, const MemoryAccessCostQuery& q) {
         if (q.vector || (q.bytes != 1 && q.bytes != 2 && q.bytes != 4)) return 0U;
         return q.alignment >= q.bytes || cpu.has_feature("unaligned-access") ? q.count : 0U;
