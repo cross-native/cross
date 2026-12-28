@@ -13555,6 +13555,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         std::ptrdiff_t size;
         std::unordered_map<std::uint32_t, SiteCost> prices;
         std::size_t expanded_units{};
+        std::size_t expansion_allowance{};
         std::vector<BlockId> layout;
         std::unordered_map<std::uint32_t, std::string> failures;
         std::vector<unsigned> loop_depth;
@@ -13724,6 +13725,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const auto cost = price_all ? body_cost(caller) : 0;
         Caller state{caller, static_cast<std::ptrdiff_t>(cost)};
         state.priced = price_all || !options.inline_functions;
+        // One iteration of a computed dispatch visits just one handler.
+        // Allow a small helper per target, counting the widest dispatch
+        // only once even when every handler ends with its own jump.
+        state.expansion_allowance = expansion_limit;
+        if (speed && !caller.labels.empty())
+            for (const auto& block : caller.blocks)
+                if (block.terminator.kind == TerminatorKind::IndirectBranch)
+                    state.expansion_allowance = std::max(state.expansion_allowance,
+                        block.terminator.successors.size() * ordinary_limit);
         state.indirect = binder.enabled && has_indirect_calls(caller);
         if (!spend.expanded_units.empty()) state.expanded_units = spend.expanded_units[caller.source.value];
         return state;
@@ -14025,7 +14035,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                   (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
                   exposes_pack()))
                 return reject("limit", &candidate);
-            if (!hot && state.expanded_units + operations > expansion_limit && !candidate.fits_call)
+            if (!hot && !candidate.fits_call && state.expanded_units + operations > expansion_limit &&
+                (state.expanded_units + operations > state.expansion_allowance || record_parameters ||
+                 record_value_type(hir_module, callee->result_type)))
                 return reject("expansion", &candidate);
             if (allocates_dynamic_stack(*callee)) return reject("dynamic-stack", &candidate);
             // A loop multiplies the time saved by removing a call, but

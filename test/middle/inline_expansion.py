@@ -68,3 +68,31 @@ def check(free, *flags):
 check(True)
 check(True, "-fno-tree-slp-vectorize")
 check(False, "-finline-limit=48")
+
+
+# The ordinary speed allowance is 384. One hundred helpers at four
+# instructions each overflow it, even if we dispatch to just one.
+table = ", ".join(f"dispatch::arm{i}" for i in range(100))
+arms = "\n".join(f"arm{i}: return scalar(a, b) + {i}.0f32;" for i in range(100))
+source.write_text(f"""
+static inline f32 scalar(f32 a, f32 b) {{ return (a * b + b) * b + b; }}
+global f32 dispatch(u32 i, f32 a, f32 b) {{
+    static const label routes[100] = {{ {table} }};
+    goto (routes[i % 100u32]);
+{arms}
+}}
+""")
+
+
+def dispatch(*flags):
+    result = subprocess.run(
+        [cc, *abi, "-O2", *flags, "-fno-inline-unit-growth", "-fcheck-machine-writes",
+         "--print-inlining", "-S", source, "-o", source.with_suffix(".s")],
+        check=True, capture_output=True, text=True,
+    )
+    return Counter(line.split("\t")[6] for line in result.stderr.splitlines()
+                   if line.startswith("inline-call\tdispatch\t"))
+
+
+assert dispatch()["taken"] == 100
+assert dispatch("-finline-limit=48")["expansion"] > 0

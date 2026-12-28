@@ -503,6 +503,12 @@ the per-call size and growth limits and
 `-finline-callee-growth`. The ordinary expansion budget per caller is
 at least 12 instructions, otherwise 8 times
 `-finline-limit` for speed, 4 times for size and twice for other goals.
+With the speed presets and no explicit `-finline-limit`, a computed
+goto raises this budget to at least one `-finline-limit` per possible
+target of the widest dispatch. Repeated jumps to the same set of
+handlers count once. Record results and, with `-ftree-sra`, record
+parameters cannot spend this extra allowance. The group growth limit
+still applies.
 When a call passes or returns a record by value, inlining the whole
 callee uses none of this budget if its estimated cost is at most the
 cost of the call plus argument and result transfers. This applies with
