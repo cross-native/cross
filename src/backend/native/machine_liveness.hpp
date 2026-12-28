@@ -72,6 +72,25 @@ public:
             for (auto block : inputs) unite(get(block));
             return;
         }
+        // Interpreter dispatch repeats many of the same live values in
+        // every handler. Avoid sorting a copy per edge when a bitmap of
+        // the actual range fits in the space of the concatenated sets.
+        auto count = items_.size();
+        std::size_t highest = items_.empty() ? 0 : items_.back();
+        for (auto block : inputs) {
+            const auto& items = get(block).items_;
+            count += items.size();
+            if (!items.empty()) highest = std::max(highest, items.back());
+        }
+        if (highest / 64 < count) {
+            DenseSet present(highest + 1);
+            for (auto id : items_) present.insert(id);
+            for (auto block : inputs)
+                for (auto id : get(block).items_) present.insert(id);
+            items_.clear();
+            present.each([&](auto id) { items_.push_back(id); });
+            return;
+        }
         for (auto block : inputs) {
             const auto& items = get(block).items_;
             items_.insert(items_.end(), items.begin(), items.end());

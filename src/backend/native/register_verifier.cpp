@@ -3,6 +3,7 @@
 #include "backend/native/register_verifier.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <map>
 #include <numeric>
 #include <set>
@@ -24,6 +25,13 @@ MachineLiveness verification_liveness(const machine::Function& function, std::si
         result.block_indices.emplace(function.blocks[b].id.value, b);
         result.blocks.emplace_back();
     }
+    // Identify the PHIs once. Every indirect jump can reach every
+    // handler, and even one edge can be visited in several iterations.
+    std::vector<std::vector<const machine::Instruction*>> phis(function.blocks.size());
+    for (std::size_t b = 0; b < function.blocks.size(); ++b)
+        for (const auto& instruction : function.blocks[b].instructions)
+            if (is_phi(instruction)) phis[b].push_back(&instruction);
+
     // A block only depends on the live-ins of its successors. In
     // particular, a chain of backward jumps must not force one scan
     // of the entire function for each edge that carries a demand.
@@ -31,22 +39,24 @@ MachineLiveness verification_liveness(const machine::Function& function, std::si
     for (std::size_t b = 0; b < function.blocks.size(); ++b)
         for (auto successor : function.blocks[b].successors)
             predecessors[result.index(successor)].push_back(b);
-    std::vector<std::size_t> work(function.blocks.size());
-    std::iota(work.begin(), work.end(), std::size_t{0});
+    // Keep the initial reverse scan, but let every queued handler run
+    // before visiting it again. A stack would repeatedly process the
+    // same suffix of a dispatch table as each new handler becomes live.
+    std::deque<std::size_t> work(function.blocks.size());
+    std::iota(work.rbegin(), work.rend(), std::size_t{0});
     std::vector<bool> queued(function.blocks.size(), true);
     while (!work.empty()) {
-        const auto b = work.back();
-        work.pop_back();
+        const auto b = work.front();
+        work.pop_front();
         queued[b] = false;
         LiveSet needed;
         for (auto successor : function.blocks[b].successors) {
             const auto next = result.index(successor);
             needed.unite(result.blocks[next].in);
-            for (const auto& phi : function.blocks[next].instructions) {
-                if (!is_phi(phi)) continue;
-                for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
-                    if (std::get<machine::BlockOperand>(phi.operands[i]).target != function.blocks[b].id) continue;
-                    if (auto id = identity(std::get<machine::RegisterOperand>(phi.operands[i + 1]).value)) needed.insert(*id);
+            for (const auto* phi : phis[next]) {
+                for (std::size_t i = 0; i + 1 < phi->operands.size(); i += 2) {
+                    if (std::get<machine::BlockOperand>(phi->operands[i]).target != function.blocks[b].id) continue;
+                    if (auto id = identity(std::get<machine::RegisterOperand>(phi->operands[i + 1]).value)) needed.insert(*id);
                 }
             }
         }

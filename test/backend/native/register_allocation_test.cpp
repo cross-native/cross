@@ -186,6 +186,33 @@ bool verifier_test() {
         ok &= expect(!native::verify_allocation(chain, file, own, is_phi, diagnostics),
                      "reject a clobber in the middle of a reverse chain");
     }
+    // Each handler can dispatch to any other handler. Edge count grows
+    // quadratically, but checking the instructions for PHIs should not.
+    {
+        auto dispatch = f;
+        constexpr unsigned count = 64;
+        dispatch.blocks.resize(count + 1);
+        dispatch.entry = {0};
+        for (unsigned i = 0; i <= count; ++i) {
+            auto& block = dispatch.blocks[i];
+            block.id = {i};
+            if (i) block.instructions = {use};
+            for (unsigned j = 1; j <= count; ++j) {
+                block.successors.push_back({j});
+                dispatch.blocks[j].predecessors.push_back({i});
+            }
+        }
+        std::size_t visits = 0;
+        const auto classify = [&](const machine::Instruction& i) { ++visits; return is_phi(i); };
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        ok &= expect(native::verify_allocation(dispatch, file, own, classify, diagnostics),
+                     "verify indirect dispatch with live inputs");
+        ok &= expect(visits < 32 * count, "avoid rescanning handlers for PHIs on every edge");
+        dispatch.blocks.back().instructions.front().clobbers = {phys(0)};
+        ok &= expect(!native::verify_allocation(dispatch, file, own, is_phi, diagnostics),
+                     "reject a clobber live through the dispatch");
+    }
     f.virtual_register_assignments[1] = machine::PhysicalRegisterId{0};
     ok &= expect(!verify(), "reject overlapping live assignments");
     f.virtual_register_assignments[1] = machine::PhysicalRegisterId{1};
