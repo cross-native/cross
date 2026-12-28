@@ -927,11 +927,14 @@ private:
     bool move_bridge(const machine::Function& function, machine::BlockId from,
                      machine::BlockId to) const;
     bool forwardable_arm(const machine::Function& function, machine::BlockId to) const;
-    // An expansion of several instructions can take $at without naming it,
-    // so nothing that names $at may pass one.
-    static bool names_at(const machine::Instruction& instruction);
-    bool may_take_at(const machine::Function& function,
-                     const machine::Instruction& instruction) const;
+    // An expansion of several instructions can take $at, the staging
+    // registers and $f0 to $f5 without naming them, so nothing that reads
+    // or sets one of them may pass it. Allocated values need no check: the
+    // expansion names the temporaries that allocation could give out.
+    static PhysicalSet expansion_temporaries(const machine::Function& function);
+    static bool names_temporary(const machine::Function& function, const machine::Instruction& instruction);
+    bool may_take_temporaries(const machine::Function& function,
+                              const machine::Instruction& instruction) const;
     bool may_lead(const machine::Function& function,
                   const std::vector<machine::Instruction>& instructions,
                   std::size_t first, std::size_t candidate,

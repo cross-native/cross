@@ -154,16 +154,26 @@ bool FunctionPlanner::forwardable_arm(const machine::Function& function, machine
     return single_delay_slot_instruction(function, block->instructions.front());
 }
 
-bool FunctionPlanner::names_at(const machine::Instruction& instruction) {
-    return std::ranges::any_of(std::array{&instruction.defs, &instruction.uses, &instruction.clobbers}, [](const auto* registers) {
-        return std::ranges::any_of(*registers, [](machine::Register reg) {
-            return reg.kind == machine::RegisterKind::Physical && reg.id == 1;
-        });
-    });
+PhysicalSet FunctionPlanner::expansion_temporaries(const machine::Function& function) {
+    PhysicalSet result{std::uint64_t{0x3f} << fpr_physical_base};
+    result.set(1);
+    for (unsigned slot = 0; slot < 4; ++slot) result.set(staging_gpr(function, slot).value);
+    return result;
 }
 
-bool FunctionPlanner::may_take_at(const machine::Function& function,
-                                  const machine::Instruction& instruction) const {
+bool FunctionPlanner::names_temporary(const machine::Function& function, const machine::Instruction& instruction) {
+    const auto temporaries = expansion_temporaries(function);
+    const auto named = [&](const auto& registers) {
+        return std::ranges::any_of(registers, [&](machine::Register reg) {
+            return reg.kind == machine::RegisterKind::Physical && reg.id < temporaries.size() &&
+                temporaries.test(reg.id);
+        });
+    };
+    return named(instruction.defs) || named(instruction.uses);
+}
+
+bool FunctionPlanner::may_take_temporaries(const machine::Function& function,
+                                           const machine::Instruction& instruction) const {
     if (const auto& frame = instruction.frame_effect)
         return !std::in_range<std::int16_t>(frame->stack_delta) ||
             std::ranges::any_of(frame->transfers, [](const auto& transfer) { return !std::in_range<std::int16_t>(transfer.offset); });
@@ -216,7 +226,7 @@ bool FunctionPlanner::may_lead(const machine::Function& function,
     // very slot from which a prospective donor reloads.
     PhysicalSet scratches{std::uint64_t{0x3f} << fpr_physical_base};
     scratches.set(1);
-    const bool touches_scratch = ((reads | writes) & scratches).any();
+    const bool touches_scratch = ((reads | writes) & scratches).any() || names_temporary(function, value);
     for (auto passed = first; passed < candidate; ++passed) {
         const auto& other = instructions[passed];
         if (silent(other)) continue;

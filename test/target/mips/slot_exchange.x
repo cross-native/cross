@@ -96,6 +96,23 @@ global u32 alias_join(const u32 *src, u32 *dst, u32 n, u32 bias, u32 *last) {
     return sum;
 }
 
+struct record { u64 words[24]; };
+static struct record records[4] = {
+    {{9}}, {{9}}, {{9}},
+    {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}},
+};
+[[noinline]] static struct record pass(struct record value) { return value; }
+
+// The conversion takes the staging register that holds the last word of the
+// copy, so the store of that word must not pass it into the slot.
+[[noinline]] static u32 successor(u32 x) { return x + 1u32; }
+[[noinline, runtime_only]]
+global u32 store_before_conversion(u32 count, u32 other) {
+    records[0] = pass(records[3]);
+    if (((i32)(f64)count & 7) == 0) other = successor(other);
+    return other ^ count;
+}
+
 global u32 test_entry() {
     u32 src[4] = {0u32, 4u32, 2u32, 0u32};
     u32 dst[4] = {9u32, 8u32, 7u32, 6u32};
@@ -116,5 +133,6 @@ global u32 test_entry() {
     dst[1] = 1u32;
     if (alias_join(src, dst, 2u32, 2u32, &dst[1]) != 25u32 || dst[1] != 29u32) return 12u32;
     if (reread(src, src, 4u32, 2u32) != 56u32) return 7u32;
+    if (store_before_conversion(3u32, 5u32) != 6u32 || records[0].words[23] != 24) return 16u32;
     return 0u32;
 }
