@@ -21994,7 +21994,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                             const Subtarget& subtarget,
                             std::span<const sample::BlockCount> counts,
                             std::size_t owner_index, bool hoisted_constants,
-                            bool price_size,
+                            bool price_size, bool packed_trial,
                             std::optional<DominatorTree>& dominance,
                             const CompilerOptions& options,
                             std::unordered_map<std::uint32_t, EffectId>& forwarded) {
@@ -22377,8 +22377,21 @@ bool if_convert_one_diamond(ManagedFunction& function,
             type_bits(hir_module,
                       function.values[comparison.operands[0].value].type) ==
                 bits && local_condition();
-        const auto cost =
-            subtarget.select_cost({bits, floating, floating_comparison});
+        auto cost = subtarget.select_cost({bits, floating, floating_comparison});
+        // The vectorizer tests a private copy of this loop and only
+        // keeps it when the whole map can be packed. A vector select
+        // can be branchless even where the scalar choice needs a jump.
+        if (!cost && packed_trial) {
+            for (const auto& width : subtarget.vector_widths()) {
+                if (width.bits <= bits || !width.supports(subtarget, floating, bits)) continue;
+                const auto path = subtarget.vector_operation(
+                    {CostedVectorOperation::Select, bits, width.bits, floating});
+                if (path && !path->empty()) {
+                    cost = static_cast<unsigned>(path->size());
+                    break;
+                }
+            }
+        }
         if (!cost && floating) return std::nullopt;
         if (!cost) selects_branch = true;
         // A low bit of a qword can index the two literal doubles directly.
@@ -23136,7 +23149,7 @@ bool if_convert_diamonds(
     ManagedFunction& function, const ManagedModule& managed, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
     const std::unordered_set<std::uint32_t>* owners = nullptr,
-    bool hoisted_constants = false, bool price_size = false) {
+    bool hoisted_constants = false, bool price_size = false, bool packed_trial = false) {
     std::vector<sample::BlockCount> counts;
     if (managed.sample_profile && options.if_conversion_memory_limit > options.if_conversion_limit &&
         (options.if_conversion_memory_limit_explicit || subtarget.select_cost({32, false, false})) &&
@@ -23158,7 +23171,7 @@ bool if_convert_diamonds(
             }
             while (if_convert_one_diamond(function, hir_module, subtarget,
                                           counts, index, hoisted_constants, price_size,
-                                          dominance, options, forwarded) ||
+                                          packed_trial, dominance, options, forwarded) ||
                    (!price_size && combine_branch_conditions(
                        function, hir_module, subtarget, index, options, forwarded, CombinedTests::All, &loops))) {
                 loops.reset();
@@ -38557,7 +38570,7 @@ bool if_convert_vectorizable_loops(ManagedFunction& function, const ManagedModul
                 budget.if_conversion_limit_explicit = true;
                 budget.if_conversion_memory_limit_explicit = true;
                 if (!if_convert_diamonds(trial, managed, hir_module, subtarget, budget,
-                                         &loop.blocks)) {
+                                         &loop.blocks, false, false, true)) {
                     break;
                 }
                 if (options.tree_copy_prop) propagate_trivial_copies(trial, hir_module);

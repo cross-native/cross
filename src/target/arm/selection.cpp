@@ -387,14 +387,15 @@ private:
             const auto cond = item.operands[0];
             const auto& compare = value(cond);
             if (vector(compare.type) && compare.kind == K::Binary && compare.binary >= B::SignedLess &&
-                !is_floating(hir_, element) && bits < 64) {
+                bits < 64) {
                 const auto x = compare.operands[0], y = compare.operands[1];
                 const bool forward = x == item.operands[1] && y == item.operands[2];
                 if (forward || (y == item.operands[1] && x == item.operands[2])) {
                     const auto op = forward ? compare.binary : mir::swapped_comparison(compare.binary);
                     const bool less = op == B::SignedLess || op == B::SignedLessEqual ||
                                       op == B::UnsignedLess || op == B::UnsignedLessEqual;
-                    const auto code = op >= B::UnsignedLess ? (less ? Op::Numin : Op::Numax) :
+                    const auto code = is_floating(hir_, element) ? (less ? Op::Nfmin : Op::Nfmax) :
+                                      op >= B::UnsignedLess ? (less ? Op::Numin : Op::Numax) :
                                                               (less ? Op::Nmin : Op::Nmax);
                     define(code, to, {input(1), input(2)}, {bits});
                     return;

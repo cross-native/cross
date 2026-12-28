@@ -56,6 +56,17 @@ global uptr scan(const u8 *a, uptr n) {
 global void product(u16 *d, const u8 *a, const u8 *b) {
     for (uptr i = 0; i < 1024; ++i) d[i] = a[i] * b[i];
 }
+global void clamp(u8 *d, const i16 *a) {
+    for (uptr i = 0; i < 2048; ++i) {
+        i16 x = a[i];
+        d[i] = (u8)(x < 0 ? 0 : x > 255 ? 255 : x);
+    }
+}
+global f32 maximum(const f32 *a) {
+    f32 x = a[0];
+    for (uptr i = 0; i < 1024; ++i) x = a[i] > x ? a[i] : x;
+    return x;
+}
 global void zero(u8 *d) {
     for (uptr i = 0; i < 1024; ++i) d[i] = 0;
 }
@@ -72,6 +83,13 @@ for mode in ("-marm", "-mthumb"):
     subprocess.run([*args, "-c", loops, "-o", asm.with_suffix(".o")], check=True)
     for mnemonic in ("vld1.8", "vst1.8", "vpaddl.u8", "vmull.u8", "vpadal.u16"):
         assert mnemonic in asm.read_text(), (mode, mnemonic)
+    assert "vmax.f32" not in asm.read_text()
+    subprocess.run([*args, "-ffast-math", "-S", loops, "-o", asm], check=True)
+    assert "vmax.f32" in asm.read_text()
+    # Allow both conditionals to become selects before the loop pass,
+    # exposing the signed-to-unsigned saturating narrowing operation.
+    subprocess.run([*args, "-fif-conversion-limit=12", "-S", loops, "-o", asm], check=True)
+    assert "vqmovun.s16" in asm.read_text()
 
 for cpu, delay in (("cortex-a8", 20), ("cortex-a9", 11)):
     costs = subprocess.check_output([cc, "-target", "arm-linux-gnueabihf", "-mneon",

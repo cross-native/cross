@@ -371,7 +371,7 @@ private:
             return;
         default: break;
         }
-        if ((op >= Op::Nround && op <= Op::Nrev64) || (op >= Op::Nmin && op <= Op::Nclz)) {
+        if ((op >= Op::Nround && op <= Op::Nrev64) || (op >= Op::Nfmin && op <= Op::Nclz)) {
             const auto n = unsigned(i.uses.size());
             text += std::to_string(immediate_at(i, n)) + " " + name(i.defs[0]);
             for (unsigned k = 0; k < i.operands.size(); ++k)
