@@ -677,10 +677,16 @@ A word search with no measured iteration count must also cost at most
 With sample counts, the estimated saving at the observed length decides.
 PowerPC can pack two `f32` values with [paired singles](targets.md#paired-singles).
 
-A packed loop reads and writes consecutive elements. A subscript can add
+Packed loops usually read and write consecutive elements. A subscript can add
 values that are fixed in the loop, as `a[y * width + x]` does in a loop
 over `x`. With an unsigned subscript narrower than an address, a test
 before the loop selects scalar code if the sum would wrap.
+
+A fixed number of iterations can also use scalar reads at computed
+indices and pack the arithmetic and consecutive stores. The planner
+requires independent destinations and proves that the indexed inputs
+cannot overlap them. Several inputs can share one subscript calculation
+per lane, including a column clamped to the edge of a row.
 
 The loop vectorizer skips explicitly unlikely paths and loops that the
 [profile](#sample-profiles) saw entered less than once per eight calls.

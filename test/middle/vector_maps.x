@@ -1216,7 +1216,79 @@ static i32 check_rows() {
 #include "vector_flat.x"
 #include "vector_search.x"
 
+// A variable first index, a live output position and two independent
+// planes. The input step can be negative and the last column repeats.
+[[noinline]] global i32 tile_planes(f32 *restrict a, f32 *restrict b, const u8 *x, const u8 *y,
+                             i32 start, i32 end, i32 stride, i32 pos) {
+    for (i32 i = start; i < start + 16; ++i, ++pos) {
+        iptr at = (i < end ? i : end - 1) * stride;
+        f32 p = x[at], q = y[at];
+        a[pos] = 2.5f32 * p + 3.5f32 * q;
+        b[pos] = 4.5f32 * p - 5.5f32 * q;
+    }
+    return pos;
+}
+
+// Nested subscripts into incoming channels, with local output planes
+// previously passed to a helper in another row.
+[[noinline]] global f32 tile_total(const f32 *a, const f32 *b, i32 n) {
+    return a[0] + b[n-1];
+}
+
+[[noinline]] global f32 tile_channels(const u8 *x, i32 channel, i32 width, i32 stride, i32 rows) {
+    f32 a[16], b[16], sum = 0;
+    const u8 *y = x + channel;
+    for (i32 row = 0; row < rows; ++row) {
+        i32 pos = 0;
+        for (i32 i = row; i < row + 16; ++i, ++pos) {
+            iptr at = (i < width ? i : width - 1) * stride;
+            f32 p = x[at], q = y[at];
+            a[pos] = 2.5f32 * p + 3.5f32 * q;
+            b[pos] = 4.5f32 * p - 5.5f32 * q;
+        }
+        sum += tile_total(a, b, pos);
+    }
+    return sum;
+}
+
+[[noinline]] global void tile_overlap(f32 *a, i32 end) {
+    for (i32 i = 0; i < 16; ++i)
+        a[i+1] = 2.5f32 * a[i < end ? i : end-1];
+}
+
+static i32 check_tiles() {
+    u8 x[128], y[128];
+    f32 a[32], b[32];
+    for (i32 i = 0; i < 128; ++i) {
+        x[i] = (u8)(i * 9);
+        y[i] = (u8)(i * 5);
+    }
+    for (i32 end = -3; end <= 13; ++end)
+        for (i32 step = -3; step <= 3; ++step) {
+            if (tile_planes(a+4, b+4, x+64, y+64, -4, end, step, -2) != 14) return 211;
+            for (i32 i = 0; i < 16; ++i) {
+                i32 at = 64 + (i-4 < end ? i-4 : end-1) * step;
+                if (a[i+2] != x[at] * 2.5f32 + y[at] * 3.5f32 ||
+                    b[i+2] != x[at] * 4.5f32 - y[at] * 5.5f32) return 212;
+            }
+        }
+    for (i32 c = 0; c < 3; ++c) {
+        f32 total = 0;
+        for (i32 row = 0; row < 4; ++row) {
+            total += (2.5f32 * x[row*3] + 3.5f32 * x[row*3+c]) +
+                     (4.5f32 * x[33] - 5.5f32 * x[33+c]);
+        }
+        if (tile_channels(x, c, 12, 3, 4) != total) return 214;
+    }
+    a[0] = 1;
+    tile_overlap(a, 2);
+    if (a[16] != 6.25f32) return 213;
+    return 0;
+}
+
 global i32 test_main() {
+    i32 tiles_result = check_tiles();
+    if (tiles_result) return tiles_result;
     i32 widths = check_widths();
     if (widths) return widths;
     i32 conversions = check_conversions();

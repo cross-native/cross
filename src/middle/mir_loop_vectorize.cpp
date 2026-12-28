@@ -82,6 +82,7 @@ struct Stream {
     std::optional<Offset> offset{};
     std::vector<std::optional<ValueId>> fields{};
     bool reverse{};
+    std::optional<ValueId> subscript{};
 
     unsigned stride() const { return fields.empty() ? 1U : static_cast<unsigned>(fields.size()); }
     unsigned step() const { return bytes * stride(); }
@@ -202,6 +203,8 @@ struct Map {
     std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
     std::vector<Fold> folds{};
     std::vector<Induction> inductions{};
+    // Scalar address computations shared by nonconsecutive loads.
+    std::vector<ValueId> subscripts{};
     std::vector<Progression> sequences{};
     std::vector<Stream> streams{}; // Outputs first, then inputs in execution order.
     std::vector<std::pair<unsigned, unsigned>> checks{};
@@ -577,7 +580,7 @@ struct Map {
                     ((update.binary == B::Subtract && delta == 1) ||
                      (update.binary == B::Add && delta == mask(width)))) {
                     countdown = true;
-                } else if (update.binary != B::Add || delta != 1 || !constant(*start)) {
+                } else if (update.binary != B::Add || delta != 1) {
                     return false;
                 }
             }
@@ -598,6 +601,17 @@ struct Map {
         } else if (countdown) {
             std::tie(lower, upper) = count_range(initial);
             if (constant(initial)) trips = get(initial).integer;
+        } else if (!constant(initial)) {
+            // A signed, nonwrapping tile [start, start + length)
+            // has a fixed count even when the first index varies.
+            const auto& end = get(bound);
+            if (!index_bits || lead || search() || options.wrapv || test != B::SignedLess ||
+                end.kind != K::Binary || end.binary != B::Add || end.operands[0] != initial ||
+                end.type != get(index).type || !hir::is_signed_integer(m, end.type) ||
+                !constant(end.operands[1])) return false;
+            const auto n = get(end.operands[1]).integer;
+            if (!n || n > mask(index_bits - 1)) return false;
+            trips = lower = upper = n;
         } else {
             if (!index_bits || integer_bits(m, get(bound).type) != index_bits) return false;
             const auto maximum = mask(index_bits - (test == B::SignedLess));
@@ -847,6 +861,26 @@ struct Map {
         return true;
     }
 
+    // Keep pure integer subscripts in the scalar domain. A common
+    // address expression (a clamp, stride or row offset) is evaluated
+    // just once per lane for all its input planes.
+    bool subscript(ValueId id, unsigned depth = 0) {
+        if (invariant(id) || std::ranges::find(subscripts, id) != subscripts.end()) return true;
+        // Bound recursion through long chains of address arithmetic.
+        if (depth == 32) return false;
+        const auto& v = get(id);
+        if (id != index) {
+            if (v.kind != K::Binary && v.kind != K::Select && v.kind != K::Cast) return false;
+            for (auto x : v.operands) {
+                const auto type = get(x).type;
+                if ((!integer_bits(m, type) && m.type(type).builtin != BuiltinType::Bool) ||
+                    !subscript(x, depth + 1)) return false;
+            }
+        }
+        subscripts.push_back(id);
+        return true;
+    }
+
     bool stream(ValueId id) {
         const auto& v = get(id);
         if (v.is_volatile_access || v.partial_update_read || v.bit_field_region ||
@@ -884,6 +918,7 @@ struct Map {
             if (sub) first = get(*sub).integer;
         } else {
             if (!sub || !invariant(base)) return false;
+            const auto original = *sub;
             // Traverse exactly the same range in reverse, including the
             // scalar tail. Both ends must be known in the index domain.
             const auto& at = get(*sub);
@@ -931,13 +966,30 @@ struct Map {
             if (get(*sub).kind == K::Binary && !extended && !offset && !subtract)
                 return field(id, base, bytes, *sub, displacement);
             const auto iv = std::ranges::find(inductions, *sub, &Induction::phi);
-            if (iv == inductions.end() || iv->pointer || iv->stride || (countdown && *sub == index))
-                return false;
+            if (iv == inductions.end()) {
+                if (!native() || !trips || search() || !store || !folds.empty() || store_arm ||
+                    v.kind == K::PointerStore || bytes * 8 > bits || conversion || invariant(original) ||
+                    !subscript(original)) return false;
+                streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bytes, 0, bytes, {}});
+                streams.back().subscript = original;
+                return true;
+            }
+            if (iv->pointer || (countdown && *sub == index)) return false;
             const auto width = integer_bits(m, get(*sub).type);
             if (width != integer_bits(m, input.type) || width <= 1) return false;
             const auto max = mask(width - sign);
-            first = get(iv->start).integer;
-            if (narrow_sum) {
+            first = constant(iv->start) ? get(iv->start).integer : 0;
+            if (!constant(iv->start)) {
+                // Sign-extend the starting subscript only once. Every
+                // original increment must be a nonwrapping signed +1.
+                const auto next = incoming_from(get(iv->phi), latch);
+                if (!sign || !next || get(*next).kind != K::Binary || options.wrapv ||
+                    narrow_sum || displacement || offset || !hir::is_signed_integer(m, get(iv->phi).type) ||
+                    get(*next).type != get(iv->phi).type ||
+                    (iv->stride && (!constant(*iv->stride) || get(*iv->stride).integer != 1))) return false;
+                offset = Offset{{{iv->start, false}}, input.type, 0, ext.cast};
+            } else if (iv->stride) return false;
+            else if (narrow_sum) {
                 // The sum has to grow by one with every pass. A signed one
                 // that may not overflow does; another is tested once.
                 if (offset || width >= m.address_bits) return false;
@@ -1007,7 +1059,7 @@ struct Map {
         auto predicate = v.binary;
         if (!fp && index_bits > bits && (left == index || right == index) &&
             (predicate == B::Equal || predicate == B::NotEqual || predicate >= B::UnsignedLess) &&
-            trips && *trips <= mask(bits) && get(initial).integer <= mask(bits) - *trips &&
+            constant(initial) && trips && *trips <= mask(bits) && get(initial).integer <= mask(bits) - *trips &&
             invariant(left == index ? right : left)) {
             // Every index is strictly below the lane maximum. Clamping
             // the invariant to that maximum preserves equality and order.
@@ -1569,6 +1621,16 @@ struct Map {
         }
     }
 
+    bool replaces_body(unsigned step) const {
+        return !subscripts.empty() && checks.empty() && wraps.empty() && trips && *trips % step == 0;
+    }
+
+    bool gathered(ValueId id) const {
+        return !subscripts.empty() && std::ranges::any_of(streams, [&](const auto& stream) {
+            return stream.access == id && stream.subscript;
+        });
+    }
+
     // Split a conversion into adjacent powers of two. Use the same
     // decomposition for costing and emission. If a narrowing shift
     // is unavailable, expose the bias and shift as ordinary lane ops.
@@ -1581,7 +1643,7 @@ struct Map {
     bool resize_steps(const Recipe& r, unsigned width, Apply apply) const {
         const auto to = lane_bits(r);
         for (auto from = r.from; from != to;) {
-            const bool quarter = from * 4 == to && to == group_bits;
+            const bool quarter = from * 4 == to && to == group_bits && !gathered(r.input);
             const auto next = quarter ? to : from < to ? from * 2 : from / 2;
             Resize step{r.lane_op, next};
             if (step.op == LaneOp::SaturateSignedToUnsigned && next > to) step.op = LaneOp::SaturateSigned;
@@ -1967,7 +2029,14 @@ struct Map {
         if (records && std::ranges::any_of(streams, [&](const Stream& s) {
                 return s.bytes * 8 != bits && (s.reverse || !s.fields.empty());
             })) return false;
-        if ((outputs > 1 && !records) || (records && !plan_records())) return false;
+        if (!subscripts.empty() && (records || group_bits != bits || !conversions.empty() ||
+            !sequences.empty() || partial)) return false;
+        if (records && !plan_records()) return false;
+        if (outputs > 1 && !records) {
+            if (search()) return false;
+            for (auto id : writes)
+                if (get(get(id).operands[1]).type != get(result).type) return false;
+        }
         // Only flow dependences can be reversed by issuing all reads
         // before the store. Forget loop-varying offsets before asking
         // about storage identity or effective types.
@@ -1977,29 +2046,45 @@ struct Map {
         if (!store) return !streams.empty() || !sequences.empty();
         if (!analysis) analysis.emplace(f, m, target.target());
         const auto& access = *analysis;
-        const auto memory = [&](Stream s) {
-            auto a = access.access(get(s.access)).value_or(MemoryAccess{});
-            a.address = access.decompose(s.base);
-            a.address.offset = 0;
-            a.address.index.reset();
-            a.address.scale = 0;
-            a.size = s.bytes;
-            a.record_offset.reset();
+        // Start at the invariant base, even for an advancing pointer.
+        // Compare storage with all subscripts zero. Going through access()
+        // keeps ownership and escape facts, e.g. when a helper returns a
+        // view of the destination.
+        const auto memory = [&](const Stream& s) {
+            auto op = get(s.access);
+            op.operands[0] = s.base;
+            auto a = access.access(op, [](ValueId) { return 0; });
+            if (!a) return a;
+            a->size = s.bytes;
+            a->record_offset.reset();
             if (!options.strict_aliasing) {
-                a.type_classes = 0;
-                a.sharing = nullptr;
+                a->type_classes = 0;
+                a->sharing = nullptr;
             }
             return a;
         };
         for (unsigned w = 0; w < outputs; ++w) {
             const auto& out = streams[w];
             const auto dst = memory(out);
+            if (!dst) return false;
             const auto to = access.decompose(out.base);
             const auto root = parameter(out.base);
             const bool restricted = root && m.type(m.function(f.source).parameters[*root].type).is_restrict;
             for (unsigned i = w + 1; i < streams.size(); ++i) {
                 const auto& read = streams[i];
                 const auto from = access.decompose(read.base);
+                if (restricted) {
+                    const auto other = parameter(read.base);
+                    if (other && other != root) continue;
+                }
+                const auto src = memory(read);
+                if (!src) return false;
+                // Neither a gather nor two writes can use the
+                // forward-distance test for a unit-stride read.
+                if (read.subscript || (i < outputs && !records)) {
+                    if (access.may_alias(*dst, *src)) return false;
+                    continue;
+                }
                 if (!records && out.bytes == read.bytes && to.base == from.base && to.id == from.id &&
                     to.index == from.index && to.scale == from.scale && out.offset == read.offset) {
                     // As in the dynamic test, measure the forward distance
@@ -2011,10 +2096,6 @@ struct Map {
                     if (delta) distance = std::min(distance, delta / bytes);
                     continue;
                 }
-                if (restricted) {
-                    const auto other = parameter(read.base);
-                    if (other && other != root) continue;
-                }
                 if (std::ranges::any_of(checks, [&](auto pair) {
                         const auto& s = streams[pair.second];
                         return pair.first == w && s.base == read.base && s.first == read.first &&
@@ -2022,7 +2103,7 @@ struct Map {
                     })) continue;
                 // Grouping can reverse output dependences as well as
                 // reads and writes. Check each pair of output ranges too.
-                if (records || may_read_written(dst, memory(read))) checks.emplace_back(w, i);
+                if (records || access.may_read_written(*dst, *src)) checks.emplace_back(w, i);
             }
         }
         return checks.size() <= resolved_unsigned(options, "f.vector-max-alias-checks");
@@ -2106,7 +2187,15 @@ struct Prices {
 
     unsigned memory(unsigned bytes, unsigned count, bool vector) const {
         unsigned sum = 0;
+        const auto lanes = vector ? bytes * 8 / map.bits : 1U;
+        sum += count * lanes * static_cast<unsigned>(map.subscripts.size());
         for (const auto& s : map.streams) {
+            if (s.subscript) {
+                const auto cost = target.memory_access_instructions(options, {s.bytes, s.alignment, false});
+                if (!cost) return 0;
+                sum += count * lanes * (cost + vector);
+                continue;
+            }
             if (vector && map.store_condition && s.access == map.store) {
                 const auto cost = map.operation_size(O::MaskedStore, bytes * 8, false);
                 if (!cost) return 0;
@@ -2284,6 +2373,7 @@ struct Prices {
                     const auto n = map.parts(step.bits);
                     if (step.bits > r.from) {
                         const bool sign = step.op == LaneOp::SignExtendLow;
+                        if (map.gathered(r.input)) return charge_lanes(lane_cost(step.op), step.bits, 1);
                         if (step.bits == map.group_bits) {
                             const auto op = step.bits == 4 * r.from
                                 ? (sign ? O::SignExtendQuarterWidth : O::ZeroExtendQuarterWidth)
@@ -2769,8 +2859,11 @@ struct Prices {
         const auto shared = !map.folds.empty() && cleanup.vf == main.vf;
         const auto epilogue = shared ? 0U : cleanup.setup;
         const auto setup = main.setup + (cleanup.vf ? 3 + epilogue + resume : 0);
-        const auto added = checks + fixed + setup + main.size + cleanup.size;
-        if (added > growth || main.size > budget.growth) return;
+        // An exact tile with no bypass replaces the original body.
+        const auto removed = map.replaces_body(step)
+            ? std::min(main.size, arithmetic + static_cast<unsigned>(map.streams.size())) : 0U;
+        const auto added = checks + fixed + setup + main.size + cleanup.size - removed;
+        if (added > growth || main.size - removed > budget.growth) return;
         const auto p = guards ? double(success) / trials : 1.0;
         const auto net = step * scalar - main.work;
         if (net <= 0 || step * scalar_tail <= main.work) return;
@@ -2975,6 +3068,13 @@ struct Prices {
         for (unsigned j = map.outputs; j < map.streams.size(); ++j)
             loads += map.transfers(map.streams[j]) * map.streams[j].stride();
         const auto first = constants + map.folds.size() + std::max(loads, pressure()) + 1;
+        // Single-use literals can be fetched at their use. Bound the
+        // live working set separately and charge each reload below.
+        unsigned literals = 0;
+        if (!map.subscripts.empty())
+            for (const auto& r : map.recipes)
+                literals += r.kind == RecipeKind::Uniform && map.get(r.source).kind == K::ConstantFloating &&
+                            map.uses.uses(r.source).size() == 1;
         const auto extra = loads + map.folds.size();
         std::vector<Shape> shapes;
         for (const auto& w : target.vector_widths()) {
@@ -2996,12 +3096,15 @@ struct Prices {
             // cleanup. Bound both before querying registers and costs.
             if (vf > maximum - map.reserved_tail()) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
-            if (first > registers) continue;
-            const auto body = price_body(w.bits);
+            const auto reloads = first > registers ? static_cast<unsigned>(first - registers) : 0U;
+            if (reloads && reloads >= literals) continue;
+            auto body = price_body(w.bits);
+            if (body) body->work += reloads;
             if (!body && !map.records) continue;
             for (unsigned ic = 1; ic <= options.vector_interleave && ic <= (maximum - map.reserved_tail()) / vf; ++ic) {
+                if (!map.subscripts.empty() && ic > 1) break;
                 if (map.search() && ic > 1 && (map.replay() || ic > 4)) break;
-                const auto peak = first + (ic - 1) * (extra + map.search());
+                const auto peak = first - reloads + (ic - 1) * (extra + map.search());
                 if (peak > registers) break;
                 // Runtime rounding needs a power of two. A single
                 // constant group needs neither rounding nor a latch.
@@ -3417,7 +3520,9 @@ struct Emit {
             if (step.bits > r.from) {
                 const bool sign = step.op == LaneOp::SignExtendLow;
                 for (auto x : inputs) {
-                    if (step.bits == map.group_bits) {
+                    if (map.gathered(r.input)) {
+                        outputs.push_back(packed_op(body, type, step.op, x));
+                    } else if (step.bits == map.group_bits) {
                         outputs.push_back(b.cast(body, type, sign ? C::SignExtend : C::ZeroExtend, x));
                     } else {
                         outputs.push_back(packed_op(body, type, step.op, x));
@@ -3796,6 +3901,51 @@ struct Emit {
         return offset;
     }
 
+    // Load only the original scalar elements. Build vectors lane by
+    // lane so that one lane's address dies before computing the next.
+    void gather(BlockId body, EffectId& effect, ValueId pos, unsigned vf, Group& values) {
+        const auto iv = std::ranges::find(map.inductions, map.index, &Induction::phi);
+        std::unordered_map<std::uint32_t, ValueId> scalar;
+        for (unsigned i = 0; i < vf; ++i) {
+            const auto lane_id = b.constant(body, word, i);
+            for (auto id : map.subscripts) {
+                if (id == map.index) {
+                    const auto at = i ? b.binary(body, word, B::Add, pos, lane_id) : pos;
+                    scalar[id.value] = induction(*iv, body, at);
+                    continue;
+                }
+                auto v = map.get(id);
+                for (auto& x : v.operands)
+                    x = map.invariant(x) ? invariant(x) : scalar.at(x.value);
+                scalar[id.value] = b.append(body, std::move(v));
+            }
+            for (unsigned j = map.outputs; j < map.streams.size(); ++j) {
+                const auto& stream = map.streams[j];
+                if (!stream.subscript) continue;
+                const auto id = stream.access;
+                const auto width = stream.bytes * 8;
+                const auto element = map.real_width(id) ? real_lane(width) : integer_lane(width);
+                const auto address = indexed(body, bases[j], scalar.at(stream.subscript->value));
+                ManagedValue read;
+                read.kind = K::PointerLoad;
+                read.type = element;
+                read.operands = {b.cast(body, m.pointer_to(element), C::Reinterpret, address)};
+                read.location = map.get(id).location;
+                read.memory_alignment = stream.alignment;
+                const auto item = b.operation(body, std::move(read), effect);
+                auto& vector = values[map.key(id, width)];
+                ManagedValue pack;
+                pack.kind = i ? K::InsertElement : K::Splat;
+                // Fill the low lanes of a native register. Widen only
+                // those lanes, keeping the unused suffix unobservable.
+                pack.type = m.vector_of(element, vf * map.bits / width);
+                if (i) pack.operands = {vector, lane_id, item};
+                else pack.operands = {item};
+                vector = b.append(body, std::move(pack));
+            }
+        }
+    }
+
     enum class Stage { Main, Cleanup, Prefix, Sentinel };
     void stage(const Shape& s, Stage mode) {
         const bool cleanup = mode == Stage::Cleanup;
@@ -3839,7 +3989,8 @@ struct Emit {
         // the target can form pairs with writeback. The counter then only
         // ends the loop, and counts down to zero.
         const auto indexed_cost = map.target.target().cost_model.indexed_address;
-        const bool advance = !map.search() && !once && map.options.ivopts && indexed_cost && (s.ic > 1 ||
+        const bool advance = map.subscripts.empty() && !map.search() && !once &&
+            map.options.ivopts && indexed_cost && (s.ic > 1 ||
             indexed_cost(map.target, map.bits / 8, s.vf * map.bits / 8) ||
             std::ranges::any_of(s.layouts, &detail::Transpose::structure));
         // With one word stream use the address itself as the loop
@@ -3936,6 +4087,10 @@ struct Emit {
         };
         for (auto base : bases) {
             const auto& stream = map.streams[pointers.size()];
+            if (stream.subscript) {
+                pointers.push_back(base);
+                continue;
+            }
             const auto scaled = [&](BlockId block, ValueId at) {
                 if (stream.reverse) {
                     const auto length = map.trips ? b.constant(pre, word, *map.trips) : trips;
@@ -4003,8 +4158,10 @@ struct Emit {
                 return b.append(body, std::move(v));
             });
         };
+        if (!map.subscripts.empty()) gather(body, effect, pos, s.vf, groups.front());
         for (unsigned j = map.outputs; j < map.streams.size(); ++j) {
             const auto& stream = map.streams[j];
+            if (stream.subscript) continue;
             for (unsigned i = 0; i < s.ic; ++i) {
                 ManagedValue v;
                 v.kind = K::PointerLoad;
@@ -4670,6 +4827,11 @@ struct Emit {
             return;
         }
         resume_scalar(entry, consumed);
+        if (map.replaces_body(plan.main.step())) {
+            // Keep the header PHIs for live-out indices. There are no
+            // iterations left on the sole incoming path from outside.
+            f.blocks[header.value].terminator.value = b.constant(header, truth, 0);
+        }
     }
 };
 

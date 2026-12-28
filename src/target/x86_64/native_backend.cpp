@@ -7555,7 +7555,8 @@ private:
         if (insert) {
             const auto lane = std::get<machine::ImmediateOperand>(value_.operands[value_.operands.size() - 2]).value;
             const auto data = load_vector(value_.uses.back(), 1);
-            auto& access = form(Op::SimdMemoryInsertPs, {imm(lane << 4), r(data)}, r(reg));
+            const auto opcode = shape.floating ? Op::SimdMemoryInsertPs : Op::SimdMemoryInsertByte;
+            auto& access = form(opcode, {imm(shape.floating ? lane << 4 : lane), r(data)}, r(reg));
             access.may_load = true;
             append_address(access, view(base, 64), index, scale, displacement);
             store_vector(value_.defs.front(), reg);
@@ -18350,7 +18351,7 @@ private:
     // A splat of a scalar floating load broadcasts from memory, and a store
     // of a floating lane stores it from its vector: VBROADCASTSS, VMOVDDUP,
     // or VBROADCASTSD; VMOVSS, VMOVSD, VEXTRACTPS, or VMOVHPS. Only a
-    // VINSERTPS memory operand can delay the original read.
+    // VINSERTPS or VPINSRB memory operand can delay the original read.
     void fold_vector_lane_memory() {
         if (!options_.fold_memory_operands ||
             !subtarget_.has_feature(Feature::Avx)) {
@@ -18407,14 +18408,19 @@ private:
                 // there is no intervening write, trap or other effect.
                 if (instruction.opcode == Opcode::Vinsert && instruction.uses.size() == 2 &&
                     instruction.defs.size() == 1 && instruction.defs.front().mode.bits == 128 &&
-                    vector_shape(instruction).floating && vector_shape(instruction).element_bits == 32 &&
                     !instruction.patch && std::holds_alternative<machine::ImmediateOperand>(instruction.operands[1])) {
                     const auto scalar = instruction.uses.back();
                     const auto* load = defining(scalar);
-                    const bool pointer = load && load->opcode == Opcode::FpointerLoad;
-                    const bool indexed = load && load->opcode == Opcode::FindexedLoad;
+                    const auto shape = vector_shape(instruction);
+                    const bool byte = !shape.floating && shape.element_bits == 8 &&
+                        subtarget_.has_feature(Feature::Sse41);
+                    const bool single = shape.floating && shape.element_bits == 32;
+                    const bool pointer = load && ((single && load->opcode == Opcode::FpointerLoad) ||
+                                                   (byte && load->opcode == Opcode::PointerLoad));
+                    const bool indexed = load && ((single && load->opcode == Opcode::FindexedLoad) ||
+                                                   (byte && load->opcode == Opcode::IndexedLoad));
                     if ((pointer || indexed) && !load->has_side_effects && !load->is_volatile_access &&
-                        !load->patch && load->defs.size() == 1 && load->defs.front().mode.bits == 32 &&
+                        !load->patch && load->defs.size() == 1 && load->defs.front().mode.bits == shape.element_bits &&
                         std::none_of(load + 1, static_cast<const machine::Instruction*>(&instruction),
                             [](const auto& between) {
                                 return between.may_store || between.may_trap || between.has_side_effects ||
@@ -18427,7 +18433,7 @@ private:
                         instruction.uses.push_back(input);
                         instruction.operands = load->operands;
                         if (indexed && instruction.operands.size() < 3)
-                            instruction.operands.push_back(immediate_operand(4, 0, machine::i64));
+                            instruction.operands.push_back(immediate_operand(shape.element_bits / 8, 0, machine::i64));
                         if (instruction.operands.size() < (pointer ? 2U : 4U))
                             instruction.operands.push_back(immediate_operand(0, 0, machine::i64));
                         instruction.operands.push_back(register_operand(input));
@@ -34765,7 +34771,8 @@ private:
                 append(render_register(reg(3)));
             }
         } else if (layout == Layout::Address || layout == Layout::CompareAddress || layout == Layout::X87Address) {
-            const std::size_t at = value.opcode == O::SimdMemoryInsertPs ? 3 :
+            const bool insert = value.opcode == O::SimdMemoryInsertPs || value.opcode == O::SimdMemoryInsertByte;
+            const std::size_t at = insert ? 3 :
                 value.opcode == O::SimdMemoryExtractPs ||
                 value.opcode == O::SimdMaskStorePs || value.opcode == O::SimdMaskStorePd ? 2 : 1;
             const bool indexed = value.operands.size() == at + 4;
@@ -34789,7 +34796,7 @@ private:
             }
             if (layout == Layout::X87Address) {
                 append(std::move(address));
-            } else if (value.opcode == O::SimdMemoryInsertPs) {
+            } else if (insert) {
                 append(render(value.operands[0]));
                 append(std::move(address));
                 append(render_register(reg(1)));
