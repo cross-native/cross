@@ -653,6 +653,8 @@ cpu "armv6-m" {
     instruction "str" { latency = 2; }
     instruction "b" { latency = 3; }
     instruction "bx" { latency = 3; }
+    instruction "bl" { latency = 4; }
+    instruction "blx" { latency = 3; }
     instruction "mul" { latency = 1; }
 }
 cpu "cortex-m0" { architecture = "arm"; inherits = "armv6-m"; }
@@ -668,6 +670,8 @@ cpu "cortex-m0plus" {
     schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=2", "multiple-setup=1"];
     instruction "b" { latency = 2; }
     instruction "bx" { latency = 2; }
+    instruction "bl" { latency = 3; }
+    instruction "blx" { latency = 2; }
 }
 cpu "armv7-m" {
     architecture = "arm";
@@ -675,7 +679,9 @@ cpu "armv7-m" {
     features = ["v6-m", "mainline-m", "v7-m"];
     schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=2", "multiple-setup=1"];
     instruction "b" { latency = 2; }
+    instruction "bl" { latency = 2; }
     instruction "mla" { latency = 2; }
+    instruction "mls" { latency = 2; }
     instruction "umull" { latency = 5; }
     instruction "smull" { latency = 5; }
     instruction "umlal" { latency = 7; }

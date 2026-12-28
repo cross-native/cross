@@ -54,11 +54,13 @@ const SubtargetTable subtargets{
     {
 #define FACT(name, prereq, conflicts) {name, false, false, LIST prereq, LIST conflicts},
 #define ANY(name, description, choices) {name, false, true, {}, {}, {LIST choices}},
+#define VFP(name, description, prereq) {name, false, true, LIST prereq, {}, {}, {}, {"classic-vfp"}},
 #define UNIT(name, description, conflicts) {name, false, true, {"v7e-m", "vfpv3-d16"}, LIST conflicts},
 #define X(spelling, description, prerequisites, ...) {spelling, false, true, LIST prerequisites, {}, {}, {__VA_ARGS__}},
 #include "target/arm/features.def"
 #undef X
 #undef UNIT
+#undef VFP
 #undef ANY
 #undef FACT
     },
@@ -260,12 +262,14 @@ TargetInfo make_target() {
 #define FACT(...)
 #define ANY(spelling, description, ...) X(spelling, description, ())
 #define UNIT ANY
+#define VFP ANY
 #define X(spelling, description, prerequisites, ...) \
     result.options.push_back({"m." spelling, {}, OptionValueKind::Boolean, false, {}, 0, 0, \
                               OptionCategory::Target, false, OptionImplementation::Partial, description});
 #include "target/arm/features.def"
 #undef X
 #undef UNIT
+#undef VFP
 #undef ANY
 #undef FACT
     result.subtargets = &subtargets;

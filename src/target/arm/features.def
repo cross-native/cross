@@ -19,8 +19,11 @@ X("v7e-m", "ARMv7E-M DSP instructions", ("v7-m"))
 UNIT("fpv4-sp-d16", "single-precision FPv4", ("fpv5-d16", "fpv5-sp-d16"))
 UNIT("fpv5-sp-d16", "single-precision FPv5", ("fpv5-d16"))
 UNIT("fpv5-d16", "double-precision FPv5", ())
-X("vfpv2", "VFPv2 scalar floating point", ())
-X("vfpv3-d16", "VFPv3 with sixteen double registers", ("vfpv2"))
+// The M-profile units use the VFP register file and scalar forms.
+// Explicit VFPv2 or VFPv3 selection would also enable double arithmetic.
+FACT("classic-vfp", (), ("v6-m"))
+VFP("vfpv2", "VFPv2 scalar floating point", ())
+VFP("vfpv3-d16", "VFPv3 with sixteen double registers", ("vfpv2"))
 X("mp", "multiprocessing extension", ("v7-a"))
 X("sec", "security extensions", ("v6k"))
 X("virt", "virtualization extensions", ("v7-a", "sec"))

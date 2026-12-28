@@ -106,6 +106,8 @@ for option in ["-marm", "-ma32", "-munaligned-access", "-midiv"]:
     code(m0, "global u32 f() { return 0; }", option, fail=True)
 for option in ["-mno-idiv", "-mno-v7-m", "-mvfpv2", "-mfpv4-sp-d16"]:
     code(m3, "global u32 f() { return 0; }", option, fail=True)
+for option in ["-mvfpv2", "-mvfpv3-d16", "-mno-idiv"]:
+    code(m4, "global f64 f(f64 x) { return x+x; }", option, fail=True)
 for cpu in ("cortex-m0", "cortex-m0plus", "cortex-m0-small"):
     body = "global u64 product(u32 x,u32 y) { return (u64)x*y; }"
     text = code(m0, body, "-march=" + cpu)
