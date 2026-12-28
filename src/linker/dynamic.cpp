@@ -43,7 +43,7 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> Link::mips_tags() const {
             {0x70000001, 1},                                   // RLD_VERSION
             {0x70000005, 0},                                   // FLAGS
             {0x70000006, position_independent() ? 0 : 0x10000}, // BASE_ADDRESS
-            {0x7000000a, target_->local_got_entries()},        // LOCAL_GOTNO
+            {0x7000000a, std::max<std::size_t>(runtime_linkage() ? 2 : 0, target_->local_got_entries())},        // LOCAL_GOTNO
             {0x70000011, count},                               // SYMTABNO
             {0x70000013, 1}};                                  // GOTSYM
 }
@@ -177,6 +177,7 @@ void Link::write_dynamic_sections() {
         {0x6ffffef5, address_of(gnu_hash_)}, // DT_GNU_HASH
     };
     if (object_.machine == 8) {
+        std::erase_if(tags, [](const auto& tag) { return tag.first == dt_relcount; });
         const auto extra = mips_tags();
         tags.insert(tags.end(), extra.begin(), extra.end());
     }

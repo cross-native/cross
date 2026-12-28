@@ -60,9 +60,17 @@ _start: .long 0
     for mode in ("-pie", "-shared"):
         reject = None
         if arch == "mips":
-            # MIPS only supports static executables.
-            reject = ("position-independent executables are not supported" if mode == "-pie"
-                      else "dynamic linking requires")
+            run(linker, mode, *inputs, "-o", "pic")
+            # REL holds the addend in the section. Only the DSO leaves
+            # the weak reference for the loader to resolve.
+            assert expected in run(readelf, "-x", ".data", "pic")
+            records = run(readelf, "-Wr", "--dyn-syms", "pic")
+            if mode == "-pie":
+                assert "R_MIPS_" not in records, records
+            else:
+                assert records.count("R_MIPS_REL32 ") == 2, records
+                assert re.search(r"WEAK\s+DEFAULT\s+UND optional", records), records
+            continue
         elif kind == "R_X86_64_32":
             reject = "cannot bind dynamically"
         run(linker, mode, *inputs, "-o", "pic", reject=reject)

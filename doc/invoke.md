@@ -1311,7 +1311,7 @@ A single top-level image can define the file format.
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
 | ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
-| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 static PIE, Z64, PS-X EXE or PBP |
+| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 static PIE or shared library, Z64, PS-X EXE or PBP |
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
 Supply shared libraries explicitly. x86-64 ELF handles static address,
@@ -1358,7 +1358,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
-| `-shared`, `--shared` | Write an x86-64, ARM, AArch64 or PowerPC ELF shared library from PIC objects. |
+| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS o32 or PowerPC ELF shared library from PIC objects. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `nro`, `dol` or `rpx`. |
@@ -2058,7 +2058,7 @@ without an applicable export rule. A named node can list previously
 declared nodes as parents after its closing brace. An anonymous node
 controls visibility without assigning versions. A versioned import
 can request a specific version. The loader
-resolves callable imports through the PLT and resolves imported addresses
+resolves callable imports through the PLT or GOT and resolves imported addresses
 through the GOT or a dynamic relocation. In a non-PIE executable, a direct
 reference to a weak symbol that no object or retained library defines uses
 zero for its address. An absolute relocation keeps its addend and needs
@@ -2066,9 +2066,9 @@ no dynamic relocation. GOT and PLT slots still allow runtime lookup.
 Dynamic PIEs and shared libraries leave default-visible weak imports for
 the loader to resolve. Direct references to shared data
 in an executable can allocate a copy initialized by the loader. The
-linker passes initializer and finalizer arrays to the loader. For PIC
-objects it supports initial-exec, global-dynamic, local-dynamic,
-and descriptor TLS relocations. AArch64 uses the AAPCS64 PLT and supports
+linker passes initializer and finalizer arrays to the loader.
+The available [TLS models](#elf-thread-local-storage) depend on the
+architecture. AArch64 uses the AAPCS64 PLT and supports
 BTI landing pads when the input code advertises BTI. The default layout
 protects the GOT with
 `PT_GNU_RELRO` and leaves lazy PLT slots writable. With `-z now` it
@@ -2133,6 +2133,14 @@ For an o32 static PIE, compile with `-fPIE` and link with `-pie`.
 The startup code adds the load bias to `R_MIPS_REL32` words and to
 the local GOT entries counted by `DT_MIPS_LOCAL_GOTNO`. The GOT base
 is in `DT_PLTGOT`. TLS slots lie beyond that range.
+
+For dynamic executables and shared objects use o32 abicalls. The
+default interpreter is `/lib/ld.so.1`. Global GOT entries follow the
+local entries in dynamic symbol order. The loader resolves them at
+startup. Initial-exec TLS uses `R_MIPS_TLS_TPREL32`. The linker also
+handles module and offset pairs from `TLS_GD` and `TLS_LDM` inputs.
+All GOT references must fit one GOT. The linker diagnoses a signed
+16-bit offset that cannot reach its entry.
 
 `ld` applies `R_MIPS_16`, `_32`, `_64`, `_26`, `_HI16`, `_LO16`,
 `_GPREL16`, `_GPREL32`, `_LITERAL`, `_PC16`, `_PC32`, the Release 6

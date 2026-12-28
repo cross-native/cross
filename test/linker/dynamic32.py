@@ -6,9 +6,8 @@ import shutil
 import subprocess
 import sys
 
-cc, ld, arch, directory = sys.argv[1:]
-work = Path(directory)
-work.mkdir(exist_ok=True, parents=True)
+cc, ld, arch = sys.argv[1:]
+work = Path.cwd()
 readelf = shutil.which("readelf") or shutil.which("llvm-readelf")
 if not readelf:
     sys.exit(77)
@@ -34,7 +33,7 @@ variants = [["-target", "armv7-unknown-linux-gnueabihf", state] for state in ["-
 relocs = ["R_ARM_JUMP_SLOT", "R_ARM_GLOB_DAT", "R_ARM_TLS_DESC", "R_ARM_TLS_TPOFF32"]
 relative = "R_ARM_RELATIVE"
 loader = "ld-linux-armhf.so.3"
-if arch == "ppc":
+if arch == "powerpc":
     variants = [["-target", "powerpc-unknown-linux-gnu", "-mabi=sysv_ppc"]]
     relocs = ["R_PPC_JMP_SLOT", "R_PPC_GLOB_DAT", "PPC_GOT", "R_PPC_TPREL32"]
     relative = "R_PPC_RELATIVE"
@@ -43,6 +42,8 @@ if arch == "mips":
     variants = [["-target", cpu + "-unknown-linux-gnu", "-march=mips32r2", "-mabi=32"]
                 for cpu in ["mips", "mipsel"]]
     relative = "R_MIPS_REL32"
+    relocs = ["MIPS_LOCAL_GOTNO", "MIPS_GOTSYM", "R_MIPS_TLS_TPREL32"]
+    loader = "ld.so.1"
 for flags in variants:
     compile_unit("local", "-fPIE", """
 global i32 number = 42;
@@ -54,7 +55,6 @@ global i32 _start() { return *pointer; }
     assert "INTERP" not in image and relative in image
     if arch == "mips":
         assert "MIPS_LOCAL_GOTNO" in image and "MIPS_GOTSYM" in image
-        continue
     compile_unit("lib", "-fPIC", """
 global i32 data = 6;
 [[thread_local]] global i32 count = 2;

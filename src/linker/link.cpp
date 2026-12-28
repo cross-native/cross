@@ -1555,7 +1555,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             diagnostics_.command_error("cache maps require a static final link");
             return false;
         }
-        if (!supports_runtime_linking(object_.machine)) {
+        if (!supports_runtime_linking(object_.machine) || (object_.machine == 8 && object_.elf64)) {
             diagnostics_.command_error("dynamic linking is unsupported for this ELF target");
             return false;
         }

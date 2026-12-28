@@ -490,7 +490,7 @@ if(BUILD_TESTING)
     # Give each target a separate CTest filter, working directory and output prefix.
     function(cross_target_tests name script)
         cmake_parse_arguments(PARSE_ARGV 2 test "" "SKIP_RETURN_CODE"
-            "ARCHS;LABELS;MIPS_LABELS;X86_64_LABELS;AARCH64_LABELS;ARGS")
+            "ARCHS;LABELS;MIPS_LABELS;X86_64_LABELS;AARCH64_LABELS;ARM_LABELS;POWERPC_LABELS;ARGS")
         foreach(arch IN LISTS test_ARCHS)
             set(case "${name}_${arch}")
             set(dir "${CMAKE_CURRENT_BINARY_DIR}/${case}")
@@ -10295,26 +10295,19 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/ehabi")
     set_tests_properties(cross_arm_ehabi PROPERTIES SKIP_RETURN_CODE 77
         LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.unwind;feature.linker;check.compile")
-    add_test(NAME cross_mips_dynamic
-        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
-                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> mips "${CMAKE_CURRENT_BINARY_DIR}/mips/dynamic")
-    set_tests_properties(cross_mips_dynamic PROPERTIES SKIP_RETURN_CODE 77
-        LABELS "arch.mips;endian.big;endian.little;feature.linker;check.compile")
-    add_test(NAME cross_powerpc_dynamic
-        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
-                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> ppc "${CMAKE_CURRENT_BINARY_DIR}/powerpc/dynamic")
-    set_tests_properties(cross_powerpc_dynamic PROPERTIES SKIP_RETURN_CODE 77
-        LABELS "arch.powerpc;endian.big;feature.linker;feature.tls;check.compile")
-    add_test(NAME cross_arm_dynamic
-        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
-                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> arm "${CMAKE_CURRENT_BINARY_DIR}/arm/dynamic")
-    set_tests_properties(cross_arm_dynamic PROPERTIES SKIP_RETURN_CODE 77
-        LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.linker;feature.tls;check.compile")
+    cross_target_tests(cross_dynamic32 "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
+        ARCHS arm powerpc mips
+        LABELS feature.linker feature.pic feature.tls check.compile
+        ARM_LABELS isa.a32 isa.t32 endian.little
+        MIPS_LABELS endian.big endian.little
+        POWERPC_LABELS endian.big
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>)
     add_test(NAME cross_arm_pic
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/pic.py" $<TARGET_FILE:cross_cc>
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/pic")
     set_tests_properties(cross_arm_pic PROPERTIES SKIP_RETURN_CODE 77
-        LABELS "arch.arm;isa.a32;isa.t16;isa.t32;endian.little;feature.codegen;feature.tls;check.compile")
+        LABELS "arch.arm;isa.a32;isa.t16;isa.t32;endian.little;feature.codegen;feature.pic;feature.tls;check.compile")
     add_test(NAME cross_arm_models
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/models.py" $<TARGET_FILE:cross_cc>
                 "${CMAKE_CURRENT_BINARY_DIR}/arm/models")
