@@ -28,11 +28,36 @@ global u32 rotate_words(in u32 a, in u32 b, in u32 c, in u32 d, in u32 e) {
     return five_words(e, d, a, b, c) + b;
 }
 
+// Each handler supplies a new jump address and a different accumulator.
+[[noinline, runtime_only]]
+global u32 route_words(in u32 x, in u32 steps) {
+    static const label table[4] = {
+        route_words::done, route_words::add, route_words::sub, route_words::scale
+    };
+    goto table[steps & 3u32];
+add:
+    x += 17u32;
+    steps >>= 2u32;
+    goto table[steps & 3u32];
+sub:
+    x -= 3u32;
+    steps >>= 2u32;
+    goto table[steps & 3u32];
+scale:
+    x *= 5u32;
+    steps >>= 2u32;
+    goto table[steps & 3u32];
+done:
+    return x;
+}
+
 global i32 test_entry() {
     const struct dispatch iface = { mix_arguments };
     const struct dispatch_table table = { &iface };
     const struct work w = { &table };
     if (dispatch_words(&w, 5u32, 7u32) != 26u32) return 1;
     if (rotate_words(1u32, 2u32, 3u32, 4u32, 5u32) != 83u32) return 2;
+    // Low two bits first. Add, subtract, scale, done.
+    if (route_words(5u32, 57u32) != 95u32) return 3;
     return 0;
 }

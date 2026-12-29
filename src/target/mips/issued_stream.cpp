@@ -10,6 +10,7 @@
 #include <charconv>
 #include <cassert>
 #include <ranges>
+#include <unordered_map>
 
 namespace cross::mips::detail {
 
@@ -1943,6 +1944,53 @@ void FunctionPlanner::relax_function_branches(const machine::Function& function)
     relax_issued_branches(plan_.hazards, make, jump, [&] { return local_label(function); }, plan_.entry_alignment);
 }
 
+// After edge copies, a direct branch can reach a computed jump whose
+// only other word is an empty delay slot. Issue the jump at the branch
+// instead. The incoming slot still runs, but now after the register read.
+static void thread_computed_jumps(HazardPass& hazards, unsigned limit) {
+    auto code = hazards.records();
+    std::unordered_map<std::string_view, const IssuedInstruction*> jumps;
+    for (std::size_t i = 1; i + 1 < code.size(); ++i) {
+        const auto* word = std::get_if<IssuedInstruction>(&code[i]);
+        if (!word || word->opcode != InstructionCostId{Instruction::Jr} ||
+            word->targets.size() < 2 || word->encoding || word->effects.reads.count() != 1) continue;
+        const auto* slot = std::get_if<IssuedInstruction>(&code[i + 1]);
+        if (!slot || !slot->nop() || slot->encoding || !slot->effects.resources.empty()) continue;
+        for (auto j = i; j; --j) {
+            const auto* label = std::get_if<PlannedLabel>(&code[j - 1]);
+            if (!label) break;
+            jumps.emplace(label->name, word);
+        }
+    }
+    if (jumps.empty()) return;
+
+    // Each copy brings all possible destinations into hazard analysis.
+    // Bound the added edges linearly in the size of the original stream.
+    std::uint64_t budget = std::uint64_t{limit} * code.size();
+    bool changed = false;
+    for (std::size_t i = 0; i + 1 < code.size(); ++i) {
+        auto* word = std::get_if<IssuedInstruction>(&code[i]);
+        if (!word || (word->opcode != InstructionCostId{Instruction::B} &&
+                      word->opcode != InstructionCostId{Instruction::J}) ||
+            word->targets.size() != 1 || word->encoding) continue;
+        const auto found = jumps.find(word->targets.front());
+        if (found == jumps.end()) continue;
+        const auto& jump = *found->second;
+        const auto* slot = std::get_if<IssuedInstruction>(&code[i + 1]);
+        if (!slot || slot->width != 1 || (jump.effects.reads & slot->effects.writes).any() ||
+            jump.targets.size() > budget) continue;
+        budget -= jump.targets.size();
+        auto copy = jump;
+        copy.directive_offset = word->directive_offset;
+        copy.block = word->block;
+        copy.debug_mark = word->debug_mark;
+        *word = std::move(copy);
+        changed = true;
+    }
+    // In particular, the closer target read may need a load delay.
+    if (changed) hazards.rebuild(hazards.take_code());
+}
+
 void FunctionPlanner::build_issued_stream(const machine::Function& function,
                                     const BlockTransfers& layout) {
     const auto& entity = hir_.function(function.source);
@@ -2394,6 +2442,10 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     block_profile.emit(plan_.directives);
     if (plan_.probe_map) plan_.probe_map->emit(plan_.directives);
     plan_.active_signature.reset();
+    if (options_.thread_jumps && options_.thread_jumps_limit &&
+        options_.optimize_for == OptimizationGoal::Speed &&
+        !function.labels.empty() && !hir_.function(function.source).naked)
+        thread_computed_jumps(plan_.hazards, options_.thread_jumps_limit);
 }
 
 // Reports the frame homes that hold variables in all of the body: the
