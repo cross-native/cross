@@ -1615,6 +1615,9 @@ bool forward_images(ManagedFunction& f, hir::Module& m, const Subtarget& target,
         for (auto id : block.values) p.pos[id.value] = position++;
     }
     for (const auto& v : f.values) {
+        // An out or inout cell is a call operand without a SlotAddress use.
+        for (const auto& argument : v.call_arguments)
+            if (argument.cell) images[argument.cell->value].invalid = true;
         if (!v.slot) continue;
         const auto slot = v.slot->value;
         auto& image = images[slot];

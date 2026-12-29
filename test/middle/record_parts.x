@@ -146,6 +146,23 @@ struct long_row { u32 at[60]; };
     return row.at[1] * 100 + row.at[0];
 }
 
+struct sample { f32 weight; u64 count; };
+struct group { f32 tag; struct sample item; };
+static struct group input_group;
+
+[[noinline]] static void set_count(inout struct sample item, u32 n) {
+    item.count = n;
+}
+
+// The snapshot can supply the weight, but the call writes the count.
+[[noinline]] global u32 updated_count(u32 n) {
+    struct group data = input_group;
+    struct sample before;
+    $::memcpy(&before, &data.item, sizeof(struct sample));
+    set_count(data.item, n);
+    return (u32)before.weight + (u32)data.item.count;
+}
+
 global i32 test_entry() {
     if (first_from_second() != 5) return 1;
     if (exchange() != 0x00030002) return 2;
@@ -179,6 +196,7 @@ global i32 test_entry() {
     row.at[0] = 7;
     row.at[59] = 30;
     if (raised(&row) != 3507) return 14;
+    if (updated_count(19) != 19) return 15;
     return 0;
 }
 
