@@ -3207,8 +3207,12 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
         for (const auto* group : round)
             for (const auto id : group->redundant) merged[id] = nullptr;
     };
+    // A trial rebuilds the interference of the whole function. Bound them
+    // where hundreds of ranges overlap in one huge block.
+    auto trials = std::max<std::size_t>(8, (std::size_t{1} << 18) / (position + 1));
     for (const auto& round : rounds) {
         if (rounds.size() > 1 && std::ranges::none_of(round, possible)) continue;
+        if (!trials--) break;
         auto trial = function_;
         merge(trial, round);
         const auto problem = build_allocation_problem(trial, file_, policy_, spilled_, unspillable_);
