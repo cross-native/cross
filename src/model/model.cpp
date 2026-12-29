@@ -2167,8 +2167,8 @@ private:
             if (!known_properties(
                     block.properties,
                     {"match", "action", "bank", "min_bits", "max_bits",
-                     "unit_bits", "carrier_bits", "extension", "promotion",
-                     "max_elements", "element_kinds",
+                     "unit_bits", "short_unit_first", "carrier_bits", "extension", "promotion",
+                     "max_elements", "min_alignment", "element_kinds",
                      "cursor_alignment", "cursor_advance",
                      "argument_limit", "requires_unused_banks",
                      "stack_alignment", "stack_size", "stack_low_bytes",
@@ -2244,6 +2244,12 @@ private:
                     unsigned_property(block.properties, "max_elements")) {
                 rule.max_elements = *value;
             }
+            if (const auto value =
+                    unsigned_property(block.properties, "min_alignment")) {
+                rule.min_alignment = *value;
+            }
+            rule.short_unit_first =
+                bool_property(block.properties, "short_unit_first").value_or(false);
             if (const auto kinds =
                     list_property(block.properties, "element_kinds")) {
                 for (const auto& spelling : *kinds) {

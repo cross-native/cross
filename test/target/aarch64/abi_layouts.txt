@@ -196,7 +196,7 @@ aapcs64: (i64, i64, i64, i64, i64, i64, i64, {i64, i64}, i64) -> void
   7: sp+0[0:64] sp+8[64:128]
   8: sp+16
   stack: 32 bytes
-aapcs64: (i64, i64, i64, i64, i64, i64, i64, i64, {i64, i64, i64}) -> void
+aapcs64: (i64, i64, i64, i64, i64, i64, i64, i64, {i64, i64, i64}, {i64, i64, i64}, i64) -> void
   0: x0
   1: x1
   2: x2
@@ -206,6 +206,8 @@ aapcs64: (i64, i64, i64, i64, i64, i64, i64, i64, {i64, i64, i64}) -> void
   6: x6
   7: x7
   8: &sp+0
+  9: &sp+8
+  10: sp+16
   stack: 32 bytes
 aapcs64: (i32[3]) -> void
   0: x0[0:64] x1[64:96]

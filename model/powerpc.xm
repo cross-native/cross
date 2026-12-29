@@ -409,6 +409,7 @@ abi "eabi_ppc" {
         min_bits = 1;
         max_bits = 64;
         unit_bits = 32;
+        short_unit_first = true;
         applies_to = ["results"];
         before = "result-memory";
     }

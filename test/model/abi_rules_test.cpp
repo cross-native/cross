@@ -574,15 +574,16 @@ bool validate_shipped_abis() {
         return false;
     }
 
-    const std::array microsoft_split{i64, i64, i64, i128};
+    // As in C, a 128-bit integer travels by reference and returns in xmm0.
+    const std::array microsoft_integers{i64, i64, i64, i128};
     const auto microsoft_wide =
-        classify_call_arguments(*microsoft, microsoft_split);
+        classify_call_arguments(*microsoft, microsoft_integers);
+    const auto microsoft_wide_result = classify_return(*microsoft, i128);
     if (!microsoft_wide ||
+        !microsoft_wide.layout.arguments[3].indirect ||
         !register_is(microsoft_wide.layout.arguments[3], 0, "r9") ||
-        !stack_is(microsoft_wide.layout.arguments[3], 1, 32) ||
-        microsoft_wide.layout.argument_stack_base_size != 32 ||
-        microsoft_wide.layout.used_stack_size != 40 ||
-        microsoft_wide.layout.outgoing_area_size != 48) {
+        microsoft_wide.layout.outgoing_area_size != 32 ||
+        !microsoft_wide_result || !register_is(microsoft_wide_result, 0, "xmm0")) {
         return false;
     }
 

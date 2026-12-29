@@ -148,8 +148,8 @@ private:
            unnamed_arguments)
     RECORD(AbiRegisterBank, canonical_name, register_class, cursor, arguments, results, register_bits,
            backfill_units)
-    RECORD(AbiRule, canonical_name, matches, action, bank, min_bits, max_bits, unit_bits, carrier_bits,
-           extension, promotion, max_elements, element_kinds, cursor_alignment, cursor_alignment_value,
+    RECORD(AbiRule, canonical_name, matches, action, bank, min_bits, max_bits, unit_bits, short_unit_first, carrier_bits,
+           extension, promotion, max_elements, min_alignment, element_kinds, cursor_alignment, cursor_alignment_value,
            partial_before_stack, cursor_advance, argument_limit, requires_unused_banks, stack_alignment,
            stack_alignment_value, stack_size, stack_low_bytes, max_stack_alignment, merge_banks, merge_full_chunk_banks,
            padding_bank, member_banks, members, require_natural_alignment, require_result_bank_capacity,

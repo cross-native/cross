@@ -342,7 +342,7 @@ std::string aarch64_listing(const ModelRegistry& registry) {
     list.signature("aapcs64", {record({i64, i64, i64})}, record({i64, i64, i64}));
     list.signature("aapcs64", {i64}, record({i64, i64, i64}));
     list.signature("aapcs64", join({repeat(i64, 7), {record({i64, i64}), i64}}));
-    list.signature("aapcs64", join({repeat(i64, 8), {record({i64, i64, i64})}}));
+    list.signature("aapcs64", join({repeat(i64, 8), {record({i64, i64, i64}), record({i64, i64, i64}), i64}}));
     list.signature("aapcs64", {array(i32, 3)});
 
     list.note("Vectors: 64 and 128 bits in SIMD registers, others like records.");

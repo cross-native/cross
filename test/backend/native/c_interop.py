@@ -1,8 +1,8 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Pass vectors between Cross and C functions under the platform C ABIs.
+"""Pass vectors and records between Cross and C functions under the C ABIs.
 
-usage: vector_interop.py CC AS LD WORK ARCHITECTURE
+usage: c_interop.py CC AS LD WORK ARCHITECTURE
 """
 import shutil
 import subprocess
@@ -18,8 +18,12 @@ PAIRS = {"b8": ("u8", 8), "h4": ("i16", 8)}
 WORDS = {"w2": ("u32", 8), "f2": ("f32", 8)}
 QUADS = {"w4": ("u32", 16), "f4": ("f32", 16), "d2": ("f64", 16), "l2": ("i64", 16)}
 EVERY = {**SMALL, **PAIRS, **WORDS, **QUADS}
-# Records of vectors, and one that puts a 16-byte vector at an odd word.
-RECORDS = {"Quad": ("w4 v;", "w4"), "Row": ("f4 a; f4 b;", "f4"), "Two": ("f2 a; f2 b;", "f2"), "Tiny": ("b4 v;", "b4")}
+WIDE = {"q1": ("i128", 0)}
+# Fields, and the type above that the C compiler must share.
+RECORDS = {"Quad": ("w4 v;", "w4"), "Row": ("f4 a; f4 b;", "f4"), "Two": ("f2 a; f2 b;", "f2"), "Tiny": ("b4 v;", "b4"),
+           "Wide": ("q1 v; i64 w; i64 x;", "q1"), "Single": ("f32 v;", None), "Double": ("f64 v;", None),
+           "Long": ("i64 v;", None), "Pair": ("i32 a; f32 b;", None), "Five": ("u8 v[5];", None),
+           "Six": ("i16 a; i16 v[2];", None), "Large": ("i64 a; i32 b[4];", None)}
 
 MIPS = "-ffreestanding -mno-abicalls -fno-pic -G0"
 # ABI: options of Cross, start code, emulator, a C function attribute, and
@@ -28,20 +32,23 @@ START = {
     "x86_64": "call test_main\nmovl %eax,%edi\nmovl $60,%eax\nsyscall",
     "aarch64": "bl test_main\nmov x8,#93\nsvc #0",
     "arm": "bl test_main\nmov r7,#1\nsvc #0",
+    "powerpc": "stwu 1,-16(1)\nbl test_main\nli 0,1\nsc",
     "mips": ".set noreorder\naddiu $sp,$sp,-64\njal test_main\nnop\nmove $a0,$v0\nli $v0,4001\nsyscall",
     "mips64": ".set noreorder\ndaddiu $sp,$sp,-64\njal test_main\nnop\nmove $a0,$v0\nli $v0,5058\nsyscall",
 }
 CASES = {
     "x86_64": [
         ("sysv_abi", "-target x86_64-unknown-linux-gnu", "x86_64", [], "",
-         {"gcc": ("-ffreestanding -fno-pie", EVERY), "clang": ("-target x86_64-linux-gnu -ffreestanding", EVERY)}),
+         {"gcc": ("-ffreestanding -fno-pie", {**EVERY, **WIDE}),
+          "clang": ("-target x86_64-linux-gnu -ffreestanding", {**EVERY, **WIDE})}),
         ("ms_abi", "-target x86_64-unknown-linux-gnu", "x86_64", [], "__attribute__((ms_abi))",
-         {"gcc": ("-ffreestanding -fno-pie", EVERY), "clang": ("-target x86_64-linux-gnu -ffreestanding", QUADS)}),
+         {"gcc": ("-ffreestanding -fno-pie", {**EVERY, **WIDE}),
+          "clang": ("-target x86_64-linux-gnu -ffreestanding", {**QUADS, **WIDE})}),
     ],
     "aarch64": [
         ("aapcs64", "-target aarch64-unknown-linux-gnu", "aarch64", ["qemu-aarch64"], "",
-         {"aarch64-none-elf-gcc": ("-ffreestanding", EVERY),
-          "clang": ("-target aarch64-linux-gnu -ffreestanding", {**PAIRS, **WORDS, **QUADS})}),
+         {"aarch64-none-elf-gcc": ("-ffreestanding", {**EVERY, **WIDE}),
+          "clang": ("-target aarch64-linux-gnu -ffreestanding", {**PAIRS, **WORDS, **QUADS, **WIDE})}),
     ],
     "arm": [
         ("aapcs", "-target armv7-none-eabi", "arm", ["qemu-arm", "-cpu", "cortex-a9"], "",
@@ -57,10 +64,18 @@ CASES = {
           "clang": ("-target mips-linux-gnu -march=mips32r2 " + MIPS, EVERY)}),
         ("n64", "-target mips64-unknown-linux-gnu -march=mips64r2", "mips64",
          ["qemu-mips64", "-cpu", "MIPS64R2-generic"], "",
-         {"mips64-elf-gcc": ("-mabi=64 -march=mips64r2 " + MIPS, EVERY),
+         {"mips64-elf-gcc": ("-mabi=64 -march=mips64r2 " + MIPS, {**EVERY, **WIDE}),
           "clang": ("-target mips64-linux-gnu -march=mips64r2 " + MIPS, {**PAIRS, **WORDS, **QUADS})}),
         ("eabi32", "-target mips-unknown-elf -march=mips32r2", "mips", ["qemu-mips", "-cpu", "24Kf"], "",
          {"mips64-elf-gcc": ("-mabi=eabi -mgp32 -march=mips32r2 -mfp32 " + MIPS, EVERY)}),
+    ],
+    # Both PowerPC ABIs leave vectors without a convention.
+    "powerpc": [
+        ("sysv_ppc", "-target powerpc-unknown-linux-gnu", "powerpc", ["qemu-ppc"], "",
+         {"powerpc-eabi-gcc": ("-mcall-sysv -mno-eabi -msdata=none -maix-struct-return -ffreestanding", {}),
+          "clang": ("-target powerpc-linux-gnu -ffreestanding", {})}),
+        ("eabi_ppc", "-target powerpc-none-eabi", "powerpc", ["qemu-ppc"], "",
+         {"powerpc-eabi-gcc": ("-meabi -msdata=none -ffreestanding", {})}),
     ],
 }
 
@@ -97,9 +112,12 @@ def source(types, language, attribute):
     vector = "[[vector_size({})]]" if language == "x" else "__attribute__((vector_size({})))"
     head = "" if language == "x" else (
         "typedef unsigned char u8; typedef short i16; typedef int i32; typedef unsigned u32;\n"
-        "typedef long long i64; typedef float f32; typedef double f64;\n")
-    head += "".join(f"typedef {element} {name} {vector.format(size)};\n" for name, (element, size) in types.items())
-    records = {name: fields for name, (fields, member) in RECORDS.items() if member in types}
+        "typedef long long i64; typedef float f32; typedef double f64;\n"
+        "void *memcpy(void *to, const void *from, __SIZE_TYPE__ n) {\n    volatile u8 *d = to; const volatile u8 *s = from;\n"
+        "    while (n--) *d++ = *s++;\n    return to;\n}\n")
+    if language == "c" and "q1" in types: head += "typedef __int128 i128;\n"
+    head += "".join(f"typedef {element} {name} {vector.format(size) if size else ''};\n" for name, (element, size) in types.items())
+    records = {name: fields for name, (fields, member) in RECORDS.items() if member is None or member in types}
     head += "".join(f"struct {name} {{ {fields} }};\n" for name, fields in records.items())
     head += """static u8 pattern(u32 at, u32 kind) { return (u8)(0x30 + ((kind * 7 + at * 3) & 31)); }
 static void fill(void *p, u32 size, u32 kind) {

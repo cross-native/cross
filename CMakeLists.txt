@@ -576,9 +576,9 @@ if(BUILD_TESTING)
         endif()
     endfunction()
     if(Python3_Interpreter_FOUND)
-        cross_target_tests(cross_vector_interop "${CMAKE_SOURCE_DIR}/test/backend/native/vector_interop.py"
-            ARCHS x86_64 aarch64 arm mips
-            LABELS feature.abi feature.vector feature.interop backend.native check.runtime opt.O0 opt.O2
+        cross_target_tests(cross_c_interop "${CMAKE_SOURCE_DIR}/test/backend/native/c_interop.py"
+            ARCHS x86_64 aarch64 arm mips powerpc
+            LABELS feature.abi feature.vector feature.records feature.interop backend.native check.runtime opt.O0 opt.O2
             SKIP_RETURN_CODE 77
             MIPS_LABELS profile.o32 profile.n64 profile.eabi32
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> out)

@@ -843,6 +843,9 @@ to 32 bits by its type, as GCC and Clang pass it; Cross callees, like
 Clang-compiled ones, rely on it. The bits above a narrower result, and above
 any narrower integer under `ms_abi`, are unspecified.
 
+`ms_abi` passes an `i128` or `u128` argument by reference and returns one in
+`xmm0`, as GCC and Clang do.
+
 `sysv_abi` passes a vector of eight or more bytes in one SIMD register if
 the CPU has one of its size, and a narrower one like an integer. `ms_abi`
 passes a vector of up to eight bytes like an integer and a wider one by
@@ -902,7 +905,6 @@ pass directly to a C function taking `va_list`.
 - `sysv_abi` points to a `__va_list_tag` with `gp_offset`, `fp_offset`,
   `overflow_arg_area` and `reg_save_area`. Reads update this record.
 - `ms_abi` points to the next argument slot. Reads advance the pointer.
-  An unnamed `i128` or `u128` travels indirectly in one pointer slot.
 - Cross `x` uses its own record with offsets into the saved register banks.
 
 ### x86-64 floating point
@@ -1216,8 +1218,10 @@ from `f32` and `f64` use integer instructions.
 also requires natural alignment and enough integer and floating result
 registers. Other records use a hidden result pointer.
 
-`eabi32` passes a record or array larger than four bytes by reference.
-The callee copies named arguments, so the caller can pass the original
+`eabi32` passes a record or array larger than four bytes by reference,
+except that a record of eight bytes with 8-byte alignment travels like an
+`i64`. A structure whose only field is an `f32` or `f64` travels like that
+field. The callee copies named arguments, so the caller can pass the original
 address. Single-precision FPUs with odd single registers, including
 Allegrex, pass `f32` in consecutive registers from `f12`. Other FPUs
 use even registers, as in GCC.

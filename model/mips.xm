@@ -1264,6 +1264,61 @@ abi "eabi32" {
         applies_to = ["results"];
     }
 
+    # As in GCC, a structure around one floating value travels like that value,
+    # and a record of eight bytes with their alignment like an i64.
+    rule "floating32-member" {
+        match = ["structure"];
+        action = "flatten";
+        min_bits = 32;
+        max_bits = 32;
+        max_elements = 1;
+        uniform_members = true;
+        max_members = 1;
+        member_banks = ["floating32"];
+        requires_features = ["hard-float", "single-float", "odd-spreg"];
+    }
+
+    rule "floating32-member-pair" {
+        match = ["structure"];
+        action = "flatten";
+        min_bits = 32;
+        max_bits = 32;
+        max_elements = 1;
+        uniform_members = true;
+        max_members = 1;
+        member_banks = ["floating32"];
+        cursor_alignment = 2;
+        cursor_advance = 2;
+        requires_features = ["hard-float"];
+    }
+
+    rule "floating64-member" {
+        match = ["structure"];
+        action = "flatten";
+        min_bits = 64;
+        max_bits = 64;
+        max_elements = 1;
+        uniform_members = true;
+        max_members = 1;
+        member_banks = ["floating64"];
+        cursor_alignment = 2;
+        cursor_advance = 2;
+        requires_features = ["hard-float"];
+    }
+
+    rule "doubleword-record-argument" {
+        match = ["aggregate"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 64;
+        max_bits = 64;
+        min_alignment = 8;
+        unit_bits = 32;
+        cursor_alignment = 2;
+        stack_alignment = 8;
+        applies_to = ["arguments"];
+    }
+
     # As GCC passes it, an integer vector of eight bytes travels like an
     # integer; other vectors travel like records of their size.
     rule "vector-pair-argument" {
@@ -1317,6 +1372,7 @@ abi "eabi32" {
         min_bits = 1;
         max_bits = 64;
         unit_bits = 32;
+        short_unit_first = true;
         applies_to = ["results"];
     }
 

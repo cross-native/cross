@@ -196,10 +196,15 @@ struct AbiRule {
     unsigned min_bits{};
     unsigned max_bits{};
     unsigned unit_bits{};
+    // On a big-endian target a value that does not fill its units leaves the
+    // first one short, not the last: the registers hold it like an integer.
+    bool short_unit_first{};
     unsigned carrier_bits{};
     AbiExtensionKind extension{AbiExtensionKind::None};
     AbiPromotionKind promotion{AbiPromotionKind::None};
     unsigned max_elements{~0U};
+    // The smallest alignment, in bytes, of a value that the rule places.
+    unsigned min_alignment{};
     // Kinds of an array's elements or a vector's lanes; empty admits all.
     std::vector<AbiValueKind> element_kinds;
     // Register cursors are counted in model-defined slots rather than bytes.

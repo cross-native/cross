@@ -139,6 +139,37 @@ bool naturally_aligned(const AbiValue& value, std::uint32_t base = 0, unsigned d
     return true;
 }
 
+std::size_t value_bytes(const AbiValue& value, const AbiEntry& abi) {
+    if (value.transport == ValueTransport::ByReference) {
+        return (abi.address_bits + 7U) / 8U;
+    }
+    if (value.mode.kind == ScalarKind::Zero) return 0;
+    return std::max<std::size_t>(1, (value.mode.bits + 7U) / 8U);
+}
+
+std::size_t value_alignment(const AbiValue& value,
+                            const AbiEntry& abi) {
+    // By-reference Cross parameters transport an address, not the referent's
+    // object representation.  A highly aligned record must therefore not
+    // over-align a spilled pointer channel.
+    if (value.transport == ValueTransport::ByReference) {
+        const auto bytes = (abi.address_bits + 7U) / 8U;
+        return std::max<std::size_t>(
+            1, std::min<std::size_t>(bytes, abi.stack_alignment));
+    }
+    if (value.alignment_bits != 0) {
+        return std::max<std::size_t>(
+            1, (value.alignment_bits + 7U) / 8U);
+    }
+    const auto bytes = value_bytes(value, abi);
+    const auto natural =
+        bytes >= 16 ? 16U : bytes >= 8 ? 8U : bytes >= 4 ? 4U
+                                                : bytes >= 2 ? 2U : 1U;
+    return std::max<std::size_t>(
+        std::min<std::size_t>(natural, abi.stack_alignment),
+        std::min<std::size_t>(bytes, abi.stack_slot_bytes));
+}
+
 bool rule_matches(const AbiEntry& abi, const AbiRule& rule,
                   const AbiValue& value, RuleUse use,
                   AbiFeatureSet features,
@@ -197,6 +228,7 @@ bool rule_matches(const AbiEntry& abi, const AbiRule& rule,
         (rule.max_bits != 0 && bits > rule.max_bits)) {
         return false;
     }
+    if (rule.min_alignment != 0 && value_alignment(value, abi) < rule.min_alignment) return false;
     const bool repeats = kind == AbiValueKind::Array || kind == AbiValueKind::Vector;
     if ((repeats && value.element_count > rule.max_elements) ||
         (kind == AbiValueKind::Aggregate &&
@@ -231,37 +263,6 @@ bool checked_add(std::size_t left, std::size_t right,
     }
     result = left + right;
     return true;
-}
-
-std::size_t value_bytes(const AbiValue& value, const AbiEntry& abi) {
-    if (value.transport == ValueTransport::ByReference) {
-        return (abi.address_bits + 7U) / 8U;
-    }
-    if (value.mode.kind == ScalarKind::Zero) return 0;
-    return std::max<std::size_t>(1, (value.mode.bits + 7U) / 8U);
-}
-
-std::size_t value_alignment(const AbiValue& value,
-                            const AbiEntry& abi) {
-    // By-reference Cross parameters transport an address, not the referent's
-    // object representation.  A highly aligned record must therefore not
-    // over-align a spilled pointer channel.
-    if (value.transport == ValueTransport::ByReference) {
-        const auto bytes = (abi.address_bits + 7U) / 8U;
-        return std::max<std::size_t>(
-            1, std::min<std::size_t>(bytes, abi.stack_alignment));
-    }
-    if (value.alignment_bits != 0) {
-        return std::max<std::size_t>(
-            1, (value.alignment_bits + 7U) / 8U);
-    }
-    const auto bytes = value_bytes(value, abi);
-    const auto natural =
-        bytes >= 16 ? 16U : bytes >= 8 ? 8U : bytes >= 4 ? 4U
-                                                : bytes >= 2 ? 2U : 1U;
-    return std::max<std::size_t>(
-        std::min<std::size_t>(natural, abi.stack_alignment),
-        std::min<std::size_t>(bytes, abi.stack_slot_bytes));
 }
 
 std::uint32_t element_offset(const AbiValue& value,
@@ -348,11 +349,13 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
         if (!bank || unit_bits == 0 || effective_bits == 0) {
             return std::nullopt;
         }
+        std::uint32_t unit = rule->short_unit_first && value.byte_order == ByteOrder::Big &&
+                                     effective_bits % unit_bits
+                                 ? effective_bits % unit_bits : unit_bits;
         for (std::uint32_t offset = 0; offset < effective_bits;
-             offset += unit_bits) {
+             offset += std::exchange(unit, unit_bits)) {
             const auto bits = static_cast<std::uint16_t>(
-                std::min<std::uint32_t>(
-                    unit_bits, effective_bits - offset));
+                std::min<std::uint32_t>(unit, effective_bits - offset));
             // Only the top piece holds the value's sign.
             const bool top = offset + bits >= effective_bits;
             result.pieces.push_back(
@@ -638,10 +641,9 @@ unsigned stack_object_alignment(const AbiEntry& abi, const ArgumentAssignment& a
     return alignment;
 }
 
-// A va_list advances over the address slot for an indirect argument.
-// The separate argument copy has the size and alignment of the referent.
-const AbiValue& variadic_stack_value(const AbiValue& value,
-                                     const LoweredValue& lowered) {
+// What the stack area holds of an argument: the address of an indirect one,
+// whose copy has the size and alignment of the value.
+const AbiValue& stacked_value(const AbiValue& value, const LoweredValue& lowered) {
     static const AbiValue address{ScalarMode::pointer(), ValueTransport::ByReference};
     return lowered.indirect && lowered.pieces.size() == 1 ? address : value;
 }
@@ -1186,11 +1188,8 @@ SignatureClassificationResult classify_signature_values(
                 auto& work = argument_work[index];
                 auto& assignment = layout.call.arguments[index];
                 if (work.whole_stack) {
-                    const auto& value = arguments[index];
-                    const auto& slot = fixed_argument_count && index >= *fixed_argument_count
-                        ? variadic_stack_value(value, work.lowered) : value;
                     if (!allocate_stack_value(
-                            abi, slot, work.lowered, stack, assignment)) {
+                            abi, stacked_value(arguments[index], work.lowered), work.lowered, stack, assignment)) {
                         return signature_fail(
                             std::move(layout),
                             ClassificationError::SizeOverflow, index,
@@ -1516,7 +1515,7 @@ std::optional<VariadicArgument> classify_variadic_read(
     result.failure = failure_policy(abi, *lowered, true);
     result.cursor_alignment = lowered->cursor_alignment;
     result.indirect = lowered->indirect;
-    const auto& transport = variadic_stack_value(value, *lowered);
+    const auto& transport = stacked_value(value, *lowered);
     const auto bytes = value_bytes(transport, abi);
     const bool low = value.byte_order == ByteOrder::Big &&
         (result.indirect || lowered->rule->stack_low_bytes ||

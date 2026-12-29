@@ -1064,23 +1064,33 @@ abi "ms_abi" {
         action = "ignore";
     }
 
-    # As in C, an unnamed 128-bit integer takes one pointer slot.
-    rule "variadic-wide-integer" {
+    # As GCC and Clang pass them: a 128-bit integer argument by reference and
+    # a result in xmm0.
+    rule "wide-integer-argument" {
         match = ["integer"];
         action = "indirect";
         bank = "integer";
-        min_bits = 128;
+        min_bits = 65;
         max_bits = 128;
-        applies_to = ["variadic_arguments"];
+        applies_to = ["arguments"];
+    }
+
+    rule "wide-integer-result" {
+        match = ["integer"];
+        action = "coerce";
+        bank = "floating";
+        min_bits = 65;
+        max_bits = 128;
+        unit_bits = 128;
+        applies_to = ["results"];
     }
 
     rule "integer" {
         match = ["integer", "pointer"];
-        action = "split";
+        action = "direct";
         bank = "integer";
         min_bits = 1;
-        max_bits = 128;
-        unit_bits = 64;
+        max_bits = 64;
         carrier_bits = 8;
     }
 

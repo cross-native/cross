@@ -643,11 +643,13 @@ A `rule` block places values:
 | `max_bits` | integer | `0` (no limit) | no |
 | `max_elements` | integer | no limit | no |
 | `element_kinds` | list | all | no |
+| `min_alignment` | integer | `0` | no |
 | `argument_limit` | integer | `0` (no limit) | no |
 | `requires_unused_banks` | list | `[]` | no |
 | `requires_features` | list | `[]` | no |
 | `forbids_features` | list | `[]` | no |
 | `unit_bits` | integer | see below | no |
+| `short_unit_first` | boolean | `false` | no |
 | `carrier_bits` | integer | `0` | no |
 | `extension` | text | `"none"` | no |
 | `promotion` | text | `"none"` | no |
@@ -695,6 +697,9 @@ The filters are:
   `"array"` value or the lanes of a `"vector"` may have; it does not filter
   other kinds. The shipped `o32` entry returns a vector of at most 16 bytes in
   registers when its lanes are integers and in memory otherwise, as GCC does;
+- `min_alignment`: the smallest alignment of the value, in bytes. The shipped
+  `eabi32` entry passes a record of eight bytes by value only if it is
+  aligned to eight;
 - `members`: `"only"` limits the rule to the fields and elements that a
   `"flatten"` rule places, `"none"` to whole values, and the default
   `"any"` matches both;
@@ -739,6 +744,12 @@ takes the first position of its bank's cursor, so it moves the arguments of
 every bank that shares that cursor. The caller's memory for a result holds
 nothing else that the callee can reach, and has the alignment of the
 result's type.
+
+A `"split"` or `"coerce"` value whose size is not a multiple of `unit_bits`
+leaves its last unit short. With `short_unit_first = true`, it leaves the
+first unit short on a big-endian target, so the registers hold the value
+like one integer, as GCC returns records of five to seven bytes under the
+MIPS and PowerPC embedded ABIs.
 
 `copy`, on an `"indirect"` rule that applies only to arguments, says who
 copies the value. With `"caller"`, the caller passes the address of a copy
@@ -815,11 +826,11 @@ override the alignment and the minimum size of a value that the rule places
 on the stack. A value whose rule uses `"partial"` and that finds no register
 starts at the next slot unless the rule states an alignment; there `"value"`
 stands for the value's own, at most the entry's `stack_alignment`, as for the
-16-byte-aligned structures of the shipped `n64` entry. For an unnamed argument passed through one indirect pointer,
-the pointer determines the slot size and alignment. The argument copy has
-its own storage. `max_stack_alignment`, a power of two in bytes, caps that
-alignment, as AAPCS64 starts an argument aligned above 16 bytes at a
-16-byte boundary. The outgoing argument area is aligned to the largest of the
+16-byte-aligned structures of the shipped `n64` entry. For an argument passed
+through one indirect pointer, the pointer determines the slot size and
+alignment. The argument copy has its own storage. `max_stack_alignment`, a
+power of two in bytes, caps that alignment, as AAPCS64 starts an argument
+aligned above 16 bytes at a 16-byte boundary. The outgoing argument area is aligned to the largest of the
 entry's `stack_alignment` and the alignments of the values on the stack,
 and its size is rounded up to that alignment.
 
