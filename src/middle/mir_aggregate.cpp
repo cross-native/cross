@@ -1414,9 +1414,13 @@ private:
                     return local(dest) && scalar_reads[dest->address.id];
                 });
             // Two words stored separately cannot forward to a wider read.
-            // Split the copy where integer operations can use spills directly.
+            // Split where integer operations can read spills, and in
+            // dispatchers where scalar_copy above excludes the whole
+            // function. Two word-sized members then keep their own units
+            // across handler entries and partial updates.
             const bool pair = options_.optimize_for == OptimizationGoal::Speed &&
-                target_.cost_model.integer_spill_operand && word_pair(value.type);
+                (target_.cost_model.integer_spill_operand || !function_.labels.empty()) &&
+                word_pair(value.type);
             if (pair)
                 copy.units = plan_memory_units(size, load_alignment, store_alignment, subtarget_, options_,
                                               MemoryUnitUse::ScalarTransfer);

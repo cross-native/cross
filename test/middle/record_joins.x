@@ -117,7 +117,27 @@ struct quad { f32 a, b, c, d; };
     return weighted(x, x);
 }
 
+struct words { u64 lo, hi; };
+
+[[noinline, runtime_only]]
+global u64 update_words(struct words *dest, const struct words *source, u32 which) {
+    static const label route[2] = {low, high};
+    struct words v = *source;
+    goto route[which & 1];
+low:
+    v.lo += 1;
+    goto done;
+high:
+    v.hi += 2;
+done:
+    *dest = v;
+    return v.lo ^ v.hi;
+}
+
 global i32 test_entry() {
+    struct words input = { 6, 11 }, result;
+    if (update_words(&result, &input, 0) != 12 || result.lo != 7 || result.hi != 11) return 15;
+    if (update_words(&result, &result, 1) != 10 || result.lo != 7 || result.hi != 13) return 16;
     if (relay($::runtime(1.0f32)) != 136) return 13;
     if (update_lane($::runtime(1.0f32)) != 25) return 14;
     if (choose_fixed(0).x[1] != 37 || choose_fixed(8).x[2] != 37) return 12;

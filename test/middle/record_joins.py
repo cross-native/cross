@@ -18,6 +18,10 @@ for name in (["combine"] if arch == "powerpc" else ["combine", "moment", "sum_po
     body = re.search(rf"^{name}:\n(.*?)^\.(?:end|size) {name}\b", text, re.M | re.S)[1]
     assert not re.search(stack, body, re.M), (name, body)
 
+if arch == "aarch64":
+    update = re.search(r"^update_words:\n(.*?)^\.size update_words\b", text, re.M | re.S)[1]
+    assert not re.search(stack, update, re.M), "dispatch spilled a two-word copy"
+
 if arch == "x86_64":
     sysv = subprocess.check_output([cc, *flags, "-mabi=sysv_abi", "-O2", "-S", source, "-o", "-"], text=True)
     relay = re.search(r"^relay:\n(.*?)^\.size relay\b", sysv, re.M | re.S)[1]
