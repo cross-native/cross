@@ -2122,7 +2122,12 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         }
     });
     if (function.frame.program) {
-        for (const auto& word : function.frame.program->before_prologue) issue_target(function, word);
+        for (const auto& word : function.frame.program->before_prologue) {
+            if (word.opcode == Opcode::LateLabel)
+                code_label(std::get<machine::SymbolOperand>(word.operands.front()).name, true);
+            else
+                issue_target(function, word);
+        }
     }
     if (function.frame.program && !function.frame.prologue_block) {
         if (plan_.pinned_frame) {

@@ -5087,6 +5087,8 @@ if(BUILD_TESTING)
     foreach(abicalls_case
             "pic|-fPIC|-mabicalls|"
             "pic_O0|-O0 -fPIC|-mabicalls|"
+            "pic_Os|-Os -fPIC -fcheck-machine-writes|-mabicalls|"
+            "pic_Oz_ld|-Oz -fPIC -fcheck-machine-writes|-mabicalls|$<TARGET_FILE:cross_ld>"
             "x32|-mabi=x32 -fPIC|-mabicalls|"
             "pie_ld|-fpie|-mabicalls|$<TARGET_FILE:cross_ld>"
             "no_shared|-mabicalls -mno-shared|-mabicalls -mno-shared|"
@@ -5111,8 +5113,8 @@ if(BUILD_TESTING)
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-abicalls-runtime-${abicalls_name}
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
         set(abicalls_level O2)
-        if(abicalls_flags MATCHES "-O0")
-            set(abicalls_level O0)
+        if(abicalls_flags MATCHES "-(O[0sz])")
+            set(abicalls_level "${CMAKE_MATCH_1}")
         endif()
         set_tests_properties(cross_mips_abicalls_runtime_${abicalls_name} PROPERTIES
             LABELS "check.runtime;arch.mips;endian.big;endian.little;backend.native;feature.pic;feature.tls;feature.linker;opt.${abicalls_level}")

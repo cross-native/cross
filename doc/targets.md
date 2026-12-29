@@ -1395,7 +1395,7 @@ and carries must have no other uses.
 `-mabicalls` code is SVR4 abicalls code, as GCC produces it for MIPS
 GNU/Linux, and its objects carry the `pic` and `cpic` header flags.
 `-fpic`, `-fPIC`, `-fpie`, and `-fPIE` select it unless `-mno-abicalls` is
-given, which is then an error. Every call goes through `$t9`, which holds the
+given, which is then an error. Calls normally go through `$t9`, which holds the
 callee's address on entry: the GOT gives it through `%call16`, or for a
 function of local binding through its page entry. A function that reaches the
 GOT computes `$gp` from `$t9` on entry, through `_gp_disp` in `o32` and
@@ -1413,6 +1413,15 @@ it in `call_clobbers` or, in `-mabicalls` code, in `pic_call_clobbers`
 ([models.md](models.md#entry-properties)). `o32` lists it in
 `pic_call_clobbers`, so callers keep their `$gp` in the frame and reload it
 after a call.
+
+At `-Os` and `-Oz` with 32-bit addresses, `-fprivate-abi` and `-fipa-ra`,
+a private function reached only by direct calls through the same GOT can
+use the incoming `$gp`. Within branch range in the same text section,
+a call to such a function can use `bal` and a tail call can use `b`.
+The caller can omit the reload when every path through the callee
+preserves or restores the GOT base. External calls keep the ordinary
+entry convention.
+
 `n64` preserves `$gp`. A function with a free `$t9` can hold the GOT pointer
 there if its calls neither need the pointer nor precede a use of it. A
 function that uses `$gp` saves the caller's value. The `x32` and `x64` ABIs

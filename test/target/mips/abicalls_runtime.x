@@ -97,7 +97,18 @@ global volatile u32 pic_loop_cell = 19u32;
     return values[i];
 }
 
+[[noinline]] static u32 read_cell(u32 x) {
+    return pic_loop_cell + x;
+}
+
+[[noinline]] static u32 call_pair(u32 x) {
+    u32 a = read_cell(x);
+    u32 b = scramble_gp(x);
+    return read_cell(b) + a;
+}
+
 global u32 runtime_check(u32 round) {
+    if (call_pair(round) != 38u32 + round * 2u32) return 0u32;
     u32 ok = 1u32;
     if (pic_table(round) != (round == 0 ? 37u32 : round == 1 ? 11u32 : 83u32)) ok = 0u32;
     hidden_table[round] = round + 1u32;

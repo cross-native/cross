@@ -181,7 +181,7 @@ machine::Instruction FunctionPlanner::control_word(
             word.operands.emplace_back(machine::RegisterOperand{reg});
     };
     const bool link = opcode == Opcode::LateJal || opcode == Opcode::LateJalPic0 ||
-                      opcode == Opcode::LateJalr;
+                      opcode == Opcode::LateJalr || opcode == Opcode::LateBal;
     if (!link) for (const auto reg : word.defs) operand(reg);
     const auto address = field &&
         (std::holds_alternative<machine::FrameAddressOperand>(*field) ||
@@ -192,7 +192,7 @@ machine::Instruction FunctionPlanner::control_word(
 }
 
 bool FunctionPlanner::selected_call_transfer(Opcode opcode) {
-    return opcode >= Opcode::LateJal && opcode <= Opcode::LateJr;
+    return opcode == Opcode::LateB || (opcode >= Opcode::LateJal && opcode <= Opcode::LateJr);
 }
 
 machine::Register FunctionPlanner::control_register(std::string_view name) const {

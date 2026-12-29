@@ -242,6 +242,46 @@ file(READ "${OUTPUT}/n64-model.s" assembly)
 expect(n64-model "${assembly}" "\tjalr\t\\$25\n[^\n]*\n\tld\t\\$[0-9]+,%got_disp\\(value\\)"
        "\tld\t\\$28,[0-9]+\\(\\$29\\)\n\tjr\t\\$31\n")
 
+# A short call passes the GOT base directly. An ordinary external
+# call between two such calls still requires a reload.
+file(WRITE "${OUTPUT}/local.x" [=[// SPDX-License-Identifier: GPL-3.0-or-later
+global volatile u32 cell;
+u32 external(u32 x);
+[[noinline]] static u32 read_cell(u32 x) { return x + cell; }
+global u32 other(u32 x) { return x ^ cell; }
+global u32 combine(u32 x) {
+    u32 a = read_cell(x);
+    u32 b = external(x);
+    return a + read_cell(b);
+}
+]=])
+function(local_calls name short)
+    set(base "${OUTPUT}/${name}")
+    set(flags -target mips-unknown-linux-gnu -march=mips32r2 -mabi=o32 -fPIC
+              -fcheck-machine-writes ${ARGN})
+    run_cc("${name}" -S ${flags} "${OUTPUT}/local.x" -o "${base}.s")
+    run_cc("${name}" -c ${flags} "${OUTPUT}/local.x" -o "${base}.o")
+    file(READ "${base}.s" assembly)
+    body(combine calls)
+    if(short)
+        # Only the two exported functions form their own base.
+        count_matches("${name}" "${assembly}" "_gp_disp" 4)
+        count_matches("${name}" "${calls}" "\tbal\t" 2)
+        count_matches("${name}" "${calls}" "\tlw\t\\$gp," 1)
+        expect("${name}" "${calls}" "%call16\\(external\\)")
+    else()
+        reject("${name}" "${calls}" "\tbal\t")
+    endif()
+endfunction()
+local_calls(local-size TRUE -Os)
+local_calls(local-minimum TRUE -Oz)
+local_calls(local-long FALSE -Os -mlong-calls)
+local_calls(local-far FALSE -Os -falign-functions=65536)
+local_calls(local-sections FALSE -Os -ffunction-sections)
+local_calls(local-fixed FALSE -Os -fno-private-abi)
+local_calls(local-opaque FALSE -Os -fno-ipa-ra)
+local_calls(local-speed FALSE -O2)
+
 # expect_error(LABEL PATTERN SOURCE-TEXT CC-OPTION...)
 function(expect_error label pattern text)
     set(source "${OUTPUT}/${label}.x")

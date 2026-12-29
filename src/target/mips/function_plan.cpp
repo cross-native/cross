@@ -54,10 +54,202 @@ bool FunctionPlanner::requires_branch_base(const machine::Function& original, co
     return needs_branch_base;
 }
 
-std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler) {
+namespace {
+
+// A branch reaches from PC+4 to any signed 16-bit word displacement.
+constexpr std::uint64_t pic_reach = 1U << 17;
+
+struct PicBody {
+    machine::Function* function{};
+    std::uint64_t start{}, end{}, span{pic_reach};
+    bool local{}, incoming{}, entry{}, clobbers_gp{}, measured{};
+    std::vector<PicBody*> callers;
+};
+
+struct ShortCall {
+    PicBody* caller;
+    PicBody* callee;
+    machine::Instruction* call;
+    std::shared_ptr<const std::vector<machine::Instruction>> original;
+};
+
+void check_gp_inputs(const machine::Module& module, const hir::Module& hir,
+                     std::vector<PicBody>& bodies) {
+    using namespace machine;
+    using enum Opcode;
+    // Only direct entries for which *every* call loads $t9 through
+    // the same GOT can dispense with the ordinary $t9 entry sequence.
+    for (const auto& f : module.functions) {
+        for (const auto& block : f.blocks) for (const auto& call : block.instructions) {
+            if (call.kind != InstructionKind::Call || !call.direct_callee) continue;
+            auto& callee = bodies[call.direct_callee->value];
+            if (!callee.local) continue;
+            callee.incoming = true;
+            if (!call.local_program || call.local_program->size() < 3 ||
+                (*call.local_program)[0].opcode != LateLw || (*call.local_program)[0].uses.front().id != 28 ||
+                (*call.local_program)[1].opcode != LateAddiu ||
+                hir.function(f.source).unit_index != hir.function(*call.direct_callee).unit_index)
+                callee.local = false;
+        }
+    }
+}
+
+// Propagate calls that can return another base up to the next
+// explicit reload. A cycle without such a call preserves $gp.
+bool gp_reload(const machine::Instruction& word) {
+    return word.opcode == Opcode::LateLw && word.defs.front().id == 28;
+}
+
+void find_gp_clobbers(std::vector<PicBody>& bodies) {
+    using namespace machine;
+    std::vector<PicBody*> pending;
+    const auto clobber = [&](PicBody& b) {
+        if (!std::exchange(b.clobbers_gp, true)) pending.push_back(&b);
+    };
+    for (auto& body : bodies) {
+        if (!body.local || !body.incoming) continue;
+        for (const auto& block : body.function->blocks) for (const auto& call : block.instructions) {
+            if (call.kind != InstructionKind::Call ||
+                (call.local_program && std::ranges::any_of(*call.local_program, gp_reload))) continue;
+            if (call.direct_callee && bodies[call.direct_callee->value].local)
+                bodies[call.direct_callee->value].callers.push_back(&body);
+            else
+                clobber(body);
+        }
+    }
+    while (!pending.empty()) {
+        auto& callee = *pending.back();
+        pending.pop_back();
+        for (auto* caller : callee.callers) clobber(*caller);
+    }
+}
+
+// Include both complete functions and every possible alignment hole.
+// An unknown extent starts a new window.
+std::uint64_t pic_extent(const FunctionPlan& plan) {
+    std::uint64_t span = std::max(plan.entry_alignment, 4U) - 4;
+    for (const auto& item : plan.hazards.code()) {
+        if (const auto* word = std::get_if<IssuedInstruction>(&item)) span += word->width * 4;
+        if (const auto* data = std::get_if<LayoutDirective>(&item))
+            span += data->bytes + data->alignment - 1;
+    }
+    return span;
+}
+
+} // namespace
+
+std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(
+    machine::Module& module, const BoundScheduler& scheduler) {
     std::unordered_set<std::uint32_t> bases;
+    const auto size = options_.optimize_for == OptimizationGoal::Size ||
+                      options_.optimize_for == OptimizationGoal::MinimumSize;
+    if (size && !wide_addresses_ && !far_calls() && options_.private_abi && options_.ipa_ra &&
+        !options_.function_sections && !options_.group_sections && !subtarget_.lacks_instructions() &&
+        !release6(subtarget_) && !subtarget_.has_feature(Feature::FixR5900) &&
+        std::ranges::none_of(hir_.functions, [](const auto& e) { return e.ownership == hir::BodyOwnership::RawMir; }) &&
+        hazard_group(managed_, subtarget_).empty())
+        return shorten_pic_calls(module, scheduler);
     for (const auto& function : module.functions)
         if (requires_branch_base(function, scheduler)) bases.insert(function.source.value);
+    return bases;
+}
+
+// Within one input section, branch directly to a private callee
+// with the caller's GOT base. Long calls pass that same base in
+// $gp, since they use it for the page load.
+std::unordered_set<std::uint32_t> FunctionPlanner::shorten_pic_calls(
+    machine::Module& module, const BoundScheduler& scheduler) {
+    using namespace machine;
+    using enum Opcode;
+    const auto aliases = mir::alias_targets(hir_);
+    std::vector<PicBody> bodies(hir_.functions.size());
+    std::vector<machine::Function*> order;
+    for (auto& f : module.functions) {
+        auto& body = bodies[f.source.value];
+        const auto& e = hir_.function(f.source);
+        order.push_back(&f);
+        if (e.target_override || e.naked || hir::manual_interface(e) || returns_twice_or_interrupt(e) ||
+            e.section || e.mergeable || e.fixed_address ||
+            native::own_section(e, options_) || !f.frame.program || f.needs_branch_base ||
+            !branch_scratch_available(f) || std::ranges::any_of(f.blocks, [](const auto& block) {
+                return std::ranges::any_of(block.instructions, [](const auto& op) {
+                    return op.patch || op.opcode == Machine;
+                });
+            })) continue;
+        body.function = &f;
+        body.local = mir::private_direct_entry(e, aliases) && !e.dynamic_registered_abi;
+    }
+    check_gp_inputs(module, hir_, bodies);
+    find_gp_clobbers(bodies);
+    std::vector<ShortCall> changed;
+    for (auto& body : bodies)
+        if (body.local && body.incoming) body.function->frame.program->before_prologue.clear();
+    for (auto& caller : bodies) {
+        if (!caller.function) continue;
+        bool needs_home = false;
+        for (auto& block : caller.function->blocks) for (auto& call : block.instructions) {
+            if (call.kind != InstructionKind::Call || !call.local_program) continue;
+            auto* local = call.direct_callee ? &bodies[call.direct_callee->value] : nullptr;
+            if (auto it = std::ranges::find_if(*call.local_program, gp_reload); it != call.local_program->end()) {
+                if (local && local->local && !local->clobbers_gp && it->uses.front().id != 1) {
+                    auto words = std::make_shared<std::vector<machine::Instruction>>(*call.local_program);
+                    words->erase(words->begin() + (it - call.local_program->begin()));
+                    call.local_program = std::move(words);
+                } else needs_home = true;
+            }
+            if (block.cold || !local || !local->local) continue;
+            auto& callee = *local;
+            const auto& code = *call.local_program;
+            const auto transfer = call.tail_transfer ? code.size() - 1 : 2;
+            if (code[transfer].opcode != (call.tail_transfer ? LateJr : LateJalr)) continue;
+            machine::SymbolOperand target;
+            target.name = label_prefix(*callee.function) + ".got";
+            if (!callee.entry) {
+                callee.function->frame.program->before_prologue.push_back(control_word(LateLabel, {}, {}, target));
+                callee.entry = true;
+            }
+            changed.push_back({&caller, &callee, &call, call.local_program});
+            std::vector<machine::Instruction> words(code.begin() + 2, code.end());
+            auto& branch = words[transfer - 2];
+            branch = call.tail_transfer ? control_word(LateB, {}, {}, target)
+                                        : control_word(LateBal, {control_register("ra")}, {}, target);
+            branch.delay_slot = code[transfer].delay_slot;
+            call.local_program = std::make_shared<const std::vector<machine::Instruction>>(std::move(words));
+        }
+        auto& save = caller.function->frame.program->after_prologue;
+        if (!needs_home && save.size() == 1 && save.front().opcode == LateSw &&
+            save.front().uses.front().id == 28) save.clear();
+    }
+
+    // Use the ordinary far-branch probe to measure the shortened code
+    // after slot selection and hazard padding. Each retry restores at
+    // least one long form and only reschedules callers that grew.
+    std::ranges::sort(order, [&](auto* a, auto* b) { return hir::emitted_before(hir_, a->source, b->source); });
+    std::unordered_set<std::uint32_t> bases;
+    for (;;) {
+        std::uint64_t pos = 0;
+        for (auto* f : order) {
+            auto& body = bodies[f->source.value];
+            if (!body.measured) {
+                if (requires_branch_base(*f, scheduler)) bases.insert(f->source.value);
+                else if (body.function) body.span = pic_extent(plan_);
+                body.measured = true;
+            }
+            body.start = pos;
+            pos += body.span;
+            body.end = pos;
+        }
+        if (!bases.empty() || diagnostics_.errors()) break;
+        if (!std::erase_if(changed, [](const ShortCall& change) {
+            auto& caller = *change.caller;
+            const auto& callee = *change.callee;
+            if (std::max(caller.end, callee.end) - std::min(caller.start, callee.start) < pic_reach)
+                return false;
+            caller.measured = false;
+            change.call->local_program = change.original;
+            return true;
+        })) break;
+    }
     return bases;
 }
 
@@ -254,6 +446,11 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
     emit_literal_pools(function, out);
     emit_jump_tables(function, out);
     auto recorded = endings.take();
+    // A short call names an entry in this section. Keep that
+    // entry in its own function, even when the whole body is a suffix.
+    if (function.frame.program && !function.frame.program->before_prologue.empty() &&
+        function.frame.program->before_prologue.back().opcode == Opcode::LateLabel)
+        for (auto& exit : recorded.exits) exit.whole = false;
     // Short R5900 back edges need an empty slot. Keep a nop even
     // when a backward transfer into another function would fit.
     if (subtarget_.has_feature(Feature::FixR5900))

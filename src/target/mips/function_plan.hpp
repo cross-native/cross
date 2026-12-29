@@ -893,7 +893,7 @@ public:
         std::span<const unsigned char> region, std::span<const std::uint64_t> frequencies,
         unsigned header, bool from_predicate, const BoundScheduler& scheduler);
     bool requires_branch_base(const machine::Function& function, const BoundScheduler& scheduler);
-    std::unordered_set<std::uint32_t> probe_branch_bases(const machine::Module& module, const BoundScheduler& scheduler);
+    std::unordered_set<std::uint32_t> probe_branch_bases(machine::Module& module, const BoundScheduler& scheduler);
     mir::ManagedAssembly run(machine::Module& module,
                              const std::function<BoundScheduler(Diagnostics&)>& make_scheduler);
     // Whether the function's literals join its unit's shared pool.
@@ -902,6 +902,7 @@ public:
     }
 
 private:
+    std::unordered_set<std::uint32_t> shorten_pic_calls(machine::Module& module, const BoundScheduler& scheduler);
     bool branch_scratch_available(const machine::Function& function) const;
     bool prepare_function(machine::Function& function);
     bool may_end_short_loop(const machine::Function& function) const;
