@@ -752,7 +752,8 @@ private:
             native::physicalize_registers(function);
             shrink_wrap_frame(function, hir_module.function(function.source),
                               hir_module, own, options);
-            if (options.cprop_registers && options.register_allocation) elide_redundant_copies(function);
+            if (options.cprop_registers && options.register_allocation)
+                elide_redundant_copies(function, options.optimize_for == OptimizationGoal::Speed);
             const bool size = options.optimize_for == OptimizationGoal::Size ||
                               options.optimize_for == OptimizationGoal::MinimumSize;
             if (options.crossjumping && options.register_allocation && !entity.naked)

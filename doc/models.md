@@ -2511,7 +2511,14 @@ removes these costs. A nonempty list contains each target setting once as
   shifts and bit fields. `pair.compare` allows a comparison and its
   conditional branch to issue together. Each takes 0 or 1.
 
-On AArch64 with `in_order`, scheduling before allocation also uses the
+AArch64 distinguishes `madd/w` for 32-bit factors (including widening
+products) and `madd/x` for 64-bit factors when pricing integer products.
+For in-order scheduling, `madd/w` overrides the latency and issue interval of
+`multiply` for W factors. The schedule still supplies the X timings.
+The optional `madd/w-acc` and `madd/x-acc` latencies apply when the
+next multiply-add takes the result as its accumulator alone.
+
+On AArch64 with `in_order`, both schedulers also use the
 instruction latencies and issue intervals of floating-point and SIMD
 operations. The scalar `fadd` schedule setting takes precedence for scalar
 addition and subtraction. A nonzero `smull/acc` or `fmul/acc` gives the

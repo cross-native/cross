@@ -12,7 +12,8 @@
 volatile u64 zero = 0u64;
 
 [[noinline]] static u32 divide_both(in u32 a, in u32 b) {
-    return (a / b) * 1000u32 + a % b;
+    // A single shifted add leaves the selected constant dead.
+    return (a / b) * 9u32 + a % b;
 }
 
 [[noinline]] static i64 divide_signed(in i64 a, in i64 b) {
@@ -87,7 +88,7 @@ static u32 table[64];
 global u32 test_main() {
     const u64 z = zero;
     const u32 z32 = (u32)z;
-    if (divide_both(12345u32 + z32, 100u32 + z32) != 123045u32) return 1u32;
+    if (divide_both(12345u32 + z32, 100u32 + z32) != 1152u32) return 1u32;
     if (divide_signed(-1001i64 + (i64)z, 10i64 + (i64)z) != ((-100i64) ^ (-1i64))) return 2u32;
     for (u32 k = 0u32; k < 8u32; ++k) {
         items[k].depth = (u16)(k * 10u32);

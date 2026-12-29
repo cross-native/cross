@@ -36,7 +36,7 @@ endforeach()
 foreach(i RANGE 3 31)
     list(APPEND simd -ffixed-v${i})
 endforeach()
-set(functions place floats pressure ordered products pipeline late_pressure packed_products scalar_products)
+set(functions place floats pressure ordered products pipeline late_pressure packed_products scalar_products scale_add sums stagger)
 foreach(mode on off quick pipelined plain debug integer simd little)
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -ffp-contract=fast -fno-schedule-insns2
         -fcheck-machine-writes "--model=${root}/tune.xm" ${${mode}}
@@ -70,6 +70,46 @@ foreach(name place floats products pipeline)
         endif()
     endforeach()
 endforeach()
+# A three-term signed-digit expansion costs more than a W multiply.
+if(NOT scale_add_on MATCHES "\tmadd w")
+    message(FATAL_ERROR "expected a multiply-add for a nontrivial multiplier")
+endif()
+# The third chain starts beyond the old sixteen-word integer window.
+if(NOT sums_on MATCHES "\tsmull [^\n]+\n\tsmull [^\n]+\n\tsmull " OR
+   NOT sums_off MATCHES "\tsmull [^\n]+\n\tsmaddl ")
+    message(FATAL_ERROR "expected three independent widening products first")
+endif()
+# Keep both intermediate values live so allocation leaves independent
+# registers. With only the physical pass, both FMADDs can start early.
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -ffp-contract=fast
+    -fno-schedule-insns -fschedule-insns2 -fcheck-machine-writes
+    -S "${SOURCE}" -o "${root}/late.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/late.s" asm)
+string(REGEX MATCH "\nstagger:[^;]*[.]size stagger," body "${asm}")
+if(NOT body MATCHES "\tfmadd [^\n]+\n\tfmadd " OR
+   NOT stagger_off MATCHES "\tfmadd [^\n]+\n\tfmul ")
+    message(FATAL_ERROR "expected independent floating products after allocation")
+endif()
+# With only six ordinary registers a factor spills. Leave both schedulers
+# off to check reuse of the allocated register independently of ordering.
+set(few -fno-schedule-insns -fno-schedule-insns2 -fcheck-machine-writes)
+foreach(i RANGE 6 28)
+    if(NOT i EQUAL 18)
+        list(APPEND few -ffixed-x${i})
+    endif()
+endforeach()
+set(reload -fno-cprop-registers)
+foreach(mode reuse reload)
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 ${few} ${${mode}}
+        -S "${SOURCE}" -o "${root}/${mode}.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${root}/${mode}.s" asm)
+    string(REGEX MATCH "\nsums:[^;]*[.]size sums," body "${asm}")
+    string(REGEX MATCHALL "\tldr [^\n]*[[]sp[^\n]*[]]" reads "${body}")
+    list(LENGTH reads count_${mode})
+endforeach()
+if(NOT count_reuse LESS count_reload OR NOT count_reuse)
+    message(FATAL_ERROR "missing reuse of a spilled factor")
+endif()
 # Two independent product chains. With scheduling, the first result
 # feeds the third instruction, otherwise it feeds the second.
 foreach(name packed_products scalar_products)
@@ -132,3 +172,7 @@ foreach(level O2 O3 Os)
     set(FLAGS "-ffp-contract=fast -fcheck-machine-writes -fno-schedule-insns2")
     include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
 endforeach()
+set(OUTPUT "${root}/spills")
+set(OPT_LEVEL -O2)
+list(JOIN few " " FLAGS)
+include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")

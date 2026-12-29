@@ -61,7 +61,7 @@ struct Op {
 
 constexpr Mask unit(unsigned id) {
     if (id == zero_register) return 0;
-    // W and X name one unit. Reserve the high bit for NZCV.
+    // W and X name one unit. Use bit 31 for NZCV and 32..63 for V registers.
     return Mask{1} << (id == flags ? 31 : id);
 }
 
@@ -104,17 +104,72 @@ Kind classify(const Word& word) {
     }
 }
 
-Op describe(const Word& word) {
-    const auto kind = classify(word);
+// Widening products use the W multiplier. A bypass applies only
+// when the result of the previous product feeds the addend alone.
+void price_product(Op& op, const Word& word, const Subtarget& target, Pressure* pressure) {
+    const auto code = Instruction::Madd;
+    const bool narrow = word.uses.front().mode.bits == 32;
+    if (narrow) {
+        const auto form = form_cost(target, code, "madd/w");
+        if (form != InstructionCostId{code}) {
+            const auto& cost = target.instruction_cost(form);
+            op.delay = cost.latency;
+            op.interval = cost.issue;
+        }
+    }
+    const auto acc = form_cost(target, code, narrow ? "madd/w-acc" : "madd/x-acc");
+    if (acc == InstructionCostId{code}) return;
+    op.forwarded = target.latency(acc);
+    if (word.uses.size() != 3) return;
+    const auto id = word.uses.back().id;
+    if (id != word.uses[0].id && id != word.uses[1].id)
+        op.accumulator = pressure ? pressure->value(id, 0) : unit(id);
+}
+
+std::optional<Instruction> arithmetic(Opcode code);
+void price(Op& op, const Word& word, const Subtarget& target, Pressure* pressure);
+
+Op describe(const Word& word, const Subtarget* target = nullptr) {
+    auto kind = classify(word);
+    bool pair = false;
+    std::optional<Instruction> simd;
+    if (target && kind == Kind::Stop && word.kind == machine::InstructionKind::Target) {
+        const auto opcode = decode_opcode(word.opcode);
+        switch (opcode) {
+        case Opcode::LdrScalar: case Opcode::Load128:
+            if (word.defs.size() == 1) kind = Kind::Load;
+            break;
+        case Opcode::LoadPair32:
+        case Opcode::LoadPair64: case Opcode::LoadPair128:
+            pair = true;
+            if (word.defs.size() == 2 && vector_register(word.defs.front().id)) kind = Kind::Load;
+            break;
+        case Opcode::StorePair32:
+        case Opcode::StorePair64: case Opcode::StorePair128:
+            pair = true;
+            [[fallthrough]];
+        case Opcode::Store128:
+            if (word.defs.empty() && !word.uses.empty() && vector_register(word.uses.front().id))
+                kind = Kind::Store;
+            break;
+        case Opcode::VectorMov: simd = Instruction::VectorOrr; break;
+        case Opcode::Fmov: simd = Instruction::Fmov; break;
+        default: simd = arithmetic(opcode); break;
+        }
+        if (simd && word.defs.size() == 1) kind = Kind::Simd;
+    }
     if (kind == Kind::Stop || word.kind == machine::InstructionKind::Call || word.frame_effect ||
         !word.frame_unwind.empty() || word.patch || word.local_program || !word.clobbers.empty() ||
         word.has_side_effects || word.may_trap || !word.ties.empty()) return {};
     Op op{kind};
-    const auto supported = [](machine::Register reg) {
+    const auto supported = [target](machine::Register reg) {
         return reg.kind == machine::RegisterKind::Physical &&
-               (reg.id < frame_pointer || reg.id == zero_register || reg.id == flags);
+               (reg.id < frame_pointer || reg.id == zero_register || reg.id == flags ||
+                (target && vector_register(reg.id)));
     };
     for (auto reg : word.uses) {
+        if (target && op.memory() && reg.id == stack_pointer && reg.kind == machine::RegisterKind::Physical)
+            continue;
         if (!supported(reg)) return {};
         op.reads |= unit(reg.id);
     }
@@ -123,13 +178,24 @@ Op describe(const Word& word) {
         op.writes |= unit(reg.id);
     }
     if (op.memory()) {
-        const auto first = kind == Kind::Store ? 1U : 0U;
+        const bool store = kind == Kind::Store;
+        const unsigned first = store ? (pair ? 2 : 1) : 0;
+        if (word.operands.size() < first || (store && word.uses.empty())) return {};
+        op.wide = (store ? word.uses : word.defs).front().mode.bits > 64;
+        op.solo = pair || op.wide;
         for (const auto& operand : std::span(word.operands).subspan(first)) {
             if (const auto* r = std::get_if<machine::RegisterOperand>(&operand)) {
                 if (!supported(r->value)) return {};
                 op.address |= unit(r->value.id);
+            } else if (const auto* frame = std::get_if<machine::FrameAddressOperand>(&operand)) {
+                // No instruction in a window may change SP.
+                if (!target || frame->base.id != stack_pointer) return {};
             } else if (!std::holds_alternative<machine::ImmediateOperand>(operand)) return {};
         }
+    }
+    if (kind == Kind::Simd) {
+        op.instruction = *simd;
+        price(op, word, *target, nullptr);
     }
     return op;
 }
@@ -137,6 +203,11 @@ Op describe(const Word& word) {
 unsigned latency(Costs costs, const Op& def, const Op& user, Mask reaching, bool adjacent = false) {
     const auto producer = def.kind;
     const bool address = (reaching & user.address) != 0;
+    if (producer == Kind::Multiply) {
+        if (adjacent && def.forwarded && def.forwarded == user.forwarded && (reaching & user.accumulator))
+            return def.forwarded;
+        return (def.delay ? def.delay : costs[Multiply]) + (address ? costs[AddressExtra] : 0);
+    }
     if (producer == Kind::Simd) {
         if (def.family == user.family && (reaching & user.accumulator) && (!def.product || adjacent))
             return def.forwarded;
@@ -146,8 +217,7 @@ unsigned latency(Costs costs, const Op& def, const Op& user, Mask reaching, bool
         return costs[address ? LoadAddress : user.kind == Kind::Store ? LoadStore : Load];
     if (producer == Kind::Compare && user.kind == Kind::Branch && costs[PairCompare]) return 0;
     const auto result = producer == Kind::Shift ? Shift : producer == Kind::Rotate ? Rotate :
-        producer == Kind::Variable ? Variable : producer == Kind::Multiply ? Multiply :
-        producer == Kind::FloatAdd ? Fadd : Alu;
+        producer == Kind::Variable ? Variable : producer == Kind::FloatAdd ? Fadd : Alu;
     return costs[result] + (address ? costs[AddressExtra] : 0);
 }
 
@@ -214,6 +284,7 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, Order order,
     std::array<Result, 64> writers{};
     Plan result;
     auto& score = result.score;
+    const auto interval = [&](const Op& op) { return op.interval ? op.interval : costs[MultiplyIssue]; };
     unsigned multiply_run = 0;
     // Independent starts on the divider do not reserve the integer
     // SIMD pipe. Only a multi-cycle start restricts later issues.
@@ -224,7 +295,8 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, Order order,
     const auto start = [&](unsigned i) {
         const auto& op = ops[i];
         Start next{first && pair(costs, *first, op) ? cycle : score.cycles + 1, false};
-        if (op.interval > 1) next.cycle = std::max(next.cycle, simd_ready[op.divider]);
+        if (op.kind == Kind::Simd && op.interval > 1)
+            next.cycle = std::max(next.cycle, simd_ready[op.divider]);
         for (Mask m = op.reads; m; m &= m - 1) {
             const auto reg = static_cast<unsigned>(std::countr_zero(m));
             const auto def = writers[reg];
@@ -244,12 +316,13 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, Order order,
         const auto& op = ops[i];
         if (pressure && i < count) {
             pressure->issue(op.reads, op.writes);
-            multiply_run = op.kind == Kind::Multiply ? multiply_run + costs[MultiplyIssue] : 0;
+            multiply_run = op.kind == Kind::Multiply ? multiply_run + interval(op) : 0;
         }
         first = next.cycle == cycle ? nullptr : &op;
         cycle = next.cycle;
-        if (op.interval > 1) simd_ready[op.divider] = cycle + op.interval;
-        score.cycles = std::max(score.cycles, cycle + (op.kind == Kind::Multiply ? costs[MultiplyIssue] - 1 : 0));
+        if (op.kind == Kind::Simd && op.interval > 1)
+            simd_ready[op.divider] = cycle + op.interval;
+        score.cycles = std::max(score.cycles, cycle + (op.kind == Kind::Multiply ? interval(op) - 1 : 0));
         for (Mask m = op.writes; m; m &= m - 1)
             writers[static_cast<unsigned>(std::countr_zero(m))] = {cycle, i};
         result.order[length++] = i;
@@ -262,12 +335,12 @@ Plan plan(Costs costs, std::span<const Op> ops, unsigned count, Order order,
         // of the first product can be ready. Before allocation, break
         // ties in favor of work off the busy multiply pipe.
         const auto priority = [&](unsigned i) {
-            const bool defer = !costs.empty() && multiply_run >= costs[Multiply] && costs[MultiplyIssue] > 1 &&
-                               ops[i].kind == Kind::Multiply;
+            const bool defer = !costs.empty() && multiply_run >= costs[Multiply] &&
+                               ops[i].kind == Kind::Multiply && interval(ops[i]) > 1;
             // An intervening vector instruction can lose the bypass
             // from a product to the next instruction's accumulator.
             bool bypass = false;
-            if (length && ops[i].accumulator) {
+            if (length && ops[i].kind == Kind::Simd && ops[i].accumulator) {
                 const auto& previous = ops[result.order[length - 1]];
                 bypass = previous.family == ops[i].family && previous.forwarded < previous.delay &&
                          (previous.writes & ops[i].accumulator);
@@ -344,7 +417,7 @@ std::optional<Instruction> arithmetic(Opcode code) {
     }
 }
 
-void price(Op& op, const Word& word, const Subtarget& target, Pressure& pressure) {
+void price(Op& op, const Word& word, const Subtarget& target, Pressure* pressure) {
     using I = Instruction;
     auto bits = word.defs.front().mode.bits;
     unsigned lane = 8;
@@ -378,7 +451,7 @@ void price(Op& op, const Word& word, const Subtarget& target, Pressure& pressure
         for (unsigned i = 0; i < word.operands.size(); ++i)
             if (const auto* r = std::get_if<machine::RegisterOperand>(&word.operands[i]);
                 r && i != operand && r->value.id == value.id) return;
-        op.accumulator = pressure.value(value.id, 1);
+        op.accumulator = pressure ? pressure->value(value.id, 1) : unit(value.id);
     };
     const auto product = [&](Accumulate family, std::string_view name) {
         const auto bypass = form_cost(target, op.instruction, name);
@@ -446,6 +519,7 @@ bool reuse_destinations(std::span<Bundle> code, std::span<Op> ops) {
         auto& b = ops[i + 1];
         if ((a.kind != Kind::Shift && a.kind != Kind::Load) ||
             (b.kind != Kind::Shift && b.kind != Kind::Simple) ||
+            !std::has_single_bit(a.writes) || ((a.writes | b.writes) >> frame_pointer) ||
             code[i + 1].back().opcode == Opcode::Mov || !std::has_single_bit(b.writes) ||
             (b.writes & (unit(flags) | b.reads | a.reads)) || !(a.writes & b.reads)) continue;
         for (auto j = i + 2; j < code.size(); ++j) {
@@ -484,9 +558,8 @@ void schedule_run(machine::Function& function, std::span<Bundle> code,
     const auto original = plan(costs, ops, count, Order::Original).score;
     auto best = plan(costs, ops, count, Order::PreserveMemory);
     if (!best.score.improves(original)) best.score = original;
-    // Try filling a stall with a later independent read. Only ordinary
-    // scalar loads survive describe(). Keep every store ordered with
-    // every access and stay within this straight-line run.
+    // Fill a stall with a later independent read. Keep every store
+    // ordered with every access and stay within this straight-line run.
     if ((best.score.address_wait || best.score.data_wait) &&
         std::ranges::count(ops, Kind::Load, &Op::kind) > 1) {
         const auto reads = plan(costs, ops, count, Order::IndependentLoads);
@@ -652,11 +725,13 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
     const auto live = native::virtual_liveness(function, phi);
     std::vector<Word> buffer;
     bool changed = false;
+    constexpr unsigned short_window = 16;
     constexpr unsigned window = 48;
     std::array<Op, window + 1> ops;
     struct Change { Bundle code; Plan plan; };
     std::vector<Change> pending;
-    const auto schedule = [&](Bundle code, const native::LiveSet& out, const Word* end, bool arithmetic_run) {
+    const auto schedule = [&](Bundle code, const native::LiveSet& out, const Word* end, bool arithmetic_run,
+                              Pressure::Counts limit) {
         const auto count = static_cast<unsigned>(code.size());
         auto run = std::span(ops).subspan(window - count, count);
         Pressure pressure;
@@ -672,8 +747,9 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
                 if (!bit) return;
                 op.reads |= bit;
             }
+            if (simd && op.kind == Kind::Multiply) price_product(op, word, subtarget, &pressure);
             if (op.kind == Kind::Simd) {
-                price(op, word, subtarget, pressure);
+                price(op, word, subtarget, &pressure);
                 op.solo = costs.empty();
             } else if (arithmetic_run && op.kind == Kind::Load) {
                 op.wide = word.defs.front().mode.bits > 64;
@@ -710,7 +786,7 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             if (!bit) fits = false;
             exit |= bit;
         });
-        if (!fits || !pressure.prepare(std::span<const Op>(run), exit, scratch)) return;
+        if (!fits || !pressure.prepare(std::span<const Op>(run), exit, limit)) return;
         const auto next = plan(costs, scored, count, Order::PreserveMemory, &pressure);
         // Leave a single cycle to the physical scheduler for the
         // integer runs it also handles.
@@ -719,59 +795,89 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             (next.score.data_wait == original.data_wait && next.score.address_wait == original.address_wait)) return;
         pending.push_back({code, next});
     };
-    // Windows share live ranges and allocations. An early hoist can
-    // delay work feeding a later, saturated window. Commit permutations
-    // only if the entire block fits the call-clobbered registers.
-    const auto fits = [&](const native::LiveSet& values) {
+    const auto usage = [&](const native::LiveSet& values) {
         Pressure::Counts used{};
         values.each([&](std::size_t id) { ++used[bank(id)]; });
+        return used;
+    };
+    const auto fits = [&](Pressure::Counts used) {
         return used[0] <= scratch[0] && used[1] <= scratch[1];
     };
     for (auto& block : function.blocks) {
         const auto& edges = live.blocks[live.index(block.id)];
-        if (!fits(edges.out)) continue;
-        pending.clear();
-        bool crowded = false;
-        unsigned count = 0;
-        bool producer = false;
-        bool arithmetic_run = false;
-        native::LiveSet out;
-        const auto flush = [&](std::size_t begin) {
-            if (count >= 3 && producer) {
-                const auto code = Bundle(block.instructions);
-                const auto end = begin + count;
-                schedule(code.subspan(begin, count), out, end < code.size() ? &code[end] : nullptr, arithmetic_run);
-            }
-            count = 0;
-            producer = arithmetic_run = false;
+        // If a block exceeds the scratch registers, retry just its
+        // arithmetic chains. Leave loads in place and require each bank
+        // to stay within its original peak, including live-through values.
+        // Keep the same limit for products in ordinary windows. An extra
+        // live result can prevent coalescing a loop-carried accumulator.
+        const auto collect = [&](bool chains) {
+            pending.clear();
+            auto live_after = usage(edges.out);
+            bool crowded = !chains && !fits(live_after);
+            unsigned count = 0;
+            bool producer = false;
+            bool arithmetic_run = false;
+            unsigned products = 0;
+            native::LiveSet out;
+            Pressure::Counts peak{};
+            const auto flush = [&](std::size_t begin) {
+                if (count >= 3 && producer) {
+                    const auto code = Bundle(block.instructions);
+                    const auto end = begin + count;
+                    schedule(code.subspan(begin, count), out, end < code.size() ? &code[end] : nullptr,
+                             arithmetic_run, chains || products ? peak : scratch);
+                }
+                count = 0;
+                producer = arithmetic_run = false;
+                products = 0;
+            };
+            native::walk_liveness(block, edges, identity, phi,
+                [&](std::size_t i, const auto& before, const auto& after) {
+                    if (crowded) return;
+                    const auto used = usage(before);
+                    if (!chains && !fits(used)) {
+                        crowded = true;
+                        return;
+                    }
+                    const auto& word = block.instructions[i];
+                    const auto op = selected_op(word, simd);
+                    const auto kind = op.kind;
+                    // Leave outgoing increments to coalesce with a PHI and post-index.
+                    if (kind == Kind::Stop || (costs.empty() && kind != Kind::Simd) ||
+                        (chains && kind != Kind::Multiply && kind != Kind::Simd) ||
+                        (kind == Kind::Load && clustered_load(function, block, i)) ||
+                        ((word.opcode == Opcode::AddImmediate || word.opcode == Opcode::SubImmediate) &&
+                         edges.out.contains(word.defs.front().id))) {
+                        flush(i + 1);
+                    } else {
+                        if (!count) {
+                            out = after;
+                            peak = live_after;
+                        }
+                        for (unsigned b = 0; b < peak.size(); ++b) peak[b] = std::max(peak[b], used[b]);
+                        arithmetic_run |= kind == Kind::Simd;
+                        if (simd && kind == Kind::Multiply) ++products;
+                        producer |= arithmetic_run || kind == Kind::Load || kind == Kind::Multiply ||
+                                    kind == Kind::FloatAdd;
+                        ops[window - ++count] = op;
+                        // Double the integer window for runs dominated by
+                        // products. Leave room for live-ins in the name mask.
+                        const auto integer = products > short_window / 2 ? short_window * 2 : short_window;
+                        const auto maximum = arithmetic_run ? window : integer;
+                        if (count >= maximum || count + used[0] + used[1] >= Graph::capacity) flush(i);
+                    }
+                    live_after = used;
+                });
+            if (!crowded) flush(0);
+            return !crowded;
         };
-        native::walk_liveness(block, edges, identity, phi,
-            [&](std::size_t i, const auto& before, const auto& after) {
-                if (crowded) return;
-                if (!fits(before)) {
-                    crowded = true;
-                    return;
-                }
-                const auto& word = block.instructions[i];
-                const auto op = selected_op(word, simd);
-                const auto kind = op.kind;
-                // Keep outgoing increments in place so an induction
-                // update can coalesce with its PHI and post-index.
-                if (kind == Kind::Stop || (costs.empty() && kind != Kind::Simd) ||
-                    (kind == Kind::Load && clustered_load(function, block, i)) ||
-                    ((word.opcode == Opcode::AddImmediate || word.opcode == Opcode::SubImmediate) &&
-                     edges.out.contains(word.defs.front().id))) {
-                    flush(i + 1);
-                    return;
-                }
-                if (!count) out = after;
-                arithmetic_run |= kind == Kind::Simd;
-                producer |= arithmetic_run || kind == Kind::Load || kind == Kind::Multiply || kind == Kind::FloatAdd;
-                ops[window - ++count] = op;
-                if (count == window || (!arithmetic_run && count == 16)) flush(i);
-            });
-        if (crowded) continue;
-        flush(0);
+        if (!collect(false)) {
+            if (!simd || !std::ranges::any_of(block.instructions, [](const Word& word) {
+                    if (word.kind != machine::InstructionKind::Target) return false;
+                    return classify(word) == Kind::Multiply || arithmetic(decode_opcode(word.opcode));
+                })) continue;
+            collect(true);
+        }
         // Selection attaches bindings to instructions. Move them together
         // so VariableLocations resolves them against the new live ranges
         // after allocation. Separate debug anchors appear only later,
@@ -809,7 +915,9 @@ void schedule_words(machine::Function& function, const Subtarget& subtarget, con
         while (!code.empty()) {
             const auto word = take_word(code);
             if (word.empty()) break;
-            const auto op = describe(word.back());
+            auto op = describe(word.back(), subtarget.in_order() ? &subtarget : nullptr);
+            if (subtarget.in_order() && op.kind == Kind::Multiply)
+                price_product(op, word.back(), subtarget, nullptr);
             window[count] = op;
             if (op.kind == Kind::Stop || op.kind == Kind::Branch) {
                 flush(op.kind == Kind::Branch);

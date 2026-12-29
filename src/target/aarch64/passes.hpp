@@ -62,6 +62,6 @@ void fold_condition_branches(machine::Function& function);
 void reuse_integer_flags(machine::Function& function);
 
 // After physicalization, omit full-width copies of an identical GPR value.
-void elide_redundant_copies(machine::Function& function);
+void elide_redundant_copies(machine::Function& function, bool speed);
 
 } // namespace cross::aarch64

@@ -93,6 +93,9 @@ foreach(mode preoff off slow late single noextra a57bothoff a57preoff a57off pla
     # Only the independent indexed reads in dot may exchange places.
     string(REGEX MATCHALL "\t((ld[a-z]* [^,]+,|st[a-z]* [^,]+,|b([.][a-z]+|r|l|lr)? |ret|[a-z]+ sp)[^\n]*)" effects "${asm_${mode}}")
     string(REGEX REPLACE "ldr [wx][0-9]+," "ldr reg," effects "${effects}")
+    # Pricing W products can change the destinations of the unrolled
+    # load pairs. Keep all addresses and writebacks in the comparison.
+    string(REGEX REPLACE "ldp w[0-9]+, w[0-9]+," "ldp wreg, wreg," effects "${effects}")
     # Scheduling before allocation can also change the index register.
     string(REGEX REPLACE ", [wx][0-9]+, (uxtw|lsl) #3]" ", index, \\1 #3]" effects "${effects}")
     string(REGEX REPLACE "(\tldr reg, \\[x1, w[0-9]+, uxtw #2\\]);(\tldr reg, \\[x0, w[0-9]+, uxtw #2\\])"
@@ -103,7 +106,10 @@ foreach(mode preoff off slow late single noextra a57bothoff a57preoff a57off pla
         message(FATAL_ERROR "changed effect order in ${mode}")
     endif()
 endforeach()
-if(NOT asm_plain57 STREQUAL asm_plain57off OR NOT asm_paired STREQUAL asm_a57 OR
+# The paired tune inherits the A57 schedule, but enables the in-order
+# product and SIMD passes. Compare the independent integer chains.
+if(NOT asm_plain57 STREQUAL asm_plain57off OR NOT independent_paired STREQUAL independent_a57 OR
+   NOT fields_paired STREQUAL fields_a57 OR NOT scaled_paired STREQUAL scaled_a57 OR
    NOT asm_plain STREQUAL asm_plainoff OR
    NOT asm_inherited STREQUAL asm_on OR NOT asm_dual STREQUAL asm_on)
     message(FATAL_ERROR "unexpected explicit or inherited schedule")

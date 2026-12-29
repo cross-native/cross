@@ -209,7 +209,8 @@ const InstructionModel instruction_model{
      "sqrdmulh/d", "mla/d", "mls/d", "mul/q", "smull/v", "umull/v", "smlal/acc", "mla/acc",
      "sshl/d", "ushl/d", "rev16/v", "rev32/v", "rbit/v", "dup/lane", "ins/gpr", "fmla/d",
      "fmls/d", "fmla/acc", "faddp/d", "scvtf/v", "ucvtf/v", "fcvtzs/v", "fcvtzu/v",
-     "scvtf/4s", "ucvtf/4s", "fcvtzs/4s", "fcvtzu/4s", "frint/4s"},
+     "scvtf/4s", "ucvtf/4s", "fcvtzs/4s", "fcvtzu/4s", "frint/4s",
+     "madd/w", "madd/x", "madd/w-acc", "madd/x-acc"},
 };
 
 TargetInfo make_target() {

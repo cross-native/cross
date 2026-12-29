@@ -2295,6 +2295,12 @@ cpu "cost-arm-divide-signed-12-20" {
 # uses the load delay to price reloads across calls.
 cpu "cost-cross-a53" {
     architecture = "aarch64";
+    # W factors, including widening forms. Dependent multiply-add
+    # streams through either factor and through the accumulator.
+    instruction "madd/w" { latency = 3; issue = 1; }
+    instruction "madd/x" { latency = 4; issue = 2; }
+    instruction "madd/w-acc" { latency = 2; }
+    instruction "madd/x-acc" { latency = 4; }
     # Independent streams on Cortex-A53.
     instruction "ld2/d" { issue = 2; }
     instruction "ld3/d" { issue = 4; }
@@ -2358,6 +2364,12 @@ cpu "cost-cross-structures" {
 cpu "cost-cross-a57" {
     architecture = "aarch64";
     inherits = ["cost-cross-structures"];
+    # W factors, including widening forms. Dependent multiply-add
+    # streams through either factor and through the accumulator.
+    instruction "madd/w" { latency = 3; issue = 1; }
+    instruction "madd/x" { latency = 5; issue = 3; }
+    instruction "madd/w-acc" { latency = 1; }
+    instruction "madd/x-acc" { latency = 3; }
     schedule = ["alu=1", "shift=2", "rotate=1", "variable=1",
                 "multiply=5", "multiply.issue=3", "fadd=5",
                 "load=4", "load.address=5", "load.store=4", "address.extra=0",

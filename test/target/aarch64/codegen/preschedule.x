@@ -78,6 +78,30 @@ global u64 late_pressure(const u64 *p, const u32 *q, volatile u64 *sink) {
     return ((a + e) ^ (b + d)) + c;
 }
 
+[[noinline, runtime_only]]
+global u32 scale_add(u32 a, u32 b) {
+    return a * 19u32 + b;
+}
+
+[[noinline, runtime_only]]
+global i64 sums(i32 a, i32 b, i32 c, i32 d, i32 e, i32 f, i32 g, i32 h) {
+    i64 x = (i64)a * b + (i64)b * c + (i64)c * d + (i64)d * e +
+            (i64)e * f + (i64)f * g + (i64)g * h + (i64)h * a;
+    i64 y = (i64)a * c + (i64)b * d + (i64)c * e + (i64)d * f +
+            (i64)e * g + (i64)f * h + (i64)g * a + (i64)h * b;
+    i64 z = (i64)a * d + (i64)b * e + (i64)c * f + (i64)d * g +
+            (i64)e * h + (i64)f * a + (i64)g * b + (i64)h * c;
+    return x ^ y ^ z;
+}
+
+[[noinline, runtime_only]]
+global f32 stagger(f32 a, f32 b, f32 c, f32 d, f32 e, f32 f) {
+    f32 x = a * b + c;
+    f32 z = x * e;
+    f32 y = d * e + f;
+    return (z - y * a) + x + z + y;
+}
+
 global u32 test_main() {
     u64 a[5] = {7, 4, 11, 8, 17};
     u64 b = 8;
@@ -97,5 +121,8 @@ global u32 test_main() {
                                    (floats4)3.0f32, (floats4)4.0f32);
     for (u32 i = 0; i < 4; ++i)
         if (diff[i] != -8.0f32) return 9;
+    if (sums(1, 2, 3, 4, 5, 6, 7, 8) != 188) return 10;
+    if (stagger(1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32) != 55.0f32) return 11;
+    if (scale_add(7, 13) != 146) return 12;
     return 0;
 }

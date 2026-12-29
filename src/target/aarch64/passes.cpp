@@ -2977,7 +2977,43 @@ static void elide_word_call_copies(machine::Block& block) {
     }
 }
 
-void elide_redundant_copies(machine::Function& function) {
+// Rewriting a spill gives each read its own short-lived temporary.
+// When another reload gets the same register the old bits may still
+// be there. Leave a self-copy so final selection keeps the debug anchor.
+static void reuse_spill_loads(machine::Function& function) {
+    if (function.stack_slots.empty()) return;
+    for (auto& block : function.blocks) {
+        std::array<const Instruction*, flags> held{};
+        for (auto& word : block.instructions) {
+            if (barrier(word) || word.may_store || word.frame_effect || word.patch ||
+                word.local_program || word.opcode == Opcode::Builtin || word.opcode == Opcode::LocalLabel) {
+                held.fill(nullptr);
+                continue;
+            }
+            if (word.kind == machine::InstructionKind::Copy && word.may_load && word.uses.empty() &&
+                word.defs.size() == 1 && word.clobbers.empty() && word.operands.size() == 1) {
+                const auto dest = word.defs.front();
+                const auto* home = std::get_if<machine::StackSlotOperand>(&word.operands.front());
+                if (home && dest.id < flags &&
+                    function.stack_slots[home->slot.value].kind == machine::StackSlotKind::Spill) {
+                    auto& prev = held[dest.id];
+                    if (prev && prev->defs.front().mode == dest.mode &&
+                        std::get<machine::StackSlotOperand>(prev->operands.front()) == *home) {
+                        word.may_load = false;
+                        word.operands.clear();
+                        word.uses = {dest};
+                    } else prev = &word;
+                    continue;
+                }
+            }
+            for (const auto* writes : {&word.defs, &word.clobbers})
+                for (const auto reg : *writes) if (reg.id < flags) held[reg.id] = nullptr;
+        }
+    }
+}
+
+void elide_redundant_copies(machine::Function& function, bool speed) {
+    if (speed) reuse_spill_loads(function);
     for (auto& block : function.blocks) elide_word_call_copies(block);
     // W and X share an id. A W write invalidates the X value, but a
     // same-register copy already emits nothing, whatever its width.

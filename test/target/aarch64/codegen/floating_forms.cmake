@@ -83,7 +83,8 @@ expect(O2 from_unsigned "\tuxth w${r}, w0\n\tucvtf d0, w${r}\n")
 expect(O2 narrow "\tfcvt s0, d0\n")
 expect(O2 bits "\tfmov x0, d0\n")
 # Intrinsics.
-expect(O2 sign "\tfmov x${r}, d1\n\ttst x${r}, #0x8000000000000000\n")
+# The independent absolute value can cover the transfer to the integer bank.
+expect(O2 sign "\tfmov x${r}, d1\n(\tfabs d${r}, d0\n)?\ttst x${r}, #0x8000000000000000\n")
 expect(O2 sign "\tfcsel d0, d${r}, d${r}, ne\n")
 expect(O2 root "\tfsqrt d0, d0\n")
 expect(O2 minimum "\tfcmp d0, d0\n\tfccmp d1, d0, #8, vc\n\tfcsel d0, d1, d0, mi\n")

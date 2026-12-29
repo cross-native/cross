@@ -13,6 +13,21 @@
 
 namespace cross::aarch64 {
 
+// Keep the mnemonic as the availability check. A tune may refine its
+// price for a particular register view.
+inline InstructionCostId form_cost(const Subtarget& target, Instruction op, std::string_view name) {
+    // The model appends the named forms after the instruction set.
+    // Search from that end on the scheduler's per-operation path.
+    const auto& entries = target.target().instruction_costs;
+    for (auto i = entries.size(); i != 0; --i) {
+        if (entries[i - 1].name != name) continue;
+        const InstructionCostId id{static_cast<std::uint16_t>(i - 1)};
+        if (target.latency(id)) return id;
+        break;
+    }
+    return op;
+}
+
 // Legalization requests native forms. Constant division also needs the
 // selected divide and high product, including the high word of a long multiply.
 inline std::vector<InstructionCostId> integer_operation_instructions(
@@ -21,6 +36,13 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
     if (query.bits != 32 && query.bits != 64 &&
         !((operation == CostedIntegerOperation::Load || operation == CostedIntegerOperation::SignExtend) &&
           (query.bits == 8 || query.bits == 16))) return {};
+    // Price constant expansions against a W multiply. Address formation
+    // can fold the index into a shifted add, so leave non-native X
+    // queries to the existing address cost model.
+    if (operation == CostedIntegerOperation::Multiply && (query.bits == 32 || query.native_only)) {
+        const auto form = form_cost(subtarget, Instruction::Mul, query.bits == 32 ? "madd/w" : "madd/x");
+        if (form != InstructionCostId{Instruction::Mul}) return {form};
+    }
     if (!query.native_only && operation != CostedIntegerOperation::Divide &&
         operation != CostedIntegerOperation::MultiplyHigh) return {};
     using I = Instruction;
@@ -222,21 +244,6 @@ inline InterleavedAccessCost interleaved_access(const Subtarget& target, const C
 inline std::optional<unsigned> vector_multiply_add_shift(std::uint64_t multiplier) {
     if (multiplier <= 2 || !std::has_single_bit(multiplier - 1)) return std::nullopt;
     return static_cast<unsigned>(std::countr_zero(multiplier - 1));
-}
-
-// Keep the mnemonic as the availability check. A tune may refine its
-// price for a particular register view.
-inline InstructionCostId form_cost(const Subtarget& target, Instruction op, std::string_view name) {
-    // The model appends the named forms after the instruction set.
-    // Search from that end on the scheduler's per-operation path.
-    const auto& entries = target.target().instruction_costs;
-    for (auto i = entries.size(); i != 0; --i) {
-        if (entries[i - 1].name != name) continue;
-        const InstructionCostId id{static_cast<std::uint16_t>(i - 1)};
-        if (target.latency(id)) return id;
-        break;
-    }
-    return op;
 }
 
 inline InstructionCostId vector_cost(const Subtarget& target, Instruction op, unsigned bits, unsigned lane) {
