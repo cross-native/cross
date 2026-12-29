@@ -1596,6 +1596,16 @@ std::string DebugInfo::finish(std::string assembly) {
         }
         return result;
     };
+    // Until the first instruction has run, the registers of an entry value
+    // still hold it. A debugger can stop there, at the start of a leaf.
+    const auto arrived = [](DebugLocation place) {
+        const auto arrive = [](DebugLocation& part) {
+            if (part.kind == DebugLocation::Kind::EntryRegister) part.kind = DebugLocation::Kind::Register;
+        };
+        arrive(place);
+        for (auto& piece : place.pieces) arrive(piece);
+        return place;
+    };
     // A variable whose place changes has a list in .debug_loclists.
     std::vector<std::pair<std::string, std::vector<std::pair<Range, std::vector<std::uint8_t>>>>>
         location_lists;
@@ -1610,17 +1620,15 @@ std::string DebugInfo::finish(std::string assembly) {
         // Without a home, a record built in the caller's storage is bound
         // to its address.
         const bool in_result = mir::built_in_result(body, declared) && !function.homes.contains(declared.slot->value);
-        if (found != function.placements.end()) for (const auto& placement : found->second) {
-            auto bytes = in_result ? pointee_bytes(function, placement.location)
+        const auto place = [&](const Range& range, const DebugLocation& location) {
+            auto bytes = in_result ? pointee_bytes(function, location)
                                    : location_bytes(location_bytes, function,
-                                                    fallback ? completed(placement.location, *fallback)
-                                                             : placement.location, size);
-            if (bytes.empty()) continue;
+                                                    fallback ? completed(location, *fallback) : location, size);
+            if (bytes.empty()) return;
             if (!scope) {
-                entries.emplace_back(placement.range, std::move(bytes));
-                continue;
+                entries.emplace_back(range, std::move(bytes));
+                return;
             }
-            const auto& range = placement.range;
             auto at = std::lower_bound(scope->begin(), scope->end(), range.begin.instruction,
                 [](const Range& part, std::size_t instruction) { return part.end.instruction <= instruction; });
             for (; at != scope->end() && at->begin.instruction < range.end.instruction; ++at) {
@@ -1629,6 +1637,16 @@ std::string DebugInfo::finish(std::string assembly) {
                 if (begin.instruction < end.instruction)
                     entries.emplace_back(Range{begin, end}, bytes);
             }
+        };
+        if (found != function.placements.end()) for (const auto& [range, location] : found->second) {
+            auto rest = range;
+            const auto direct = arrived(location);
+            const auto& entered = function.entry_end;
+            if (direct != location && !entered.label.empty() && range.begin.instruction < entered.instruction) {
+                rest.begin = entered;
+                place({range.begin, range.end.instruction < entered.instruction ? range.end : entered}, direct);
+            }
+            if (rest.begin.instruction < rest.end.instruction) place(rest, location);
         }
         if (fallback) {
             const auto bytes = location_bytes(location_bytes, function, *fallback, size);
@@ -1650,16 +1668,9 @@ std::string DebugInfo::finish(std::string assembly) {
                 if (cursor.instruction < range.end.instruction)
                     complete.emplace_back(Range{cursor, range.end}, bytes);
             }
-            if (physical_entry) {
-                auto direct = *fallback;
-                const auto arrive = [](DebugLocation& place) {
-                    if (place.kind == DebugLocation::Kind::EntryRegister) place.kind = DebugLocation::Kind::Register;
-                };
-                arrive(direct);
-                for (auto& piece : direct.pieces) arrive(piece);
+            if (physical_entry)
                 complete.insert(complete.begin(), {Range{{function.start}, function.entry_end},
-                    location_bytes(location_bytes, function, direct, size)});
-            }
+                    location_bytes(location_bytes, function, arrived(*fallback), size)});
             entries = std::move(complete);
         }
         if (entries.empty()) return false;
