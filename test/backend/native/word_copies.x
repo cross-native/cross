@@ -25,6 +25,14 @@ struct Long { u32 a[51]; };
     *d = tmp;
 }
 
+// The callee reads the old destination through the last argument.
+// Its stores must finish before the caller replaces the object.
+[[noinline]] global struct Record rotate(u32 n, const struct Record *src) {
+    struct Record result;
+    for (u32 i = 0; i < 28; ++i) result.a[i] = src->a[(i + n) % 28];
+    return result;
+}
+
 global i32 test_main() {
     struct Record r = {{0}}, dst;
     struct Short a = {{0}};
@@ -47,5 +55,7 @@ global i32 test_main() {
     for (u32 i = 0; i < 9; i++) if (b.a[i] != 3 * i || c.a[i] != 3 * i) return 2;
     for (u32 i = 0; i < 51; i++) if (w.a[i] != 91 - i) return 3;
     for (u32 i = 0; i < 23; i++) if (n.a[i] != 91 + i) return 5;
+    dst = rotate(3, &dst);
+    for (u32 i = 0; i < 28; ++i) if (dst.a[i] != 37 + (i + 3) % 28) return 7;
     return 0;
 }

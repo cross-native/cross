@@ -82,9 +82,10 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
                           machine::frame_slot_alias_roots(function, source.slots.size()));
     }
     prepare(entity);
+    const auto goal = options_.optimize_for;
     compact_copies_ = word_copy_opcode().valid() && !entity.naked && options_.machine_combine &&
-        options_.register_allocation && (options_.optimize_for == OptimizationGoal::Size ||
-                                         options_.optimize_for == OptimizationGoal::MinimumSize);
+        options_.register_allocation && (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize ||
+                                         (goal == OptimizationGoal::Speed && word_copy_limit() != 0));
     if (compact_copies_ && !aggregates_.empty()) {
         // A second return can resume in the middle of a block with the
         // original arguments and locals. Keep separate snapshots there.
@@ -1259,9 +1260,12 @@ void FunctionSelector::copy_bytes(const Address& to, const Address& from, std::u
     std::uint64_t offset = 0;
     const auto words = word_copy_limit();
     const auto unit = chunk_bytes(size, usable, limit);
-    const bool multiple = compact_copies_ && words && alignment >= 4 && size / 4 >= word_copy_minimum();
-    if (size > large_record_copy_threshold ||
-        (compact_copies_ && size / unit > (multiple ? words : 12U))) {
+    const bool multiple = compact_copies_ && alignment >= 4 && size / 4 >= word_copy_minimum() &&
+                          size / 4 <= words;
+    // Keep straight-line copies beyond the register-list limit at speed.
+    const bool compact_loop = compact_copies_ && options_.optimize_for != OptimizationGoal::Speed &&
+                              !multiple && size / unit > 12U;
+    if (size > large_record_copy_threshold || compact_loop) {
         const auto count = size / unit;
         auto loop = target(facts_.copy_loop);
         loop.uses = {address_register(destination), address_register(source)};

@@ -58,18 +58,17 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
         if level in ("-O2", "-Os"):
             body = (work / "plain.s").read_text().split("\ndivision:\n")[1].split(".size")[0]
             assert ("\tclz " in body) == (level == "-O2" and target != "arm")
-        if level == "-Os":
-            records = source.parents[1] / "backend/native/word_copies.x"
-            check(target, cpu, records, level)
-            pick = (work / "plain.s").read_text().split("\npick:\n")[1].split(".size")[0]
-            assert "ldmia " in pick and "stmia " in pick
-            check(target, cpu, records, level, ("-fno-machine-combine",))
         if level == "-O2":
             assert "ldrcc r15,[r15," in (work / "plain.s").read_text()
             # Trial assemblies use ARM directive syntax too.
             check(target, cpu, source / "integer.x", level,
                   ("-finline-group-growth=64", "-finline-group-seed=0"))
         if level in ("-O2", "-Os"):
+            records = source.parents[1] / "backend/native/word_copies.x"
+            check(target, cpu, records, level)
+            pick = (work / "plain.s").read_text().split("\npick:\n")[1].split(".size")[0]
+            assert "ldmia " in pick and "stmia " in pick
+            check(target, cpu, records, level, ("-fno-machine-combine",))
             check(target, cpu, source.parents[1] / "backend/native/join_words.x", level)
             assert "orr " not in (work / "plain.s").read_text().split("combine:")[0]
             check(target, cpu, source / "dispatch.x", level)
