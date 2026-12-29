@@ -1015,7 +1015,7 @@ void fold_updates(machine::Function& f, Encoding encoding) {
                 while (earlier ? k > 0 : k + 1 < code.size()) {
                     earlier ? --k : ++k;
                     auto& i = code[k];
-                    if (i.opcode == Op::DebugAnchor) continue;
+                    if (i.opcode == Op::DebugAnchor || i.opcode.empty()) continue;
                     const auto op = opcode(i.opcode);
                     if (op >= Op::Nload && !i.has_side_effects && !i.is_volatile_access && !i.frame_effect &&
                         !i.patch && i.clobbers.empty() && !mentions(i.defs, base)) {

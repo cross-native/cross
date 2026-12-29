@@ -1484,6 +1484,36 @@ std::vector<unsigned> loop_depths(const machine::Function& function) {
     return depths;
 }
 
+bool sink_steps(machine::Function& function, const MachineInstructionPredicate& is_phi,
+                const MachineInstructionPredicate& is_step) {
+    const auto live = virtual_liveness(function, is_phi);
+    const auto virt = [](machine::Register r) { return r.kind == machine::RegisterKind::Virtual; };
+    const auto reads = [](const machine::Instruction& i, machine::Register r) {
+        return std::ranges::find(i.uses, r) != i.uses.end() ||
+               std::ranges::find(i.live_across_call, r) != i.live_across_call.end();
+    };
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        const auto& out = live.blocks[live.index(block.id)].out;
+        auto& code = block.instructions;
+        for (auto step = code.size(); step-- > 0;) {
+            const auto& i = code[step];
+            if (i.uses.size() != 1 || i.defs.size() != 1 || !virt(i.uses[0]) || !virt(i.defs[0]) ||
+                out.contains(i.uses[0].id) || !is_step(i)) continue;
+            const auto before = i.uses[0], after = i.defs[0];
+            auto last = code.size();
+            while (--last > step && !reads(code[last], before)) {}
+            if (last == step || machine::is_terminator(code[last].kind) ||
+                std::ranges::any_of(std::span(code).subspan(step + 1, last - step),
+                                    [&](const auto& op) { return reads(op, after); })) continue;
+            const auto at = [&](std::size_t n) { return code.begin() + static_cast<std::ptrdiff_t>(n); };
+            std::rotate(at(step), at(step + 1), at(last + 1));
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 std::vector<std::optional<std::uint32_t>>
 innermost_loop_headers(const machine::Function& function) {
     const auto count = function.blocks.size();

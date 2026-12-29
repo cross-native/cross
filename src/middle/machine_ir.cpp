@@ -14,6 +14,13 @@
 #include <unordered_set>
 
 namespace cross::machine {
+bool is_terminator(InstructionKind kind) {
+    return kind == InstructionKind::Branch || kind == InstructionKind::ConditionalBranch ||
+           kind == InstructionKind::IndirectBranch ||
+           kind == InstructionKind::Return || kind == InstructionKind::Unreachable ||
+           kind == InstructionKind::Trap;
+}
+
 namespace {
 
 bool fail(Diagnostics& diagnostics, SourceLocation location, std::string_view message) {
@@ -29,13 +36,6 @@ bool contains(const std::vector<BlockId>& ids, BlockId wanted) {
 
 bool is_power_of_two(std::uint32_t value) {
     return value != 0 && std::has_single_bit(value);
-}
-
-bool is_terminator(InstructionKind kind) {
-    return kind == InstructionKind::Branch || kind == InstructionKind::ConditionalBranch ||
-           kind == InstructionKind::IndirectBranch ||
-           kind == InstructionKind::Return || kind == InstructionKind::Unreachable ||
-           kind == InstructionKind::Trap;
 }
 
 bool block_operand(const Operand& operand, BlockId& result) {

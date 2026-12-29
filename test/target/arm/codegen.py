@@ -161,6 +161,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             text = (work / "plain.s").read_text()
             assert "\tldmib " in body_of("adjacent") and body_of("adjacent").count("\tldr ") == 1
             assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
+            assert level != "-O2" or body_of("halves").count("],#2") == 2
             check(target, cpu, source / "countdown.x", level, ("-fno-unroll-loops",))
             text = (work / "plain.s").read_text()
             if level == "-O2":

@@ -246,6 +246,13 @@ void share_rare_tails(CrossjumpPolicy& policy, const machine::Function& function
 [[nodiscard]] std::vector<unsigned>
 loop_depths(const machine::Function& function);
 
+// Moves each step, an operation on one value and an immediate, behind the
+// block's last reader of the old value where that ends its life and nothing
+// before reads the new one. One register then holds both, and an access can
+// absorb the step of its address.
+bool sink_steps(machine::Function& function, const MachineInstructionPredicate& is_phi,
+                const MachineInstructionPredicate& is_step);
+
 // The header of the innermost natural loop that contains each block, by
 // block id; none for a block outside loops.
 [[nodiscard]] std::vector<std::optional<std::uint32_t>>

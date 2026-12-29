@@ -2871,7 +2871,14 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     passes.add(pass_infos[9], [&](machine::Function& target) {
         if (!options.peephole2 || !options.register_allocation) return false;
         const bool biased = options.optimize_for == OptimizationGoal::Speed && bias_field_cursors(target);
-        return rebase_updates(target) || biased;
+        const bool sunk = native::sink_steps(
+            target, [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; },
+            [](const Instruction& instruction) {
+                const auto opcode = decode_opcode(instruction.opcode);
+                return (opcode == Opcode::AddImmediate || opcode == Opcode::SubImmediate) &&
+                       instruction.defs.size() == 1 && instruction.defs.front().mode.bits == 64;
+            });
+        return rebase_updates(target) || sunk || biased;
     });
     passes.add(pass_infos[10], [&](machine::Function& target) {
         return options.schedule_insns && options.peephole2 && options.register_allocation &&

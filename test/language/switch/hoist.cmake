@@ -3,6 +3,8 @@
 
 cmake_minimum_required(VERSION 3.20)
 file(MAKE_DIRECTORY "${OUTPUT}")
+# The block before the loop. Only MIPS keeps it apart from the entry.
+set(before 0)
 if(MODE STREQUAL "aarch64_pic")
     set(flags -target aarch64-none-elf -fpic)
     set(address "aarch64[.]page[.]address")
@@ -26,6 +28,9 @@ elseif(MODE STREQUAL "mips_large")
 else()
     message(FATAL_ERROR "unknown configuration: ${MODE}")
 endif()
+if(MODE MATCHES "^mips_")
+    set(before 1)
+endif()
 
 foreach(placement hoisted local)
     set(control)
@@ -40,7 +45,7 @@ foreach(placement hoisted local)
         message(FATAL_ERROR "${placement}: ${machine}")
     endif()
     string(REGEX MATCH "\nfunction machine_run\n[^#]+" loop "${machine}")
-    string(REGEX MATCH "\nbb1 [^\n]+\n(  [^\n]+\n)*" preheader "${loop}")
+    string(REGEX MATCH "\nbb${before} [^\n]+\n(  [^\n]+\n)*" preheader "${loop}")
     string(REGEX MATCH "\nbb[0-9]+ \"jump[.]dispatch[.][^\n]+\n(  [^\n]+\n)*" dispatch "${loop}")
     set(base "${address} [^\n]*[.]jump[.]table[.]")
     if(NOT dispatch MATCHES " = ${entry} " OR

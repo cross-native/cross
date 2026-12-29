@@ -32005,6 +32005,24 @@ bool reduce_affine_address_inductions(
                        std::has_single_bit(group.element_size) &&
                        !indexed_displacement(group.element_size, 0);
             };
+            const auto transfer_bytes = [&](const Access& access) {
+                const auto& load = function.values[access.load.value];
+                const auto type = load.kind == ValueKind::PointerStore
+                    ? function.values[load.operands[1].value].type : load.type;
+                return static_cast<unsigned>(storage_size(hir_module, type, target));
+            };
+            // An access may take no scaled index where others do, as A32's
+            // halfwords. Its address is an instruction of its own.
+            const auto separate_address = [&](const Group& group) {
+                return target.cost_model.indexed_address && options.optimize_for == OptimizationGoal::Speed &&
+                       index_bits == hir_module.address_bits && group.scale == 1 && !group.origin &&
+                       std::has_single_bit(group.element_size) &&
+                       !target.cost_model.indexed_address(subtarget, group.element_size, index_bits / 8) &&
+                       std::ranges::any_of(group.accesses, [&](const Access& access) {
+                           return target.cost_model.indexed_address(subtarget, group.element_size,
+                                                                    transfer_bytes(access)) != 0;
+                       });
+            };
             std::vector<bool> selected(groups.size());
             for (std::size_t index = 0; index < groups.size(); ++index) {
                 const auto& group = groups[index];
@@ -32024,6 +32042,7 @@ bool reduce_affine_address_inductions(
                               multiply_latency(byte_scale);
                 }
                 if (explicit_shift(group)) weight = std::max<std::uint64_t>(weight, 100U);
+                if (separate_address(group)) weight = std::max<std::uint64_t>(weight, 101U);
                 selected[index] = weight > 100U ||
                     (weight == 100U && !target.cost_model.indexed_address);
             }
@@ -32076,12 +32095,6 @@ bool reduce_affine_address_inductions(
                     });
                 });
             std::optional<UseLists> offset_uses;
-            const auto transfer_bytes = [&](const Access& access) {
-                const auto& load = function.values[access.load.value];
-                const auto type = load.kind == ValueKind::PointerStore
-                    ? function.values[load.operands[1].value].type : load.type;
-                return static_cast<unsigned>(storage_size(hir_module, type, target));
-            };
             // A pointer view can change the transfer width without
             // displacing the access (for example a two-lane store).
             const auto displaced = [&](const Access& access) {
@@ -32275,7 +32288,7 @@ bool reduce_affine_address_inductions(
                         if (!bound) return false;
                         saving += 100;
                         extended = true;
-                    } else if (price_offsets && std::has_single_bit(group.element_size)) {
+                    } else if ((price_offsets || separate_address(group)) && std::has_single_bit(group.element_size)) {
                         // A narrow subscript is computed before extension.
                         // Price the actual memory scale, not its product
                         // with the scale already paid in that subscript.
@@ -43202,6 +43215,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (!simplify_shift_counts(function, hir_module, cpu)) return PassResult::unchanged();
             if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
             return PassResult::changed_values();
+        });
+    }
+    // No later pass looks for a loop's latch, so it joins the body. With
+    // delayed branches the backend chooses which latches do.
+    if (native && options.tree_cfg_cleanup && subtarget.target().cost_model.branch_words == 1) {
+        pipeline.add(PassId::ForwardingBlockElimination, [](ManagedFunction& function, FunctionAnalysisManager&) {
+            return merge_block_chains(function) ? PassResult::changed_cfg() : PassResult::unchanged();
         });
     }
 

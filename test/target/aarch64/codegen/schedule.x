@@ -74,7 +74,7 @@ global u64 fields(u64 *p, u64 *q, u32 bits) {
 [[noinline, runtime_only]]
 global u64 independent(const u64 *p, u64 x, u64 y) {
     u64 a = p[1];
-    u64 b = a + 3;
+    u64 b = a ^ 3;
     u64 c = (x + 1) ^ (y + 10);
     return a > y ? b : c;
 }

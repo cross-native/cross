@@ -420,6 +420,8 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
     return changed;
 }
 
+bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
+
 bool fold_offsets(machine::Function& f, bool updates, Encoding encoding) {
     const auto delta = [](const machine::Instruction& i) -> std::optional<unsigned> {
         if (i.opcode != Op::Add && i.opcode != Op::Sub) return {};
@@ -435,23 +437,7 @@ bool fold_offsets(machine::Function& f, bool updates, Encoding encoding) {
         return encoding.displacement(opcode(i.opcode), n);
     });
     if (!updates) return changed;
-    // End the old address's live range at its increment. This lets
-    // allocation choose one register for the two cursor values.
-    for (auto& block : f.blocks) {
-        auto& code = block.instructions;
-        for (std::size_t k = 1; k < code.size(); ++k) {
-            auto& add = code[k - 1];
-            auto& access = code[k];
-            if (add.uses.size() != 1 || add.defs.size() != 1 ||
-                add.uses[0].kind != machine::RegisterKind::Virtual ||
-                add.defs[0].kind != machine::RegisterKind::Virtual || !delta(add) ||
-                !displaced(access) || access.uses.back() != add.uses[0] ||
-                (access.may_store && access.uses[0] == add.defs[0])) continue;
-            std::swap(add, access);
-            changed = true;
-        }
-    }
-    return changed;
+    return native::sink_steps(f, phi, [&](const auto& i) { return delta(i).has_value(); }) || changed;
 }
 
 // A mask or a zero extension often gives a wide selector a constant
@@ -698,7 +684,6 @@ constexpr native::MachinePassInfo passes[] = {
     {Pass::Flags, Stage::ControlFlow, "reuse-branch-flags"},
     {Pass::Constants, Stage::ControlFlow, "hoist-loop-constants"},
 };
-bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
 
 // The form of an operation that sets N and Z for its result.
 std::optional<Op> flag_setting(const machine::Instruction& i, Encoding encoding) {

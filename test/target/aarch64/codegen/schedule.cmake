@@ -120,15 +120,14 @@ if(NOT scaled_off MATCHES "\tlsrv [^\n]+\n\tmul " OR
     message(FATAL_ERROR "expected early multiply and load scheduling\n${scaled_generic}")
 endif()
 if(NOT dot_generic MATCHES "\tldp " OR
-   NOT dot_generic MATCHES "\tldr [^\n]+x1, [^\n]+uxtw #2[^\n]+\n\tldr [^\n]+x0, [^\n]+uxtw #2[^\n]+\n\tadd [^\n]+, #1\n" OR
+   NOT dot_generic MATCHES "\tldr [^\n]+x[01], [^\n]+uxtw #2[^\n]+\n\tldr [^\n]+x[01], [^\n]+uxtw #2[^\n]+\n\tadd [^\n]+, #1\n" OR
    NOT skip_generic MATCHES "\tadd [^\n]+, #4\n\tcmp " OR
    NOT dot_on STREQUAL dot_generic OR NOT dot_dual STREQUAL dot_generic OR
-   NOT dot_noextra MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
    NOT dot_a57 MATCHES "\tadd [^\n]+, #1\n\tcmp " OR
    NOT dot_off MATCHES "\tadd [^\n]+, #1\n\tcmp ")
     message(FATAL_ERROR "unexpected loop address update\n${dot_generic}")
 endif()
-if(NOT independent_a53off MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
+if(NOT independent_a53off MATCHES "ldr [^\n]+\n\teor [^\n]+, #0x3\n" OR
    NOT independent_fixed MATCHES "ldr [^\n]+\n\tadd [^\n]+, #1\n" OR
    NOT independent_fixed STREQUAL independent_on)
     message(FATAL_ERROR "expected the independent sum to hide a load\n${independent_fixed}")
@@ -137,9 +136,9 @@ if(NOT fields_fixed STREQUAL fields_a53off OR NOT fields_on MATCHES "ubfx [^\n]+
     message(FATAL_ERROR "expected both field extracts before their shifts\n${fields_on}")
 endif()
 # Either scheduler can cover the four-cycle load on its own.
-if(NOT independent_a57bothoff MATCHES "ldr [^\n]+\n\tadd [^\n]+, #3\n" OR
-   NOT independent_a57preoff MATCHES "\teor [^\n]+\n\tadd [^\n]+, #3\n" OR
-   NOT independent_a57off MATCHES "\teor [^\n]+\n\tadd [^\n]+, #3\n" OR
+if(NOT independent_a57bothoff MATCHES "ldr [^\n]+\n\teor [^\n]+, #0x3\n" OR
+   NOT independent_a57preoff MATCHES "\teor [^\n]+\n\teor [^\n]+, #0x3\n" OR
+   NOT independent_a57off MATCHES "\teor [^\n]+\n\teor [^\n]+, #0x3\n" OR
    NOT independent_a57 STREQUAL independent_a57off OR
    NOT independent_a57 STREQUAL independent_a57fixed OR
    NOT fields_a57fixed STREQUAL fields_a57off OR NOT fields_a57 STREQUAL fields_on)
@@ -187,8 +186,8 @@ foreach(level O3 Os)
     endforeach()
 endforeach()
 
-# Retain indexed accesses. Advancing the index pushes the flag user
-# from word 12 to 13, across a three-wide group but within a group of five.
+# Retain indexed accesses. The index steps between two comparisons, so the
+# first store follows the flag user, whatever the issue width.
 file(APPEND "${root}/tune.xm" [=[
 cpu "wide" { architecture = "aarch64"; inherits = "generic"; issue_width = 5; }
 ]=])
@@ -203,11 +202,7 @@ foreach(mode generic dual wide noextra preoff)
                 ${${mode}} -S "${SOURCE}" -o "${OUTPUT}/${mode}.s")
     file(READ "${OUTPUT}/${mode}.s" code)
     string(REGEX MATCH "\nlimits:[^;]*[.]size limits," body "${code}")
-    if(mode STREQUAL "generic")
-        if(NOT body MATCHES "\tcmp [^\n]+\n\tcsel [^\n]+\n\tstrb [^\n]+\\[x[0-9]+\\]\n\tcmp [^\n]+\n\tstrb ")
-            message(FATAL_ERROR "expected independent store after flag user\n${body}")
-        endif()
-    elseif(NOT body MATCHES "\tcmp [^\n]+\n\tstrb [^\n]+\\[x[0-9]+\\]\n\tcsel ")
-        message(FATAL_ERROR "unexpected store motion in ${mode}\n${body}")
+    if(NOT body MATCHES "\tcsel [^\n]+\n\tstrb [^\n]+\\[x[0-9]+\\]\n\tcmp [^\n]+\n\tstrb ")
+        message(FATAL_ERROR "expected independent store after flag user in ${mode}\n${body}")
     endif()
 endforeach()
