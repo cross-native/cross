@@ -1459,13 +1459,16 @@ unsigned preferred_vector_width(const CompilerOptions& options) {
 // Native SLP views the low two singles of a packed register as the
 // corresponding scalar ABI or memory carrier. The other two lanes have
 // no consumers. A vector conversion has two shape operands instead.
-bool low_float_pair(const machine::Instruction& instruction) {
+bool low_vector_view(const machine::Instruction& instruction) {
     if (instruction.opcode != Opcode::Vcast || instruction.operands.size() != 2 ||
         instruction.uses.size() != 1 || instruction.defs.size() != 1) return false;
     const auto in = instruction.uses.front().mode.bits, out = instruction.defs.front().mode.bits;
     const auto* shape = std::get_if<machine::ImmediateOperand>(&instruction.operands.back());
-    return shape && shape->value == 32 && (shape->high & (1ULL << 32U)) &&
-           ((in == 64 && out == 128) || (in == 128 && out == 64));
+    if (!shape) return false;
+    const auto low = std::min(in, out);
+    return std::max(in, out) == 128 &&
+        ((low == 64 && shape->value == 32 && (shape->high & (1ULL << 32U))) ||
+         (low < 128 && shape->value * (shape->high & 0xffffffffU) == low));
 }
 
 bool packed_word_extension(const machine::Instruction& instruction, const machine::Function& function,
@@ -4821,8 +4824,16 @@ private:
                         form(Op::SimdUnpckhpd, {r(destination)}, r(destination), true);
                 }
                 store_float(target, destination);
+            } else if (bits == 16 || ((bits == 8 || lane) && subtarget_.has_feature(Feature::Sse41))) {
+                const auto dest = color(target).value_or(gpr("rax", bits));
+                const auto op = by_lane(bits, Op::SimdPextrb, Op::SimdPextrw, Op::SimdPextrd, Op::SimdPextrq);
+                form(op, {imm(lane), r(part)}, r(view(dest, bits == 64 ? 64 : 32)));
+                store_integer(target, dest);
             } else {
-                if (lane) {
+                if (lane && bits >= 32) {
+                    form(Op::SimdPshufd, {imm(bits == 32 ? lane : 0xee), r(part)}, r(xmm(2)));
+                    part = xmm(2);
+                } else if (lane) {
                     move(avx() ? Op::SimdVmovdqa : Op::SimdMovdqa, part, xmm(2));
                     part = xmm(2);
                     if (avx()) form(Op::SimdVpsrldq, {imm(lane * (bits / 8U)), r(part)}, r(part));
@@ -4861,25 +4872,64 @@ private:
         const auto element = value_.uses[index ? 1U : 2U];
         const auto bits = shape.element_bits;
         const bool immediate = index && index->high == 0 && index->value < shape.lanes;
-        if (immediate && target.mode.bits == 128 && shape.floating &&
-            (bits == 64 || subtarget_.has_feature(Feature::Sse41))) {
-            const auto destination = resident(target, 128).value_or(xmm(0));
-            auto scalar = color(element).value_or(xmm(1, bits));
-            if (!color(element) || scalar.id == destination.id) {
-                load_float(element, xmm(1, bits));
-                scalar = xmm(1, bits);
-            }
-            if (resident(target, 128)) copy_vector(source, target);
-            else move(Op::SimdMovaps, load_vector(source, 0), destination);
-            if (bits == 32) {
-                form(Op::SimdInsertps, {imm(index->value << 4U), r(scalar)}, r(destination), true);
-            } else if (index->value == 0) {
-                if (scalar.id != destination.id)
-                    form(Op::SimdMovsd, {r(scalar)}, r(destination), true);
+        const auto width = memory_vector_width(subtarget_, target);
+        if (immediate && width == target.mode.bits) {
+            const auto from = load_vector(source, 0, 0, width);
+            const auto destination = resident(target, width).value_or(xmm(0, width));
+            const auto bit = static_cast<unsigned>(index->value) * bits;
+            const auto quarter = bit / 128;
+            const auto lane = bit % 128 / bits;
+            const auto part = width == 128 && (!shape.floating || !color(element) || color(element)->id != destination.id)
+                ? destination : xmm(2);
+            if (quarter)
+                form(width == 256 ? Op::SimdVextractf128 : Op::SimdVextractf32x4,
+                     {imm(quarter), r(from)}, r(part));
+            else move(Op::SimdMovaps, view(from, 128), part);
+            if (bits == 8 && !subtarget_.has_feature(Feature::Sse41)) {
+                // SSE2 inserts words. Keep the other byte of this lane.
+                const auto byte = color(element).value_or(gpr("rcx", 8));
+                const auto word = gpr(byte.id == gpr("rax", 8).id ? "rcx" : "rax", 32);
+                load_integer(element, byte);
+                form(Op::SimdPextrw, {imm(lane / 2), r(part)}, r(word));
+                const auto swap = [&] {
+                    if (lane & 1) form(Op::ScalarRolw, {imm(8)}, r(view(word, 16)), true).clobbers = {flags()};
+                };
+                swap();
+                // The partial update must preserve the adjacent byte.
+                form(Op::SimdMovb, {r(byte)}, r(view(word, 8)), true);
+                swap();
+                form(Op::SimdPinsrw, {imm(lane / 2), r(word)}, r(part), true);
+            } else if (!shape.floating && (bits == 16 || subtarget_.has_feature(Feature::Sse41))) {
+                const auto data = color(element).value_or(gpr("rax", bits));
+                load_integer(element, data);
+                const auto op = by_lane(bits, Op::SimdPinsrb, Op::SimdPinsrw, Op::SimdPinsrd, Op::SimdPinsrq);
+                form(op, {imm(lane), r(view(data, bits == 64 ? 64 : 32))}, r(part), true);
             } else {
-                form(Op::SimdUnpcklpd, {r(scalar)}, r(destination), true);
+                auto scalar = xmm(1, bits);
+                if (shape.floating) {
+                    scalar = color(element).value_or(scalar);
+                    load_float(element, scalar);
+                } else {
+                    const auto data = color(element).value_or(gpr("rax", bits));
+                    load_integer(element, data);
+                    form(bits == 32 ? Op::SimdMovd : Op::SimdMovq, {r(data)}, r(scalar));
+                }
+                if (bits == 64) {
+                    form(lane ? Op::SimdUnpcklpd : Op::SimdMovsd, {r(scalar)}, r(part), true);
+                } else if (lane && subtarget_.has_feature(Feature::Sse41)) {
+                    form(Op::SimdInsertps, {imm(lane << 4U), r(scalar)}, r(part), true);
+                } else {
+                    // Swap the updated word into and back out of lane zero.
+                    const auto swap = 0xe4U ^ lane ^ (lane << (lane * 2));
+                    if (lane) form(Op::SimdPshufd, {imm(swap), r(part)}, r(part));
+                    form(Op::SimdMovss, {r(scalar)}, r(part), true);
+                    if (lane) form(Op::SimdPshufd, {imm(swap), r(part)}, r(part));
+                }
             }
-            store_vector(target, destination);
+            if (width > 128)
+                form(width == 256 ? Op::SimdVinsertf128 : Op::SimdVinsertf32x4,
+                     {imm(quarter), r(part), r(from)}, r(destination));
+            store_vector(target, width == 128 ? part : destination);
             return;
         }
 
@@ -5445,6 +5495,15 @@ private:
         for (unsigned chunk = 0; chunk < target.mode.bits / 128; ++chunk) {
             const auto left = load_vector(value_.uses[0], 0, chunk);
             const auto right = load_vector(value_.uses[1], 1, chunk);
+            if (vector_shape(value_).lanes == 2) {
+                // One widening product can cover both low dwords.
+                form(Op::SimdPshufd, {imm(0x50), r(left)}, r(x0));
+                form(Op::SimdPshufd, {imm(0x50), r(right)}, r(x1));
+                form(Op::SimdPmuludq, {r(x1)}, r(x0), true);
+                form(Op::SimdPshufd, {imm(0x88), r(x0)}, r(x0));
+                store_vector(target, x0, chunk);
+                continue;
+            }
             // Keep the low dwords of even and odd products, then interleave them.
             move(Op::SimdMovdqa, left, x2);
             form(Op::SimdPmuludq, {r(right)}, r(x2), true);
@@ -5627,6 +5686,40 @@ private:
                 wide_form(Op::SimdNegq, {}, r(reg), true);
                 form(Op::SimdMovq, {r(reg)}, lane_slot(target, 64, i));
             }
+            return;
+        }
+        if (width == target.mode.bits && width <= 256 && op != Op::Viszero &&
+            options_.code_model != CodeModel::Large && options_.code_model != CodeModel::Medium) {
+            const auto source = load_vector(input, 0, 0, width);
+            auto dest = resident(target, width).value_or(xmm(0, width));
+            const auto mask = xmm(2, width);
+            if (shape.floating) {
+                const auto sign = lane == 32 ? 0x8000000080000000ULL : 0x8000000000000000ULL;
+                machine::LiteralPoolOperand literal{{sign, sign, mode(width)}, {}, 0, machine::LiteralPoolKind::Vector};
+                if (width == 256) literal.trailing_words = {sign, sign};
+                if (avx()) {
+                    form(lane == 32 ? Op::SimdVxorps : Op::SimdVxorpd, {literal, r(source)}, r(dest));
+                } else {
+                    move(Op::SimdMovaps, source, dest);
+                    form(lane == 32 ? Op::SimdXorps : Op::SimdXorpd, {literal}, r(dest), true);
+                }
+            } else if (op == Op::Vnot) {
+                if (!avx() && dest.id != source.id) {
+                    all_ones(dest, false);
+                    form(Op::SimdPxor, {r(source)}, r(dest), true);
+                } else {
+                    all_ones(mask, avx());
+                    packed_operation(Op::SimdPxor, Op::SimdVpxor, source, mask, dest, avx());
+                }
+            } else {
+                const auto zero = !avx() && dest.id != source.id ? dest : mask;
+                if (!avx()) dest = zero;
+                vector_zero(zero);
+                packed_operation(by_lane(lane, Op::SimdPsubb, Op::SimdPsubw, Op::SimdPsubd, Op::SimdPsubq),
+                                 by_lane(lane, Op::SimdVpsubb, Op::SimdVpsubw, Op::SimdVpsubd, Op::SimdVpsubq),
+                                 zero, source, dest, avx());
+            }
+            store_vector(target, dest);
             return;
         }
         const bool three = width != 128;
@@ -5824,9 +5917,35 @@ private:
     void cast_vector(const VectorShape& to) {
         const auto input = value_.uses.front();
         const auto output = value_.defs.front();
-        if (low_float_pair(value_)) {
+        if (low_vector_view(value_)) {
+            const auto packed = input.mode.bits < 128;
+            const auto bits = packed ? input.mode.bits : output.mode.bits;
+            if (bits == 16) {
+                const auto word = packed ? input : output;
+                const auto g = color(word).value_or(gpr("rax", 16));
+                if (packed) {
+                    const auto dest = color(output).value_or(xmm(0));
+                    load_integer(input, g);
+                    form(Op::SimdMovd, {r(view(g, 32))}, r(dest));
+                    store_vector(output, dest);
+                } else {
+                    form(Op::SimdMovd, {r(load_vector(input, 0))}, r(view(g, 32)));
+                    store_integer(output, g);
+                }
+                return;
+            }
+            if (packed && to.floating && to.lanes * to.element_bits == bits) {
+                // Replicate real inputs before FP arithmetic. Clearing just
+                // the high halves would still divide zero by zero.
+                const auto dest = color(output).value_or(xmm(0));
+                const auto src = color(input).value_or(dest);
+                if (!color(input)) load_float(input, src);
+                form(Op::SimdPshufd, {imm(bits == 32 ? 0 : 0x44), r(view(src, 128))}, r(dest));
+                store_vector(output, dest);
+                return;
+            }
             if (same_storage(function_, input, output)) return;
-            if (input.mode.bits == 64) {
+            if (packed) {
                 const auto dest = resident(output, 128);
                 const auto temp = dest.value_or(color(input).value_or(xmm(0)));
                 load_float(input, temp);
@@ -5835,7 +5954,7 @@ private:
                 store_float(output, *reg);
             } else {
                 const auto temp = color(output).value_or(xmm(0));
-                form(Op::SimdMovsd, {slot(input, 64)}, r(temp)).uses.push_back(input);
+                form(bits == 32 ? Op::SimdMovss : Op::SimdMovsd, {slot(input, bits)}, r(temp)).uses.push_back(input);
                 store_float(output, temp);
             }
             return;
@@ -8086,10 +8205,111 @@ private:
                type_bits(hir_, type) <= 64;
     }
 
+    // A short vector has an exact-width carrier at every memory and ABI
+    // boundary. Only lane operations see a full XMM value. The low views
+    // coalesce like the two-single view used by straight-line packing.
+    std::optional<machine::Instruction> select_short_vectors(
+        const mir::ManagedValue& value, machine::Instruction& op,
+        std::vector<machine::Instruction>& before) {
+        using K = mir::ValueKind;
+        if (value.kind != K::Binary && value.kind != K::Unary && value.kind != K::Splat &&
+            value.kind != K::Cast && value.kind != K::ExtractElement && value.kind != K::InsertElement &&
+            value.kind != K::Select)
+            return std::nullopt;
+        const bool small = short_vector(value.type);
+        const bool from_small = !value.operands.empty() &&
+            short_vector(source_->values[value.operands[0].value].type);
+        if (!small && !from_small) return std::nullopt;
+        // A selected half already defines the low 64 bits. Its immediate
+        // selects the half and carries no lane metadata.
+        if (op.opcode == Opcode::VwordHalf) return std::nullopt;
+        const auto transfer = [&](machine::Register from, machine::Register to, hir::TypeId type) {
+            auto view = target_instruction(Opcode::Vcast, value.location);
+            view.inline_site = value.inline_site;
+            view.uses = {from};
+            view.operands = {register_operand(from), vector_metadata(type)};
+            const auto clear_high = [&] {
+                if (value.kind != K::Binary || (value.binary != mir::BinaryOperation::Add &&
+                    value.binary != mir::BinaryOperation::Subtract && value.binary != mir::BinaryOperation::Multiply))
+                    return false;
+                // MOVQ and scalar SSE memory loads clear the high lanes.
+                // Zero is safe for both operands of these operations.
+                for (auto id : value.operands) {
+                    const auto* input = &source_->values[id.value];
+                    if (input->kind == K::Cast && input->cast == mir::CastOperation::Reinterpret)
+                        input = &source_->values[input->operands.front().value];
+                    if (input->kind != K::PointerLoad && input->kind != K::IndexedLoad &&
+                        input->kind != K::GlobalLoad) return false;
+                }
+                return true;
+            };
+            // Packed integer conversion can raise inexact for arbitrary
+            // high integers. Give it the same replicated lanes as FP.
+            if (value.kind == K::Cast && op.opcode == Opcode::VpermuteLanes)
+                std::get<machine::ImmediateOperand>(view.operands.back()).high |= 1ULL << 32U;
+            if (value.kind == K::ExtractElement || value.kind == K::InsertElement || clear_high() ||
+                (value.kind == K::Cast && op.opcode == Opcode::Vcast) ||
+                value.kind == K::Select || (value.kind == K::Unary && value.unary == mir::UnaryOperation::Negate))
+                std::get<machine::ImmediateOperand>(view.operands.back()).high &= ~(1ULL << 32U);
+            view.defs = {to};
+            if (from.mode.bits == 16 || to.mode.bits == 16)
+                append_fixed_clobber(view, "rax", machine::i64);
+            return view;
+        };
+        if (op.opcode == Opcode::Vcast && (op.operands.size() == 2 ||
+            (small && from_small && value.cast == mir::CastOperation::Reinterpret))) {
+            op.operands.resize(1);
+            op.opcode = op.defs.front().mode.bits == 16 ? Opcode::Reinterpret : Opcode::Freinterpret;
+            return std::nullopt;
+        }
+        if (op.opcode == Opcode::Vcast && packed_word_extension(op, current_, subtarget_, options_))
+            return std::nullopt;
+        const auto temporary = [&] {
+            return scalar_temporary(machine::i128, value.location, machine::VirtualRegisterClass::Vector);
+        };
+        for (const auto id : value.operands) {
+            const auto type = source_->values[id.value].type;
+            if (!short_vector(type)) continue;
+            const auto source = reg(id);
+            if (std::ranges::find(op.uses, source) == op.uses.end()) continue;
+            const auto dest = temporary();
+            before.push_back(transfer(source, dest, type));
+            std::ranges::replace(op.uses, source, dest);
+            for (auto& operand : op.operands)
+                if (auto* r = std::get_if<machine::RegisterOperand>(&operand); r && r->value == source)
+                    r->value = dest;
+        }
+        if (!small) return std::nullopt;
+        if (op.opcode == Opcode::Vconstant) {
+            const auto lanes = op.operands.size() - 1;
+            auto metadata = op.operands.back();
+            op.operands.pop_back();
+            const auto count = lanes * 128 / type_bits(hir_, value.type);
+            for (unsigned i = 0; op.operands.size() < count; ++i) {
+                const auto next = op.operands[i % lanes];
+                op.operands.push_back(next);
+            }
+            op.operands.push_back(metadata);
+        }
+        const auto target = op.defs.front();
+        op.defs.front() = temporary();
+        const bool pair_product = op.opcode == Opcode::Vmul && target.mode.bits == 64 &&
+            vector_shape(op).element_bits == 32 && !vector_shape(op).floating &&
+            !subtarget_.has_feature(Feature::Sse41);
+        if (!pair_product && op.opcode != Opcode::Vcast && op.opcode != Opcode::Vudiv &&
+            op.opcode != Opcode::Vsrem && op.opcode != Opcode::Vurem &&
+            (op.opcode != Opcode::Vsdiv || vector_is_floating(hir_, value.type))) {
+            auto& shape = std::get<machine::ImmediateOperand>(op.operands.back());
+            shape.high = (shape.high & ~0xffffffffULL) | (128 / shape.value);
+        }
+        return transfer(op.defs.front(), target, value.type);
+    }
+
     bool register_boundary_type(hir::TypeId type) const {
         if (!is_vector(hir_, type)) return scalar_boundary_type(type);
         const auto bits = type_bits(hir_, type);
-        return bits == 128 || (bits == 256 && subtarget_.has_feature(Feature::Avx)) ||
+        return bits == 32 || bits == 64 || bits == 128 ||
+               (bits == 256 && subtarget_.has_feature(Feature::Avx)) ||
                (bits == 512 && subtarget_.has_feature(Feature::Avx512f));
     }
 
@@ -8571,6 +8791,12 @@ private:
         return entry_arguments() && !manual_plans_.find(current_.source);
     }
 
+    bool vector_parameter(const machine::Instruction& op) const {
+        return op.source_parameter && own_layout_ &&
+               *op.source_parameter < own_layout_->call.arguments.size() &&
+               own_layout_->call.arguments[*op.source_parameter].value.mode.kind == ScalarKind::Vector;
+    }
+
     void select_parameter(const mir::ManagedValue& value,
                           machine::Instruction& instruction) {
         if (!explicit_entry_ || instruction.defs.size() != 1 ||
@@ -8584,7 +8810,7 @@ private:
             return;
         if (piece.location.kind == LocationKind::Stack) {
             instruction.opcode = Opcode::IncomingLoad;
-            instruction.may_be_unaligned = argument.stack_alignment < 16;
+            instruction.may_be_unaligned = is_vector(hir_, value.type) && argument.stack_alignment < 16;
             instruction.operands = {immediate_operand(piece.location.stack_offset,
                                                        0, machine::i64)};
             instruction.may_load = true;
@@ -10437,6 +10663,15 @@ private:
                type.element && type_bits(hir_, *type.element) == 16;
     }
 
+    bool short_vector(hir::TypeId type) const {
+        return is_vector(hir_, type) && type_bits(hir_, type) <= 64 &&
+               selected_vector_width(type_bits(hir_, type));
+    }
+
+    bool register_vector(hir::TypeId type) const {
+        return is_vector(hir_, type) && !short_vector(type);
+    }
+
     bool scalar_vector_load(const mir::ManagedValue& value) const {
         return is_vector(hir_, value.type) &&
                current_.virtual_register_classes[reg(value.id).id] == machine::VirtualRegisterClass::Floating;
@@ -10463,7 +10698,9 @@ private:
                     : is_aggregate(hir_, value.type)
                     ? machine::VirtualRegisterClass::Memory
                     : is_vector(hir_, value.type)
-                    ? machine::VirtualRegisterClass::Vector
+                    ? (mode.bits == 16 ? machine::VirtualRegisterClass::Integer :
+                       mode.bits <= 64 ? machine::VirtualRegisterClass::Floating :
+                       machine::VirtualRegisterClass::Vector)
                     : is_floating(hir_, value.type)
                     ? (mode.bits <= 64
                            ? machine::VirtualRegisterClass::Floating
@@ -11623,9 +11860,9 @@ private:
             return instruction;
         }
         if (value.kind == ValueKind::Phi) {
-            auto instruction = target_instruction(is_vector(hir_, value.type)
+            auto instruction = target_instruction(register_vector(value.type)
                                                        ? Opcode::Vphi
-                                                   : is_floating(hir_, value.type)
+                                                   : is_floating(hir_, value.type) || scalar_vector_load(value)
                                                        ? Opcode::Fphi : Opcode::Phi,
                                                    value.location);
             for (const auto& incoming : value.incoming) {
@@ -11684,7 +11921,7 @@ private:
                     : scalar_vector_load(value) ? Opcode::Fload
                     : is_aggregate(hir_, value.type)
                           ? Opcode::AggregateLoad
-                    : is_vector(hir_, value.type)
+                    : register_vector(value.type)
                           ? Opcode::Vload
                     : is_floating(hir_, value.type)
                           ? Opcode::Fload : Opcode::Load,
@@ -11707,7 +11944,8 @@ private:
                     ? Opcode::FixedStore
                     : is_aggregate(hir_, source_->values[data.value].type)
                           ? Opcode::AggregateStore
-                    : is_vector(hir_, source_->values[data.value].type)
+                    : scalar_vector_load(source_->values[data.value]) ? Opcode::Fstore
+                    : register_vector(source_->values[data.value].type)
                           ? Opcode::Vstore
                     : floating_value(data) ? Opcode::Fstore : Opcode::Store,
                 value.location);
@@ -11731,7 +11969,7 @@ private:
             auto instruction = target_instruction(
                 scalar_vector_load(value) ? Opcode::FpointerLoad :
                 is_aggregate(hir_, value.type) ? Opcode::AggregatePointerLoad :
-                is_vector(hir_, value.type) ? Opcode::VpointerLoad :
+                register_vector(value.type) ? Opcode::VpointerLoad :
                 is_floating(hir_, value.type) ? Opcode::FpointerLoad : Opcode::PointerLoad,
                 value.location);
             const auto address = reg(value.operands.front());
@@ -11786,7 +12024,8 @@ private:
             auto instruction = target_instruction(
                 is_aggregate(hir_, source_->values[value.operands[1].value].type)
                     ? Opcode::AggregatePointerStore
-                : is_vector(hir_, source_->values[value.operands[1].value].type)
+                : scalar_vector_load(source_->values[value.operands[1].value]) ? Opcode::FpointerStore
+                : register_vector(source_->values[value.operands[1].value].type)
                     ? Opcode::VpointerStore
                 : floating_value(value.operands[1]) ? Opcode::FpointerStore
                                                    : Opcode::PointerStore,
@@ -11808,7 +12047,7 @@ private:
         }
         if (value.kind == ValueKind::IndexedLoad) {
             auto instruction =
-                target_instruction(scalar_vector_load(value) ? Opcode::FindexedLoad : is_vector(hir_, value.type)
+                target_instruction(scalar_vector_load(value) ? Opcode::FindexedLoad : register_vector(value.type)
                                        ? Opcode::VindexedLoad
                                    : is_floating(hir_, value.type)
                                        ? Opcode::FindexedLoad : Opcode::IndexedLoad,
@@ -11840,7 +12079,7 @@ private:
                 target_instruction(scalar_vector_load(value) ? Opcode::FglobalLoad
                                    : is_aggregate(hir_, value.type)
                                        ? Opcode::AggregateGlobalLoad
-                                   : is_vector(hir_, value.type)
+                                   : register_vector(value.type)
                                        ? Opcode::VglobalLoad
                                    : is_floating(hir_, value.type)
                                        ? Opcode::FglobalLoad : Opcode::GlobalLoad,
@@ -11877,9 +12116,9 @@ private:
                                        hir_, source_->values[
                                                  value.operands.front().value].type)
                                        ? Opcode::AggregateGlobalStore
-                                   : is_vector(
-                                       hir_, source_->values[
-                                                 value.operands.front().value].type)
+                                   : scalar_vector_load(source_->values[value.operands.front().value])
+                                       ? Opcode::FglobalStore
+                                   : register_vector(source_->values[value.operands.front().value].type)
                                        ? Opcode::VglobalStore
                                    : floating_value(value.operands.front())
                                        ? Opcode::FglobalStore : Opcode::GlobalStore,
@@ -12288,6 +12527,9 @@ private:
             }
             instruction.uses.push_back(source);
             instruction.defs.push_back(reg(value.id));
+            if (instruction.opcode == Opcode::Vnot ||
+                (instruction.opcode == Opcode::Vneg && !vector_is_floating(hir_, source_type)))
+                append_fixed_clobber(instruction, "xmm2", machine::i128);
             if (instruction.opcode == Opcode::Fneg && source.mode.bits <= 64) {
                 // The scalar sign mask is materialized in RAX and moved into
                 // XMM1 before the exclusive or.
@@ -12343,7 +12585,8 @@ private:
                 using O = CostedVectorOperation;
                 const auto kind = value.cast == mir::CastOperation::SignedIntegerToFloat
                     ? O::SignedLanesToFloat : O::BoundedFloatToSigned;
-                const auto code = subtarget_.vector_operation({kind, 32, type_bits(hir_, value.type), true});
+                const auto width = std::max(128U, type_bits(hir_, value.type));
+                const auto code = subtarget_.vector_operation({kind, 32, width, true});
                 if (code && code->size() == 1)
                     return lower_lane_steps(value, before, PermutationRecipe{{{code->front(), 0}}, 1});
             }
@@ -12535,6 +12778,10 @@ private:
         }
         if (value.kind == ValueKind::ExtractElement) {
             auto instruction = target_instruction(Opcode::Vextract, value.location);
+            const auto type = source_->values[value.operands[0].value].type;
+            if (!subtarget_.has_feature(Feature::Sse41) && !vector_is_floating(hir_, type) &&
+                type_bits(hir_, *hir_.type(type).element) != 16)
+                append_fixed_clobber(instruction, "xmm2", machine::i128);
             const auto vector = reg(value.operands[0]);
             instruction.operands.push_back(register_operand(vector));
             instruction.uses.push_back(vector);
@@ -12571,6 +12818,16 @@ private:
             if (auto packed = select_four_singles(value)) return *packed;
             if (auto add = select_lane_offsets(value, before)) return *add;
             auto instruction = target_instruction(Opcode::Vinsert, value.location);
+            if (!subtarget_.has_feature(Feature::Sse41) && type_bits(hir_, *hir_.type(value.type).element) == 8) {
+                append_fixed_clobber(instruction, "rax", machine::i64);
+                append_fixed_clobber(instruction, "rcx", machine::i64);
+                instruction.clobbers.push_back(machine::Register::physical_register(flags_storage, machine::i64));
+            }
+            if (type_bits(hir_, value.type) > 128 || vector_is_floating(hir_, value.type))
+                append_fixed_clobber(instruction, "xmm2", machine::i128);
+            if (!vector_is_floating(hir_, value.type) && !subtarget_.has_feature(Feature::Sse41) &&
+                type_bits(hir_, *hir_.type(value.type).element) >= 32)
+                append_fixed_clobber(instruction, "xmm1", machine::i128);
             const auto vector = reg(value.operands[0]);
             instruction.operands.push_back(register_operand(vector));
             instruction.uses.push_back(vector);
@@ -12608,7 +12865,7 @@ private:
                     append_fixed_clobber(instruction, name, machine::i128);
             }
             if ((instruction.opcode == Opcode::Vshl || instruction.opcode == Opcode::VshrU) &&
-                type_bits(hir_, source_type) == 128 &&
+                type_bits(hir_, source_type) <= 128 &&
                 type_bits(hir_, *hir_.type(source_type).element) == 8) {
                 for (const auto name : {"xmm0", "xmm1", "xmm2", "xmm3"})
                     append_fixed_clobber(instruction, name, machine::i128);
@@ -13214,6 +13471,7 @@ private:
                     continue;
                 }
                 auto narrow = receive_promoted(managed_value, instruction, call_layout);
+                if (!narrow) narrow = select_short_vectors(managed_value, instruction, target.instructions);
                 std::optional<machine::Instruction> capture;
                 if (managed_value.kind == mir::ValueKind::Parameter) {
                     select_parameter(managed_value, instruction);
@@ -14056,6 +14314,10 @@ private:
                 return std::nullopt;
             }
             const auto* definition = definitions[value.id];
+            // A lane count survives a narrow register view and its
+            // re-expansion unchanged.
+            for (unsigned i = 0; i < 2 && definition && low_vector_view(*definition); ++i)
+                definition = definitions[definition->uses.front().id];
             if (!definition) return std::nullopt;
             const machine::ImmediateOperand* immediate{};
             if (definition->opcode == Opcode::VsplatConstant &&
@@ -17283,13 +17545,13 @@ private:
         std::vector<unsigned> reads(count);
         for (auto& block : current_.blocks) {
             for (auto& op : block.instructions) {
-                if (packed_vector_compare_predicate(op.opcode) && op.defs.size() == 1)
-                    comparisons[op.defs.front().id] = &op;
+                if ((packed_vector_compare_predicate(op.opcode) || op.opcode == Opcode::Vnot) &&
+                    op.defs.size() == 1) comparisons[op.defs.front().id] = &op;
                 for (const auto use : op.uses)
                     if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
             }
         }
-        std::vector<bool> inverted(count);
+        std::vector<bool> inverted(count), folded(count);
 
         for (auto& block : current_.blocks) {
             for (auto& op : block.instructions) {
@@ -17301,6 +17563,15 @@ private:
                     if (!compare) continue;
                     const auto shape = vector_shape(*compare);
                     const auto width = mask.mode.bits;
+                    if (compare->opcode == Opcode::Vnot && (width == 128 ||
+                        (width == 256 && subtarget_.has_feature(Feature::Avx2)))) {
+                        op.opcode = Opcode::VandNot;
+                        op.uses = {compare->uses.front(), op.uses[1 - i]};
+                        op.operands[0] = register_operand(op.uses.front());
+                        op.operands[1] = register_operand(op.uses.back());
+                        folded[mask.id] = inverted[mask.id] = true;
+                        break;
+                    }
                     if (shape.floating || (width != 128 && width != 256) ||
                         width > preferred_vector_width(options_) ||
                         !packed_integer_operation_supported(subtarget_, compare->opcode,
@@ -17324,6 +17595,11 @@ private:
                     break;
                 }
             }
+        }
+        for (auto& block : current_.blocks) {
+            std::erase_if(block.instructions, [&](const auto& op) {
+                return op.opcode == Opcode::Vnot && folded[op.defs.front().id];
+            });
         }
         native::discard_debug_values(current_, inverted);
     }
@@ -18878,8 +19154,6 @@ private:
                         (!vex && load.may_be_unaligned)) continue;
                     const bool incoming = load.opcode == Opcode::IncomingLoad;
                     const bool pointer = load.opcode == Opcode::VpointerLoad;
-                    // Scalar streams retain the existing indexed fold.
-                    // Extending their address live ranges can cause spills.
                     if (pointer && load.may_be_unaligned) continue;
                     if (!incoming && !pointer) {
                         // A scalar index can change the alignment of a
@@ -22213,10 +22487,13 @@ private:
                     else if (address != input) add(Kind::ReadAfterWrite, i, 0);
                 }
             }
-            if (op == Opcode::Vcast && target.mode.bits != input.mode.bits) {
+            if (op == Opcode::Vcast && (target.mode.bits != input.mode.bits ||
+                (instruction.operands.size() == 3 &&
+                 std::get<machine::ImmediateOperand>(instruction.operands[1]).value !=
+                     vector_shape(instruction).element_bits))) {
                 // Unpacking the low half reads it before overwriting the
                 // destination. Lane-by-lane conversion still needs the rest.
-                if (low_float_pair(instruction)) {
+                if (low_vector_view(instruction)) {
                     add(Kind::PreserveLowBits, 0);
                 } else if (packed_word_extension(instruction, current_, subtarget_, options_)) {
                     add(Kind::Prefer, 0);
@@ -22230,8 +22507,10 @@ private:
             if ((op == Opcode::VreduceAdd || op == Opcode::VreduceXor ||
                  op == Opcode::VreduceAnd || op == Opcode::VreduceOr) && count == 2)
                 late(0);
-            if (op == Opcode::Vinsert)
+            if (op == Opcode::Vinsert) {
+                prefer(0);
                 for (std::uint16_t i = 1; i < count; ++i) late(i);
+            }
             if (op == Opcode::Select) {
                 if (instruction.condition_predicate == Opcode::SubBorrowImm) {
                     // The decrement writes the result before CMOV reads the fallback.
@@ -22305,7 +22584,8 @@ private:
                     (op.kind != machine::InstructionKind::Copy && op.opcode != Opcode::IncomingLoad)) return false;
                 const auto def = op.defs.front();
                 return def.kind == machine::RegisterKind::Virtual && !reads[def.id] &&
-                    current_.virtual_register_classes[def.id] == machine::VirtualRegisterClass::Vector;
+                    (current_.virtual_register_classes[def.id] == machine::VirtualRegisterClass::Vector ||
+                     vector_parameter(op));
             });
             native::LiveSet dword_writes;
             for (auto& instruction : block.instructions) {
@@ -22418,7 +22698,13 @@ private:
                 } else if (instruction.opcode == Opcode::Vsdiv) {
                     vector_register_safe = floating_vector;
                 }
-                if (instruction.opcode == Opcode::Vextract) {
+                if (instruction.opcode == Opcode::Vneg || instruction.opcode == Opcode::Vnot) {
+                    const auto bits = instruction.defs.front().mode.bits;
+                    vector_register_safe = (bits == 128 ||
+                        (bits == 256 && preferred_vector_width(options_) >= 256 &&
+                         subtarget_.has_feature(Feature::Avx2))) &&
+                        options_.code_model != CodeModel::Large && options_.code_model != CodeModel::Medium;
+                } else if (instruction.opcode == Opcode::Vextract) {
                     vector_register_safe =
                         instruction.operands.size() >= 2 &&
                         std::holds_alternative<machine::ImmediateOperand>(
@@ -22429,11 +22715,8 @@ private:
                         std::holds_alternative<machine::ImmediateOperand>(
                             instruction.operands[1]) &&
                         !instruction.defs.empty() &&
-                        instruction.defs.front().mode.bits == 128 &&
                         vector_shape &&
-                        ((floating_vector && vector_shape->value == 64) ||
-                         (floating_vector && vector_shape->value == 32 &&
-                          subtarget_.has_feature(Feature::Sse41)));
+                        memory_vector_width(subtarget_, instruction.defs.front()) == instruction.defs.front().mode.bits;
                 } else if (instruction.opcode == Opcode::Vcast) {
                     std::vector<const machine::ImmediateOperand*> shapes;
                     for (const auto& operand : instruction.operands) {
@@ -22447,7 +22730,7 @@ private:
                         shapes.size() >= 2 &&
                         shapes[0]->value == shapes[1]->value &&
                         shapes[0]->high == shapes[1]->high;
-                    if (low_float_pair(instruction) ||
+                    if (low_vector_view(instruction) ||
                         packed_word_extension(instruction, current_, subtarget_, options_))
                         vector_register_safe = true;
                 }
@@ -23361,7 +23644,7 @@ private:
         };
         const auto leaf_scratch_free =
             [&](const machine::Instruction& instruction) {
-                if (floating_pointer(instruction) || packed_shift(instruction) || low_float_pair(instruction))
+                if (floating_pointer(instruction) || packed_shift(instruction) || low_vector_view(instruction))
                     return true;
                 if (has_operand_of_class(
                         instruction, machine::VirtualRegisterClass::Memory)) {
@@ -23947,11 +24230,13 @@ private:
         const auto simd_register_form = [&](const machine::Instruction& op) {
             using O = Opcode;
             const auto code = op.opcode;
-            if (op.kind == machine::InstructionKind::Copy || is_phi(op) || low_float_pair(op)) return true;
+            if (op.kind == machine::InstructionKind::Copy || is_phi(op) || low_vector_view(op)) return true;
             if (emitter_may_form_fma && (code == O::Fadd || code == O::Fmul ||
                                          code == O::Vadd || code == O::Vmul)) return false;
             if (!scalar_float_arithmetic(binary_base_opcode(code)).empty() ||
-                code == O::IncomingLoad || code == O::OutgoingStore || code == O::IncomingStore ||
+                (code == O::IncomingLoad && vector_parameter(op)) ||
+                ((code == O::OutgoingStore || code == O::IncomingStore) &&
+                 !op.uses.empty() && op.uses.front().mode.bits >= 128) ||
                 code == O::Fparameter || code == O::Fconstant ||
                 code == O::FrecordLane || code == O::FrecordPack ||
                 home_only_simd(op) ||
@@ -23972,15 +24257,21 @@ private:
                 return shape && ((shape->high & (1ULL << 32U)) ||
                     (shape->value != 64 && subtarget_.has_feature(Feature::Avx2)));
             }
-            if (code == O::Vsplat && op.defs.front().mode.bits == 128 && vector_shape(op).floating)
-                return true;
+            if (code == O::Vsplat && op.defs.front().mode.bits == 128) return true;
+            if ((code == O::Vshl || code == O::VshrS || code == O::VshrU) &&
+                op.uses.size() == 1 && vector_shape(op).element_bits >= 16 && packed_shift(op)) return true;
+            if ((code == O::Vneg || code == O::Vnot) && op.defs.front().mode.bits <= 256 &&
+                options_.code_model != CodeModel::Large && options_.code_model != CodeModel::Medium &&
+                (op.defs.front().mode.bits == 128 || (preferred_vector_width(options_) >= 256 &&
+                    subtarget_.has_feature(Feature::Avx2)))) return true;
+            if (code == O::Vinsert && op.operands.size() > 1 &&
+                std::holds_alternative<machine::ImmediateOperand>(op.operands[1])) return true;
             if (code == O::Vextract) {
                 // XMM2 takes an upper part, and an integer lane to shift.
                 const auto* lane = op.operands.size() >= 2
                     ? std::get_if<machine::ImmediateOperand>(&op.operands[1]) : nullptr;
                 const auto shape = vector_shape(op);
-                return lane && (shape.floating ? lane->value < 128U / shape.element_bits
-                                               : subtarget_.has_feature(Feature::Avx2) && !lane->value);
+                return lane && lane->value < 128U / shape.element_bits;
             }
             if (!subtarget_.has_feature(Feature::Avx2)) return false;
             return code == O::VandNot || code == O::VsignMask || code == O::Vsplat ||
@@ -25363,10 +25654,16 @@ private:
                     // entirely, so preserve the completed vector definition.
                     if (!current_.debug_states.empty() && start < code.size() && operation.defs.size() == 1) {
                         const auto result = operation.defs.front();
+                        const bool view = low_vector_view(operation);
                         if (result.kind == machine::RegisterKind::Virtual &&
-                            current_.virtual_register_classes[result.id] == machine::VirtualRegisterClass::Vector &&
-                            current_.virtual_register_assignments[result.id])
-                            code.back().debug_definition = machine::VirtualRegisterId{result.id};
+                            (view || current_.virtual_register_classes[result.id] == machine::VirtualRegisterClass::Vector) &&
+                            current_.virtual_register_assignments[result.id]) {
+                            // Widening just the register view leaves the
+                            // named input in its original low lanes.
+                            const auto held = view && result.mode.bits == 128 &&
+                                code.back().opcode == Opcode::IntrinsicNoop ? operation.uses.front() : result;
+                            code.back().debug_definition = machine::VirtualRegisterId{held.id};
+                        }
                     }
                     const auto [precision, flush] =
                         x87_environment_changes(operation, subtarget_, options_);
@@ -27320,7 +27617,9 @@ private:
 
     std::optional<machine::Function> lower_function(const mir::ManagedFunction& original) {
         auto narrowed = options_.machine_combine
-            ? mir::narrow_vector_expressions(original, hir_, 128) : std::nullopt;
+            ? mir::narrow_vector_expressions(original, hir_, 16) : std::nullopt;
+        if (narrowed && options_.vector_combine)
+            (void)mir::combine_vector_fills(*narrowed, hir_);
         const auto& source = narrowed ? *narrowed : original;
         current_ = {};
         shared_gpr_ranges_.clear();
@@ -33582,9 +33881,10 @@ private:
         } else if (function.virtual_register_classes[
                        function.stack_slots[slot.slot.value].spill_for->value] ==
                        machine::VirtualRegisterClass::Vector) {
-            mnemonic = value.opcode == Opcode::PackedReload || value.opcode == Opcode::PackedSpill
-                ? vector_move_opcode(reg.mode.bits, function.stack_slots[slot.slot.value].alignment >= 16 &&
-                                      slot.offset % 16 == 0) : simd_vector_move_opcode(reg.mode.bits);
+            const bool aligned = function.stack_slots[slot.slot.value].alignment >= 16 && slot.offset % 16 == 0;
+            mnemonic = value.opcode == Opcode::PackedReload || value.opcode == Opcode::PackedSpill ||
+                       (reg.mode.bits == 128 && aligned && !processor().has_feature(Feature::Avx))
+                ? vector_move_opcode(reg.mode.bits, aligned) : simd_vector_move_opcode(reg.mode.bits);
             operand = "%" + simd_register(*view, reg.mode.bits);
         } else {
             mnemonic = "mov" + float_suffix(reg);
@@ -36266,8 +36566,8 @@ static bool split_wide_vectors(mir::ManagedFunction& f, hir::Module& module,
     const auto wide = [&](hir::TypeId type) {
         return is_vector(module, type) && type_bits(module, type) > width;
     };
-    if (!wide(f.result_type) && std::ranges::none_of(entity.parameters, [&](const auto& p) {
-            return wide(p.type);
+    if (!wide(f.result_type) && std::ranges::none_of(f.values, [&](const auto& v) {
+            return wide(v.type) && (v.kind == mir::ValueKind::Parameter || v.kind == mir::ValueKind::PointerLoad);
         })) return false;
     const auto layout = stable_function_layout(module, entity, cpu);
     if (!layout) return false;
@@ -36320,7 +36620,7 @@ static bool split_wide_vectors(mir::ManagedFunction& f, hir::Module& module,
             }
         }
     }
-    if (!channels.returns && channels.parameters.empty()) return false;
+    if (!channels.returns && channels.parameters.empty() && wide(f.result_type)) return false;
     mir::split_vector_channels(f, module, cpu, channels);
     return true;
 }
@@ -36330,7 +36630,7 @@ bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& m
                                   const CompilerOptions& options, Diagnostics& diagnostics,
                                   std::vector<mir::RecordRegisterPiece>& returns) {
     if (!options.tree_sra) return false;
-    const bool split = split_wide_vectors(function, module, dynamic_plans, subtarget);
+    const bool split = split_wide_vectors(function, module, dynamic_plans, function.processor(subtarget));
     if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
         const auto* dynamic = dynamic_plans.find(function.source);
         const auto assignment = dynamic && dynamic->result ? dynamic->result

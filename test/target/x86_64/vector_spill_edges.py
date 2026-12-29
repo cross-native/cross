@@ -34,6 +34,8 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
             for name in ("add_loose", "add_field"):
                 assert not re.search(r"\baddps\s+[^,]*\(", body(name)), name
             assert not re.search(r"\b(?:subq|pushq)\s", body("wide_stack"))
+            copies = re.findall(r"\bmov(\w+)\s+[^\n]*\(%rsp\)", body("vector_call"))
+            assert copies == ["aps", "aps"], copies
     if arch == "x86-64-v3":
         assert re.search(r"\bvpandn\s", code), code
     if mode == "spilled" and lanes > 4:
@@ -46,6 +48,18 @@ for mode, flags in (("colored", []), ("spilled", ["-fno-register-allocation"])):
     if required <= host:
         runner = fixture.parents[2] / "support/native_entry.cpp"
         subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
+if abi == "sysv_abi":
+    short = fixture.with_name("short_vectors.x")
+    args = [cc, "-O2", "-fcheck-machine-writes", "-target", "x86_64-unknown-linux-gnu",
+            "-mabi=sysv_abi", f"-march={arch}", short]
+    text = subprocess.check_output([*args, "-S", "-o", "-"], text=True)
+    assert "paddb" in text.split("\nsum_eight:\n")[1].split(".size")[0]
+    assert "%rsp" not in text.split("\nfill_words:\n")[1].split(".size")[0]
+    obj, exe = directory / "short.o", directory / "short"
+    subprocess.run([*args, "-c", "-o", obj], check=True)
+    if required <= host:
+        subprocess.run([cxx, "-std=c++17", "-no-pie", short.with_suffix(".cpp"), obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)
 if not required <= host:
     sys.exit(77)

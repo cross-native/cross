@@ -635,6 +635,56 @@ void bind_vector_stores(ManagedFunction& f, const hir::Module& m, const Subtarge
     refresh_debug_bindings(f);
 }
 
+// Completely overwriting a vector with one scalar needs no read of the
+// old value, even when that read used to start an unrolled loop.
+bool filled_vector(ManagedFunction& f, const hir::Module& m, ManagedValue& root) {
+    const auto lanes = m.type(root.type).lanes;
+    if (lanes > 256) return false;
+    const auto scalar = root.operands[2];
+    std::array<bool, 256> written{};
+    auto id = root.id;
+    for (unsigned i = 0; i < lanes; ++i) {
+        const auto& insert = f.values[id.value];
+        if (insert.kind != K::InsertElement || insert.operands[2] != scalar) return false;
+        const auto& index = f.values[insert.operands[1].value];
+        if (index.kind != K::ConstantInteger || index.integer_high ||
+            index.integer >= lanes || written[index.integer]) return false;
+        written[index.integer] = true;
+        id = insert.operands[0];
+    }
+    root.kind = K::Splat;
+    root.operands = {scalar};
+    return true;
+}
+
+// An AND and an OR differing by the complement of one operand
+// disagree precisely where that operand was clear.
+bool complementary_masks(ManagedFunction& f, ManagedValue& root) {
+    const auto view = [&](ValueId id) {
+        const auto& v = f.values[id.value];
+        return v.kind == K::Cast && v.cast == C::Reinterpret ? v.operands.front() : id;
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto& both = f.values[root.operands[i].value];
+        const auto& either = f.values[root.operands[1 - i].value];
+        if (both.kind != K::Binary || both.binary != B::BitAnd ||
+            either.kind != K::Binary || either.binary != B::BitOr) continue;
+        for (unsigned j = 0; j < 2; ++j) {
+            const auto& inv = f.values[either.operands[j].value];
+            if (inv.kind != K::Unary || inv.unary != UnaryOperation::BitNot) continue;
+            for (unsigned k = 0; k < 2; ++k) {
+                if (view(both.operands[k]) != view(inv.operands[0]) ||
+                    view(both.operands[1 - k]) != view(either.operands[1 - j])) continue;
+                root.kind = K::Unary;
+                root.unary = UnaryOperation::BitNot;
+                root.operands = inv.operands;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool use_scalar_lanes(const ManagedFunction& function, const hir::Module& module,
                       const Subtarget& subtarget, const CompilerOptions& options) {
     if (subtarget.target().legalize_vector_arithmetic) {
@@ -671,6 +721,16 @@ bool use_scalar_lanes(const ManagedFunction& function, const hir::Module& module
 
 } // namespace
 
+bool combine_vector_fills(ManagedFunction& function, const hir::Module& module) {
+    bool changed = false;
+    for (auto& v : function.values)
+        if (v.kind == K::InsertElement && fixed(module, v.type))
+            changed |= filled_vector(function, module, v);
+        else if (v.kind == K::Binary && v.binary == B::BitXor && fixed(module, v.type))
+            changed |= complementary_masks(function, v);
+    return changed;
+}
+
 void split_vector_channels(ManagedFunction& function, hir::Module& module,
                            const Subtarget& target, const VectorChannels& channels) {
     VectorLowering(function, module, target).run(&channels);
@@ -685,6 +745,9 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                    (subtarget.target().legalize_vector_arithmetic && fixed(module, v.type) && checked_operation(v));
         });
     };
+    if (options.vector_combine && options.tree_dce && !subtarget.vector_widths().empty() &&
+        combine_vector_fills(function, module))
+        remove_dead_values(function, module, options.floating_environment);
     if (options.tree_copy_prop && !function.debug_variables.empty())
         bind_vector_stores(function, module, subtarget);
     if (!needs_lowering(function)) return;

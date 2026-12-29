@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/mir.hpp"
+#include "middle/mir_vector_lowering.hpp"
 
 #include "common/allocation.hpp"
 #include "common/continuation_task.hpp"
@@ -14826,12 +14827,19 @@ void eliminate_dead_values(ManagedFunction& function,
         // Keep a dead literal for a variable with a single known assignment.
         // Its source binding, including its later unavailability markers,
         // survives independently of the eliminated instruction.
+        // A fully unrolled lane loop can lose all uses of its index
+        // constants at once. Keep successive known values in straight-
+        // line code, where the order of assignments is unambiguous.
+        const bool vector_body = function.blocks.size() == 1 &&
+            std::ranges::any_of(function.debug_variables, [&](const auto& var) {
+                return hir_module.type(var.type).kind == hir::Type::Kind::Vector;
+            });
         std::vector<unsigned> assignments(function.debug_variables.size());
         for (const auto& binding : function.debug_bindings)
             if (binding.value || binding.constant) ++assignments[binding.variable.value];
         for (auto& binding : function.debug_bindings) {
             if (!binding.value || live[binding.value->value] ||
-                assignments[binding.variable.value] != 1) continue;
+                (assignments[binding.variable.value] != 1 && !vector_body)) continue;
             const auto& value = function.values[binding.value->value];
             if (value.kind == ValueKind::ConstantInteger &&
                 value.type == function.debug_variables[binding.variable.value].type)
@@ -43284,6 +43292,17 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (stores && options.tree_dce)
                 eliminate_dead_values(function, hir_context, options.floating_environment);
             if (loads || stores) refresh_debug_bindings(function);
+        }
+    }
+
+    // Unrolling can expose a complete lane-by-lane fill after the
+    // initial vector lowering pass.
+    if (native && options.vector_combine && options.tree_dce) {
+        for (auto& function : module.functions) {
+            if (function.processor(subtarget).vector_widths().empty() ||
+                !combine_vector_fills(function, hir_context)) continue;
+            eliminate_dead_values(function, hir_context, options.floating_environment);
+            refresh_debug_bindings(function);
         }
     }
 

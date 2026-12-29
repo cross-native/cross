@@ -469,7 +469,7 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.select_vector = [](const Subtarget&, unsigned bits, unsigned lanes, bool) {
         return x86_64::selected_vector_width(std::uint64_t{bits} * lanes);
     };
-    info.narrow_before_vector_split = 128;
+    info.narrow_before_vector_split = 16;
     info.software_float_expansion = [](const Subtarget&, bool native_output) {
         return native_output ? SoftwareFloatExpansion::Binary128 : SoftwareFloatExpansion::None;
     };

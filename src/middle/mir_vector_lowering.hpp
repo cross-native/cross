@@ -18,6 +18,8 @@ struct VectorChannels {
     std::set<std::pair<std::uint32_t, unsigned>> stack_arguments;
 };
 
+bool combine_vector_fills(ManagedFunction& function, const hir::Module& module);
+
 void split_vector_channels(ManagedFunction& function, hir::Module& module,
                            const Subtarget& target, const VectorChannels& channels);
 
