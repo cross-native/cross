@@ -38168,14 +38168,15 @@ SlpTree build_slp_tree(
             return result;
         }
         if (vector_bits && scalar && !scalar->empty() && packed && !packed->empty()) {
-            // Independent lanes share execution resources. Amortize
-            // latency over the instructions the tuned CPU can issue.
+            // Independent lanes overlap, so an instruction costs the
+            // slots it issues in. Only a divide holds its unit until
+            // it ends: spread its latency over the issue width.
             const auto cost_of = [&](const auto& instructions) {
                 unsigned total = 0;
                 const auto width = std::max(subtarget.issue_width(), 1U);
                 for (const auto insn : instructions) {
                     const auto& entry = subtarget.instruction_cost(insn);
-                    total += std::max(entry.issue, (entry.latency + width - 1) / width);
+                    total += std::max({1U, entry.issue, op == O::Divide ? (entry.latency + width - 1) / width : 0U});
                 }
                 return total;
             };

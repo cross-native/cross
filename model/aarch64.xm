@@ -605,7 +605,8 @@ cpu "cost-cortex-a78" {
 
 # Integer cycles from Arm UAN 0015B, sections 3.5 and 3.7, also for the
 # Cortex-A72, whose guide lists the same, and the Cortex-A73. Floating point
-# keeps the Neoverse N1's cycles, which unroll less.
+# keeps the Neoverse N1's cycles: with the A57's own, ordered sums stay
+# scalar and run slower.
 cpu "cost-cortex-a57" {
     architecture = "aarch64";
     inherits = "cost-neoverse-n1";
@@ -730,7 +731,7 @@ cpu "cost-cortex-a55" {
 
 # Shifts, fields and products as Cross measured them on a Cortex-A53, other
 # integer cycles from the Cortex-A55. Floating point keeps the Neoverse N1's
-# cycles, which unroll less.
+# cycles.
 cpu "cost-cortex-a53" {
     architecture = "aarch64";
     inherits = "cost-neoverse-n1";
