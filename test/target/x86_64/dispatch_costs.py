@@ -42,6 +42,12 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
         assert "(%rsp)" not in before.rstrip().splitlines()[-1], body("accumulate")
         assert "(%rsp)" not in after.splitlines()[1], body("accumulate")
     if flags == ["-O2"]:
+        if abi != "ms_abi":
+            # The opcode fetch and jump need no frame access. The MS
+            # convention has enough preserved registers to avoid this trial.
+            blocks = re.split(r"(?m)^\.L[^:]*:\s*$", body("interpret"))
+            header, = [block for block in blocks if re.search(r"jmp\s+\*", block)]
+            assert "movzbl" in header and "(%rsp)" not in header, header
         for name in ("parallel", "dispatch"):
             assert "movl" not in body(name), body(name)
         wide = body("biased_word")

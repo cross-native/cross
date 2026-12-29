@@ -163,6 +163,30 @@ static i32 check_address() {
     return halfword((const u8*)words, &half) != 255;
 }
 
+// Seven values cross the switch, mostly unchanged. Calls in two
+// arms should not displace the cursor used by every iteration.
+[[noinline, runtime_only]]
+global u32 interpret(const u8 *p, u32 count, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g) {
+    u32 steps = 0;
+    while (steps < count) {
+        switch (p[steps]) {
+        case 0: a += adjust(b); break;
+        case 1: b += adjust(c + 1u32); break;
+        case 2: c += d ^ 3u32; break;
+        case 3: d += e ^ 4u32; break;
+        case 4: e += f ^ 5u32; break;
+        case 5: f += g ^ 6u32; break;
+        case 6: g += a ^ 7u32; break;
+        case 7: a += b ^ 8u32; break;
+        case 8: b += c ^ 9u32; break;
+        case 9: c += d ^ 10u32; break;
+        default: return steps;
+        }
+        ++steps;
+    }
+    return a + b + c + d + e + f + g;
+}
+
 [[noinline, runtime_only]] global u32 dispatch(const u8 *p, u32 n) {
     u8 x = *p;
     u32 z = x;
@@ -201,6 +225,9 @@ static i32 check_forward() {
 
 [[abi("sysv_abi")]]
 global i32 test_entry() {
+    const u8 ops[11] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    if (interpret(ops, 10, 1, 2, 3, 4, 5, 6, 7) != 78) return 40;
+    if (interpret(ops, 11, 1, 2, 3, 4, 5, 6, 7) != 10) return 41;
     if (check_forward()) return 36;
     u16 hi = 65535, lo = 0;
     if (parallel(&hi, &lo) != 0xfffe0001u32 || lo != hi) return 37;

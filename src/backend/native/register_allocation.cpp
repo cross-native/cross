@@ -1746,6 +1746,35 @@ static LiveSet dispatch_values(const machine::Function& function, const Allocati
     return dispatch;
 }
 
+// If state mostly forwarded through joins needs more registers than
+// survive calls, counting all the inputs as reads on every trip can
+// displace the cursor or counter. Check each dispatch separately.
+static bool forwarded_dispatch_pressure(const machine::Function& function, const RegisterFile& file,
+    const AllocationPolicy& policy, const AllocationProblem& problem) {
+    std::vector<std::size_t> forwarded(problem.values.size());
+    for (const auto& block : function.blocks) for (const auto& op : block.instructions)
+        if (policy.is_phi(op)) for (auto reg : op.uses)
+            if (virtual_reg(reg)) ++forwarded[reg.id];
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+        if (!multiway_dispatch(function.blocks[b])) continue;
+        DenseSet preserved(file.units.size());
+        std::size_t carried = 0;
+        problem.live.blocks[b].out.each([&](std::size_t index) {
+            const auto id = static_cast<std::uint32_t>(index);
+            const auto& value = problem.values[id];
+            if (value.calls.empty() || forwarded[id] <= value.uses / 2 ||
+                function.virtual_register_classes[id] != machine::VirtualRegisterClass::Integer) return;
+            ++carried;
+            for (auto color : value.candidates)
+                if (file.available(color) && !file.intersects(value.forbidden, color) &&
+                    !problem.needs_call_split(id, color, function.virtual_registers[id].bits))
+                    file.each_unit(color, [&](unsigned unit) { preserved.insert(unit); });
+        });
+        if (carried > preserved.count()) return true;
+    }
+    return false;
+}
+
 static std::size_t color_weighted(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     std::span<const std::uint64_t> traffic, std::span<const std::uint64_t> benefit,
@@ -1907,6 +1936,7 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
         // as often as the shared header. Price uses and clobbers with
         // the same flow estimate, including profile data when available.
         std::vector<std::uint64_t> degree_traffic;
+        bool crowded_dispatch = false;
         const auto flow_price = [&](std::uint32_t id, RegisterCandidate color) {
             std::uint64_t sum = 0;
             for (auto index : problem.values[id].calls) {
@@ -1944,12 +1974,36 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
         std::vector<std::uint64_t> traffic;
         const auto estimate = [&] {
             if (!indexed_blocks(function)) return false;
-            if (!by_weight) degree_traffic = std::move(traffic);
+            if (!by_weight) {
+                degree_traffic = std::move(traffic);
+                crowded_dispatch = forwarded_dispatch_pressure(function, file, policy, problem);
+            }
             if (!by_weight || weights.empty()) weights = estimated_block_frequencies(function, 65536);
             traffic.assign(problem.values.size(), 0);
-            for (const auto& block : function.blocks) for (const auto& op : block.instructions)
-                for (const auto* regs : {&op.defs, &op.uses}) for (auto reg : *regs)
-                    if (virtual_reg(reg)) traffic[reg.id] += weights[block.id.value];
+            for (const auto& block : function.blocks) for (const auto& op : block.instructions) {
+                const auto visits = weights[block.id.value];
+                for (auto reg : op.defs) if (virtual_reg(reg)) traffic[reg.id] += visits;
+                if (crowded_dispatch && policy.is_phi(op)) {
+                    // Only one arm supplies the value on each visit. A predecessor
+                    // can branch elsewhere, so bound the combined input traffic
+                    // by the frequency of the join, preserving relative weights.
+                    const auto incoming = [&](std::size_t i) {
+                        return weights[std::get<machine::BlockOperand>(op.operands[i]).target.value];
+                    };
+                    std::uint64_t total = 0;
+                    for (std::size_t i = 0; i < op.operands.size(); i += 2) total += incoming(i);
+                    for (std::size_t i = 0; i < op.operands.size(); i += 2) {
+                        const auto reg = std::get<machine::RegisterOperand>(op.operands[i + 1]).value;
+                        if (!virtual_reg(reg) || reg == op.defs.front()) continue;
+                        auto count = incoming(i);
+                        if (total > visits)
+                            count = static_cast<std::uint64_t>(static_cast<__uint128_t>(count) * visits / total);
+                        traffic[reg.id] += count;
+                    }
+                } else {
+                    for (auto reg : op.uses) if (virtual_reg(reg)) traffic[reg.id] += visits;
+                }
+            }
             return true;
         };
         if (by_weight && !estimate()) return finish(uncolored);
@@ -2012,6 +2066,14 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
                 trial_policy.split_cost = split_price;
                 (void)color_weighted(function, file, own, trial_policy, problem, traffic, benefit,
                                      weights, dispatch, trial_order);
+            } else if (crowded_dispatch) {
+                auto trial_policy = policy;
+                // A value used on every trip may cross calls in many rare
+                // handlers. Compare their weighted save/restore cost with
+                // its weighted uses instead of vetoing by static counts.
+                trial_policy.call_split = {};
+                trial_policy.split_cost = flow_price;
+                (void)color_degree(function, file, own, trial_policy, problem, trials, order, traffic, benefit);
             } else
                 (void)color_degree(function, file, own, policy, problem, trials, order,
                                    degree_traffic.empty() ? traffic : degree_traffic, benefit);
@@ -2041,7 +2103,7 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
                     // A dispatch value may merge before the block that
                     // jumps. Charge a store for each changing incoming
                     // edge. The ordinary price includes one definition.
-                    if (policy.is_phi(instruction) && instruction.defs.size() == 1 &&
+                    if (!crowded_dispatch && policy.is_phi(instruction) && instruction.defs.size() == 1 &&
                         virtual_reg(instruction.defs[0]) && dispatch.contains(instruction.defs[0].id)) {
                         const auto dest = instruction.defs[0];
                         bool first = true;
@@ -2175,10 +2237,8 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
                 }
             }
             if (!by_weight && policy.dispatch_load_cost && spilled_dispatch() && price_dispatch()) {
-                // A spilled cursor can delay the load that selects a handler
-                // even if the cursor itself dies before the jump. Try ranking
-                // by flow too, so mutually exclusive handlers do not each
-                // count as much as the dispatch block.
+                // Rank by flow if the cursor spills or the joins alone
+                // can exhaust the registers preserved across calls.
                 const auto spilled_address = [&](const machine::Block& block) {
                     if (!multiway_dispatch(block)) return false;
                     for (const auto& op : block.instructions) {
@@ -2190,7 +2250,7 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
                     }
                     return false;
                 };
-                if (std::ranges::any_of(function.blocks, spilled_address)) {
+                if (crowded_dispatch || std::ranges::any_of(function.blocks, spilled_address)) {
                     best = cost();
                     retry(DegreeOrder::Traffic, traffic);
                 }
