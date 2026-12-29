@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/schedule.hpp"
 
-#include "backend/native/list_schedule.hpp"
-#include "backend/native/machine_liveness.hpp"
-#include "backend/native/variable_locations.hpp"
+#include "backend/native/scheduler.hpp"
 #include "common/options.hpp"
 #include "target/aarch64/costs.hpp"
 #include "target/aarch64/machine.hpp"
@@ -23,6 +21,7 @@
 namespace cross::aarch64 {
 namespace {
 
+namespace sched = native::scheduler;
 using Word = machine::Instruction;
 using Bundle = std::span<Word>;
 using Pressure = native::SchedulePressure<2>;
@@ -244,119 +243,56 @@ bool pair(Costs costs, const Op& a, const Op& b) {
     return costs[a.memory() || b.memory() ? PairMemory : PairAlu];
 }
 
-Graph dependences(Costs costs, std::span<const Op> ops, bool reorder_loads) {
-    return Graph::build(ops, [&](const Op& a, const Op& b, Mask reaching) {
-        return latency(costs, a, b, reaching);
-    }, [reorder_loads](const Op& a, const Op& b) {
-        // Preserve transfer order around paired and full-width loads.
-        // An earlier scalar read can otherwise delay a complete group.
+using sched::Order;
+using sched::Plan;
+
+struct Model {
+    Costs costs;
+    struct State {
+        unsigned multiply_run{};
+        std::array<unsigned, 2> simd_ready{};
+    };
+
+    unsigned interval(const Op& op) const { return op.interval ? op.interval : costs[MultiplyIssue]; }
+    bool load(const Op& op) const { return op.kind == Kind::Load; }
+
+    bool ordered(const Op& a, const Op& b, Order order) const {
+        // A scalar read can otherwise delay a complete pair.
         return a.memory() && b.memory() &&
-               (!reorder_loads || a.solo || b.solo || a.kind == Kind::Store || b.kind == Kind::Store);
-    });
-}
-
-struct Score {
-    unsigned cycles{};
-    unsigned data_wait{};
-    unsigned address_wait{};
-
-    bool operator==(const Score&) const = default;
-
-    bool no_worse(const Score& other) const {
-        return cycles <= other.cycles && data_wait <= other.data_wait && address_wait <= other.address_wait;
+               (order != Order::IndependentLoads || a.solo || b.solo || !load(a) || !load(b));
     }
 
-    bool improves(const Score& other) const {
-        return cycles < other.cycles && no_worse(other);
+    unsigned latency(const Op& a, const Op& b, Mask reaching, bool adjacent) const {
+        return aarch64::latency(costs, a, b, reaching, adjacent);
+    }
+
+    bool pair(const Op& a, const Op& b) const { return aarch64::pair(costs, a, b); }
+
+    unsigned ready(const State& s, const Op& op) const {
+        return op.kind == Kind::Simd && op.interval > 1 ? s.simd_ready[op.divider] : 0;
+    }
+
+    unsigned issue(State& s, const Op& op, unsigned cycle, bool values) const {
+        if (values) s.multiply_run = op.kind == Kind::Multiply ? s.multiply_run + interval(op) : 0;
+        if (op.kind == Kind::Simd && op.interval > 1)
+            s.simd_ready[op.divider] = cycle + op.interval;
+        return cycle + (op.kind == Kind::Multiply ? interval(op) - 1 : 0);
+    }
+
+    int priority(const State& s, const Op& op, const Op* previous) const {
+        // Once consecutive products cover the latency, break ties
+        // in favor of work off the busy multiply pipe.
+        if (!costs.empty() && s.multiply_run >= costs[Multiply] &&
+            op.kind == Kind::Multiply && interval(op) > 1) return 2;
+        const bool bypass = previous && op.kind == Kind::Simd && op.accumulator &&
+            previous->family == op.family && previous->forwarded < previous->delay &&
+            (previous->writes & op.accumulator);
+        return bypass || op.interval > 1 ? 0 : 1;
     }
 };
 
-enum class Order { Original, PreserveMemory, IndependentLoads };
-
-struct Plan {
-    Score score;
-    std::array<unsigned, Graph::capacity> order{};
-};
-
-// Charge through the last issue, including the fixed terminal consumer.
-// A second slot is useful only if the instruction is ready in that cycle.
-Plan plan(Costs costs, std::span<const Op> ops, unsigned count, Order order,
-          Pressure* pressure = nullptr) {
-    struct Result { unsigned cycle{}; unsigned index{}; };
-    struct Start { unsigned cycle; bool address; };
-    std::array<Result, 64> writers{};
-    Plan result;
-    auto& score = result.score;
-    const auto interval = [&](const Op& op) { return op.interval ? op.interval : costs[MultiplyIssue]; };
-    unsigned multiply_run = 0;
-    // Independent starts on the divider do not reserve the integer
-    // SIMD pipe. Only a multi-cycle start restricts later issues.
-    std::array<unsigned, 2> simd_ready{};
-    unsigned length = 0;
-    unsigned cycle = 0;
-    const Op* first = nullptr;
-    const auto start = [&](unsigned i) {
-        const auto& op = ops[i];
-        Start next{first && pair(costs, *first, op) ? cycle : score.cycles + 1, false};
-        if (op.kind == Kind::Simd && op.interval > 1)
-            next.cycle = std::max(next.cycle, simd_ready[op.divider]);
-        for (Mask m = op.reads; m; m &= m - 1) {
-            const auto reg = static_cast<unsigned>(std::countr_zero(m));
-            const auto def = writers[reg];
-            if (!def.cycle) continue;
-            const bool address = (op.address & (Mask{1} << reg)) != 0;
-            const bool adjacent = length && result.order[length - 1] == def.index;
-            const auto ready = def.cycle + latency(costs, ops[def.index], op, Mask{1} << reg, adjacent);
-            if (ready > next.cycle) next = {ready, address};
-        }
-        if (next.cycle > cycle) next.cycle = std::max(next.cycle, score.cycles + 1);
-        return next;
-    };
-    const auto issue = [&](unsigned i) {
-        const auto next = start(i);
-        if (next.cycle > score.cycles + 1)
-            (next.address ? score.address_wait : score.data_wait) += next.cycle - score.cycles - 1;
-        const auto& op = ops[i];
-        if (pressure && i < count) {
-            pressure->issue(op.reads, op.writes);
-            multiply_run = op.kind == Kind::Multiply ? multiply_run + interval(op) : 0;
-        }
-        first = next.cycle == cycle ? nullptr : &op;
-        cycle = next.cycle;
-        if (op.kind == Kind::Simd && op.interval > 1)
-            simd_ready[op.divider] = cycle + op.interval;
-        score.cycles = std::max(score.cycles, cycle + (op.kind == Kind::Multiply ? interval(op) - 1 : 0));
-        for (Mask m = op.writes; m; m &= m - 1)
-            writers[static_cast<unsigned>(std::countr_zero(m))] = {cycle, i};
-        result.order[length++] = i;
-    };
-    if (order != Order::Original) {
-        const auto fits = [&](unsigned i) {
-            return !pressure || pressure->fits(ops[i].reads, ops[i].writes);
-        };
-        // Once consecutive products cover the result latency, a use
-        // of the first product can be ready. Before allocation, break
-        // ties in favor of work off the busy multiply pipe.
-        const auto priority = [&](unsigned i) {
-            const bool defer = !costs.empty() && multiply_run >= costs[Multiply] &&
-                               ops[i].kind == Kind::Multiply && interval(ops[i]) > 1;
-            // An intervening vector instruction can lose the bypass
-            // from a product to the next instruction's accumulator.
-            bool bypass = false;
-            if (length && ops[i].kind == Kind::Simd && ops[i].accumulator) {
-                const auto& previous = ops[result.order[length - 1]];
-                bypass = previous.family == ops[i].family && previous.forwarded < previous.delay &&
-                         (previous.writes & ops[i].accumulator);
-            }
-            const bool early = bypass || ops[i].interval > 1;
-            return std::pair{start(i).cycle, defer ? 2 : early ? 0 : 1};
-        };
-        const auto graph = dependences(costs, ops, order == Order::IndependentLoads);
-        if (!graph.schedule(count, priority, issue, fits)) return {};
-    } else
-        for (unsigned i = 0; i < count; ++i) issue(i);
-    if (count < ops.size()) issue(count);
-    return result;
+Plan plan(Costs costs, std::span<const Op> ops, unsigned count, Order order) {
+    return sched::plan(Model{costs}, ops, count, order);
 }
 
 // Single machine operations, including forms that read their old
@@ -556,51 +492,26 @@ void apply_names(std::span<Bundle> code, std::span<const Op> ops) {
     }
 }
 
-void schedule_run(machine::Function& function, std::span<Bundle> code,
-                  std::span<Op> ops, Costs costs, bool rename,
-                  std::vector<Word>& scratch) {
+bool schedule_run(machine::Function& function, std::span<Bundle> code,
+                  std::span<Op> ops, Costs costs, bool rename, sched::Sequence& order) {
     const auto count = static_cast<unsigned>(code.size());
     const auto original = plan(costs, ops, count, Order::Original).score;
-    auto best = plan(costs, ops, count, Order::PreserveMemory);
-    if (!best.score.improves(original)) best.score = original;
-    // Fill a stall with a later independent read. Keep every store
-    // ordered with every access and stay within this straight-line run.
-    if ((best.score.address_wait || best.score.data_wait) &&
-        std::ranges::count(ops, Kind::Load, &Op::kind) > 1) {
-        const auto reads = plan(costs, ops, count, Order::IndependentLoads);
-        if (reads.score.improves(best.score) &&
-            (reads.score.address_wait < best.score.address_wait || reads.score.data_wait < best.score.data_wait))
-            best = reads;
-    }
-    const bool debug = !function.debug_states.empty();
+    auto best = sched::plan_words(Model{costs}, std::span<const Op>(ops), count, original);
     if (rename && reuse_destinations(code, ops)) {
         const auto alternative = plan(costs, ops, count, Order::PreserveMemory);
         if (alternative.score.improves(original) && alternative.score.cycles < best.score.cycles) {
             // A renamed destination no longer holds the old locations.
-            if (debug) native::restrict_locations(function, code);
+            if (!function.debug_states.empty()) native::restrict_locations(function, code);
             apply_names(code, ops);
             best = alternative;
         }
     }
-    if (best.score.cycles == original.cycles) return;
-    if (debug) native::restrict_locations(function, code, std::span(best.order).first(count));
-    scratch.clear();
-    scratch.reserve(count);
-    for (unsigned i = 0; i < count; ++i)
-        for (auto& word : code[best.order[i]]) scratch.push_back(std::move(word));
-    std::move(scratch.begin(), scratch.end(), code.front().data());
+    if (best.score.cycles == original.cycles) return false;
+    order = best.order;
+    return true;
 }
 
-// Zero-width debug anchors travel with their word and never change a
-// boundary, a scheduling decision or the window size.
-Bundle take_word(Bundle& code) {
-    std::size_t i = 0;
-    while (i < code.size() && code[i].opcode == Opcode::DebugAnchor) ++i;
-    if (i == code.size()) return {};
-    const auto word = code.first(i + 1);
-    code = code.subspan(i + 1);
-    return word;
-}
+bool marker(const Word& word) { return word.opcode == Opcode::DebugAnchor; }
 
 // The local plan ends at the back edge. A counter used in an address
 // also feeds the next iteration, even when only the comparison is left
@@ -615,7 +526,7 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
     const auto collect = [&](machine::Block& block) {
         auto code = Bundle(block.instructions).first(block.instructions.size() - 1);
         while (!code.empty()) {
-            const auto word = take_word(code);
+            const auto word = sched::take_word(code, marker);
             if (word.empty()) break;
             if (count == words.size()) return false;
             const auto op = describe(word.back());
@@ -713,35 +624,18 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
     const auto costs = subtarget.issue_width() < 2 ? Costs{} : subtarget.schedule();
     const bool simd = subtarget.in_order();
     if (!simd && costs.empty()) return false;
-    Pressure::Counts scratch{};
-    for (unsigned b = 0; b < scratch.size(); ++b)
-        for (auto reg : file.classes[b].order)
-            if (file.available(reg) && !own.preserved_bits[reg.first]) ++scratch[b];
-    const auto bank = [&](std::size_t id) {
-        return function.virtual_register_classes[id] == machine::VirtualRegisterClass::Floating ? 1U : 0U;
-    };
+    const auto bank = [&](std::size_t id) { return sched::bank(function, id); };
     const auto phi = [](const Word& i) { return i.opcode == Opcode::Phi; };
-    const auto identity = [](machine::Register reg) -> std::optional<std::size_t> {
-        if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
-        return std::nullopt;
-    };
     // Liveness models ordinary and PHI uses. Decline a function with
     // additional implicit inputs at a call.
     for (const auto& block : function.blocks)
         for (const auto& word : block.instructions)
             if (!word.live_across_call.empty()) return false;
-    const auto live = native::virtual_liveness(function, phi);
-    std::vector<Word> buffer;
-    bool changed = false;
-    constexpr unsigned short_window = 16;
-    constexpr unsigned window = 48;
-    std::array<Op, window + 1> ops;
-    struct Change { Bundle code; Plan plan; };
-    std::vector<Change> pending;
-    const auto schedule = [&](Bundle code, const native::LiveSet& out, const Word* end, bool arithmetic_run,
-                              Pressure::Counts limit) {
+    const auto schedule = [&](Bundle code, std::span<Op> ops, const native::LiveSet& out,
+                              const Word* end, bool arithmetic_run, Pressure::Counts limit,
+                              sched::Sequence& order) {
         const auto count = static_cast<unsigned>(code.size());
-        auto run = std::span(ops).subspan(window - count, count);
+        auto run = ops.first(count);
         Pressure pressure;
         for (unsigned i = 0; i < count; ++i) {
             const auto& word = code[i];
@@ -749,12 +643,12 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             if (op.kind != Kind::Store) {
                 const auto result = word.defs.front().id;
                 op.writes = pressure.value(result, bank(result));
-                if (!op.writes) return;
+                if (!op.writes) return false;
                 op.solo = bank(result) != 0;
             }
             for (auto r : word.uses) {
                 const auto bit = pressure.value(r.id, bank(r.id));
-                if (!bit) return;
+                if (!bit) return false;
                 op.reads |= bit;
                 if (op.kind == Kind::Store && bank(r.id) == 0) op.address |= bit;
             }
@@ -769,7 +663,7 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             if (op.kind == Kind::Load) {
                 for (const auto& operand : word.operands)
                     if (!std::holds_alternative<machine::RegisterOperand>(operand) &&
-                        !std::holds_alternative<machine::ImmediateOperand>(operand)) return;
+                        !std::holds_alternative<machine::ImmediateOperand>(operand)) return false;
                 op.address = op.reads;
             }
         }
@@ -781,177 +675,61 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             auto& compare = ops.back();
             compare = Op{Kind::Compare};
             for (auto reg : end->uses) {
-                if (reg.kind != machine::RegisterKind::Virtual) return;
+                if (reg.kind != machine::RegisterKind::Virtual) return false;
                 const auto bit = pressure.value(reg.id, bank(reg.id));
-                if (!bit) return;
+                if (!bit) return false;
                 compare.reads |= bit;
             }
             scored = std::span(ops).last(count + 1);
         }
-        const auto original = plan(costs, scored, count, Order::Original).score;
-        if (!original.data_wait && !original.address_wait) return;
-        Mask exit = 0;
-        bool fits = true;
-        out.each([&](std::size_t id) {
-            const auto bit = pressure.value(static_cast<unsigned>(id), bank(id));
-            if (!bit) fits = false;
-            exit |= bit;
+        return sched::plan_values(Model{costs}, std::span<const Op>(scored), count, pressure,
+                                  out, limit, bank, arithmetic_run, order);
+    };
+    const auto select = [&](const machine::Block& block, std::size_t i, const native::LiveSet& out,
+                            bool chains, Op& op) -> sched::Member {
+        const auto& word = block.instructions[i];
+        const bool store = simd && !costs.empty() && word.may_store && word.defs.empty() &&
+            (word.opcode == Opcode::Store32 || word.opcode == Opcode::Store64) &&
+            !word.uses.empty() && word.uses.front().kind == machine::RegisterKind::Virtual &&
+            bank(word.uses.front().id) == 1;
+        op = selected_op(word, simd, store);
+        const auto kind = op.kind;
+        // Leave outgoing increments to coalesce with a PHI and post-index.
+        if (kind == Kind::Stop || (costs.empty() && kind != Kind::Simd) ||
+            (chains && kind != Kind::Multiply && kind != Kind::Simd && !store && kind != Kind::Load) ||
+            (kind == Kind::Load && clustered_load(function, block, i)) ||
+            ((word.opcode == Opcode::AddImmediate || word.opcode == Opcode::SubImmediate) &&
+             out.contains(word.defs.front().id))) return {};
+        return {true, kind == Kind::Simd || kind == Kind::Load || kind == Kind::Multiply ||
+                      kind == Kind::FloatAdd, kind == Kind::Simd, simd && kind == Kind::Multiply};
+    };
+    const auto retry = [](const machine::Block& block) {
+        return std::ranges::any_of(block.instructions, [](const Word& word) {
+            if (word.kind != machine::InstructionKind::Target) return false;
+            return classify(word) == Kind::Multiply || arithmetic(decode_opcode(word.opcode));
         });
-        if (!fits || !pressure.prepare(std::span<const Op>(run), exit, limit)) return;
-        const auto next = plan(costs, scored, count, Order::PreserveMemory, &pressure);
-        // Leave a single cycle to the physical scheduler for the
-        // integer runs it also handles.
-        if (!next.score.cycles || !next.score.improves(original) ||
-            (!arithmetic_run && next.score.cycles + 1 == original.cycles) ||
-            (next.score.data_wait == original.data_wait && next.score.address_wait == original.address_wait)) return;
-        pending.push_back({code, next});
     };
-    const auto usage = [&](const native::LiveSet& values) {
-        Pressure::Counts used{};
-        values.each([&](std::size_t id) { ++used[bank(id)]; });
-        return used;
-    };
-    const auto fits = [&](Pressure::Counts used) {
-        return used[0] <= scratch[0] && used[1] <= scratch[1];
-    };
-    for (auto& block : function.blocks) {
-        const auto& edges = live.blocks[live.index(block.id)];
-        // If a block exceeds the scratch registers, retry just its
-        // arithmetic chains and their memory accesses. A full integer
-        // bank need not prevent staggering FP expressions across their
-        // stores. Keep the original peak in any bank short of scratch
-        // registers, counting live-through values too.
-        const auto collect = [&](bool chains) {
-            pending.clear();
-            auto live_after = usage(edges.out);
-            bool crowded = !chains && !fits(live_after);
-            unsigned count = 0;
-            bool producer = false;
-            bool arithmetic_run = false;
-            unsigned products = 0;
-            native::LiveSet out;
-            Pressure::Counts peak{};
-            const auto flush = [&](std::size_t begin) {
-                if (count >= 3 && producer && (!chains || arithmetic_run || products)) {
-                    const auto code = Bundle(block.instructions);
-                    const auto end = begin + count;
-                    // Keep the original peak for integer products. Even
-                    // one extra temporary can break accumulator coalescing.
-                    auto limit = peak;
-                    if (!products)
-                        for (unsigned b = 0; b < limit.size(); ++b)
-                            limit[b] = std::max(limit[b], scratch[b]);
-                    schedule(code.subspan(begin, count), out, end < code.size() ? &code[end] : nullptr,
-                             arithmetic_run, limit);
-                }
-                count = 0;
-                producer = arithmetic_run = false;
-                products = 0;
-            };
-            native::walk_liveness(block, edges, identity, phi,
-                [&](std::size_t i, const auto& before, const auto& after) {
-                    if (crowded) return;
-                    const auto used = usage(before);
-                    if (!chains && !fits(used)) {
-                        crowded = true;
-                        return;
-                    }
-                    const auto& word = block.instructions[i];
-                    const bool store = simd && !costs.empty() && word.may_store && word.defs.empty() &&
-                        (word.opcode == Opcode::Store32 || word.opcode == Opcode::Store64) &&
-                        !word.uses.empty() && word.uses.front().kind == machine::RegisterKind::Virtual &&
-                        bank(word.uses.front().id) == 1;
-                    const auto op = selected_op(word, simd, store);
-                    const auto kind = op.kind;
-                    // Leave outgoing increments to coalesce with a PHI and post-index.
-                    if (kind == Kind::Stop || (costs.empty() && kind != Kind::Simd) ||
-                        (chains && kind != Kind::Multiply && kind != Kind::Simd && !store && kind != Kind::Load) ||
-                        (kind == Kind::Load && clustered_load(function, block, i)) ||
-                        ((word.opcode == Opcode::AddImmediate || word.opcode == Opcode::SubImmediate) &&
-                         edges.out.contains(word.defs.front().id))) {
-                        flush(i + 1);
-                    } else {
-                        if (!count) {
-                            out = after;
-                            peak = live_after;
-                        }
-                        for (unsigned b = 0; b < peak.size(); ++b) peak[b] = std::max(peak[b], used[b]);
-                        arithmetic_run |= kind == Kind::Simd;
-                        if (simd && kind == Kind::Multiply) ++products;
-                        producer |= arithmetic_run || kind == Kind::Load || kind == Kind::Multiply ||
-                                    kind == Kind::FloatAdd;
-                        ops[window - ++count] = op;
-                        // Double the integer window for runs dominated by
-                        // products. Leave room for live-ins in the name mask.
-                        const auto integer = products > short_window / 2 ? short_window * 2 : short_window;
-                        const auto maximum = arithmetic_run ? window : integer;
-                        if (count >= maximum || count + used[0] + used[1] >= Graph::capacity) flush(i);
-                    }
-                    live_after = used;
-                });
-            if (!crowded) flush(0);
-            return !crowded;
-        };
-        if (!collect(false)) {
-            if (!simd || !std::ranges::any_of(block.instructions, [](const Word& word) {
-                    if (word.kind != machine::InstructionKind::Target) return false;
-                    return classify(word) == Kind::Multiply || arithmetic(decode_opcode(word.opcode));
-                })) continue;
-            collect(true);
-        }
-        // Selection attaches bindings to instructions. Move them together
-        // so VariableLocations resolves them against the new live ranges
-        // after allocation. Separate debug anchors appear only later,
-        // during final word selection.
-        for (const auto& [code, next] : pending) {
-            buffer.clear();
-            buffer.reserve(code.size());
-            for (unsigned i = 0; i < code.size(); ++i)
-                buffer.push_back(std::move(code[next.order[i]]));
-            std::move(buffer.begin(), buffer.end(), code.begin());
-            changed = true;
-        }
-    }
-    return changed;
+    return sched::values<Op>(function, file, own, {3, 16, 32, 48, true, simd}, phi, select, retry, schedule);
 }
 
 void schedule_words(machine::Function& function, const Subtarget& subtarget, const CompilerOptions& options) {
     if (subtarget.schedule().empty() || subtarget.issue_width() < 2) return;
-    std::array<Op, Graph::capacity> window;
-    std::array<Bundle, Graph::capacity> words;
-    std::vector<Word> scratch;
-    for (auto& block : function.blocks) {
-        auto code = std::span(block.instructions);
-        if (!function.debug_states.empty()) {
-            const auto states = native::held_states(function, block);
-            for (std::size_t i = 0; i < code.size(); ++i) code[i].debug_state = states[i];
-        }
-        unsigned count = 0;
-        const auto flush = [&](bool branch) {
-            if (count >= 2)
-                schedule_run(function, std::span(words).first(count), std::span(window).first(count + branch),
-                             subtarget.schedule(), options.rename_registers, scratch);
-            count = 0;
-        };
-        while (!code.empty()) {
-            const auto word = take_word(code);
-            if (word.empty()) break;
-            auto op = describe(word.back(), subtarget.in_order() ? &subtarget : nullptr);
-            if (subtarget.in_order() && op.kind == Kind::Multiply)
-                price_product(op, word.back(), subtarget, nullptr);
-            window[count] = op;
-            if (op.kind == Kind::Stop || op.kind == Kind::Branch) {
-                flush(op.kind == Kind::Branch);
-            } else {
-                words[count++] = word;
-                if (count + 1 == window.size()) flush(false);
-            }
-        }
-        flush(false);
-    }
+    const auto select = [&](const Word& word, Op& op) {
+        op = describe(word, subtarget.in_order() ? &subtarget : nullptr);
+        if (subtarget.in_order() && op.kind == Kind::Multiply)
+            price_product(op, word, subtarget, nullptr);
+        if (op.kind == Kind::Stop) return sched::Boundary::Stop;
+        return op.kind == Kind::Branch ? sched::Boundary::Consumer : sched::Boundary::Movable;
+    };
+    sched::words<Op>(function, Graph::capacity - 1, marker, select,
+        [&](std::span<Bundle> code, std::span<Op> ops, const Word*, sched::Sequence& order) {
+            return schedule_run(function, code, ops, subtarget.schedule(), options.rename_registers, order);
+        });
     // The next iteration's address use lies outside the window even on
     // dual-issue cores. Break ties early when that use costs extra.
     if (subtarget.schedule()[AddressExtra]) {
+        std::array<Op, Graph::capacity> window;
+        std::array<Bundle, Graph::capacity> words;
         const auto width = options.schedule_insns && options.register_allocation ? subtarget.issue_width() : 0;
         for (auto& block : function.blocks)
             schedule_counter(function, block, subtarget.schedule(), width, words, window);

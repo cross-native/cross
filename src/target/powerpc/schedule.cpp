@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/powerpc/passes.hpp"
 
-#include "backend/native/list_schedule.hpp"
-#include "backend/native/machine_liveness.hpp"
-#include "backend/native/variable_locations.hpp"
+#include "backend/native/scheduler.hpp"
 #include "target/powerpc/machine.hpp"
 #include "target/subtarget.hpp"
 
@@ -15,6 +13,7 @@
 namespace cross::powerpc {
 namespace {
 
+namespace sched = native::scheduler;
 using Word = machine::Instruction;
 // A word behind the debug anchors that move with it.
 using Bundle = std::span<Word>;
@@ -106,17 +105,14 @@ struct Pipeline {
 
 // Before allocation, overlap long independent paths only if the extra
 // live temporaries fit. Afterwards all register aliases (including CR
-// and CA) are ordinary storage dependencies, and the variables of
-// `located` are where its instructions say.
-bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end, machine::Function* located,
+// and CA) are ordinary storage dependencies, including debug locations.
+template<class At>
+bool reorder(std::span<Op> ops, At word_at, const Subtarget& cpu, const Word* end, sched::Sequence& order,
              const machine::Function* f = nullptr, const native::LiveSet* live = nullptr,
              Pressure::Counts scratch = {}) {
-    if (code.size() < 2) return false;
     const auto costs = cpu.schedule();
     const auto width = cpu.issue_width();
-    const auto count = static_cast<unsigned>(code.size());
-    std::array<Op, Graph::capacity> window;
-    const auto ops = std::span(window).first(count);
+    const auto count = static_cast<unsigned>(ops.size());
     Pressure pressure;
     const auto value = [&](unsigned id) {
         const bool fp = f && f->virtual_register_classes[id] == machine::VirtualRegisterClass::Floating;
@@ -128,8 +124,7 @@ bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end
     Pipeline original;
     for (unsigned n = 0; n < count; ++n) {
         auto& op = ops[n];
-        const auto& word = code[n].back();
-        op = describe(word, costs);
+        const auto& word = word_at(n);
         const auto collect = [&](const auto& regs, Mask& mask) {
             for (auto r : regs) {
                 if (f && data_register(r)) continue;
@@ -144,21 +139,10 @@ bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end
             !collect(word.clobbers, op.writes)) return false;
         original.issue(op, width, costs, control);
     }
-    if (live) {
-        Mask out = 0;
-        bool fits = true;
-        live->each([&](std::size_t id) {
-            const auto bit = value(static_cast<unsigned>(id));
-            if (!bit) fits = false;
-            out |= bit;
-        });
-        if (!fits || !pressure.prepare(std::span<const Op>(ops), out, scratch)) return false;
-    }
-    const auto graph = Graph::build(std::span<const Op>(ops),
-        [](const Op& a, const Op&, Mask) { return a.latency; },
-        [](const Op& a, const Op& b) { return a.unit == Memory && b.unit == Memory && (a.store || b.store); });
+    const auto region = std::span<const Op>(ops);
+    if (live && !sched::prepare(pressure, region, *live, scratch,
+                                [&](std::size_t id) { return sched::bank(*f, id); })) return false;
     Pipeline next;
-    std::array<unsigned, Graph::capacity> order;
     unsigned at = 0;
     const auto priority = [&](unsigned n) {
         return std::pair{next.start(ops[n], width), !(ops[n].writes & control)};
@@ -166,10 +150,12 @@ bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end
     const auto issue = [&](unsigned n) {
         next.issue(ops[n], width, costs, control);
         order[at++] = n;
-        if (live) pressure.issue(ops[n].reads, ops[n].writes);
     };
-    const auto fits = [&](unsigned n) { return !live || pressure.fits(ops[n].reads, ops[n].writes); };
-    if (!graph.schedule(count, priority, issue, fits)) return false;
+    if (!sched::list(region, count, live ? &pressure : nullptr,
+                     [](const Op& a, const Op&, Mask) { return a.latency; },
+                     [](const Op& a, const Op& b) {
+                         return a.unit == Memory && b.unit == Memory && (a.store || b.store);
+                     }, priority, issue)) return false;
     if (next.score() + (live != nullptr) >= original.score()) {
         if (!control || next.score() != original.score()) return false;
         // The first word can share a dispatch cycle with its predecessor.
@@ -182,11 +168,6 @@ bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end
         }
         if (after.score() >= before.score()) return false;
     }
-    if (located) native::restrict_locations(*located, code, std::span(order).first(count));
-    std::vector<Word> sorted;
-    sorted.reserve(count);
-    for (unsigned n = 0; n < count; ++n) std::ranges::move(code[order[n]], std::back_inserter(sorted));
-    std::ranges::move(sorted, code.front().begin());
     return true;
 }
 
@@ -196,74 +177,43 @@ bool schedule_values(native::FunctionLowering& lowering) {
     const auto& cpu = lowering.subtarget;
     if (cpu.schedule().empty() || cpu.issue_width() < 2) return false;
     auto& f = lowering.selected.function;
-    Pressure::Counts scratch{};
-    for (unsigned b = 0; b < scratch.size(); ++b)
-        for (auto r : lowering.file.classes[b].order)
-            if (lowering.file.available(r) && !lowering.own.preserved_bits[r.first]) ++scratch[b];
     const auto phi = [](const Word& i) { return i.opcode == Opcode::Phi; };
-    const auto live = native::virtual_liveness(f, phi);
-    const auto identity = [](machine::Register r) -> std::optional<std::size_t> {
-        if (r.kind == machine::RegisterKind::Virtual) return r.id;
-        return {};
+    const auto select = [&](const machine::Block& block, std::size_t n, const native::LiveSet& out,
+                            bool, Op& op) -> sched::Member {
+        const auto& code = block.instructions;
+        const auto& i = code[n];
+        op = describe(i, cpu.schedule());
+        const auto physical = [](auto r) { return r.kind == machine::RegisterKind::Physical; };
+        // Leave the cursor update and its access together.
+        if (op.unit == Stop || !i.clobbers.empty() || std::ranges::any_of(i.defs, physical) ||
+            std::ranges::any_of(i.uses, [&](auto r) { return physical(r) && !data_register(r); }) ||
+            (i.opcode == Opcode::Addi && out.contains(i.defs.front().id)) ||
+            (memory(decode_opcode(i.opcode)) && n && code[n - 1].opcode == Opcode::Addi &&
+             out.contains(code[n - 1].defs.front().id))) return {};
+        return {true, true};
     };
-    bool changed = false;
-    for (auto& block : f.blocks) {
-        const auto& edges = live.blocks[live.index(block.id)];
-        auto code = std::span(block.instructions);
-        std::vector<Bundle> words;
-        for (auto& word : code) words.emplace_back(&word, 1);
-        std::size_t count = 0;
-        native::LiveSet out;
-        const auto flush = [&](std::size_t first) {
-            changed |= reorder(std::span(words).subspan(first, count), cpu, nullptr, nullptr, &f, &out, scratch);
-            count = 0;
-        };
-        native::walk_liveness(block, edges, identity, phi, [&](std::size_t n, const auto&, const auto& after) {
-            const auto& i = code[n];
-            // Leave the cursor update and its access together.
-            const auto physical = [](auto r) { return r.kind == machine::RegisterKind::Physical; };
-            if (describe(i, cpu.schedule()).unit == Stop || !i.clobbers.empty() ||
-                std::ranges::any_of(i.defs, physical) ||
-                std::ranges::any_of(i.uses, [&](auto r) { return physical(r) && !data_register(r); }) ||
-                (i.opcode == Opcode::Addi && edges.out.contains(i.defs.front().id)) ||
-                (memory(decode_opcode(i.opcode)) && n && code[n - 1].opcode == Opcode::Addi &&
-                 edges.out.contains(code[n - 1].defs.front().id))) {
-                flush(n + 1);
-            } else {
-                if (!count) out = after;
-                if (++count == Graph::capacity) flush(n);
-            }
-        });
-        flush(0);
-    }
-    return changed;
+    const auto schedule = [&](Bundle code, std::span<Op> ops, const native::LiveSet& out, const Word*,
+                              bool, Pressure::Counts scratch, sched::Sequence& order) {
+        return reorder(ops.first(code.size()), [&](unsigned n) -> const Word& { return code[n]; },
+                       cpu, nullptr, order, &f, &out, scratch);
+    };
+    return sched::values<Op>(f, lowering.file, lowering.own, {2, Graph::capacity, 0, 0}, phi, select,
+                             [](const auto&) { return false; }, schedule);
 }
 
 void schedule_words(machine::Function& f, const Subtarget& cpu) {
     if (cpu.schedule().empty() || cpu.issue_width() < 2) return;
-    const bool debug = !f.debug_states.empty();
-    for (auto& block : f.blocks) {
-        const auto code = std::span(block.instructions);
-        if (debug) {
-            const auto states = native::held_states(f, block);
-            for (std::size_t n = 0; n < code.size(); ++n) code[n].debug_state = states[n];
-        }
-        std::vector<Bundle> run;
-        const auto flush = [&](const Word* end) {
-            (void)reorder(run, cpu, end, debug ? &f : nullptr);
-            run.clear();
-        };
-        std::size_t first = 0;
-        for (std::size_t n = 0; n < code.size(); ++n) {
-            const auto op = decode_opcode(code[n].opcode);
-            if ((op == Opcode::DebugAnchor || op == Opcode::DebugExit) && n + 1 < code.size()) continue;
-            const bool stop = describe(code[n], cpu.schedule()).unit == Stop;
-            if (stop || run.size() == Graph::capacity) flush(&code[n]);
-            if (!stop) run.push_back(code.subspan(first, n + 1 - first));
-            first = n + 1;
-        }
-        flush(nullptr);
-    }
+    const auto marker = [](const Word& i) {
+        return i.opcode == Opcode::DebugAnchor || i.opcode == Opcode::DebugExit;
+    };
+    const auto select = [&](const Word& i, Op& op) {
+        op = describe(i, cpu.schedule());
+        return op.unit == Stop ? sched::Boundary::Stop : sched::Boundary::Movable;
+    };
+    sched::words<Op>(f, Graph::capacity, marker, select,
+        [&](std::span<Bundle> code, std::span<Op> ops, const Word* end, sched::Sequence& order) {
+            return reorder(ops, [&](unsigned n) -> const Word& { return code[n].back(); }, cpu, end, order);
+        });
 }
 
 } // namespace cross::powerpc
