@@ -1010,6 +1010,10 @@ void reuse_integer_flags(machine::Function& function) {
     using Effect = native::FlagEffect;
     const auto effect = [](const machine::Instruction& i) {
         const auto op = decode_opcode(i.opcode);
+        // Like a phi after edge copies, an anchor emits nothing. Its
+        // definitions track variable locations, including an elided
+        // self-copy, and cannot invalidate a physical result.
+        if (op == Opcode::DebugAnchor) return Effect::Phi;
         if (op == Opcode::B || op == Opcode::Bc || op == Opcode::Blr) return Effect::Transfer;
         if (i.kind != InstructionKind::Target || op == Opcode::LocalLabel || op == Opcode::Builtin ||
             op == Opcode::Bl || op == Opcode::Bctrl) return Effect::Barrier;
@@ -1052,6 +1056,7 @@ void reuse_integer_flags(machine::Function& function) {
         machine::Instruction* zero = nullptr;
         for (auto& i : block.instructions | std::views::reverse) {
             const auto kind = effect(i);
+            if (kind == Effect::Phi) continue;
             if (kind == Effect::Zero) zero = &i;
             else if (kind != Effect::Preserve || i.frame_effect || i.patch || i.local_program ||
                      std::ranges::find(i.uses, cr()) != i.uses.end()) zero = nullptr;

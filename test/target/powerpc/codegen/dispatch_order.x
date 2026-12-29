@@ -15,10 +15,30 @@
     }
 }
 
+// The first XOR feeds a branch and a loop phi. A coalesced copy
+// between the XOR and the comparison leaves an anchor with -g.
+[[noinline]] global u32 run_cost(const u8 *a, const u8 *b, u32 n) {
+    u32 mask = 0, cost = 0;
+    for (u32 i = 0; i < n; ++i) {
+        u32 left = a[i], right = b[i];
+        if (i != 0) {
+            if ((mask ^ left) != right) break;
+        } else {
+            mask = left ^ right;
+            if (mask) cost += 5;
+        }
+        cost += 3;
+    }
+    return cost;
+}
+
 global i32 test() {
     u32 answers[8] = { 13, 17, 52, 4, 9, 3, 169, 2 };
     for (u32 i = 0; i < 8; ++i) {
         if (step(4, &i) != answers[i]) return 1;
     }
+    u8 a[3] = {2, 4, 6};
+    u8 b[3] = {3, 5, 8};
+    if (run_cost(a, b, 3) != 11 || run_cost(a, a, 3) != 9) return 2;
     return 0;
 }
