@@ -13,6 +13,7 @@ double cross_difference(double, double, double);
 int cross_order(double, double, int);
 double cross_quotient(double, double, double);
 float cross_narrow(double, double);
+double cross_local_quad(unsigned long long, unsigned long long);
 
 double external_value(float x, int tag, double y, float z, double a, double b,
                       int u, int v, float t, double d) {
@@ -100,6 +101,8 @@ int run(void) {
     // Two consecutive halfway cases round to the adjacent even values.
     s = cross_narrow(0x1.000003p0, 0x1.000001p0);
     if (((Single){s}).u != 0x34800000) return 46;
+    d = cross_local_quad(0x8000000000000001ULL, 11);
+    if (((Double){d}).u != 0x4036000000000000ULL) return 47;
     return cross_check();
 }
 

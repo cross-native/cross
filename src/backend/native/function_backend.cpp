@@ -413,6 +413,11 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
     };
     for (auto& function : managed.functions) {
         const auto& cpu = function.processor(subtarget);
+        // Sharing can leave just loads and stores of the software format
+        // in a caller. Split those too, retaining its type at calls.
+        if (const auto quad = four_word_float(module, cpu); quad &&
+            std::ranges::any_of(function.values, [&](const auto& v) { return v.type == *quad; }))
+            changed |= mir::expand_wide_integers(function, module, cpu, diagnostics, options, false, true);
         std::vector<mir::RecordRegisterPiece> returns;
         if (options.tree_sra) {
             if (module.type(function.result_type).kind == hir::Type::Kind::Record) {

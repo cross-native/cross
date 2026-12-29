@@ -22,6 +22,13 @@ namespace cross::native::interfaces {
 // Integers, bool, pointers, and labels of at most 64 bits: the values the
 // backend keeps in general registers.
 [[nodiscard]] bool is_general_scalar(const hir::Module& module, hir::TypeId id);
+// The software format that crosses a 32-bit interface in four core words.
+inline std::optional<hir::TypeId> four_word_float(const hir::Module& module, const Subtarget& cpu) {
+    const auto expansion = cpu.target().software_float_expansion;
+    if (cpu.selected_integer_bits() == 32 && expansion && software_float_width(expansion(cpu, true), 128))
+        return module.builtin(BuiltinType::F128);
+    return {};
+}
 [[nodiscard]] unsigned storage_size(const hir::Module& module, hir::TypeId id,
                                     const TargetInfo& target);
 

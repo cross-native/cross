@@ -242,7 +242,10 @@ integers can travel in four words, with results in r0–r3.
 In A32 and T32 the compiler uses scalar VFP instructions for `f32` and `f64`
 when the CPU has VFPv2 or VFPv3-D16. With `aapcs`, arguments and results
 travel in core registers or on the stack. Without VFP the compiler
-expands floating-point operations into integer code.
+expands floating-point operations into integer code. The software
+expansion supports local `f128` arithmetic, including on CPUs with
+single-precision VFP only. AAPCS has no scalar `f128` argument or
+result rule.
 
 ARMv6K and ARMv7-A provide atomic operations on 8-, 16-, 32- and 64-bit
 objects. An atomic update uses an exclusive load and store. Ordered
@@ -2132,6 +2135,9 @@ cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
 `-march=CPU` selects the processor: `generic`, `601`, `603`, `603e`, `604`,
 `604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
 (Wii), or `espresso` (Wii U).
+
+With `-mno-hard-float` the compiler expands `f32`, `f64` and `f128`
+arithmetic into integer instructions.
 
 The 750 implements `$::sqrt` inline. With `-mfp-graphics` the compiler
 refines a reciprocal square root estimate using fused operations. The

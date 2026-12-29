@@ -30,7 +30,7 @@ for machine, abi, flags, emulator in targets[arch]:
     defines = ["-DC_QUAD"] if abi == "n64" else []
     subprocess.run([clang, *target, *cflags, *defines, "-ffreestanding", "-fno-pic", "-O2",
                     "-c", here / "soft_transport.c", "-o", "caller.o"], check=True)
-    for opt in ("-O0", "-O2", "-Os"):
+    for opt in ("-O0", "-O1", "-O2", "-O3", "-Os"):
         print(machine, opt, flush=True)
         subprocess.run([cc, *target, *flags, *defines, opt, "-fcheck-machine-writes", f'-DC_ABI="{abi}"',
                         "-c", here / "soft_transport.x", "-o", "callee.o"], check=True)

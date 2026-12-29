@@ -37,6 +37,13 @@ global volatile f64 saved;
 }
 [[abi(C_ABI)]] global i32 cross_check() { return test_main(); }
 
+// Both differences retain the low bits beyond the precision of f64.
+[[abi(C_ABI)]] global f64 cross_local_quad(u64 a, u64 b) {
+    f128 x = (f128)a, y = (f128)b;
+    volatile f128 sum = x + y;
+    return (f64)(sum - x) + (f64)(x - (x - y));
+}
+
 [[abi(C_ABI)]] global f64 external_variadic(i32 tag, ...);
 [[abi(C_ABI), variadic(void *args "va_list")]]
 global f64 cross_variadic(i32 tag, ...) {

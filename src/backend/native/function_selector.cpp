@@ -876,6 +876,7 @@ void FunctionSelector::lower_four_words(const mir::ManagedValue& item) {
     using mir::ValueKind;
     const auto words = [&](mir::ValueId id) { return four_words_.at(id.value); };
     switch (item.kind) {
+    case ValueKind::ConstantFloating:
     case ValueKind::ConstantInteger: {
         const auto to = words(item.id);
         constant(to[0], item.integer);
@@ -1957,6 +1958,7 @@ void FunctionSelector::create_slots() {
 
 void FunctionSelector::create_registers() {
     registers_.assign(source_->values.size(), std::nullopt);
+    const auto quad = four_word_float(hir_, subtarget_);
     for (const auto& item : source_->values) {
         if (!has_result(item)) continue;
         const auto& type = hir_.type(item.type);
@@ -1970,12 +1972,12 @@ void FunctionSelector::create_registers() {
             aggregates_.emplace(item.id.value,
                                 temporary_slot(aggregate_bytes(item.type), std::max(facts_.stack_alignment, aggregate_alignment(item.type)),
                                                "$aggregate." + std::to_string(item.id.value), item.location));
+        } else if (word_bits_ == 32 && (wide_integer(item.type) || item.type == quad)) {
+            for (auto& word : four_words_[item.id.value]) word = new_register(word_bits_);
         } else if (const auto why = unsupported_type(item.type); !why.empty()) {
             unsupported(item.location, why);
         } else if (create_special_registers(item)) {
             continue;
-        } else if (word_bits_ == 32 && wide_integer(item.type)) {
-            for (auto& word : four_words_[item.id.value]) word = new_register(word_bits_);
         } else if (lives_in_pair(item.type)) {
             const auto low = new_register(word_bits_);
             wide_.emplace(item.id.value, std::pair{low, new_register(word_bits_)});
