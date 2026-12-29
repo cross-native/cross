@@ -608,9 +608,13 @@ private:
             std::string text = e.operation == F::Save ? "stmdb r13!,{" : "ldmia r13!,{";
             if (floating(e.transfers.front().reg.id)) text.insert(0, "v");
             else if (encoding.thumb) text = e.operation == F::Save ? "push {" : "pop {";
-            for (const auto& t : e.transfers) {
+            // A list of D registers moves two words at a time.
+            const auto first = e.transfers.front().reg.id;
+            const bool doubles = floating(first) && first % 2 == 0 && e.transfers.size() % 2 == 0;
+            for (std::size_t n = 0; n < e.transfers.size(); n += doubles ? 2 : 1) {
+                const auto reg = e.transfers[n].reg;
                 if (text.back() != '{') text += ',';
-                text += name(i.opcode == Op::Return && t.reg.id == lr ? hard(pc) : t.reg);
+                text += name(doubles ? hard(reg.id, 64) : i.opcode == Op::Return && reg.id == lr ? hard(pc) : reg);
             }
             line(text + "}");
         }

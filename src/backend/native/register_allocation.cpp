@@ -1675,7 +1675,7 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     // Keep the calling convention's private clobber summary within the
     // palette already assigned to this function.
     DenseSet used_colors(file.units.size());
-    for (const auto& color : colors) if (color && color->count == 1) used_colors.insert(color->first);
+    for (const auto& color : colors) if (color) file.insert_units(used_colors, *color);
     // Values without a color make some instructions write scratch registers.
     std::vector<const AllocationHomeEffect*> scratches;
     for (const auto& effect : problem.home_effects)
@@ -1684,7 +1684,7 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     // Whether a web can take a color; with `leaving` after that web gives it up.
     const auto fits = [&](std::uint32_t from, RegisterCandidate color, std::optional<std::uint32_t> leaving = {}) {
         const auto old = *colors[from];
-        if (old.count != 1 || color.count != 1) return false;
+        if (old.count != color.count) return false;
         const auto& web = members[group[from]];
         for (auto id : web) {
             const auto& value = problem.values[id];
@@ -1764,8 +1764,11 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                 if (interfere) return false;
                 const auto& candidates = problem.values[dst].candidates;
                 const auto shared = std::ranges::find_if(candidates, [&](auto c) {
-                    return c.count == 1 && used_colors.contains(c.first) && !own.preserved_bits[c.first] &&
-                        fits(src, c) && fits(dst, c);
+                    bool free = true;
+                    file.each_unit(c, [&](unsigned unit) {
+                        free &= used_colors.contains(unit) && !own.preserved_bits[unit];
+                    });
+                    return free && fits(src, c) && fits(dst, c);
                 });
                 if (shared != candidates.end()) {
                     paint(src, *shared);
@@ -3844,6 +3847,43 @@ AllocationResult allocate_registers(machine::Function& function, const RegisterF
     return Allocator(function, file, own, policy, diagnostics).run();
 }
 
+// Adjacent parts of a wide register that move one after the other move at once.
+// Reading a register whose parts were written separately can stall.
+static void join_part_copies(const RegisterFile& file, std::vector<Instruction>& code) {
+    const auto pair = [&](Register& low, Register high) {
+        const auto count = static_cast<std::uint16_t>(low.mode.bits / file.part_bits);
+        if (low.mode != high.mode || high.id != low.id + count) return false;
+        low.mode.bits *= 2;
+        const RegisterCandidate whole{static_cast<std::uint16_t>(low.id), static_cast<std::uint16_t>(2 * count)};
+        return std::ranges::any_of(file.classes, [&](const auto& cls) {
+            return std::ranges::find(cls.order, whole) != cls.order.end();
+        });
+    };
+    const auto join = [&](Instruction low, const Instruction& high) -> std::optional<Instruction> {
+        if (low.defs.size() != high.defs.size() || low.uses.size() != high.uses.size() ||
+            low.operands.size() != high.operands.size() ||
+            (!low.defs.empty() && !pair(low.defs[0], high.defs[0])) ||
+            (!low.uses.empty() && !pair(low.uses[0], high.uses[0]))) return std::nullopt;
+        if (low.operands.empty()) return low;
+        auto& home = std::get<machine::StackSlotOperand>(low.operands[0]);
+        const auto& next = std::get<machine::StackSlotOperand>(high.operands[0]);
+        if (home.slot != next.slot || next.offset != home.offset + home.mode.bits / 8 || home.mode.bits >= 64) return std::nullopt;
+        home.mode.bits *= 2;
+        return low;
+    };
+    for (std::size_t i = 0; i + 1 < code.size();) {
+        auto whole = join(code[i], code[i + 1]);
+        if (!whole) whole = join(code[i + 1], code[i]);
+        if (!whole) {
+            ++i;
+            continue;
+        }
+        code[i] = std::move(*whole);
+        code.erase(code.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+        if (i) --i;
+    }
+}
+
 bool materialize_phi_copies(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const InstructionPredicate& is_phi, const RegisterSwap& swap,
     Diagnostics& diagnostics) {
@@ -4046,7 +4086,12 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                 }
             }
             if (scratch) temporaries.push_back(*scratch);
-            if (!verify_parallel_copies(function, parallel, code, swaps, diagnostics, temporaries)) return false;
+            ParallelCopyStorage storage;
+            if (file.part_bits) {
+                storage.unit_bytes = [&](Register) { return file.part_bits / 8U; };
+                if (swaps.empty()) join_part_copies(file, code);
+            }
+            if (!verify_parallel_copies(function, parallel, code, swaps, diagnostics, temporaries, storage)) return false;
             std::erase_if(from.instructions, [](const auto& instruction) { return instruction.kind == InstructionKind::Scratch; });
             from.instructions.insert(from.instructions.end() - 1, std::make_move_iterator(code.begin()), std::make_move_iterator(code.end()));
         }

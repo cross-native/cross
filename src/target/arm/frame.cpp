@@ -120,8 +120,10 @@ bool frame(native::FunctionLowering& lowering) {
             save(scratch);
         }
     }
-    // EHABI restores VFP double registers. Make each touched pair whole.
-    if (lowering.options.unwind_records && lowering.options.unwind_records->format == UnwindFormat::Ehabi) {
+    // EHABI restores VFP double registers, and a core can hold the next
+    // reader of a D whose halves were loaded apart. Make each touched pair whole.
+    if ((lowering.options.unwind_records && lowering.options.unwind_records->format == UnwindFormat::Ehabi) ||
+        !Encoding::single_only(lowering.subtarget)) {
         unsigned mask = 0;
         for (const auto& slot : f.stack_slots)
             if (slot.saved_register && floating(slot.saved_register->id))
@@ -134,11 +136,11 @@ bool frame(native::FunctionLowering& lowering) {
     // another preserved register in the push and pop. Prefer the
     // link when an interworking pop into PC can replace the return.
     if (!frame.has_frame_pointer && program.entry_alignment == 8 &&
-        (thumb_size || (!t16 && !link && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
+        (thumb_size || (!t16 && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
         unsigned words = 0;
         for (const auto& slot : f.stack_slots) {
             if (slot.elided || (slot.kind == Kind::IncomingArgument && slot.name != "$variadic.home")) continue;
-            if (slot.kind != Kind::CalleeSave || (!t16 && !thumb_size && slot.saved_register->id >= lr)) {
+            if (slot.kind != Kind::CalleeSave) {
                 words = 0;
                 break;
             }
@@ -148,8 +150,8 @@ bool frame(native::FunctionLowering& lowering) {
             const auto fixed = [&](unsigned r) {
                 return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
             };
-            if ((!t16 && !thumb_size) || ((!t16 || pop_link) && !link && !fixed(lr))) save(lr);
-            else for (unsigned r = 4; r < 8; ++r) {
+            if (!link && ((!t16 && !thumb_size) || ((!t16 || pop_link) && !fixed(lr)))) save(lr);
+            else for (unsigned r = 4; r < (t16 || thumb_size ? 8U : 12U); ++r) {
                 if (fixed(r) || lowering.own.preserved_bits[r] < 32 ||
                     std::ranges::find(f.callee_saved_registers, machine::PhysicalRegisterId{r}) !=
                         f.callee_saved_registers.end()) continue;
