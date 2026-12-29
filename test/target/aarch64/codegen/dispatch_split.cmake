@@ -54,3 +54,47 @@ foreach(mode enabled no_ipa no_allocation slow_issue Os Oz)
     list(JOIN options " " FLAGS)
     include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
 endforeach()
+
+# Enough handlers for the fetches and the final jump to form separate
+# joins. A budget for one operation cannot cover both address loads.
+set(labels "layered::op0")
+set(handlers "")
+foreach(i RANGE 1 127)
+    string(APPEND labels ", layered::op${i}")
+    string(APPEND handlers "op${i}: a += ${i}u32; goto table[*pc++];\n")
+endforeach()
+set(SOURCE "${directory}/layered.x")
+file(WRITE "${SOURCE}" "
+[[noinline, runtime_only]]
+global u32 layered(const u8 *pc, u32 a, u32 b) {
+    static const label table[] = { ${labels} };
+    goto table[*pc++];
+op0:
+    return a + b;
+${handlers}
+}
+global u32 test_main() {
+    u8 stream[4] = {1, 64, 127, 0};
+    return layered(stream, 5, 3) == 200u32 ? 0u32 : 1u32;
+}
+")
+foreach(mode enabled limited)
+    set(options -fcheck-machine-writes)
+    if(mode STREQUAL limited)
+        list(APPEND options -fthread-jumps-limit=1)
+    endif()
+    set(OUTPUT "${directory}/layered-${mode}")
+    file(MAKE_DIRECTORY "${OUTPUT}")
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 ${options}
+        -S "${SOURCE}" -o "${OUTPUT}/layered.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/layered.s" assembly)
+    string(REGEX MATCHALL "\tbr x" jumps "${assembly}")
+    list(LENGTH jumps count)
+    if((mode STREQUAL enabled AND NOT count EQUAL 128) OR
+       (mode STREQUAL limited AND NOT count LESS 128))
+        message(FATAL_ERROR "Unexpected number of dispatch sites in ${mode}: ${count}")
+    endif()
+    set(OPT_LEVEL -O2)
+    list(JOIN options " " FLAGS)
+    include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
+endforeach()

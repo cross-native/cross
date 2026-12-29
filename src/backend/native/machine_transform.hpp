@@ -148,6 +148,7 @@ struct DispatchPolicy {
     machine::TargetOpcodeId indirect;
     unsigned trailing;
     std::function<std::optional<unsigned>(const machine::Instruction&)> prefix_cost;
+    bool follow_direct{};
 };
 
 struct DispatchCopy {

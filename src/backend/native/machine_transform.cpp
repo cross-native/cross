@@ -2972,25 +2972,40 @@ std::vector<DispatchCopy> dispatch_copies(
         options.optimize_for != OptimizationGoal::Speed || function.labels.empty() ||
         !subtarget.per_site_indirect_prediction()) return copies;
 
+    // A target load and its computed jump may be separate joins.
+    // Only follow plain jumps after allocation and charge the whole
+    // path to one copy. Bound even chains of empty blocks.
     const auto candidate = [&](const machine::Block& tail) {
-        const auto& code = tail.instructions;
-        if (tail.cold || tail.id == function.entry || function.frame.begins_at(tail.id) || function.frame.ends_at(tail.id) ||
-            !tail.probes.empty() || !tail.edge_programs.empty() || code.size() <= policy.trailing ||
-            tail.predecessors.size() < 2 || tail.successors.size() < 2 ||
-            code.back().kind != Kind::IndirectBranch || code.back().exhaustive_targets ||
-            code.back().patch || code.back().delay_slot) return false;
-        const auto jump = code.size() - 1 - policy.trailing;
-        if (code[jump].opcode != policy.indirect) return false;
+        if (tail.predecessors.size() < 2) return false;
+        const auto* part = &tail;
         std::uint64_t cost = 0;
-        for (const auto& op : std::span(code).first(jump)) {
-            if (op.kind != Kind::Target || op.patch || op.has_side_effects || op.may_store ||
-                op.may_trap || op.frame_effect || !op.frame_unwind.empty() || op.local_program ||
-                op.call_probe || op.delay_slot) return false;
-            const auto price = policy.prefix_cost(op);
-            if (!price) return false;
-            cost += *price;
+        for (unsigned depth = 0; depth <= options.thread_jumps_limit; ++depth) {
+            const auto& code = part->instructions;
+            if (part->cold || part->id == function.entry || function.frame.begins_at(part->id) ||
+                function.frame.ends_at(part->id) || !part->probes.empty() || !part->edge_programs.empty() ||
+                code.size() <= policy.trailing || code.back().patch || code.back().delay_slot) return false;
+            const auto jump = code.size() - 1 - policy.trailing;
+            for (const auto& op : std::span(code).first(jump)) {
+                if (op.kind != Kind::Target || op.patch || op.has_side_effects || op.may_store ||
+                    op.may_trap || op.frame_effect || !op.frame_unwind.empty() || op.local_program ||
+                    op.call_probe || op.delay_slot) return false;
+                const auto price = policy.prefix_cost(op);
+                if (!price) return false;
+                cost += *price;
+            }
+            if (cost > 2ULL * options.thread_jumps_limit) return false;
+            if (code.back().kind == Kind::IndirectBranch)
+                return part->successors.size() > 1 && !code.back().exhaustive_targets &&
+                       code[jump].opcode == policy.indirect;
+            if (!policy.follow_direct || policy.trailing || part->successors.size() != 1 ||
+                code.back().kind != Kind::Branch || code.back().opcode != policy.direct ||
+                code.back().frame_effect || !code.back().frame_unwind.empty() || code.back().local_program ||
+                code.back().call_probe) return false;
+            const auto next = part->successors.front();
+            if (next.value >= function.blocks.size() || function.blocks[next.value].id != next) return false;
+            part = &function.blocks[next.value];
         }
-        return cost <= 2ULL * options.thread_jumps_limit;
+        return false;
     };
 
     std::optional<EdgeCounts> odds;
