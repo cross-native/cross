@@ -2137,7 +2137,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         }
     }
     if (debug_) {
-        debug_->begin_function(function.source);
+        debug_->begin_function(function.source, function.debug_fragments);
         debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
             const auto* abi = managed_abi_model(hir_, callee, subtarget_, options_);
             auto interface = abi ? classify_managed_interface(hir_, callee, subtarget_, *abi) : std::nullopt;

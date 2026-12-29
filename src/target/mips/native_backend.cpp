@@ -16618,6 +16618,40 @@ private:
         return true;
     }
 
+    // Keep the source binding in memory order when a join becomes a
+    // pair of word PHIs. An existing fragment may itself be a field.
+    void describe_word_joins(machine::Function& function,
+        const std::unordered_map<std::uint32_t, std::array<machine::Register, 2>>& words) const {
+        std::unordered_map<std::uint32_t, std::uint32_t> first;
+        const auto& variables = source_->debug_variables;
+        for (auto& state : function.debug_states) {
+            std::vector<machine::DebugValue> parts;
+            std::erase_if(state, [&](const auto& binding) {
+                if (!binding.value || binding.value->kind != machine::RegisterKind::Virtual ||
+                    binding.variable >= variables.size()) return false;
+                const auto found = words.find(binding.value->id);
+                if (found == words.end()) return false;
+                const auto parent = variables[binding.variable].fragment.value_or(
+                    mir::DebugFragment{{binding.variable}, 0, 8});
+                const auto next = static_cast<std::uint32_t>(
+                    variables.size() + function.debug_fragments.size());
+                const auto [it, added] = first.emplace(binding.variable, next);
+                for (unsigned i = 0; i < 2; ++i) {
+                    if (added) function.debug_fragments.push_back(
+                        {parent.variable, parent.offset + 4U * i, 4});
+                    machine::DebugValue part;
+                    part.variable = it->second + i;
+                    part.value = found->second[i];
+                    parts.push_back(part);
+                }
+                return true;
+            });
+            if (parts.empty()) continue;
+            std::ranges::sort(parts, {}, &machine::DebugValue::variable);
+            state.insert(state.end(), parts.begin(), parts.end());
+        }
+    }
+
     // A truncation reads a range of its source's bits: [c, c + w) when it
     // truncates a right shift by a constant c. The register that holds that
     // range may be a narrower value: the operand of an extension or of a
@@ -17203,6 +17237,119 @@ private:
             }
         }
         if (changed) native::discard_debug_values(function, masked);
+
+        // A join of values built from words and used only by the two
+        // word projections need not pack each incoming pair. The ABI
+        // pieces are visible here, after boundary lowering.
+        std::unordered_map<std::size_t, std::vector<machine::Instruction>> at_exit;
+        if (mips3) {
+            std::unordered_map<std::uint32_t, std::array<machine::Register, 2>> split;
+            const auto pure = [&](const machine::Instruction& op, machine::Register from) {
+                return op.defs.size() == 1 && integer(op.defs.front()) &&
+                    op.uses.size() == 1 && op.uses.front() == from && !op.patch &&
+                    !op.has_side_effects && !op.may_load && !op.may_store;
+            };
+            for (auto& block : function.blocks) {
+                for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                    auto& producer = block.instructions[index];
+                    if (!phi_instruction(producer) || producer.defs.size() != 1 ||
+                        producer.patch || producer.has_side_effects) continue;
+                    const auto whole = producer.defs.front();
+                    if (!integer(whole) || whole.mode != machine::i64 ||
+                        uses[whole.id] != 2 || readers[whole.id].size() != 2) continue;
+                    auto* lo = readers[whole.id][0];
+                    auto* shift = readers[whole.id][1];
+                    if (shift->opcode == Opcode::Trunc) std::swap(lo, shift);
+                    if (!pure(*lo, whole) || lo->opcode != Opcode::Trunc ||
+                        lo->defs.front().mode != machine::i32 || !pure(*shift, whole) ||
+                        (shift->opcode != Opcode::ShrU && shift->opcode != Opcode::ShrS) ||
+                        amount_of(*shift) != 32) continue;
+                    const auto upper = shift->defs.front();
+                    if (upper.mode != machine::i64 || uses[upper.id] != 1 ||
+                        readers[upper.id].size() != 1) continue;
+                    auto* hi = readers[upper.id].front();
+                    if (!pure(*hi, upper) || hi->opcode != Opcode::Trunc ||
+                        hi->defs.front().mode != machine::i32) continue;
+
+                    // An incoming pair saves the pack. Charge a split
+                    // for an input still in a doubleword register.
+                    unsigned pairs = 0, other = 0;
+                    for (const auto value : producer.uses) {
+                        if (!integer(value) || value.mode != machine::i64 ||
+                            !definitions[value.id]) { pairs = 0; break; }
+                        if (constant_of(value) ||
+                            definitions[value.id]->kind == machine::InstructionKind::ImplicitDef) continue;
+                        if (exact(resolve(value, 0, 32, 0), 32) &&
+                            exact(resolve(value, 32, 32, 0), 32)) ++pairs;
+                        else ++other;
+                    }
+                    if (pairs <= other) continue;
+                    auto low = producer;
+                    auto high = producer;
+                    low.defs = lo->defs;
+                    high.defs = hi->defs;
+                    low.uses.clear();
+                    high.uses.clear();
+                    for (std::size_t k = 0; k < producer.operands.size(); k += 2) {
+                        const auto from = std::get<machine::BlockOperand>(producer.operands[k]).target;
+                        const auto value = std::get<machine::RegisterOperand>(producer.operands[k + 1]).value;
+                        auto& added = at_exit[from.value];
+                        const auto word = [&](machine::Instruction& phi, unsigned start) {
+                            machine::Register part;
+                            if (definitions[value.id]->kind == machine::InstructionKind::ImplicitDef) {
+                                part = create_integer_temporary(function, machine::i32, producer.location, "word");
+                                added.push_back(machine::implicit_def(part, producer.location));
+                            } else {
+                                part = materialize(resolve(value, start, 32, 0), 32,
+                                                   producer, added);
+                            }
+                            phi.operands[k + 1] = register_operand(part);
+                            phi.uses.push_back(part);
+                        };
+                        word(low, 0);
+                        word(high, 32);
+                    }
+                    for (const auto value : producer.uses) release(value);
+                    if (!function.debug_states.empty()) {
+                        const auto describe = [&](machine::Register value, machine::Register lower,
+                                                  machine::Register upper_word) {
+                            auto& parts = split[value.id];
+                            parts = {lower, upper_word};
+                            if (order == ByteOrder::Big) std::swap(parts[0], parts[1]);
+                        };
+                        // Releasing an incoming pack can end a binding
+                        // before the join, e.g. across an intervening call.
+                        // Only name words already available on that path.
+                        for (std::size_t k = 0; k < producer.operands.size(); k += 2) {
+                            const auto value = std::get<machine::RegisterOperand>(producer.operands[k + 1]).value;
+                            const auto input = k / 2;
+                            if (dead.contains(definitions[value.id]) &&
+                                low.uses[input].id < count && high.uses[input].id < count)
+                                describe(value, low.uses[input], high.uses[input]);
+                        }
+                        // Argument placement can consume the last virtual
+                        // use without emitting a move. The incoming copies
+                        // still establish both words at the join.
+                        low.debug_definition = machine::VirtualRegisterId{low.defs.front().id};
+                        high.debug_definition = machine::VirtualRegisterId{high.defs.front().id};
+                        describe(whole, low.defs.front(), high.defs.front());
+                    }
+                    // The word definitions are now PHIs, so neither
+                    // projection may participate in further rewrites.
+                    definitions[lo->defs.front().id] = nullptr;
+                    definitions[hi->defs.front().id] = nullptr;
+                    definitions[whole.id] = nullptr;
+                    dead.insert(lo);
+                    dead.insert(shift);
+                    dead.insert(hi);
+                    auto& rewrite = rewrites[block.id.value][index];
+                    rewrite.before.push_back(std::move(low));
+                    rewrite.replacement = std::move(high);
+                    changed = true;
+                }
+            }
+            if (!split.empty()) describe_word_joins(function, split);
+        }
         // A rewrite may leave a truncation the only reader of a value,
         // so truncations are visited again until nothing changes.
         for (bool progress = true; progress;) {
@@ -17421,6 +17568,8 @@ private:
             }
         };
         for (std::size_t block = 0; block < function.blocks.size(); ++block) {
+            if (auto added = at_exit.find(block); added != at_exit.end())
+                for (const auto& word : added->second) note_reads(word);
             for (const auto& [index, rewrite] : rewrites[block]) {
                 if (dead.contains(
                         &function.blocks[block].instructions[index])) {
@@ -17466,6 +17615,11 @@ private:
                     rebuilt.push_back(std::move(value));
                 }
                 rebuilt.push_back(std::move(found->second.replacement));
+            }
+            if (auto added = at_exit.find(block); added != at_exit.end()) {
+                auto& words = added->second;
+                rebuilt.insert(rebuilt.end() - 1, std::make_move_iterator(words.begin()),
+                               std::make_move_iterator(words.end()));
             }
             instructions = std::move(rebuilt);
         }

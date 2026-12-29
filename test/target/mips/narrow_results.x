@@ -41,6 +41,38 @@ global u32 packed_bit(in i32 first, in i32 second, in u32 low) {
     return ((u32)(i32)high << 15) + low;
 }
 
+// On o32 each callee returns two words. Their order at the join
+// must agree with the byte order that each call uses.
+[[runtime_only, noinline, weak]]
+global u64 first_pair(in u32 x) {
+    return ((u64)x << 32) | 0x87654321u64;
+}
+
+[[runtime_only, noinline, weak]]
+global u64 second_pair(in u32 x) {
+    return 0x1234567800000000u64 | (u64)x;
+}
+
+[[runtime_only, noinline]]
+global u32 joined_words(in u32 x) {
+    u64 pair;
+    if ((x & 1u32) != 0u32) pair = first_pair(x);
+    else pair = second_pair(x);
+    return ((u32)(pair >> 32) << 3) ^ (u32)pair;
+}
+
+// The input to the join is also a source variable across a call.
+[[runtime_only, noinline]]
+global u64 chosen_pair(in u32 x) {
+    u64 result = first_pair(x);
+    if ((u32)(result >> 32) != 0u32 && x != 10u32) {
+        const u64 replacement = second_pair(x);
+        first_pair((u32)result);
+        result = replacement;
+    }
+    return result;
+}
+
 global u32 test_entry() {
     if (read_half(0xffff8276u32) != 65536u32) return 1u32;
     if (read_half(0x1234fedcu32) != 4661u32) return 2u32;
@@ -53,5 +85,9 @@ global u32 test_entry() {
     if (packed(0x18001, 0x27ffe, 10u32) != 0x7ffe000au32) return 9u32;
     if (packed_bit(0x18001, 0x27ffe, 9u32) != 0xc0008009u32) return 10u32;
     if (packed_bit(0x18001, 0x27ffe, 10u32) != 0x3fff000au32) return 11u32;
+    if (joined_words(3u32) != 0x87654339u32) return 12u32;
+    if (joined_words(8u32) != 0x91a2b3c8u32) return 13u32;
+    if (chosen_pair(3u32) != 0x1234567800000003u64) return 14u32;
+    if (chosen_pair(10u32) != 0xa87654321u64) return 15u32;
     return 0u32;
 }
