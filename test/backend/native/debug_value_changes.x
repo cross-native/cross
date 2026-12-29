@@ -90,3 +90,19 @@
     u32 part = (u32)whole;
     return part ^ addend;
 }
+
+[[noinline, runtime_only]] global u32 outside(in u32 n) { return n * 7u32 + 1u32; }
+
+// The frame is built on the path that calls. In front of that block is
+// one in which `mask` still has the register that `kept` has taken.
+[[noinline]] global u32 framed(in u32 a, in u32 mask, in u32 c) {
+    u32 half;
+    if (a & 1u32)
+        half = (mask << (c & 7u32)) ^ (a >> 3);
+    else
+        half = (mask >> (c & 15u32)) + (a >> 5);
+    u32 kept = (mask & c) ^ (mask >> 3);
+    if (half == kept)
+        kept = outside(half) + kept;
+    return half ^ kept;
+}

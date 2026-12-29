@@ -2310,6 +2310,8 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 plan_.pending_location = first->location;
                 plan_.pending_site = first->inline_site;
             }
+            // The block in front of this one can have other locations.
+            if (plan_.locations) show_locations(function, plan_.locations->before(found->id, 0), found->id, 0);
             emit_frame_entry(function, *found);
             emit_gp_frame_entry(function);
         }

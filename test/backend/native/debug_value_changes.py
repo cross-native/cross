@@ -82,6 +82,9 @@ if arch == "mips":
     assert at(amount, pc), amount
     for offset in (4, 8):
         assert all(not expr.startswith(f"DW_OP_reg{reg} ") for expr in at(amount, pc + offset)), amount
+    pc, _ = instruction(text, "framed", r"addiu\s+\$sp, \$sp, -")
+    mask = variable(info, "mask")
+    assert all("DW_OP_entry_value" in expr for expr in at(mask, pc)), mask
 else:
     assert "DW_AT_location" in variable(info, "part")
     assert "DW_AT_location" not in variable(info, "whole")
