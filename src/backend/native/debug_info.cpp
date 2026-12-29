@@ -1529,6 +1529,17 @@ std::string DebugInfo::finish(std::string assembly) {
         }
         return bytes;
     };
+    // The object whose address `location` holds.
+    const auto pointee_bytes = [&](const Function& function, DebugLocation location) {
+        if (location.kind == DebugLocation::Kind::Register) {
+            location.kind = DebugLocation::Kind::Memory;
+            return location_bytes(location_bytes, function, location, 0);
+        }
+        if (location.kind != DebugLocation::Kind::Memory) return std::vector<std::uint8_t>{};
+        auto bytes = location_bytes(location_bytes, function, location, writer.address_bytes());
+        bytes.push_back(static_cast<std::uint8_t>(dw::op_deref));
+        return bytes;
+    };
     // A variable whose place changes has a list in .debug_loclists.
     std::vector<std::pair<std::string, std::vector<std::pair<Range, std::vector<std::uint8_t>>>>>
         location_lists;
@@ -1537,10 +1548,15 @@ std::string DebugInfo::finish(std::string assembly) {
                                     const DebugLocation* fallback = nullptr, bool physical_entry = false) {
         const auto found = function.placements.find(variable);
         std::vector<std::pair<Range, std::vector<std::uint8_t>>> entries;
-        const auto type = managed_.find(function.source)->debug_variables[variable].type;
-        const auto size = hir::natural_size(module_, type, subtarget_.target()).value_or(0);
+        const auto& body = *managed_.find(function.source);
+        const auto& declared = body.debug_variables[variable];
+        const auto size = hir::natural_size(module_, declared.type, subtarget_.target()).value_or(0);
+        // Without a home, a record built in the caller's storage is bound
+        // to its address.
+        const bool in_result = mir::built_in_result(body, declared) && !function.homes.contains(declared.slot->value);
         if (found != function.placements.end()) for (const auto& placement : found->second) {
-            auto bytes = location_bytes(location_bytes, function, placement.location, size);
+            auto bytes = in_result ? pointee_bytes(function, placement.location)
+                                   : location_bytes(location_bytes, function, placement.location, size);
             if (bytes.empty()) continue;
             if (!scope) {
                 entries.emplace_back(placement.range, std::move(bytes));
@@ -1619,6 +1635,8 @@ std::string DebugInfo::finish(std::string assembly) {
     const auto add_home = [&](Die& die, const Function& function, const mir::ManagedSlot& slot,
                               std::optional<std::uint32_t> variable = {}, const std::vector<Range>* scope = nullptr) {
         const auto found = function.homes.find(slot.id.value);
+        if (found == function.homes.end() && slot.result && variable)
+            (void)add_placements(die, function, *variable, scope);
         if (found == function.homes.end() || found->second.name != slot.name) return;
         if (!found->second.shared) add_location(die, function, found->second, slot.rounded_alignment);
         else if (variable) (void)add_placements(die, function, *variable, scope);

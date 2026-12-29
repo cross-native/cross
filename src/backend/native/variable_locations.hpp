@@ -20,7 +20,11 @@ namespace cross::native {
 // selected for the value carry.
 class DebugBindingSelection {
 public:
-    DebugBindingSelection(const mir::ManagedFunction& source, machine::Function& target);
+    // `result_address` addresses the caller's storage for the result. The
+    // variable built there is bound to its address, where the backend keeps
+    // no frame home for it.
+    DebugBindingSelection(const mir::ManagedFunction& source, machine::Function& target,
+                          std::optional<machine::Register> result_address = {});
 
     [[nodiscard]] bool active() const { return active_; }
     // Starts the selection of MIR block `block` into `target`.
@@ -55,6 +59,7 @@ private:
 
     const mir::ManagedFunction& source_;
     machine::Function& target_;
+    std::optional<machine::Register> result_address_;
     bool active_{};
     // Per MIR value, the bindings that follow it; per block, those at its
     // start; and the state on entry to each block.

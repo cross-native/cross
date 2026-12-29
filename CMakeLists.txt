@@ -17690,7 +17690,7 @@ if(BUILD_TESTING)
              -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
              -DHOST_TARGET=${cross_default_target})
     cross_target_tests(cross_debug_info_result "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.cmake"
-        ARCHS x86_64 mips
+        ARCHS x86_64 mips aarch64 arm powerpc
         LABELS check.compile check.runtime backend.native feature.debug feature.records opt.O0 opt.O2
         MIPS_LABELS profile.o32 profile.n64
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}

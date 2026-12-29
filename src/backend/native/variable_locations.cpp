@@ -10,10 +10,13 @@
 namespace cross::native {
 
 DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
-                                             machine::Function& target)
-    : source_(source), target_(target), active_(!source.debug_bindings.empty()) {
+                                             machine::Function& target,
+                                             std::optional<machine::Register> result_address)
+    : source_(source), target_(target), result_address_(result_address),
+      active_(!source.debug_bindings.empty()) {
     for (std::uint32_t id = 0; id < source.debug_variables.size(); ++id) {
         const auto slot = source.debug_variables[id].slot;
+        active_ |= result_address && mir::built_in_result(source, source.debug_variables[id]);
         if (slot && slot->value < target.stack_slots.size() && target.stack_slots[slot->value].frame_color)
             shared_locals_.emplace(slot->value, id);
     }
@@ -242,6 +245,13 @@ void DebugBindingSelection::finish(
         for (std::uint32_t variable = 0; variable < state.size(); ++variable) {
             const auto& declared = source_.debug_variables[variable];
             if (declared.output_channel && returns_parameter_cell(entity, *declared.parameter)) continue;
+            if (result_address_ && mir::built_in_result(source_, declared)) {
+                machine::DebugValue address;
+                address.variable = variable;
+                address.value = result_address_;
+                values.push_back(address);
+                continue;
+            }
             if (state[variable].kind == Held::Kind::Local) {
                 machine::DebugValue local;
                 local.variable = variable;

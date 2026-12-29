@@ -432,7 +432,8 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
         }
         // Only one hidden pointer to the entire record can replace a local.
         // In particular, keep returned register calls intact for sibling selection.
-        const bool indirect = result && result->indirect && result->pieces.size() == 1 &&
+        // Unoptimized code leaves the local where a debugger finds it to the end.
+        const bool indirect = options.register_allocation && result && result->indirect && result->pieces.size() == 1 &&
             result->pieces.front().value_bit_offset == 0 &&
             result->pieces.front().indirect_value_bits == type_bits(module, function.result_type);
         changed |= mir::lower_record_boundaries(function, module, cpu.target(),

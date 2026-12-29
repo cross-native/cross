@@ -619,6 +619,11 @@ struct ManagedFunction {
     std::vector<DebugBinding> debug_bindings;
 };
 
+// Whether `variable` is the function's result object.
+[[nodiscard]] inline bool built_in_result(const ManagedFunction& function, const DebugVariable& variable) {
+    return variable.slot && function.slots[variable.slot->value].result;
+}
+
 struct ObjectOffset {
     hir::ObjectId object;
     std::int64_t bytes;
