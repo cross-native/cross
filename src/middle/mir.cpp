@@ -10555,7 +10555,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                         integer_type(hir_module, condition_type) &&
                         (integer_type(hir_module, value.type) ||
                          pointer_type(hir_module, value.type) ||
-                         floating_type(hir_module, value.type));
+                         floating_type(hir_module, value.type) ||
+                         vector_type(hir_module, value.type));
                     const bool vector_select =
                         vector_integer_type(hir_module, condition_type) &&
                         vector_type(hir_module, value.type) &&

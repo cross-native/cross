@@ -1,11 +1,13 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "middle/abi_value.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_vector_lowering.hpp"
 #include "middle/mir_permutation.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <numeric>
 
 namespace cross::mir {
@@ -23,7 +25,7 @@ bool fixed(const hir::Module& module, TypeId type) {
 
 bool checked_operation(const ManagedValue& v) {
     return v.kind == K::Binary || v.kind == K::Cast ||
-           (v.kind == K::Unary && v.unary == UnaryOperation::IsZero);
+           (v.kind == K::Unary && (v.unary == UnaryOperation::IsZero || v.unary == UnaryOperation::Negate));
 }
 
 bool split(const hir::Module& module, const Subtarget& target, TypeId type) {
@@ -69,7 +71,9 @@ public:
                 } else if (!scalar) for (const auto& width : target_.vector_widths()) {
                     const auto n = width.bits / bits;
                     if (n > count && n <= lanes - first &&
-                        width.supports(target_, is_floating(m_, element), bits)) count = n;
+                        (width.supports(target_, is_floating(m_, element), bits) ||
+                         (target_.target().legalize_vector_arithmetic &&
+                          target_.target().select_vector(target_, bits, n, is_floating(m_, element))))) count = n;
                 }
                 const auto part = count == 1 ? element : m_.vector_of(element, count);
                 ManagedValue placeholder;
@@ -80,6 +84,11 @@ public:
                 f_.values.push_back(std::move(placeholder));
                 first += count;
             }
+        }
+        VectorChannels transport{};
+        if (!channels && target_.target().legalize_vector_arithmetic && !target_.vector_widths().empty()) {
+            split_transfers(transport);
+            channels_ = &transport;
         }
         for (auto& block : f_.blocks) {
             auto original = std::exchange(block.values, {});
@@ -101,7 +110,7 @@ public:
             if (end.value && divided(*end.value) && !f_.values[end.value->value].must_tail) {
                 location_ = end.location;
                 site_ = end.inline_site;
-                if (channels && channels->returns) {
+                if (channels_ && channels_->returns) {
                     ManagedValue result;
                     result.kind = K::RecordPieces;
                     result.type = type(*end.value);
@@ -317,6 +326,17 @@ private:
             const auto local = constant(index_, at.integer - p.first);
             return make(K::InsertElement, p.type, {original, local, x});
         }
+        if (target_.target().legalize_vector_arithmetic && p.count > 1 && std::has_single_bit(p.count)) {
+            // Only one part changes. Keep the update in vector form
+            // until constant propagation can see the unrolled index.
+            const auto original = containing(source, p.first).value;
+            const auto t = type(index);
+            const auto local = binary(B::BitAnd, t, index, constant(t, p.count - 1));
+            const auto high = binary(B::ShiftRightLogical, t, index, constant(t, static_cast<unsigned>(std::countr_zero(p.count))));
+            const auto active = match(high, p.first / p.count);
+            const auto updated = make(K::InsertElement, p.type, {original, local, x});
+            return make(K::Select, p.type, {active, updated, original});
+        }
         const auto t = *m_.type(v.type).element;
         return pack(p, [&](unsigned i) {
             const auto test = match(index, i);
@@ -373,6 +393,9 @@ private:
 
     bool packed(const ManagedValue& v, const Part& p) const {
         if (p.count == 1 || is_permutation(v)) return false;
+        if (target_.target().legalize_vector_arithmetic && v.kind == K::Unary &&
+            v.unary == UnaryOperation::Negate && is_floating(m_, *m_.type(v.type).element) &&
+            type_bits(m_, *m_.type(v.type).element) == 64) return false;
         for (auto id : v.operands) {
             if (!fixed(m_, type(id))) continue;
             if (m_.type(type(id)).lanes != m_.type(v.type).lanes) return false;
@@ -458,6 +481,59 @@ private:
         f_.slots.push_back(std::move(slot));
         return f_.slots.back().id;
     }
+    // A split value can cross a memory boundary one native part at a
+    // time. Check the actual ABI: a part can span adjacent stack words
+    // or a complete group of incoming core words.
+    void split_transfers(VectorChannels& transport) {
+        const auto& entity = m_.function(f_.source);
+        if (entity.naked || hir::manual_interface(entity) || entity.variadic ||
+            target_.target().data_layout.byte_order != ByteOrder::Little) return;
+        const auto& target = target_.target();
+        const auto* abi = find_abi(target, entity.abi);
+        if (!abi) return;
+        const auto wide = [&](TypeId type) {
+            return fixed(m_, type) && type_bits(m_, type) > 128 && type_bits(m_, type) % 128 == 0 &&
+                   type_bits(m_, *m_.type(type).element) <= 64;
+        };
+        if (!wide(f_.result_type) && std::ranges::none_of(entity.parameters, [&](const auto& p) { return wide(p.type); }))
+            return;
+        std::vector<AbiValue> arguments, results;
+        for (const auto& p : entity.parameters) {
+            if (p.mode != ParameterMode::In) return;
+            arguments.push_back(hir::abi_value_for(m_, p.type, target, *abi));
+        }
+        if (f_.result_type != *m_.builtin(BuiltinType::Void))
+            results.push_back(hir::abi_value_for(m_, f_.result_type, target, *abi));
+        const auto layout = classify_signature(*abi, arguments, results, target_.abi_features());
+        if (!layout) return;
+        transport.bits = 128;
+        const auto native = [&](ValueId id) {
+            return wide(type(id)) && std::ranges::all_of(parts_[id.value], [&](const Part& p) {
+                return fixed(m_, p.type) && type_bits(m_, p.type) == transport.bits;
+            });
+        };
+        const auto& out = layout.layout.results;
+        if (wide(f_.result_type) && out.size() == 1 && out.front().indirect &&
+            out.front().pieces.size() == 1 && out.front().pieces[0].indirect_value_bits == type_bits(m_, f_.result_type))
+            transport.returns = std::ranges::all_of(f_.blocks, [&](const auto& block) {
+                const auto& end = block.terminator;
+                return end.kind != TerminatorKind::Return || !end.value || native(*end.value);
+            });
+        for (auto id : f_.parameters) {
+            if (!native(id)) continue;
+            const auto& v = f_.values[id.value];
+            const auto& arg = layout.layout.call.arguments[v.parameter_index];
+            if (v.slot || arg.indirect || !arg.shadows.empty()) continue;
+            unsigned offset = 0;
+            for (const auto& piece : arg.pieces) {
+                if (piece.value_bit_offset != offset || piece.value_bits != 32 ||
+                    piece.indirect_value_bits) break;
+                offset += 32;
+            }
+            if (offset == type_bits(m_, v.type)) transport.parameters.insert(id.value);
+        }
+    }
+
     void receive(ValueId id) {
         if (channels_ && (channels_->parameters.contains(id.value) || channels_->calls.contains(id.value))) {
             auto& root = f_.values[id.value];

@@ -27,7 +27,7 @@ std::size_t DenseSet::count() const {
 
 MachineLiveness compute_liveness(const machine::Function& function, std::size_t identities,
     const LivenessIdentity& identity, const InstructionPredicate& is_phi, bool include_call_inputs,
-    bool debug_copies) {
+    bool debug_copies, machine::TargetOpcodeId debug_anchor) {
     MachineLiveness result;
     result.size = identities;
     result.blocks.reserve(function.blocks.size());
@@ -37,6 +37,9 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
         result.blocks.emplace_back();
         auto& live = result.blocks.back();
         for (const auto& instruction : function.blocks[b].instructions) {
+            // Anchors describe when a debug location ends. They have
+            // no physical writes, even if they carry a definition.
+            if (!debug_anchor.empty() && instruction.opcode == debug_anchor) continue;
             const auto read = [&](machine::Register use) {
                 if (auto id = identity(use); id && !live.defs.contains(*id)) live.uses.insert(*id);
             };
@@ -131,7 +134,7 @@ MachineLiveness virtual_liveness(const machine::Function& function,
 }
 
 MachineLiveness unit_liveness(const machine::Function& function, std::size_t units,
-    const InstructionPredicate& is_phi, bool include_assignments) {
+    const InstructionPredicate& is_phi, bool include_assignments, machine::TargetOpcodeId debug_anchor) {
     return compute_liveness(function, units,
         [&](machine::Register reg) -> std::optional<std::size_t> {
             if (reg.kind == machine::RegisterKind::Physical) return reg.id;
@@ -139,7 +142,7 @@ MachineLiveness unit_liveness(const machine::Function& function, std::size_t uni
                 if (auto assigned = machine::storage_register(function, reg.id)) return assigned->value;
             }
             return std::nullopt;
-        }, is_phi);
+        }, is_phi, false, false, debug_anchor);
 }
 
 void walk_liveness(const machine::Block& block, const BlockLiveness& live,

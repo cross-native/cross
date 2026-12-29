@@ -524,6 +524,28 @@ private:
         }
     }
     void select_target(Instruction& i) override {
+        if (i.opcode == Op::Nextract || i.opcode == Op::Ninsert) {
+            const bool write = i.opcode == Op::Ninsert;
+            const auto scalar = write ? i.uses[1] : i.defs[0];
+            if (floating(scalar.id)) {
+                if (write && i.defs[0] != i.uses[0]) {
+                    debug_anchor();
+                    word(Op::Vcopy, {i.defs[0]}, {i.uses[0]}, {register_operand(i.uses[0])});
+                    i.debug_continuation = true;
+                }
+                // Allocation has settled the Q/S overlap. A transfer of
+                // one S lane is an ordinary scalar copy, including the
+                // high bank fallback for a D without S names.
+                const auto index = std::get<machine::ImmediateOperand>(i.operands[write ? 3 : 2]).value;
+                const auto data = write ? i.defs[0] : i.uses[0];
+                const auto lane = hard(data.id + static_cast<unsigned>(index) * (scalar.mode.bits / 32), scalar.mode.bits);
+                i.defs = {write ? lane : scalar};
+                i.uses = {write ? scalar : lane};
+                i.ties.clear();
+                copy(i);
+                return;
+            }
+        }
         switch (opcode(i.opcode)) {
         case Op::WordCopy: word_copy(i); return;
         case Op::Boolean: case Op::Select: {
@@ -893,13 +915,17 @@ void stream_updates(machine::Function& f) {
     const auto size = [](const Instruction& i) {
         return (i.opcode == Op::Nstore ? i.uses[0] : i.defs[0]).mode.bits / 8U;
     };
-    const auto live = native::unit_liveness(f, fpscr + 1, [](const auto&) { return false; });
+    const auto live = native::unit_liveness(f, fpscr + 1, [](const auto&) { return false; },
+                                              false, Op::DebugAnchor);
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         const auto& out = live.blocks[live.index(block.id)].out;
         const auto dead = [&](std::size_t after, Register r) {
             for (auto k = after + 1; k < code.size(); ++k) {
                 const auto& i = code[k];
+                // An elided self-copy can mark the end of a debug
+                // location without replacing the return address in r0.
+                if (i.opcode == Op::DebugAnchor) continue;
                 if (mentions(i.uses, r)) return false;
                 if (mentions(i.defs, r) || mentions(i.clobbers, r)) return true;
             }

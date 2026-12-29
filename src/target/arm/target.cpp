@@ -419,7 +419,9 @@ TargetInfo make_target() {
     };
     result.select_vector = [](const Subtarget& cpu, unsigned bits, unsigned lanes, bool fp) {
         if (!cpu.has_feature("neon") || (bits * lanes != 64 && bits * lanes != 128)) return false;
-        return fp ? bits == 32 && cpu.vector_float_allowed() :
+        // The register is also an array of S lanes. Arithmetic legality
+        // (including denormal handling) is decided by vector_operation.
+        return fp ? bits == 32 || (bits == 64 && lanes == 2) :
                     bits == 8 || bits == 16 || bits == 32 || (bits == 64 && lanes == 2);
     };
     result.selected_integer_bits = [](const Subtarget&) { return 32U; };

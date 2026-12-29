@@ -134,11 +134,12 @@ struct MachineLiveness {
 // Late rewrites can also count the allocator's call-split inputs as reads.
 [[nodiscard]] MachineLiveness compute_liveness(const machine::Function& function,
     std::size_t identities, const LivenessIdentity& identity, const InstructionPredicate& is_phi,
-    bool include_call_inputs = false, bool debug_copies = false);
+    bool include_call_inputs = false, bool debug_copies = false, machine::TargetOpcodeId debug_anchor = {});
 [[nodiscard]] MachineLiveness virtual_liveness(const machine::Function& function,
     const InstructionPredicate& is_phi, bool debug_copies = false);
 [[nodiscard]] MachineLiveness unit_liveness(const machine::Function& function,
-    std::size_t units, const InstructionPredicate& is_phi, bool include_assignments = false);
+    std::size_t units, const InstructionPredicate& is_phi, bool include_assignments = false,
+    machine::TargetOpcodeId debug_anchor = {});
 
 // Walk a block backwards; visit receives the sets before and after each
 // instruction. This avoids retaining one dense set per program point.

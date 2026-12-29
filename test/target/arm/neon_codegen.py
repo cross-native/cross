@@ -21,6 +21,15 @@ global U is_zero(U a) { return !a; }
 global W add_words(W a, W b) { return a + b; }
 global B add_bytes(B a, B b) { return a + b; }
 global F product(F a, F b) { return a * b; }
+typedef u32 Pair [[vector_size(32)]];
+global Pair ends(Pair a, Pair b, Pair c, Pair d) { return a + d; }
+global W fill(u32 k) {
+    W result;
+    for (u32 i = 0; i < 4; ++i) result[i] = k;
+    return result;
+}
+global W replace(W v, u32 x) { v[1] = x; return v; }
+
 global D doubles(D a, D b) { return a * b; }
 global W divide(W a, W b) { return a / b; }
 global W update(W v, u32 x, u32 n) { v[n] = x; v[3] += x; return v; }
@@ -38,6 +47,45 @@ for mode in ("-marm", "-mthumb"):
             (r"vmul\.f32\s+[qd]", "-ffast-math" in flags), (r"vmul\.f64\s+q", False),
         ]:
             assert bool(re.search(pattern, text)) == expected, (mode, flags, pattern, text)
+
+        if flags == ["-mneon"]:
+            product = text.split("product:", 1)[1].split(".size", 1)[0]
+            assert product.count("vmul.f32") == 4 and "[sp" not in product
+            fill = text.split("fill:", 1)[1].split(".size", 1)[0]
+            assert "vdup.32" in fill and "[sp" not in fill
+
+# A location marker on the next block's first definition cannot
+# kill a live register and enable writeback on the preceding load.
+stream = work / "stream.x"
+stream.write_text("""
+// SPDX-License-Identifier: GPL-3.0-or-later
+typedef i32 Row [[vector_size(32)]];
+global i32 total(const Row *p) {
+    Row a = *p;
+    i32 s = a[0];
+    for (i32 i = 1; i < 8; ++i) s += a[i];
+    return s;
+}
+""")
+args = [cc, "-target", "armv7-none-eabi", "-mabi=aapcs_vfp", "-mneon", "-O1", "-fcheck-machine-writes"]
+
+def transfers(extra):
+    text = subprocess.check_output([*args, *extra, "-S", stream, "-o", "-"], text=True)
+    return re.findall(r"^\s+vld1\.[^\n]+", text, re.M)
+
+
+plain = transfers([])
+assert plain and plain == transfers(["-g"])
+
+# The last pair is behind three other indirect arguments. Only the
+# first and last addresses need fetching, and the result lives at x8.
+args = [cc, "-target", "aarch64-linux-gnu", "-mabi=aapcs64", "-O2", "-fcheck-machine-writes"]
+text = subprocess.check_output([*args, "-S", src, "-o", "-"], text=True)
+for name in ("ends", "replace"):
+    body = text.split("\n" + name + ":", 1)[1].split(".size", 1)[0]
+    assert not re.search(r"\bsp\b", body), name
+    if name == "ends":
+        assert "[x8" in body and "[x1" not in body and "[x2" not in body
 
 # Base AAPCS carries one packed argument and result in core words.
 core = work / "core.x"

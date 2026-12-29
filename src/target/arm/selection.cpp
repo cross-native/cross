@@ -182,7 +182,10 @@ private:
         simd_memory(simd(id), a, read, alignment, vol);
     }
     void insert_lane(Register to, Register from, Register scalar, unsigned bits, unsigned lane) {
-        define(Op::Ninsert, to, {from, scalar}, {bits, lane}).ties.push_back({0, 0});
+        auto& op = define(Op::Ninsert, to, {from, scalar}, {bits, lane});
+        op.ties.push_back({0, 0});
+        // The upper bank has no S names. The scalar copy may need IP.
+        if (bits == 32 && floating_register(scalar)) op.clobbers = {hard(ip)};
     }
     void vector_lane(const V& item, bool insert) {
         const auto id = item.operands[0], index = item.operands[1];
@@ -197,8 +200,9 @@ private:
             const auto slot = temporary_slot(input.mode.bits / 8, 8, "$lane", item.location);
             const auto base = slot_address(slot, 0);
             simd_memory(input, Address::at(base), false, 8, false);
-            const auto at = Address::indexed(base, promoted(index, false), unsigned(std::countr_zero(bits / 8U)));
-            if (bits == 64) {
+            auto at = Address::indexed(base, promoted(index, false), unsigned(std::countr_zero(bits / 8U)));
+            if (is_floating(hir_, element)) at = Address::at(address_register(at));
+            if (bits == 64 && !is_floating(hir_, element)) {
                 const auto word = address_register(at);
                 const auto [lo, hi] = wide_.at(x.value);
                 if (insert) {
@@ -214,7 +218,7 @@ private:
             return;
         }
         const auto n = unsigned(*lane % hir_.type(value(id).type).lanes);
-        if (bits == 64) {
+        if (bits == 64 && !is_floating(hir_, element)) {
             const auto [lo, hi] = wide_.at(x.value);
             if (insert) {
                 const auto tmp = new_floating(128);
@@ -224,12 +228,10 @@ private:
                 define(Op::Nextract, lo, {input}, {32, 2 * n, 0});
                 define(Op::Nextract, hi, {input}, {32, 2 * n + 1, 0});
             }
-        } else if (insert) insert_lane(simd(item.id), input, general(reg(x)), bits, n);
+        } else if (insert) insert_lane(simd(item.id), input, reg(x), bits, n);
         else {
-            const auto out = reg(x);
-            const auto dest = floating_register(out) ? new_register(32) : out;
-            define(Op::Nextract, dest, {input}, {bits, n, is_signed_integer(hir_, element)});
-            if (dest != out) move(out, dest);
+            auto& op = define(Op::Nextract, reg(x), {input}, {bits, n, is_signed_integer(hir_, element)});
+            if (bits == 32 && is_floating(hir_, element)) op.clobbers = {hard(ip)};
         }
     }
     Register byte_pairs(const V& item) {
@@ -544,7 +546,13 @@ private:
             if (auto it = narrow_splats_.find(item.id.value); it != narrow_splats_.end())
                 define(Op::Ndup, it->second, {general(reg(arg))}, {bits / 2});
             if (constant_of(arg) == 0) define(Op::Nzero, to, {}, {0});
-            else if (bits == 64) {
+            else if (bits == 64 && is_floating(hir_, element)) {
+                const auto blank = new_floating(128);
+                emit(machine::implicit_def(blank, item.location));
+                const auto first = new_floating(128);
+                insert_lane(first, blank, reg(arg), 64, 0);
+                insert_lane(to, first, reg(arg), 64, 1);
+            } else if (bits == 64) {
                 const auto [lo, hi] = wide_.at(arg.value);
                 auto low = compute_floating(Op::Ndup, 128, {lo}, {32});
                 const auto first = new_floating(128);

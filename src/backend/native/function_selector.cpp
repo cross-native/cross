@@ -154,6 +154,13 @@ void FunctionSelector::drop_unused_records() {
         }
     for (const auto& [id, home] : aggregates_)
         if (home.value >= source_->slots.size() && !used[home.value]) function.stack_slots[home.value].elided = true;
+    // A lane update can be the last reason a vector has a slot. Once
+    // selected directly in its register it needs no frame allocation.
+    if (options_.register_allocation)
+        for (const auto& slot : source_->slots)
+            if (is_vector(hir_, slot.type) && !used[slot.id.value] && !slot.physical_location &&
+                !slot.is_volatile && !slot.address_taken)
+                function.stack_slots[slot.id.value].elided = true;
 }
 
 Register FunctionSelector::reg(mir::ValueId id) {
@@ -516,7 +523,7 @@ void FunctionSelector::scalar_load(const mir::ManagedValue& item, const Address&
 
 void FunctionSelector::lower_value(const mir::ManagedValue& item) {
     using mir::ValueKind;
-    if (item.parameter_unused) return;
+    if (item.parameter_unused || item.kind == ValueKind::RecordPieces) return;
     if (item.kind == ValueKind::Cast && !extending_loads_.empty()) {
         const auto it = extending_loads_.find(item.operands.front().value);
         if (it != extending_loads_.end() && it->second == item.id) return;
@@ -2573,6 +2580,9 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
     // A parameter that the plan leaves unread, and an `out` one whose
     // cell the function returns, arrive nowhere.
     const auto& entity = hir_.function(source_->source);
+    if (!item.slot && !uses_[item.id.value] && is_vector(hir_, item.type) &&
+        !hir::manual_interface(entity) && !entity.naked &&
+        entity.parameters[item.parameter_index].mode == ParameterMode::In) return;
     if (assignment.pieces.empty() || planned_unread(entity, item.parameter_index) ||
         (planned_output(entity, item.parameter_index) &&
          item.parameter_index < entity.parameters.size() &&
@@ -2612,6 +2622,43 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
             copy(reg(item.id), slot_address(slot, 0));
         }
         return;
+    }
+    if (const auto it = vector_parts_.find(item.id.value);
+        it != vector_parts_.end() && !assignment.indirect && !item.slot) {
+        // Read a contiguous incoming image where it is, including when
+        // the ABI names its constituent words separately.
+        const auto begin = item.parameter_byte_offset.value_or(0) * 8;
+        const auto end = begin + bits_of(item.id);
+        const auto* first = record_parameter_piece(assignment.pieces, begin / 8, 1, nullptr, item.location);
+        if (first && first->location.kind == LocationKind::Stack) {
+            const auto offset = callee_stack_offset(*first, *abi_) + (begin - first->value_bit_offset) / 8;
+            auto next = begin;
+            for (const auto& p : assignment.pieces) {
+                if (p.value_bit_offset + p.value_bits <= begin) continue;
+                if (p.location.kind != LocationKind::Stack || p.indirect_value_bits ||
+                    p.value_bit_offset > next || (next - p.value_bit_offset) % 8 ||
+                    callee_stack_offset(p, *abi_) + (next - p.value_bit_offset) / 8 != offset + (next - begin) / 8)
+                    break;
+                next = p.value_bit_offset + p.value_bits;
+                if (next >= end) {
+                    const auto slot = incoming_slot(static_cast<unsigned>(offset), bits_of(item.id) / 8, item.location);
+                    vector_memory(item.id, Address::in_slot(slot), true,
+                                  std::min(facts_.stack_alignment, offset_alignment(offset)));
+                    return;
+                }
+            }
+        }
+        if (item.parameter_byte_offset) {
+            std::vector<std::pair<Register, const ValuePiece*>> words;
+            for (const auto& p : assignment.pieces) {
+                if (p.value_bit_offset < begin || p.value_bit_offset >= end) continue;
+                const auto word = incoming_piece(p, word_bits_, item.location);
+                if (!word) return;
+                words.emplace_back(*word, &p);
+            }
+            compose_vector(it->second.front(), words);
+            return;
+        }
     }
     if (item.parameter_byte_offset) {
         // A whole register piece, or an incoming stack unit read at its use.
@@ -3718,7 +3765,15 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
         if (terminator.value && !tail_call_ && value(*terminator.value).kind == mir::ValueKind::RecordPieces) {
             const auto& operands = value(*terminator.value).operands;
             const auto& pieces = layout_->results.front().pieces;
-            for (std::size_t i = 0; i < pieces.size(); ++i) {
+            if (whole_indirect(layout_->results.front(), bits_of(*terminator.value))) {
+                if (result_addresses_.empty()) return;
+                unsigned offset = 0;
+                for (auto part : operands) {
+                    memory_value(part, Address::at(result_addresses_.front().first, offset), false);
+                    offset += bits_of(part) / 8;
+                }
+                return_result_address(result);
+            } else for (std::size_t i = 0; i < pieces.size(); ++i) {
                 if (!held(operands[i])) return;
                 const auto physical = transport_register(pieces[i].location.reg, terminator.location);
                 if (!physical) return;
@@ -3728,7 +3783,7 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
                 result.uses.push_back(destination);
             }
         } else if (terminator.value && !tail_call_ && !terminator.in_memory &&
-                   !aggregates_.contains(terminator.value->value) && !vector_parts_.contains(terminator.value->value) &&
+                   !aggregates_.contains(terminator.value->value) &&
                    layout_->results.size() == 1 && whole_indirect(layout_->results.front(), bits_of(*terminator.value))) {
             if (result_addresses_.empty()) return;
             memory_value(*terminator.value, Address::at(result_addresses_.front().first), false);
