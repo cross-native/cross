@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 [[noinline]] global f32 chains(f32 a, f32 b, f32 c, f32 d, f32 e, f32 f) {

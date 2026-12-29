@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 typedef f32 Pair [[vector_size(8)]];
