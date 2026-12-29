@@ -19362,6 +19362,11 @@ if(BUILD_TESTING)
         ARCHS aarch64 arm
         LABELS check.codegen middle backend.native feature.optimization feature.register_allocation
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/table_rounds.x")
+    add_native_matrix_runtime(loop_sums loop-sums backend/native "feature.register_allocation;feature.calls")
+    cross_target_tests(cross_loop_sums_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/loop_sums.py"
+        ARCHS aarch64 arm powerpc
+        LABELS check.codegen backend.native feature.register_allocation feature.calls
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/backend/native/loop_sums.x")
     add_native_matrix_runtime(callback_types callback-types middle "middle;feature.abi;feature.optimization")
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
     add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records")

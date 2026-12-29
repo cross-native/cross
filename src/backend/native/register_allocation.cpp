@@ -2474,12 +2474,16 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
             const bool tied = std::any_of(value.destructive.begin(), value.destructive.end(),
                 [&](auto partner) { return assigned[partner] == color; });
             for (auto partner : value.backedges) {
+                const bool open = legal(partner, color);
                 if (assigned[partner] && assigned[partner] != color) ++backedge_cost;
-                else if (!assigned[partner] && !legal(partner, color)) ++backedge_cost;
-                // A partner that takes this color would cross its calls in it.
+                // A partner that takes this color would cross its calls in
+                // it, or cannot take it because they do.
                 else if (!assigned[partner] &&
-                         problem.needs_call_split(partner, color, function.virtual_registers[partner].bits)) {
+                         (open ? problem.needs_call_split(partner, color, function.virtual_registers[partner].bits)
+                               : !problem.values[partner].calls.empty())) {
                     ++partner_splits;
+                } else if (!assigned[partner] && !open) {
+                    ++backedge_cost;
                 } else if (!assigned[partner] && policy.price_loop_phi_copies && problem.calls.empty() &&
                            value.endpoints.empty() && value.backedges.size() == 1) {
                     // A short update can choose a register for both ranges
