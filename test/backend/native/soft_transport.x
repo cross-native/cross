@@ -22,6 +22,9 @@ global volatile f64 saved;
 [[abi(C_ABI)]] global f32 cross_product(f32 x, f32 y, f32 z) {
     return x * y * z;
 }
+[[abi(C_ABI)]] global f64 cross_double_product(f64 x, f64 y, f64 z) {
+    return x * y * z;
+}
 [[abi(C_ABI)]] global f32 cross_scale(i32 x) {
     return (f32)(u8)x * -0x1.000002p0f32;
 }

@@ -12074,6 +12074,12 @@ std::size_t inline_float_instructions(const ManagedFunction& function, const hir
     const auto growth = options.inline_group_growth.value_or(options.inline_unit_growth.value_or(0));
     if (growth && width <= word && record_value_type(module, function.result_type))
         return 1;
+    // A doubleword on a 32-bit core needs two argument pairs and a
+    // result pair. Until we know that it can share a routine, keep
+    // the full expansion in the group's growth estimate. Otherwise
+    // discounting wide operations also prices unrelated calls out
+    // of the percentage budget.
+    if (growth && word == 32 && width == 64) return size;
     const auto words = (width + word - 1) / word;
     const auto traffic = 2 + 3 * words;
     return size > 5 * traffic ? traffic : size;

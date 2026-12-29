@@ -9,6 +9,7 @@ float cross_single(double, float);
 int cross_check(void);
 double cross_sum(double, double, double);
 float cross_product(float, float, float);
+double cross_double_product(double, double, double);
 float cross_scale(int);
 float cross_scale_signed(int);
 double cross_difference(double, double, double);
@@ -112,6 +113,15 @@ int run(void) {
         ((Single){cross_scale_signed(-5)}).u != 0x40a00001 ||
         ((Single){cross_scale(255)}).u != 0xc37f0002 ||
         ((Single){cross_scale_signed(-128)}).u != 0x43000001) return 48;
+    // Deep cancellation across a power of two, then at underflow.
+    if (((Single){cross_narrow(1.0, 0x1.fffffep-1)}).u != 0x33800000 ||
+        ((Single){cross_narrow(0x1p-125, 0x1.fffffep-126)}).u != 1 ||
+        ((Single){cross_narrow(-0.0, 0.0)}).u != 0x80000000) return 49;
+    // The two product intervals discard different numbers of bits.
+    d = cross_double_product(1.5, 0x1.0000000000001p0, 1.0);
+    if (((Double){d}).u != 0x3ff8000000000002ULL) return 50;
+    d = cross_double_product(1.5, 0x1.8000000000002p0, 1.0);
+    if (((Double){d}).u != 0x4002000000000002ULL) return 51;
     return cross_check();
 }
 
