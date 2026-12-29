@@ -82,6 +82,39 @@ def check_start():
     assert not re.search(r"\.(4byte|uleb128)[ \t].*\b(many|relay|steps|halves|marked|inside)\b", sections), sections
 
 
+def check_long(unit):
+    """Where a register is not yet extended, or never holds the upper half, a wider variable has another place or none."""
+    code = Path(output) / "long.x"
+    code.write_text("""global u32 lowered(in u32 a, in u32 b, in u32 c) {
+    u64 pair = ((u64)a << 32) | (u64)(b ^ 0x9e3779b9u32);
+    u32 t = ~((u32)((i32)a >> 30) & 31u32);
+    u64 u = (u64)((i64)(i16)((u64)(i64)(i32)b ^ pair) >> (((u32)pair - b) & 63u32));
+    return t ^ (u32)(u ^ (u >> 32)) ^ c;
+}
+global u32 scan(in u32 a, in u32 b) {
+    u32 sum = b;
+    u32 state = a * 2654435761u32 + 150u32;
+    u32 steps = 0u32;
+    bool more = 1 == 1;
+    while (more) {
+        state = state * 1664525u32 + 1013904223u32;
+        u32 v = (state >> 13u32) & 255u32;
+        sum = sum * 3u32 + v;
+        steps = steps + 1u32;
+        more = v < 102u32;
+    }
+    return sum ^ steps;
+}
+""")
+    subprocess.run([cc, "-target", "mips64-unknown-linux-gnuabi64", "-O2", "-g", "-c", code, "-o", unit], check=True, timeout=60)
+    info = subprocess.check_output([dump, "--debug-info", "--name=pair", unit], text=True)
+    assert "DW_AT_location" not in info, info
+    info = subprocess.check_output([dump, "--debug-info", "--name=scan", "-c", unit], text=True)
+    start = re.search(r"DW_AT_low_pc\t\((0x[0-9a-f]+)\)", info)[1]
+    die = next(die for die in info.split("DW_TAG_variable") if '"sum"' in die)
+    assert re.search(rf"\[{start}, 0x[0-9a-f]+\): DW_OP_reg5 ", die), die
+
+
 def check_slot(unit):
     """A word from the loop in the slot of its branch also runs where the loop ends."""
     code = Path(output) / "counted.x"
@@ -169,6 +202,7 @@ for target, abi in targets:
     if arch == "mips":
         check_realigned(Path(output) / "realigned.o")
         check_slot(Path(output) / "counted.o")
+        check_long(Path(output) / "long.o")
     info = subprocess.check_output([dump, "--debug-info", "--name=steps", "-c", unit], text=True)
     spans = {}
     for die in info.split("DW_TAG_variable")[1:]:

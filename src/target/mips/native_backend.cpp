@@ -18361,6 +18361,17 @@ private:
                 }
             }
         }
+        // Registers whose bits outside the demand change, at first those of
+        // the operations removed. A variable of theirs would read wrong.
+        std::vector<bool> affected(count);
+        const auto affects = [&](const machine::Instruction& instruction) {
+            bool grew = false;
+            for (const auto def : instruction.defs) {
+                if (!integer(def) || affected[def.id] || !(low(def.mode.bits) & ~demand[def.id])) continue;
+                affected[def.id] = grew = true;
+            }
+            return grew;
+        };
         bool changed = false;
         for (auto& block : function.blocks) {
             for (auto& instruction : block.instructions) {
@@ -18393,7 +18404,18 @@ private:
                 instruction.opcode = Opcode::Reinterpret;
                 instruction.operands = {machine::RegisterOperand{instruction.uses.front()}};
                 changed = true;
+                (void)affects(instruction);
             }
+        }
+        if (changed && !function.debug_states.empty()) {
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (const auto& block : function.blocks)
+                    for (const auto& instruction : block.instructions)
+                        if (std::ranges::any_of(instruction.uses, [&](auto use) { return integer(use) && affected[use.id]; }))
+                            grew |= affects(instruction);
+            }
+            native::discard_debug_values(function, affected);
         }
         return changed;
     }
