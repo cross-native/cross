@@ -30402,16 +30402,18 @@ private:
         std::erase_if(code, [&](const auto&) { return removed[index++]; });
     }
 
+    struct SpillCopy {
+        machine::Register scratch;
+        machine::StackSlotOperand home;
+        // The upper half of a register that holds a dword is zero.
+        bool extended;
+    };
+
     // A register that saved or reloaded a value still holds it until either
     // side is written. A later reload then needs at most a register move.
-    static void reuse_spill_reloads(const machine::Function& function, std::vector<machine::Instruction>& code) {
-        struct Copy {
-            machine::Register scratch;
-            machine::StackSlotOperand home;
-            // The upper half of a register that holds a dword is zero.
-            bool extended;
-        };
-        std::vector<Copy> known;
+    static void reuse_spill_reloads(const machine::Function& function, std::vector<machine::Instruction>& code,
+                                   std::vector<SpillCopy>& known) {
+        using Copy = SpillCopy;
         const auto overlap = [&](machine::StackSlotId a, machine::StackSlotId b) {
             const auto& x = function.stack_slots[a.value];
             const auto& y = function.stack_slots[b.value];
@@ -30467,6 +30469,13 @@ private:
                 }
             }
             if (known.empty()) return false;
+            // Only a direct jump or a branch on already selected flags
+            // can pass a cached copy to its successors without extra work.
+            if ((op.kind == machine::InstructionKind::Branch ||
+                 (op.kind == machine::InstructionKind::ConditionalBranch &&
+                  !flags_condition(op.condition_predicate).empty())) &&
+                !op.patch && !op.frame_effect && !op.local_program && !op.may_store &&
+                op.defs.empty() && op.clobbers.empty() && op.register_reservations.empty()) return false;
             // Ordinary pointer stores address program objects. A compiler spill
             // has no program-visible address. A frame store or unknown expansion
             // ends the proof, as does any write to a view of the scratch.
@@ -30542,7 +30551,7 @@ private:
         }
 
         const auto homes = spill_slots(function);
-        const auto select = [&](std::vector<machine::Instruction>& body) {
+        const auto select = [&](std::vector<machine::Instruction>& body, std::vector<SpillCopy>& known) {
             std::vector<machine::Instruction> code;
             code.reserve(body.size());
             native::LiveSet zero_upper;
@@ -30591,12 +30600,34 @@ private:
                 fold_spill_updates(function, code);
             if (options_.peephole2 &&
                 (options_.optimize_for == OptimizationGoal::Speed || optimizing_for_size(options_)))
-                reuse_spill_reloads(function, code);
+                reuse_spill_reloads(function, code, known);
             body = std::move(code);
         };
+        // A block inherits only facts proved on every incoming edge. An
+        // unvisited predecessor, including a backedge, supplies no facts.
+        const bool carry = options_.peephole2 && options_.optimize_for == OptimizationGoal::Speed &&
+                           !function.calls_returns_twice && function.labels.empty();
+        std::vector<std::vector<SpillCopy>> out(carry ? function.blocks.size() : 0);
         for (auto& block : function.blocks) {
-            select(block.instructions);
-            for (auto& edge : block.edge_programs) select(edge.instructions);
+            std::vector<SpillCopy> known;
+            if (carry && block.id != function.entry && !block.predecessors.empty()) {
+                known = out[block.predecessors.front().value];
+                for (const auto pred : block.predecessors) {
+                    if (known.empty()) break;
+                    std::erase_if(known, [&](const SpillCopy& copy) {
+                        return std::ranges::none_of(out[pred.value], [&](const SpillCopy& other) {
+                            return copy.scratch == other.scratch && copy.extended == other.extended &&
+                                   same_spill_home(function, copy.home, other.home);
+                        });
+                    });
+                }
+            }
+            select(block.instructions, known);
+            if (carry && block.edge_programs.empty()) out[block.id.value] = std::move(known);
+            for (auto& edge : block.edge_programs) {
+                known.clear();
+                select(edge.instructions, known);
+            }
         }
     }
 

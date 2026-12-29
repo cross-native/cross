@@ -174,3 +174,37 @@ int main() {
         subprocess.run([*cmd, "-c", "-o", obj], check=True)
         subprocess.run([cxx, "-no-pie", runner, obj, "-o", exe], check=True)
         subprocess.run([exe], check=True)
+
+if abi == "sysv_abi":
+    # The comparison reloads the two stack arguments. One arm needs
+    # both of them again. A surviving scratch can supply one input.
+    source = directory / "branch.x"
+    source.write_text("""
+global u64 observed = 0;
+global u64 through(in u64 a, in u64 b, in u64 c, in u64 d,
+                   in u64 e, in u64 f, in u64 x, in u64 y) {
+    if (x >= y) {
+        observed = x ^ y;
+        return x * 31;
+    }
+    return a + b + c + d + e + f + y;
+}
+""")
+    runner = directory / "branch.cpp"
+    runner.write_text("""
+#include <cstdint>
+using Word = std::uint64_t;
+extern "C" Word observed;
+extern "C" Word through(Word, Word, Word, Word, Word, Word, Word, Word);
+int main() {
+    return through(1, 2, 3, 4, 5, 6, 7, 8) != 29 || observed != 0 ||
+           through(1, 2, 3, 4, 5, 6, 9, 4) != 279 || observed != 13;
+}
+""")
+    cmd = [*args, *(f"-ffixed-r{i}" for i in range(11, 16)), source]
+    asm = subprocess.check_output([*cmd, "-S", "-o", "-"], text=True)
+    assert len(re.findall(r"^\tmovq\s+" + home + ", %", asm, re.M)) <= 4, asm
+    obj, exe = directory / "branch.o", directory / "branch"
+    subprocess.run([*cmd, "-c", "-o", obj], check=True)
+    subprocess.run([cxx, "-no-pie", runner, obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
