@@ -17689,6 +17689,11 @@ if(BUILD_TESTING)
              -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_noreturn.x
              -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
              -DHOST_TARGET=${cross_default_target})
+    cross_target_tests(cross_debug_info_arguments "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_arguments.py"
+        ARCHS x86_64 mips aarch64 arm powerpc
+        LABELS check.compile backend.native feature.debug feature.calls opt.O0
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc> out)
     cross_target_tests(cross_debug_info_result "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_result.cmake"
         ARCHS x86_64 mips aarch64 arm powerpc
         LABELS check.compile check.runtime backend.native feature.debug feature.records opt.O0 opt.O2

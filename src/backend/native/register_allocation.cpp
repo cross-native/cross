@@ -2932,6 +2932,7 @@ private:
     void materialize_splits();
     void finish();
     void color_homes();
+    void find_arguments();
     machine::Function& function_;
     const RegisterFile& file_;
     const CallPreservation& own_;
@@ -2943,6 +2944,9 @@ private:
     std::unordered_set<std::uint32_t> phi_scratch_blocks_;
     AllocationResult result_;
     std::vector<std::optional<machine::StackSlotId>> homes_;
+    // The values the function receives. Unoptimized code gives each a home
+    // of its own, so that a debugger finds them to the end.
+    std::vector<std::uint32_t> arguments_;
 };
 
 // Suppose H = phi(initial, J) spills and J = phi(H, H, ..., update)
@@ -3490,6 +3494,32 @@ void Allocator::color_homes() {
         if (slot.kind == machine::StackSlotKind::Spill && slot.name != "$phi.cycle") slot.elided = !used[slot.id.value];
     }
     color_home_slots(function_, memory, used, policy_.is_phi, false, {}, preferred_homes_);
+    for (const auto id : arguments_)
+        if (id < homes_.size() && homes_[id]) function_.stack_slots[homes_[id]->value].frame_color.reset();
+}
+
+void Allocator::find_arguments() {
+    const auto entry = std::ranges::find(function_.blocks, function_.entry, &machine::Block::id);
+    if (entry == function_.blocks.end()) return;
+    std::vector<unsigned> reads(function_.virtual_registers.size());
+    machine::for_each_instruction(function_, [&](const Instruction& instruction) {
+        for (const auto use : instruction.uses) if (virtual_reg(use)) ++reads[use.id];
+    });
+    // A word of a wider argument is a copy of the incoming register.
+    const auto received = [&](Register reg) {
+        return !virtual_reg(reg) || (reads[reg.id] == 1 && std::ranges::find(arguments_, reg.id) != arguments_.end());
+    };
+    for (const auto& instruction : entry->instructions) {
+        if (instruction.kind == InstructionKind::Call) break;
+        if (instruction.defs.size() != 1 || !virtual_reg(instruction.defs.front())) continue;
+        const bool incoming = instruction.kind == InstructionKind::Copy
+            ? instruction.uses.size() == 1 && received(instruction.uses.front())
+            : instruction.may_load && std::ranges::any_of(instruction.operands, [&](const auto& operand) {
+                  const auto* slot = std::get_if<machine::StackSlotOperand>(&operand);
+                  return slot && function_.stack_slots[slot->slot.value].kind == machine::StackSlotKind::IncomingArgument;
+              });
+        if (incoming) arguments_.push_back(instruction.defs.front().id);
+    }
 }
 
 void Allocator::finish() {
@@ -3622,6 +3652,7 @@ AllocationResult Allocator::run() {
         return read * (words - 1) <= formed * (words + 1);
     };
     if (!policy_.enabled) {
+        find_arguments();
         for (std::size_t i = 0; i < initial; ++i) spilled_[i] = !unspillable_[i];
         rewrite_spills(spilled_);
     }
