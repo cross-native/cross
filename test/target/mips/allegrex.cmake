@@ -267,10 +267,12 @@ execute_process(
             -o "${OUTPUT}.f64.s"
     RESULT_VARIABLE f64_status OUTPUT_VARIABLE f64_stdout
     ERROR_VARIABLE f64_stderr)
-if(f64_status EQUAL 0 OR
-   NOT f64_stderr MATCHES "single-precision-only FPU")
+if(f64_status EQUAL 0)
+    file(READ "${OUTPUT}.f64.s" f64_assembly)
+endif()
+if(NOT f64_status EQUAL 0 OR f64_assembly MATCHES "[.]d[\t ]|[sl]dc1")
     message(FATAL_ERROR
-        "Allegrex f64 diagnostic is missing\n${f64_stdout}\n${f64_stderr}")
+        "Allegrex f64 code needs more than its FPU\n${f64_stderr}\n${f64_assembly}")
 endif()
 
 execute_process(

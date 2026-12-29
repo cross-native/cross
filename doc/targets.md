@@ -1325,10 +1325,11 @@ one (`$::fabs`) or two (negation and `$::copysign`) free general registers of
 its clobber contract. A double sign operation requiring a carrier cell is
 diagnosed in a naked function.
 
-Allegrex has a single-precision FPU: `f64` arithmetic is an error. Because
-its code uses odd single-precision registers, which MIPS II lacks, Allegrex
-assembly declares no ISA level; assemble it with `as -mprofile=psp-allegrex`
-or GNU as `-march=allegrex`.
+Allegrex has a single-precision FPU. There, and under `-msingle-float`,
+`f32` uses the FPU, while `f64` travels in general registers and its
+arithmetic is integer code. Because Allegrex code uses odd single-precision
+registers, which MIPS II lacks, its assembly declares no ISA level; assemble
+it with `as -mprofile=psp-allegrex` or GNU as `-march=allegrex`.
 With `-mno-odd-spreg` it uses even registers only and declares MIPS II.
 
 Under `-msoft-float`, `f32` and `f64` travel in general registers and on the

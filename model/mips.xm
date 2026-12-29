@@ -284,6 +284,17 @@ abi "x64" {
         requires_features = ["mips3"];
     }
 
+    # A single-precision FPU has no register for a doubleword of a record.
+    rule "floating32-member" {
+        match = ["floating"];
+        action = "coerce";
+        bank = "integer";
+        max_bits = 32;
+        unit_bits = 64;
+        members = "only";
+        requires_features = ["mips3", "single-float"];
+    }
+
     rule "floating32" {
         match = ["floating"];
         action = "direct";
@@ -527,6 +538,7 @@ abi "o32" {
         argument_limit = 2;
         requires_unused_banks = ["integer"];
         requires_features = ["hard-float"];
+        forbids_features = ["single-float"];
         applies_to = ["fixed_arguments"];
         variadic_functions = false;
     }
@@ -551,6 +563,7 @@ abi "o32" {
         min_bits = 64;
         max_bits = 64;
         requires_features = ["hard-float"];
+        forbids_features = ["single-float"];
         applies_to = ["results"];
     }
 

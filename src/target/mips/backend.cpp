@@ -523,7 +523,8 @@ public:
                 const auto word = cpu.selected_integer_bits();
                 if (std::ranges::any_of(function.values, [&](const auto& v) {
                         return hir::is_floating(hir_module, v.type) && type_bits(hir_module, v.type) > word &&
-                               (!cpu.has_feature(Feature::HardFloat) || word == 64);
+                               (!cpu.has_feature(Feature::HardFloat) || cpu.has_feature(Feature::SingleFloat) ||
+                                word == 64);
                     })) {
                     boundaries |= mir::expand_wide_integers(function, hir_module, cpu, diagnostics,
                                                             options, false, true);

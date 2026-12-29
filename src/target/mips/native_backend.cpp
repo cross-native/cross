@@ -3324,8 +3324,7 @@ private:
     }
 
     bool in_fpr(hir::TypeId type) const {
-        return is_floating(hir_, type) && subtarget_.has_feature(Feature::HardFloat) &&
-               type_bits(hir_, type) <= 64;
+        return is_floating(hir_, type) && colorable_floating(subtarget_, type_bits(hir_, type));
     }
 
     void create_registers(const mir::ManagedFunction& source) {
@@ -3363,12 +3362,6 @@ private:
                 diagnostics_.error(value.location,
                                    "managed value has no fixed MIPS machine mode");
                 continue;
-            }
-            if (is_floating(hir_, value.type) && mode.bits > 32 &&
-                subtarget_.has_feature(Feature::SingleFloat)) {
-                diagnostics_.error(
-                    value.location,
-                    "the selected MIPS CPU has a single-precision-only FPU");
             }
             if ((!is_aggregate(hir_, value.type) && mode.bits > 64) ||
                 (is_vector(hir_, value.type) && !is_aggregate(hir_, value.type))) {

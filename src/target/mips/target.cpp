@@ -870,6 +870,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.software_float_expansion = [](const Subtarget& cpu, bool native) {
         if (!native) return SoftwareFloatExpansion::None;
         if (!cpu.has_feature(mips::Feature::HardFloat)) return SoftwareFloatExpansion::Binary32_64_128;
+        if (cpu.has_feature(mips::Feature::SingleFloat)) return SoftwareFloatExpansion::Binary64_128;
         return cpu.selected_integer_bits() == 64 ? SoftwareFloatExpansion::Binary128
                                                  : SoftwareFloatExpansion::None;
     };

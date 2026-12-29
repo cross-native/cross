@@ -4140,7 +4140,7 @@ if(BUILD_TESTING)
                 -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/allegrex.x
                 -DPAIR_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/i64_pair.x
                 -DMIPS1_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/mips1_load.x
-                -DF64_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/single_float_error.x
+                -DF64_SOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/single_float.x
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-allegrex
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/allegrex.cmake")
     set_tests_properties(cross_mips_allegrex PROPERTIES
@@ -7752,6 +7752,29 @@ if(BUILD_TESTING)
         set_tests_properties(cross_mips_r5900_arithmetic_${level} PROPERTIES
             LABELS "check.runtime;arch.mips;backend.native;feature.division;isa.r5900;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
+    # f64 in software beside a single-precision FPU.
+    foreach(level O0 O2 Os)
+        foreach(abi o32 x64)
+            if(abi STREQUAL "o32")
+                set(cpus "r3000;vr4300")
+            else()
+                set(cpus vr4300)
+            endif()
+            add_test(NAME cross_mips_single_float_${abi}_${level}
+                COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc>
+                    -DSTARTUP_AS=$<TARGET_FILE:cross_as> -DSTARTUP_AS_FLAGS=-msingle-float
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/single_float.x
+                    -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-single-float-${abi}-${level}
+                    "-DMIPS_CPUS=${cpus}" -DEXPECTED=P
+                    "-DCC_FLAGS=-msingle-float;-mabi=${abi};-${level};-fno-eval-calls;-fcheck-machine-writes"
+                    -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+            set_tests_properties(cross_mips_single_float_${abi}_${level} PROPERTIES
+                LABELS "check.runtime;arch.mips;backend.native;feature.floating;feature.abi;isa.r3000;isa.vr4300;profile.${abi};endian.big;endian.little;opt.${level}"
+                SKIP_REGULAR_EXPRESSION "skipping MIPS")
+        endforeach()
     endforeach()
     add_test(NAME cross_mips_hazard_padding
         COMMAND "${CMAKE_COMMAND}"

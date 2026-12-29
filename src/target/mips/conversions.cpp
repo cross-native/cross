@@ -268,7 +268,40 @@ private:
         return cast(C::Reinterpret, result, select(use_bits, integer, cast(C::Reinterpret, u64_, converted)));
     }
 
+    // Without doubles, a half-integer near 2^23 has no representable
+    // fraction below one half. Truncate its significand in a GPR and
+    // convert 0.25 to raise Inexact. Leave exceptional inputs to CVT.W.S.
+    ValueId mips1_single_word(ValueId source, hir::TypeId result, bool signed_result) {
+        const auto raw = cast(C::Reinterpret, u32_, source);
+        const auto exponent = imm(B::BitAnd, imm(B::ShiftRightLogical, raw, 23), 255);
+        const auto significand = imm(B::BitOr, imm(B::BitAnd, raw, 0x7fffff), 0x800000);
+        const auto drop = imm(B::BitAnd, bin(B::Subtract, constant(u32_, 150), exponent), 31);
+        const auto whole = bin(B::ShiftRightLogical, significand, drop);
+        const auto fraction = binary(B::NotEqual, boolean_, bin(B::ShiftLeft, whole, drop), significand);
+        const auto small = test(B::UnsignedLess, imm(B::Subtract, exponent, 127), 23);
+        const auto truncate = bin(B::BitAnd, small, fraction);
+        const auto below_one = test(B::UnsignedLess, imm(B::Subtract, exponent, 1), 126);
+        const auto negative = test(B::UnsignedGreaterEqual, raw, 0x80000000);
+        const auto zero = constant(u32_, 0);
+        const auto magnitude = select(truncate, whole, zero);
+        auto adjustment = select(negative, bin(B::Subtract, zero, magnitude), magnitude);
+        const auto inexact = bin(B::BitOr, below_one, truncate);
+        auto prepared = select(inexact, constant(u32_, 0x3e800000), raw);
+        if (!signed_result && scalar_bits(hir_, result) == 32) {
+            // The upper unsigned half contains only integral values.
+            const auto upper = test(B::Equal, imm(B::ShiftRightLogical, raw, 23), 158);
+            adjustment = select(upper, imm(B::ShiftLeft, significand, 8), adjustment);
+            prepared = select(upper, zero, prepared);
+        }
+        const auto input = cast(C::Reinterpret, type_of(source), prepared);
+        const auto converted = cast(C::FloatToSignedInteger, i32_, input);
+        const auto sum = bin(B::Add, adjustment, cast(C::Reinterpret, u32_, converted));
+        return cast(scalar_bits(hir_, result) == 32 ? C::Reinterpret : C::Truncate, result, sum);
+    }
+
     ValueId mips1_word(ValueId source, hir::TypeId result, unsigned bits, bool signed_result) {
+        if (bits == 32 && subtarget_.has_feature(Feature::SingleFloat))
+            return mips1_single_word(source, result, signed_result);
         const auto input = bits == 32 ? cast(C::FloatExtend, f64_, source) : source;
         auto raw = cast(C::Reinterpret, u64_, input);
         std::optional<ValueId> upper_word;
