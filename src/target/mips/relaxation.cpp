@@ -60,23 +60,65 @@ std::string_view inverse_branch(std::string_view mnemonic) {
     return {};
 }
 
+using Labels = std::unordered_map<std::string_view, std::size_t>;
+using RegisterMask = decltype(WordEffects::reads);
+
+// Whether a path from `start` reads one of `registers`, none of which
+// survives a call, before it writes that register.
+bool live_at(std::span<const PlannedCode> code, const Labels& labels, std::size_t start,
+             const RegisterMask& registers) {
+    std::vector<bool> seen(code.size());
+    std::vector<std::size_t> pending{start};
+    while (!pending.empty()) {
+        auto at = pending.back();
+        pending.pop_back();
+        for (; at < code.size() && !seen[at]; ++at) {
+            seen[at] = true;
+            const auto* word = std::get_if<IssuedInstruction>(&code[at]);
+            if (!word) continue;
+            if ((word->effects.reads & registers).any()) return true;
+            if ((word->effects.writes & registers).any()) break;
+            if (word->flow == WordFlow::Next) continue;
+            bool written = false;
+            if (word->form->delay_slot) {
+                do ++at; while (!std::holds_alternative<IssuedInstruction>(code[at]));
+                const auto& slot = std::get<IssuedInstruction>(code[at]).effects;
+                if ((slot.reads & registers).any()) return true;
+                written = (slot.writes & registers).any();
+            }
+            const bool falls = word->flow == WordFlow::Conditional || word->flow == WordFlow::Annulled ||
+                               word->flow == WordFlow::CompactConditional;
+            if (!written && (falls || word->flow == WordFlow::Jump || word->flow == WordFlow::CompactJump)) {
+                for (const auto& target : word->targets)
+                    if (const auto to = labels.find(target); to != labels.end()) pending.push_back(to->second);
+            }
+            // The fallthrough edge annuls a likely branch's slot.
+            if (!falls || (written && word->flow != WordFlow::Annulled)) break;
+        }
+    }
+    return false;
+}
+
 void expand_branches(HazardPass& hazards, const MakeWord& make, const LongJump& long_jump,
                      const NewLabel& new_label, std::span<const std::size_t> sites) {
     auto code = hazards.take_code();
     std::vector<PlannedCode> expanded;
     expanded.reserve(code.size() + sites.size() * 6);
-    // A fixed scratch register or a naked interface can rule out address
-    // materialization. Preserve that contract by chaining local branches.
+    // A fixed scratch register, a naked interface or a comparison result
+    // that the destination reads can rule out address materialization.
+    // Preserve that contract by chaining local branches.
     std::unordered_map<std::size_t, std::vector<PlannedCode>> islands;
     std::unordered_map<std::size_t, std::string> through;
     std::vector<std::vector<IssuedInstruction>> jumps;
-    std::unordered_map<std::string_view, std::size_t> labels;
+    Labels labels;
     std::vector<std::size_t> safe;
     for (auto index : sites) {
         const auto& word = std::get<IssuedInstruction>(code[index]);
         const auto id = word.form->operands[word.field_ends.size() - 1].type.id;
         jumps.push_back(long_jump(word.targets.front(), static_cast<OperandTypeId>(id) == OperandTypeId::Jump));
-        if (!jumps.back().empty()) continue;
+        RegisterMask scratch;
+        for (const auto& step : jumps.back()) scratch |= step.effects.writes;
+        if (!jumps.back().empty() && scratch.none()) continue;
         if (labels.empty()) {
             bool after_transfer = false;
             for (std::size_t n = 0; n < code.size(); ++n) {
@@ -88,6 +130,7 @@ void expand_branches(HazardPass& hazards, const MakeWord& make, const LongJump& 
             }
         }
         const auto to = labels.at(word.targets.front());
+        if (!jumps.back().empty() && !live_at(code, labels, to, scratch)) continue;
         const auto at = *std::lower_bound(safe.begin(), safe.end(), (index + to) / 2);
         const auto& near = std::get<IssuedInstruction>(code[at]);
         auto& pool = islands[at];

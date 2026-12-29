@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Assemble and execute both edges of a branch at the last and first failing word."""
+"""Assemble and execute both edges of a branch at the last and first failing word,
+or of a far join whose comparison result shares a register with long jumps."""
 from pathlib import Path
 import re
 import shutil
@@ -13,6 +14,7 @@ out.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 flags = ["-target", "mips-unknown-elf", "-march=" + cpu, "-mabi=o32"]
 pic = cpu == "mips32r2"
+join = fixture == ["join"]
 source = out / "choose.x"
 assembly = out / "choose.s"
 
@@ -44,6 +46,16 @@ def displacement(text):
     return pcs[target] - branch - 1
 
 
+def compile_join():
+    source.write_text("global u32 choose(in i32* cell, in i32 a, in i32 b) {\n    if (*cell) {\n"
+                      + "        $::_nop();\n" * 40000 + "        *cell = a;\n    }\n"
+                      "    if (a < b) {\n        *cell = b;\n        return 19u32;\n    }\n"
+                      "    *cell = a;\n    return 42u32;\n}\n")
+    run(cc, *flags, level, "-fPIC" if pic else "-mlong-calls", "-S", source, "-o", assembly)
+    text = assembly.read_text()
+    assert text.index("\tslt\t$at,") < text.index("\tnop\n" * 3), "the far edge does not compute the comparison"
+
+
 startup = (here.parent.parent / "support/mips_entry_start.s").read_text()
 if cpu != "vr4300":
     startup = startup.replace(".set mips3", ".set " + cpu)
@@ -70,6 +82,22 @@ test_entry:
         jr $17
         addiu $2,$2,-42
 """
+if join:
+    startup = startup[:startup.index("test_entry:\n")] + "test_entry:\n        move $17,$31\n        addiu $29,$29,-32\n"
+    for a, b, expected in ((1, 2, 19), (2, 1, 42)):
+        startup += f"""
+        sw $0,24($29)
+        lui $25,%hi(choose)
+        addiu $25,$25,%lo(choose)
+        addiu $4,$29,24
+        addiu $5,$0,{a}
+        jalr $25
+        addiu $6,$0,{b}
+        addiu $3,$0,{expected}
+        bne $2,$3,fail
+        nop
+"""
+    startup += "        addiu $29,$29,32\n        jr $17\n        move $2,$0\n"
 (out / "start.s").write_text(startup)
 
 gnu_as = shutil.which("mips64-elf-as")
@@ -94,7 +122,10 @@ def boundary_assemblies():
         yield assembly
 
 
-if fixture:
+if join:
+    compile_join()
+    cases = [assembly]
+elif fixture:
     run(fixture[0], cpu, assembly)
     cases = [assembly]
 else:

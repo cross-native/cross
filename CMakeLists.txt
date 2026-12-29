@@ -8189,6 +8189,12 @@ if(BUILD_TESTING)
             set_tests_properties(cross_mips_branch_relaxation_${cpu}_${level} PROPERTIES SKIP_RETURN_CODE 77
                 LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.relaxation;endian.big;opt.${level}")
         endforeach()
+        add_test(NAME cross_mips_branch_relaxation_${cpu}_join COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/test/target/mips/branch_relaxation.py"
+            $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> ${cpu} -O2
+            "${CMAKE_CURRENT_BINARY_DIR}/mips-branch-relaxation/${cpu}-join" join)
+        set_tests_properties(cross_mips_branch_relaxation_${cpu}_join PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.runtime;arch.mips;backend.native;feature.control;feature.relaxation;endian.big;opt.O2")
     endforeach()
     add_test(NAME cross_mips_issued_stream COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/test/target/mips/issued_stream.py" $<TARGET_FILE:cross_cc>
