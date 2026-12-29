@@ -205,17 +205,23 @@ bool operands(const Word& word, Effect& e, Unit unit) {
 void schedule_values(machine::Function& f, const Subtarget& cpu, const native::RegisterFile& file,
                      const native::CallPreservation& own) {
     const Model model(cpu);
-    if (!model.enabled() || file.classes.size() < 2 || !model.cost[Fadd]) return;
-    // Focus on independent floating chains. After allocation a short
-    // destructive lifetime can hide an otherwise schedulable overlap.
+    if (!model.enabled() || file.classes.size() < 2) return;
+    // Destructive arithmetic and reusing a load destination can
+    // serialize independent chains once the registers are assigned.
+    const auto indexed_byte = [](const Word& i) {
+        return (i.opcode == Op::Ldrb || i.opcode == Op::Ldrsb) && i.uses.size() == 2;
+    };
     bool useful = false;
     for (const auto& block : f.blocks) {
-        unsigned count = 0;
+        unsigned count = 0, loads = 0, products = 0;
         for (const auto& i : block.instructions) {
             if (!i.live_across_call.empty()) return;
             const auto op = opcode(i.opcode);
             if ((op >= Op::Vadd && op <= Op::Vnmls) || op == Op::Nmul || op == Op::Nfmul)
                 useful |= ++count >= 3;
+            loads += indexed_byte(i);
+            products += op == Op::Mul || op == Op::Mla || op == Op::Mls;
+            useful |= loads >= 2 && products >= 2;
         }
     }
     if (!useful) return;
@@ -228,18 +234,24 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
             !word.register_reservations.empty() || !word.home_register_effects.empty() || !word.required_homes.empty() ||
             word.may_store || !model.describe(word, e) || e.pipe == Pipe::Transfer) return sched::Member{};
         const bool arithmetic = e.pipe == Pipe::Float || e.pipe == Pipe::Vector;
-        return sched::Member{true, arithmetic, arithmetic, false};
+        return sched::Member{true, arithmetic || indexed_byte(word), arithmetic, false};
     };
     const auto schedule = [&](Bundle code, std::span<Effect> ops, const native::LiveSet& out,
-                              const Word*, bool, sched::Counts limit, sched::Sequence& order) {
+                              const Word*, bool arithmetic, sched::Counts limit, sched::Sequence& order) {
         const auto count = static_cast<unsigned>(code.size());
+        if (!arithmetic) {
+            // Byte streams can share a subscript but need distinct
+            // destinations. Leave word loads for physical scheduling
+            // to avoid extending full-width products across their inputs.
+            if (std::ranges::count_if(code, indexed_byte) < 2) return false;
+        }
         sched::Pressure pressure;
         const auto bank = [&](std::size_t id) { return sched::bank(f, id); };
         for (unsigned i = 0; i < count; ++i)
             if (!operands(code[i], ops[i], [&](auto reg) { return pressure.value(reg.id, bank(reg.id)); }))
                 return false;
         return sched::plan_values(model, std::span<const Effect>(ops.first(count)), count, pressure,
-                                  out, limit, bank, false, order);
+                                  out, limit, bank, !arithmetic, order);
     };
     sched::values<Effect>(f, file, own, {4, 12, 12, 16, false, false, true}, phi, select,
                           [](const auto&) { return false; }, schedule);

@@ -325,6 +325,10 @@ for mode in ("-marm", "-mthumb"):
 
     pre = scheduled("-fno-schedule-insns2")
     post = scheduled("-fno-schedule-insns")
+    # Independent byte streams have different destinations before
+    # allocation. Later name reuse can introduce a false dependency.
+    streams = pre.split("\nstreams:")[1].split(".size")[0]
+    assert re.search(r"\tldrb [^\n]+\n\tldrb ", streams), streams
     assert operations(pre, "sums")[:2] == ["vadd.f32", "vadd.f32"]
     assert operations(post, "chains")[:2] == ["vmla.f32", "vmla.f32"]
     off = scheduled("-fno-schedule-insns", "-fno-schedule-insns2")
