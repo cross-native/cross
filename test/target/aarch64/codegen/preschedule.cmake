@@ -36,7 +36,7 @@ endforeach()
 foreach(i RANGE 3 31)
     list(APPEND simd -ffixed-v${i})
 endforeach()
-set(functions place floats pressure ordered products pipeline late_pressure packed_products scalar_products scale_add sums stagger)
+set(functions place floats pressure ordered products pipeline late_pressure packed_products scalar_products scale_add sums stagger half_sum half_difference truncated_product)
 foreach(mode on off quick pipelined plain debug integer simd little)
     execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -ffp-contract=fast -fno-schedule-insns2
         -fcheck-machine-writes "--model=${root}/tune.xm" ${${mode}}
@@ -164,6 +164,21 @@ if(NOT late_pressure_on MATCHES "\tldr x[^\n]+\n\tldr w" OR
 endif()
 if(NOT ordered_on STREQUAL ordered_off OR NOT ordered_on MATCHES "\tstr x[^\n]+\n\tldr x")
     message(FATAL_ERROR "moved a volatile access across a store")
+endif()
+# Only the signed halfword products fit in a signed word by construction.
+if(NOT half_sum_on MATCHES "\tsmaddl " OR NOT half_difference_on MATCHES "\tsmsubl " OR
+   NOT truncated_product_on MATCHES "\tmul w")
+    message(FATAL_ERROR "unexpected widening of an intermediate word product")
+endif()
+# With contraction disabled the second pair of products can cover the
+# first pair's latency, even though the output pointers may alias.
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fno-schedule-insns2
+    -fcheck-machine-writes -ffp-contract=off -S "${SOURCE}" -o "${root}/separate.s"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/separate.s" separate)
+string(REGEX MATCH "\nscatter:[^;]*[.]size scatter," scatter "${separate}")
+if(NOT scatter MATCHES "\tfmul [^\n]+\n\tfmul [^\n]+\n\tfmul [^\n]+\n\tfmul ")
+    message(FATAL_ERROR "missed independent products after a scalar store")
 endif()
 set(QEMU_CPU cortex-a53)
 foreach(level O2 O3 Os)

@@ -102,6 +102,27 @@ global f32 stagger(f32 a, f32 b, f32 c, f32 d, f32 e, f32 f) {
     return (z - y * a) + x + z + y;
 }
 
+[[noinline, runtime_only]]
+global i64 half_sum(i16 a, i16 b, i64 x) {
+    return x + (i64)(a * b);
+}
+
+[[noinline, runtime_only]]
+global i64 half_difference(i8 a, i16 b, i64 x) {
+    return x - (i64)(a * b);
+}
+
+[[noinline, runtime_only]]
+global i64 truncated_product(u16 a, u16 b, i64 x) {
+    return x + (i64)(i32)((u32)a * (u32)b);
+}
+
+[[noinline, runtime_only]]
+global void scatter(f32 *p, f32 *q, f32 a, f32 b, f32 c, f32 d) {
+    *p = a * b - c * d;
+    *q = a * c + b * d;
+}
+
 global u32 test_main() {
     u64 a[5] = {7, 4, 11, 8, 17};
     u64 b = 8;
@@ -124,5 +145,11 @@ global u32 test_main() {
     if (sums(1, 2, 3, 4, 5, 6, 7, 8) != 188) return 10;
     if (stagger(1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32) != 55.0f32) return 11;
     if (scale_add(7, 13) != 146) return 12;
+    if (half_sum(-32768, -32768, -1) != 1073741823) return 13;
+    if (half_difference(-128, -32768, 9) != -4194295) return 14;
+    if (truncated_product(65535, 65535, 5) != -131066) return 15;
+    f32 z = 0.0f32;
+    scatter(&z, &z, 1.0f32, 2.0f32, 3.0f32, 4.0f32);
+    if (z != 11.0f32) return 16;
     return 0;
 }

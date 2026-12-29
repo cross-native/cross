@@ -777,9 +777,39 @@ bool fold_register_operands(machine::Function& function) {
     return changed;
 }
 
-// Reuse x*k for (x +/- 2^s)*k. A shifted ADD or SUB takes the
-// multiplier in its register operand and absorbs the power of two.
-bool reuse_shifted_products(machine::Function& function) {
+// A signed halfword product fits in i32, including -32768 squared.
+// When the word product is extended only to accumulate it, use the
+// long form directly. Demand W inputs so spills preserve the signs.
+bool accumulate_halfwords(Instruction& add, const Instruction& extend, const Instruction& mul,
+                          const std::vector<const Instruction*>& definitions,
+                          const std::vector<unsigned>& writes, const std::vector<unsigned>& reads) {
+    if ((add.opcode != Opcode::Add && add.opcode != Opcode::Sub) || add.operands.size() != 2 ||
+        add.defs.size() != 1 || add.defs[0].mode.bits != 64 || add.uses.size() != 2 ||
+        extend.opcode != Opcode::Sxtw || extend.uses.size() != 1 || extend.defs.size() != 1 ||
+        mul.opcode != Opcode::Mul || mul.uses.size() != 2 || mul.defs.size() != 1 ||
+        mul.defs[0].mode != machine::i32 || extend.uses[0] != mul.defs[0] ||
+        add.patch || extend.patch || mul.patch) return false;
+    const auto unique = [&](Register r) { return virtual_register(r) && writes[r.id] == 1; };
+    const auto narrow = [&](Register r) {
+        if (!unique(r) || r.mode.bits != 32) return false;
+        const auto op = definitions[r.id]->opcode;
+        return op == Opcode::LoadS8 || op == Opcode::LoadS16 || op == Opcode::Sxtb || op == Opcode::Sxth;
+    };
+    const auto result = extend.defs.front();
+    if (!unique(result) || reads[result.id] != 1 || !unique(mul.defs[0]) || reads[mul.defs[0].id] != 1 ||
+        !narrow(mul.uses[0]) || !narrow(mul.uses[1])) return false;
+    const bool sum = add.opcode == Opcode::Add;
+    const unsigned side = sum && add.uses[0] == result ? 0 : 1;
+    if (add.uses[side] != result || add.uses[1 - side].mode != machine::i64) return false;
+    const auto accumulator = add.uses[1 - side];
+    add.opcode = sum ? Opcode::Smaddl : Opcode::Smsubl;
+    add.uses = {mul.uses[0], mul.uses[1], accumulator};
+    add.operands = {machine::RegisterOperand{mul.uses[0]}, machine::RegisterOperand{mul.uses[1]},
+                    machine::RegisterOperand{accumulator}};
+    return true;
+}
+
+bool combine_products(machine::Function& function, bool speed) {
     const auto size = function.virtual_registers.size();
     std::vector<const Instruction*> definitions(size);
     std::vector<unsigned> writes(size), reads(size);
@@ -792,7 +822,7 @@ bool reuse_shifted_products(machine::Function& function) {
         }
         for (auto r : i.uses) if (virtual_register(r)) ++reads[r.id];
     }
-    if (multiplies < 2) return false;
+    if (!multiplies || (!speed && multiplies < 2)) return false;
     const auto unique = [&](Register r) { return virtual_register(r) && writes[r.id] == 1; };
     const auto key = [](Register a, Register b) {
         return (std::uint64_t{std::min(a.id, b.id)} << 32) | std::max(a.id, b.id);
@@ -800,10 +830,19 @@ bool reuse_shifted_products(machine::Function& function) {
     bool changed = false;
     for (auto& block : function.blocks) {
         std::unordered_map<std::uint64_t, Register> products;
-        for (auto& i : block.instructions) {
+        auto& code = block.instructions;
+        for (std::size_t at = 0; at < code.size(); ++at) {
+            auto& i = code[at];
+            if (speed && at >= 2 && code[at - 1].opcode == Opcode::Sxtw &&
+                accumulate_halfwords(i, code[at - 1], code[at - 2], definitions, writes, reads)) {
+                changed = true;
+                continue;
+            }
             if (i.kind == machine::InstructionKind::Call) products.clear();
             if (i.opcode != Opcode::Mul || i.defs.size() != 1 || !unique(i.defs[0]) ||
                 i.uses.size() != 2 || !unique(i.uses[0]) || !unique(i.uses[1])) continue;
+            // Reuse x*k for (x +/- 2^s)*k. A shifted ADD or SUB takes the
+            // multiplier in its register operand and absorbs the power of two.
             const auto a = i.uses[0], b = i.uses[1];
             if (i.defs[0].mode.bits != 32 && i.defs[0].mode.bits != 64) continue;
             for (unsigned side = 0; side < 2; ++side) {
@@ -2793,7 +2832,8 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     passes.add(pass_infos[5], [&](machine::Function& target) {
         if (!options.machine_dce) return false;
         const bool fields = options.machine_combine && fold_shifted_fields(target);
-        const bool products = options.machine_combine && reuse_shifted_products(target);
+        const bool products = options.machine_combine &&
+            combine_products(target, options.optimize_for == OptimizationGoal::Speed);
         const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
                                options.optimize_for == OptimizationGoal::MinimumSize;
         const bool negations = options.machine_combine && fold_negations(target, subtarget, options.optimize_for);

@@ -248,7 +248,10 @@ Graph dependences(Costs costs, std::span<const Op> ops, bool reorder_loads) {
     return Graph::build(ops, [&](const Op& a, const Op& b, Mask reaching) {
         return latency(costs, a, b, reaching);
     }, [reorder_loads](const Op& a, const Op& b) {
-        return a.memory() && b.memory() && (!reorder_loads || a.kind == Kind::Store || b.kind == Kind::Store);
+        // Preserve transfer order around paired and full-width loads.
+        // An earlier scalar read can otherwise delay a complete group.
+        return a.memory() && b.memory() &&
+               (!reorder_loads || a.solo || b.solo || a.kind == Kind::Store || b.kind == Kind::Store);
     });
 }
 
@@ -480,13 +483,15 @@ void price(Op& op, const Word& word, const Subtarget& target, Pressure* pressure
     }
 }
 
-// Only single-result virtual operations. Fixed endpoints, flag users and
-// definitions, stores and instructions that expand into sequences stay put.
-Op selected_op(const Word& word, bool simd) {
+// Single-result virtual operations and scalar FP stores. The memory
+// edges keep each store ordered with every other access. Fixed endpoints,
+// flag users and definitions and multiword instructions stay put.
+Op selected_op(const Word& word, bool simd, bool store) {
     const auto virt = [](machine::Register r) { return r.kind == machine::RegisterKind::Virtual; };
-    if (word.kind != machine::InstructionKind::Target || word.defs.size() != 1 ||
-        !virt(word.defs.front()) || !std::ranges::all_of(word.uses, virt) ||
-        word.has_side_effects || word.may_store || word.may_trap || word.frame_effect ||
+    if (word.kind != machine::InstructionKind::Target ||
+        (!store && (word.defs.size() != 1 || !virt(word.defs.front()))) ||
+        !std::ranges::all_of(word.uses, virt) ||
+        word.has_side_effects || (word.may_store && !store) || word.may_trap || word.frame_effect ||
         !word.frame_unwind.empty() || word.patch || word.local_program || !word.clobbers.empty() ||
         !word.ties.empty() || !word.constraints.empty() || !word.live_across_call.empty() ||
         !word.allocation_operands.empty() || !word.register_reservations.empty() ||
@@ -741,14 +746,17 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
         for (unsigned i = 0; i < count; ++i) {
             const auto& word = code[i];
             auto& op = run[i];
-            const auto result = word.defs.front().id;
-            op.writes = pressure.value(result, bank(result));
-            if (!op.writes) return;
-            op.solo = bank(result) != 0;
+            if (op.kind != Kind::Store) {
+                const auto result = word.defs.front().id;
+                op.writes = pressure.value(result, bank(result));
+                if (!op.writes) return;
+                op.solo = bank(result) != 0;
+            }
             for (auto r : word.uses) {
                 const auto bit = pressure.value(r.id, bank(r.id));
                 if (!bit) return;
                 op.reads |= bit;
+                if (op.kind == Kind::Store && bank(r.id) == 0) op.address |= bit;
             }
             if (simd && op.kind == Kind::Multiply) price_product(op, word, subtarget, &pressure);
             if (op.kind == Kind::Simd) {
@@ -809,10 +817,10 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
     for (auto& block : function.blocks) {
         const auto& edges = live.blocks[live.index(block.id)];
         // If a block exceeds the scratch registers, retry just its
-        // arithmetic chains. Leave loads in place and require each bank
-        // to stay within its original peak, including live-through values.
-        // Keep the same limit for products in ordinary windows. An extra
-        // live result can prevent coalescing a loop-carried accumulator.
+        // arithmetic chains and their memory accesses. A full integer
+        // bank need not prevent staggering FP expressions across their
+        // stores. Keep the original peak in any bank short of scratch
+        // registers, counting live-through values too.
         const auto collect = [&](bool chains) {
             pending.clear();
             auto live_after = usage(edges.out);
@@ -824,11 +832,17 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
             native::LiveSet out;
             Pressure::Counts peak{};
             const auto flush = [&](std::size_t begin) {
-                if (count >= 3 && producer) {
+                if (count >= 3 && producer && (!chains || arithmetic_run || products)) {
                     const auto code = Bundle(block.instructions);
                     const auto end = begin + count;
+                    // Keep the original peak for integer products. Even
+                    // one extra temporary can break accumulator coalescing.
+                    auto limit = peak;
+                    if (!products)
+                        for (unsigned b = 0; b < limit.size(); ++b)
+                            limit[b] = std::max(limit[b], scratch[b]);
                     schedule(code.subspan(begin, count), out, end < code.size() ? &code[end] : nullptr,
-                             arithmetic_run, chains || products ? peak : scratch);
+                             arithmetic_run, limit);
                 }
                 count = 0;
                 producer = arithmetic_run = false;
@@ -843,11 +857,15 @@ bool schedule_values(machine::Function& function, const Subtarget& subtarget,
                         return;
                     }
                     const auto& word = block.instructions[i];
-                    const auto op = selected_op(word, simd);
+                    const bool store = simd && !costs.empty() && word.may_store && word.defs.empty() &&
+                        (word.opcode == Opcode::Store32 || word.opcode == Opcode::Store64) &&
+                        !word.uses.empty() && word.uses.front().kind == machine::RegisterKind::Virtual &&
+                        bank(word.uses.front().id) == 1;
+                    const auto op = selected_op(word, simd, store);
                     const auto kind = op.kind;
                     // Leave outgoing increments to coalesce with a PHI and post-index.
                     if (kind == Kind::Stop || (costs.empty() && kind != Kind::Simd) ||
-                        (chains && kind != Kind::Multiply && kind != Kind::Simd) ||
+                        (chains && kind != Kind::Multiply && kind != Kind::Simd && !store && kind != Kind::Load) ||
                         (kind == Kind::Load && clustered_load(function, block, i)) ||
                         ((word.opcode == Opcode::AddImmediate || word.opcode == Opcode::SubImmediate) &&
                          edges.out.contains(word.defs.front().id))) {
