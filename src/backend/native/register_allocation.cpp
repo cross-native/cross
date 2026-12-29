@@ -2925,7 +2925,8 @@ private:
     std::vector<std::optional<machine::StackSlotId>> preferred_homes_;
     void rewrite_spills(const std::vector<bool>& newly_spilled);
     bool color_reload(const AllocationProblem&, unsigned, const DenseSet&);
-    void keep_region_reloads(bool across_blocks, const AllocationProblem& original);
+    enum class ReloadScope { Block, Paths, Parts };
+    void keep_region_reloads(ReloadScope, const AllocationProblem&);
     void advance_reloads();
     void hoist_reloads(const AllocationProblem& original);
     std::unordered_set<std::uint32_t> reusable_spills_;
@@ -3074,7 +3075,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
 // Avoid opening a new preserved register for the sake of one load.
 bool Allocator::color_reload(const AllocationProblem& problem, unsigned id, const DenseSet& opened) {
     const auto& range = problem.values[id];
-    if (!range.calls.empty()) return false;
+    if (!range.calls.empty() && !policy_.split_reload_regions) return false;
     auto& colors = function_.virtual_register_assignments;
     auto busy = range.forbidden;
     for (const auto other : range.neighbors) {
@@ -3084,6 +3085,7 @@ bool Allocator::color_reload(const AllocationProblem& problem, unsigned id, cons
     }
     for (const auto color : range.candidates) {
         if (color.count != 1 || !file_.available(color) || file_.intersects(busy, color) ||
+            problem.needs_call_split(id, color, function_.virtual_registers[id].bits) ||
             (own_.preserved_bits[color.first] && !opened.contains(color.first))) continue;
         colors[id] = machine::PhysicalRegisterId{color.first};
         return true;
@@ -3091,10 +3093,13 @@ bool Allocator::color_reload(const AllocationProblem& problem, unsigned id, cons
     return false;
 }
 
-// A spilled value already has a home. Try keeping its first
-// reload in each call-free straight region. Color only the longer ranges;
-// all other assignments, including the hot loop's, stay fixed.
-void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem& original) {
+// First try a common color for all reads in a block, then across blocks.
+// When no single color fits, split at pressure on each path. The old
+// range ends for free there: its value already has a home. Only erase
+// transfers, so even a rarely taken path pays no extra border traffic.
+void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& original) {
+    const bool across_blocks = scope != ReloadScope::Block;
+    const bool parts = scope == ReloadScope::Parts;
     struct ReloadGroup {
         std::vector<std::size_t> blocks;
         Register first;
@@ -3129,10 +3134,36 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
         for (const auto& instruction : block.instructions) {
             if (is_phi(instruction))
                 for (auto def : instruction.defs) if (virtual_reg(def)) current.erase(def.id);
-            if (instruction.kind == InstructionKind::Call) current.clear();
+            if (!current.empty() && parts) {
+                // A reload can start a new range on just the high-pressure
+                // path. Keep the old one on the other outgoing paths.
+                const auto& assigned = function_.virtual_register_assignments;
+                const bool call = instruction.kind == InstructionKind::Call;
+                const auto preserved = call ? instruction_preservation(file_, instruction) : CallPreservation{};
+                std::erase_if(current, [&](const auto& item) {
+                    if (instruction.spill_value && instruction.may_load &&
+                        instruction.spill_value->value == item.first) return false;
+                    const auto first = groups[item.second].first;
+                    if (!assigned[first.id]) return true;
+                    const auto color = file_.view(assigned[first.id]->value, first.mode.bits);
+                    if (call && !preserved.preserves(color, first.mode.bits)) return true;
+                    for (const auto* regs : {&instruction.defs, &instruction.clobbers}) for (auto r : *regs) {
+                        if (virtual_reg(r) && !assigned[r.id]) continue;
+                        const auto unit = virtual_reg(r) ? assigned[r.id]->value : r.id;
+                        if (file_.overlaps(color, file_.view(unit, r.mode.bits))) return true;
+                    }
+                    return false;
+                });
+            } else if (instruction.kind == InstructionKind::Call) current.clear();
             const auto owner = instruction.spill_value;
-            if (!owner || !reusable_spills_.contains(owner->value)) continue;
-            if (instruction.may_store) current.erase(owner->value);
+            if (!owner || (!parts && !reusable_spills_.contains(owner->value))) continue;
+            if (instruction.may_store) {
+                current.erase(owner->value);
+                if (parts && instruction.uses.size() == 1 && virtual_reg(instruction.uses.front())) {
+                    current[owner->value] = groups.size();
+                    groups.push_back({{}, instruction.uses.front(), {}, index});
+                }
+            }
             if (!instruction.may_load || instruction.defs.size() != 1 ||
                 !virtual_reg(instruction.defs.front())) continue;
             const auto reg = instruction.defs.front();
@@ -3169,6 +3200,16 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
             }
         }
     });
+    // A previous pass may have extended a reload into later blocks.
+    // Redirect those reads too when the reload itself goes away.
+    if (parts) for (std::size_t b = 0; b < function_.blocks.size(); ++b) {
+        for (const auto& op : function_.blocks[b].instructions) for (auto use : op.uses) {
+            if (!virtual_reg(use)) continue;
+            auto* group = members[use.id];
+            if (group && use.id != group->first.id && group->blocks.back() != b)
+                group->blocks.push_back(b);
+        }
+    }
     // Groups that never meet share a trial. Take the lowest free round, so
     // that there are only as many trials as groups overlap at one place.
     using Range = std::pair<std::size_t, std::size_t>;
@@ -3277,6 +3318,7 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
     // A trial rebuilds the interference of the whole function. Bound them
     // where hundreds of ranges overlap in one huge block.
     auto trials = std::max<std::size_t>(8, (std::size_t{1} << 18) / (position + 1));
+    if (parts) trials = 1;
     for (const auto& round : rounds) {
         if (rounds.size() > 1 && std::ranges::none_of(round, possible)) continue;
         if (!trials--) break;
@@ -3743,9 +3785,11 @@ AllocationResult Allocator::run() {
         const auto uncolored = color_registers(function_, file_, own_, policy_, problem);
         if (!uncolored) {
             if (!reusable_spills_.empty()) {
-                keep_region_reloads(false, problem);
-                keep_region_reloads(true, problem);
+                keep_region_reloads(ReloadScope::Block, problem);
+                keep_region_reloads(ReloadScope::Paths, problem);
             }
+            if (policy_.split_reload_regions && !homes_.empty() && !function_.calls_returns_twice)
+                keep_region_reloads(ReloadScope::Parts, problem);
             if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
                 function_.labels.empty() && indexed_blocks(function_))
                 hoist_reloads(problem);

@@ -1289,6 +1289,7 @@ private:
         policy.price_loop_spills = speed && options.register_allocation && !lowering.entity.naked &&
             !state.t16 && !schedule.empty() && schedule[1] > schedule[0];
         policy.schedule_reloads = policy.price_loop_spills && options.schedule_insns2;
+        policy.split_reload_regions = policy.price_loop_spills;
         policy.keep_region_reloads = speed ||
             (size && options.peephole2 && options.register_allocation && !lowering.entity.naked);
         // The state shared by the arms of a switch can stay live across

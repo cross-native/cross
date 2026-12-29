@@ -68,6 +68,8 @@ struct AllocationPolicy {
     bool price_loop_spills{};
     // Fill a load delay with arithmetic using an earlier reload.
     bool schedule_reloads{};
+    // Split a cached spill at intervening register pressure on each path.
+    bool split_reload_regions{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
     // At speed, try to keep dispatch values in registers. Price the

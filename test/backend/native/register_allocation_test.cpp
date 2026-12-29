@@ -906,6 +906,65 @@ bool reload_delay_test() {
     return ok;
 }
 
+// One path can keep a value in the register that fed its home. The other
+// needs every register. At the join the value must come from its home.
+bool split_region_test() {
+    bool ok = true;
+    for (bool call : {false, true}) {
+        auto f = pressure_function(1, true);
+        const auto code = f.blocks[0].instructions;
+        f.layout = {{0}, {1}, {2}, {3}};
+        f.blocks.resize(4);
+        machine::Instruction branch, read, jump;
+        branch.kind = machine::InstructionKind::ConditionalBranch;
+        branch.operands = {machine::BlockOperand{{1}}, machine::BlockOperand{{2}}};
+        read.opcode = 3;
+        read.uses = {reg(0)};
+        read.operands = {machine::RegisterOperand{reg(0)}};
+        jump.kind = machine::InstructionKind::Branch;
+        jump.operands = {machine::BlockOperand{{3}}};
+        auto pressure = code[1];
+        if (!call) {
+            pressure.kind = machine::InstructionKind::Target;
+            pressure.opcode = 4;
+            pressure.operands.clear();
+        }
+        f.blocks[0].instructions = {code.front(), branch};
+        f.blocks[0].successors = {{1}, {2}};
+        for (unsigned b : {1U, 2U}) {
+            auto& arm = f.blocks[b];
+            arm.id = {b};
+            arm.predecessors = {{0}};
+            arm.successors = {{3}};
+            if (b == 2) arm.instructions.push_back(pressure);
+            arm.instructions.push_back(read);
+            arm.instructions.push_back(jump);
+        }
+        f.blocks[3].id = {3};
+        f.blocks[3].predecessors = {{1}, {2}};
+        f.blocks[3].instructions = {code.back()};
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        policy.keep_region_reloads = policy.split_reload_regions = true;
+        policy.call_split = [](const auto&) { return false; };
+        const auto file = tiny_file(2);
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        if (!native::allocate_registers(f, file, {{0, 0}}, policy, diagnostics).valid)
+            return expect(false, "allocate the two parts of a spill");
+        const auto loads = [&](unsigned b) {
+            return std::ranges::count_if(f.blocks[b].instructions, [](const auto& op) {
+                return op.spill_value && op.may_load;
+            });
+        };
+        ok &= expect(!loads(0) && !loads(1) && loads(2) == 1 && loads(3) == 1,
+                     "only the clobbered arm and the join must reload");
+        ok &= expect(native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics),
+                     "verify the value on both paths");
+    }
+    return ok;
+}
+
 bool loop_reload_test() {
     bool ok = true;
     for (bool invariant : {false, true}) for (bool barrier : {false, true}) {
@@ -1948,4 +2007,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && split_region_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
