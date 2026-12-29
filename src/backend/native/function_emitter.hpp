@@ -63,6 +63,9 @@ protected:
     virtual void begin_function(const machine::Function&) {}
     // The call destination can switch instruction sets before the frame.
     virtual void emit_entry() {}
+    // Whether the address of the function's symbol also selects an
+    // instruction set, so that it is not where the code begins.
+    [[nodiscard]] virtual bool tagged_symbol() const { return false; }
     virtual void target_unwind(const machine::Function&, std::string_view) {}
     virtual void emit_target(const Instruction& instruction) = 0;
     // The words of an instruction with a frame effect, and a correction of

@@ -225,6 +225,9 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     }
     if (!directives->empty()) out_ << *directives << '\n';
     out_ << ".type " << symbol_name << ",@function\n" << symbol_name << ":\n";
+    const bool debug_starts = debug_ && tagged_symbol();
+    const auto debug_start = debug_starts ? assembly_local_prefix(format_) + "cross.debug.start." + stem_ : symbol_name;
+    if (debug_starts) out_ << debug_start << ":\n";
     BlockProfile block_profile(format_ == ObjectFormat::Elf && !options_.profile_sample_use.empty(),
                                subtarget_.abi_info().address_bits > 32);
     const auto profile_label = own_label("profile");
@@ -353,9 +356,11 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             block_profile.end(out_);
             if (print_cfi) out_ << ".cfi_endproc\n";
             if (records_) records_->end(out_, symbol_name);
-            if (debug_) debug_->split_function(out_, cold_symbol);
+            const auto cold_start = debug_starts ? assembly_local_prefix(format_) + "cross.debug.start.cold." + stem_ : cold_symbol;
+            if (debug_) debug_->split_function(out_, cold_start);
             out_ << ".size " << symbol_name << ", .-" << symbol_name << '\n' << *cold_section
                  << "\n.p2align 2\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
+            if (debug_starts) out_ << cold_start << ":\n";
             start_tables("unwind.cold");
             if (records_) records_->begin(out_, unwind_label_prefix(format_, entity) + ".cold", cfi_body_,
                                           options_.asynchronous_unwind_tables);
@@ -427,7 +432,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     if (records_) records_->end(out_, cold_part ? cold_symbol : symbol_name);
     if (debug_) {
         describe_homes(function);
-        out_ << debug_->end_function(function.source, symbol_name, print_cfi) << ":\n";
+        out_ << debug_->end_function(function.source, debug_start, print_cfi) << ":\n";
     }
     block_profile.end(out_);
     const auto& part = cold_part ? cold_symbol : symbol_name;

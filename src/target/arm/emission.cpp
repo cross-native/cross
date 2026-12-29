@@ -27,6 +27,7 @@ private:
         return symbol(reference);
     }
     bool thumb_entry{};
+    bool tagged_symbol() const override { return encoding.thumb || thumb_entry; }
     void emit_entry() override {
         if (!thumb_entry) return;
         // Present an ordinary Thumb symbol to callers, including tail

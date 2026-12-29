@@ -140,14 +140,14 @@ public:
     void variable_locations(std::ostream& output, const LocationState& state,
                             const LocationState* writing = nullptr);
     // Ends the code of the function being emitted in its first section, and
-    // continues it at `cold_symbol`, which the emitter defines next in
+    // continues it at the label `cold_start`, which the emitter defines next in
     // another section, as the cold part of -freorder-blocks-and-partition.
-    void split_function(std::ostream& output, std::string cold_symbol);
-    // Records a function emitted from `symbol` (its assembler spelling) up to
-    // the returned label, which the emitter defines after the function, and
-    // whether .cfi directives describe its frame.
+    void split_function(std::ostream& output, std::string cold_start);
+    // Records a function emitted from the label `start` up to the returned
+    // one, which the emitter defines after the function, and whether .cfi
+    // directives describe its frame.
     [[nodiscard]] std::string end_function(hir::FunctionId function,
-                                           std::string symbol, bool frame);
+                                           std::string start, bool frame);
 
     // The assembly with the file table and frame-section selection before it
     // and the DWARF sections after it.
@@ -240,13 +240,13 @@ private:
     std::vector<std::optional<mir::ValueId>> single_values_;
     struct Function {
         hir::FunctionId source;
-        std::string symbol;
+        std::string start;
         // Empty for an entry in the interior of another subprogram.
         std::string end_label;
         // A split function's hot part ends at `hot_end`, and its cold part
-        // runs from `cold_symbol` to `end_label`.
+        // runs from `cold_start` to `end_label`.
         std::string hot_end;
-        std::string cold_symbol;
+        std::string cold_start;
         bool frame{};
         std::unordered_map<std::uint32_t, Home> homes;
         std::unordered_map<std::uint64_t, Home> parameter_homes;
@@ -297,7 +297,7 @@ private:
     // part starts, if it is split.
     CodePosition hot_end_, entry_end_;
     bool at_entry_{};
-    std::string cold_symbol_;
+    std::string cold_start_;
     // The written positions of the parameters of the function being emitted.
     std::vector<Position> parameters_;
     bool prologue_end_{};

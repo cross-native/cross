@@ -62,6 +62,14 @@ def check_halves(unit):
     assert writes and places, (code, info)
 
 
+def check_start():
+    """A Thumb function symbol is odd. Its code begins at another label."""
+    text = subprocess.check_output([cc, "-target", "thumbv6m-none-eabi", "-mabi=aapcs", "-O2", "-g", "-S", source, "-o", "-"],
+                                   text=True, timeout=60)
+    sections = text[text.index(".section .debug_"):]
+    assert not re.search(r"\.(4byte|uleb128)[ \t].*\b(many|relay|steps|halves|inside)\b", sections), sections
+
+
 def check_slot(unit):
     """A word from the loop in the slot of its branch also runs where the loop ends."""
     code = Path(output) / "counted.x"
@@ -143,6 +151,8 @@ for target, abi in targets:
                 assert not re.search(r"DW_OP_fbreg [+]?[0-9]", die), (target, die)
     if abi == "aapcs_vfp":
         check_halves(unit)
+    if "thumbv6m" in target:
+        check_start()
     if arch == "mips":
         check_realigned(Path(output) / "realigned.o")
         check_slot(Path(output) / "counted.o")

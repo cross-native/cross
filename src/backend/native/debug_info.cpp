@@ -1298,7 +1298,7 @@ void DebugInfo::parameter_home(std::uint64_t index, unsigned reg,
     parameter_homes_[index] = {{}, reg, offset, false, indirect};
 }
 
-void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
+void DebugInfo::split_function(std::ostream& output, std::string cold_start) {
     // Inlined code, variable placements, and rows start again in the cold
     // part.
     hot_end_ = place_label(output);
@@ -1314,10 +1314,10 @@ void DebugInfo::split_function(std::ostream& output, std::string cold_symbol) {
     writing_.reset();
     last_row_.reset();
     last_site_.reset();
-    cold_symbol_ = std::move(cold_symbol);
+    cold_start_ = std::move(cold_start);
 }
 
-std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol,
+std::string DebugInfo::end_function(hir::FunctionId function, std::string start,
                                     bool frame) {
     auto end = assembly_local_prefix(format_) + "cross.debug.end." + hir::label_stem(module_.function(function));
     const CodePosition end_position{end, instruction_};
@@ -1329,14 +1329,14 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
     open_.clear();
     located_.clear();
     writing_.reset();
-    functions_.push_back({function, std::move(symbol), end, std::move(hot_end_.label),
-                          std::move(cold_symbol_), frame,
+    functions_.push_back({function, std::move(start), end, std::move(hot_end_.label),
+                          std::move(cold_start_), frame,
                           std::move(homes_), std::move(parameter_homes_),
                           frame ? base_ : std::nullopt, std::move(scopes_), hot_end_.instruction, instruction_,
                           std::move(placements_), std::exchange(calls_, {}), std::move(entry_end_),
                           std::exchange(refills_arguments_, false)});
     hot_end_ = {};
-    cold_symbol_.clear();
+    cold_start_.clear();
     homes_.clear();
     parameter_homes_.clear();
     placements_.clear();
@@ -1426,10 +1426,10 @@ std::string DebugInfo::finish(std::string assembly) {
     // A split function's code is its hot part and its cold part.
     const auto code_ranges = [](const Function& function) {
         if (function.end_label.empty()) return std::vector<Range>{};
-        if (function.cold_symbol.empty())
-            return std::vector<Range>{{{function.symbol}, {function.end_label, function.end_instruction}}};
-        return std::vector<Range>{{{function.symbol}, {function.hot_end, function.split_instruction}},
-                                  {{function.cold_symbol, function.split_instruction},
+        if (function.cold_start.empty())
+            return std::vector<Range>{{{function.start}, {function.end_label, function.end_instruction}}};
+        return std::vector<Range>{{{function.start}, {function.hot_end, function.split_instruction}},
+                                  {{function.cold_start, function.split_instruction},
                                    {function.end_label, function.end_instruction}}};
     };
 
@@ -1657,7 +1657,7 @@ std::string DebugInfo::finish(std::string assembly) {
                 };
                 arrive(direct);
                 for (auto& piece : direct.pieces) arrive(piece);
-                complete.insert(complete.begin(), {Range{{function.symbol}, function.entry_end},
+                complete.insert(complete.begin(), {Range{{function.start}, function.entry_end},
                     location_bytes(location_bytes, function, direct, size)});
             }
             entries = std::move(complete);
@@ -1868,14 +1868,14 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto& tree = function.scopes;
         const auto used = used_slots(body);
         for (bool cold : {false, true}) {
-            if (cold && function.cold_symbol.empty()) break;
+            if (cold && function.cold_start.empty()) break;
             std::vector<std::optional<Die>> nodes(tree.nodes.size());
             std::vector<std::vector<Range>> parts(tree.nodes.size());
             for (std::size_t id = 1; id < tree.nodes.size(); ++id) {
                 const auto& node = tree.nodes[id];
                 auto& ranges = parts[id];
                 for (const auto& range : node.ranges)
-                    if (function.cold_symbol.empty() || (range.begin.instruction >= function.split_instruction) == cold)
+                    if (function.cold_start.empty() || (range.begin.instruction >= function.split_instruction) == cold)
                         ranges.push_back(range);
                 if (ranges.empty() && (node.site || !node.ranges.empty() || cold)) continue;
                 if (node.parent && !nodes[node.parent]) continue;
@@ -2001,7 +2001,7 @@ std::string DebugInfo::finish(std::string assembly) {
         // sibling ranges, which debuggers cannot disambiguate.
         const auto describe_code = [&](Die& node) {
             if (function.end_label.empty())
-                node.attributes.push_back({dw::at_entry_pc, dw::form_addr, writer.address(function.symbol)});
+                node.attributes.push_back({dw::at_entry_pc, dw::form_addr, writer.address(function.start)});
             else add_ranges(node, code_ranges(function));
         };
         if (const auto it = managed_.merged_functions.find(function.source.value);
