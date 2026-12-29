@@ -23484,6 +23484,29 @@ bool combine_branch_conditions(
     return false;
 }
 
+// Threading consecutive tests of the same condition can leave a
+// compare-exchange behind empty blocks. After CFG cleanup its two
+// results are PHIs with opposite choices on the same edges.
+const ManagedValue* exchanged_pair(const ManagedFunction& function, const ManagedBlock& join) {
+    if (join.predecessors.size() != 2) return nullptr;
+    const ManagedValue* first = nullptr;
+    for (const auto id : join.values) {
+        const auto& phi = function.values[id.value];
+        if (phi.kind != ValueKind::Phi || phi.incoming.size() != 2) continue;
+        if (!first) {
+            first = &phi;
+            continue;
+        }
+        const auto& x = first->incoming;
+        const auto& y = phi.incoming;
+        const unsigned same = x[0].predecessor == y[0].predecessor ? 0U : 1U;
+        if (x[0].value != x[1].value && x[0].value == y[1 - same].value &&
+            x[1].value == y[same].value) return first;
+        return nullptr;
+    }
+    return nullptr;
+}
+
 // OWNERS, when given, limits the conversions to diamonds and branch pairs
 // that those blocks own.
 bool if_convert_diamonds(
@@ -42041,38 +42064,52 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return PassResult::changed_cfg();
             });
     }
+    // Two choices share an ordering comparison. With delayed branches,
+    // the arms can already do useful work in the transfer slots.
+    const bool order_pairs = options.compare_select_fusion && subtarget.target().cost_model.branch_words == 1;
     if (options.if_conversion && options.optimize_for == OptimizationGoal::Speed &&
-        subtarget.target().cost_model.conditional_branch) {
+        (order_pairs || subtarget.target().cost_model.conditional_branch)) {
         pipeline.add(PassId::IfConversion, [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
             const auto& cpu = function.processor(subtarget);
-            // Threading and CFG cleanup expose diamonds with an additional
-            // incoming edge. Revisit the branches immediately above them.
-            std::unordered_set<std::uint32_t> owners;
-            for (const auto& join : function.blocks) {
-                if (join.predecessors.size() < 3 || !options.move_loop_invariants ||
-                    !analyses.loops().innermost_loop(join.id)) continue;
+            const auto range_join = [&](const ManagedBlock& join) {
+                if (!subtarget.target().cost_model.conditional_branch ||
+                    join.predecessors.size() < 3 || !options.move_loop_invariants) return false;
                 // A range join chooses a value or one of two constant bounds.
                 // Its literals can be hoisted. Keep equality dispatch intact.
-                const bool bounds = std::any_of(join.values.begin(), join.values.end(), [&](ValueId id) {
+                return std::any_of(join.values.begin(), join.values.end(), [&](ValueId id) {
                     const auto& phi = function.values[id.value];
                     return phi.kind == ValueKind::Phi && phi.incoming.size() == 3 &&
                         std::count_if(phi.incoming.begin(), phi.incoming.end(), [&](const PhiIncoming& edge) {
                             return folded_integer_constant(function, hir_module, edge.value).has_value();
                         }) == 2;
                 });
-                if (!bounds) continue;
+            };
+            // Revisit the branches immediately above newly exposed joins.
+            std::unordered_set<std::uint32_t> owners;
+            for (const auto& join : function.blocks) {
+                const auto* pair = order_pairs ? exchanged_pair(function, join) : nullptr;
+                if (pair && (!integer_type(hir_module, pair->type) ||
+                             !cpu.select_cost({type_bits(hir_module, pair->type)}))) continue;
+                if ((!pair && !range_join(join)) || !analyses.loops().innermost_loop(join.id)) continue;
                 const auto add_owner = [&](BlockId id) {
                     const auto& term = function.blocks[id.value].terminator;
                     if (term.kind != TerminatorKind::ConditionalBranch || !term.value) return;
                     const auto& test = function.values[term.value->value];
-                    if (test.kind == ValueKind::Binary && comparison(test.binary) &&
-                        test.binary != BinaryOperation::Equal && test.binary != BinaryOperation::NotEqual)
-                        owners.insert(id.value);
+                    if (test.kind != ValueKind::Binary || !comparison(test.binary) ||
+                        test.binary == BinaryOperation::Equal || test.binary == BinaryOperation::NotEqual) return;
+                    if (pair) {
+                        const auto x = pair->incoming[0].value;
+                        const auto y = pair->incoming[1].value;
+                        if (!(test.operands[0] == x && test.operands[1] == y) &&
+                            !(test.operands[0] == y && test.operands[1] == x)) return;
+                    }
+                    owners.insert(id.value);
                 };
                 for (const auto pred : join.predecessors) {
                     const auto& arm = function.blocks[pred.value];
                     add_owner(pred);
-                    for (const auto owner : arm.predecessors) add_owner(owner);
+                    if (!pair || arm.terminator.kind == TerminatorKind::Branch)
+                        for (const auto owner : arm.predecessors) add_owner(owner);
                 }
             }
             if (owners.empty() || !if_convert_diamonds(function, module, hir_module, cpu, options, &owners,

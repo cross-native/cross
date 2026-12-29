@@ -48,6 +48,26 @@
     return ((bias + a) >> 3) ^ ((b + bias) >> 2);
 }
 
+// An empty block in one arm disappears after the first if-conversion.
+[[noinline]] global i32 order_pairs(i32 *a, i32 *b, i32 n) {
+    i32 sum = 0;
+    for (i32 i = 0; i < n; ++i) {
+        i32 x = a[i], y = b[i];
+        i32 lo, hi;
+        if (x < y) {
+            lo = x;
+            hi = y;
+        } else {
+            hi = x;
+            goto lower;
+        lower:
+            lo = y;
+        }
+        sum = (sum * 5 + hi) ^ lo;
+    }
+    return sum;
+}
+
 global i32 test_main() {
     i64 inputs[13] = {
         (i64)0x8000000000000000u64, -2147483648i64, -1, 0, 1, 254, 255,
@@ -70,6 +90,9 @@ global i32 test_main() {
     }
     if (sums(2147483647, -1025, -255) != ((2147482879 >> 3) ^ (-2147483647 >> 2))) return 7;
     if (sums(0, -258, 2147483647) != (-1 ^ (-2147483392 >> 2))) return 8;
+    i32 a[3] = {2, 5, 1};
+    i32 b[3] = {7, 3, 1};
+    if (order_pairs(a, b, 0) != 0 || order_pairs(a, b, 3) != 147) return 9;
     return 0;
 }
 
