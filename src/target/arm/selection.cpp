@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "target/operand_encoders.hpp"
 #include "middle/mir_permutation.hpp"
 #include "backend/native/symbols.hpp"
 #include "backend/native/tls.hpp"
@@ -41,6 +42,10 @@ public:
 
 private:
     const Encoding encoding{subtarget_};
+    bool compact_thumb() const {
+        return encoding.thumb && !encoding.t16 &&
+            (options_.optimize_for == OptimizationGoal::Size || options_.optimize_for == OptimizationGoal::MinimumSize);
+    }
     using FunctionSelector::constant;
     // T16 stores only low registers. A spill of the incoming link must
     // store a moved copy, so that move cannot be folded into the store.
@@ -96,6 +101,20 @@ private:
         else copy(to, from);
     }
     void floating_constant(Register to, std::uint64_t bits) override {
+        if (compact_thumb() && floating_register(to) &&
+            (to.mode.bits == 32 || !Encoding::single_only(subtarget_))) {
+            // A VFP immediate uses no core register or literal word.
+            const double n = to.mode.bits == 32 ? std::bit_cast<float>(static_cast<unsigned>(bits)) :
+                                                  std::bit_cast<double>(bits);
+            if (subtarget_.has_feature("vfpv3-d16") && encoders::fp8(n)) {
+                define(Op::Vcopy, to, {}, {bits});
+                return;
+            }
+            if (bits && (to.mode.bits == 64 || !encoding.modified(static_cast<unsigned>(bits)))) {
+                define(Op::Vliteral, to, {}, {bits});
+                return;
+            }
+        }
         // Keep double constants out of the core register bank. A single
         // VLDR reaches both words and needs no VMOV across the banks.
         if (!encoding.t16 && to.mode.bits == 64 && floating_register(to) &&
@@ -882,6 +901,19 @@ private:
             return;
         }
         const auto op = opcode(i.opcode);
+        if (compact_thumb() && options_.combine_addresses && a.kind == Address::Kind::Base &&
+            !encoding.displacement(op, a.offset)) {
+            // Use the low bits in the transfer itself. The upper part
+            // can often be added as a Thumb modified immediate.
+            for (auto mask : {31, 63, 127, 255, 511, 1023, 4095}) {
+                const auto tail = a.offset & mask;
+                const auto head = static_cast<std::uint32_t>(a.offset - tail);
+                if (!tail || !encoding.displacement(op, tail) ||
+                    !(encoding.immediate(Op::Add, head) || encoding.immediate(Op::Sub, -head))) continue;
+                address(i, Address::at(address_register(Address::at(a.base, a.offset - tail)), tail));
+                return;
+            }
+        }
         if (!encoding.displacement(op, a.offset) ||
             (a.kind == Address::Kind::Indexed && !encoding.index(op, a.shift))) {
             address(i, Address::at(address_register(a)));
@@ -970,7 +1002,10 @@ private:
         const auto left = item.operands[0], right = item.operands[1];
         auto test = condition(item.binary);
         if (is_floating(hir_, value(left).type)) {
-            compare_float(reg(left), reg(right));
+            if (compact_thumb() && value(right).kind == mir::ValueKind::ConstantFloating && !value(right).integer) {
+                define(Op::Vcmp, hard(fpscr), {reg(left)}, {0});
+                define(Op::Vmrs, hard(apsr), {hard(fpscr)});
+            } else compare_float(reg(left), reg(right));
             // Unordered sets C and V and clears N and Z.
             if (test == Lt || test == Cc) return Mi;
             if (test == Le) return Ls;
@@ -982,6 +1017,21 @@ private:
         if (wide_.contains(left.value)) {
             auto [lo, hi] = wide_.at(left.value);
             auto [low, high] = wide_.at(right.value);
+            if (sign && compact_thumb() && options_.machine_combine) {
+                // A low CMP supplies the borrow. SBC sets N and V for
+                // the whole difference, but Z only for its high word.
+                // Swap GT and LE so the branch never needs that Z.
+                if (test == Gt || test == Le) {
+                    std::swap(lo, low);
+                    std::swap(hi, high);
+                    test = test == Gt ? Lt : Ge;
+                }
+                define(Op::Cmp, hard(apsr), {lo, low});
+                auto& sub = define(Op::Sbcs, new_register(32), {hi, high});
+                sub.uses.push_back(hard(apsr));
+                sub.defs.push_back(hard(apsr));
+                return test;
+            }
             if (sign) {
                 if (encoding.t16) {
                     const auto bit = constant(32, 1U << 31);

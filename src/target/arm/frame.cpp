@@ -76,8 +76,9 @@ bool frame(native::FunctionLowering& lowering) {
     const auto goal = lowering.options.optimize_for;
     const Encoding state(lowering.subtarget);
     const bool t16 = state.t16;
-    const bool compact = t16 && lowering.options.peephole2 &&
+    const bool thumb_size = state.thumb && lowering.options.peephole2 &&
         (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize);
+    const bool compact = t16 && thumb_size;
     // POP into PC interworks from ARMv5T onwards. The link must
     // be restored last, immediately before an ordinary return.
     bool pop_link = compact && (state.blx || lowering.subtarget.has_feature("v6-m"));
@@ -133,11 +134,11 @@ bool frame(native::FunctionLowering& lowering) {
     // another preserved register in the push and pop. Prefer the
     // link when an interworking pop into PC can replace the return.
     if (!frame.has_frame_pointer && program.entry_alignment == 8 &&
-        (compact || (!t16 && !link && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
+        (thumb_size || (!t16 && !link && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
         unsigned words = 0;
         for (const auto& slot : f.stack_slots) {
             if (slot.elided || (slot.kind == Kind::IncomingArgument && slot.name != "$variadic.home")) continue;
-            if (slot.kind != Kind::CalleeSave || (!t16 && slot.saved_register->id >= lr)) {
+            if (slot.kind != Kind::CalleeSave || (!t16 && !thumb_size && slot.saved_register->id >= lr)) {
                 words = 0;
                 break;
             }
@@ -147,7 +148,7 @@ bool frame(native::FunctionLowering& lowering) {
             const auto fixed = [&](unsigned r) {
                 return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
             };
-            if (!t16 || (pop_link && !link && !fixed(lr))) save(lr);
+            if ((!t16 && !thumb_size) || ((!t16 || pop_link) && !link && !fixed(lr))) save(lr);
             else for (unsigned r = 4; r < 8; ++r) {
                 if (fixed(r) || lowering.own.preserved_bits[r] < 32 ||
                     std::ranges::find(f.callee_saved_registers, machine::PhysicalRegisterId{r}) !=
@@ -197,10 +198,11 @@ bool frame(native::FunctionLowering& lowering) {
     // A large local array can put every spill beyond even the word
     // displacement range. Give spills the short offsets first, keeping
     // colour sharing and the original order within each group.
-    if (!t16 && frame.local_size > 4096) {
+    const unsigned reach = thumb_size ? 1020 : 4095;
+    if (!t16 && frame.local_size > reach + 1) {
         const auto spill = [&](auto id) { return f.stack_slots[id.value].kind == Kind::Spill; };
         if (std::ranges::any_of(locals, [&](auto id) {
-                return spill(id) && *f.stack_slots[id.value].frame_offset > 4095;
+                return spill(id) && *f.stack_slots[id.value].frame_offset > static_cast<int>(reach);
             })) {
             std::stable_partition(locals.begin(), locals.end(), spill);
             frame.local_size = machine::place_frame_slots(f, locals, outgoing);
@@ -288,6 +290,8 @@ bool frame(native::FunctionLowering& lowering) {
             adjust_stack(step);
             below -= step;
         }
+    } else if (thumb_size && below && state.immediate(Op::Sub, below)) {
+        adjust_stack(below);
     } else for (unsigned shift = 0; shift < 32; shift += 8) {
         if (const auto step = below & (255U << shift)) adjust_stack(step);
     }

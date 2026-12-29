@@ -141,6 +141,24 @@ class Operands {
         return false;
     }
 
+    // Scalar VMLA and VMLS round the product before adding, including
+    // on VFPv4. Only the fused VFMA family needs contraction permission.
+    bool accumulate(Instruction& i) const {
+        if (i.opcode != Op::Vadd && i.opcode != Op::Vsub) return false;
+        for (unsigned n : {1U, 0U}) {
+            if (!n && i.opcode == Op::Vsub) break;
+            const auto x = i.uses[n];
+            const auto* mul = source(x);
+            if (!mul || mul->opcode != Op::Vmul || uses[x.id] != 1) continue;
+            const auto acc = i.uses[1 - n];
+            i.opcode = i.opcode == Op::Vadd ? Op::Vmla : Op::Vmls;
+            i.uses = {acc, mul->uses[0], mul->uses[1]};
+            i.operands = {register_operand(acc), mul->operands[0], mul->operands[1]};
+            i.ties = {{0, 0}};
+            return true;
+        }
+        return false;
+    }
     bool equality(Instruction& i) const {
         const bool zero = (i.opcode == Op::Cmp && immediate(i) == 0) ||
                           (i.opcode == Op::Tst && i.uses[0] == i.uses[1]);
@@ -215,7 +233,7 @@ public:
         for (const auto& b : f.blocks) for (const auto& i : b.instructions)
             for (auto r : i.uses) if (virt(r)) ++uses[r.id];
     }
-    bool run(machine::Block& b) {
+    bool run(machine::Block& b, bool compact) {
         bool changed = false;
         // Match both masks before changing either to an extraction.
         for (auto& i : b.instructions) {
@@ -224,7 +242,7 @@ public:
         }
         for (auto& i : b.instructions) {
             if (i.kind != machine::InstructionKind::Target) continue;
-            if (extract(i) || add_extended(i) || data(i)) changed = true;
+            if ((compact && accumulate(i)) || extract(i) || add_extended(i) || data(i)) changed = true;
         }
         if (b.instructions.size() >= 2 && b.instructions.back().kind == machine::InstructionKind::ConditionalBranch &&
             std::get<machine::ImmediateOperand>(b.instructions.back().operands[0]).value <= Ne)
@@ -370,6 +388,7 @@ void prefer_narrow(native::AllocationPolicy& policy, const machine::Function& f,
     };
     policy.preferred_uses = [compact, cursor = std::move(policy.preferred_uses)](const Instruction& i) -> std::vector<std::size_t> {
         if (compact && i.opcode == Op::Select) return {0, 1};
+        if (i.opcode == Op::Vmla || i.opcode == Op::Vmls) return {0};
         if (auto form = narrow(i); form && form->tie != Tie::None && low_operands(i)) {
             if (form->tie == Tie::Left) return {0};
             return {0, 1};
@@ -413,10 +432,10 @@ void narrow_words(machine::Function& f) {
     }
 }
 
-bool fold_operands(machine::Function& f, const Subtarget& cpu) {
+bool fold_operands(machine::Function& f, const Subtarget& cpu, bool compact) {
     Operands forms(f, cpu);
     bool changed = false;
-    for (auto& block : f.blocks) changed |= forms.run(block);
+    for (auto& block : f.blocks) changed |= forms.run(block, compact);
     return changed;
 }
 

@@ -80,6 +80,19 @@ for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
 
 assert "vldr d" in check(source / "vfp_constants.x", "-O2")
 
+# Borrow across a signed comparison, shift into N, and share a
+# modified immediate between far fields. T32 STRD can name r1, r0.
+small = source / "thumb_size.x"
+text = check(small, "-Os", "-fno-eval-calls")
+assert text.count("\tsbcs ") >= 4
+assert "\tlsls " in text.split("\nbit:")[1].split(".size")[0]
+fields = text.split("\nfields:")[1].split(".size")[0]
+assert "\tmovw " not in fields and fields.count("\tadd ") == 1
+assert "vmov.f32 " in text and "strd r1,r0," in text
+assert "vmla.f32 " in text and "vmls.f32 " in text
+check(small, "-Os", "-g", "-fasynchronous-unwind-tables")
+check(small, "-Os", "-fno-eval-calls", *(f"-ffixed-r{r}" for r in range(4, 12)))
+
 # Multiple pools inside a block of mixed 16- and 32-bit instructions.
 rng = random.Random(320000)
 numbers = [rng.getrandbits(32) for _ in range(1300)]

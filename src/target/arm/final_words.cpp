@@ -24,15 +24,15 @@ machine::Operand imm(std::int64_t n) { return immediate_operand(static_cast<std:
 class Words final : public native::WordSelector {
 public:
     Words(machine::Function& f, bool debug, Diagnostics& diagnostics, Encoding state, unsigned temp,
-          bool speed, bool clz, bool single)
+          bool speed, bool clz, bool single, bool compact)
         : WordSelector(f, facts(), debug, diagnostics), encoding(state), scratch(hard(temp)),
-          short_divide(speed), has_clz(clz), single_only(single) {}
+          short_divide(speed), has_clz(clz), single_only(single), small_immediates(compact) {}
     unsigned next_label{};
 
 private:
     const Encoding encoding;
     const Register scratch;
-    const bool short_divide, has_clz, single_only;
+    const bool short_divide, has_clz, single_only, small_immediates;
     void thumb_bump(Register to, std::int64_t offset) {
         while (offset > 0) {
             const auto step = std::min<std::int64_t>(offset, 255);
@@ -58,6 +58,10 @@ private:
                 word(delta < 0 ? Op::Sub : Op::Add, {to}, {base}, {register_operand(base), imm(step)});
                 left -= step;
             }
+            return;
+        }
+        if (small_immediates && amount && encoding.immediate(Op::Add, amount)) {
+            word(delta < 0 ? Op::Sub : Op::Add, {to}, {base}, {register_operand(base), imm(amount)});
             return;
         }
         if (!amount && to != base) word(Op::Mov, {to}, {base}, {register_operand(base)});
@@ -692,6 +696,7 @@ private:
             [[fallthrough]];
         }
         case Op::Npadal: case Op::Nspadal:
+        case Op::Vmla: case Op::Vmls:
         case Op::Ninsert: case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
             if (i.defs[0] != i.uses[0]) {
                 debug_anchor();
@@ -718,7 +723,7 @@ private:
 
 // A lone pool entry and its load occupy the same space as a wide
 // immediate pair. Retain a shared entry when it saves space.
-void constants(machine::Function& f) {
+void constants(machine::Function& f, bool compact) {
     std::map<unsigned, unsigned> counts;
     const auto literal = [](const Instruction& i) -> std::optional<unsigned> {
         if (i.opcode != Op::Literal) return {};
@@ -735,7 +740,10 @@ void constants(machine::Function& f) {
         std::vector<Instruction> words;
         for (auto& i : block.instructions) {
             const auto n = literal(i);
-            if (n && (*n <= 65535 || (!depths[block.id.value] && counts[*n] == 1))) {
+            // A short literal and its word can beat MOVW + MOVT by
+            // a halfword even when no other load shares the entry.
+            const bool pair = !compact || !n || i.defs[0].id >= 8;
+            if (n && (*n <= 65535 || (pair && !depths[block.id.value] && counts[*n] == 1))) {
                 i.opcode = Op::Movw;
                 i.operands = {imm(*n & 65535)};
                 if (*n > 65535) {
@@ -1063,6 +1071,8 @@ void fold_updates(machine::Function& f, Encoding encoding) {
 void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
     const Encoding encoding(cpu);
     const bool size = options.optimize_for != OptimizationGoal::Speed;
+    const bool compact = encoding.thumb &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     const auto setup = cpu.schedule().size() < 5 ? 2U : cpu.schedule()[4];
     const bool aligned_sp = f.frame.program && f.frame.program->entry_alignment >= 8;
     std::vector<Register> regs;
@@ -1108,15 +1118,19 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 auto reg = data(j);
                 if (reg.id >= pc || reg.id == sp || (blocked & (1U << reg.id))) break;
                 const auto next = displacement(j);
-                if (next == offset - 4 && reg.id < regs.front().id) {
+                // T32 LDRD/STRD encode the two registers separately.
+                // A reversed pair cannot grow into an ordered list.
+                const bool pair_order = compact && regs.size() == 1 && (!load || reg.id != regs.front().id);
+                if (next == offset - 4 && (reg.id < regs.front().id || pair_order)) {
                     regs.insert(regs.begin(), reg);
                     offset = next;
-                } else if (next == offset + 4 * static_cast<int>(regs.size()) && reg.id > regs.back().id)
+                } else if (next == offset + 4 * static_cast<int>(regs.size()) && (reg.id > regs.back().id || pair_order))
                     regs.push_back(reg);
                 else break;
                 members.push_back(k);
                 const auto bytes = 4 * static_cast<int>(regs.size());
-                const bool list = encoding.multiple(offset, bytes);
+                const bool ordered = regs.front().id < regs.back().id;
+                const bool list = ordered && encoding.multiple(offset, bytes);
                 const bool pair = regs.size() == 2 && cpu.has_feature("v5te") &&
                     (Encoding::v7(cpu) || (base.id == sp && aligned_sp && offset % 8 == 0)) &&
                     encoding.dual(offset, regs[0].id, regs[1].id);
@@ -1134,7 +1148,7 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                     }
                     last = k;
                 }
-                if (load && reg.id == base.id) break;
+                if (!ordered || (load && reg.id == base.id)) break;
             }
             if (last == n) continue;
             restrict_range(f, code, n + 1, last);
@@ -1168,7 +1182,7 @@ void return_from_stack(machine::Function& f, bool t16 = false) {
 // Each use bounds the distance to the first pool word. Charge wide
 // instructions in Thumb state and allow for rounding the PC down and
 // the pool up to a word boundary. A pool must precede its next IT.
-void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding encoding, bool pic) {
+void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding encoding, bool pic, bool compact) {
     std::vector<machine::Block*> blocks(f.blocks.size());
     for (auto& block : f.blocks) blocks[block.id.value] = &block;
     std::int64_t here = 0, deadline = INT64_MAX;
@@ -1204,8 +1218,17 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
             // already be too far from the end of a pool of core words.
             const bool vfp = i.opcode == Op::Vliteral;
             if (!pool.empty() && (here + width + 4 > deadline || last || (vfp && pool_bytes > 1008))) {
+                // Put a final island beyond the return, leaving the
+                // zero-width CFG terminator used by POP into PC.
+                const bool end = compact && last && i.kind == machine::InstructionKind::Return &&
+                    (i.opcode == Op::Return || (i.opcode.empty() && !words.empty() &&
+                                               words.back().opcode == Op::Return));
                 const auto resume = imm(label++);
-                insert(Op::B, {resume});
+                if (end && i.opcode == Op::Return) {
+                    insert(Op::Return, {}).uses = {hard(lr)};
+                    i.opcode = Op::None;
+                    i.uses.clear();
+                } else if (!end) insert(Op::B, {resume});
                 here += 4;
                 for (const auto& e : pool) {
                     if (e.form == Op::Vliteral) {
@@ -1219,7 +1242,7 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
                     if (anchored(e.form)) entry.operands.push_back(imm(static_cast<unsigned>(e.form)));
                     here += 4;
                 }
-                insert(Op::Label, {resume});
+                if (!end) insert(Op::Label, {resume});
                 pool.clear();
                 pool_bytes = 0;
                 deadline = INT64_MAX;
@@ -1227,12 +1250,15 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
             if (i.opcode == Op::Literal || vfp || anchored(opcode(i.opcode))) {
                 // An anchored word belongs to exactly one PC, even if
                 // another use addresses the same symbol.
+                // A single-precision constant can share a word with
+                // a core literal. Reach still depends on each reader.
+                const auto form = vfp && i.defs[0].mode.bits == 32 ? Op::Literal : opcode(i.opcode);
                 auto at = std::ranges::find_if(pool, [&](const Entry& e) {
-                    return (i.opcode == Op::Literal || vfp) && e.form == opcode(i.opcode) && e.value == i.operands[0];
+                    return (i.opcode == Op::Literal || vfp) && e.form == form && e.value == i.operands[0];
                 });
                 if (at == pool.end()) {
-                    pool.push_back({i.operands[0], label++, opcode(i.opcode), pool_bytes});
-                    pool_bytes += vfp ? 8 : 4;
+                    pool.push_back({i.operands[0], label++, form, pool_bytes});
+                    pool_bytes += form == Op::Vliteral ? 8 : 4;
                     at = pool.end() - 1;
                 }
                 const auto reach = encoding.t16 || vfp ? 1016 : encoding.thumb ? 4095 : 4103;
@@ -1257,9 +1283,11 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
     const Encoding encoding(cpu);
     const unsigned temp = encoding.t16 ? thumb_scratch(cpu, options) : ip;
+    const bool compact = encoding.thumb && !encoding.t16 &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     Words words(f, options.debug_info.has_value(), diagnostics, encoding, temp,
                 options.optimize_for == OptimizationGoal::Speed, !encoding.t16 && cpu.has_feature("v5te"),
-                Encoding::single_only(cpu));
+                Encoding::single_only(cpu), compact);
     if (options.peephole2 && options.register_allocation && encoding.vfp(cpu) &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize))
         floating_transfers(f, encoding);
@@ -1268,11 +1296,11 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     if (encoding.t16) {
         return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
-        place_literals(f, words.next_label, true, encoding, options.position_independent);
+        place_literals(f, words.next_label, true, encoding, options.position_independent, compact);
         thumb1_branches(f, temp, options.position_independent);
         return;
     }
-    if (Encoding::v7(cpu) && options.machine_combine) constants(f);
+    if (Encoding::v7(cpu) && options.machine_combine) constants(f, compact);
     if (options.peephole2 && options.register_allocation) {
         if (cpu.has_feature("neon")) stream_updates(f);
         fold_updates(f, encoding);
@@ -1280,7 +1308,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     }
     predicate_arms(f, cpu, options);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
-    place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent);
+    place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent, compact);
     if (encoding.thumb) {
         thumb_branches(f, options);
         if (options.peephole2) narrow_words(f);

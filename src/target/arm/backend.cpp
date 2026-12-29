@@ -7,6 +7,7 @@
 #include "backend/native/known_bits.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/word_offsets.hpp"
+#include "middle/shrink_wrap.hpp"
 #include "target/arm/machine.hpp"
 
 #include <algorithm>
@@ -675,7 +676,13 @@ bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
 
 // Move the branch's Z definition back to the operation producing the
 // tested word. Neither carry chains nor other flag consumers may intervene.
-bool branch_flags(machine::Function& f, Encoding encoding) {
+bool branch_flags(machine::Function& f, Encoding encoding, bool compact) {
+    std::vector<unsigned> uses;
+    if (compact) {
+        uses.resize(f.virtual_registers.size());
+        for (const auto& b : f.blocks) for (const auto& i : b.instructions)
+            for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
+    }
     bool changed = false, folded_boolean = false;
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -732,9 +739,26 @@ bool branch_flags(machine::Function& f, Encoding encoding) {
                 !encoding.modified(static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[1]).value)))
                 continue;
             switch (opcode(i.opcode)) {
+            case Op::And: {
+                i.opcode = Op::Ands;
+                // Test a low field with Z, or shift an isolated bit
+                // into N. Only the branch may read this result.
+                if (!compact || i.uses.size() != 1 || i.operands.size() != 2 ||
+                    uses[input.id] != test.uses.size()) break;
+                const auto mask = static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[1]).value);
+                const auto shift = static_cast<unsigned>(std::countl_zero(mask));
+                if (!mask || !shift) break;
+                if (!std::has_single_bit(mask + 1)) {
+                    if (!std::has_single_bit(mask)) break;
+                    auto& cc = std::get<machine::ImmediateOperand>(code.back().operands[0]).value;
+                    cc = cc == Eq ? Pl : Mi;
+                }
+                i.opcode = Op::Lsls;
+                i.operands[1] = immediate_operand(shift);
+                break;
+            }
             case Op::Sub: i.opcode = Op::Subs; break;
             case Op::Add: i.opcode = Op::Adds; break;
-            case Op::And: i.opcode = Op::Ands; break;
             case Op::Orr: i.opcode = Op::Orrs; break;
             case Op::Eor: i.opcode = Op::Eors; break;
             case Op::Mov: i.opcode = Op::Movs; break;
@@ -754,6 +778,8 @@ void optimize(native::FunctionLowering& lowering) {
     const auto& options = lowering.options;
     native::MachineFunctionPassManager manager;
     const Encoding state(lowering.subtarget);
+    const bool compact = state.thumb && !state.t16 &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     manager.add(passes[0], [&](auto& f) { return options.cprop_registers && native::propagate_word_copies(f, Op::Phi); });
     manager.add(passes[1], [&](auto& f) {
         return options.machine_cse && native::eliminate_redundant_expressions(f, [](const auto& i) {
@@ -768,17 +794,28 @@ void optimize(native::FunctionLowering& lowering) {
                combine_products(f, lowering.subtarget, options.optimize_for);
     });
     manager.add(passes[3], [&](auto& f) {
-        return options.combine_addresses && !lowering.entity.naked &&
-               fold_offsets(f, !state.t16 && options.peephole2 && options.register_allocation, state);
+        bool changed = options.combine_addresses && !lowering.entity.naked &&
+                       fold_offsets(f, !state.t16 && options.peephole2 && options.register_allocation, state);
+        if (compact && options.machine_load_cse && !lowering.entity.naked)
+            changed |= native::eliminate_redundant_loads(f, [](const auto& i) {
+                return !i.is_volatile_access && i.clobbers.empty() &&
+                       (i.opcode == Op::Ldr || i.opcode == Op::Ldrb || i.opcode == Op::Ldrh ||
+                        i.opcode == Op::Ldrsb || i.opcode == Op::Ldrsh || i.opcode == Op::Vldr) &&
+                       std::ranges::all_of(i.uses, [](auto r) { return r.kind == machine::RegisterKind::Virtual; });
+            });
+        return changed;
     });
     manager.add(passes[4], [&](auto& f) {
         if (!options.machine_combine || !options.register_allocation || lowering.entity.naked) return false;
         bool changed = !lowering.subtarget.has_feature("v5t") && fold_words(f, state);
         changed |= narrow_comparisons(f, state);
-        if (!state.t16) changed |= fold_operands(f, lowering.subtarget);
-        if (options.cprop_registers &&
-            ((state.t16 && narrow_thumb_words(f)) ||
-             (lowering.subtarget.has_feature("neon") && folded_extensions(f)))) {
+        // Prove the width before folding shifts into their readers.
+        if ((state.t16 || compact) && options.cprop_registers && narrow_thumb_words(f)) {
+            (void)native::propagate_word_copies(f, Op::Phi);
+            changed = true;
+        }
+        if (!state.t16) changed |= fold_operands(f, lowering.subtarget, compact);
+        if (options.cprop_registers && lowering.subtarget.has_feature("neon") && folded_extensions(f)) {
             (void)native::propagate_word_copies(f, Op::Phi);
             changed = true;
         }
@@ -822,7 +859,7 @@ void optimize(native::FunctionLowering& lowering) {
     });
     manager.add(passes[7], [&](auto& f) {
         return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked &&
-               branch_flags(f, state);
+               branch_flags(f, state, compact);
     });
     manager.add(passes[8], [&](auto& f) {
         if (!options.move_loop_invariants || !options.register_allocation || lowering.entity.naked ||
@@ -962,6 +999,67 @@ bool calling_dispatch(const machine::Function& f) {
             if (i.kind == InstructionKind::Call && !i.must_tail && !i.tail_transfer) return true;
     }
     return false;
+}
+
+// Count extra halfwords over BX LR. A POP into PC includes the return.
+unsigned return_cost(const machine::Function& f) {
+    if (!f.frame.program) return 0;
+    const auto& leave = f.frame.program->epilogue;
+    unsigned extra = 0;
+    for (const auto& i : leave) {
+        const auto& effect = *i.frame_effect;
+        const bool wide = std::ranges::any_of(effect.transfers, [](const auto& t) {
+            return t.reg.id >= 8 && t.reg.id != lr;
+        });
+        extra += wide ? 2U : 1U;
+    }
+    if (!leave.empty() && !leave.back().frame_effect->transfers.empty() &&
+        leave.back().frame_effect->transfers.back().reg.id == lr) --extra;
+    return extra;
+}
+
+void share_tails(machine::Function& f, bool thumb) {
+    native::CrossjumpPolicy policy;
+    policy.is_phi = phi;
+    policy.condition_is_pure = [](const auto&) { return false; };
+    const bool final = thumb && f.frame.components.empty() && !f.frame.regional();
+    bool sibling = false;
+    if (final) machine::for_each_instruction(f, [&](const auto& i) { sibling |= i.must_tail || i.tail_transfer; });
+    policy.eligible = [final, sibling](const auto& i) {
+        if (i.kind == InstructionKind::Scratch || i.kind == InstructionKind::ConditionalBranch ||
+            i.opcode == Op::Builtin) return false;
+        if (!final) return i.kind != InstructionKind::Call;
+        // Keep carry and predicate dependencies in one block. A
+        // sibling call consumes the return that follows it.
+        return !i.must_tail && !i.tail_transfer && !(sibling && i.kind == InstructionKind::Return) &&
+               std::ranges::find(i.uses, hard(apsr)) == i.uses.end();
+    };
+    if (final) {
+        // A short B costs one halfword. Share even a stack adjustment
+        // and a POP when their combined width pays for the new jump.
+        policy.instruction_cost = [](const auto& i) {
+            if (i.kind == InstructionKind::Branch) return 0U;
+            if (i.kind == InstructionKind::Call) return 2U;
+            return i.opcode == Op::WordCopy ? 3U : 1U;
+        };
+        (void)native::crossjump_final_tails(f, std::move(policy), machine::framed_blocks(f), return_cost(f));
+        return;
+    }
+    // A short shared tail can add a taken branch to each iteration of
+    // a dispatch loop or break predication. Require repeated groups of
+    // frame transfers or a complete record copy in this case.
+    policy.jump_cost = 2;
+    policy.instruction_cost = [](const auto& i) {
+        if (i.opcode == Op::WordCopy) return 3U;
+        return i.spill_value ? 1U : 0U;
+    };
+    policy.shares = [&](auto id) {
+        unsigned cost = 0;
+        for (const auto& i : f.blocks[id.value].instructions)
+            if ((cost += policy.instruction_cost(i)) > policy.jump_cost) return true;
+        return false;
+    };
+    (void)native::crossjump_allocated_tails(f, policy);
 }
 
 class Backend final : public native::FunctionBackend {
@@ -1189,6 +1287,27 @@ private:
             file.reserved.insert(temp);
             lowering.selected = std::move(original);
         }
+        if (state.thumb && !state.t16 && size && options.register_allocation && !lowering.entity.naked) {
+            if (f.frame.program && options.combine_addresses && options.fold_frame_offsets)
+                native::fold_frame_offsets(f, Op::StackAddress, Op::Add, Op::Sub, phi,
+                    [&](const machine::StackSlot& slot, std::int32_t, std::int32_t offset) {
+                        const auto n = static_cast<std::int64_t>(*slot.frame_offset) + offset;
+                        return state.immediate(Op::Add, static_cast<unsigned>(std::abs(n)));
+                    });
+            if (options.machine_cse && !options.position_independent && !f.calls_returns_twice)
+                (void)native::reuse_held_constants(f, {
+                    [](const auto& i) { return i.opcode == Op::Literal || i.opcode == Op::Mov ||
+                                                i.opcode == Op::Mvn || i.opcode == Op::StackAddress; },
+                    phi,
+                    [&](machine::Register r, const auto& visit) {
+                        if (r.kind == machine::RegisterKind::Virtual) {
+                            const auto unit = machine::storage_register(f, r.id);
+                            if (!unit) return;
+                            r.id = unit->value;
+                        }
+                        if (r.id < sp || r.id == lr) visit(r.id);
+                    }});
+        }
         return 32;
     }
     bool finalize_machine(machine::Module& module, const hir::Module& hir, const Subtarget& base,
@@ -1244,31 +1363,8 @@ private:
                 };
                 native::elide_redundant_physical_copies(f, {sp, word, barrier});
             }
-            if (compact && !Encoding(cpu).t16 && options.crossjumping) {
-                // A short shared tail can add a taken branch to each
-                // iteration of a dispatch loop or break predication.
-                // Only repeated groups of frame transfers or a complete
-                // record copy pay for a new jump.
-                native::CrossjumpPolicy policy;
-                policy.is_phi = [](const auto& i) { return i.opcode == Op::Phi; };
-                policy.eligible = [](const auto& i) {
-                    return i.kind != InstructionKind::Scratch && i.kind != InstructionKind::Call &&
-                           i.kind != InstructionKind::ConditionalBranch && i.opcode != Op::Builtin;
-                };
-                policy.jump_cost = 2;
-                policy.instruction_cost = [](const auto& i) {
-                    if (i.opcode == Op::WordCopy) return 3U;
-                    return i.spill_value ? 1U : 0U;
-                };
-                policy.shares = [&](auto id) {
-                    unsigned cost = 0;
-                    for (const auto& i : f.blocks[id.value].instructions)
-                        if ((cost += policy.instruction_cost(i)) > policy.jump_cost) return true;
-                    return false;
-                };
-                policy.condition_is_pure = [](const auto&) { return false; };
-                (void)native::crossjump_allocated_tails(f, policy);
-            }
+            if (compact && !Encoding(cpu).t16 && options.crossjumping)
+                share_tails(f, Encoding(cpu).thumb);
             assign_copy_registers(f, file, hir, cpu, options, Op::WordCopy, 0, ip + 1);
             final_words(f, cpu, options, diagnostics);
         }

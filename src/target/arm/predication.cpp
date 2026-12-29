@@ -25,6 +25,20 @@ unsigned condition(const Instruction& i) {
     return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[0]).value);
 }
 
+Instruction* zero_test(std::vector<Instruction>& code, std::size_t n) {
+    auto& branch = code[n];
+    while (n && anchor(code[n - 1])) --n;
+    if (!n || condition(branch) > Ne) return nullptr;
+    auto& test = code[n - 1];
+    if (predicate_condition(test) || test.operands.size() != 2 || test.uses.empty() || test.uses[0].id > 7)
+        return nullptr;
+    if (test.opcode == Op::Cmp) {
+        const auto* imm = std::get_if<machine::ImmediateOperand>(&test.operands[1]);
+        if (!imm || imm->value) return nullptr;
+    } else if (test.opcode != Op::Tst || test.uses.size() != 2 || test.uses[0] != test.uses[1]) return nullptr;
+    return &test;
+}
+
 bool plain(Op op) {
     return (op >= Op::Mov && op <= Op::Bfi) || op == Op::AddLsl || op == Op::Literal ||
            (op >= Op::Ldr && op <= Op::Strh) || op == Op::Ldm || op == Op::Stm ||
@@ -120,6 +134,11 @@ void predicate_arms(machine::Function& f, const Subtarget& cpu, const CompilerOp
         const bool local = private_arm(arm);
         const bool other = taken.cold == head.cold && private_arm(taken);
         const bool adjacent = n + 2 < f.layout.size() && f.layout[n + 2] == taken.id && taken.cold == arm.cold;
+        // A short forward zero branch includes its comparison.
+        // Replacing it with an IT would retain a separate test.
+        if (adjacent && cpu.has_feature("thumb") && options.compare_branch_fusion &&
+            (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize) &&
+            zero_test(head.instructions, head.instructions.size() - 1)) continue;
         const auto branch = [](const Block& b) { return b.instructions.back().kind == Kind::Branch; };
         const auto returns = [](const Block& b) { return b.instructions.back().opcode == Op::Return; };
         // Pull a private, out-of-line path in front of its join. It has
@@ -223,16 +242,10 @@ void it_blocks(Block& block) {
 }
 
 bool zero_branch(std::vector<Instruction>& code, std::size_t n) {
+    auto* matched = zero_test(code, n);
+    if (!matched) return false;
     auto& branch = code[n];
-    while (n && anchor(code[n - 1])) --n;
-    if (!n || condition(branch) > Ne) return false;
-    auto& test = code[n - 1];
-    if (predicate_condition(test) || test.operands.size() != 2 || test.uses.empty() || test.uses[0].id > 7)
-        return false;
-    if (test.opcode == Op::Cmp) {
-        const auto* imm = std::get_if<machine::ImmediateOperand>(&test.operands[1]);
-        if (!imm || imm->value) return false;
-    } else if (test.opcode != Op::Tst || test.uses.size() != 2 || test.uses[0] != test.uses[1]) return false;
+    auto& test = *matched;
     branch.opcode = condition(branch) == Eq ? Op::Cbz : Op::Cbnz;
     branch.operands[0] = test.operands[0];
     branch.uses = {test.uses[0]};

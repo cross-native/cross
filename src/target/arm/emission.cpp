@@ -6,6 +6,9 @@
 #include "backend/native/tls.hpp"
 #include "middle/mir_share.hpp"
 
+#include <bit>
+#include <charconv>
+
 namespace cross::arm {
 namespace {
 
@@ -356,6 +359,9 @@ private:
         case Op::Npadal: case Op::Nspadal:
             line(text + std::to_string(immediate_at(i, 2)) + " " + name(i.defs[0]) + "," + arg(1));
             return;
+        case Op::Vmla: case Op::Vmls:
+            text += ".f" + std::to_string(i.defs[0].mode.bits);
+            [[fallthrough]];
         case Op::Nsmlal: case Op::Numlal:
         case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
             if (op == Op::Nmla || op == Op::Nmls || op == Op::Nsmlal || op == Op::Numlal) text += std::to_string(immediate_at(i, 3));
@@ -367,7 +373,21 @@ private:
             line(text + conditions[immediate_at(i, 1)] + ".f" + std::to_string(i.defs[0].mode.bits) +
                  " " + name(i.defs[0]) + "," + arg(0));
             return;
-        case Op::Vcopy: case Op::Vadd: case Op::Vsub: case Op::Vmul: case Op::Vdiv:
+        case Op::Vcopy:
+            if (i.uses.empty()) {
+                const auto bits = std::get<machine::ImmediateOperand>(i.operands[0]).value;
+                const auto width = i.defs[0].mode.bits;
+                const double n = width == 32 ? std::bit_cast<float>(static_cast<unsigned>(bits)) :
+                                               std::bit_cast<double>(bits);
+                char buf[32];
+                const auto end = std::to_chars(std::begin(buf), std::end(buf), n, std::chars_format::fixed).ptr;
+                std::string value(buf, end);
+                if (value.find('.') == value.npos) value += ".0";
+                line(text + ".f" + std::to_string(width) + " " + name(i.defs[0]) + ",#" + value);
+                return;
+            }
+            [[fallthrough]];
+        case Op::Vadd: case Op::Vsub: case Op::Vmul: case Op::Vdiv:
         case Op::Vabs: case Op::Vneg: case Op::Vsqrt:
             if (i.defs[0].mode.bits != 128) text += ".f" + std::to_string(i.defs[0].mode.bits);
             break;

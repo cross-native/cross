@@ -207,6 +207,8 @@ def main():
         variants.append(("target/arm/hot_homes.x", ["-target", "arm-none-eabi", "-mthumb"]))
         variants.append(("target/arm/hot_homes.x", ["-target", "thumbv6m-none-eabi"]))
         variants.append(("target/arm/soft_filter.x", ["-target", "thumbv6m-none-eabi"]))
+        variants.append(("target/arm/thumb_size.x", ["-target", "armv7-unknown-linux-gnueabihf", "-mthumb",
+                                                    "-mabi=aapcs_vfp", "-fno-eval-calls"]))
         for triple in ("thumbv6m-none-eabi", "thumbv7m-none-eabi", "thumbv7em-none-eabihf"):
             variants.append(("target/arm/m_dispatch.x", ["-target", triple]))
     if args.arch == "powerpc":
