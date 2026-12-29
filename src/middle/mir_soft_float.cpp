@@ -3,6 +3,7 @@
 
 #include "middle/mir_transform.hpp"
 #include "middle/mir_share.hpp"
+#include "middle/mir_float_scale.hpp"
 
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
@@ -399,7 +400,8 @@ private:
     // NaN, and an integer conversion can still produce a zero.
     struct Facts {
         bool finite{}, no_subnormal{}, clear_sign{}, addend{};
-        OptionalId<ValueId> magnitude{}, sign{};
+        OptionalId<ValueId> magnitude{}, sign{}, integer{};
+        bool signed_input{};
     };
     Facts properties(const ManagedValue& v, Format f) const {
         if (v.kind == ValueKind::ConstantFloating) {
@@ -414,7 +416,10 @@ private:
             const bool sign = v.cast == Cast::SignedIntegerToFloat;
             // Rounding a u128 to f32 can overflow. A zero top bit rules it out.
             const auto high_zero = known_leading_zeros(function_, module_, input) != 0;
-            return {f.bits != 32 || bits < 128 || sign || high_zero, true, !sign || high_zero};
+            Facts facts{f.bits != 32 || bits < 128 || sign || high_zero, true, !sign || high_zero};
+            facts.integer = input;
+            facts.signed_input = sign;
+            return facts;
         }
         if (v.kind == ValueKind::Intrinsic && v.intrinsic == IntrinsicOperation::Fabs) {
             const auto& x = facts_[v.operands[0].value];
@@ -1508,7 +1513,20 @@ private:
         return phi(work_, {{exceptional, selected}, {finish, packed}});
     }
 
-    ValueId from_integer(ValueId input, bool signed_input, Format f) {
+    std::optional<ValueId> scaled_integer(ValueId a, ValueId b, Format f) {
+        const auto& source = facts_[a.value];
+        if (!source.integer) return {};
+        const auto input = *source.integer;
+        const auto scale = integer_scale(hir::type_bits(module_, type(input)), function_.values[b.value]);
+        if (!scale) return {};
+        const auto value = cast(source.signed_input ? Cast::SignExtend : Cast::ZeroExtend, count_, input);
+        const auto product = mul(value, n(scale->factor));
+        const auto result = from_integer(product, source.signed_input, f, scale->shift, scale->precision);
+        // Flip the sign last to preserve negative zero.
+        return scale->negative ? op(Binary::BitXor, result, c(f.sign())) : result;
+    }
+
+    ValueId from_integer(ValueId input, bool signed_input, Format f, int scale = 0, unsigned precision = 0) {
         const auto bits = hir::type_bits(module_, type(input));
         const auto width = std::max(32U, bits);
         const auto t = integer(width);
@@ -1520,9 +1538,9 @@ private:
         std::optional<ValueId> shifted;
         const auto leading = clz(mag, &shifted);
         const auto top = shifted ? *shifted : shl(mag, leading);
-        const auto field = sub(n(f.bias + int(width) - 2), leading);
+        const auto field = sub(n(f.bias + int(width) - 2 + scale), leading);
         ValueId result;
-        if (bits - unsigned(signed_input) <= f.fraction + 1) {
+        if ((precision ? precision : bits) - unsigned(signed_input) <= f.fraction + 1) {
             const auto sig = width <= f.fraction + 1
                 ? align(work_, top, f.fraction + 1 - width)
                 : resize(work_, shr(top, n(width - 1 - f.fraction)));
@@ -1699,6 +1717,11 @@ private:
             (is_comparison(v.binary) || v.binary == Binary::Add || v.binary == Binary::Subtract ||
              v.binary == Binary::Multiply) && fast_routine())
             return shared_binary(v, *from);
+        if (v.kind == ValueKind::Binary && v.binary == Binary::Multiply && from->bits == 32 &&
+            options_.optimize_for == OptimizationGoal::Speed && resolved_bool(options_, "f.share-operations")) {
+            if (const auto scaled = scaled_integer(input, v.operands[1], *from)) return scaled;
+            if (const auto scaled = scaled_integer(v.operands[1], input, *from)) return scaled;
+        }
         const auto a = decode(input, *from);
         if (v.kind == ValueKind::Cast) {
             if (v.cast == Cast::FloatToSignedInteger || v.cast == Cast::FloatToUnsignedInteger)

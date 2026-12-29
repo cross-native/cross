@@ -12067,6 +12067,13 @@ std::size_t inline_float_instructions(const ManagedFunction& function, const hir
         return size;
     const auto width = type_bits(module, value.type);
     const auto word = target.integer_register_bits();
+    // For record arithmetic, a splice can supply the scalar operands
+    // directly from their producers and put results in the next call.
+    // The record boundary already pays for transferring these words.
+    // A group budget must cover any copies left after the splice.
+    const auto growth = options.inline_group_growth.value_or(options.inline_unit_growth.value_or(0));
+    if (growth && width <= word && record_value_type(module, function.result_type))
+        return 1;
     const auto words = (width + word - 1) / word;
     const auto traffic = 2 + 3 * words;
     return size > 5 * traffic ? traffic : size;

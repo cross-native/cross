@@ -6,6 +6,8 @@
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
 #include "middle/abi_value.hpp"
+#include "middle/mir_call_fields.hpp"
+#include "middle/mir_float_scale.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/subtarget.hpp"
@@ -21,6 +23,22 @@ namespace cross::mir {
 namespace {
 
 using Binary = BinaryOperation;
+
+bool integer_conversion(const ManagedValue& v) {
+    return v.kind == ValueKind::Cast &&
+        (v.cast == CastOperation::SignedIntegerToFloat || v.cast == CastOperation::UnsignedIntegerToFloat);
+}
+
+bool scaled_product(const ManagedFunction& function, const hir::Module& hir, const ManagedValue& v) {
+    if (v.kind != ValueKind::Binary || v.binary != Binary::Multiply) return false;
+    const auto scaled = [&](ValueId a, ValueId b) {
+        const auto& source = function.values[a.value];
+        if (!integer_conversion(source)) return false;
+        const auto bits = type_bits(hir, function.values[source.operands.front().value].type);
+        return integer_scale(bits, function.values[b.value]).has_value();
+    };
+    return scaled(v.operands[0], v.operands[1]) || scaled(v.operands[1], v.operands[0]);
+}
 
 struct Operation {
     ValueKind kind;
@@ -383,6 +401,11 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             }))
             (void)fold_constants(function, hir, options.floating_environment, cpu.nan_encoding());
         std::optional<std::size_t> processor;
+        std::optional<FieldRegisterRoom> room;
+        const auto free_words = [&](ValueId id) {
+            if (!room) room = field_register_room(function, hir, cpu, options);
+            return room->free.empty() ? ~0U : room->free[id.value][0];
+        };
         std::vector<std::uint64_t> visits;
         for (const auto& block : function.blocks) {
             DivisionResults results;
@@ -420,11 +443,21 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                     // that fraction. With a restricted operand bank the
                     // call also saves staging and spills inside the body.
                     const auto input = function.values[v.operands.front().value].type;
-                    const bool fast = (v.kind == ValueKind::Binary &&
+                    const bool single = type_bits(hir, v.type) == 32 && hir::is_floating(hir, v.type);
+                    // Preserve the cast for an exact scaled product. With a
+                    // narrow register bank prefer the larger bank of the
+                    // out-of-line routine. For general conversions share if
+                    // the live set leaves too few words to stage the work.
+                    const bool hot = frequency >= branch_certain / 2;
+                    if (hot && !limited && single &&
+                        ((integer_conversion(v) && type_bits(hir, input) <= 8) || scaled_product(function, hir, v)))
+                        continue;
+                    const bool crowded = hot && !limited && single && integer_conversion(v) && free_words(id) < traffic;
+                    const bool fast = crowded || (v.kind == ValueKind::Binary &&
                         (v.binary == Binary::Add || v.binary == Binary::Subtract || v.binary == Binary::Multiply ||
                          (is_comparison(v.binary) && words(input) > 1))) ||
                         (v.kind == ValueKind::Cast && hir::is_floating(hir, input) && hir::is_floating(hir, v.type));
-                    if (!limited && !fast && frequency >= branch_certain / 2 && cost <= 24 * traffic &&
+                    if (!limited && !fast && hot && cost <= 24 * traffic &&
                         (hir::is_floating(hir, v.type) ||
                          hir::is_floating(hir, input))) continue;
                 }

@@ -44,6 +44,9 @@ taken, expanded = build(*soft, "-Os", "-fno-share-operations")
 assert taken == 0 and size <= expanded, (taken, size, expanded)
 taken, fast = build(*soft, "-O2", "-fno-share-operations")
 assert taken < 40 and fast < 2 * expanded, (taken, fast, expanded)
+# With a speed budget the calls replace the record transfers.
+taken, total = build(*soft, "-O2")
+assert taken == 40, (taken, total)
 # Without a group budget every copy must still have a payer.
 for flags in (("-O1",), ("-O2", "-finline-unit-growth=0")):
     taken, total = build(*soft, *flags)

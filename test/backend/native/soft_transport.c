@@ -9,6 +9,8 @@ float cross_single(double, float);
 int cross_check(void);
 double cross_sum(double, double, double);
 float cross_product(float, float, float);
+float cross_scale(int);
+float cross_scale_signed(int);
 double cross_difference(double, double, double);
 int cross_order(double, double, int);
 double cross_quotient(double, double, double);
@@ -103,6 +105,13 @@ int run(void) {
     if (((Single){s}).u != 0x34800000) return 46;
     d = cross_local_quad(0x8000000000000001ULL, 11);
     if (((Double){d}).u != 0x4036000000000000ULL) return 47;
+    // Scale after an exact conversion. Preserve the sign of zero,
+    // ties of both parities, and the top bit of the integer product.
+    if (((Single){cross_scale(0)}).u != 0x80000000 ||
+        ((Single){cross_scale(3)}).u != 0xc0400002 ||
+        ((Single){cross_scale_signed(-5)}).u != 0x40a00001 ||
+        ((Single){cross_scale(255)}).u != 0xc37f0002 ||
+        ((Single){cross_scale_signed(-128)}).u != 0x43000001) return 48;
     return cross_check();
 }
 
