@@ -35,12 +35,13 @@ public:
     // The instructions of MIR value `value` are selected and marked.
     void after_value(mir::ValueId value);
     // Gives the states the machine registers of their MIR values, or their
-    // constants, once every block is selected.
-    using VectorParts = std::unordered_map<std::uint32_t, std::vector<machine::Register>>;
+    // constants, once every block is selected. `parts` lists the registers
+    // of a value that the selector itself divides, in memory order.
+    using Parts = std::function<std::vector<machine::Register>(mir::ValueId)>;
     void finish(const hir::Module& module, const TargetInfo& target,
                 const std::function<std::optional<machine::Register>(mir::ValueId)>& reg,
                 const std::function<std::optional<machine::Register>(unsigned, std::uint64_t)>& entry,
-                const VectorParts* vector_parts = nullptr);
+                const Parts& parts = {});
 
 private:
     // The value a variable holds; Unknown before a block is reached.

@@ -1569,6 +1569,33 @@ std::string DebugInfo::finish(std::string assembly) {
         bytes.push_back(static_cast<std::uint8_t>(dw::op_deref));
         return bytes;
     };
+    // Takes the pieces of `place` that nothing holds from `whole`.
+    const auto completed = [](const DebugLocation& place, const DebugLocation& whole) {
+        using Kind = DebugLocation::Kind;
+        if (place.kind != Kind::Composite || (whole.kind != Kind::Composite && whole.kind != Kind::Argument)) return place;
+        DebugLocation result{Kind::Composite};
+        std::uint64_t begin = 0;
+        for (const auto& piece : place.pieces) {
+            const auto end = begin + piece.bytes;
+            std::vector<DebugLocation> found;
+            std::uint64_t cursor = 0;
+            if (piece.kind == Kind::None && whole.kind == Kind::Argument) {
+                found.push_back({Kind::Argument, 0, whole.offset + static_cast<std::int64_t>(begin)});
+                found.back().bytes = piece.bytes;
+            } else if (piece.kind == Kind::None) {
+                for (const auto& part : whole.pieces) {
+                    if (cursor >= begin && cursor + part.bytes <= end) found.push_back(part);
+                    cursor += part.bytes;
+                }
+            }
+            cursor = 0;
+            for (const auto& part : found) cursor += part.bytes;
+            if (found.empty() || cursor != piece.bytes) result.pieces.push_back(piece);
+            else result.pieces.insert(result.pieces.end(), found.begin(), found.end());
+            begin = end;
+        }
+        return result;
+    };
     // A variable whose place changes has a list in .debug_loclists.
     std::vector<std::pair<std::string, std::vector<std::pair<Range, std::vector<std::uint8_t>>>>>
         location_lists;
@@ -1585,7 +1612,9 @@ std::string DebugInfo::finish(std::string assembly) {
         const bool in_result = mir::built_in_result(body, declared) && !function.homes.contains(declared.slot->value);
         if (found != function.placements.end()) for (const auto& placement : found->second) {
             auto bytes = in_result ? pointee_bytes(function, placement.location)
-                                   : location_bytes(location_bytes, function, placement.location, size);
+                                   : location_bytes(location_bytes, function,
+                                                    fallback ? completed(placement.location, *fallback)
+                                                             : placement.location, size);
             if (bytes.empty()) continue;
             if (!scope) {
                 entries.emplace_back(placement.range, std::move(bytes));

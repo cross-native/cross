@@ -189,7 +189,7 @@ void DebugBindingSelection::finish(
     const hir::Module& module, const TargetInfo& target,
     const std::function<std::optional<machine::Register>(mir::ValueId)>& reg,
     const std::function<std::optional<machine::Register>(unsigned, std::uint64_t)>& entry,
-    const VectorParts* vector_parts) {
+    const Parts& parts) {
     if (!active_) return;
     // What holds each bound MIR value in the machine code.
     std::unordered_map<std::uint64_t, std::optional<machine::DebugValue>> holders;
@@ -268,14 +268,10 @@ void DebugBindingSelection::finish(
                 }
             }
             if (state[variable].kind != Held::Kind::Value) continue;
-            // A selector may itself keep a vector in registers, including
-            // a partial last register. Use the same byte ranges as MIR.
-            if (vector_parts && !vector_parts->empty()) {
-                const auto id = state[variable].value.value;
-                const auto at = vector_parts->find(id);
-                if (at != vector_parts->end() && !at->second.empty() &&
-                    source_.values[id].type == declared.type) {
-                    const auto& regs = at->second;
+            // A selector may itself keep a value in several registers,
+            // including a partial last register. Use the same byte ranges as MIR.
+            if (parts && source_.values[state[variable].value.value].type == declared.type) {
+                if (const auto regs = parts(state[variable].value); !regs.empty()) {
                     if (regs.size() == 1) {
                         machine::DebugValue binding;
                         binding.variable = variable;
