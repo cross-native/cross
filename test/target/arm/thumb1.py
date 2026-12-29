@@ -147,7 +147,12 @@ for level in ("-O0", "-O2", "-Os"):
         assert text.split("product:")[1].split(".size")[0].count("muls") == 5
     check(source / "m_dispatch.x", level)
     if level in ("-O2", "-Os"):
-        check(source / "m_float.x", level)
+        floats = check(source / "m_float.x", level)
+        if level == "-Os":
+            assert "__cross_pack_f64:" in floats
+            sub = floats.split("__cross_sub_f64:")[1].split(".size")[0]
+            assert "__cross_add_f64" in sub
+            assert code_lines(floats.encode()) == code_lines(check(source / "m_float.x", level, "-g").encode())
 
 products = check(source / "long_products.x", "-O2")
 # Two products for the low word including carry, one for the high word.

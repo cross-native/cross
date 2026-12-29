@@ -4,6 +4,7 @@
 #include "middle/mir_transform.hpp"
 #include "middle/mir_share.hpp"
 #include "middle/mir_float_scale.hpp"
+#include "middle/mir_shared_float.hpp"
 
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
@@ -14,6 +15,14 @@
 #include <cstdlib>
 
 namespace cross::mir {
+// When a high product must itself be built from halfwords and
+// normalization needs a search, prefer short, low-pressure sequences.
+bool prefer_small_arithmetic(const Subtarget& cpu) {
+    return cpu.selected_integer_bits() == 32 &&
+           !cpu.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32) &&
+           !cpu.integer_operation_cost(CostedIntegerOperation::MultiplyHigh, {32, false, {}, true});
+}
+
 namespace {
 
 using Binary = BinaryOperation;
@@ -61,14 +70,6 @@ floating::Format ieee_format(Format f) {
     return f.bits == 32 ? floating::Format::Binary32 :
            f.bits == 64 ? floating::Format::Binary64 :
            f.bits == 80 ? floating::Format::Extended80 : floating::Format::Binary128;
-}
-
-// When a high product must itself be built from halfwords and
-// normalization needs a search, prefer short, low-pressure sequences.
-bool halfword_arithmetic(const Subtarget& cpu) {
-    return cpu.selected_integer_bits() == 32 &&
-           !cpu.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32) &&
-           !cpu.integer_operation_cost(CostedIntegerOperation::MultiplyHigh, {32, false, {}, true});
 }
 
 // Use the format's storage width for significands, u32 for exponents,
@@ -162,7 +163,36 @@ public:
         return changed;
     }
 
+    // Build the common tail before expanding its callers. The integer
+    // signature transports the significand (three extra bits) and exponent.
+    void rounding_body(Format f) {
+        location_ = function_.location;
+        enter(function_.entry);
+        work_ = storage(f);
+        const auto result = pack(function_.parameters[0], function_.parameters[1], f, 3);
+        function_.blocks[block_.value].terminator = {
+            TerminatorKind::Return, location_, result, {}, effect_, {}};
+    }
+
+    void share_with(std::optional<hir::FunctionId> addition, std::optional<hir::FunctionId> rounding,
+                    Diagnostics& diagnostics) {
+        addition_ = addition;
+        rounding_ = rounding;
+        run(false, diagnostics);
+        chain_effects(function_);
+    }
+
 private:
+    ValueId call(hir::FunctionId id, ValueId a, ValueId b) {
+        ManagedValue v;
+        v.kind = ValueKind::Call;
+        v.callee = id;
+        v.type = module_.function(id).result_type;
+        v.operands = {a, b};
+        for (auto arg : v.operands) v.call_arguments.push_back({arg, {}, type(arg), false});
+        return emit(std::move(v));
+    }
+
     hir::TypeId type(ValueId id) const { return function_.values[id.value].type; }
 
     bool needs_expansion(const ManagedValue& v) const { return expands(function_, module_, mode_, v); }
@@ -616,6 +646,10 @@ private:
     }
 
     ValueId pack(ValueId sig, ValueId field, Format f, unsigned drop = 2) {
+        if (rounding_) {
+            if (drop == 2) sig = shl(sig, n(1));
+            return call(*rounding_, sig, field);
+        }
         // One unsigned test covers both ends of the exponent range.
         const auto outside = op(Binary::UnsignedGreaterEqual, field, n(2 * f.bias));
         const auto adjusted = uncommon_normal(outside, {sig, field}, [&] {
@@ -1067,12 +1101,18 @@ private:
         enter(finish);
         const auto value = phi(work_, {{plus, kept}, {loop, sig}});
         const auto field = phi(count_, {{plus, raised}, {loop, exp}});
-        auto mag = round(value, field, f, 3);
-        if (!options_.finite_math_only) {
-            const auto overflow = lt(n(2 * f.bias - 1), field);
-            mag = choose(overflow, c(f.infinity()), mag);
+        ValueId mag;
+        if (rounding_) {
+            mag = pack(value, field, f, 3);
+        } else {
+            mag = round(value, field, f, 3);
+            if (!options_.finite_math_only) {
+                const auto overflow = lt(n(2 * f.bias - 1), field);
+                mag = choose(overflow, c(f.infinity()), mag);
+            }
+            mag = flush(mag, f);
         }
-        const auto rounded = bor(sign, flush(mag, f));
+        const auto rounded = bor(sign, mag);
         branch({}, {done});
         enter(done);
         return phi(work_, {{ordered, dominant}, {subtract, zero}, {finish, rounded}});
@@ -1199,6 +1239,18 @@ private:
     }
 
     ValueId arithmetic(const ManagedValue& v, const Number& a, const Number& b, Format f) {
+        if (addition_ && v.binary == Binary::Subtract) {
+            // NaN propagation observes the original sign and payload.
+            const auto sign = c(f.sign());
+            auto mask = sign;
+            if (!options_.finite_math_only && !default_only(f)) {
+                const auto nan = is_nan(b);
+                mask = choose(nan, c(0), sign);
+            }
+            const auto changed = op(Binary::BitXor, b.raw, mask);
+            const auto rhs = cast(Cast::Reinterpret, v.type, changed);
+            return cast(Cast::Reinterpret, work_, call(*addition_, v.operands[0], rhs));
+        }
         const auto operation = v.binary;
         const bool multiply = operation == Binary::Multiply;
         const bool divide = operation == Binary::SignedDivide || operation == Binary::UnsignedDivide;
@@ -1838,6 +1890,25 @@ private:
         const auto tail = fraction(a.raw, f.fraction);
         const auto significand = bor(tail, bit_at(f.fraction));
         const auto aligned = align(t, significand, width - 1 - f.fraction);
+        if (halfwords_ && f.bits == 32 && bits == 64) {
+            const auto head = block_, shift = new_block(), done = new_block();
+            const auto zero = literal(t, 0);
+            branch(lt(field, n(f.bias)), {done, shift});
+            enter(shift);
+            const auto part = shr(aligned, sub(n(int(width) + f.bias - 1), field));
+            if (!signed_result) {
+                branch({}, {done});
+                enter(done);
+                return resize(to, phi(t, {{head, zero}, {shift, part}}));
+            }
+            const auto negate = new_block();
+            branch(eq(a.sign, c(0)), {done, negate});
+            enter(negate);
+            const auto negative = sub(zero, part);
+            branch({}, {done});
+            enter(done);
+            return resize(to, phi(t, {{head, zero}, {shift, part}, {negate, negative}}));
+        }
         const auto shifted = shr(aligned, sub(n(int(width) + f.bias - 1), field));
         const auto below_one = lt(field, n(f.bias));
         const auto zero = literal(t, 0);
@@ -1902,9 +1973,53 @@ private:
         return phi(dest, {{head, normal}, {from_zero, zero}, {last, special}});
     }
 
+    // Widen a single word exactly. The low 3 bits go to the bottom
+    // limb, the sign and the adjustment of the bias stay in the top
+    // limb. For a subnormal move the hidden bit up one step at a time.
+    ValueId widen_single(const Number& a, Format to) {
+        const auto from = a.format;
+        const auto step = n(1U << (to.fraction - 32));
+        const auto prefix = bor(a.sign, n(unsigned(to.bias - from.bias) << (to.fraction - 32)));
+        const auto zero = c(0);
+        const auto regular = block_;
+        const auto loop = new_block(), lift = new_block(), done = new_block();
+        const auto special = new_block();
+        const auto inf = c(from.infinity());
+        const auto predecessor = sub(a.magnitude, c(1));
+        const auto finite = lt(predecessor, sub(inf, c(1)));
+        branch(finite, {loop, special});
+        enter(special);
+        const auto is_zero = eq(a.magnitude, zero);
+        const auto high = choose(is_zero, a.sign, bor(a.sign, n(0x7ff00000)));
+        const auto nan = floating::nan(ieee_format(to), encoding_).bits;
+        const auto payload = lt(inf, a.magnitude);
+        const auto selected = choose(payload, n(static_cast<unsigned>(nan.low >> 32)), high);
+        branch({}, {done});
+
+        enter(loop);
+        const auto value = phi(count_, {{regular, a.magnitude}});
+        const auto bias = phi(count_, {{regular, prefix}});
+        branch(unlikely(lt(value, bit_at(from.fraction))), {lift, done});
+        enter(lift);
+        const auto next = shl(value, n(1));
+        const auto reduced = sub(bias, step);
+        function_.values[value.value].incoming.push_back({lift, next});
+        function_.values[bias.value].incoming.push_back({lift, reduced});
+        branch({}, {loop});
+
+        enter(done);
+        const auto bits = phi(count_, {{special, zero}, {loop, value}});
+        const auto head = phi(count_, {{special, selected}, {loop, bias}});
+        const auto upper = add(head, shr(bits, n(3)));
+        const auto top = align(word_, upper, 32);
+        return bor(top, resize(word_, shl(bits, n(29))));
+    }
+
     ValueId convert(const Number& a, Format to) {
         const auto from = a.format;
         if (from.bits == to.bits) return encode(a.raw, to);
+        if (halfwords_ && from.bits == 32 && to.bits == 64 && default_only(to))
+            return widen_single(a, to);
         const auto negative = ne(a.sign, c(0));
         const auto nan_input = is_nan(a);
         const auto infinite = is_inf(a);
@@ -2015,10 +2130,11 @@ private:
     const hir::Module& module_;
     SoftwareFloatExpansion mode_;
     const Subtarget& subtarget_;
-    const bool halfwords_{halfword_arithmetic(subtarget_)};
+    const bool halfwords_{prefer_small_arithmetic(subtarget_)};
     const CompilerOptions& options_;
     const floating::Environment& environment_;
     floating::NanEncoding encoding_;
+    std::optional<hir::FunctionId> addition_, rounding_;
     std::vector<Facts> facts_;
     hir::TypeId wide_, word_, count_, bool_, work_;
     SourceLocation location_;
@@ -2028,6 +2144,23 @@ private:
 };
 
 } // namespace
+
+void combine_arithmetic(ManagedModule& module, const hir::Module& hir, const SharedArithmetic& group,
+                        const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
+    const auto mode = cpu.target().software_float_expansion(cpu, true);
+    const auto expand = [&](std::size_t index) {
+        return Expansion(module.functions[index], hir, mode, cpu, options);
+    };
+    if (group.add && group.subtract)
+        expand(*group.subtract).share_with(module.functions[*group.add].source, {}, diagnostics);
+    if (group.pack) {
+        const auto f = *format(hir, module.functions[*group.multiply].result_type);
+        expand(*group.pack).rounding_body(f);
+        const auto pack = module.functions[*group.pack].source;
+        for (const auto index : {group.multiply, group.divide, group.add ? group.add : group.subtract})
+            if (index) expand(*index).share_with({}, pack, diagnostics);
+    }
+}
 
 std::size_t software_float_instructions(const ManagedFunction& function, const hir::Module& module,
                                         const Subtarget& subtarget, const ManagedValue& v) {
@@ -2043,7 +2176,7 @@ std::size_t software_float_instructions(const ManagedFunction& function, const h
         const auto bits = std::max(from ? from->bits : 0U, to ? to->bits : 0U);
         return bits <= 32 ? single : bits <= 64 ? twice : subtarget.selected_integer_bits() == 64 ? quad : 3 * quad;
     };
-    if (v.kind == ValueKind::Binary && halfword_arithmetic(subtarget)) {
+    if (v.kind == ValueKind::Binary && prefer_small_arithmetic(subtarget)) {
         switch (v.binary) {
         case Binary::Add: case Binary::Subtract: return pick(190, 345, 270);
         case Binary::Multiply: return pick(235, 490, 290);

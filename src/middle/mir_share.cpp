@@ -8,6 +8,7 @@
 #include "middle/abi_value.hpp"
 #include "middle/mir_call_fields.hpp"
 #include "middle/mir_float_scale.hpp"
+#include "middle/mir_shared_float.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/subtarget.hpp"
@@ -249,7 +250,8 @@ struct Divmod {
 
 hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
-                             const GroupSections* group, const Subtarget* processor, bool remainder_slot) {
+                             const GroupSections* group, const Subtarget* processor, bool remainder_slot,
+                             std::optional<hir::TypeId> pack = {}) {
     const auto& caller = module.functions[site.function];
     const auto& owner = hir.function(caller.source);
     const auto& original = caller.values[site.value.value];
@@ -264,7 +266,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         if (f.unit_index == owner.unit_index)
             entity.unit_ordinal = std::max(entity.unit_ordinal, f.unit_ordinal + 1);
     const auto input = caller.values[original.operands.front().value].type;
-    std::string stem = "__cross_" + (site.other ? "divmod" : name(original)) + "_" + type_name(hir, input);
+    std::string stem = "__cross_" + (pack ? "pack" : site.other ? "divmod" : name(original)) + "_" + type_name(hir, input);
     if (input != original.type) stem += "_" + type_name(hir, original.type);
     for (auto& ch : stem)
         if (!(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9')) ch = '_';
@@ -278,7 +280,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
     entity.linkage = Linkage::Static;
     entity.abi = hir.default_abi;
     entity.abi_contract = hir::AbiContract::Dynamic;
-    entity.result_type = original.type;
+    entity.result_type = pack.value_or(original.type);
     entity.ownership = hir::BodyOwnership::ManagedMir;
     entity.minimum_alignment = 4;
     entity.effects.emplace();
@@ -290,7 +292,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
     body.location = original.location;
     body.interface_registers = caller.interface_registers;
     body.entry = {0};
-    body.result_type = original.type;
+    body.result_type = entity.result_type;
     auto& entry = body.effects.emplace_back();
     entry.id = {0};
     entry.location = original.location;
@@ -312,36 +314,41 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         body.parameters.push_back(arg.id);
         block.values.push_back(arg.id);
     };
-    for (const auto operand : original.operands) parameter_value(caller.values[operand.value].type);
-    if (remainder_slot) parameter_value(hir.pointer_to(original.type));
-    Divmod builder{body, hir, block.values, original.location};
-    ManagedValue operation = original;
-    operation.inline_site.reset();
-    operation.operands = body.parameters;
-    if (remainder_slot) operation.operands.pop_back();
-    const bool sign = original.binary == Binary::SignedDivide || original.binary == Binary::SignedRemainder;
-    if (site.other) operation.binary = sign ? Binary::SignedDivide : Binary::UnsignedDivide;
-    auto result = builder.append(std::move(operation));
-    if (site.other) {
-        const auto rem = sign ? Binary::SignedRemainder : Binary::UnsignedRemainder;
-        const auto rest = builder.binary(rem, body.parameters[0], body.parameters[1]);
-        if (!remainder_slot) {
-            result = builder.pack(result, rest);
-            entity.result_type = body.result_type = *hir.builtin(BuiltinType::U128);
-        } else {
-            ManagedValue store;
-            store.kind = ValueKind::PointerStore;
-            store.type = *hir.builtin(BuiltinType::Void);
-            store.operands = {body.parameters.back(), rest};
-            builder.append(std::move(store));
-            entity.effects->writes.arguments = true;
+    if (pack) {
+        parameter_value(*pack);
+        parameter_value(*hir.builtin(BuiltinType::U32));
+    } else {
+        for (const auto operand : original.operands) parameter_value(caller.values[operand.value].type);
+        if (remainder_slot) parameter_value(hir.pointer_to(original.type));
+        Divmod builder{body, hir, block.values, original.location};
+        ManagedValue operation = original;
+        operation.inline_site.reset();
+        operation.operands = body.parameters;
+        if (remainder_slot) operation.operands.pop_back();
+        const bool sign = original.binary == Binary::SignedDivide || original.binary == Binary::SignedRemainder;
+        if (site.other) operation.binary = sign ? Binary::SignedDivide : Binary::UnsignedDivide;
+        auto result = builder.append(std::move(operation));
+        if (site.other) {
+            const auto rem = sign ? Binary::SignedRemainder : Binary::UnsignedRemainder;
+            const auto rest = builder.binary(rem, body.parameters[0], body.parameters[1]);
+            if (!remainder_slot) {
+                result = builder.pack(result, rest);
+                entity.result_type = body.result_type = *hir.builtin(BuiltinType::U128);
+            } else {
+                ManagedValue store;
+                store.kind = ValueKind::PointerStore;
+                store.type = *hir.builtin(BuiltinType::Void);
+                store.operands = {body.parameters.back(), rest};
+                builder.append(std::move(store));
+                entity.effects->writes.arguments = true;
+            }
         }
+        block.terminator.kind = TerminatorKind::Return;
+        block.terminator.location = original.location;
+        block.terminator.value = result;
+        block.terminator.effect = entry.id;
+        if (site.other) chain_effects(body);
     }
-    block.terminator.kind = TerminatorKind::Return;
-    block.terminator.location = original.location;
-    block.terminator.value = result;
-    block.terminator.effect = entry.id;
-    if (site.other) chain_effects(body);
     hir.functions.push_back(std::move(entity));
     module.definitions.insert(id.value);
     module.functions.push_back(std::move(body));
@@ -479,6 +486,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
     for (const auto& o : hir.objects) symbols.insert(o.link_symbol);
     for (const auto& label : hir.labels) symbols.insert(label.link_symbol);
     std::vector<bool> changed(module.functions.size());
+    std::map<std::pair<std::size_t, std::uint32_t>, SharedArithmetic> arithmetic;
     for (const auto& [op, sites] : uses) {
         if (sites.size() < 2) continue;
         // A private interface may fall back to the compilation ABI. Local
@@ -514,6 +522,29 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         const auto callee = make_routine(module, hir, sites.front(), symbols, section,
                                          options.group_sections.get(), processor == &target ? nullptr : processor,
                                          remainder_slot);
+        if ((options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize) &&
+            op.kind == ValueKind::Binary && hir::is_floating(hir, {op.result}) &&
+            type_bits(hir, {op.result}) <= 64 && prefer_small_arithmetic(*processor)) {
+            auto& group = arithmetic[{op.processor, op.result}];
+            const auto index = module.functions.size() - 1;
+            switch (op.binary) {
+            case Binary::Add: group.add = index; break;
+            case Binary::Subtract: group.subtract = index; break;
+            case Binary::Multiply: group.multiply = index; break;
+            case Binary::SignedDivide: case Binary::UnsignedDivide: group.divide = index; break;
+            default: break;
+            }
+        }
+        if (options.optimize_for == OptimizationGoal::MinimumSize && op.kind == ValueKind::Cast &&
+            (op.cast == CastOperation::FloatExtend || op.cast == CastOperation::FloatTruncate) &&
+            prefer_small_arithmetic(*processor)) {
+            const auto single = hir.builtin(BuiltinType::F32)->value;
+            const auto twice = hir.builtin(BuiltinType::F64)->value;
+            if (op.result == twice && op.arguments.front() == single)
+                arithmetic[{op.processor, single}].widen = callee;
+            if (op.result == single && op.arguments.front() == twice)
+                arithmetic[{op.processor, single}].narrow = callee;
+        }
         for (const auto site : sites) {
             auto& function = module.functions[site.function];
             auto& v = function.values[site.value.value];
@@ -535,6 +566,54 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             }
             changed[site.function] = true;
         }
+    }
+    for (auto& [key, group] : arithmetic) {
+        const auto* cpu = processors[key.first];
+        // A binary32 quotient needs no second division loop if both
+        // conversions and the binary64 division are present. Reserve
+        // the extra calls for minimum size and canonical NaNs.
+        if (group.divide && group.widen && group.narrow) {
+            const auto wide = arithmetic.find({key.first, hir.builtin(BuiltinType::F64)->value});
+            const auto policy = cpu->nan_encoding().propagation;
+            if (wide != arithmetic.end() && wide->second.divide &&
+                policy[static_cast<unsigned>(floating::Format::Binary32)] == floating::NanPropagation::Default &&
+                policy[static_cast<unsigned>(floating::Format::Binary64)] == floating::NanPropagation::Default) {
+                // Binary32 significands have at most 24 bits. A quotient
+                // off a rounding midpoint differs by at least one unit in
+                // a product with at most 49 bits, so 53 bits suffice.
+                auto& routine = module.functions[*group.divide];
+                auto& entry = routine.blocks.front();
+                entry.values.pop_back();
+                routine.values.pop_back();
+                Divmod builder{routine, hir, entry.values, routine.location};
+                const auto call = [&](hir::FunctionId id, std::initializer_list<ValueId> args) {
+                    ManagedValue node;
+                    node.kind = ValueKind::Call;
+                    node.callee = id;
+                    node.type = hir.function(id).result_type;
+                    for (const auto arg : args) {
+                        node.operands.push_back(arg);
+                        node.call_arguments.push_back({arg, {}, routine.values[arg.value].type, false});
+                    }
+                    return builder.append(std::move(node));
+                };
+                const auto x = call(*group.widen, {routine.parameters[0]});
+                const auto y = call(*group.widen, {routine.parameters[1]});
+                const auto q = call(module.functions[*wide->second.divide].source, {x, y});
+                entry.terminator.value = call(*group.narrow, {q});
+                chain_effects(routine);
+                group.divide.reset();
+            }
+        }
+        if (group.multiply && group.divide) {
+            const auto& product = module.functions[*group.multiply];
+            const auto input = product.blocks.front().values.back();
+            const auto type = type_bits(hir, product.result_type) == 32 ? BuiltinType::U32 : BuiltinType::U64;
+            group.pack = module.functions.size();
+            make_routine(module, hir, {*group.multiply, input}, symbols, section, options.group_sections.get(),
+                         cpu == &target ? nullptr : cpu, false, *hir.builtin(type));
+        }
+        combine_arithmetic(module, hir, group, *cpu, options, diagnostics);
     }
     hir.index_names();
     for (std::size_t i = 0; i < changed.size(); ++i)

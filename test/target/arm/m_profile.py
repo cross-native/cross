@@ -170,3 +170,18 @@ for triple in (m0, m3, m4f):
         assert text.count("cmp") <= 7
     else:
         assert "tbb" in text or "tbh" in text
+
+# At minimum size an existing binary64 quotient and both conversions
+# suffice for a single-precision quotient, even at the subnormal limit.
+pair = """
+global f32 divide(f32 a, f32 b) { return a / b; }
+global f64 divide64(f64 a, f64 b) { return a / b; }
+global f32 narrow(f64 a) { return (f32)a; }
+global f64 widen(f32 a) { return (f64)a; }
+"""
+both = pair + pair.replace("divide", "other").replace("narrow", "down").replace("widen", "up")
+text = code(m0, both, "-Oz")
+part = text.split("__cross_div_f32:")[1].split(".size")[0]
+assert "__cross_div_f64" in part and "__cross_convert_f64_f32" in part
+single = code(m0, pair.split("global f64")[0], "-Oz")
+assert "__cross_div_f64" not in single and "__cross_convert" not in single

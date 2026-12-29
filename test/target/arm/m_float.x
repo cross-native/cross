@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+union single { f32 value; u32 bits; };
 union word { f64 value; u64 bits; };
 
 static f64 number(u64 bits) {
@@ -23,6 +24,17 @@ static u64 bits(f64 value) {
 [[noinline]] global i32 truncate(f64 a) { return (i32)a; }
 [[noinline]] global f64 convert(i32 a) { return (f64)a; }
 
+// Second sites put all four operations in private routines at -Os.
+global f64 more(f64 a, f64 b) { return (a + b) * (a - b) / b; }
+
+[[noinline]] global u64 widen(u32 bits32) {
+    union single x;
+    x.bits = bits32;
+    return bits((f64)x.value);
+}
+
+[[noinline]] global i64 whole(f32 a) { return (i64)a; }
+
 global i32 test_main() {
     // A tie, then a sticky bit in the bottom word. Shift across 32 and 64.
     if (sum(0x3ff0000000000000u64, 0x3ca0000000000000u64) != 0x3ff0000000000000u64) return 1;
@@ -35,5 +47,9 @@ global i32 test_main() {
     if (quotient(0x3ff0000000000000u64, 0x4008000000000000u64) != 0x3fd5555555555555u64) return 8;
     if (scale(0xffffffffffffffffu64, 65535) != 0xffffffffffff0001u64) return 9;
     if (truncate(convert(-2147483647) - 0.75f64) != -2147483647) return 10;
+    if (widen(1) != 0x36a0000000000000u64) return 11;
+    if (widen(0x80000000u32) != 0x8000000000000000u64) return 12;
+    if (widen(0x7f800000u32) != 0x7ff0000000000000u64) return 13;
+    if (whole(-4294967296.0f32) != -4294967296i64 || whole(-0.75f32) != 0) return 14;
     return 0;
 }
