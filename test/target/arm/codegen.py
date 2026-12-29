@@ -39,6 +39,16 @@ def check(target, cpu, path, level, extra=()):
         assert (work / "debug.bin").read_bytes() == (work / "plain.bin").read_bytes()
 
 
+def inner_loops(body):
+    """The text from each label to a branch back to it, without loops that contain others."""
+    rows = body.splitlines()
+    at = {row[:-1]: n for n, row in enumerate(rows) if row.endswith(":")}
+    ends = [(at.get(row.split()[-1], n), n) for n, row in enumerate(rows) if row.startswith("\tb")]
+    spans = [(a, b) for a, b in ends if a < b]
+    return ["\n".join(rows[a:b + 1]) for a, b in spans
+            if not any((c, d) != (a, b) and a <= c and d <= b for c, d in spans)]
+
+
 # A discarded shift from a guarded conversion may see a constant count
 # outside the immediate range, before simplification removes that path.
 guarded_shift = work / "guarded_shift.x"
@@ -162,6 +172,11 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             assert "\tldmib " in body_of("adjacent") and body_of("adjacent").count("\tldr ") == 1
             assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
             assert level != "-O2" or body_of("halves").count("],#2") == 2
+            check(target, cpu, source / "decoder_loops.x", level, ("-fno-unroll-loops",))
+            if level == "-O2":
+                text = (work / "plain.s").read_text()
+                loops = [loop for loop in inner_loops(body_of("convert")) if "\tstrb " in loop]
+                assert len(loops) == 12 and not any("[r13" in loop for loop in loops), loops
             check(target, cpu, source / "countdown.x", level, ("-fno-unroll-loops",))
             text = (work / "plain.s").read_text()
             if level == "-O2":

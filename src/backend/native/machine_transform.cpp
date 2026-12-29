@@ -1514,6 +1514,13 @@ bool sink_steps(machine::Function& function, const MachineInstructionPredicate& 
     return changed;
 }
 
+bool outruns_inner_loops(std::span<const unsigned> depths, std::span<const std::uint64_t> frequencies,
+                         std::size_t dispatch) {
+    for (std::size_t block = 0; block < depths.size(); ++block)
+        if (depths[block] > depths[dispatch] && 2 * frequencies[block] > frequencies[dispatch]) return false;
+    return true;
+}
+
 std::vector<std::optional<std::uint32_t>>
 innermost_loop_headers(const machine::Function& function) {
     const auto count = function.blocks.size();

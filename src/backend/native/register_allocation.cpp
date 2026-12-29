@@ -256,12 +256,21 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         result.reservations[id].insert(unit);
         result.values[id].forbidden.insert(unit);
     };
+    std::vector<unsigned> depths;
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
         // The arms of a dispatch are mutually exclusive. Dividing a
         // common input's price by its full length counts all those arms.
-        if (!frequencies.empty() && multiway_dispatch(block))
-            result.live.blocks[b].out.each([&](std::size_t id) { result.values[id].dispatch_priority = true; });
+        // Hot loops in the arms still come first.
+        if (!frequencies.empty() && multiway_dispatch(block)) {
+            if (depths.empty()) depths = loop_depths(function);
+            if (outruns_inner_loops(depths, frequencies, b))
+                result.live.blocks[b].out.each([&](std::size_t id) {
+                    auto& value = result.values[id];
+                    if (policy.prioritize_spill_cost) value.dispatch_priority = true;
+                    else value.arms = std::max(value.arms, block.successors.size());
+                });
+        }
         // A shared dispatch can use the same base on every iteration.
         // Density divides its one use by live points in all the arms.
         // Prefer it to shorter ranges if the load feeds the branch and
@@ -2399,8 +2408,8 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         // state is expensive to spill even when its lifetime is long.
         if (policy.prioritize_spill_cost && x.spill_cost != y.spill_cost)
             return x.spill_cost > y.spill_cost;
-        const auto wx = static_cast<long double>(x.weight) / static_cast<long double>(x.length + 1);
-        const auto wy = static_cast<long double>(y.weight) / static_cast<long double>(y.length + 1);
+        const auto wx = static_cast<long double>(x.weight) / static_cast<long double>(x.length / x.arms + 1);
+        const auto wy = static_cast<long double>(y.weight) / static_cast<long double>(y.length / y.arms + 1);
         return wx != wy ? wx > wy : x.neighbors.size() > y.neighbors.size();
     });
     DenseSet saves(file.units.size());

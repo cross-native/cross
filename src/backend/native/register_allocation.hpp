@@ -137,6 +137,8 @@ struct AllocationValue {
     // target's weighted frame accesses; zero when the target does not say.
     std::uint64_t split_weight{}, spill_cost{};
     std::size_t length{}, uses{};
+    // How many arms of a dispatch share the length. Each pass takes one.
+    std::size_t arms{1};
     bool active{}, unspillable{}, rematerializable{}, dispatch_priority{};
     // Cost of going to the home, in the units save_cost uses.
     std::optional<std::uint64_t> fresh_save_budget;

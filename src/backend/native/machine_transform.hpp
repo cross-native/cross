@@ -253,6 +253,12 @@ loop_depths(const machine::Function& function);
 bool sink_steps(machine::Function& function, const MachineInstructionPredicate& is_phi,
                 const MachineInstructionPredicate& is_step);
 
+// Whether a dispatch, some block with many successors, runs at least twice as
+// often as any loop in its arms. Its state is then what the function reads
+// most, as in an interpreter.
+[[nodiscard]] bool outruns_inner_loops(std::span<const unsigned> depths, std::span<const std::uint64_t> frequencies,
+                                       std::size_t dispatch);
+
 // The header of the innermost natural loop that contains each block, by
 // block id; none for a block outside loops.
 [[nodiscard]] std::vector<std::optional<std::uint32_t>>

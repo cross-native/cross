@@ -1084,17 +1084,24 @@ bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
     return false;
 }
 
+// An interpreter whose handlers call.
 bool calling_dispatch(const machine::Function& f) {
     if (f.jump_tables.empty()) return false;
     native::DenseSet handlers(f.blocks.size());
     for (const auto& table : f.jump_tables)
         for (auto id : table.entries) handlers.insert(id.value);
-    for (const auto& block : f.blocks) {
-        if (!handlers.contains(block.id.value)) continue;
-        for (const auto& i : block.instructions)
-            if (i.kind == InstructionKind::Call && !i.must_tail && !i.tail_transfer) return true;
-    }
-    return false;
+    const auto calls = [&](const machine::Block& block) {
+        return handlers.contains(block.id.value) && std::ranges::any_of(block.instructions, [](const auto& i) {
+            return i.kind == InstructionKind::Call && !i.must_tail && !i.tail_transfer;
+        });
+    };
+    if (std::ranges::none_of(f.blocks, calls)) return false;
+    const auto runs = native::estimated_block_frequencies(f, 1024);
+    std::optional<std::size_t> hottest;
+    for (const auto& block : f.blocks)
+        if (!block.instructions.empty() && block.instructions.back().kind == InstructionKind::IndirectBranch &&
+            (!hottest || runs[block.id.value] > runs[*hottest])) hottest = block.id.value;
+    return hottest && native::outruns_inner_loops(native::loop_depths(f), runs, *hottest);
 }
 
 // Count extra halfwords over BX LR. A POP into PC includes the return.
