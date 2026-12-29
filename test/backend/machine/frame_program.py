@@ -35,7 +35,7 @@ def main():
     for required in ("x86.frame.jump", "x86.frame.push", "unwind(cfa"):
         if required not in machine:
             raise RuntimeError(f"expected selected frame operation {required}")
-    if any(op in machine for op in ("x86.stack.allocate", "x86.stack.restore", "x86.call.finish")):
+    if any(op in machine for op in ("x86.stack.allocate", "x86.stack.restore")):
         raise RuntimeError("unexpanded stack operation in final Machine IR")
     subprocess.run(
         [args.cxx, "-std=c++20", "-O2", "-rdynamic",

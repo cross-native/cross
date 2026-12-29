@@ -28,13 +28,11 @@ if(NOT selected MATCHES "copy uses\\(\\$${first_gpr}:i64\\)" OR
     message(FATAL_ERROR "Expected entry loads, fixed entry reads and call result captures\n${selected}")
 endif()
 
-string(FIND "${selected}" "x86.call.prepare" prepare)
 string(FIND "${selected}" "x86.outgoing.store" store)
 string(FIND "${selected}" "$${first_gpr}:i64 = copy" copy)
 string(FIND "${selected}" "$rax:i64 = call @host_integer, $${first_gpr}:i64" call)
-if(prepare LESS 0 OR NOT prepare LESS store OR NOT store LESS copy OR
-   NOT copy LESS call)
-    message(FATAL_ERROR "Expected call-frame setup, outgoing stores, fixed copies and call uses in order
+if(store LESS 0 OR NOT store LESS copy OR NOT copy LESS call)
+    message(FATAL_ERROR "Expected outgoing stores, fixed copies and call uses in order
 ${selected}")
 endif()
 

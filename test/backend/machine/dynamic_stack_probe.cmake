@@ -22,13 +22,14 @@ if(NOT status EQUAL 0)
 endif()
 
 file(READ "${OUTPUT}.s" assembly)
-if(NOT assembly MATCHES "call\\.probe" OR
+# The outgoing area is part of the fixed frame, whose prologue probes it.
+if(NOT assembly MATCHES "frame\\.probe" OR
    NOT assembly MATCHES "leaq[\t ]+-4096\\(%rsp\\),[\t ]+%r10" OR
    NOT assembly MATCHES "testb[\t ]+\\$0,[\t ]+\\(%rsp\\)" OR
-   NOT assembly MATCHES "movq[\t ]+%rsp,[\t ]+-[0-9]+\\(%rbp\\)" OR
-   NOT assembly MATCHES "movq[\t ]+-[0-9]+\\(%rbp\\),[\t ]+%rsp" OR
+   NOT assembly MATCHES "leaq[\t ]+8208\\(%rsp\\)" OR
+   NOT assembly MATCHES "movl[\t ]+%[a-z0-9]+,[\t ]+8192\\(%rsp\\)" OR
    assembly MATCHES "__chkstk")
     message(FATAL_ERROR
-        "x86-64 did not probe and restore the dynamic outgoing call frame\n"
+        "x86-64 did not probe the outgoing area of a dynamic frame\n"
         "${assembly}")
 endif()

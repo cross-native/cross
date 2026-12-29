@@ -552,8 +552,6 @@ struct Instruction {
     // The call reads its argument registers directly. Each stack piece's
     // operand gives the offset written by an explicit outgoing store.
     bool fixed_arguments : 1 {};
-    // The selected result loads read a dynamic outgoing area after the call.
-    bool deferred_frame_restore : 1 {};
 };
 
 // The operands of argument `index` of a call: the first and their count.

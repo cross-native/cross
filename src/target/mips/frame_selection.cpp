@@ -552,9 +552,7 @@ machine::FrameAddressOperand FunctionPlanner::call_frame_address(
     auto address = function.frame.program->addresses->local;
     const auto* slot = named_slot(function, name);
     if (!slot || !slot->frame_offset) {
-        diagnostics_.error(function.location, name == "$gp.home"
-            ? "internal error: MIPS $gp has no frame home"
-            : "missing MIPS dynamic call stack home");
+        diagnostics_.error(function.location, "internal error: MIPS " + std::string(name) + " has no frame home");
     } else {
         address.offset += *slot->frame_offset;
     }
@@ -909,18 +907,25 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
         entry.push_back(copy(fixed, sp));
         entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fixed.id});
     }
-    if (plan_.realignment) {
+    const auto align = [&](Register to, Register from, std::uint32_t alignment) {
         const auto at = Register::physical_register({1}, address_mode);
         const auto zero = Register::physical_register({0}, address_mode);
+        entry.push_back(control_word(Opcode::LateAddiu, {at}, {zero},
+                                     control_immediate(-static_cast<std::int64_t>(alignment))));
+        entry.push_back(control_word(Opcode::LateAnd, {to}, {from, at}));
+    };
+    if (plan_.realignment && plan_.anchor.empty()) {
         entry.push_back(control_word(address_adjustment(), {base}, {sp},
                                      control_immediate(plan_.realignment - 1U)));
-        entry.push_back(control_word(Opcode::LateAddiu, {at}, {zero},
-                                     control_immediate(-static_cast<std::int64_t>(plan_.realignment))));
-        entry.push_back(control_word(Opcode::LateAnd, {base}, {base, at}));
-        if (static_outgoing && locals_in_fp) entry.push_back(copy(sp, fp));
+        align(base, base, plan_.realignment);
+    } else if (plan_.realignment) {
+        align(base, sp, plan_.realignment);
+        if (base != sp) entry.push_back(copy(sp, base));
     } else if (function.frame.has_frame_pointer) {
         entry.push_back(copy(fp, sp));
         if (pinned) entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fp.id});
+        if (function.frame.outgoing_argument_alignment > function.frame.stack_alignment)
+            align(sp, sp, function.frame.outgoing_argument_alignment);
     }
     if (!ordered) {
         for (const auto reg : sequence) entry.push_back(transfer(reg, fixed, false));
@@ -1146,10 +1151,9 @@ std::uint32_t FunctionPlanner::outgoing_size(const machine::Function& function) 
 bool FunctionPlanner::finalize_frame(machine::Function& function) {
     auto offset = outgoing_size(function);
     function.frame.outgoing_argument_size = offset;
-    if (has_dynamic_stack(function)) offset = 0;
-    // A realigned frame rounds $fp up to the largest alignment for locals
-    // and, with a statically aligned outgoing area, copies it to $sp.
-    // The original frame bottom addresses incoming arguments and saves.
+    // A realigned frame rounds the register that addresses the locals: $fp
+    // up into the frame, or $sp down below it if an anchor keeps the
+    // frame's bottom, which addresses incoming arguments and saves.
     plan_.realignment = frame_realignment(function);
     if (plan_.realignment > 32768U) {
         diagnostics_.error(function.location,
@@ -1210,7 +1214,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     }
     offset = machine::place_frame_slots(function, order, offset);
     if (plan_.realignment) {
-        offset += plan_.realignment - function.frame.stack_alignment;
+        if (plan_.anchor.empty()) offset += plan_.realignment - function.frame.stack_alignment;
         for (auto& slot : function.stack_slots) {
             if (slot.elided || !realigned_save(slot) || ordered_slot(slot)) continue;
             offset = align_up(offset, slot.alignment);
@@ -1798,10 +1802,6 @@ void FunctionPlanner::select_calls(machine::Function& function) {
                 const auto address = call_frame_address(function, "$gp.home");
                 append_control_frame_access(code, gp, address, true);
             }
-            if (!tail && plan_.dynamic_stack && !call.deferred_frame_restore) {
-                const auto address = call_frame_address(function, "$dynamic.call.sp");
-                append_control_frame_access(code, sp, address, true);
-            }
             call.local_program = std::make_shared<const std::vector<machine::Instruction>>(std::move(code));
         }
     }
@@ -1922,31 +1922,46 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
         append_stack_copy(code, value.defs.front(), sp);
         return code;
     }
-    append_stack_copy(code, t0, value.uses.front());
     if (value.opcode == StackRestore) {
-        code.push_back(control_word(LateMove, {sp}, {t0}));
+        append_stack_copy(code, sp, value.uses.front());
         return code;
     }
+    append_stack_copy(code, t0, value.uses.front());
 
     const auto& element = std::get<ImmediateOperand>(value.operands[value.operands.size() - 2]);
     const auto& requested = std::get<ImmediateOperand>(value.operands.back());
-    const auto alignment = std::max<std::uint64_t>(requested.value, function.frame.stack_alignment);
+    // The outgoing argument area stays at $sp, below the new object.
+    const auto alignment = std::max<std::uint64_t>(requested.value, function.frame.outgoing_argument_alignment);
+    const std::uint64_t outgoing = function.frame.outgoing_argument_size;
+    const auto offset = (outgoing + alignment - 1) & ~(alignment - 1);
     constexpr unsigned invalid = 0, done = 1, probe = 2;
     const auto normalize = [&](Register reg, unsigned bits, bool sign) {
         auto input = reg;
         input.mode = {static_cast<std::uint16_t>(bits)};
         code.push_back(control_word(sign ? Sext : Zext, {reg}, {input}));
     };
+    const auto add = [&](Register to, Register from, std::uint64_t amount, Register scratch) {
+        if (std::in_range<std::int16_t>(static_cast<std::int64_t>(amount))) {
+            code.push_back(control_word(address_adjustment(), {to}, {from},
+                                        control_immediate(static_cast<std::int64_t>(amount))));
+        } else {
+            append_stack_immediate(code, scratch, amount);
+            code.push_back(control_word(wide_addresses_ ? LateDaddu : LateAddu, {to}, {from, scratch}));
+        }
+    };
     normalize(t0, value.uses.front().mode.bits, element.is_signed);
     append_control_branch(code, LateBeq, invalid, {t0, zero});
     if (element.is_signed) append_control_branch(code, LateBltz, invalid, {t0});
     normalize(t0, hir_.address_bits, false);
-    append_stack_immediate(code, t1, element.value);
-    if (release6(subtarget_)) {
+    if (element.value == 1) {
+        code.push_back(control_word(LateMove, {t1}, {t0}));
+    } else if (release6(subtarget_)) {
+        append_stack_immediate(code, t1, element.value);
         code.push_back(control_word(wide_addresses_ ? LateDmuhu : LateMuhu, {t2}, {t0, t1}));
         append_control_branch(code, LateBne, invalid, {t2, zero});
         code.push_back(control_word(wide_addresses_ ? LateDmulu : LateMulu, {t1}, {t0, t1}));
     } else {
+        append_stack_immediate(code, t1, element.value);
         const auto hi = Register::physical_register({hi_storage.value}, sp.mode);
         const auto lo = Register::physical_register({lo_storage.value}, sp.mode);
         code.push_back(control_word(wide_addresses_ ? LateDmultu : LateMultu, {hi, lo}, {t0, t1}));
@@ -1960,10 +1975,14 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
     code.push_back(control_word(LateSltu, {at}, {t2, t1}));
     append_control_branch(code, LateBne, invalid, {at, zero});
     code.push_back(control_word(wide_addresses_ ? LateDsubu : LateSubu, {t0}, {sp, t1}));
+    if (offset != outgoing) add(t0, t0, outgoing - offset, t1);
     append_stack_immediate(code, t1, -alignment);
     code.push_back(control_word(LateAnd, {t0}, {t0, t1}));
     select_stack_probe(function, code, probe);
-    append_stack_copy(code, value.defs.front(), sp);
+    const auto held = assigned_gpr(function, value.defs.front());
+    const auto object = !offset ? sp : held ? control_register(*held) : t0;
+    if (offset) add(object, sp, offset, object);
+    if (!offset || !held) append_stack_copy(code, value.defs.front(), object);
     append_control_branch(code, LateB, done);
     code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{invalid}}));
     code.push_back(control_word(LateBreak));
@@ -1972,88 +1991,12 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
 }
 
 void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
-    using namespace machine;
-    const auto sp = control_register("sp");
-    const auto t0 = Register::physical_register(staging_gpr(function, 0), sp.mode);
-    const auto t1 = Register::physical_register(staging_gpr(function, 1), sp.mode);
-    const auto* mark = named_slot(function, "$dynamic.call.sp");
-    for (auto& block : function.blocks) {
-        for (auto& word : block.instructions) {
-            std::vector<machine::Instruction> code;
-            switch (decode_opcode(word.opcode)) {
-            case Opcode::StackSave:
-            case Opcode::StackAllocate:
-            case Opcode::StackRestore:
-                code = select_dynamic_stack(function, word);
-                break;
-            case Opcode::OutgoingFrame:
-            case Opcode::CloseOutgoingFrame: {
-                if (!mark || !mark->frame_offset) {
-                    diagnostics_.error(word.location, "missing MIPS dynamic call stack home");
-                    continue;
-                }
-                auto address = function.frame.program->addresses->local;
-                address.offset += *mark->frame_offset;
-                if (word.opcode == Opcode::CloseOutgoingFrame) {
-                    append_control_frame_access(code, sp, address, true);
-                    break;
-                }
-                const auto size = std::get<ImmediateOperand>(word.operands[0]).value;
-                const auto alignment = std::get<ImmediateOperand>(word.operands[1]).value;
-                if (!std::in_range<std::int32_t>(size) || alignment > 32768) {
-                    diagnostics_.error(word.location, "MIPS dynamic outgoing call frame is too large");
-                    continue;
-                }
-                append_control_frame_access(code, sp, address, false);
-                const auto delta = -static_cast<std::int64_t>(size);
-                // StackAllocate keeps the incoming stack alignment.
-                // If subtracting the argument size preserves the required
-                // alignment, the size alone bounds the distance to probe.
-                if (size <= 4096 && alignment <= function.frame.stack_alignment &&
-                    size % alignment == 0) {
-                    if (size) {
-                        code.push_back(control_word(address_adjustment(), {sp}, {sp}, control_immediate(delta)));
-                        code.push_back(control_word(Opcode::LateSw, {}, {control_register("zero"), sp},
-                                                    FrameAddressOperand{sp, 0}));
-                    }
-                    break;
-                }
-                const bool one_page = size + alignment - 1 <= 4096;
-                auto unaligned = t0;
-                if (one_page && !size) {
-                    unaligned = sp;
-                } else if (std::in_range<std::int16_t>(delta)) {
-                    code.push_back(control_word(address_adjustment(), {t0}, {sp},
-                                                control_immediate(delta)));
-                } else {
-                    append_stack_immediate(code, t0, static_cast<std::uint64_t>(delta));
-                    code.push_back(control_word(wide_addresses_ ? Opcode::LateDaddu : Opcode::LateAddu,
-                                                {t0}, {sp, t0}));
-                }
-                append_stack_immediate(code, t1, -alignment);
-                const auto aligned = one_page && size ? sp : t0;
-                code.push_back(control_word(Opcode::LateAnd, {aligned}, {unaligned, t1}));
-                if (one_page) {
-                    // An aligned outgoing area this small crosses at most
-                    // one page. Touch its bottom if SP actually moved.
-                    const auto zero = control_register("zero");
-                    if (!size) {
-                        append_control_branch(code, Opcode::LateBeq, 0, {sp, t0});
-                        code.push_back(control_word(Opcode::LateMove, {sp}, {t0}));
-                    }
-                    code.push_back(control_word(Opcode::LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
-                    if (!size)
-                        code.push_back(control_word(Opcode::LateLabel, {}, {}, BlockOperand{{0}}));
-                } else {
-                    select_stack_probe(function, code, 0);
-                }
-                break;
-            }
-            default: continue;
-            }
-            word.local_program = std::make_shared<const std::vector<machine::Instruction>>(std::move(code));
-        }
-    }
+    for (auto& block : function.blocks)
+        for (auto& word : block.instructions)
+            if (word.opcode == Opcode::StackSave || word.opcode == Opcode::StackAllocate ||
+                word.opcode == Opcode::StackRestore)
+                word.local_program = std::make_shared<const std::vector<machine::Instruction>>(
+                    select_dynamic_stack(function, word));
 }
 
 bool FunctionPlanner::frame_motion_barrier(const machine::Function& function) const {

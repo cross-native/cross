@@ -573,7 +573,8 @@ bool FunctionPlanner::prepare_function(machine::Function& function) {
             }
         }
     }
-    plan_.stack_usage = {plan_.frame_size, has_dynamic_stack(function)};
+    plan_.stack_usage = {plan_.frame_size + (plan_.anchor.empty() ? 0U : plan_.realignment - function.frame.stack_alignment),
+                         has_dynamic_stack(function)};
     plan_.function_location = function.location;
     plan_.local_frame_base = function.frame.program ? function.frame.program->addresses->local.base.id : 29U;
     return true;

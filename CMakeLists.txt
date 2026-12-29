@@ -19367,6 +19367,14 @@ if(BUILD_TESTING)
         ARCHS aarch64 arm powerpc
         LABELS check.codegen backend.native feature.register_allocation feature.calls
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/backend/native/loop_sums.x")
+    foreach(level O0 O2 Os)
+        add_native_matrix_runtime(dynamic_frames dynamic-frames backend/native
+            "feature.frame;feature.calls;feature.arrays" ${level})
+    endforeach()
+    cross_target_tests(cross_dynamic_frames_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/dynamic_frames.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen backend.native feature.frame feature.calls
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/backend/native/dynamic_frames.x")
     add_native_matrix_runtime(callback_types callback-types middle "middle;feature.abi;feature.optimization")
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
     add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records")

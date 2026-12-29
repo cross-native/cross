@@ -379,12 +379,13 @@ const DataBaseOptions* object_data_base(const hir::Module& module,
 }
 
 bool has_dynamic_stack(const machine::Function& function) {
+    if (function.frame.outgoing_argument_alignment > function.frame.stack_alignment &&
+        !function.frame.realign_outgoing_arguments) return true;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block.instructions) {
             if (instruction.opcode == Opcode::StackSave ||
                 instruction.opcode == Opcode::StackAllocate ||
-                instruction.opcode == Opcode::StackRestore ||
-                instruction.opcode == Opcode::OutgoingFrame) return true;
+                instruction.opcode == Opcode::StackRestore) return true;
         }
     }
     return false;
@@ -396,7 +397,8 @@ std::uint32_t frame_realignment(const machine::Function& function) {
     auto result = function.frame.realign_outgoing_arguments
         ? function.frame.outgoing_argument_alignment : 0U;
     for (const auto& slot : function.stack_slots)
-        if (!slot.elided && slot.alignment > stack) result = std::max(result, slot.alignment);
+        if (!slot.elided && slot.alignment > stack)
+            result = std::max({result, slot.alignment, function.frame.outgoing_argument_alignment});
     return result;
 }
 
@@ -3589,17 +3591,6 @@ private:
                result.pieces.front().indirect_value_bits == type_bits(hir_, entity.result_type);
     }
 
-    void create_dynamic_call_home(SourceLocation location) {
-        machine::StackSlot mark;
-        mark.id = {static_cast<std::uint32_t>(current_.stack_slots.size())};
-        mark.kind = machine::StackSlotKind::Local;
-        mark.size = (hir_.address_bits + 7U) / 8U;
-        mark.alignment = mark.size;
-        mark.location = location;
-        mark.name = "$dynamic.call.sp";
-        current_.stack_slots.push_back(std::move(mark));
-    }
-
     void create_stack_slots(const mir::ManagedFunction& source) {
         const auto& layout = subtarget_.target();
         result_pointer_home_.reset();
@@ -3686,13 +3677,6 @@ private:
                 if (slot.result && !home.elided) current_.stack_slots[slot.id.value].address_home = home.id;
             }
             current_.stack_slots.push_back(std::move(home));
-        }
-
-        if (dynamic_call_frame_ &&
-            std::ranges::any_of(source.values, [](const mir::ManagedValue& value) {
-                return value.kind == mir::ValueKind::Call;
-            })) {
-            create_dynamic_call_home(source.location);
         }
 
         const auto& entity = hir_.function(source.source);
@@ -4836,15 +4820,6 @@ private:
                     for (const auto reg : fixed) returned.operands.push_back(register_operand(reg));
                     after.clear();
                 }
-                if (stack_result && dynamic_call_frame_) {
-                    // Keep the aligned outgoing area alive through the reads.
-                    call.deferred_frame_restore = true;
-                    auto close = target_instruction(Opcode::CloseOutgoingFrame, call.location);
-                    close.has_side_effects = true;
-                    close.inline_site = call.inline_site;
-                    close.debug_state = call.debug_state;
-                    after.push_back(std::move(close));
-                }
                 call.defs = std::move(fixed);
                 call.result_composition = machine::ResultComposition::None;
                 code.push_back(std::move(call));
@@ -4956,7 +4931,7 @@ private:
                 const auto signature = hir::call_signature(hir_, call.direct_callee, call.call_signature);
                 const auto site = classify_call_site(hir_, subtarget_, options_, call);
                 if (!signature || !site || call.operands.empty() ||
-                    (call.call_argument_types.empty() && !dynamic_call_frame_ &&
+                    (call.call_argument_types.empty() &&
                      !(call.must_tail && !call.direct_callee) &&
                      site->second.call.implicit_register_values.empty() &&
                      (site->second.results.empty() || !site->second.results.front().indirect))) {
@@ -5318,15 +5293,6 @@ private:
                     piece.value_bits = piece.carrier_bits = count.mode.bits;
                     extra_inputs.push_back(std::get<machine::RegisterOperand>(
                         send_piece(count, piece, false, location, stores, copies)).value);
-                }
-                if (dynamic_call_frame_ && !call.must_tail) {
-                    auto begin = target_instruction(Opcode::OutgoingFrame, location);
-                    begin.has_side_effects = true;
-                    begin.operands = {immediate_operand(site->second.call.outgoing_area_size, 0, machine::i32),
-                                      immediate_operand(site->second.call.outgoing_area_alignment, 0, machine::i32)};
-                    for (const auto reg : {1U, staging_gpr(current_, 0).value, staging_gpr(current_, 1).value})
-                        begin.clobbers.push_back(machine::Register::physical_register({reg}, machine::i64));
-                    code.push_back(std::move(begin));
                 }
                 if (call.must_tail)
                     std::stable_partition(stores.begin(), stores.end(), [](const auto& part) {
@@ -6372,10 +6338,9 @@ private:
                 result.may_store = true;
             }
             result.has_side_effects = true;
-            for (const auto id : {1U, staging_gpr(current_, 0).value, staging_gpr(current_, 1).value,
-                                  staging_gpr(current_, 2).value}) {
-                result.clobbers.push_back(machine::Register::physical_register({id}, machine::i64));
-            }
+            result.clobbers.push_back(machine::Register::physical_register({1U}, machine::i64));
+            if (value.kind == ValueKind::DynamicAlloca) for (unsigned slot = 0; slot < 3; ++slot)
+                result.clobbers.push_back(machine::Register::physical_register(staging_gpr(current_, slot), machine::i64));
             if (value.kind != ValueKind::DynamicStackSave) {
                 result.clobbers.push_back(machine::Register::physical_register(
                     {29}, {static_cast<std::uint16_t>(hir_.address_bits)}));
@@ -8665,9 +8630,7 @@ private:
         case Opcode::UnalignedStore:
         case Opcode::Rotl:
         case Opcode::Rotr:
-        case Opcode::StackSave:
         case Opcode::StackAllocate:
-        case Opcode::StackRestore:
         case Opcode::IncomingAddress:
         case Opcode::Parameter:
         case Opcode::Fparameter:
@@ -13407,7 +13370,7 @@ private:
             const auto floating_name = fpr_name(physical);
             // Any GPR the function's ABI preserves, including gp when a
             // callee's contract clobbers it.
-            const bool preserved_integer = !integer_name.empty() &&
+            const bool preserved_integer = !integer_name.empty() && physical.value != 29 &&
                 !function_clobbers(integer_name);
             const bool preserved_floating = !floating_name.empty() &&
                 !function_clobbers(floating_name);
@@ -20111,7 +20074,6 @@ private:
         case Opcode::AggregateIndexedLoad:
         case Opcode::IncomingLoad:
         case Opcode::OutgoingLoad:
-        case Opcode::CloseOutgoingFrame:
         case Opcode::Parameter:
         case Opcode::Fparameter:
         case Opcode::Phi:
@@ -28521,9 +28483,10 @@ private:
             }
             const auto* registered = value.callee ? abi_model(hir_.function(*value.callee).abi)
                                                   : callee_abi;
-            current_.frame.outgoing_argument_alignment = std::max(
-                current_.frame.outgoing_argument_alignment,
-                interface_stack_alignment(layout, *callee_abi, registered));
+            if (!value.must_tail)
+                current_.frame.outgoing_argument_alignment = std::max(
+                    current_.frame.outgoing_argument_alignment,
+                    interface_stack_alignment(layout, *callee_abi, registered));
         }
         if (const auto layout = classify_managed_interface(hir_, entity, subtarget_, abi)) {
             include(*layout);
@@ -28769,11 +28732,6 @@ private:
         forwarded_results_.clear();
         source_ = &source;
         address_uses_ = mir::address_use_counts(source);
-        dynamic_call_frame_ = std::any_of(
-            source.values.begin(), source.values.end(),
-            [](const mir::ManagedValue& value) {
-                return value.kind == mir::ValueKind::DynamicAlloca;
-            });
         const auto& entity = hir_.function(source.source);
         traps_in_place_ = trap_order(options_, entity);
         current_.source = source.source;
@@ -28837,16 +28795,13 @@ private:
         expose_indirect_phi_edges(current_);
         call_result_types_.clear();
         select_record_returns(entity);
-        if (!dynamic_call_frame_ &&
-            current_.frame.outgoing_argument_alignment > current_.frame.stack_alignment) {
-            if (!naked_ && !has_dynamic_stack(current_) && prefer_aligned_frame()) {
-                current_.frame.cfa_anchor_register = find_frame_anchor(entity, true);
-                current_.frame.realign_outgoing_arguments = current_.frame.cfa_anchor_register.has_value();
-            }
-            if (!current_.frame.realign_outgoing_arguments) {
-                dynamic_call_frame_ = true;
-                create_dynamic_call_home(source.location);
-            }
+        if (current_.frame.outgoing_argument_alignment > current_.frame.stack_alignment &&
+            std::ranges::none_of(source.values, [](const mir::ManagedValue& value) {
+                return value.kind == mir::ValueKind::DynamicAlloca || value.kind == mir::ValueKind::DynamicStackSave ||
+                    value.kind == mir::ValueKind::DynamicStackRestore;
+            })) {
+            current_.frame.cfa_anchor_register = find_frame_anchor(entity, true);
+            current_.frame.realign_outgoing_arguments = current_.frame.cfa_anchor_register.has_value();
         }
         ManualCallSites manual_calls;
         select_call_arguments(manual_calls);
@@ -28880,30 +28835,6 @@ private:
             !mir::has_reachable_return(source) && !machine::may_return(current_);
         optimize_machine_function(entry_copies);
         return std::move(current_);
-    }
-
-    bool prefer_aligned_frame() const {
-        const auto entry = std::uint64_t{64};
-        const auto frequencies = native::estimated_block_frequencies(current_, entry);
-        // Realigning once needs the alignment, framing and restoration
-        // moves, and the anchor and frame-pointer saves and restores.
-        // The separate-area path opens an area for every call, including
-        // those with the entry alignment. Charge for that setup as well.
-        // An empty area also tests whether SP has moved before probing it.
-        constexpr unsigned shared_words = 10;
-        auto remaining = shared_words * entry;
-        for (const auto& block : current_.blocks) {
-            for (const auto& call : block.instructions) {
-                if (call.kind != machine::InstructionKind::Call || call.must_tail) continue;
-                const auto site = classify_call_site(hir_, subtarget_, options_, call);
-                if (!site) continue;
-                const unsigned words = site->second.call.outgoing_area_size ? 6U : 8U;
-                const auto frequency = frequencies[block.id.value];
-                if (frequency > remaining / words) return true;
-                remaining -= words * frequency;
-            }
-        }
-        return false;
     }
 
     // The anchor holds the fixed frame bottom while SP addresses outgoing
@@ -29017,7 +28948,6 @@ private:
     mir::RecordResultCaptures record_captures_;
     std::unordered_set<std::uint32_t> forwarded_results_;
     // Whether calls need a separately allocated outgoing area.
-    bool dynamic_call_frame_{};
     // Numbers the selected instructions for -g's variable bindings.
     std::unordered_map<std::uint32_t, hir::TypeId> call_result_types_;
     native::DebugBindingSelection* debug_selection_{};

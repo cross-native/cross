@@ -1036,8 +1036,7 @@ bool same_allocated_instruction(const AllocatedStorage& storage, machine::Instru
         left.may_load == right.may_load && left.may_store == right.may_store &&
         left.has_side_effects == right.has_side_effects &&
         left.must_tail == right.must_tail && left.tail_transfer == right.tail_transfer &&
-        left.noreturn_call == right.noreturn_call && left.fixed_arguments == right.fixed_arguments &&
-        left.deferred_frame_restore == right.deferred_frame_restore;
+        left.noreturn_call == right.noreturn_call && left.fixed_arguments == right.fixed_arguments;
 }
 
 } // namespace

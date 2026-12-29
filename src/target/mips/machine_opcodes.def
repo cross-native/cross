@@ -178,13 +178,10 @@ X(Dati, "mips.dati")
 // A registry instruction form. Operand 0 is the form ID; the form's
 // operands follow, with a memory operand as base register and displacement.
 X(Machine, "mips.machine")
-// A scalar argument store at a classified stack offset, and the aligned
-// outgoing area an alloca function opens before its stores and copies.
+// A scalar argument store at a classified stack offset.
 X(OutgoingStore, "mips.outgoing.store")
-X(OutgoingFrame, "mips.outgoing.frame")
 X(Invalid, "mips.invalid")
 X(OutgoingLoad, "mips.outgoing.load")
-X(CloseOutgoingFrame, "mips.outgoing.frame.close")
 X(IncomingStore, "mips.incoming.store")
 X(StackImmediate, "mips.stack.immediate")
 X(Nop, "mips.nop")

@@ -139,6 +139,9 @@ bool is_aggregate(const hir::Module& module, hir::TypeId id);
 const DataBaseOptions* object_data_base(const hir::Module& module,
                                         const CompilerOptions& options,
                                         const machine::SymbolOperand& symbol);
+// Whether $sp leaves the bottom of the fixed frame, which $fp then addresses:
+// for dynamic objects, or for outgoing arguments that need more alignment
+// than the caller gives and no register to anchor an aligned frame.
 bool has_dynamic_stack(const machine::Function& function);
 std::uint32_t frame_realignment(const machine::Function& function);
 bool phi_instruction(const machine::Instruction& instruction);

@@ -90,12 +90,11 @@ assert call.endswith('$v1:i32, $v0:i32'), results
 assert 'copy uses($v1:i32)' in captures and 'copy uses($v0:i32)' in captures, results
 
 
-# A mixed scalar result is captured before the dynamic call frame closes.
+# A mixed scalar result comes from its register and the outgoing area.
 mixed = selection(model_source, 'read_mixed', '--model=' + model)
 before, after = mixed.split(' = call @mixed_result', 1)
 assert before.endswith('$t0:i32'), mixed
-capture, _ = after.split('mips.outgoing.frame.close', 1)
-assert 'copy uses($t0:i32)' in capture and 'mips.outgoing.load' in capture, mixed
+assert 'copy uses($t0:i32)' in after and 'mips.outgoing.load' in after, mixed
 
 def check_word_join(body):
     # The low and high words can shift in either order before the join.

@@ -168,8 +168,7 @@ bool FunctionPlanner::fills_call_slot(const machine::Function& function,
          candidate.kind != machine::InstructionKind::Copy) ||
         (candidate.has_side_effects && !slot_store(function, candidate)) ||
         (!single_delay_slot_instruction(function, candidate) &&
-         !slot_store(function, candidate)) ||
-        plan_.dynamic_stack) {
+         !slot_store(function, candidate))) {
         return false;
     }
     // A body store can follow register-only argument placement at a
@@ -309,7 +308,7 @@ std::optional<std::size_t> FunctionPlanner::scan_call_slot(
     // Only skip operations that emit nothing and register saves to
     // their private slots. A fixed input then crosses no expansion
     // that might use it as a scratch register.
-    if (call.fixed_arguments && !tail && !plan_.dynamic_stack &&
+    if (call.fixed_arguments && !tail &&
         !far_calls() && !got_call(call) && call.live_across_call.empty() &&
         std::holds_alternative<machine::SymbolOperand>(call.operands.front())) {
         auto index = call_index;
@@ -384,7 +383,7 @@ std::optional<std::size_t> FunctionPlanner::scan_call_slot(
             assigned_gpr(function, target->value).has_value() &&
             kept_from == sequence.size()
         : std::holds_alternative<machine::SymbolOperand>(call.operands.front());
-    if (!tail && !plan_.dynamic_stack && !far_calls() && !got_call(call) &&
+    if (!tail && !far_calls() && !got_call(call) &&
         call_index && !call.live_across_call.empty() && simple_jump) {
         const auto split_save = [&](const machine::Instruction& save) {
             const auto* cell = save.operands.empty() ? nullptr
@@ -449,7 +448,7 @@ std::optional<std::size_t> FunctionPlanner::scan_call_slot(
     // stores if only the direct jump and its slot remain to be issued.
     if (!options_.schedule_insns2 || release6(subtarget_) ||
         options_.optimize_for != OptimizationGoal::Speed ||
-        !call.fixed_arguments || tail || plan_.dynamic_stack || far_calls() ||
+        !call.fixed_arguments || tail || far_calls() ||
         got_call(call) ||
         !std::holds_alternative<machine::SymbolOperand>(call.operands.front())) {
         return std::nullopt;
@@ -2969,7 +2968,7 @@ void FunctionPlanner::fill_direct_call_slots(const machine::Function& function, 
     using Kind = machine::InstructionKind;
     // A bare JAL clobbers just the link register before the slot.
     // A donor can pass the save of that register, never replace it.
-    if (plan_.dynamic_stack || plan_.pinned_frame) return;
+    if (plan_.pinned_frame) return;
     for (const auto id : layout.emitted_blocks) {
         auto& plan = layout.blocks[id.value];
         const auto& code = function.blocks[id.value].instructions;
@@ -3037,7 +3036,7 @@ void FunctionPlanner::fill_jump_slots(machine::Function& function, BlockTransfer
     // A shared exit is emitted once per part. Fallthroughs and exits
     // with an occupied slot still enter before the first restore.
     const auto restore = [&](machine::Instruction& jump, FrameExit& exit) {
-        if (plan_.pinned_frame || plan_.dynamic_stack || exit.restores.empty() ||
+        if (plan_.pinned_frame || exit.restores.empty() ||
             !subtarget_.has_feature(Feature::LoadInterlocks)) return false;
         const auto& first = exit.restores.front();
         if (first.opcode != Opcode::FrameRestore || first.frame_effect->transfers.size() != 1 ||

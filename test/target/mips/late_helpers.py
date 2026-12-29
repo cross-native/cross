@@ -26,12 +26,11 @@ for target in ("mips", "mipsel"):
         assert re.search(r"mips\.insn\.s[wd] \$ra:i\d+, \$sp:i\d+, .*store", dynamic)
         assert "mips.insn.li " in dynamic
 
-        # nested has two variable arrays. The calls to bound and ten
-        # each need a probe at the bottom of a small outgoing area,
-        # with no additional page loop.
+        # nested has two variable arrays, each with a page loop and a probe
+        # below it. The calls to bound and ten need none.
         assembly = (out / f"vla.x-{cpu}-{target}.s").read_text()
         nested = re.search(r"_nested:\n(.*?)(?:\.size|\.end)", assembly, re.S)
         assert nested, (target, cpu)
         body = nested[1]
         assert len(re.findall(r"\bsltiu[^\n]*4096", body)) == 2, (target, cpu)
-        assert len(re.findall(r"\bsw\s+\$zero,\s*(?:0)?\(\$sp\)", body)) == 6, (target, cpu)
+        assert len(re.findall(r"\bsw\s+\$zero,\s*(?:0)?\(\$sp\)", body)) == 4, (target, cpu)
