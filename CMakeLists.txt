@@ -8731,7 +8731,7 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()
     cross_target_tests(cross_model_function_alignment "${CMAKE_SOURCE_DIR}/test/model/function_alignment.cmake"
-        ARCHS x86_64 mips
+        ARCHS x86_64 mips aarch64
         LABELS check.compile diagnostics feature.model feature.alignment opt.O2 opt.Os
         ARGS -DCC=$<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_model_cpu_catalog "${CMAKE_SOURCE_DIR}/test/model/cpu_catalog.cmake"

@@ -1892,7 +1892,9 @@ pair such as `cortex-a57.cortex-a53` uses its big core. CPU defaults
 can omit optional features. `cortex-a57` includes CRC. Use
 `-march=cortex-a57+crypto` for cryptography as well. Generic and
 Cortex-A53 scheduling use Cortex-A53 costs. Cortex-A57 and its pair
-use Cortex-A57 costs. Inspect the tune with `--print-costs`.
+use Cortex-A57 costs. Inspect the tune with `--print-costs`. For speed,
+the `generic`, Cortex-A57, A72, A73 and A75 tunes align functions to
+16 bytes. Override with `-falign-functions=N`.
 
 ### AArch64 interfaces
 

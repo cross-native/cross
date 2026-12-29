@@ -8,7 +8,7 @@ file(WRITE "${root}/tune.xm" [=[
 cpu "plain" { architecture = "aarch64"; inherits = "cortex-a53"; schedule = []; }
 cpu "plain57" { architecture = "aarch64"; inherits = "cortex-a57"; schedule = []; }
 cpu "inherited" { architecture = "aarch64"; inherits = "cortex-a53"; }
-cpu "dual" { architecture = "aarch64"; inherits = "generic"; issue_width = 2; }
+cpu "dual" { architecture = "aarch64"; inherits = "generic"; issue_width = 2; function_alignment = 4; }
 ]=])
 set(slow_model [=[
 cpu "slow" {

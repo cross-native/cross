@@ -3,10 +3,11 @@
 #
 # The function_alignment property of cpu entries: the shipped Skylake,
 # Skylake-AVX512, and Zen 3 entries set 32 bytes, which the CPUs that
-# inherit them and their other names share; it applies to the -mtune CPU of
-# a speed goal, on x86-64 and MIPS alike, and to managed and naked
-# functions; -falign-functions and size goals take precedence; and model
-# loading checks the value and the agreement of nearest bases.
+# inherit them and their other names share, and the AArch64 generic and
+# Cortex-A57 entries 16; it applies to the -mtune CPU of a speed goal, on
+# every target alike, and to managed and naked functions;
+# -falign-functions and size goals take precedence; and model loading
+# checks the value and the agreement of nearest bases.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -79,6 +80,13 @@ if(TEST_ARCH STREQUAL "x86_64")
 elseif(TEST_ARCH STREQUAL "mips")
     expect_alignment(mips-vr4300 2 -target mips-unknown-elf -O2 -march=vr4300
                      "${mips_source}")
+elseif(TEST_ARCH STREQUAL "aarch64")
+    set(aarch64 -target aarch64-unknown-linux-gnu)
+    expect_alignment(generic 4 ${aarch64} -O2 "${source}")
+    expect_alignment(tune-a57 4 ${aarch64} -O3 -mtune=cortex-a57 "${source}")
+    expect_alignment(tune-a53 2 ${aarch64} -O2 -mtune=cortex-a53 "${source}")
+    expect_alignment(size-generic 2 ${aarch64} -Os "${source}")
+    expect_alignment(explicit-generic 3 ${aarch64} -O2 -falign-functions=8 "${source}")
 endif()
 
 # User entries on either target.

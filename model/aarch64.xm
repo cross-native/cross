@@ -2098,9 +2098,9 @@ cpu "cost-xgene1" {
 
 # Scheduling models: one pipeline- entry for each of LLVM's, with its issue
 # width (AArch64Sched*.td). The CPUs that LLVM schedules with a model
-# inherit its entry. The
-# Cortex-A57 entry has the 16-byte function alignment of GCC's cortexa57
-# tuning and LLVM's A57 subtarget.
+# inherit its entry. The Cortex-A57 fetches 16 aligned bytes a cycle, and
+# Arm's guides for it and the Cortex-A72 and A75 ask for subroutine entries
+# on that boundary.
 cpu "pipeline-a64fx" { architecture = "aarch64"; inherits = "cost-a64fx"; issue_width = 6; }
 cpu "pipeline-ampere1" { architecture = "aarch64"; inherits = "cost-ampere1"; issue_width = 4; }
 cpu "pipeline-ampere1b" { architecture = "aarch64"; inherits = "cost-ampere1b"; issue_width = 12; }
@@ -3094,6 +3094,9 @@ cpu "cortex-a76.cortex-a55" {
 cpu "generic" {
     architecture = "aarch64";
     in_order = true;
+    # Fifteen programs take 0.989 of the time on the Cortex-A57 with aligned
+    # entries, 1.004 on the A53.
+    function_alignment = 16;
     inherits = ["armv8-a", "cost-cortex-a53", "cost-cross-a53"];
     # A57 scalar integer costs and A53 SIMD and FP costs except FDIV.
     # On A57 a packed divide occupies the divider for as long as
