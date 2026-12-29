@@ -62,12 +62,24 @@ def check_halves(unit):
     assert writes and places, (code, info)
 
 
+def check_words(unit):
+    """A place ends with the word that overwrites it, also before the next instruction's own words."""
+    text = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", "--disassemble-symbols=marked", unit], text=True)
+    writes = {int(at, 16): int(reg) for at, reg in re.findall(r"^ *([0-9a-f]+): +\t(?!cmp|str|push|bx)\S+\tr(\d+)", text, re.M)}
+    info = subprocess.check_output([dump, "--debug-info", "--name=marked", "-c", unit], text=True)
+    places = [(int(first, 16), int(end, 16), int(reg)) for first, end, reg in
+              re.findall(r"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): DW_OP_reg(\d+) ", info)]
+    assert len(places) >= 3 and len(writes) >= 5, (text, info)
+    for first, end, reg in places:
+        assert not any(writes.get(at) == reg for at in range(first, end - 2, 2)), (hex(first), reg, text, info)
+
+
 def check_start():
     """A Thumb function symbol is odd. Its code begins at another label."""
     text = subprocess.check_output([cc, "-target", "thumbv6m-none-eabi", "-mabi=aapcs", "-O2", "-g", "-S", source, "-o", "-"],
                                    text=True, timeout=60)
     sections = text[text.index(".section .debug_"):]
-    assert not re.search(r"\.(4byte|uleb128)[ \t].*\b(many|relay|steps|halves|inside)\b", sections), sections
+    assert not re.search(r"\.(4byte|uleb128)[ \t].*\b(many|relay|steps|halves|marked|inside)\b", sections), sections
 
 
 def check_slot(unit):
@@ -153,6 +165,7 @@ for target, abi in targets:
         check_halves(unit)
     if "thumbv6m" in target:
         check_start()
+        check_words(unit)
     if arch == "mips":
         check_realigned(Path(output) / "realigned.o")
         check_slot(Path(output) / "counted.o")

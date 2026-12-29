@@ -39,6 +39,12 @@ global f32 halves(in f64 a, in f32 b) {
     return (f32)rest + b + square + sum;
 }
 
+// The result takes the register of `a` before a constant of two words.
+global u32 marked(in u32 a, in u32 b) {
+    u32 mixed = a * b + b;
+    return mixed ^ 0x40000000;
+}
+
 // The callee can change the registers that brought x and n.
 global f64 other(in f64 x, in i32 n);
 global f64 inside(in f64 x, in i32 n) { return other(x, n) + 1.0; }

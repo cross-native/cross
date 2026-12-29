@@ -534,7 +534,20 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
         std::vector<Instruction> result;
         result.reserve(block.instructions.size());
         for (auto& i : block.instructions) {
+            const auto begin = result.size();
             const auto put = [&](Op op, std::initializer_list<machine::Operand> args) -> Instruction& {
+                if (options.debug_info && result.size() == begin && !i.debug_continuation) {
+                    // Words in front share the instruction's position and
+                    // may already write its results.
+                    auto& anchor = result.emplace_back();
+                    anchor.opcode = Op::DebugAnchor;
+                    anchor.location = i.location;
+                    anchor.inline_site = i.inline_site;
+                    anchor.debug_state = i.debug_state;
+                    anchor.defs = i.defs;
+                    anchor.clobbers = i.clobbers;
+                    i.debug_continuation = true;
+                }
                 auto& w = result.emplace_back();
                 w.opcode = op;
                 w.operands = args;
