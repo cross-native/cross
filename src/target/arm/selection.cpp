@@ -909,12 +909,14 @@ private:
             return;
         }
         const auto op = opcode(i.opcode);
-        if (compact_thumb() && options_.combine_addresses && a.kind == Address::Kind::Base &&
+        if (!encoding.t16 && options_.combine_addresses && a.kind == Address::Kind::Base &&
             !encoding.displacement(op, a.offset)) {
-            // Use the low bits in the transfer itself. The upper part
-            // can often be added as a Thumb modified immediate.
-            for (auto mask : {31, 63, 127, 255, 511, 1023, 4095}) {
-                const auto tail = a.offset & mask;
+            // Use the low bits in the transfer itself. The upper part can
+            // often be added as an immediate. Short transfers are narrow in
+            // Thumb state; a long reach lets more fields share the sum.
+            constexpr std::array masks{31, 63, 127, 255, 511, 1023, 4095};
+            for (std::size_t n = 0; n < masks.size(); ++n) {
+                const auto tail = a.offset & (compact_thumb() ? masks[n] : masks[masks.size() - 1 - n]);
                 const auto head = static_cast<std::uint32_t>(a.offset - tail);
                 if (!tail || !encoding.displacement(op, tail) ||
                     !(encoding.immediate(Op::Add, head) || encoding.immediate(Op::Sub, -head))) continue;
