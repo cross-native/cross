@@ -3370,6 +3370,12 @@ private:
     }
 
     void scalar_stack_transfer(bool load, machine::AbiStackArea area) {
+        if (const auto* immediate = load ? nullptr : std::get_if<machine::ImmediateOperand>(&value_.operands.front())) {
+            const auto offset = std::get<machine::ImmediateOperand>(value_.operands[1]).value;
+            form(integer_move(immediate->mode.bits), {*immediate},
+                 machine::AbiStackOperand{area, static_cast<std::uint32_t>(offset)}).has_side_effects = true;
+            return;
+        }
         const auto value = load ? value_.defs.front() : value_.uses.front();
         const auto bits = value.mode.bits;
         const bool floating = value.kind == machine::RegisterKind::Virtual
@@ -8011,6 +8017,18 @@ private:
         return scalar_temporary(mode, location, machine::VirtualRegisterClass::Integer);
     }
 
+    // Constant argument `id` in a carrier, promoted as ABI piece `piece` says.
+    machine::ImmediateOperand argument_constant(mir::ValueId id, const ValuePiece& piece, machine::IntegerMode mode) const {
+        const auto mask = [](unsigned bits) {
+            return bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U;
+        };
+        const auto bits = reg(id).mode.bits;
+        const auto low = source_->values[id.value].integer & mask(bits);
+        const bool negative = piece.promotion == AbiExtensionKind::Sign && (low >> (bits - 1U)) != 0;
+        return std::get<machine::ImmediateOperand>(
+            immediate_operand((negative ? low | ~mask(bits) : low) & mask(mode.bits), 0, mode));
+    }
+
     // The register of MIR value `id` with the carrier bits above it filled
     // as ABI piece `piece` promotes them, by an extension, or for a constant
     // a promoted constant, that `code` receives before `user`.
@@ -8025,26 +8043,14 @@ private:
                 machine::VirtualRegisterClass::Integer) {
             return value;
         }
-        const bool sign = piece.promotion == AbiExtensionKind::Sign;
         const auto promoted =
             integer_temporary({piece.carrier_bits}, user.location);
         machine::Instruction instruction;
-        if (const auto& source = source_->values[id.value];
-            source.kind == mir::ValueKind::ConstantInteger) {
-            const auto mask = [](unsigned bits) {
-                return bits >= 64 ? ~std::uint64_t{0}
-                                  : (std::uint64_t{1} << bits) - 1U;
-            };
-            const auto low = source.integer & mask(value.mode.bits);
-            const bool negative =
-                sign && (low >> (value.mode.bits - 1U)) != 0;
+        if (source_->values[id.value].kind == mir::ValueKind::ConstantInteger) {
             instruction = target_instruction(Opcode::Constant, user.location);
-            instruction.operands.push_back(immediate_operand(
-                (negative ? low | ~mask(value.mode.bits) : low) &
-                    mask(piece.carrier_bits),
-                0, promoted.mode));
+            instruction.operands.push_back(argument_constant(id, piece, promoted.mode));
         } else {
-            instruction = target_instruction(sign ? Opcode::Sext : Opcode::Zext,
+            instruction = target_instruction(piece.promotion == AbiExtensionKind::Sign ? Opcode::Sext : Opcode::Zext,
                                              user.location);
             instruction.operands.push_back(register_operand(value));
             instruction.uses.push_back(value);
@@ -9117,6 +9123,22 @@ private:
             store.has_side_effects = true;
             code.push_back(std::move(store));
         };
+        // A constant formed right before its store becomes the store's operand
+        // after allocation and needs no register.
+        const auto stored_value = [&](std::size_t index, machine::Register source) {
+            const auto id = value.call_arguments[index].value;
+            if (!id || source.mode.bits > 64 || !options_.machine_combine || options_.optimize_for != OptimizationGoal::Speed ||
+                source_->values[id->value].kind != mir::ValueKind::ConstantInteger ||
+                source_->values[id->value].rare->patch_sink) return source;
+            const auto constant = argument_constant(*id, arguments[index].pieces.front(), source.mode);
+            if (source.mode.bits == 64 && !std::in_range<std::int32_t>(static_cast<std::int64_t>(constant.value))) return source;
+            auto form = target_instruction(Opcode::Constant, call.location);
+            form.inline_site = call.inline_site;
+            form.operands = {constant};
+            form.defs = {integer_temporary(source.mode, call.location)};
+            code.push_back(std::move(form));
+            return code.back().defs.front();
+        };
         struct LocatedPiece {
             const ValuePiece* piece;
             std::optional<machine::Register> source;
@@ -9329,7 +9351,7 @@ private:
                 } else {
                     const auto offset = immediate_operand(piece.location.stack_offset,
                                                           0, machine::i64);
-                    stack_store(source, piece.location.stack_offset);
+                    stack_store(stored_value(index, source), piece.location.stack_offset);
                     operand = offset;
                 }
             }
@@ -25951,8 +25973,9 @@ private:
                             return;
                         }
                         if (store.opcode != Opcode::PointerStore && store.opcode != Opcode::IndexedStore &&
-                            store.opcode != Opcode::Store && store.opcode != Opcode::GlobalStore) return;
-                        const auto color = unit(store.uses.back());
+                            store.opcode != Opcode::Store && store.opcode != Opcode::GlobalStore &&
+                            store.opcode != Opcode::OutgoingStore) return;
+                        const auto color = unit(store.opcode == Opcode::OutgoingStore ? store.uses.front() : store.uses.back());
                         dead_input[index] = !color || !after.contains(*color);
                     });
             }
@@ -26732,6 +26755,17 @@ private:
                         immediate->mode = operation.uses.front().mode;
                         operation.operands.back() = *immediate;
                         operation.uses.clear();
+                        code.back() = std::move(operation);
+                    } else {
+                        code.push_back(std::move(operation));
+                    }
+                    continue;
+                }
+                if (opcode == Opcode::OutgoingStore) {
+                    if (auto immediate = stored_immediate(operation.uses.front())) {
+                        immediate->mode = operation.uses.front().mode;
+                        operation.operands.front() = *immediate;
+                        operation.uses.erase(operation.uses.begin());
                         code.back() = std::move(operation);
                     } else {
                         code.push_back(std::move(operation));

@@ -19375,6 +19375,13 @@ if(BUILD_TESTING)
         ARCHS aarch64 arm powerpc
         LABELS check.codegen backend.native feature.register_allocation feature.calls
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/backend/native/loop_sums.x")
+    foreach(level O0 O2)
+        add_native_matrix_runtime(stack_arguments stack-arguments target/x86_64 "feature.calls;feature.abi" ${level})
+    endforeach()
+    cross_target_tests(cross_stack_arguments_codegen "${CMAKE_SOURCE_DIR}/test/target/x86_64/stack_arguments.py"
+        ARCHS x86_64
+        LABELS check.codegen backend.native feature.calls feature.abi abi.sysv abi.ms_abi
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/target/x86_64/stack_arguments.x")
     foreach(level O0 O2 Os)
         add_native_matrix_runtime(dynamic_frames dynamic-frames backend/native
             "feature.frame;feature.calls;feature.arrays" ${level})
