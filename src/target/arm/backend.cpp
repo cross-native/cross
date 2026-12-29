@@ -1310,7 +1310,7 @@ private:
             reserve_exchange_slot(f, file, own);
             if (state.t16 && options.register_allocation && !lowering.entity.naked)
                 thumb_homes(f, file, options.optimize_for, options.move_loop_invariants,
-                            thumb_scratch(lowering.subtarget, options));
+                            thumb_scratch(lowering.subtarget, options), !lowering.subtarget.has_feature("a32"));
             lowering.printer.print(native::MachinePoint::Allocation, f);
             if (!arm::frame(lowering)) return {};
             if (file.reserved.contains(temp)) break;

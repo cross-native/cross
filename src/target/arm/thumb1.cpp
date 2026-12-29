@@ -181,7 +181,7 @@ void constrain_thumb1(machine::Function& f, native::AllocationPolicy& policy) {
 // All the slots in a spill color have disjoint lifetimes, including
 // parallel copies. Count PHI inputs where the copies actually run.
 void thumb_homes(machine::Function& f, const native::RegisterFile& file, OptimizationGoal goal,
-                 bool invariants, unsigned scratch) {
+                 bool invariants, unsigned scratch, bool fast_stack) {
     const bool speed = goal == OptimizationGoal::Speed;
     const bool size = goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize;
     std::vector<unsigned> available;
@@ -263,6 +263,10 @@ void thumb_homes(machine::Function& f, const native::RegisterFile& file, Optimiz
     for (auto r : available) {
         if (counts.empty()) break;
         const auto best = std::ranges::max_element(counts, {}, [](auto p) { return p.second; });
+        // With single-cycle memory a high register saves a cycle per
+        // access. Saving and restoring it via a low register costs at
+        // least two transfers and two moves on every invocation.
+        if (speed && fast_stack && r != ip && best->second <= 4 * weight(f.entry)) break;
         homes.emplace(best->first, r);
         counts.erase(best);
         if (r != ip) preserve(r);

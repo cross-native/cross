@@ -3,6 +3,7 @@
 """M-profile features, code generation and Thumb encodings."""
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -185,3 +186,12 @@ part = text.split("__cross_div_f32:")[1].split(".size")[0]
 assert "__cross_div_f64" in part and "__cross_convert_f64_f32" in part
 single = code(m0, pair.split("global f64")[0], "-Oz")
 assert "__cross_div_f64" not in single and "__cross_convert" not in single
+
+# Two brief spills in the normal path should not make the multiplier
+# save and restore callee-saved high registers on every invocation.
+times = """
+global f32 times(f32 a, f32 b) { return a * b; }
+global f32 second(f32 a, f32 b) { return a * b; }
+"""
+product = code(m0, times).split("__cross_mul_f32:")[1].split(".size")[0]
+assert not re.search(r"\br(?:8|9|10|11)\b", product)
