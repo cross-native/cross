@@ -2885,7 +2885,9 @@ private:
     void forward_spilled_phis(const AllocationProblem&, std::vector<bool>&);
     std::vector<std::optional<machine::StackSlotId>> preferred_homes_;
     void rewrite_spills(const std::vector<bool>& newly_spilled);
+    bool color_reload(const AllocationProblem&, unsigned, const DenseSet&);
     void keep_region_reloads(bool across_blocks, const AllocationProblem& original);
+    void hoist_reloads(const AllocationProblem& original);
     std::unordered_set<std::uint32_t> reusable_spills_;
     void add_phi_scratches();
     void materialize_splits();
@@ -3022,6 +3024,27 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
         });
     }
     add_phi_scratches();
+}
+
+// A longer reload range must fit alongside every existing assignment.
+// Avoid opening a new preserved register for the sake of one load.
+bool Allocator::color_reload(const AllocationProblem& problem, unsigned id, const DenseSet& opened) {
+    const auto& range = problem.values[id];
+    if (!range.calls.empty()) return false;
+    auto& colors = function_.virtual_register_assignments;
+    auto busy = range.forbidden;
+    for (const auto other : range.neighbors) {
+        if (!colors[other]) continue;
+        for (const auto candidate : problem.values[other].candidates)
+            if (candidate.first == colors[other]->value) file_.insert_units(busy, candidate);
+    }
+    for (const auto color : range.candidates) {
+        if (color.count != 1 || !file_.available(color) || file_.intersects(busy, color) ||
+            (own_.preserved_bits[color.first] && !opened.contains(color.first))) continue;
+        colors[id] = machine::PhysicalRegisterId{color.first};
+        return true;
+    }
+    return false;
 }
 
 // A spilled value already has a home. Try keeping its first
@@ -3219,28 +3242,93 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
         std::vector<ReloadGroup*> accepted;
         for (auto* item : round) {
             auto& group = *item;
-            const auto& range = problem.values[group.first.id];
-            if (!range.calls.empty()) continue;
-            auto busy = range.forbidden;
-            for (const auto other : range.neighbors) {
-                if (!colors[other]) continue;
-                for (const auto candidate : problem.values[other].candidates)
-                    if (candidate.first == colors[other]->value) file_.insert_units(busy, candidate);
-            }
-            const auto color = std::find_if(range.candidates.begin(), range.candidates.end(), [&](auto candidate) {
-                return paid(candidate) && !file_.intersects(busy, candidate);
-            });
-            if (color == range.candidates.end()) continue;
+            if (!color_reload(problem, group.first.id, opened)) continue;
             accepted.push_back(item);
-            colors[group.first.id] = machine::PhysicalRegisterId{color->first};
             // The accepted color now stays live across later reloads.
             for (auto* later = item + 1; later != groups.data() + groups.size(); ++later) {
                 if (later->block != group.block || later->start >= group.last_read) break;
-                later->busy.insert(color->first);
+                later->busy.insert(colors[group.first.id]->value);
             }
         }
         merge(function_, accepted);
     }
+}
+
+// An invariant spilled for the surrounding region can still fit across
+// an inner loop. Try extending the reloads together, after coloring:
+// other values keep their assignments and a failed trial incurs no spill.
+void Allocator::hoist_reloads(const AllocationProblem& original) {
+    const auto& blocks = function_.blocks;
+    const auto count = blocks.size();
+    auto loops = natural_loops(count,
+        [&](unsigned b) -> const auto& { return blocks[b].successors; },
+        [&](unsigned b) -> const auto& { return blocks[b].predecessors; },
+        allocation_dominance(function_, original.live));
+    if (loops.empty()) return;
+    // Give the innermost loop first choice of a short live range.
+    std::stable_sort(loops.begin(), loops.end(), [](const auto& a, const auto& b) { return a.size < b.size; });
+    std::vector<std::optional<unsigned>> to(function_.virtual_registers.size());
+    std::vector<unsigned> candidates;
+    for (const auto& loop : loops) {
+        const auto& header = blocks[loop.header];
+        if (header.predecessors.size() != 2 || header.id == function_.entry) continue;
+        auto pred = header.predecessors.front().value;
+        if (loop.members[pred]) pred = header.predecessors.back().value;
+        const auto& before = blocks[pred];
+        if (loop.members[pred] || before.successors.size() != 1 || before.instructions.empty() ||
+            before.instructions.back().kind != InstructionKind::Branch || !before.edge_programs.empty()) continue;
+        std::vector<unsigned> members;
+        std::unordered_set<unsigned> written;
+        // Spilled PHIs write their homes on the incoming edges, without
+        // an explicit store. Only speculate reads of private spill slots.
+        bool barrier = false;
+        for (unsigned b = 0; b < count; ++b) {
+            if (!loop.members[b]) continue;
+            members.push_back(b);
+            if (!blocks[b].edge_programs.empty()) barrier = true;
+            for (const auto& i : blocks[b].instructions) {
+                if (i.kind == InstructionKind::Call) barrier = true;
+                if (i.spill_value && i.may_store) written.insert(i.spill_value->value);
+                if (is_phi(i)) for (auto r : i.defs) if (virtual_reg(r)) written.insert(r.id);
+            }
+        }
+        if (barrier) continue;
+        for (auto b : members) for (const auto& i : blocks[b].instructions) {
+            if (!i.spill_value || !i.may_load || i.kind != InstructionKind::Copy ||
+                i.defs.size() != 1 || !virtual_reg(i.defs[0]) || written.contains(i.spill_value->value)) continue;
+            const auto id = i.defs[0].id;
+            if (to[id]) continue;
+            to[id] = pred;
+            candidates.push_back(id);
+        }
+    }
+    if (candidates.empty()) return;
+    const auto apply = [&](machine::Function& f) {
+        std::vector<std::pair<unsigned, Instruction>> staged;
+        for (auto& block : f.blocks)
+            std::erase_if(block.instructions, [&](const Instruction& i) {
+                if (!i.spill_value || !i.may_load || i.defs.size() != 1 || !virtual_reg(i.defs[0])) return false;
+                const auto dest = to[i.defs[0].id];
+                if (!dest) return false;
+                staged.emplace_back(*dest, i);
+                return true;
+            });
+        for (auto& [b, load] : staged) {
+            auto& code = f.blocks[b].instructions;
+            code.insert(code.end() - 1, std::move(load));
+        }
+    };
+    auto trial = function_;
+    apply(trial);
+    const auto problem = build_allocation_problem(trial, file_, policy_, spilled_, unspillable_);
+    DenseSet opened(file_.units.size());
+    for (auto c : function_.virtual_register_assignments) if (c) opened.insert(c->value);
+    bool changed = false;
+    for (auto id : candidates) {
+        if (color_reload(problem, id, opened)) changed = true;
+        else to[id].reset();
+    }
+    if (changed) apply(function_);
 }
 
 void Allocator::add_phi_scratches() {
@@ -3540,6 +3628,9 @@ AllocationResult Allocator::run() {
                 keep_region_reloads(false, problem);
                 keep_region_reloads(true, problem);
             }
+            if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
+                function_.labels.empty() && indexed_blocks(function_))
+                hoist_reloads(problem);
             materialize_splits();
             finish();
             return result_;

@@ -873,7 +873,7 @@ bool rare_loop_use_test() {
 
 bool loop_reload_test() {
     bool ok = true;
-    for (bool barrier : {false, true}) {
+    for (bool invariant : {false, true}) for (bool barrier : {false, true}) {
         auto f = pressure_function(2, true);
         const auto call = f.blocks.front().instructions[2];
         const auto value = f.blocks.front().instructions[0];
@@ -891,16 +891,20 @@ bool loop_reload_test() {
         machine::Instruction jump, fixed, read, branch, ret;
         jump.kind = machine::InstructionKind::Branch;
         jump.operands = {machine::BlockOperand{{1}}};
-        entry.instructions = {call, jump};
         fixed.opcode = 2;
         fixed.clobbers = {phys(0), phys(1)};
         read.opcode = 3;
         read.uses = {reg(0)};
         branch.kind = machine::InstructionKind::ConditionalBranch;
         branch.operands = {machine::BlockOperand{{1}}, machine::BlockOperand{{2}}};
-        // The clobbers force a home for the local. Its two reads
-        // can use one free register unless a call separates them.
-        loop.instructions = {value, fixed, read};
+        // Force a spill either before or inside the loop. Only the
+        // invariant can be reloaded ahead of a call-free loop.
+        entry.instructions = {call};
+        auto& definitions = invariant ? entry.instructions : loop.instructions;
+        definitions.push_back(value);
+        definitions.push_back(fixed);
+        entry.instructions.push_back(jump);
+        loop.instructions.push_back(read);
         if (barrier) loop.instructions.push_back(call);
         loop.instructions.push_back(read);
         loop.instructions.push_back(branch);
@@ -916,10 +920,14 @@ bool loop_reload_test() {
         Diagnostics diagnostics(errors);
         if (!native::allocate_registers(f, tiny_file(2), {{0, 0}}, policy, diagnostics).valid)
             return expect(false, "allocate a short spill in a loop");
-        const auto loads = std::ranges::count_if(f.blocks[1].instructions, [](const auto& op) {
-            return op.spill_value && op.may_load;
-        });
-        ok &= expect(loads == (barrier ? 2 : 1), "reuse a local reload only across a call-free interval");
+        const auto loads = [](const auto& block) {
+            return std::ranges::count_if(block.instructions, [](const auto& op) {
+                return op.spill_value && op.may_load;
+            });
+        };
+        const bool hoisted = invariant && !barrier;
+        ok &= expect(loads(f.blocks[0]) == hoisted, "hoist a reload only from an invariant home");
+        ok &= expect(loads(f.blocks[1]) == (barrier ? 2 : !hoisted), "keep reloads across call-free intervals");
     }
     return ok;
 }
