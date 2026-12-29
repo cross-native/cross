@@ -2926,6 +2926,7 @@ private:
     void rewrite_spills(const std::vector<bool>& newly_spilled);
     bool color_reload(const AllocationProblem&, unsigned, const DenseSet&);
     void keep_region_reloads(bool across_blocks, const AllocationProblem& original);
+    void advance_reloads();
     void hoist_reloads(const AllocationProblem& original);
     std::unordered_set<std::uint32_t> reusable_spills_;
     void add_phi_scratches();
@@ -3297,6 +3298,49 @@ void Allocator::keep_region_reloads(bool across_blocks, const AllocationProblem&
     }
 }
 
+// In a chain of consumers with reloaded operands, the same scratch
+// register often forces the next load to wait for the previous use.
+// Speculate one instruction of overlap and try the free colors.
+void Allocator::advance_reloads() {
+    struct Window { unsigned block, use, end; };
+    std::vector<Window> windows;
+    const auto reload = [](const Instruction& i) {
+        return i.spill_value && i.may_load && i.kind == InstructionKind::Copy &&
+               i.defs.size() == 1 && virtual_reg(i.defs.front());
+    };
+    for (unsigned b = 0; b < function_.blocks.size(); ++b) {
+        const auto& code = function_.blocks[b].instructions;
+        for (unsigned n = 1; n + 2 < code.size(); ++n) {
+            const auto& op = code[n];
+            if (!reload(code[n - 1]) || !reload(code[n + 1]) ||
+                op.kind != InstructionKind::Target || op.has_side_effects || op.may_trap ||
+                op.may_store || op.may_load || op.is_volatile_access || op.local_program || op.patch ||
+                op.frame_effect || !op.frame_unwind.empty() || op.call_probe || op.delay_slot ||
+                std::ranges::find(op.uses, code[n - 1].defs.front()) == op.uses.end()) continue;
+            unsigned end = n + 2;
+            while (end < code.size() && reload(code[end])) ++end;
+            windows.push_back({b, n, end});
+        }
+    }
+    if (windows.empty()) return;
+    auto trial = function_;
+    for (auto [b, n, end] : windows) {
+        auto& c = trial.blocks[b].instructions;
+        std::rotate(c.begin() + n, c.begin() + n + 1, c.begin() + end);
+    }
+    const auto problem = build_allocation_problem(trial, file_, policy_, spilled_, unspillable_);
+    DenseSet opened(file_.units.size());
+    for (auto c : function_.virtual_register_assignments) if (c) opened.insert(c->value);
+    for (auto [b, n, end] : windows) {
+        auto& c = function_.blocks[b].instructions;
+        for (unsigned j = n + 1; j < end; ++j) {
+            const auto id = c[j].defs.front().id;
+            if (!color_reload(problem, id, opened)) break;
+            std::swap(c[j - 1], c[j]);
+        }
+    }
+}
+
 // An invariant spilled for the surrounding region can still fit across
 // an inner loop. Try extending the reloads together, after coloring:
 // other values keep their assignments and a failed trial incurs no spill.
@@ -3659,6 +3703,7 @@ AllocationResult Allocator::run() {
     // A call on a cold arm should pay for its own split, not a spill
     // in the header. The CFG stays fixed during spill rewriting.
     std::vector<std::uint64_t> frequencies;
+    bool schedule_reloads = false;
     bool reuse_locals = policy_.priority == AllocationPriority::Weight && policy_.copy_move_bytes;
     if (policy_.price_loop_spills && indexed_blocks(function_)) {
         bool cycle = false, calls = false;
@@ -3666,8 +3711,11 @@ AllocationResult Allocator::run() {
             for (auto to : block.successors) cycle |= to.value <= block.id.value;
             for (const auto& op : block.instructions) calls |= op.kind == InstructionKind::Call;
         }
-        reuse_locals = cycle && calls;
-        if (reuse_locals && competing_paths(function_))
+        // A leaf has no split around a call to make its spilled
+        // operands eligible for reuse. Try keeping them locally too.
+        reuse_locals = cycle || !calls;
+        schedule_reloads = policy_.schedule_reloads && !calls;
+        if (cycle && calls && competing_paths(function_))
             frequencies = estimated_block_frequencies(function_, 65536);
     }
     for (std::size_t round = 0; round <= initial + 1; ++round) {
@@ -3701,6 +3749,7 @@ AllocationResult Allocator::run() {
             if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
                 function_.labels.empty() && indexed_blocks(function_))
                 hoist_reloads(problem);
+            if (schedule_reloads && !homes_.empty()) advance_reloads();
             materialize_splits();
             finish();
             return result_;

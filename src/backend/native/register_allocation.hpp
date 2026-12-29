@@ -66,6 +66,8 @@ struct AllocationPolicy {
     // Price loop state and call splits by path and retain repeated
     // reloads in colors already paid for by the function.
     bool price_loop_spills{};
+    // Fill a load delay with arithmetic using an earlier reload.
+    bool schedule_reloads{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
     // At speed, try to keep dispatch values in registers. Price the

@@ -871,6 +871,41 @@ bool rare_loop_use_test() {
     return true;
 }
 
+bool reload_delay_test() {
+    bool ok = true;
+    for (unsigned colors : {1U, 2U}) for (bool order : {false, true}) {
+        auto f = pressure_function(2, false);
+        auto& code = f.blocks.front().instructions;
+        auto a = code[0], b = code[1];
+        machine::Instruction fixed, one, two, ret;
+        fixed.opcode = 2;
+        for (unsigned i = 0; i < colors; ++i) fixed.clobbers.push_back(phys(i));
+        one.opcode = two.opcode = 3;
+        one.uses = {reg(0)};
+        two.uses = {reg(1)};
+        ret.kind = machine::InstructionKind::Return;
+        code = {a, b, fixed, one, two, ret};
+
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        policy.price_loop_spills = true;
+        policy.schedule_reloads = order;
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        const auto file = tiny_file(colors);
+        native::CallPreservation own;
+        own.preserved_bits.resize(colors);
+        if (!native::allocate_registers(f, file, own, policy, diagnostics).valid)
+            return expect(false, "allocate two forced spill reloads");
+        const auto& out = f.blocks.front().instructions;
+        const auto first = std::ranges::find_if(out, [](const auto& i) { return i.may_load; });
+        if (first == out.end() || first + 1 == out.end()) return expect(false, "expected a reload");
+        ok &= expect(first[1].may_load == (order && colors == 2),
+                     "overlap reloads only if both registers fit");
+    }
+    return ok;
+}
+
 bool loop_reload_test() {
     bool ok = true;
     for (bool invariant : {false, true}) for (bool barrier : {false, true}) {
@@ -1913,4 +1948,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
