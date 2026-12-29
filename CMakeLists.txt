@@ -11853,6 +11853,13 @@ if(BUILD_TESTING)
             LABELS "check.compile;arch.${arch};middle;backend.native;feature.floating;feature.inline;feature.optimization;opt.O1;opt.O2;opt.Os")
     endforeach()
     set(context_source "${CMAKE_SOURCE_DIR}/test/middle/inline_context.x")
+    foreach(arch x86_64 powerpc)
+        add_test(NAME cross_inline_records_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/middle/inline_records.py"
+                $<TARGET_FILE:cross_cc> "${arch}" "${CMAKE_CURRENT_BINARY_DIR}/inline-records-${arch}.s")
+        set_tests_properties(cross_inline_records_${arch} PROPERTIES
+            LABELS "check.compile;arch.${arch};middle;feature.calls;feature.inline;feature.records;opt.Os")
+    endforeach()
     foreach(arch x86_64 aarch64 mips)
         if(arch STREQUAL "x86_64")
             set(context_target x86_64-unknown-linux-gnu)

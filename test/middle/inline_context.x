@@ -117,6 +117,45 @@ static inline struct Components add_components(struct Components x, struct Compo
     return x.a + x.b + x.c + x.d;
 }
 
+struct Item { u64 payload; i64 tag; };
+
+[[link_name("matches")]]
+static inline i32 matches(struct Item v) {
+    return !!((i32)v.tag == 6);
+}
+
+[[noinline]] global i32 test_tags(struct Item x, struct Item y) {
+    i32 sum = 0;
+    sum += matches(x) + 2 * matches(y);
+    sum += matches(x) + 2 * matches(y);
+    sum += matches(x) + 2 * matches(y);
+    sum += matches(x) + 2 * matches(y);
+    sum += matches(x) + 2 * matches(y);
+    sum += matches(x) + 2 * matches(y);
+    return sum;
+}
+
+struct Complex { f32 re, im; };
+
+[[link_name("product")]]
+static inline struct Complex product(struct Complex a, struct Complex b) {
+    return (struct Complex){a.re * b.re - a.im * b.im, a.im * b.re + a.re * b.im};
+}
+
+[[noinline]] global f32 test_product(struct Complex a, struct Complex b) {
+    struct Complex c = product(a, b);
+    c = product(c, b);
+    c = product(c, b);
+    c = product(c, b);
+    c = product(c, b);
+    c = product(c, b);
+    c = product(c, b);
+    c = product(c, b);
+    c = product(c, b);
+    c = product(c, b);
+    return product(c, b).im;
+}
+
 global u32 test_entry() {
     if (loop_entry($::runtime(21u32), $::runtime(9u32)) != 2284032787u32) return 1u32;
     if (straight_entry($::runtime(21u32), $::runtime(10u32)) != 75031488u32) return 2u32;
@@ -131,6 +170,12 @@ global u32 test_entry() {
     struct Components x = {1, 2, 3, 4};
     struct Components step = {$::runtime(2.0f32), 1, 1, -1};
     if (accumulate(x, step) != 46.0f32) return 9u32;
+    struct Complex a = {3, 4};
+    struct Complex b = {0, 1};
+    if (test_product(a, b) != -3) return 10u32;
+    struct Item hit = {100, 6};
+    struct Item miss = {200, 5};
+    if (test_tags(hit, miss) != 6 || test_tags(miss, hit) != 12) return 11u32;
     return 0u32;
 }
 

@@ -536,7 +536,13 @@ With `-ftree-sra`, fixed field accesses to unescaped by-value record
 parameters count as local accesses after inlining when ranking calls
 for a percentage growth budget. The size goals also use this estimate
 with the preset `-finline-limit` and a target balance of 50 or less
-(`-mrisc-cisc-balance`). For an `inline` callee, double
+(`-mrisc-cisc-balance`). For a single-block callee with such parameters,
+the size estimate counts at least one transfer per machine word of
+record arguments and results, up to the ordinary body limit. This
+accounts for field traffic when the ABI passes just an address.
+At size goals a single-block leaf taking a record and returning an
+integer can also use the local access estimate with a higher target
+balance. For an `inline` callee, double
 the per-call size and growth limits and
 `-finline-callee-growth`. The ordinary expansion budget per caller is
 at least 12 instructions, otherwise 8 times
@@ -553,7 +559,8 @@ cost of the call plus argument and result transfers. This applies with
 `-ftree-sra` and the preset `-finline-limit` when optimizing for speed.
 The size goals also require a target balance of 50 or less
 (`-mrisc-cisc-balance`) and, on vector targets, `-ftree-slp-vectorize`.
-Other limits still apply.
+A single-block leaf taking a record and returning an integer is exempt
+from those two conditions. Other limits still apply.
 Nested calls use their new caller's remaining budget and frequency.
 Without samples, calls against `$::expect` or on paths ending in a trap
 must leave the caller or group no larger.

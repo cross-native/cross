@@ -13530,10 +13530,11 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     const auto* inline_limit = find_resolved_option(options, "f.inline-limit");
     const bool preset_limit = !headers && inline_limit && inline_limit->origin == OptionOrigin::Preset;
     const bool speed = preset_limit && options.optimize_for == OptimizationGoal::Speed;
+    const bool size_limit = preset_limit &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     // Counting eliminated field moves is a poorer proxy for bytes when
     // the target can fold memory operands into other instructions.
-    const bool record_size = preset_limit && options.risc_cisc_balance <= 50 &&
-        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
+    const bool record_size = size_limit && options.risc_cisc_balance <= 50;
     const auto outside_limit =
         static_cast<std::size_t>(options.inline_growth_outside_loops);
     const auto callee_limit = static_cast<std::size_t>(options.inline_callee_growth);
@@ -13550,6 +13551,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     struct CallCost {
         std::size_t own{};
         bool record_parameters{};
+        bool integer_leaf{};
     };
     std::unordered_map<std::uint32_t, CallCost> call_costs;
     const auto call_cost = [&](const ManagedValue& call, const ManagedFunction& callee) {
@@ -13562,6 +13564,31 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 std::ranges::any_of(callee.parameters, [&](ValueId id) {
                     return record_value_type(hir_module, callee.values[id.value].type);
                 });
+            if (size_limit && found->second.record_parameters && callee.blocks.size() == 1) {
+                // A scalar projection can fold a single field into its user
+                // even on targets that normally keep record calls for size.
+                found->second.integer_leaf = integer_type(hir_module, callee.result_type) &&
+                    std::ranges::none_of(callee.values, [](const auto& value) {
+                        return value.kind == ValueKind::Call;
+                    });
+                if (record_size && transport) {
+                    // An indirect channel counts just the address. In a
+                    // straight-line body the words in the argument and
+                    // result cells are also candidates for promotion.
+                    const auto word = subtarget.integer_register_bits() / 8U;
+                    const auto words = [&](hir::TypeId type) -> std::size_t {
+                        if (!record_value_type(hir_module, type)) return 1;
+                        const auto bytes = storage_size(hir_module, type, subtarget.target());
+                        return bytes / word + (bytes % word != 0);
+                    };
+                    auto traffic = record_value_type(hir_module, callee.result_type)
+                        ? words(callee.result_type) : 0;
+                    for (auto id : callee.parameters) traffic += words(callee.values[id.value].type);
+                    // A large object may travel in a loop. Never credit
+                    // more copy work than the ordinary body limit.
+                    found->second.own = std::max(found->second.own, 1 + std::min(traffic, ordinary_limit));
+                }
+            }
         }
         return found->second;
     };
@@ -13907,13 +13934,13 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             state.size = static_cast<std::ptrdiff_t>(body_cost(caller));
             state.priced = true;
         }
-        const auto [own, record_parameters] = call_cost(call, *callee);
+        const auto [own, record_parameters, integer_leaf] = call_cost(call, *callee);
         const auto price = [&](std::size_t revision) {
             const auto estimate = [&] {
                 const auto arguments = known_arguments(caller, call, hir_module);
                 // A splice turns by-value parameter cells into ordinary locals.
                 // Price fixed field accesses as for other scalarizable records.
-                const bool records = (relative || record_size) && record_parameters;
+                const bool records = (relative || record_size || integer_leaf) && record_parameters;
                 if (!records && std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
                 const auto priced = [&] {
                     return estimated_instructions(*callee, hir_module, caller.processor(subtarget), options, arguments, {}, {}, records);
@@ -14000,7 +14027,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const bool vectors = !cpu.vector_widths().empty();
         const bool credit_retirement = speed && vectors && (options.tree_loop_vectorize || options.tree_slp_vectorize);
         const bool credit_transport = options.tree_sra &&
-            (speed || (record_size && (options.tree_slp_vectorize || !vectors)));
+            (speed || integer_leaf || (record_size && (options.tree_slp_vectorize || !vectors)));
         candidate.fits_call = credit_transport && !candidate.guarded && cost <= own &&
             (record_parameters || record_value_type(hir_module, callee->result_type));
         const auto measure = [&] {
