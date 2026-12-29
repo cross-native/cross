@@ -330,14 +330,27 @@ cpu "armv5te" {
     features = ["a32", "v5te"];
     schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3", "multiple-setup=2"];
 }
-cpu "arm946e-s" { architecture = "arm"; inherits = "armv5te"; }
+# ARM9E-S DDI 0165B, sections 8.10 and 8.12.
+cpu "arm946e-s" {
+    architecture = "arm";
+    inherits = "armv5te";
+    schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3", "multiple-setup=2",
+                "load.use=2", "load.address=2", "load.narrow=3", "multiply.use=2", "multiply.accumulate=1"];
+}
 cpu "arm926ej-s" {
     architecture = "arm";
     inherits = "armv5te";
     instruction "mul" { latency = 3; }
     instruction "mla" { latency = 3; }
+    schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3", "multiple-setup=2",
+                "load.use=2", "load.address=2", "load.narrow=3", "multiply.use=2", "multiply.accumulate=1"];
 }
-cpu "arm9e" { architecture = "arm"; inherits = "armv5te"; }
+cpu "arm9e" {
+    architecture = "arm";
+    inherits = "armv5te";
+    schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3", "multiple-setup=2",
+                "load.use=2", "load.address=2", "load.narrow=3", "multiply.use=2", "multiply.accumulate=1"];
+}
 cpu "armv6" { architecture = "arm"; inherits = "armv5te"; features = ["a32", "v6"]; }
 cpu "armv6t2" { architecture = "arm"; inherits = "armv6"; features = ["a32", "v6t2"]; }
 cpu "armv6k" {
@@ -347,11 +360,14 @@ cpu "armv6k" {
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=6", "multiple-setup=1"];
 }
 cpu "arm11mpcore" { architecture = "arm"; inherits = "armv6k"; features = ["a32", "v6k", "vfpv2"]; }
+# ARM1176JZF-S DDI 0301H, chapters 16 and 22.
 cpu "arm1176jzf-s" {
     architecture = "arm";
     inherits = "armv6k";
     features = ["a32", "v6k", "vfpv2", "sec"];
-    schedule = ["alu=1", "load=3", "multiply=4", "branch-penalty=6", "multiple-setup=1"];
+    schedule = ["alu=1", "load=3", "multiply=4", "branch-penalty=6", "multiple-setup=1",
+                "load.use=3", "load.address=3", "load.double=3", "shift.extra=1", "multiply.issue=2",
+                "vload=4", "fadd=8", "fmul=8", "fmla=8", "fp.double.extra=1"];
     instruction "mul" { latency = 4; }
     instruction "mla" { latency = 4; }
     instruction "umull" { latency = 5; }
@@ -367,12 +383,17 @@ cpu "armv7-a" {
 # Representative Q operations. VMOV.32 prices the SIMD-to-integer
 # interlock. Cortex-A9 MPE DDI 0409G tables 3-4 to 3-10, Cortex-A8
 # DEN0018A. The A7 and A15 entries are estimates (see doc/targets.md).
+# Integer timing from 100511 appendix B, VFP from DDI 0409G tables 3-2, 3-3 and 3-10.
 cpu "cortex-a9" {
     architecture = "arm";
     inherits = "armv7-a";
     features = ["a32", "v7-a", "vfpv3-d16", "mp", "sec"];
     issue_width = 2;
-    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8", "multiple-setup=1"];
+    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8", "multiple-setup=1",
+                "load.use=2", "load.address=3", "shift.extra=1", "load.double=3", "load.multiple=3",
+                "multiply.use=4", "multiply.issue=2", "vload=2", "vmov.in=1", "vmov.out=4",
+                "fadd=4", "fmul=5", "fmla=8", "fp.double.extra=1", "fmul.accumulate=1",
+                "fmla.accumulate=4", "simd=3", "simd.mul=7"];
     instruction "vmov.32" { latency = 11; issue = 1; }
     instruction "vadd.i8" { latency = 3; issue = 1; }
     instruction "vadd.i16" { latency = 3; issue = 1; }
@@ -420,6 +441,32 @@ cpu "cortex-a9-neon" {
     features = ["neon"];
 }
 
+# AArch32 measurements on Cortex-A53 and Cortex-A57, A32 and T32.
+# A57 VMOV to a consumer outside the transfer pair uses UAN 0015B.
+cpu "cortex-a53" {
+    architecture = "arm";
+    inherits = "cortex-a9-neon";
+    features = ["a32", "v7-a", "mp", "virt", "idiv", "neon-vfpv4"];
+    issue_width = 2;
+    schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=8", "multiple-setup=1",
+                "load.use=2", "load.address=3", "load.store=1", "address.extra=1",
+                "shift.extra=1", "multiply.accumulate=2", "load.double=3", "load.multiple=3",
+                "vload=3", "vmov.in=2", "vmov.out=2", "fadd=4",
+                "fmul=4", "fmla=8", "fmla.accumulate=5", "simd=2",
+                "simd.mul=4", "simd.accumulate=1", "fmul.accumulate=1", "pair.fp=1"];
+}
+cpu "cortex-a57" {
+    architecture = "arm";
+    inherits = "cortex-a9-neon";
+    features = ["a32", "v7-a", "mp", "virt", "idiv", "neon-vfpv4"];
+    issue_width = 3;
+    schedule = ["alu=1", "load=4", "multiply=3", "branch-penalty=8", "multiple-setup=1",
+                "load.use=4", "load.address=4", "load.store=1", "address.extra=0",
+                "shift.extra=1", "multiply.accumulate=1", "load.double=4", "load.multiple=4",
+                "vload=5", "vmov.in=5", "vmov.out=5", "fadd=5",
+                "fmul=6", "fmla=10", "fmla.accumulate=4", "simd=3",
+                "simd.mul=4", "simd.accumulate=2", "fmul.accumulate=1", "pair.fp=1"];
+}
 cpu "cortex-a5" {
     architecture = "arm";
     inherits = "armv7-a";
@@ -481,12 +528,15 @@ cpu "cortex-a7" {
     instruction "vmovl.u8" { latency = 3; issue = 1; }
     instruction "vmovl.s16" { latency = 3; issue = 1; }
 }
+# Cortex-A8 DDI 0344I, chapter 16. ALU operands in E2, shifter and AGU in E1.
 cpu "cortex-a8" {
     architecture = "arm";
     inherits = "armv7-a";
     features = ["a32", "v7-a", "vfpv3-d16", "sec"];
     issue_width = 2;
-    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=13", "multiple-setup=1"];
+    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=13", "multiple-setup=1",
+                "load.use=2", "load.address=3", "address.extra=1", "shift.extra=1",
+                "multiply.issue=2", "multiply.accumulate=1"];
     instruction "mul" { latency = 5; }
     instruction "mla" { latency = 5; }
     instruction "umull" { latency = 5; }
@@ -690,7 +740,13 @@ cpu "armv7-m" {
     instruction "sdiv" { latency = 12; }
     instruction "udiv" { latency = 12; }
 }
-cpu "cortex-m3" { architecture = "arm"; inherits = "armv7-m"; }
+# DDI 0337H section 3.3.2. An independent transfer can follow a load.
+cpu "cortex-m3" {
+    architecture = "arm";
+    inherits = "armv7-m";
+    schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=2", "multiple-setup=1",
+                "load.use=2", "load.address=2", "load.store=1", "load.pipeline=1"];
+}
 cpu "armv7e-m" {
     architecture = "arm";
     inherits = "armv7-m";
@@ -701,7 +757,13 @@ cpu "armv7e-m" {
     instruction "smlal" { latency = 1; }
     instruction "umaal" { latency = 1; }
 }
-cpu "cortex-m4" { architecture = "arm"; inherits = "armv7e-m"; }
+# 100166, Load/store timings. Keep the first load adjacent to a following transfer.
+cpu "cortex-m4" {
+    architecture = "arm";
+    inherits = "armv7e-m";
+    schedule = ["alu=1", "load=2", "multiply=1", "branch-penalty=2", "multiple-setup=1",
+                "load.use=2", "load.address=2", "load.store=1", "load.pipeline=1"];
+}
 cpu "cortex-m4f" {
     architecture = "arm";
     inherits = "cortex-m4";

@@ -3993,7 +3993,7 @@ private:
             const auto* table = subtarget_table_for(*target);
             const auto at = properties.at("schedule").line;
             if (!values->empty()) {
-                if (!table || values->size() != table->schedule_parameters.size()) {
+                if (!table || values->size() > table->schedule_parameters.size()) {
                     fail(at, "expected one schedule setting for each target parameter");
                     return std::nullopt;
                 }
@@ -4016,6 +4016,12 @@ private:
                     }
                     seen[index] = true;
                     schedule[index] = value;
+                }
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    if (!seen[i] && !fields[i].optional) {
+                        fail(at, "expected one schedule setting for each target parameter");
+                        return std::nullopt;
+                    }
                 }
             }
         }

@@ -1255,6 +1255,8 @@ private:
         };
         if (state.t16 && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
             schedule_thumb1(f, lowering.file);
+        if (!state.t16 && speed && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
+            schedule_values(f, lowering.subtarget, lowering.file, lowering.own);
         if (state.t16) constrain_thumb1(f, policy);
         else if (speed || lowering.subtarget.has_feature("neon"))
             policy.destructive = [](const auto& i) {
@@ -1399,7 +1401,7 @@ private:
             if (compact && !Encoding(cpu).t16 && options.crossjumping)
                 share_tails(f, Encoding(cpu).thumb);
             assign_copy_registers(f, file, hir, cpu, options, Op::WordCopy, 0, ip + 1);
-            final_words(f, cpu, options, diagnostics);
+            final_words(f, cpu, options, diagnostics, hir.function(f.source).naked);
         }
         return !diagnostics.errors();
     }

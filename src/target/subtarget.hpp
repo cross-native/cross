@@ -74,6 +74,7 @@ struct ScheduleParameter {
     std::string_view name;
     unsigned minimum;
     unsigned maximum;
+    bool optional{};
 };
 
 struct SubtargetTable {

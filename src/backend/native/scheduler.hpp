@@ -163,7 +163,7 @@ struct Member {
 
 struct Limits {
     unsigned minimum, ordinary, products, arithmetic;
-    bool bound_live{}, retry_chains{};
+    bool bound_live{}, retry_chains{}, preserve_peak{};
 };
 
 inline unsigned bank(const machine::Function& f, std::size_t id) {
@@ -192,7 +192,7 @@ bool values(machine::Function& function, const RegisterFile& file, const CallPre
     std::vector<Change> pending;
     const auto usage = [&](const LiveSet& set) {
         Counts used{};
-        if (limits.bound_live) set.each([&](std::size_t id) { ++used[bank(function, id)]; });
+        if (limits.bound_live || limits.preserve_peak) set.each([&](std::size_t id) { ++used[bank(function, id)]; });
         return used;
     };
     const auto fits = [&](Counts used) { return used[0] <= scratch[0] && used[1] <= scratch[1]; };
@@ -201,7 +201,7 @@ bool values(machine::Function& function, const RegisterFile& file, const CallPre
         const auto collect = [&](bool chains) {
             pending.clear();
             auto live_after = usage(edges.out);
-            bool crowded = !chains && !fits(live_after);
+            bool crowded = limits.bound_live && !chains && !fits(live_after);
             unsigned count = 0, products = 0;
             bool producer = false, arithmetic = false;
             LiveSet out;
@@ -212,7 +212,7 @@ bool values(machine::Function& function, const RegisterFile& file, const CallPre
                     const auto end = begin + count;
                     const auto* last = end < block.instructions.size() ? &block.instructions[end] : nullptr;
                     auto limit = peak;
-                    if (!products)
+                    if (!products && !limits.preserve_peak)
                         for (unsigned b = 0; b < limit.size(); ++b)
                             limit[b] = std::max(limit[b], scratch[b]);
                     Sequence order{};
@@ -227,7 +227,7 @@ bool values(machine::Function& function, const RegisterFile& file, const CallPre
                 [&](std::size_t i, const auto& before, const auto& after) {
                     if (crowded) return;
                     const auto used = usage(before);
-                    if (!chains && !fits(used)) {
+                    if (limits.bound_live && !chains && !fits(used)) {
                         crowded = true;
                         return;
                     }

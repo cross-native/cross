@@ -310,3 +310,27 @@ for state in ("-marm", "-mthumb"):
         check("armv7", "cortex-a9", source / "dispatch_sites.x", level, (state, *opts))
         body = (work / "plain.s").read_text().split("run_stream:")[1].split(".size")[0]
         assert len(re.findall(r"\bbx r[0-9]+", body)) == sites, (state, opts, sites)
+
+# Two independent chains, first with virtual names, then with destructive
+# accumulators. Check the two scheduling switches independently.
+for mode in ("-marm", "-mthumb"):
+    opts = (mode, "-mabi=aapcs_vfp")
+    def scheduled(*flags):
+        check("armv7", "cortex-a9", source / "schedule.x", "-O2", (*opts, *flags))
+        return (work / "plain.s").read_text()
+
+    def operations(assembly, function):
+        body = assembly.split("\n" + function + ":")[1].split(".size")[0]
+        return re.findall(r"\t(v(?:add|sub|mul|mla)\.f32) ", body)
+
+    pre = scheduled("-fno-schedule-insns2")
+    post = scheduled("-fno-schedule-insns")
+    assert operations(pre, "sums")[:2] == ["vadd.f32", "vadd.f32"]
+    assert operations(post, "chains")[:2] == ["vmla.f32", "vmla.f32"]
+    off = scheduled("-fno-schedule-insns", "-fno-schedule-insns2")
+    assert operations(off, "sums")[1] == "vsub.f32"
+    assert operations(off, "chains")[1] == "vmul.f32"
+    assert scheduled("-mtune=armv7-a") == scheduled("-mtune=armv7-a", "-fno-schedule-insns", "-fno-schedule-insns2")
+    for tuning in ("cortex-a53", "cortex-a57"):
+        scheduled("-mtune=" + tuning)
+        assert "vmla.f32" in scheduled("-march=" + tuning)

@@ -389,6 +389,7 @@ add_library(cross_native_backend
     src/target/arm/backend.cpp
     src/target/arm/emission.cpp
     src/target/arm/final_words.cpp
+    src/target/arm/schedule.cpp
     src/target/arm/operands.cpp
     src/target/arm/predication.cpp
     src/target/arm/frame.cpp

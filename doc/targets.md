@@ -135,6 +135,15 @@ The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 
 The defaults are those of the `arm7tdmi`. A CPU enables the features it has.
 
+For A32 or Thumb-2 code on a Cortex-A53 or Cortex-A57,
+`-mtune=cortex-a53` or `-mtune=cortex-a57` selects issue and dependency
+costs measured in those instruction sets. At speed, `-fschedule-insns`
+orders independent chains before allocation within their original
+register pressure. `-fschedule-insns2` orders physical instructions
+before literal pools and Thumb branches are placed. Predicated sequences,
+volatile accesses and frame adjustments stay fixed. CPUs without
+scheduling costs keep the input order.
+
 Use `[[target("thumb")]]` for a Thumb function and `[[target("no-thumb")]]`
 for A32. For example, with `-mprofile=gba` put
 `[[section(".iwram"), target("no-thumb")]]` on a fast loop's function.

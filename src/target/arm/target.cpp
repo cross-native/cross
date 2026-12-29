@@ -64,7 +64,16 @@ const SubtargetTable subtargets{
 #undef ANY
 #undef FACT
     },
-    {{"alu", 1, 32}, {"load", 1, 64}, {"multiply", 1, 64}, {"branch-penalty", 0, 64}, {"multiple-setup", 0, 64}},
+    {{"alu", 1, 32}, {"load", 1, 64}, {"multiply", 1, 64}, {"branch-penalty", 0, 64}, {"multiple-setup", 0, 64},
+     {"load.use", 0, 64, true}, {"load.address", 0, 64, true}, {"load.store", 0, 64, true},
+     {"address.extra", 0, 64, true}, {"shift.extra", 0, 64, true}, {"multiply.accumulate", 0, 64, true},
+     {"load.double", 0, 64, true}, {"load.multiple", 0, 64, true}, {"vload", 0, 64, true},
+     {"vmov.in", 0, 64, true}, {"vmov.out", 0, 64, true}, {"fadd", 0, 64, true},
+     {"fmul", 0, 64, true}, {"fmla", 0, 64, true}, {"fmla.accumulate", 0, 64, true},
+     {"simd", 0, 64, true}, {"simd.mul", 0, 64, true}, {"simd.accumulate", 0, 64, true},
+     {"load.narrow", 1, 64, true}, {"load.pipeline", 0, 1, true}, {"multiply.use", 1, 64, true},
+     {"multiply.issue", 1, 64, true}, {"fp.double.extra", 0, 1, true}, {"fmul.accumulate", 1, 64, true},
+     {"pair.fp", 0, 1, true}},
     "thumb",
 };
 #undef LIST

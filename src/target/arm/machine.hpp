@@ -43,6 +43,8 @@ unsigned thumb_scratch(const Subtarget&, const CompilerOptions&);
 inline bool thumb_commutes(Op op) {
     return op == Op::Adds || op == Op::Adcs || op == Op::Muls || op == Op::Ands || op == Op::Orrs || op == Op::Eors;
 }
+void schedule_values(machine::Function&, const Subtarget&, const native::RegisterFile&, const native::CallPreservation&);
+void schedule_words(machine::Function&, const Subtarget&);
 void schedule_thumb1(machine::Function&, const native::RegisterFile&);
 void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
 void thumb_homes(machine::Function&, const native::RegisterFile&, OptimizationGoal, bool invariants, unsigned scratch,
@@ -59,7 +61,7 @@ std::optional<unsigned> predicate_condition(const machine::Instruction&);
 void thumb_branches(machine::Function&, const CompilerOptions&);
 void verify_thumb(const machine::Function&, Diagnostics&);
 void predicate_arms(machine::Function&, const Subtarget&, const CompilerOptions&);
-void final_words(machine::Function&, const Subtarget&, const CompilerOptions&, Diagnostics&);
+void final_words(machine::Function&, const Subtarget&, const CompilerOptions&, Diagnostics&, bool naked);
 mir::ManagedAssembly emit(const machine::Module&, const hir::Module&, const Subtarget&, const CompilerOptions&,
                           Diagnostics&, native::DebugInfo*);
 std::string table_name(const hir::Module&, const machine::Function&, std::size_t index);

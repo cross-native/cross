@@ -2513,7 +2513,7 @@ target's smaller alignments.
 
 The tuning CPU's `schedule` supplies scheduling costs independently of
 `instruction` blocks. It replaces the whole inherited list. An empty list
-removes these costs. A nonempty list contains each target setting once as
+removes these costs. A nonempty list contains each required target setting once as
 `"NAME=NUMBER"` in any order. AArch64 defines the following settings.
 
 * `alu`, `shift` (including shifted arithmetic and bit fields), `rotate`
@@ -2545,8 +2545,34 @@ delay from a widening integer or floating-point product to an immediately
 following accumulation. Without a schedule list, only independent runs
 of floating-point and SIMD operations are considered.
 
-ARM defines `alu` (1 to 32), `load` and `multiply` (1 to 64) for dependent
-result latency in cycles, and `branch-penalty` (0 to 64) for a misprediction.
+ARM requires `alu` (1 to 32), `load` and `multiply` (1 to 64) for dependent
+result latency in cycles, `branch-penalty` for a misprediction and
+`multiple-setup` for starting a multiple transfer (both 0 to 64).
+
+The following ARM settings are optional. Specifying positive `load.use`
+and `load.address` enables scheduling at speed in A32 and Thumb-2.
+Unless indicated otherwise, costs range from 0 to 64 cycles. An omitted
+setting is zero. A missing latency for an operation class such as VFP
+arithmetic keeps those instructions in place.
+
+* `load.use`, `load.address` and `load.store` distinguish data, addresses
+  and store data. `load.narrow` (1 to 64) overrides the data latency for
+  byte and halfword loads. `load.double` and `load.multiple` give the
+  latency of the first pair. `load.pipeline` (0 or 1) reserves the cycle
+  after a load for another memory operation.
+* `address.extra` and `shift.extra` add time for an ALU result used in
+  an address and for a shifted source. `multiply.use` and
+  `multiply.issue` (1 to 64) override the product latency and single-cycle
+  issue interval. `multiply.accumulate` gives the bypass latency for an
+  accumulator input.
+* `vload`, `vmov.in` and `vmov.out` cover VFP loads and transfers into
+  and out of the floating-point register bank. `fadd`, `fmul`, `fmla`,
+  `simd` and `simd.mul` give scalar floating-point and vector integer
+  latencies. `fmul.accumulate` (1 to 64), `fmla.accumulate` and
+  `simd.accumulate` give accumulator bypass latencies.
+  `fp.double.extra` (0 or 1) adds a cycle to both latency and issue
+  interval for double-precision products. `pair.fp` (0 or 1) enables
+  two independent scalar floating-point operations per cycle.
 
 PowerPC defines the following settings, from 1 to 255 unless stated
 otherwise.

@@ -1345,7 +1345,8 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
 
 } // namespace
 
-void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& diagnostics) {
+void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options,
+                 Diagnostics& diagnostics, bool naked) {
     const Encoding encoding(cpu);
     const unsigned temp = encoding.t16 ? thumb_scratch(cpu, options) : ip;
     const bool compact = encoding.thumb && !encoding.t16 &&
@@ -1375,6 +1376,8 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     }
     duplicate_dispatch(f, cpu, options);
     predicate_arms(f, cpu, options);
+    if (!naked && options.optimize_for == OptimizationGoal::Speed && options.schedule_insns2 && options.register_allocation)
+        schedule_words(f, cpu);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent, compact);
     if (encoding.thumb) {
