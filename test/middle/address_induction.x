@@ -324,7 +324,37 @@ u32 sum(in u32 k, in u32 n) {
 
 static u32 far_elements[24580];
 
+// One stream starts at its base, the others at the initial index.
+[[noinline, runtime_only]]
+global void delayed_stream(in u8 *dst, in const u8 *in1, in uptr first, in uptr count) {
+    for (uptr i = first; i < count; ++i)
+        dst[i] = (u8)(in1[i] + dst[i - first]);
+}
+
+[[noinline, runtime_only]]
+global void guarded_stream(in u8 *dst, in const u8 *in1, in const u8 *in2, in uptr first, in uptr count, in bool enable) {
+    if (enable) {
+        for (uptr i = first; i < count; ++i)
+            dst[i] = (u8)(in1[i] + in2[i] + dst[i - first]);
+    }
+}
+
 global u32 test_entry() {
+    u8 stream_data[12];
+    u8 units[12];
+    for (uptr k = 0; k < 12; ++k) {
+        stream_data[k] = 2;
+        units[k] = 1;
+    }
+    delayed_stream(stream_data, units, 3, 12);
+    // Neither the skipped nor the empty walk can change the prefix.
+    guarded_stream(stream_data, units, units, 4, 12, 0);
+    guarded_stream(stream_data, units, units, 6, 4, 1);
+    for (uptr k = 0; k < 12; ++k)
+        if (stream_data[k] != (u8)(2 + k / 3)) return 33u32;
+    guarded_stream(stream_data, units, units, 4, 12, 1);
+    if (stream_data[4] != 4 || stream_data[7] != 5 || stream_data[8] != 6 || stream_data[11] != 7)
+        return 34u32;
     const u32 seed = opaque(41u32);
     u32 expected_nested = 0;
     for (u32 i = 0; i < 64u32; ++i) {

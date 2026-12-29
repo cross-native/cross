@@ -29915,6 +29915,7 @@ bool reduce_affine_address_inductions(
         ValueId preheader_base;
         bool reflected{};
         std::optional<ValueId> origin;
+        bool subtract_origin{};
         // The pointer's value on entry.
         ValueId start{};
         // Some passes leave the pointer unread. It pays for its step only in
@@ -29923,12 +29924,14 @@ bool reduce_affine_address_inductions(
     };
     // An index `phi * scale + offset`, optionally relative to the bound or
     // to an addend fixed before the loop. Such an origin has the width of
-    // an address, so that the sum wraps as the address does.
+    // an address, so that the sum wraps as the address does. For a
+    // stream indexed by i - initial, the origin is subtracted.
     struct Affine {
         std::int64_t scale{};
         std::int64_t offset{};
         std::int64_t bound_scale{};
         std::optional<ValueId> origin{};
+        bool subtract_origin{};
     };
 
     bool changed = false;
@@ -30268,9 +30271,11 @@ bool reduce_affine_address_inductions(
             const CanonicalLoop& loop, BlockId latch, const std::vector<Group>& groups,
             const std::vector<bool>& selected,
             bool base_endpoint = false) -> std::optional<ValueId> {
-        // Splitting an entry edge only proves the header access. Keep the
-        // integer exit there, including when a bound gives zero passes.
-        if (function.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch) {
+        // An entry edge usually proves only the header access. A
+        // bounded walk relative to its start also guards the endpoint
+        // for zero passes, just as it would at a plain preheader.
+        if (function.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch &&
+            !std::ranges::any_of(groups, [](const auto& group) { return group.subtract_origin; })) {
             return std::nullopt;
         }
         const auto& header = function.blocks[loop.header.value];
@@ -31472,13 +31477,17 @@ bool reduce_affine_address_inductions(
                                 result = Affine{left->scale + right->scale,
                                                 left->offset + right->offset,
                                                 left->bound_scale + right->bound_scale,
-                                                left->origin ? left->origin : right->origin};
+                                                left->origin ? left->origin : right->origin,
+                                                left->subtract_origin || right->subtract_origin};
                                 break;
                             case BinaryOperation::Subtract:
-                                if (right->origin) break;
+                                if (right->origin && (left->origin || right->origin != initial_id))
+                                    break;
                                 result = Affine{left->scale - right->scale,
                                                 left->offset - right->offset,
-                                                left->bound_scale - right->bound_scale, left->origin};
+                                                left->bound_scale - right->bound_scale,
+                                                left->origin ? left->origin : right->origin,
+                                                right->origin ? !right->subtract_origin : left->subtract_origin};
                                 break;
                             case BinaryOperation::Multiply:
                                 if (!origin && left->bound_scale == 0 && right->bound_scale == 0 &&
@@ -31727,13 +31736,15 @@ bool reduce_affine_address_inductions(
                                    candidate.element_size == element_size &&
                                    candidate.scale == affine->scale &&
                                    candidate.origin == affine->origin &&
+                                   candidate.subtract_origin == affine->subtract_origin &&
                                    candidate.reflected == (affine->bound_scale != 0);
                         });
                     if (group == groups.end()) {
                         groups.push_back({*base, base_value.type,
                                           address_index_type, element_size,
                                           affine->scale, {}, 0, false, {}, *base,
-                                          affine->bound_scale != 0, affine->origin});
+                                          affine->bound_scale != 0, affine->origin,
+                                          affine->subtract_origin});
                         group = std::prev(groups.end());
                     }
                     group->accesses.push_back(
@@ -31776,7 +31787,16 @@ bool reduce_affine_address_inductions(
                 const auto kind = function.values[base.value].kind;
                 return kind == ValueKind::GlobalAddress || kind == ValueKind::SlotAddress;
             };
+            // A unit stream indexed by i - initial starts at its base.
+            // On a split entry edge use the same guarded endpoint as
+            // on a plain preheader, only for bounded single-exit loops.
+            const bool relative = bounds && single_exit && !tests_update && step_elements == 1 &&
+                options.optimize_for == OptimizationGoal::Speed && !target.cost_model.indexed_address &&
+                std::ranges::any_of(groups, [&](const Group& group) {
+                    return group.subtract_origin && group.scale == 1;
+                });
             std::erase_if(groups, [&](Group& group) {
+                if (group.subtract_origin && (!relative || group.scale != 1)) return true;
                 const auto delta = step_elements * group.scale;
                 const bool always_read = std::ranges::any_of(group.accesses, [&](const Access& access) {
                     return dominators.dominates(access.block, latch);
@@ -31785,7 +31805,7 @@ bool reduce_affine_address_inductions(
                 if (!edge_entry && original && group.scale > 0 && !group.origin &&
                     std::ranges::all_of(group.accesses, [](const Access& access) { return access.element_offset >= 0; }))
                     return false;
-                if (edge_entry || !bounds || !single_exit) {
+                if ((edge_entry && !relative) || !bounds || !single_exit) {
                     // A header load witnesses the initial address and the next
                     // address on every backedge. With a bounded header test,
                     // its in-loop successor witnesses the first access after
@@ -32079,6 +32099,7 @@ bool reduce_affine_address_inductions(
                 std::uint64_t setup = 0;
                 bool extended = false;
                 const auto endpoint_cost = [&](const Group& group, ValueId index) {
+                    if (group.subtract_origin && index == initial_id) return group.anchor == 0 ? 0U : 1U;
                     const bool origin = group.origin && index == initial_id;
                     if (const auto c = integer_constant(index)) {
                         return (*c == 0 && group.anchor == 0 ? 0U : 1U) +
@@ -32263,10 +32284,38 @@ bool reduce_affine_address_inductions(
                 if (!fits && bound && options.optimize_for == OptimizationGoal::Speed &&
                     loop_call_abis(function, hir_module, target, loop.blocks).empty()) {
                     const RegisterBudget budget(function, hir_module, subtarget, options);
-                    const auto live = block_liveness(function);
+                    auto live = block_liveness(function);
                     fits = !loop_uses_integer_pairs(function, budget, live, loop.blocks) &&
                         loop_pressure_fits(function, hir_module, subtarget, options,
                                            header, added, true, subtarget.integer_register_bits());
+                    // For a straight-line byte walk replacing its integer
+                    // counter, values merely live through the loop can stay
+                    // in memory. Charge all the registers used inside it at
+                    // their peak, including the new recurrences.
+                    if (!fits && single_exit && !counted && step_elements == 1 &&
+                        !target.cost_model.indexed_address &&
+                        std::ranges::all_of(groups, [](const auto& group) {
+                            return group.element_size == 1 && group.scale == 1;
+                        }) && std::ranges::all_of(loop.blocks, [&](auto id) {
+                            return id == loop.header.value ||
+                                function.blocks[id].terminator.kind == TerminatorKind::Branch;
+                        })) {
+                        std::unordered_set<std::uint32_t> active;
+                        for (const auto b : loop.blocks) {
+                            const auto& block = function.blocks[b];
+                            for (const auto id : block.values) {
+                                active.insert(id.value);
+                                const auto& value = function.values[id.value];
+                                for (const auto v : value.operands) active.insert(v.value);
+                                for (const auto& edge : value.incoming) active.insert(edge.value.value);
+                            }
+                            if (block.terminator.value) active.insert(block.terminator.value->value);
+                        }
+                        for (const auto b : loop.blocks)
+                            std::erase_if(live.live_out[b], [&](auto id) { return !active.contains(id); });
+                        const auto peak = loop_pressure(function, budget, live, loop.blocks, {}, true).peak;
+                        fits = peak[0] + added <= budget.capacity()[0];
+                    }
                 }
                 if (!fits) {
                     for (std::size_t index = 0; index < groups.size();
@@ -32315,7 +32364,13 @@ bool reduce_affine_address_inductions(
                 const auto& leaving = function.blocks[loop.header.value].terminator.successors;
                 const auto exit = loop.blocks.contains(leaving[0].value) ? leaving[1] : leaving[0];
                 if (function.blocks[exit.value].predecessors.size() > 1) {
-                    added(insert_edge_block(function, loop.header, exit), loop.header, exit);
+                    const auto split = insert_edge_block(function, loop.header, exit);
+                    added(split, loop.header, exit);
+                    // The exit may be the next loop's header. Its PHIs
+                    // now take their initial values on the split edge.
+                    for (auto& next : loops)
+                        if (next.header == exit && next.preheader == loop.header)
+                            next.preheader = split;
                     dominators = DominatorTree(function);
                 }
                 const auto guard = guard_loop_entry(function, hir_module, options.floating_environment,
@@ -32406,7 +32461,10 @@ bool reduce_affine_address_inductions(
                 // they do where an empty loop has to end at its start.
                 const bool guard = index != initial_id && may_pass_bound();
                 const bool from_start = index != initial_id && (group.origin || guard);
-                if (from_start) {
+                if (group.subtract_origin && !from_start) {
+                    // The index and its origin cancel at the first access.
+                    offset = preconstant(group.anchor);
+                } else if (from_start) {
                     const auto last = integer_constant(index);
                     if (start && last) offset = preconstant(guard ? 0 : (*last - *start) * group.scale);
                     else {
@@ -32436,7 +32494,7 @@ bool reduce_affine_address_inductions(
                     const auto from = view(index);
                     offset = affine_value(from, group.scale, group.anchor);
                 }
-                if (group.origin && !from_start) {
+                if (group.origin && !group.subtract_origin && !from_start) {
                     const auto origin = view(*group.origin);
                     offset = start == 0 && group.anchor == 0
                         ? origin : combine(BinaryOperation::Add, origin, offset);
@@ -32579,6 +32637,7 @@ bool reduce_affine_address_inductions(
                         }
                         const auto affine = affine_offset(address.operands[1], in_loop);
                         if (!affine || affine->scale != group.scale || affine->origin != group.origin ||
+                            affine->subtract_origin != group.subtract_origin ||
                             (affine->bound_scale != 0) != group.reflected) continue;
                         const auto offset = affine->offset - group.anchor;
                         if (offset == 0) {
