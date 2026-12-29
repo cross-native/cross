@@ -2472,6 +2472,16 @@ void FunctionPlanner::describe_homes(const machine::Function& function) {
     }
     const auto* entry = find_block(function, function.entry);
     if (!entry) return;
+    const auto& parameters = hir_.function(function.source).parameters;
+    const auto parameter_home = [&](std::uint64_t index, const machine::StackSlot& slot, bool indirect) {
+        auto offset = *slot.frame_offset;
+        // A narrow value is at the end of its word on a big-endian target.
+        const auto bytes = indirect || index >= parameters.size() ? std::optional<std::uint64_t>{}
+            : hir::natural_size(hir_, parameters[index].type, subtarget_.target());
+        if (bytes && *bytes < slot.size && subtarget_.target().data_layout.byte_order == ByteOrder::Big)
+            offset += static_cast<std::int32_t>(slot.size - *bytes);
+        debug_->parameter_home(index, base, offset, indirect);
+    };
     for (const auto& instruction : entry->instructions) {
         // A stack argument captured after a call only occupies its spill
         // home from that capture on. VariableLocations tracks that range.
@@ -2481,7 +2491,7 @@ void FunctionPlanner::describe_homes(const machine::Function& function) {
             if (const auto* cell = std::get_if<machine::StackSlotOperand>(&instruction.operands.front())) {
                 const auto& slot = function.stack_slots[cell->slot.value];
                 if (slot.spill_for && !slot.elided && slot.frame_offset)
-                    debug_->parameter_home(*instruction.source_parameter, base, *slot.frame_offset, instruction.parameter_address);
+                    parameter_home(*instruction.source_parameter, slot, instruction.parameter_address);
             }
             continue;
         }
@@ -2496,9 +2506,9 @@ void FunctionPlanner::describe_homes(const machine::Function& function) {
             continue;
         const auto* home = spill_slot(function, value);
         if (!home || home->elided || !home->frame_offset) continue;
-        debug_->parameter_home(
+        parameter_home(
             instruction.source_parameter ? *instruction.source_parameter : std::get<machine::ImmediateOperand>(instruction.operands.front()).value,
-            base, *home->frame_offset, instruction.parameter_address);
+            *home, instruction.parameter_address);
     }
 }
 

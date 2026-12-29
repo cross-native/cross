@@ -31,13 +31,15 @@ for target in targets:
     rows = subprocess.check_output([dump, "--debug-line", unit], text=True)
     at = int(re.search(rf"^0x([0-9a-f]+) +{line} ", rows, re.M)[1], 16)
     info = subprocess.check_output([dump, "--debug-info", "--name=many", "-c", unit], text=True)
-    seen = {}
+    seen, offsets = {}, {}
     # Two memory places in turn hold the words of a wider parameter.
     memory = r"DW_OP_f?breg[^,)]*(, DW_OP_piece 0x4, DW_OP_f?breg[^,)]*, DW_OP_piece 0x4)?\)?$"
     for die in info.split("DW_TAG_formal_parameter")[1:]:
         die = die.split("DW_TAG_")[0]
         name = re.search(r'DW_AT_name\t\("(\w+)"\)', die)[1]
         whole = re.search(r"DW_AT_location\t\((DW_OP_f?breg[^)]*)\)", die)
+        if whole and (at_base := re.search(r"DW_OP_fbreg (-?\d+)", whole[1])):
+            offsets[name] = int(at_base[1])
         parts = re.findall(r"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): (.*)", die)
         seen[name] = bool(whole) or any(
             int(first, 16) <= at < int(end, 16) and re.match(memory, place)
@@ -47,6 +49,9 @@ for target in targets:
     for name in {"mips-unknown-linux-gnu": "b", "thumbv6m-none-eabi": "d"}.get(target, ""):
         del seen[name]
     assert seen and all(seen.values()), (target, hex(at), seen, info)
+    if arch == "mips":
+        # A narrow value is at the end of its big-endian word.
+        assert offsets["c"] % 4 == 3 and offsets["k"] % 4 == 2, offsets
 
     subprocess.run([cc, "-target", target, "-O2", "-g", "-c", source, "-o", unit], check=True, timeout=60)
     info = subprocess.check_output([dump, "--debug-info", "--name=inside", "-c", unit], text=True)
