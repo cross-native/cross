@@ -10232,13 +10232,11 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
         }
     }
     std::unordered_set<std::uint32_t> label_ids;
-    std::unordered_set<std::uint32_t> label_blocks;
     for (const auto& binding : function.labels) {
         if (binding.label.value >= hir_module.labels.size() ||
             hir_module.labels[binding.label.value].owner != function.source ||
             binding.block.value >= function.blocks.size() ||
-            !label_ids.insert(binding.label.value).second ||
-            !label_blocks.insert(binding.block.value).second) {
+            !label_ids.insert(binding.label.value).second) {
             fail(function.location, "invalid local-label map");
         }
     }
@@ -11581,7 +11579,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             label_targets.reserve(function.labels.size());
             for (const auto& label : function.labels) {
                 if (label.label.value < hir_module.labels.size() &&
-                    computed_goto_target(hir_module.label(label.label)))
+                    computed_goto_target(hir_module.label(label.label)) &&
+                    std::ranges::find(label_targets, label.block) == label_targets.end())
                     label_targets.push_back(label.block);
             }
             if (external_label_transfer(function, terminator, hir_module)) continue;
@@ -43209,8 +43208,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_cfg_cleanup) {
         pipeline.add(
             PassId::ForwardingBlockElimination,
-            [](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool forwarded = eliminate_forwarding_blocks(function);
+            [native](ManagedFunction& function, FunctionAnalysisManager&) {
+                // The serializers name a block after its one label.
+                const bool merged = native && merge_label_entries(function);
+                const bool forwarded = eliminate_forwarding_blocks(function) || merged;
                 return merge_block_chains(function, ChainMerge::Tests) || forwarded
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();

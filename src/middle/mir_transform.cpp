@@ -2911,6 +2911,45 @@ bool rotate_guarded_loops(ManagedFunction& function,
     return rotations != 0;
 }
 
+bool merge_label_entries(ManagedFunction& function) {
+    std::vector<bool> labeled(function.blocks.size()), external(function.blocks.size());
+    for (const auto& label : function.labels) {
+        labeled[label.block.value] = true;
+        if (label.external) external[label.block.value] = true;
+    }
+    bool changed = false;
+    for (auto& target : function.blocks) {
+        if (target.id == function.entry || target.predecessors.empty() ||
+            std::ranges::any_of(target.values, [&](ValueId id) {
+                return function.values[id.value].kind == ValueKind::Phi;
+            })) continue;
+        std::optional<BlockId> dispatch;
+        if (!std::ranges::all_of(target.predecessors, [&](BlockId id) {
+                const auto& entry = function.blocks[id.value];
+                if (!labeled[id.value] || external[id.value] || id == target.id || id == function.entry ||
+                    !entry.values.empty() || entry.predecessors.size() != 1 ||
+                    function.blocks[entry.predecessors.front().value].terminator.kind != TerminatorKind::IndirectBranch)
+                    return false;
+                if (!dispatch) dispatch = entry.predecessors.front();
+                return *dispatch == entry.predecessors.front();
+            })) continue;
+        const auto entry = [&](BlockId id) {
+            return std::ranges::find(target.predecessors, id) != target.predecessors.end();
+        };
+        auto& jump = function.blocks[dispatch->value].terminator;
+        *std::ranges::find_if(jump.successors, entry) = target.id;
+        std::erase_if(jump.successors, entry);
+        for (auto& label : function.labels) if (entry(label.block)) label.block = target.id;
+        for (const auto id : target.predecessors) function.blocks[id.value].predecessors.clear();
+        target.predecessors = {*dispatch};
+        function.effects[target.effect.value].incoming = {{*dispatch, jump.effect}};
+        labeled[target.id.value] = true;
+        changed = true;
+    }
+    if (changed) prune_unreachable_blocks(function);
+    return changed;
+}
+
 bool eliminate_forwarding_blocks(ManagedFunction& function) {
     // The first removal sees the function as given, unreachable blocks
     // included, and compaction then drops every unreachable block. After

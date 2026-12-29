@@ -355,6 +355,25 @@ stop:
     return (top - 1)->value * 100u32 + (top - 1)->tag;
 }
 
+// Several labels name the code of one handler.
+[[noinline]] global u32 stacked(const u8 *code, u32 k) {
+    static const label table[8] = {
+        stacked::stop, stacked::a, stacked::b, stacked::c,
+        stacked::d, stacked::e, stacked::a, stacked::stop
+    };
+    goto table[*code++ & 7u32];
+a: b: c:
+    k = k * 3u32 + 1u32;
+    goto table[*code++ & 7u32];
+d:
+    k ^= 5u32;
+e:
+    k += 9u32;
+    goto table[*code++ & 7u32];
+stop:
+    return k;
+}
+
 // This one lives through the dispatch.
 [[noinline]] global u32 last_cell(const u8 *code) {
     static const label table[4] = { last_cell::stop, last_cell::set, last_cell::keep, last_cell::count };
@@ -418,6 +437,7 @@ global u32 test_entry() {
     if (run_cells(script, cells) != (43u32 ^ 0x55u32) * 100u32 + 16u32 || visits != 5u32) return 23u32;
     u8 changes[7] = {3, 2, 1, 9, 2, 3, 0};
     if (last_cell(changes + 2) != 1506u32 || last_cell(changes + 5) != 704u32) return 24u32;
+    if (stacked(order, 1) != 190u32) return 25u32;
     return 0u32;
 }
 

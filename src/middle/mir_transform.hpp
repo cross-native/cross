@@ -78,6 +78,10 @@ canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hi
 BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 
 [[nodiscard]] bool eliminate_forwarding_blocks(ManagedFunction& function);
+// Labels at one place begin as blocks that only lead on. A dispatch that
+// makes up every way to the code behind them can jump there itself, since
+// distinct labels may share an address.
+[[nodiscard]] bool merge_label_entries(ManagedFunction& function);
 // Gives each loop the shape that the loop passes look for: one backedge,
 // and steps of its counters in the body, not beside the test. Eliminating
 // forwarding blocks takes the joined backedges apart again.
