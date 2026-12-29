@@ -96,6 +96,33 @@ struct triple { f32 x, y, z; };
         d[c] = ((a[0] * b[c] + a[1] * b[4+c]) + a[2] * b[8+c]) + a[3] * b[12+c];
 }
 
+[[noinline, runtime_only]] global void matrix_rows(f32 *d, const f32 *a, const f32 *b) {
+    for (uptr r = 0; r < 4; ++r) {
+        for (uptr c = 0; c < 4; ++c) {
+            f32 s = 0.0f32;
+            for (uptr k = 0; k < 4; ++k) s += a[4*r+k] * b[4*k+c];
+            d[4*r+c] = s;
+        }
+    }
+}
+
+// Include writes that first overlap a source on a later row. Compare
+// every element with the result of doing just one row at a time.
+static i32 rows_match(uptr dst, uptr left, uptr right) {
+    f32 x[48];
+    f32 y[48];
+    for (uptr i = 0; i < 48; ++i) {
+        x[i] = (f32)(i % 7 + 1);
+        y[i] = x[i];
+    }
+    matrix_rows(x + dst, x + left, x + right);
+    for (uptr r = 0; r < 4; ++r)
+        row_times_matrix(y + dst + 4*r, y + left + 4*r, y + right);
+    for (uptr i = 0; i < 48; ++i)
+        if (x[i] != y[i]) return 0;
+    return 1;
+}
+
 [[noinline]] global void gather_four(struct row *d, const f32 *a, const i32 *index) {
     *d = (struct row){ a[index[0]], a[index[1]], a[index[2]], a[index[3]] };
 }
@@ -269,6 +296,9 @@ global i32 test_entry() {
                                         (struct pair_rows){ source[2], source[3] });
     if (pair.a.x != 104 || pair.a.y != 138 || pair.a.z != 176 || pair.a.w != 218) return 35;
     if (pair.b.x != -32 || pair.b.y != -32 || pair.b.z != -32 || pair.b.w != -32) return 36;
+    if (!rows_match(0, 16, 32) || !rows_match(32, 16, 0)) return 37;
+    if (!rows_match(8, 32, 16) || !rows_match(4, 0, 32)) return 38;
+    if (!rows_match(0, 0, 16) || !rows_match(19, 0, 16)) return 39;
     return 0;
 }
 

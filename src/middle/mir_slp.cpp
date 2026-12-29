@@ -83,8 +83,24 @@ struct Version {
 
     // For disjoint [d,d+w) and [s,s+n) the unsigned distance d-s
     // lies outside [1-w,n). Bias the wraparound interval down to zero.
-    void install(ManagedFunction& f, const hir::Module& m) const {
+    std::optional<ValueId> test(detail::LoopBuilder& b) const {
         using B = BinaryOperation;
+        const auto& m = b.module;
+        const auto word = *m.builtin(BuiltinType::Uptr), truth = *m.builtin(BuiltinType::Bool);
+        const auto address = [&](ValueId x) { return b.cast(head, word, CastOperation::Reinterpret, x); };
+        const auto bias = b.constant(head, word, bytes - 1);
+        const auto end = b.binary(head, word, B::Add, address(destination), bias);
+        std::optional<ValueId> safe;
+        for (const auto& range : checks) {
+            const auto delta = b.binary(head, word, B::Subtract, end, address(range.pointer));
+            const auto size = b.constant(head, word, static_cast<std::uint64_t>(range.hi - range.lo) + bytes - 1);
+            const auto ok = b.binary(head, truth, B::UnsignedGreaterEqual, delta, size);
+            safe = safe ? b.binary(head, truth, B::BitAnd, *safe, ok) : ok;
+        }
+        return safe;
+    }
+
+    void install(ManagedFunction& f, const hir::Module& m) const {
         detail::LoopBuilder b{f, m, f.blocks[head.value].location};
         const auto fast = b.block(), slow = b.block(), join = b.block();
         auto& original = f.blocks[head.value];
@@ -126,18 +142,7 @@ struct Version {
             copies[old.value] = v.effect_input ? b.operation(slow, std::move(v), current)
                                                : b.append(slow, std::move(v));
         }
-        const auto word = *m.builtin(BuiltinType::Uptr), truth = *m.builtin(BuiltinType::Bool);
-        const auto address = [&](ValueId x) { return b.cast(head, word, CastOperation::Reinterpret, x); };
-        const auto bias = b.constant(head, word, bytes - 1);
-        const auto end = b.binary(head, word, B::Add, address(destination), bias);
-        std::optional<ValueId> safe;
-        for (const auto& range : checks) {
-            const auto delta = b.binary(head, word, B::Subtract, end, address(range.pointer));
-            const auto size = b.constant(head, word, static_cast<std::uint64_t>(range.hi - range.lo) + bytes - 1);
-            const auto ok = b.binary(head, truth, B::UnsignedGreaterEqual, delta, size);
-            safe = safe ? b.binary(head, truth, B::BitAnd, *safe, ok) : ok;
-        }
-        b.branch(head, {fast, slow}, original.effect, safe);
+        b.branch(head, {fast, slow}, original.effect, test(b));
         b.branch(fast, {join}, outgoing);
         b.branch(slow, {join}, current);
     }
@@ -233,7 +238,224 @@ struct Planner {
         return type == element ? scalar : emit(at, K::Cast, type, {scalar});
     }
 
+    // A group of consecutive rows can share one disjointness test.
+    // Recognize a single-block loop with pointer cursors that all
+    // advance one row at a time. The end pointer proves the extent.
+    bool rows(const Version& v, unsigned& count) {
+        using B = BinaryOperation;
+        const auto head = v.head;
+        const auto& h = f.blocks[head.value];
+        const auto& term = h.terminator;
+        if (term.kind != TerminatorKind::ConditionalBranch || term.successors[0] != head ||
+            term.successors[1] == head || h.predecessors.size() != 2 || !h.probes.empty()) return false;
+        const auto pre = h.predecessors.front() == head ? h.predecessors.back() : h.predecessors.front();
+        const auto exit = term.successors[1];
+        if (pre == head || pre == exit || f.blocks[pre.value].terminator.kind != TerminatorKind::Branch)
+            return false;
+        const auto inside = [&](ValueId id) { return uses.definition_block(id) == head; };
+        const auto stride = [&](ValueId id, ValueId base) -> unsigned {
+            const auto& add = get(id);
+            if (add.kind != K::IndexedAddress || add.operands.front() != base) return 0;
+            const auto& index = get(add.operands[1]);
+            const auto& ptr = m.type(add.type);
+            if (index.kind != K::ConstantInteger || index.integer_high || index.integer > INT32_MAX / 4 ||
+                detail::integer_bits(m, index.type) < 32 ||
+                !ptr.pointee || !single(m, *ptr.pointee)) return 0;
+            return static_cast<unsigned>(index.integer) * 4;
+        };
+        const auto& test = get(*term.value);
+        if (test.kind != K::Binary || test.binary != B::NotEqual) return false;
+        const auto next = test.operands.front();
+        const auto end = test.operands.back();
+        const auto start = [&](ValueId id) -> std::optional<ValueId> {
+            const auto& phi = get(id);
+            if (phi.kind != K::Phi || !inside(id)) return {};
+            const auto step = detail::incoming_from(phi, head);
+            if (!step || stride(*step, id) != v.bytes) return {};
+            return detail::incoming_from(phi, pre);
+        };
+        if (!inside(next) || inside(end) || get(next).kind != K::IndexedAddress) return false;
+        const auto cursor = get(next).operands.front();
+        const auto begin = start(cursor);
+        const auto first = start(v.destination);
+        if (!begin || !first || detail::incoming_from(get(cursor), head) != next) return false;
+        const auto extent = stride(end, *begin);
+        if (extent <= v.bytes || extent % v.bytes) return false;
+
+        // The only observable output must be memory. Both versions
+        // keep the original induction variables and the exit test.
+        for (auto id : h.values) {
+            if (id.value >= pos.size()) continue;
+            for (auto use : uses.uses(id))
+                if (use.block != head || (use.user && !inside(*use.user))) return false;
+        }
+        Version gate;
+        gate.head = pre;
+        gate.destination = *first;
+        gate.bytes = extent;
+        for (auto range : v.checks) {
+            if (inside(range.pointer)) {
+                const auto base = start(range.pointer);
+                if (!base) return false;
+                range.pointer = *base;
+                range.hi += extent - v.bytes;
+            }
+            if (range.hi - range.lo > INT32_MAX) return false;
+            gate.checks.push_back(range);
+        }
+        // Only hoist whole packed loads with an invariant source
+        // address. The load is reached on the first iteration, and
+        // the widened guard rules out every intervening store.
+        Group invariant;
+        for (auto [old, wide] : loaded) {
+            if (!inside(old)) continue;
+            const auto pointer = get(wide).operands.front();
+            const auto& cast = get(pointer);
+            if (cast.kind == K::Cast && cast.cast == CastOperation::Reinterpret &&
+                cast.operands.front().value < pos.size() && !inside(cast.operands.front()))
+                invariant.push_back(wide);
+        }
+        if (invariant.empty()) return false;
+
+        detail::LoopBuilder b{f, m, h.location};
+        const auto entry = b.block(), slow = b.block(), join = b.block();
+        auto& fast = f.blocks[head.value];
+        auto& after = f.blocks[exit.value];
+        const auto input = f.blocks[pre.value].terminator.effect;
+        f.blocks[pre.value].terminator = {};
+        b.branch(pre, {entry, slow}, input, gate.test(b));
+        auto carried = f.blocks[entry.value].effect;
+        for (auto id : invariant) {
+            auto read = get(id);
+            read.operands[0] = b.append(entry, get(read.operands[0]));
+            const auto copy = b.operation(entry, std::move(read), carried);
+            replacements.add(id, copy);
+            removed.insert(id.value);
+        }
+        // Redirect the old preheader and exit without duplicating
+        // the effect edges of the fast loop.
+        std::erase(fast.predecessors, pre);
+        std::erase_if(f.effects[fast.effect.value].incoming,
+                      [&](const auto& edge) { return edge.predecessor == pre; });
+        b.branch(entry, {head}, carried);
+        fast.terminator.successors[1] = join;
+        f.blocks[join.value].predecessors.push_back(head);
+        f.effects[f.blocks[join.value].effect.value].incoming.push_back({head, fast.terminator.effect});
+        std::ranges::replace(after.predecessors, head, join);
+        for (auto& edge : f.effects[after.effect.value].incoming)
+            if (edge.predecessor == head) edge = {join, f.blocks[join.value].effect};
+        for (auto id : after.values)
+            for (auto& edge : f.values[id.value].incoming)
+                if (edge.predecessor == head) edge.predecessor = join;
+        auto& out = f.blocks[join.value];
+        out.terminator = {TerminatorKind::Branch, out.location, {}, {exit}, out.effect};
+
+        std::unordered_map<unsigned, ValueId> copies;
+        auto current = f.blocks[slow.value].effect;
+        const auto clone = [&](ManagedValue value) {
+            for (auto& arg : value.operands)
+                if (auto it = copies.find(arg.value); it != copies.end()) arg = it->second;
+            const auto old = value.id;
+            copies[old.value] = value.effect_input ? b.operation(slow, std::move(value), current)
+                                                   : b.append(slow, std::move(value));
+        };
+        for (auto id : v.prefix) clone(get(id));
+        for (const auto& value : v.scalar) clone(value);
+        for (auto id : v.suffix) clone(get(id));
+        for (auto id : v.prefix) {
+            if (get(id).kind != K::Phi) continue;
+            auto& phi = f.values[id.value];
+            for (auto& edge : phi.incoming)
+                if (edge.predecessor == pre) edge.predecessor = entry;
+            for (auto& edge : f.values[copies.at(id.value).value].incoming)
+                if (edge.predecessor == head) {
+                    edge.predecessor = slow;
+                    if (auto it = copies.find(edge.value.value); it != copies.end()) edge.value = it->second;
+                }
+        }
+        b.branch(slow, {slow, join}, current, copies.at(fast.terminator.value->value));
+        count = extent / v.bytes;
+        return true;
+    }
+
+    // Complete a small packed loop within the existing peel budget.
+    // The guard covers every row, so stores can wait for all the reads.
+    // This exposes independent chains to the instruction scheduler.
+    void expand_rows(BlockId head, unsigned count) {
+        if (!count || !options.peel_loops || count > options.peel_times ||
+            !options.unroll_loops || count > options.unroll_factor) return;
+        auto& block = f.blocks[head.value];
+        if (block.values.size() > options.peel_limit / count) return;
+        const auto body = block.values;
+        std::optional<ValueId> store;
+        std::vector<std::pair<ValueId, ValueId>> steps;
+        for (auto id : body) {
+            const auto& op = get(id);
+            if (op.kind == K::PointerStore) {
+                if (store) return;
+                store = id;
+            } else if (op.kind == K::Phi) {
+                const auto step = detail::incoming_from(op, head);
+                if (!step || get(*step).kind == K::Phi) return;
+                steps.emplace_back(id, *step);
+            }
+        }
+        if (!store) return;
+        detail::LoopBuilder b{f, m, block.location};
+        auto current = block.terminator.effect;
+        std::unordered_map<unsigned, ValueId> copies;
+        std::vector<ManagedValue> stores{get(*store)};
+        for (unsigned i = 1; i < count; ++i) {
+            for (auto [id, step] : steps)
+                copies[id.value] = copies.contains(step.value) ? copies.at(step.value) : step;
+            for (auto id : body) {
+                if (get(id).kind == K::Phi) continue;
+                auto op = get(id);
+                for (auto& arg : op.operands)
+                    if (auto it = copies.find(arg.value); it != copies.end()) arg = it->second;
+                if (id == store) stores.push_back(std::move(op));
+                else copies[id.value] = op.effect_input ? b.operation(head, std::move(op), current)
+                                                         : b.append(head, std::move(op));
+            }
+        }
+        for (auto& op : stores) b.operation(head, std::move(op), current);
+        const auto exit = block.terminator.successors[1];
+        block.terminator = {TerminatorKind::Branch, block.location, {}, {exit}, current};
+        for (auto& edge : f.effects[f.blocks[exit.value].effect.value].incoming)
+            if (edge.predecessor == head) edge.effect = current;
+        std::erase(block.predecessors, head);
+        std::erase_if(f.effects[block.effect.value].incoming,
+                      [&](const auto& edge) { return edge.predecessor == head; });
+        ValueReplacements initial;
+        for (auto [id, step] : steps) {
+            auto& phi = f.values[id.value];
+            erase_if(phi.incoming, [&](const auto& edge) { return edge.predecessor == head; });
+            initial.add(id, phi.incoming.front().value);
+        }
+        initial.apply(f);
+        remove_effectful_values(f, {store->value});
+        remove_dead_values(f, m, options.floating_environment);
+
+        // Leave address calculations and the independent loads in
+        // order. On a processor without dynamic scheduling, group the
+        // arithmetic by depth so every row can start before the next
+        // step of a dependent chain. Store order remains unchanged.
+        if (!target.in_order()) return;
+        std::unordered_map<unsigned, unsigned> depth;
+        for (auto id : block.values) {
+            const auto& op = get(id);
+            unsigned level = 0;
+            for (auto arg : op.operands)
+                if (auto it = depth.find(arg.value); it != depth.end())
+                    level = std::max(level, it->second);
+            depth[id.value] = op.kind == K::PointerStore ? UINT_MAX :
+                level || op.kind == K::PointerLoad ? level + 1 : 0;
+        }
+        std::ranges::stable_sort(block.values, {}, [&](ValueId id) { return depth.at(id.value); });
+    }
+
     void finish() {
+        unsigned count = 0;
         for (auto& block : f.blocks) {
             Group output;
             for (auto id : block.values) {
@@ -250,10 +472,12 @@ struct Planner {
             read.effect_input.reset();
             read.effect_output.reset();
         }
-        for (const auto& version : versions) version.install(f, m);
+        for (const auto& version : versions)
+            if (versions.size() != 1 || !rows(version, count)) version.install(f, m);
         replacements.apply(f);
         remove_effectful_values(f, removed);
         remove_dead_values(f, m, options.floating_environment);
+        if (count) expand_rows(versions.front().head, count);
         refresh_debug_bindings(f);
     }
 };

@@ -63,6 +63,12 @@ elif arch == "aarch64":
     matrix = body(on, "row_times_matrix")
     assert re.search(r"fmul\s+v\d+\.4s, v\d+\.4s, v\d+\.s\[3\]", matrix), matrix
     assert re.search(r"fmul\s+s", matrix), matrix
+    # Four input rows and four invariant coefficient rows. All four
+    # products reuse those coefficients, with a scalar loop on overlap.
+    rows = body(compile_with("-O3"), "matrix_rows")
+    assert rows.count("fmul v") == 16 and rows.count("fmul s") == 16, rows
+    assert rows.count("ldp q") * 2 + rows.count("ldr q") == 8, rows
+    assert rows.count("stp q") * 2 + rows.count("str q") == 4, rows
 elif arch == "powerpc":
     assert "ps_mul" in body(on, "product")
 else:
