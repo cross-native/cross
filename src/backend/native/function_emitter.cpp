@@ -390,7 +390,10 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             emitting_index_ = at;
             if (!instruction.debug_continuation) {
                 if (locations_) {
-                    debug_->variable_locations(out_, locations_->before(id, at),
+                    // A caller's frame is looked up inside its call, where
+                    // the callee may already have changed what it clobbers.
+                    const bool call = instruction.kind == machine::InstructionKind::Call && !instruction.tail_transfer;
+                    debug_->variable_locations(out_, call ? locations_->during_call(id, at) : locations_->before(id, at),
                                                &locations_->writing(id, at));
                 }
                 if (debug_) debug_->row(out_, instruction.location, instruction.inline_site);

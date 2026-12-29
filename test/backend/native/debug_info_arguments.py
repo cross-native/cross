@@ -1,6 +1,10 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""At -O0 every parameter stays in memory for a debugger up to the return."""
+"""At -O0 every parameter stays in memory for a debugger up to the return.
+
+At -O2 a caller's frame, which a debugger looks up inside the call, does not
+name a register that the callee can change, and the value that an argument had
+on entry is named only where an address-sized stack can hold it."""
 from pathlib import Path
 import re
 import shutil
@@ -43,3 +47,14 @@ for target in targets:
     for name in {"mips-unknown-linux-gnu": "b", "thumbv6m-none-eabi": "d"}.get(target, ""):
         del seen[name]
     assert seen and all(seen.values()), (target, hex(at), seen, info)
+
+    subprocess.run([cc, "-target", target, "-O2", "-g", "-c", source, "-o", unit], check=True, timeout=60)
+    info = subprocess.check_output([dump, "--debug-info", "--name=inside", "-c", unit], text=True)
+    after = int(re.search(r"DW_AT_call_return_pc\t\(0x([0-9a-f]+)\)", info)[1], 16)
+    wide = not re.match("x86_64|aarch64", target)
+    for die in info.split("DW_TAG_formal_parameter")[1:]:
+        die = die.split("DW_TAG_")[0]
+        for first, end, place in re.findall(r"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): (.*)", die):
+            inside = int(first, 16) < after <= int(end, 16)
+            assert not (inside and re.match(r"DW_OP_reg", place)), (target, hex(after), die)
+            assert not (wide and "f64" in die and "entry_value" in place and "piece" not in place), (target, die)

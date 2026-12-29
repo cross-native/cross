@@ -12,3 +12,7 @@ global i32 many(in u32 a, in u64 b, in u8 c, in f64 d, in i32 e, in i32 f,
     total += j + k;
     return total;
 }
+
+// The callee can change the registers that brought x and n.
+global f64 other(in f64 x, in i32 n);
+global f64 inside(in f64 x, in i32 n) { return other(x, n) + 1.0; }

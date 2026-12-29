@@ -979,7 +979,7 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
             }
             const auto& source = body_->values[actual.value];
             const auto bytes = hir::natural_size(module_, source.type, subtarget_.target()).value_or(0);
-            if (!piece.bytes || piece.bytes > 8 || offset + piece.bytes > bytes ||
+            if (!piece.bytes || piece.bytes > address_bytes || offset + piece.bytes > bytes ||
                 (arg.native_piece_count && piece.bytes != bytes)) continue;
             DebugLocation value;
             const bool whole = !offset && piece.bytes == bytes && bytes <= address_bytes;
@@ -1485,6 +1485,8 @@ std::string DebugInfo::finish(std::string assembly) {
             }
             break;
         case DebugLocation::Kind::EntryRegister: {
+            // The expression stack holds values up to an address's size.
+            if (value_size > writer.address_bytes()) break;
             bytes = entry_bytes(location.reg);
             bytes.push_back(dw::op_stack_value);
             break;
