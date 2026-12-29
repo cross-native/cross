@@ -1598,7 +1598,9 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     // without disconnecting any of its already coalesced edges.
     moves.insert(moves.end(), copies.begin(), copies.end());
     moves.insert(moves.end(), overwritten.begin(), overwritten.end());
-    if (moves.empty()) return;
+    const bool compact = policy.priority == AllocationPriority::Weight &&
+                         policy.copy_move_bytes && policy.encoding_cost;
+    if (moves.empty() && !compact) return;
     std::vector<std::uint32_t> group(colors.size());
     std::vector<std::vector<std::uint32_t>> members(colors.size());
     for (std::uint32_t id = 0; id < group.size(); ++id) {
@@ -1672,10 +1674,17 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
         }
         return sum;
     };
+    // An encoding choice applies to all the ranges that have to move
+    // together, including both ends of an already eliminated copy.
+    const auto bytes = [&](std::uint32_t web, RegisterCandidate color) {
+        unsigned cost = 0;
+        for (auto id : members[web]) cost += policy.encoding_cost(id, color);
+        return cost;
+    };
     // A third web that holds the color `from` needs to join `to` takes the
     // one that `from` gives up, if no more values are saved around calls.
-    const auto exchange = [&](std::uint32_t from, std::uint32_t to) {
-        const auto old = *colors[from], color = *colors[to];
+    const auto exchange = [&](std::uint32_t from, RegisterCandidate color, bool shorten) {
+        const auto old = *colors[from];
         std::optional<std::uint32_t> holder;
         for (auto id : members[group[from]]) {
             for (auto other : problem.values[id].neighbors) {
@@ -1686,6 +1695,8 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
         }
         if (!holder || !fits(from, color, holder) || !fits(*holder, old, group[from]) ||
             splits(from, color) + splits(*holder, old) > splits(from, old) + splits(*holder, color)) return false;
+        if (shorten && bytes(group[from], color) + bytes(*holder, old) >=
+                       bytes(group[from], old) + bytes(*holder, color)) return false;
         paint(from, color);
         paint(*holder, old);
         return true;
@@ -1711,7 +1722,7 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
                 if (shared != candidates.end()) {
                     paint(src, *shared);
                     paint(dst, *shared);
-                } else if (!exchange(src, dst) && !exchange(dst, src)) {
+                } else if (!exchange(src, *colors[dst], false) && !exchange(dst, *colors[src], false)) {
                     return false;
                 }
             }
@@ -1723,6 +1734,23 @@ static void coalesce_colored_copies(machine::Function& function, const RegisterF
     for (std::size_t left = 0; left != moves.size();) {
         left = moves.size();
         std::erase_if(moves, merge);
+    }
+    // The original preference can lose to a short-lived neighbor
+    // colored first. Revisit the whole web once its blockers are known.
+    // Neither introduce a new save nor enlarge the clobber summary.
+    if (!compact) return;
+    for (std::uint32_t web = 0; web < members.size(); ++web) {
+        if (members[web].empty() || colors[web]->count != 1) continue;
+        const auto old = bytes(web, *colors[web]);
+        if (!old) continue;
+        for (auto color : problem.values[web].candidates) {
+            if (color.count != 1 || !used_colors.contains(color.first) || bytes(web, color) >= old) continue;
+            if (fits(web, color)) {
+                paint(web, color);
+                break;
+            }
+            if (exchange(web, color, true)) break;
+        }
     }
 }
 
@@ -1911,6 +1939,25 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
         if (by_weight) (void)mark_call_splits(function, problem, order_ids);
         return remaining;
     };
+    if (by_weight && uncolored && policy.copy_move_bytes && policy.encoding_cost) {
+        // Once a spill is necessary, give a long range credit for the
+        // static bytes it can save, not the trips through its loop.
+        // Count the definition and reads in move units, plus the spread
+        // in encoding costs. Use the same length bias as the degree trial.
+        std::vector<std::uint64_t> density(problem.values.size());
+        for (auto id : order_ids) {
+            const auto& value = problem.values[id];
+            std::uint64_t benefit = value.uses + 1;
+            if (const auto move = policy.copy_move_bytes(id)) {
+                unsigned extra = 0;
+                for (auto color : value.candidates)
+                    extra = std::max(extra, policy.encoding_cost(id, color));
+                benefit += extra / move;
+            }
+            density[id] = benefit * 65536 / (value.length + 16);
+        }
+        return finish(color_weighted(function, file, own, policy, problem, {}, density, weights, dispatch, order_ids));
+    }
     const auto spilled_dispatch = [&] {
         bool spilled = false;
         dispatch.each([&](std::size_t id) {
@@ -3450,7 +3497,7 @@ AllocationResult Allocator::run() {
     // A call on a cold arm should pay for its own split, not a spill
     // in the header. The CFG stays fixed during spill rewriting.
     std::vector<std::uint64_t> frequencies;
-    bool reuse_locals = false;
+    bool reuse_locals = policy_.priority == AllocationPriority::Weight && policy_.copy_move_bytes;
     if (policy_.price_loop_spills && indexed_blocks(function_)) {
         bool cycle = false, calls = false;
         for (const auto& block : function_.blocks) {

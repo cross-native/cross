@@ -342,22 +342,42 @@ void shorten(Instruction& i, bool live) {
 
 void prefer_narrow(native::AllocationPolicy& policy, const machine::Function& f, OptimizationGoal goal) {
     std::vector<unsigned> bytes(f.virtual_registers.size());
-    for (const auto& b : f.blocks) for (const auto& i : b.instructions) {
-        if (!narrow(i) || !low_operands(i)) continue;
-        for (auto r : i.defs) if (virt(r)) bytes[r.id] += 2;
-        for (auto r : i.uses) if (virt(r)) bytes[r.id] += 2;
+    const bool compact = goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize;
+    for (const auto& b : f.blocks) {
+        bool live = false;
+        for (auto it = b.instructions.rbegin(); it != b.instructions.rend(); ++it) {
+            const auto& i = *it;
+            const auto form = narrow(i);
+            const bool keep = live && std::ranges::find(i.defs, hard(apsr)) == i.defs.end();
+            live = keep || std::ranges::find(i.uses, hard(apsr)) != i.uses.end();
+            if (!form || !low_operands(i)) continue;
+            if (compact) {
+                // The short form must not destroy a live carry. A
+                // register MOV under IT already admits high registers.
+                if ((keep && form->flags != Op::None) || i.opcode == Op::Select) continue;
+                if (i.opcode == Op::Literal && immediate(i).value_or(UINT32_MAX) <= 65535) continue;
+            }
+            const auto charge = compact && i.opcode == Op::Boolean ? 4U : 2U;
+            for (auto r : i.defs) if (virt(r)) bytes[r.id] += charge;
+            for (auto r : i.uses) if (virt(r)) bytes[r.id] += charge;
+        }
     }
-    policy.encoding_cost = [bytes = std::move(bytes)](std::uint32_t id, native::RegisterCandidate color) {
-        return color.first >= 8 && color.first < pc && id < bytes.size() ? bytes[id] : 0U;
+    policy.encoding_cost = [compact, bytes = std::move(bytes)](std::uint32_t id, native::RegisterCandidate color) {
+        if (color.first < 8 || color.first >= pc) return 0U;
+        // Spill rewriting introduces fresh ranges after this scan.
+        // Their SP-relative word transfer can also lose a halfword.
+        return id < bytes.size() ? bytes[id] : compact ? 2U : 0U;
     };
-    policy.preferred_uses = [cursor = std::move(policy.preferred_uses)](const Instruction& i) -> std::vector<std::size_t> {
+    policy.preferred_uses = [compact, cursor = std::move(policy.preferred_uses)](const Instruction& i) -> std::vector<std::size_t> {
+        if (compact && i.opcode == Op::Select) return {0, 1};
         if (auto form = narrow(i); form && form->tie != Tie::None && low_operands(i)) {
             if (form->tie == Tie::Left) return {0};
             return {0, 1};
         }
         return cursor(i);
     };
-    if (goal != OptimizationGoal::Size && goal != OptimizationGoal::MinimumSize) return;
+    if (!compact) return;
+    policy.forward_spilled_phis = true;
     policy.copy_move_bytes = [&f](std::uint32_t id) {
         return id < f.virtual_register_classes.size() &&
                f.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer ? 2U : 0U;

@@ -3,6 +3,7 @@
 """Check both ARM assemblers, large literal ranges and debug invariance."""
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -194,6 +195,12 @@ for flags in ((), ("-fno-peephole2",)):
     check("armv6k", "arm11mpcore", source / "vfp_homes.x", "-Os", ("-mabi=aapcs", *flags))
     body = (work / "plain.s").read_text().split("\nprobe:\n")[1].split(".size")[0]
     assert any("vldr " in line and "[r12" in line for line in body.splitlines()) == bool(flags)
+
+# The Boolean in ranked feeds both arms of an IT and one more
+# addition. Keeping it low pays even if a low save is needed.
+check("armv7", "cortex-a9", source / "operands.x", "-Os", ("-mthumb",))
+ranked = (work / "plain.s").read_text().split("\nranked:")[1].split(".size")[0]
+assert re.search(r"\tmovcc r[0-7],#1", ranked)
 
 check("armv7", "cortex-a9", source / "operands.x", "-O2", ("-fno-machine-combine",))
 text = (work / "plain.s").read_text()
