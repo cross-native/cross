@@ -1954,6 +1954,13 @@ struct Map {
 
     bool analyze(std::optional<AccessAnalysis>& analysis, std::span<const CanonicalLoop> loops = {}) {
         if (!shape()) return false;
+        // With a known bound the minimum length and group count
+        // need no run-time tests. Leave variable counts and sentinel
+        // searches to the more expensive plan or an explicit request.
+        if (search() && !options.expensive_optimizations && (sentinel || !trips)) {
+            const auto* mode = find_resolved_option(options, "f.tree-early-exit-vectorize");
+            if (!mode || mode->origin == OptionOrigin::Preset) return false;
+        }
         for (auto exit : exits)
             if (!condition(exit.predicate)) return false;
         if (store && !value(result)) return false;
@@ -2217,8 +2224,16 @@ struct Prices {
             }
             if (vector && map.store_condition && s.access == map.store) {
                 const auto cost = map.operation_size(O::MaskedStore, bytes * 8, false);
-                if (!cost) return 0;
-                sum += count * cost;
+                if (cost) sum += count * cost;
+                else {
+                    // A packed test can still gate individual scalar
+                    // stores. Charge for the mask, a test and branch
+                    // per lane, and half of the extracts and writes.
+                    if (map.bits < 32 || !map.folds.empty() || !map.sequences.empty() ||
+                        map.search() || !target.target().cost_model.packed_mask_bits ||
+                        map.mask_bits(bytes * 8) != 1) return 0;
+                    sum += count * (1 + 3 * lanes);
+                }
                 continue;
             }
             if (s.conversion) {
@@ -3003,9 +3018,10 @@ struct Prices {
         for (const auto& fold : map.folds)
             arithmetic += 1 + (is_comparison(fold.operation) || fold.condition || fold.mask_term);
         // find_unrollable_loop requires an unsigned ascending integer
-        // test. Other shapes have only the rolled scalar alternative.
+        // test and a straight-line body. A conditional write leaves a
+        // branch even after if-conversion.
         const auto copies = !map.search() && options.unroll_loops && map.test == B::UnsignedLess &&
-                            !map.pointer_end
+                            !map.pointer_end && !map.store_condition
             ? std::bit_floor(std::max(1U, options.unroll_factor)) : 1U;
         const auto scalar_mem = memory(map.bits / 8, copies, false);
         if (!scalar_mem && !map.streams.empty()) return {};
@@ -3156,7 +3172,7 @@ struct Prices {
                     // also on the wider cores whose model orders issue.
                     // Each copy of a team holds its intermediate values.
                     const bool ordered = target.in_order() || (map.fp && !target.schedule().empty());
-                    const auto team = !ordered || map.search() ? 1U : map.fp ? ic : 2U;
+                    const auto team = !ordered || map.search() || map.store_condition ? 1U : map.fp ? ic : 2U;
                     if (peak + (team - 1) * (std::max(loads, pressure()) - loads) <= registers) s->team = team;
                     shapes.push_back(std::move(*s));
                 }
@@ -4513,6 +4529,34 @@ struct Emit {
             }
             v.operands = {address(0, i), values.at(map.result.value)};
             if (map.store_condition) {
+                if (!map.operation_size(O::MaskedStore, s.vf * map.bits, false)) {
+                    // Inactive lanes may be unreadable or shared with
+                    // another thread. Only access the selected words.
+                    const auto mask = mask_bits(body, values.at(map.store_condition->value), 1);
+                    const auto type = map.get(mask).type;
+                    const auto destination = b.cast(body, m.pointer_to(lane), C::Reinterpret, v.operands[0]);
+                    for (unsigned n = 0; n < s.vf; ++n) {
+                        const auto bit = b.constant(body, type, std::uint64_t{1} << (n * (map.bits / 8)));
+                        const auto test = b.binary(body, type, B::BitAnd, mask, bit);
+                        const auto set = b.binary(body, truth, B::NotEqual, test, b.constant(body, type, 0));
+                        const auto write = b.block(), next = b.block();
+                        b.branch(body, {write, next}, effect, set);
+                        const auto at = b.constant(write, word, n);
+                        ManagedValue item;
+                        item.kind = K::ExtractElement;
+                        item.type = lane;
+                        item.operands = {v.operands[1], at};
+                        const auto scalar = b.append(write, std::move(item));
+                        auto store = v;
+                        store.operands = {indexed(write, destination, at), scalar};
+                        auto out = f.blocks[write.value].effect;
+                        b.operation(write, std::move(store), out);
+                        b.branch(write, {next}, out);
+                        body = next;
+                        effect = f.blocks[next.value].effect;
+                    }
+                    continue;
+                }
                 v.kind = K::Intrinsic;
                 v.intrinsic = IntrinsicOperation::MaskedStore;
                 v.operands.push_back(values.at(map.store_condition->value));
@@ -4558,7 +4602,7 @@ struct Emit {
                                           ? b.constant(pre, word, s.ic * stream.stride() * map.transfers(stream))
                                       : stream.conversion ? step : units;
                 const auto inc = indexed(body, pointer, increment);
-                f.values[pointer.value].incoming.back().value = inc;
+                f.values[pointer.value].incoming.back() = {body, inc};
             }
         }
         if (!once)

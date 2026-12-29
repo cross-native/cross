@@ -7,6 +7,7 @@
 #include "model/model.hpp"
 #include "target/aarch64/instructions.hpp"
 #include "target/x86_64/instructions.hpp"
+#include "target/x86_64/permutation.hpp"
 
 #include <iostream>
 
@@ -79,6 +80,41 @@ bool wide(const Subtarget& t) {
            first({0, 6, 5, 2, 3, 1, 7, 4}, I::Vpermd) &&
            first({0, 8, 1, 9, 4, 12, 5, 13}, I::Vunpcklps) &&
            first({6, 7, 4, 5, 2, 3, 0, 1}, I::Vpermq);
+}
+
+// Evaluate each combination of quarter and within-quarter controls.
+// The same result must be reachable with a loop-invariant index.
+bool quarters(const Subtarget& t) {
+    using I = x86_64::Instruction;
+    for (unsigned mask = 0; mask < 65536; ++mask) {
+        std::array<std::uint8_t, 16> want{};
+        for (unsigned i = 0; i < want.size(); ++i)
+            want[i] = static_cast<std::uint8_t>(4 * ((mask >> (2 * (i / 4))) & 3) +
+                                                ((mask >> (8 + 2 * (i % 4))) & 3));
+        const LanePermutation q{32, false, want};
+        for (bool resident : {false, true}) {
+            const auto plan = x86_64::price_permutation(t, q, resident);
+            if (!plan || plan->steps.size() > (resident ? 1U : 2U)) return false;
+            std::array<std::uint8_t, 16> value{};
+            for (unsigned i = 0; i < value.size(); ++i) value[i] = static_cast<std::uint8_t>(i);
+            for (const auto& step : plan->steps) {
+                const auto input = value;
+                if (step.instruction == InstructionCostId{I::Vpermd}) {
+                    if (!resident) return false;
+                    const auto bytes = permutation_bytes<64>(q, step.left);
+                    for (unsigned i = 0; i < value.size(); ++i) value[i] = input[bytes[4 * i] / 4];
+                } else if (step.instruction == InstructionCostId{I::Vshufi32x4}) {
+                    for (unsigned i = 0; i < value.size(); ++i)
+                        value[i] = input[4 * ((step.immediate >> (2 * (i / 4))) & 3) + i % 4];
+                } else if (step.instruction == InstructionCostId{I::Vpermilps}) {
+                    for (unsigned i = 0; i < value.size(); ++i)
+                        value[i] = input[i / 4 * 4 + ((step.immediate >> (2 * (i % 4))) & 3)];
+                } else return false;
+            }
+            if (value != want) return false;
+        }
+    }
+    return true;
 }
 
 bool lane_widths() {
@@ -236,6 +272,8 @@ int main(int argc, char** argv) {
     if (argc != 2 || !lane_widths()) return 1;
     const std::string_view target(argv[1]);
     if (target == "x86_64") {
+        const auto avx512 = select({"cc", "-target", "x86_64-unknown-linux-gnu", "-march=x86-64-v4"});
+        if (!avx512 || !quarters(*avx512)) return 1;
         for (const auto* arch : {"x86-64", "x86-64-v2", "x86-64-v3"}) {
             const auto t = select({"cc", "-target", "x86_64-unknown-linux-gnu", std::string("-march=") + arch});
             if (!t || !dwords(*t) || !folds(*t) || !transpose(*t, 4, 32, 3, false) ||

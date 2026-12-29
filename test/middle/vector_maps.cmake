@@ -108,8 +108,11 @@ foreach(mode O2 O3 exact growth checks)
     check_map(volatile_search OFF "${search}")
     check_map(strict_prefix OFF "${search}")
     check_map(pointer_until OFF "${search}")
+    if(mode MATCHES "^O")
+        check_map(fixed_prefix ON "${search}")
+    endif()
     if(mode STREQUAL "O3")
-        foreach(symbol find_byte fixed_prefix first_different digit_prefix nonnegative_prefix prefix_total prefix_copy
+        foreach(symbol find_byte first_different digit_prefix nonnegative_prefix prefix_total prefix_copy
                        prefix_count first_delimiter scan_string skip_bytes checked_pair
                        find_unknown pointer_zero pointer_mismatch partial_pair pointer_count
                        pointer_copy pointer_continue)
@@ -238,6 +241,9 @@ foreach(mode O2 O3 exact growth checks)
             check_map(conditional_read OFF "vmaskmov")
             check_map(shift_lanes ON "vpsllvd")
             check_map(shift_lanes OFF "pushq")
+        elseif(ARCH STREQUAL "x86-64")
+            check_map(keep_larger ON "pmovmskb")
+            check_map(conditional_read OFF "pmovmskb")
         endif()
         if(ARCH STREQUAL "aarch64")
             check_map(least ON "(umin |cmhi |cmhs )v")
@@ -389,6 +395,18 @@ if(ARCH STREQUAL "x86-64-v3")
     file(READ "${root}/pressure.s" asm)
     check_map(reverse_sequence OFF "vpermd")
     check_map(reverse_sequence ON "vperm2f128")
+
+    # Check AVX-512 code generation even on a host without ZMM support.
+    set(mode quarters)
+    set(wide -target x86_64-unknown-linux-gnu -march=x86-64-v4 -O3 -fcheck-machine-writes)
+    execute_process(COMMAND "${CC}" ${wide} -S "${SOURCE}" -o "${root}/wide.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${root}/wide.s" asm)
+    check_map(reverse_sequence ON "vpermd[ \t]+%zmm")
+    execute_process(COMMAND "${CC}" ${wide} -fno-move-loop-invariants -S "${SOURCE}"
+                    -o "${root}/quarters.s" COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${root}/quarters.s" asm)
+    check_map(reverse_sequence ON "vshufi32x4")
+    check_map(reverse_sequence OFF "vpermd")
 endif()
 
 execute_process(COMMAND "${CC}" ${target} -O2 -fvector-interleave=1 -fno-peel-loops -fno-tree-slp-vectorize

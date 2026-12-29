@@ -11028,7 +11028,7 @@ private:
 
     // A mask has the same value in all unrolled copies. Share its
     // definition in the block so loop motion sees just one candidate.
-    using LiteralKey = std::pair<unsigned, std::array<std::uint8_t, 32>>;
+    using LiteralKey = std::pair<unsigned, std::array<std::uint8_t, 64>>;
     std::map<LiteralKey, machine::Register> shuffle_literals_;
     std::unordered_set<std::uint32_t> local_packs_;
     std::unordered_set<std::uint32_t> narrow_conversions_;
@@ -11093,40 +11093,59 @@ private:
         for (auto id : leaves) local_packs_.insert(id.value);
     }
 
-    // A literal index costs one load outside a loop. Discount it
-    // only where loop motion can keep another invariant vector live.
+    // Share a literal where loop motion or repeated shuffles in a
+    // peeled body can amortize the load. Charge one color per index.
     std::unordered_set<unsigned> resident_permutations_;
     bool priced_permutations_{};
 
-    void price_loop_indices() {
+    void price_shuffle_indices() {
         priced_permutations_ = true;
         const auto& target = subtarget_.target();
         const auto& abi = *abi_model(current_.abi);
         const auto model = target.cost_model.register_pressure(subtarget_, options_, {});
         const auto reserved = std::ranges::count_if(model.floating.registers,
             [&](auto name) { return register_reserved(target, options_, abi, name); });
-        const mir::DominatorTree dom(*source_);
-        const mir::LoopForest forest(*source_, dom);
-        for (const auto& loop : forest.loops()) {
-            std::vector<mir::BlockId> blocks;
-            std::vector<unsigned> shuffles;
-            std::vector<mir::LaneMask> masks;
-            for (auto member : loop.blocks) {
-                const auto& block = source_->blocks[member];
-                blocks.push_back(block.id);
-                for (auto id : block.values) {
+        const auto price = [&](std::span<const mir::BlockId> blocks, bool repeated) {
+            using Key = std::pair<unsigned, mir::LaneMask>;
+            std::map<Key, std::vector<unsigned>> indices;
+            unsigned width = 256;
+            for (auto member : blocks) {
+                for (auto id : source_->blocks[member.value].values) {
                     const auto& op = source_->values[id.value];
-                    if (mir::is_permutation(op) && op.operands.size() == 1 && type_bits(hir_, op.type) == 256) {
-                        const auto mask = mir::permutation_mask(op);
-                        if (std::ranges::find(masks, mask) == masks.end()) masks.push_back(mask);
-                        shuffles.push_back(id.value);
-                    }
+                    if (!mir::is_permutation(op) || op.operands.size() != 1) continue;
+                    const unsigned bits = type_bits(hir_, op.type);
+                    if (bits < 256) continue;
+                    const auto& type = hir_.type(op.type);
+                    const auto mask = mir::permutation_mask(op);
+                    const LanePermutation query{type_bits(hir_, *type.element), vector_is_floating(hir_, op.type),
+                                                {mask.data(), static_cast<std::size_t>(type.lanes)}};
+                    const auto plan = price_permutation(subtarget_, query, true);
+                    if (!plan || plan->steps.size() != 1 ||
+                        plan->steps.front().instruction != InstructionCostId{x86_64::Instruction::Vpermd}) continue;
+                    width = std::max(width, bits);
+                    indices[{op.type.value, mask}].push_back(id.value);
                 }
             }
-            if (!shuffles.empty() && mir::packed_output_pressure_fits(*source_, hir_, subtarget_, options_,
-                    blocks, 256, static_cast<unsigned>(masks.size()) + static_cast<unsigned>(reserved)))
-                resident_permutations_.insert(shuffles.begin(), shuffles.end());
+            if (!repeated) std::erase_if(indices, [](const auto& item) { return item.second.size() == 1; });
+            const auto colors = static_cast<unsigned>(indices.size()) + static_cast<unsigned>(reserved);
+            if (indices.empty() || !mir::packed_output_pressure_fits(*source_, hir_, subtarget_, options_,
+                                                                       blocks, width, colors)) return;
+            for (const auto& [key, ids] : indices)
+                resident_permutations_.insert(ids.begin(), ids.end());
+        };
+        const mir::DominatorTree dom(*source_);
+        const mir::LoopForest forest(*source_, dom);
+        std::vector<bool> in_loop(source_->blocks.size());
+        for (const auto& loop : forest.loops()) {
+            std::vector<mir::BlockId> blocks;
+            for (auto member : loop.blocks) {
+                blocks.push_back(source_->blocks[member].id);
+                in_loop[member] = true;
+            }
+            price(blocks, true);
         }
+        for (const auto& block : source_->blocks)
+            if (!in_loop[block.id.value]) price({&block.id, 1}, false);
     }
 
     machine::Instruction lower_permutation(const mir::ManagedValue& value,
@@ -11160,10 +11179,10 @@ private:
             }
         }
         auto plan = subtarget_.lane_permutation(query);
-        if (query.bits() == 256 && value.operands.size() == 1 && plan && plan->steps.size() > 1 &&
+        if (query.bits() >= 256 && value.operands.size() == 1 && plan && plan->steps.size() > 1 &&
             options_.move_loop_invariants && options_.optimize_for == OptimizationGoal::Speed &&
             allocates_registers() && subtarget_.has_feature(Feature::Avx2)) {
-            if (!priced_permutations_) price_loop_indices();
+            if (!priced_permutations_) price_shuffle_indices();
             if (resident_permutations_.contains(value.id.value))
                 plan = price_permutation(subtarget_, query, true);
         }
@@ -11195,7 +11214,7 @@ private:
             inst.uses = {regs[step.left]};
             const bool literal_mask = op == I::Pand || op == I::Vpand || step.right == literal_operand;
             if (byte_mask || literal_mask || op == I::Vpermd) {
-                std::array<std::uint8_t, 32> bytes{};
+                std::array<std::uint8_t, 64> bytes{};
                 if (step.right == literal_operand && step.immediate) {
                     for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = static_cast<std::uint8_t>(lane_byte(static_cast<LaneLiteral>(step.immediate),
@@ -11207,7 +11226,7 @@ private:
                     const auto n = op == I::Pand || op == I::Vpand ? 1U : step.element_bits / 8;
                     if (n) for (unsigned i = 0; i < bytes.size(); ++i)
                         bytes[i] = i % (2 * n) < n ? 255 : 0;
-                } else bytes = permutation_bytes<32>(*query, step.left);
+                } else bytes = permutation_bytes<64>(*query, step.left);
                 if (op == I::Vpermd) {
                     // VPERMD takes one little-endian dword per lane.
                     for (unsigned i = 0; i < bytes.size(); ++i)

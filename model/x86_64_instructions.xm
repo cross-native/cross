@@ -12520,6 +12520,15 @@ instruction "vpblendw.2" {
     writes = ["dst"];
 }
 
+instruction "vshufi32x4" {
+    architecture = "x86-64";
+    operands = ["dst:zmm", "op1:zmm", "op2:zmm", "op3:i8"];
+    encoding = "forms";
+    features = ["avx512f"];
+    reads = ["op1", "op2"];
+    writes = ["dst"];
+}
+
 instruction "vperm2f128" {
     architecture = "x86-64";
     operands = ["dst:ymm", "op1:ymm", "op2:ymm", "op3:i8"];

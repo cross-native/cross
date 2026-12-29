@@ -44,7 +44,8 @@ inline std::optional<PermutationRecipe> price_permutation(
     using I = Instruction;
     const bool vex = target.has_feature(Feature::Avx), avx2 = target.has_feature(Feature::Avx2);
     const bool wide = q.bits() == 256;
-    if (q.bits() != 128 && !(wide && vex)) return {};
+    if (q.bits() != 128 && !(wide && vex) &&
+        !(q.bits() == 512 && target.has_feature(Feature::Avx512f))) return {};
     const unsigned n = q.count(), bytes = q.element_bits / 8, first = q.lanes[0] / n;
     PermutationChoice choice{target};
     const auto matches = [&](auto index) {
@@ -54,6 +55,32 @@ inline std::optional<PermutationRecipe> price_permutation(
     };
     const auto last = q.lanes.back() / n;
     const bool single = std::ranges::all_of(q.lanes, [&](unsigned lane) { return lane / n == first; });
+    if (q.bits() == 512) {
+        if (!single || (bytes != 4 && bytes != 8)) return {};
+        // VSHUFI32X4 chooses one source quarter for each output
+        // quarter. VPERMILPS can repeat a dword order inside them.
+        const auto dword = [&](unsigned i) {
+            const auto words = bytes / 4;
+            return (q.lanes[i / words] % n) * words + i % words;
+        };
+        unsigned quarters = 0, order = 0;
+        bool regular = true;
+        for (unsigned i = 0; i < 4; ++i) {
+            quarters |= (dword(4 * i) / 4) << (2 * i);
+            order |= (dword(i) % 4) << (2 * i);
+            for (unsigned j = 0; j < 4; ++j)
+                regular &= dword(4 * i + j) / 4 == dword(4 * i) / 4 &&
+                           dword(4 * i + j) % 4 == dword(j) % 4;
+        }
+        if (regular) {
+            const PermutationStep groups{I::Vshufi32x4, first, first, quarters};
+            if (order == 0xe4) choice.offer({groups});
+            else if (quarters == 0xe4) choice.offer({{I::Vpermilps, first, first, order}});
+            else choice.offer({groups, {I::Vpermilps, 2, 2, order}});
+        }
+        choice.offer({{I::Vpermd, first}}, !resident_index);
+        return choice.best;
+    }
     const unsigned half = 16 / bytes;
     if (!wide || bytes >= 4 || avx2) {
         const auto other = q.lanes[1] / n;

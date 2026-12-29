@@ -182,6 +182,7 @@ optimization "O2" {
     f.ivopts = true;
     f.if-conversion = true;
     f.tree-loop-vectorize = true;
+    f.tree-early-exit-vectorize = true;
     f.tree-slp-vectorize = true;
     f.unroll-loops = true;
     f.peel-loops = true;
@@ -218,12 +219,12 @@ optimization "O3" {
     f.ipa-cp-clone = true;
     f.ipa-cp-unit-growth = 10;
     f.ipa-cp-function-growth = 100;
-    f.tree-early-exit-vectorize = true;
     f.unroll-loops = true;
 }
 
 optimization "Os" {
     inherits = "O2";
+    f.tree-early-exit-vectorize = false;
     f.optimize-for = "size";
     f.merge-frames = true;
     f.unroll-factor = 2;
