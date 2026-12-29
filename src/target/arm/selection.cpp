@@ -1017,11 +1017,17 @@ private:
         if (wide_.contains(left.value)) {
             auto [lo, hi] = wide_.at(left.value);
             auto [low, high] = wide_.at(right.value);
-            if (sign && compact_thumb() && options_.machine_combine) {
+            if (sign && options_.machine_combine) {
                 // A low CMP supplies the borrow. SBC sets N and V for
                 // the whole difference, but Z only for its high word.
-                // Swap GT and LE so the branch never needs that Z.
-                if (test == Gt || test == Le) {
+                // Swap GT and LE so the branch never needs that Z, or test
+                // for the next constant, which stays an immediate.
+                const auto n = test == Gt || test == Le ? constant_of(right) : std::nullopt;
+                if (n && *n != INT64_MAX) {
+                    low = constant(32, static_cast<std::uint32_t>(*n + 1U));
+                    high = constant(32, (*n + 1U) >> 32U);
+                    test = test == Gt ? Ge : Lt;
+                } else if (test == Gt || test == Le) {
                     std::swap(lo, low);
                     std::swap(hi, high);
                     test = test == Gt ? Lt : Ge;

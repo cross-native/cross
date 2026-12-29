@@ -121,6 +121,16 @@ enum class ChainMerge { All, Tests, Returns, KeepLatches };
 // operand width for a comparison), or nothing when the operation is
 // undefined for them or not folded. Shift counts are reduced modulo the
 // width.
+// An order with a constant that the high half of the integer decides alone:
+// x < c where the low half of c is zero, and x <= c and x > c by way of
+// c + 1. The result compares the high half with a constant of its width.
+struct HighHalfTest {
+    BinaryOperation operation;
+    UInt128 bound;
+};
+[[nodiscard]] std::optional<HighHalfTest> high_half_test(
+    BinaryOperation operation, UInt128 bound, unsigned half_bits);
+
 [[nodiscard]] std::optional<UInt128> fold_integer_binary(
     BinaryOperation operation, UInt128 left, UInt128 right, unsigned bits);
 

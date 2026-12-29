@@ -52,7 +52,7 @@ void arithmetic(Instruction& i) {
     case Op::Mvn: i.opcode = Op::Mvns; break;
     case Op::Ror: i.opcode = Op::Rors; tie = 0; break;
     case Op::Adc: i.opcode = Op::Adcs; tie = 0; break;
-    case Op::Sbc: i.opcode = Op::Sbcs; tie = 0; break;
+    case Op::Sbc: case Op::Sbcs: i.opcode = Op::Sbcs; tie = 0; break;
     case Op::Mul: i.opcode = Op::Muls; tie = 1; break;
     case Op::Eor: i.opcode = Op::Eors; tie = 0; break;
     case Op::And: i.opcode = Op::Ands; tie = 0; break;

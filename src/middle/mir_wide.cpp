@@ -267,11 +267,15 @@ public:
         if (!uses_wide_values()) return false;
         if (!supported()) return false;
         // Once division has become a loop, folding its divisor is too
-        // late. Resolve expressions such as a widened (1 << k) first.
+        // late. Resolve expressions such as a widened (1 << k) first,
+        // and the bound of an order, such as a widened -1.
         if (options_.tree_ccp && std::ranges::any_of(function_.values, [&](const auto& v) {
-                return v.kind == ValueKind::Binary && v.binary >= BinaryOperation::SignedDivide &&
-                       v.binary <= BinaryOperation::UnsignedRemainder && wide(v.type) &&
-                       v.operands.size() == 2 && !constant_of(v.operands[1]);
+                if (v.kind != ValueKind::Binary || v.operands.size() != 2 || constant_of(v.operands[1]) ||
+                    !wide(function_.values[v.operands[0].value].type)) return false;
+                if (v.binary >= BinaryOperation::SignedDivide && v.binary <= BinaryOperation::UnsignedRemainder)
+                    return true;
+                const auto& bound = function_.values[v.operands[1].value];
+                return is_comparison(v.binary) && (bound.kind == ValueKind::Cast || bound.kind == ValueKind::Unary);
             }))
             (void)fold_constants(function_, module_, options_.floating_environment, subtarget_.nan_encoding());
         // A pair of complementary variable shifts needs two selections
@@ -1076,6 +1080,13 @@ private:
             const auto different = binary(BinaryOperation::BitOr, half_, low, high);
             return compare(operation, different, zero());
         }
+        if (const auto below = constant_of(b.low), above = constant_of(b.high); below && above) {
+            const auto bound = bit_or(*below, shift_left(*above, half_bits_));
+            if (const auto test = high_half_test(operation, bound, half_bits_))
+                return compare(test->operation, a.high, constant(half_, test->bound));
+        }
+        const auto move = subtarget_.select_cost({half_bits_});
+        if (!subtarget_.target().select_pair_arithmetic && move && *move <= 2) return chosen(operation, a, b);
         BinaryOperation strict{};
         BinaryOperation low{};
         switch (operation) {
@@ -1110,6 +1121,34 @@ private:
         const auto low_decides = compare(low, a.low, b.low);
         const auto tied = binary(BinaryOperation::BitAnd, bool_, high_equal, low_decides);
         return binary(BinaryOperation::BitOr, bool_, high_decides, tied);
+    }
+
+    // The same by a conditional move: where the high halves are equal, the
+    // order of the low ones replaces theirs. Only the strict order needs no
+    // complement, so the others negate it for their readers to fold.
+    ValueId chosen(BinaryOperation operation, Pair a, Pair b) {
+        using B = BinaryOperation;
+        const bool sign = operation == B::SignedLess || operation == B::SignedLessEqual ||
+                          operation == B::SignedGreater || operation == B::SignedGreaterEqual;
+        bool negate = operation == B::SignedGreaterEqual || operation == B::UnsignedGreaterEqual;
+        if (operation == B::SignedGreater || operation == B::UnsignedGreater ||
+            operation == B::SignedLessEqual || operation == B::UnsignedLessEqual) {
+            const bool greater = operation == B::SignedGreater || operation == B::UnsignedGreater;
+            const auto low = constant_of(b.low), high = constant_of(b.high);
+            const auto bound = low && high ? std::optional{bit_or(*low, shift_left(*high, half_bits_))} : std::nullopt;
+            const auto bits = 2U * half_bits_;
+            if (bound && *bound != mask_to(bit_not(UInt128{}), sign ? bits - 1U : bits)) {
+                const auto next = mask_to(cross::add(*bound, UInt128{1}), bits);
+                b = {constant(half_, mask_to(next, half_bits_)), constant(half_, shift_right(next, half_bits_))};
+                negate = greater;
+            } else {
+                std::swap(a, b);
+                negate = !greater;
+            }
+        }
+        const auto less = select(compare(B::Equal, a.high, b.high), compare(B::UnsignedLess, a.low, b.low),
+                                 compare(sign ? B::SignedLess : B::UnsignedLess, a.high, b.high));
+        return negate ? unary(UnaryOperation::IsZero, bool_, less) : less;
     }
 
     ValueId negative(Pair x) {
@@ -2053,7 +2092,16 @@ private:
     }
 
     void process(ValueId id) {
-        const auto value = function_.values[id.value];
+        const bool pairs = subtarget_.target().select_pair_arithmetic &&
+            half_bits_ == subtarget_.selected_integer_bits();
+        auto value = function_.values[id.value];
+        // The carry of an addition takes the top bit of the low half along.
+        if (pairs && value.kind == ValueKind::Binary && value.binary == BinaryOperation::ShiftLeft &&
+            wide(value.type) && is_constant(halves(value.operands[1]).low, UInt128{1})) {
+            value.binary = BinaryOperation::Add;
+            value.operands[1] = value.operands[0];
+            function_.values[id.value] = value;
+        }
         location_ = value.location;
         inline_site_ = value.inline_site;
         if (value.kind == ValueKind::Parameter) {
@@ -2099,8 +2147,7 @@ private:
         const auto larger = [&](hir::TypeId type) {
             return integer_bits(type) > 2 * half_bits_;
         };
-        const bool pair_arithmetic = subtarget_.target().select_pair_arithmetic &&
-            half_bits_ == subtarget_.selected_integer_bits() && value.kind == ValueKind::Binary &&
+        const bool pair_arithmetic = pairs && value.kind == ValueKind::Binary &&
             wide(function_.values[value.operands[0].value].type) &&
             (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract ||
              is_comparison(value.binary));
@@ -2384,6 +2431,32 @@ private:
 };
 
 } // namespace
+
+std::optional<HighHalfTest> high_half_test(BinaryOperation operation, UInt128 bound, unsigned half_bits) {
+    using B = BinaryOperation;
+    const auto bits = 2U * half_bits;
+    const bool sign = operation == B::SignedLess || operation == B::SignedLessEqual ||
+                      operation == B::SignedGreater || operation == B::SignedGreaterEqual;
+    bool below = false;
+    switch (operation) {
+    case B::SignedLess: case B::UnsignedLess: case B::SignedLessEqual: case B::UnsignedLessEqual:
+        below = true;
+        break;
+    case B::SignedGreater: case B::UnsignedGreater: case B::SignedGreaterEqual: case B::UnsignedGreaterEqual:
+        break;
+    default: return std::nullopt;
+    }
+    if (operation == B::SignedLessEqual || operation == B::UnsignedLessEqual ||
+        operation == B::SignedGreater || operation == B::UnsignedGreater) {
+        if (bound == mask_to(bit_not(UInt128{}), sign ? bits - 1U : bits)) return std::nullopt;
+        bound = mask_to(add(bound, UInt128{1}), bits);
+    }
+    const auto high = shift_right(bound, half_bits);
+    if (mask_to(bound, half_bits) != UInt128{} || (!sign && high == UInt128{})) return std::nullopt;
+    if (!sign && high == UInt128{1}) return HighHalfTest{below ? B::Equal : B::NotEqual, {}};
+    if (sign) return HighHalfTest{below ? B::SignedLess : B::SignedGreaterEqual, high};
+    return HighHalfTest{below ? B::UnsignedLess : B::UnsignedGreaterEqual, high};
+}
 
 void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
                               ByteOrder byte_order) {

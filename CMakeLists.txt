@@ -19348,6 +19348,13 @@ if(BUILD_TESTING)
     native_choice_tests(slp_records slp-records -fno-tree-slp-vectorize feature.vector feature.records)
     native_choice_tests(stack_records stack-records -fno-tree-sra feature.sra feature.records feature.abi)
     native_choice_tests(load_choices load-choices -fno-tree-sink feature.branch)
+    foreach(level O0 O2 Os)
+        add_native_matrix_runtime(word_orders word-orders middle "middle;feature.optimization;feature.integer" ${level})
+    endforeach()
+    cross_target_tests(cross_word_orders_codegen "${CMAKE_SOURCE_DIR}/test/middle/word_orders.py"
+        ARCHS mips aarch64 x86_64 powerpc arm
+        LABELS check.codegen middle backend.native feature.optimization feature.integer
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/word_orders.x")
     add_native_matrix_runtime(callback_types callback-types middle "middle;feature.abi;feature.optimization")
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
     add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records")

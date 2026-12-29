@@ -17198,6 +17198,101 @@ void fold_masked_thresholds(ManagedFunction& function,
     }
 }
 
+// The sign of x decides whether x >> (n - 1) or x & 2^(n - 1) is zero. If
+// only tests read such a value, a signed comparison of x with zero needs
+// neither the shift nor the mask. Lineage: LLVM foldICmpShrConstant and
+// decomposeBitTestICmp; GCC match.pd (cmp (bit_and @0 sign) zero).
+void fold_sign_tests(ManagedFunction& function, const hir::Module& module) {
+    const auto signed_view = [&](hir::TypeId id) -> std::optional<hir::TypeId> {
+        const auto& type = module.type(id);
+        if (type.kind != hir::Type::Kind::Builtin) return std::nullopt;
+        switch (type.builtin) {
+        case BuiltinType::I32: case BuiltinType::I64: case BuiltinType::Iptr: return id;
+        case BuiltinType::U32: return module.builtin(BuiltinType::I32);
+        case BuiltinType::U64: return module.builtin(BuiltinType::I64);
+        case BuiltinType::Uptr: return module.builtin(BuiltinType::Iptr);
+        default: return std::nullopt;
+        }
+    };
+    struct Test {
+        ValueId tested;
+        UInt128 constant;
+        bool equal;
+    };
+    const auto test_of = [&](const ManagedValue& value) -> std::optional<Test> {
+        if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::IsZero)
+            return Test{value.operands[0], {}, true};
+        if (value.kind != ValueKind::Binary || value.operands.size() != 2 ||
+            (value.binary != BinaryOperation::Equal && value.binary != BinaryOperation::NotEqual))
+            return std::nullopt;
+        const auto& constant = function.values[value.operands[1].value];
+        if (constant.kind != ValueKind::ConstantInteger) return std::nullopt;
+        return Test{value.operands[0], UInt128{constant.integer, constant.integer_high},
+                    value.binary == BinaryOperation::Equal};
+    };
+    std::optional<UseLists> uses;
+    const auto only_tested = [&](const auto& self, ValueId id, unsigned depth) -> bool {
+        if (!uses) uses.emplace(function);
+        return depth < 4 && id.value < uses->value_count() &&
+               std::ranges::all_of(uses->uses(id), [&](const ValueUse& use) {
+                   if (use.kind != UseKind::Operand || !use.user) return false;
+                   const auto& user = function.values[use.user->value];
+                   if (test_of(user)) return use.index == 0;
+                   return kept_integer(function, module, user.id) && self(self, user.id, depth + 1);
+               });
+    };
+    for (auto& block : function.blocks) {
+        for (std::size_t i = 0; i < block.values.size(); ++i) {
+            const auto id = block.values[i];
+            const auto test = test_of(function.values[id.value]);
+            if (!test || function.values[id.value].rare->patch_sink) continue;
+            auto tested = test->tested;
+            bool converted = false;
+            while (const auto from = kept_integer(function, module, tested)) {
+                tested = *from;
+                converted = true;
+            }
+            const auto& bits_value = function.values[tested.value];
+            const auto domain = signed_view(bits_value.type);
+            if (!domain || bits_value.kind != ValueKind::Binary || bits_value.rare->patch_sink) continue;
+            const auto& literal = function.values[bits_value.operands[1].value];
+            const auto bits = type_bits(module, bits_value.type);
+            const auto sign = shift_left(UInt128{1}, bits - 1U);
+            // The value where the sign is set.
+            UInt128 set;
+            if (bits_value.binary == BinaryOperation::BitAnd && constant_integer(literal, sign)) set = sign;
+            else if (!constant_integer(literal, UInt128{bits - 1U})) continue;
+            else if (bits_value.binary == BinaryOperation::ShiftRightLogical) set = UInt128{1};
+            else if (bits_value.binary == BinaryOperation::ShiftRightArithmetic)
+                set = mask_to(bit_not(UInt128{}), bits);
+            else continue;
+            const bool zero = test->constant == UInt128{};
+            if (!zero && (test->constant != set || (converted && set != UInt128{1}))) continue;
+            if (!only_tested(only_tested, tested, 0)) continue;
+            const auto insert = [&](ManagedValue value) {
+                value.id = {static_cast<std::uint32_t>(function.values.size())};
+                value.location = function.values[id.value].location;
+                value.inline_site = function.values[id.value].inline_site;
+                const auto added = value.id;
+                function.values.push_back(std::move(value));
+                block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(i++), added);
+                return added;
+            };
+            auto source = bits_value.operands[0];
+            if (function.values[source.value].type != *domain)
+                source = insert(make_cast(function, module, *domain, CastOperation::Reinterpret, source));
+            ManagedValue origin;
+            origin.type = *domain;
+            make_integer_constant(origin, {});
+            const auto bound = insert(std::move(origin));
+            auto& result = function.values[id.value];
+            result.kind = ValueKind::Binary;
+            result.binary = zero == test->equal ? BinaryOperation::SignedGreaterEqual : BinaryOperation::SignedLess;
+            result.operands = {source, bound};
+        }
+    }
+}
+
 struct FactoredBitwiseConstant {
     BinaryOperation operation;
     ValueId variable;
@@ -17796,6 +17891,7 @@ void simplify_integer_operations(ManagedFunction& function,
     remove_replaced_values(function, removed);
     simplify_demanded_bits(function, hir_module);
     fold_masked_thresholds(function, hir_module, options.tree_dce);
+    fold_sign_tests(function, hir_module);
     fold_quotient_comparisons(function, hir_module, size_goal, subtarget, options);
     fold_range_tests(function, hir_module, subtarget);
 }
@@ -29220,12 +29316,14 @@ bool select_unit_induction_exits(
 // A counter that steps by one leaves its loop exactly at the bound, unless
 // the loop starts past it and runs no pass. Behind a test of its own for
 // that, the loop can test for equality, on which some targets branch without
-// a comparison and which a count register can take over.
+// a comparison and which a count register can take over. Where neither is so,
+// a count down to zero still saves the comparison: the flags of the
+// subtraction tell zero, but the order only if nothing overflowed.
 bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hir_module,
                                 const Subtarget& subtarget, const CompilerOptions& options,
                                 const LoopForest& forest) {
     const auto& costs = subtarget.target().cost_model;
-    if (!costs.equality_branch && !costs.count_register) return false;
+    const bool any_bound = costs.equality_branch || costs.count_register;
     auto loops = forest.canonical_loops();
     std::ranges::stable_sort(loops, {}, [](const CanonicalLoop& loop) { return loop.blocks.size(); });
     auto definitions = value_definition_blocks(function);
@@ -29260,16 +29358,18 @@ bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hi
         const auto stride = folded_integer_constant(function, hir_module, step.operands[1]);
         const auto minus_one = mask_to(bit_not(UInt128{}), type_bits(hir_module, counter.type));
         if (!stride || *stride != (rises == (step.binary == BinaryOperation::Add) ? UInt128{1} : minus_one)) continue;
+        const auto limit = folded_integer_constant(function, hir_module, bound);
+        const bool to_zero = !any_bound && !rises && limit == UInt128{};
+        if (!any_bound && !to_zero) continue;
         // A fixed trip count can count down to zero without a bound
         // register. Keep the immediate comparison if it needs a guard.
-        const bool fixed = constant && !costs.count_register;
+        const bool fixed = constant && !costs.count_register && !to_zero;
         if (fixed) {
             if (options.optimize_for != OptimizationGoal::Speed || !options.compare_branch_fusion ||
                 function.values[counter.incoming[entry_side].value.value].kind != ValueKind::ConstantInteger)
                 continue;
             // Tests against zero, i < 1 and i > -1 already branch
             // directly, without materializing the bound.
-            const auto limit = folded_integer_constant(function, hir_module, bound);
             if (limit == UInt128{} || limit == (rises ? UInt128{1} : minus_one)) continue;
         }
         if (!first_test_continues(function, hir_module, dominators, loop.preheader, loop.header, *test.value, false)) {
@@ -37486,6 +37586,60 @@ bool expand_address_scales(ManagedFunction& function, const hir::Module& hir_mod
     return changed;
 }
 
+// Where a register holds half of an integer, an order with a constant whose
+// low word is zero depends on the high word alone: x < 0, x < 2^32, and
+// x > 2^32 - 1 as x >= 2^32.
+bool compare_high_words(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget) {
+    if (subtarget.integer_register_bits() != 32) return false;
+    using B = BinaryOperation;
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        for (std::size_t i = 0; i < block.values.size(); ++i) {
+            const auto id = block.values[i];
+            const auto& test = function.values[id.value];
+            if (test.kind != ValueKind::Binary || !comparison(test.binary) || test.rare->patch_sink ||
+                test.binary == B::Equal || test.binary == B::NotEqual) continue;
+            const auto tested = test.operands[0];
+            const auto& constant = function.values[test.operands[1].value];
+            const auto type = function.values[tested.value].type;
+            if (constant.kind != ValueKind::ConstantInteger || !integer_type(module, type) ||
+                type_bits(module, type) != 64) continue;
+            const auto high = high_half_test(test.binary, UInt128{constant.integer}, 32);
+            if (!high) continue;
+            const auto insert = [&](ManagedValue value) {
+                value.id = {static_cast<std::uint32_t>(function.values.size())};
+                value.location = function.values[id.value].location;
+                value.inline_site = function.values[id.value].inline_site;
+                const auto added = value.id;
+                function.values.push_back(std::move(value));
+                block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(i++), added);
+                return added;
+            };
+            ManagedValue count;
+            count.type = type;
+            make_integer_constant(count, UInt128{32});
+            ManagedValue shift;
+            shift.kind = ValueKind::Binary;
+            shift.binary = B::ShiftRightLogical;
+            shift.type = type;
+            shift.operands = {tested, insert(std::move(count))};
+            const bool sign = high->operation == B::SignedLess || high->operation == B::SignedGreaterEqual;
+            const auto word = *module.builtin(sign ? BuiltinType::I32 : BuiltinType::U32);
+            const auto half = insert(std::move(shift));
+            const auto left = insert(make_cast(function, module, word, CastOperation::Truncate, half));
+            ManagedValue limit;
+            limit.type = word;
+            make_integer_constant(limit, high->bound);
+            const auto right = insert(std::move(limit));
+            auto& result = function.values[id.value];
+            result.binary = high->operation;
+            result.operands = {left, right};
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 // A test of `(x >> c) & m` against zero tests `x & (m << c)`, for an
 // arithmetic shift when the mask reads no copy of the sign. The shift
 // disappears when every user of it is such a mask and the shifted masks
@@ -41757,10 +41911,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             ? cpu.target().software_float_expansion(cpu, native) : SoftwareFloatExpansion::None;
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
             expand_software_floating(function, hir_context, float_expansion, cpu, options, diagnostics);
-        // Combine whole constants before splitting a wide add into halves and a carry.
-        if (options.tree_ccp)
+        // Combine whole constants before splitting a wide add into halves and a carry,
+        // and test a sign while one operation masks it.
+        if (options.tree_ccp) {
             fold_constant_additions(function, hir_context, cpu, options,
                                      cpu.selected_integer_bits() + 1);
+            fold_sign_tests(function, hir_context);
+        }
         // Keep wide reductions whole until the loop planner has seen
         // them. After expansion each update would be two phis and a carry.
         const auto word = cpu.selected_integer_bits();
@@ -43031,6 +43188,12 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 }) || !simplify_demanded_bits(function, hir_module, &function.processor(subtarget))) return PassResult::unchanged();
             eliminate_dead_values(function, hir_module, options.floating_environment);
             return PassResult::changed_values();
+        });
+    }
+    if (native && options.tree_bit_ccp) {
+        pipeline.add(PassId::BitwiseValueNarrowing, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            return compare_high_words(function, hir_module, function.processor(subtarget))
+                ? PassResult::changed_values() : PassResult::unchanged();
         });
     }
     if (native && options.peephole2) {

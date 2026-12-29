@@ -636,13 +636,13 @@ bool fold_words(machine::Function& f, Encoding state) {
             // comparison. Keep the carry input after removing Operand2.
             const auto op = opcode(i.opcode);
             if ((op == Op::Cmp || op == Op::CmpEq || op == Op::Adds || op == Op::Subs ||
-                 op == Op::Adc || op == Op::Sbc) && i.operands.size() == 2 && i.uses.size() >= 2 &&
+                 op == Op::Adc || op == Op::Sbc || op == Op::Sbcs) && i.operands.size() == 2 && i.uses.size() >= 2 &&
                 i.uses[0] != i.uses[1] && virt(i.uses[1])) {
                 const auto* c = defs[i.uses[1].id];
                 if (c && c->opcode == Op::Mov && c->uses.empty()) {
                     const auto value = static_cast<unsigned>(std::get<machine::ImmediateOperand>(c->operands[0]).value);
                     const auto form = op == Op::Adds ? Op::Add : op == Op::Subs ? Op::Sub :
-                                      op == Op::CmpEq ? Op::Cmp : op;
+                                      op == Op::Sbcs ? Op::Sbc : op == Op::CmpEq ? Op::Cmp : op;
                     if (state.immediate(form, value)) {
                         i.operands[1] = immediate_operand(value);
                         i.uses.erase(i.uses.begin() + 1);
@@ -699,6 +699,84 @@ constexpr native::MachinePassInfo passes[] = {
     {Pass::Constants, Stage::ControlFlow, "hoist-loop-constants"},
 };
 bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
+
+// The form of an operation that sets N and Z for its result.
+std::optional<Op> flag_setting(const machine::Instruction& i, Encoding encoding) {
+    const auto* imm = i.operands.size() == 2 ? std::get_if<machine::ImmediateOperand>(&i.operands[1]) : nullptr;
+    switch (opcode(i.opcode)) {
+    // ADDW and SUBW have no flag-setting form.
+    case Op::Add: return !imm || encoding.modified(static_cast<unsigned>(imm->value)) ? std::optional{Op::Adds} : std::nullopt;
+    case Op::Sub: return !imm || encoding.modified(static_cast<unsigned>(imm->value)) ? std::optional{Op::Subs} : std::nullopt;
+    case Op::Adc: return Op::Adcs;
+    case Op::Sbc: return Op::Sbcs;
+    case Op::And: return Op::Ands;
+    case Op::Orr: return Op::Orrs;
+    case Op::Eor: return Op::Eors;
+    case Op::Mov: return Op::Movs;
+    default: return std::nullopt;
+    }
+}
+
+// A comparison with zero reads the sign and zero of a word that the block
+// computed before. The flag-setting form of that operation serves every
+// reader: the comparison clears V, so less is minus, and greater or equal
+// plus. After SBC the sign is that of the whole difference of two pairs.
+bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
+    const auto flags = hard(apsr);
+    const auto reads = [&](const auto& i) { return std::ranges::find(i.uses, flags) != i.uses.end(); };
+    const auto writes = [&](const auto& i) {
+        return i.kind == InstructionKind::Call || i.opcode == Op::Builtin || !i.clobbers.empty() ||
+               std::ranges::find(i.defs, flags) != i.defs.end();
+    };
+    bool changed = false;
+    std::vector<machine::ImmediateOperand*> tests;
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t k = 1; k < code.size(); ++k) {
+            const auto& test = code[k];
+            if (test.opcode == Op::Cmp) {
+                const auto* imm = std::get_if<machine::ImmediateOperand>(&test.operands[1]);
+                if (test.uses.size() != 1 || !imm || imm->value) continue;
+            } else if (test.opcode != Op::Tst || test.uses.size() != 2 || test.uses[0] != test.uses[1]) continue;
+            const auto input = test.uses.front();
+            if (input.kind != machine::RegisterKind::Virtual || input.mode.bits != 32) continue;
+            std::size_t n = k;
+            while (n && std::ranges::find(code[n - 1].defs, input) == code[n - 1].defs.end() &&
+                   !reads(code[n - 1]) && !writes(code[n - 1])) --n;
+            if (!n) continue;
+            auto& source = code[n - 1];
+            const auto form = source.defs.size() == 1 && source.defs.front() == input && source.clobbers.empty()
+                ? flag_setting(source, encoding) : std::nullopt;
+            if (!form) continue;
+            tests.clear();
+            bool sign = false, known = true;
+            for (auto j = k + 1; known && j < code.size(); ++j) {
+                auto& reader = code[j];
+                if (reads(reader)) {
+                    const bool branch = reader.kind == InstructionKind::ConditionalBranch;
+                    auto* cc = branch || reader.opcode == Op::Select || reader.opcode == Op::Boolean
+                        ? std::get_if<machine::ImmediateOperand>(branch ? &reader.operands.front() : &reader.operands.back())
+                        : nullptr;
+                    known = cc && (cc->value <= Ne || cc->value == Lt || cc->value == Ge);
+                    if (known) {
+                        sign |= cc->value > Ne;
+                        tests.push_back(cc);
+                    }
+                }
+                if (writes(reader)) break;
+            }
+            // Size goals test a masked field by a shift; see branch_flags.
+            if (!known || tests.empty() || (compact && !sign && source.opcode == Op::And)) continue;
+            for (auto* cc : tests)
+                if (cc->value > Ne) cc->value = cc->value == Lt ? Mi : Pl;
+            source.opcode = *form;
+            source.defs.push_back(flags);
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(k--));
+            changed = true;
+        }
+    }
+    return changed;
+}
 
 // Move the branch's Z definition back to the operation producing the
 // tested word. Neither carry chains nor other flag consumers may intervene.
@@ -890,8 +968,9 @@ void optimize(native::FunctionLowering& lowering) {
         return true;
     });
     manager.add(passes[7], [&](auto& f) {
-        return options.machine_combine && options.compare_branch_fusion && !lowering.entity.naked &&
-               branch_flags(f, state, compact);
+        if (!options.machine_combine || !options.compare_branch_fusion || lowering.entity.naked) return false;
+        const bool branches = branch_flags(f, state, compact);
+        return (!state.t16 && value_flags(f, state, compact)) || branches;
     });
     manager.add(passes[8], [&](auto& f) {
         if (!options.move_loop_invariants || !options.register_allocation || lowering.entity.naked ||

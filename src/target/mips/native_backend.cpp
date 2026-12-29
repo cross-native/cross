@@ -24781,6 +24781,44 @@ private:
                 }
             }
         }
+        // SLT states no complement, and equality of two values is one more
+        // word after their difference. A condition that only selects read can
+        // be the opposite or the difference, with their arms exchanged.
+        bool changed = false;
+        std::vector<bool> opposite(count);
+        std::vector<std::optional<machine::Register>> difference(count);
+        for (auto& block : function.blocks) {
+            for (auto& test : block.instructions) {
+                if (test.kind != machine::InstructionKind::Target || test.patch || test.defs.size() != 1) continue;
+                const auto condition = test.defs.front();
+                if (condition.kind != machine::RegisterKind::Virtual || condition.id >= count ||
+                    !select_only[condition.id] || !uses[condition.id]) continue;
+                const auto opcode = decode_opcode(test.opcode);
+                const auto* right = test.operands.size() == 2
+                    ? std::get_if<machine::ImmediateOperand>(&test.operands[1]) : nullptr;
+                if ((opcode == Opcode::CmpEq || opcode == Opcode::CmpNe) && test.uses.size() == 2 &&
+                    test.uses.front().mode.bits == (mips3 ? 64U : 32U)) {
+                    const auto result = create_integer_temporary(function, test.uses.front().mode, test.location, "difference");
+                    test.opcode = Opcode::Xor;
+                    test.defs.front() = result;
+                    difference[condition.id] = result;
+                    opposite[condition.id] = opcode == Opcode::CmpEq;
+                    changed = true;
+                    continue;
+                }
+                if (opcode < Opcode::CmpSlt || opcode > Opcode::CmpUge) continue;
+                bool complement = opcode == Opcode::CmpSle || opcode == Opcode::CmpUle ||
+                                  opcode == Opcode::CmpSge || opcode == Opcode::CmpUge;
+                if (right) {
+                    const auto form = compare_immediate(opcode, right->value, test.uses.front().mode.bits);
+                    complement = form && form->complement;
+                }
+                if (!complement) continue;
+                test.opcode = negated_comparison(opcode);
+                opposite[condition.id] = true;
+                changed = true;
+            }
+        }
         // The integer a condition compares with zero, and whether the
         // condition holds when the integer is zero.
         const auto zero_test = [&](machine::Register condition)
@@ -24819,7 +24857,6 @@ private:
             }
             return std::nullopt;
         };
-        bool changed = false;
         for (auto& block : function.blocks) {
             for (auto& selection : block.instructions) {
                 if (selection.kind != machine::InstructionKind::Target ||
@@ -24829,7 +24866,19 @@ private:
                     selection.operands.size() != 3) {
                     continue;
                 }
-                const auto test = zero_test(selection.uses.front());
+                const auto condition = selection.uses.front();
+                if (condition.kind == machine::RegisterKind::Virtual && condition.id < count) {
+                    if (opposite[condition.id]) {
+                        std::swap(selection.uses[1], selection.uses[2]);
+                        std::swap(selection.operands[1], selection.operands[2]);
+                    }
+                    if (difference[condition.id]) {
+                        selection.uses.front() = *difference[condition.id];
+                        selection.operands.front() = register_operand(*difference[condition.id]);
+                        continue;
+                    }
+                }
+                const auto test = zero_test(condition);
                 if (!test) continue;
                 selection.uses.front() = test->first;
                 selection.operands.front() = register_operand(test->first);
