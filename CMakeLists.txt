@@ -9381,6 +9381,13 @@ if(BUILD_TESTING)
                 -P "${aarch64_codegen}/memory_streams.cmake")
     set_tests_properties(cross_aarch64_memory_stream_forms PROPERTIES
         LABELS "check.compile;arch.aarch64;backend.native;feature.memory;feature.vector;feature.optimization;feature.codegen;opt.O2")
+    add_test(NAME cross_aarch64_vector_team_forms
+        COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${aarch64_codegen}/vector_teams.x
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/vector-team-forms
+                -P "${aarch64_codegen}/vector_teams.cmake")
+    set_tests_properties(cross_aarch64_vector_team_forms PROPERTIES
+        LABELS "check.compile;arch.aarch64;backend.native;feature.vector;feature.optimization;feature.codegen;opt.O3")
     add_test(NAME cross_aarch64_arithmetic_and_frame_forms
         COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-codegen/arithmetic-and-frame-forms
@@ -9423,6 +9430,9 @@ if(BUILD_TESTING)
             "vector_loops|no-slp-vectorize|O3|-fno-tree-slp-vectorize"
             "vector_loops|fast|O3|-ffast-math -DREASSOCIATE"
             "vector_loops|few|O3|--model=${aarch64_codegen}/vector_abi.xm -mprofile=vector-few -fcheck-machine-writes"
+            "vector_teams|O2|O2|-fcheck-machine-writes" "vector_teams|O3|O3|-fcheck-machine-writes"
+            "vector_teams|a57|O3|-mtune=cortex-a57 -fcheck-machine-writes"
+            "vector_teams|few|O3|--model=${aarch64_codegen}/vector_abi.xm -mprofile=vector-few -fcheck-machine-writes"
             "vector_abi|O0|O0|--model=${aarch64_codegen}/vector_abi.xm"
             "vector_abi|O2|O2|--model=${aarch64_codegen}/vector_abi.xm"
             "vector_elements|O0|O0|-fcheck-machine-writes" "vector_elements|O2|O2|-fcheck-machine-writes"

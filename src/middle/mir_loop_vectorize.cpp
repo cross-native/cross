@@ -2139,6 +2139,7 @@ struct Shape {
     std::vector<detail::Transpose> layouts{};
     std::shared_ptr<const RowProducts> products{};
     unsigned issued{};
+    unsigned team{1}; // Copies whose arithmetic is interleaved.
     unsigned lanes() const { return vf * inputs_per_lane; }
     unsigned step() const { return lanes() * ic; }
 };
@@ -3124,7 +3125,17 @@ struct Prices {
                 // Runtime rounding needs a power of two. A single
                 // constant group needs neither rounding nor a latch.
                 if (!std::has_single_bit(ic) && map.trips != vf * ic) continue;
-                if (auto s = price(w.bits, ic, peak, body)) shapes.push_back(std::move(*s));
+                if (auto s = price(w.bits, ic, peak, body)) {
+                    // An in-order core waits for the results of a copy
+                    // that stands alone. Two copies cover the latency of
+                    // integer lanes. Floating-point chains need them all,
+                    // also on the wider cores whose model orders issue.
+                    // Each copy of a team holds its intermediate values.
+                    const bool ordered = target.in_order() || (map.fp && !target.schedule().empty());
+                    const auto team = !ordered || map.search() ? 1U : map.fp ? ic : 2U;
+                    if (peak + (team - 1) * (std::max(loads, pressure()) - loads) <= registers) s->team = team;
+                    shapes.push_back(std::move(*s));
+                }
             }
         }
         for (const auto& s : shapes) {
@@ -4229,7 +4240,9 @@ struct Emit {
                 }
             }
         }
+        std::vector<std::pair<std::size_t, std::size_t>> copies; // The arithmetic of each.
         for (unsigned i = 0; i < groups.size(); ++i) {
+            const auto start = f.blocks[body.value].values.size();
             auto& values = groups[i];
             if (s.products) {
                 const auto& row = *s.products;
@@ -4419,6 +4432,7 @@ struct Emit {
                 const auto carrier = fold.ordered && i ? c.totals.back() : c.values[fold.ordered ? 0 : i];
                 c.totals.push_back(accumulate(fold, s, packed, body, c.identity, carrier, values));
             }
+            copies.emplace_back(start, f.blocks[body.value].values.size());
             if (!map.store) continue;
             ManagedValue v;
             v.kind = K::PointerStore;
@@ -4499,6 +4513,7 @@ struct Emit {
             if (clustered) deferred.push_back(std::move(v));
             else b.operation(body, std::move(v), effect);
         }
+        if (s.team > 1 && !flat && copies.size() > 1) take_turns(body, copies, s.team);
         for (auto& write : deferred) b.operation(body, std::move(write), effect);
         // These PHIs too precede the operations of their block.
         for (const auto& c : cursors)
@@ -4525,6 +4540,31 @@ struct Emit {
         if (!once)
             for (auto c : cursors) f.values[c.phi.value].incoming.back().value = c.current;
         finish(body, effect);
+    }
+
+    // The copies of a team take turns, so that each fills the latencies of
+    // the others. One that needs a later value of its predecessor sits out.
+    // The stores of the team follow in order.
+    void take_turns(BlockId body, const std::vector<std::pair<std::size_t, std::size_t>>& copies, std::size_t team) {
+        auto& values = f.blocks[body.value].values;
+        const auto old = values;
+        const auto at = [&](std::size_t i) { return old.begin() + static_cast<std::ptrdiff_t>(i); };
+        auto out = values.begin() + static_cast<std::ptrdiff_t>(copies.front().first);
+        std::unordered_set<std::uint32_t> waiting;
+        for (std::size_t first = 0; first < copies.size(); first += team) {
+            const auto last = std::min(first + team, copies.size());
+            auto next = std::vector(copies.begin() + static_cast<std::ptrdiff_t>(first), copies.begin() + static_cast<std::ptrdiff_t>(last));
+            for (auto [i, end] : next)
+                for (; i < end; ++i) waiting.insert(old[i].value);
+            while (!waiting.empty())
+                for (auto& [i, end] : next) {
+                    if (i == end || std::ranges::any_of(map.get(old[i]).operands, [&](ValueId x) { return waiting.contains(x.value); })) continue;
+                    waiting.erase(old[i].value);
+                    *out++ = old[i++];
+                }
+            for (auto c = first; c < last; ++c)
+                out = std::copy(at(copies[c].second), c + 1 < copies.size() ? at(copies[c + 1].first) : old.end(), out);
+        }
     }
 
     bool finish_at_exit() const {

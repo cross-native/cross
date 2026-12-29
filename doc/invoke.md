@@ -712,7 +712,7 @@ adds more than one instruction fetch group.
 | `-ftree-slp-vectorize` | O2 O3 Os Oz | Pack independent straight-line operations into vector instructions. This can apply even with loop vectorization off. |
 | `-fvect-cost-model=MODEL` dynamic, very-cheap | dynamic | For contiguous elementwise loops, `dynamic` includes setup, checks and tails in the cost. `very-cheap` requires exact groups and no run-time checks. |
 | `-fvector-combine` | O2 O3 Os Oz | Combine vector operations and move repeated vector work out of loops. |
-| `-fvector-interleave=N` 1..16 | 2 / 4 O2 O3 / AArch64 4 | Maximum vectors per main iteration of packed reductions and store loops. |
+| `-fvector-interleave=N` 1..16 | 2 / 4 O2 O3 / AArch64 4 | Maximum vectors per main iteration of packed reductions and store loops. Tuning for an [in-order CPU](models.md#cpu-entries) alternates between their instructions where registers suffice. |
 | `-fvector-loop-growth=N` 0..4096 | 96 / 192 O3 | Maximum estimated extra instructions per vectorized elementwise loop, including checks and cleanup. Zero disables these plans. |
 | `-fvector-max-alias-checks=N` 0..64 | 4 / 8 O3 | Maximum run-time dependence checks per such loop. Zero requires independence known at compile time. |
 
