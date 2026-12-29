@@ -199,6 +199,16 @@ static i32 rows_match(uptr dst, uptr left, uptr right) {
 // Four independent scalar arguments form the leaves of two rows.
 struct pair_rows { struct row a, b; };
 
+static inline struct row square_row(struct row v) {
+    return (struct row){ v.x * v.x, v.y * v.y, v.z * v.z, v.w * v.w };
+}
+
+// Each row is a temporary after inlining. Read its input in the
+// floating bank and send the packed value to its final destination.
+[[noinline]] global struct pair_rows square_rows(struct pair_rows p) {
+    return (struct pair_rows){ square_row(p.a), square_row(p.b) };
+}
+
 [[noinline]] global struct pair_rows shared_rows(struct pair_rows u, struct pair_rows v) {
     struct row a = { u.a.x * v.a.x + u.b.x * v.b.x, u.a.y * v.a.y + u.b.y * v.b.y,
                      u.a.z * v.a.z + u.b.z * v.b.z, u.a.w * v.a.w + u.b.w * v.b.w };
@@ -296,6 +306,9 @@ global i32 test_entry() {
                                         (struct pair_rows){ source[2], source[3] });
     if (pair.a.x != 104 || pair.a.y != 138 || pair.a.z != 176 || pair.a.w != 218) return 35;
     if (pair.b.x != -32 || pair.b.y != -32 || pair.b.z != -32 || pair.b.w != -32) return 36;
+    pair = square_rows((struct pair_rows){ source[0], source[1] });
+    if (pair.a.x != 4 || pair.a.y != 9 || pair.a.z != 16 || pair.a.w != 25) return 40;
+    if (pair.b.x != 36 || pair.b.y != 49 || pair.b.z != 64 || pair.b.w != 81) return 41;
     if (!rows_match(0, 16, 32) || !rows_match(32, 16, 0)) return 37;
     if (!rows_match(8, 32, 16) || !rows_match(4, 0, 32)) return 38;
     if (!rows_match(0, 0, 16) || !rows_match(19, 0, 16)) return 39;

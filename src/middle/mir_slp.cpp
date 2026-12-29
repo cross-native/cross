@@ -1683,7 +1683,15 @@ bool forward_images(ManagedFunction& f, hir::Module& m, const Subtarget& target,
             })) continue;
         if (std::ranges::any_of(image.reads, [&](ValueId id) {
                 return wide(p.get(id).type) && std::ranges::any_of(p.uses.uses(id), [&](const ValueUse& use) {
-                    return !use.user || p.get(*use.user).kind != K::RecordPieces;
+                    if (!use.user) return true;
+                    const auto& user = p.get(*use.user);
+                    if (user.kind == K::RecordPieces) return false;
+                    // A store of all the bytes can consume a packed result
+                    // in its original bank, even when the copy used an
+                    // integer vector to transport those bytes.
+                    return slot.result || *m.type(original.type).element != element ||
+                        user.kind != K::PointerStore || !plain(user) ||
+                        use.kind != UseKind::Operand || use.index != 1;
                 });
             })) continue;
         // A raw image transported in a register may change its element
@@ -1708,6 +1716,9 @@ bool forward_images(ManagedFunction& f, hir::Module& m, const Subtarget& target,
             if (single(m, p.get(id).type)) {
                 const auto index = static_cast<unsigned>(p.access(id)->address.offset / 4);
                 value = p.extract(id, source, index, id);
+            } else if (p.get(id).type != p.get(source).type) {
+                value = p.emit(id, K::Cast, p.get(id).type, {source});
+                p.f.values[value.value].cast = CastOperation::Reinterpret;
             }
             p.replacements.add(id, value);
         }

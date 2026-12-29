@@ -56,6 +56,10 @@ if arch == "x86_64":
     wide = body(avx, "scale_rows")
     assert wide.count("vmulps") == 1 and "%ymm" in wide, wide
 elif arch == "aarch64":
+    square = body(on, "square_rows")
+    assert square.count("fmul v") == 2 and "[sp" not in square, square
+    assert square.count("ldp q") * 2 + square.count("ldr q") == 2, square
+    assert square.count("stp q") * 2 + square.count("str q") == 2, square
     assert re.search(r"fmul\s+v\d+\.4s", body(on, "product"))
     assert re.search(r"fcm\w+\s+v\d+\.4s", body(on, "split_rows"))
     assert re.search(r"(zip|trn)[12]", body(on, "columns"))

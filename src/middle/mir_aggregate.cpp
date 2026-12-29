@@ -5456,7 +5456,7 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 return make_cast(function, module, type, operation, operand);
             };
             const auto pointer_load = [&](std::vector<ValueId>& list, SourceLocation location,
-                                          const Unit& unit) {
+                                          const Unit& unit, hir::TypeId type) {
                 auto address = parameter;
                 if (unit.offset) {
                     const auto displacement = append(list, location,
@@ -5469,11 +5469,11 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                 }
                 if (unit.bytes != 1) {
                     address = append(list, location, cast(CastOperation::Reinterpret,
-                        module.pointer_to(unsigned_type(unit.bytes)), address));
+                        module.pointer_to(type), address));
                 }
                 ManagedValue load;
                 load.kind = ValueKind::PointerLoad;
-                load.type = unsigned_type(unit.bytes);
+                load.type = type;
                 load.operands = {address};
                 return append(list, location, std::move(load));
             };
@@ -5579,10 +5579,17 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
                         const auto key = unit.offset * 16U + unit.bytes;
                         auto found = entry_parts.find(key);
                         if (found == entry_parts.end())
-                            found = entry_parts.emplace(key, pointer_load(captures, entry_location, unit)).first;
+                            found = entry_parts.emplace(key, pointer_load(captures, entry_location, unit,
+                                unsigned_type(unit.bytes))).first;
                         part = found->second;
                     } else if (indirect) {
-                        part = pointer_load(here, load.location, unit);
+                        // Preserve a complete floating field. Loading its
+                        // integer image and casting back hides adjacent lanes
+                        // from packed loads and adds a bank transfer per lane.
+                        const bool field = read.units.size() == 1 &&
+                            options.optimize_for == OptimizationGoal::Speed && options.tree_slp_vectorize &&
+                            !subtarget.vector_widths().empty() && floating_copy_type(module, load.type);
+                        part = pointer_load(here, load.location, unit, field ? load.type : unsigned_type(unit.bytes));
                     } else {
                         // An immutable incoming stack unit is read at its use.
                         ManagedValue capture;
