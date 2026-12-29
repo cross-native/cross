@@ -128,6 +128,17 @@ for cpu in ("cortex-m0", "cortex-m0plus", "cortex-m0-small"):
     body = "global u64 product(u32 x,u32 y) { return (u64)x*y; }"
     text = code(m0, body, "-march=" + cpu)
     assert "\n.arm\n" not in text and "umull" not in text
+small = code(m0, """
+[[noinline]] global u32 framed(u32 i) {
+    volatile u32 buf[3000];
+    buf[i] = i + 1;
+    return buf[i];
+}
+global bool less(u32 x, u32 y) { return x < y; }
+global u32 bump(u32 x) { return x + 0x40000u32; }
+""", "-Os")
+assert small.count("add r13,r7") == 2 and "#508" not in small
+assert "sbcs " in small and "lsls " in small.split("bump:")[1].split(".size")[0]
 for triple in [m0, m3, m4f]:
     body = "global u32 f(u32 x,u32 y) { return x/y; }"
     assert ("udiv" in code(triple, body)) == (triple != m0)

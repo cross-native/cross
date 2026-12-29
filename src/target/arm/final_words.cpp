@@ -527,6 +527,28 @@ private:
             const auto to = i.defs.front();
             const auto test = std::get<machine::ImmediateOperand>(i.operands.back()).value;
             if (encoding.t16) {
+                // SBC of a register with itself gives the borrow mask.
+                // Negate it for CC or increment it for CS.
+                if (i.opcode == Op::Boolean && (test == Cc || test == Cs)) {
+                    const auto flags = hard(apsr);
+                    word(Op::Sbcs, {to, flags}, {to, to, flags}, {register_operand(to), register_operand(to)});
+                    if (test == Cc) word(Op::Rsbs, {to, flags}, {to}, {register_operand(to), imm(0)});
+                    else word(Op::Adds, {to, flags}, {to}, {register_operand(to), imm(1)});
+                    keep_ = false;
+                    return;
+                }
+                // Skip a single move when one arm already occupies
+                // the result. MOV on v6 can preload it without flags.
+                if (i.opcode == Op::Select && (to == i.uses[0] || to == i.uses[1] || encoding.low_move)) {
+                    const unsigned kept = to == i.uses[1];
+                    if (i.uses[kept] != to) word(Op::Mov, {to}, {i.uses[kept]}, {i.operands[kept]});
+                    const auto done = imm(next_label++);
+                    word(Op::Bcc, {}, {hard(apsr)}, {immediate_operand(test ^ kept), done});
+                    word(Op::Mov, {to}, {i.uses[1 - kept]}, {i.operands[1 - kept]});
+                    word(Op::Label, {}, {}, {done});
+                    keep_ = false;
+                    return;
+                }
                 const auto otherwise = imm(next_label++), done = imm(next_label++);
                 word(Op::Bcc, {}, {hard(apsr)}, {immediate_operand(test ^ 1), otherwise});
                 const auto arm = [&](unsigned n) {
@@ -1127,13 +1149,14 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
 
 // From ARMv5, an LDM into PC performs interworking. Keep the typed
 // stack transfer of the saved link for CFI, but write PC directly.
-void return_from_stack(machine::Function& f) {
+void return_from_stack(machine::Function& f, bool t16 = false) {
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         if (code.size() < 2 || code.back().opcode != Op::Return) continue;
         auto& pop = code[code.size() - 2];
         if (!pop.frame_effect || pop.frame_effect->operation != machine::FrameOperation::Restore ||
-            pop.frame_effect->transfers.back().reg.id != lr) continue;
+            pop.frame_effect->transfers.back().reg.id != lr ||
+            (t16 && pop.frame_effect->transfers.size() == 1)) continue;
         // Leave a zero-width CFG terminator. Only the frame word
         // defines registers and consumes space in the literal layout.
         pop.opcode = Op::Return;
@@ -1243,6 +1266,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     if (cpu.has_feature("vfpv3")) group_lanes(f, cpu.has_feature("neon"));
     words.run();
     if (encoding.t16) {
+        return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
         place_literals(f, words.next_label, true, encoding, options.position_independent);
         thumb1_branches(f, temp, options.position_independent);

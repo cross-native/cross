@@ -890,7 +890,7 @@ void reserve_phi_units(const machine::Function& f, native::RegisterFile& file, c
 
 // Spills can push a slot beyond the immediate range of its access.
 // Check the finished layout, including copies introduced by spilling.
-bool frame_needs_ip(const machine::Function& f, const Subtarget& cpu) {
+bool frame_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
     const Encoding encoding(cpu);
     if (f.frame.program->target_stack_effects) return true;
     for (const auto& slot : f.stack_slots)
@@ -913,8 +913,40 @@ bool frame_needs_ip(const machine::Function& f, const Subtarget& cpu) {
                 if (data.mode.bits == 128 && offset) return true;
                 op = vfp ? Op::Vldr : access(true, (data.mode.bits + 7U) / 8);
             }
-            if (!encoding.displacement(op, offset)) return true;
+            if (!encoding.sp_offset(op, offset)) return true;
         }
+    }
+    return false;
+}
+
+// In a short Thumb function the low scratch is only needed on the
+// outside of the body (between the low and high frame transfers).
+// Bound the branch walk including unshared literals, both exits of
+// a conditional, copies on PHI edges and the full return epilogue.
+bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
+    if (frame_needs_scratch(f, cpu) || !f.jump_tables.empty()) return true;
+    for (const auto& slot : f.stack_slots)
+        if (!slot.elided && slot.spill_for && (slot.size != 4 || *slot.frame_offset > 1020)) return true;
+    using K = machine::InstructionKind;
+    unsigned bytes = 0;
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions) {
+        if (i.kind == K::Call || i.kind == K::IndirectBranch || i.local_program ||
+            i.opcode == Op::Builtin || i.opcode == Op::WordCopy || i.opcode == Op::Divide ||
+            i.opcode == Op::Atomic || i.opcode == Op::AtomicPair || i.opcode == Op::Allocate ||
+            (i.kind == K::Return && !i.operands.empty())) return true;
+        // A parallel copy can split its edge, use a spill slot or
+        // break a cycle with three instructions. A literal can own
+        // a separate pool with a jump and alignment padding.
+        if (phi(i)) bytes += 12 * static_cast<unsigned>(i.operands.size());
+        else if (i.kind == K::Return)
+            bytes += 4 + 18 * static_cast<unsigned>(f.frame.program->epilogue.size());
+        else if (i.kind == K::ConditionalBranch || i.opcode == Op::Boolean || i.opcode == Op::Select ||
+                 i.opcode == Op::LongProduct || i.opcode == Op::Smull || i.opcode == Op::Umull ||
+                 i.opcode == Op::StackAddress || i.opcode == Op::CmpEq) bytes += 32;
+        else if (i.opcode == Op::Literal) bytes += 20;
+        else if (i.kind == K::Branch) bytes += 12;
+        else bytes += 6;
+        if (bytes > 2000) return true;
     }
     return false;
 }
@@ -1055,7 +1087,8 @@ private:
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
         const bool size = options.optimize_for == OptimizationGoal::Size ||
                           options.optimize_for == OptimizationGoal::MinimumSize;
-        policy.forward_spilled_phis = speed && options.register_allocation && !lowering.entity.naked;
+        policy.forward_spilled_phis = (speed || (state.t16 && size)) &&
+                                    options.register_allocation && !lowering.entity.naked;
         // Thumb-1 can keep a hot home in a high register. In the other
         // states compare the tune's load and ALU latencies.
         const auto& schedule = lowering.subtarget.schedule();
@@ -1133,18 +1166,27 @@ private:
             // A leaf must pay for saving the link if it uses this color.
             if (!link) own.preserved_bits[lr] = 32;
         }
+        const auto temp = state.t16 ? thumb_scratch(lowering.subtarget, options) : ip;
+        if (state.t16 && (speed || size) && options.register_allocation && !lowering.entity.naked &&
+            own.preserved_bits[temp] >= 32 && !options.position_independent && !link && !tail &&
+            !f.frame.dynamic_stack && !f.frame.cfa_anchor_register &&
+            !register_reserved(lowering.subtarget.target(), options, lowering.abi, name(hard(temp))))
+            file.reserved.erase(temp);
         native::place_implicit_defs(f, phi);
         auto original = lowering.selected;
         for (;;) {
             if (!native::allocate_registers(f, file, own, policy, lowering.diagnostics).valid) return {};
             reserve_exchange_slot(f, file, own);
             if (state.t16 && options.register_allocation && !lowering.entity.naked)
-                thumb_homes(f, file, speed, options.move_loop_invariants,
+                thumb_homes(f, file, options.optimize_for, options.move_loop_invariants,
                             thumb_scratch(lowering.subtarget, options));
             lowering.printer.print(native::MachinePoint::Allocation, f);
             if (!arm::frame(lowering)) return {};
-            if (state.t16 || file.reserved.contains(ip) || !frame_needs_ip(f, lowering.subtarget)) break;
-            file.reserved.insert(ip);
+            if (file.reserved.contains(temp)) break;
+            const bool needed = state.t16 ? thumb_needs_scratch(f, lowering.subtarget) :
+                                            frame_needs_scratch(f, lowering.subtarget);
+            if (!needed) break;
+            file.reserved.insert(temp);
             lowering.selected = std::move(original);
         }
         return 32;
@@ -1157,9 +1199,12 @@ private:
             const auto& abi = *native::interfaces::abi_model(f.abi, cpu.target());
             auto file = register_file(cpu, options, abi);
             if (Encoding(cpu).t16) {
+                const auto temp = thumb_scratch(cpu, options);
+                if (std::ranges::find(f.virtual_register_assignments, machine::PhysicalRegisterId{temp}) !=
+                    f.virtual_register_assignments.end()) file.reserved.erase(temp);
                 if (std::ranges::find(f.virtual_register_homes, machine::PhysicalRegisterId{ip}) != f.virtual_register_homes.end())
                     file.reserved.erase(ip);
-            } else if (hir.function(f.source).naked || frame_needs_ip(f, cpu)) file.reserved.insert(ip);
+            } else if (hir.function(f.source).naked || frame_needs_scratch(f, cpu)) file.reserved.insert(ip);
             if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
             reserve_phi_units(f, file, cpu);
@@ -1188,7 +1233,7 @@ private:
             }
             native::settle_resolved_locations(f);
             native::physicalize_registers(f);
-            const bool compact = options.register_allocation && !hir.function(f.source).naked && !Encoding(cpu).t16 &&
+            const bool compact = options.register_allocation && !hir.function(f.source).naked &&
                 (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
             if (compact && options.cprop_registers) {
                 const auto word = [](const auto& i) {
@@ -1199,7 +1244,7 @@ private:
                 };
                 native::elide_redundant_physical_copies(f, {sp, word, barrier});
             }
-            if (compact && options.crossjumping) {
+            if (compact && !Encoding(cpu).t16 && options.crossjumping) {
                 // A short shared tail can add a taken branch to each
                 // iteration of a dispatch loop or break predication.
                 // Only repeated groups of frame transfers or a complete

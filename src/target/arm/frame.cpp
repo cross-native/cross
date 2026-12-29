@@ -73,8 +73,18 @@ bool frame(native::FunctionLowering& lowering) {
         frame.finalized = true;
         return true;
     }
+    const auto goal = lowering.options.optimize_for;
+    const Encoding state(lowering.subtarget);
+    const bool t16 = state.t16;
+    const bool compact = t16 && lowering.options.peephole2 &&
+        (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize);
+    // POP into PC interworks from ARMv5T onwards. The link must
+    // be restored last, immediately before an ordinary return.
+    bool pop_link = compact && (state.blx || lowering.subtarget.has_feature("v6-m"));
     bool link = false;
     machine::for_each_instruction(f, [&](const auto& i) {
+        if (i.must_tail || i.tail_transfer ||
+            (i.kind == machine::InstructionKind::Return && !i.operands.empty())) pop_link = false;
         if (i.opcode == Op::TlsDescriptor ||
             (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer)) link = true;
     });
@@ -82,8 +92,6 @@ bool frame(native::FunctionLowering& lowering) {
         if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == hard(id); }))
             native::add_callee_save(f, hard(id), "$save." + name(hard(id)));
     };
-    const Encoding state(lowering.subtarget);
-    const bool t16 = state.t16;
     if (t16) {
         const auto fixed = [&](unsigned r) {
             return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
@@ -121,21 +129,33 @@ bool frame(native::FunctionLowering& lowering) {
     }
     if (link) save(lr);
     if (frame.has_frame_pointer) save(fp);
-    // With an odd number of core saves a leaf needs a padding word
-    // to keep SP aligned. Pushing the link in that word avoids both
-    // stack adjustments and allows an interworking pop into PC.
-    if (!t16 && !link && !frame.has_frame_pointer && program.entry_alignment == 8 &&
-        lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")) {
+    // An odd number of core saves needs one padding word. Include
+    // another preserved register in the push and pop. Prefer the
+    // link when an interworking pop into PC can replace the return.
+    if (!frame.has_frame_pointer && program.entry_alignment == 8 &&
+        (compact || (!t16 && !link && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
         unsigned words = 0;
         for (const auto& slot : f.stack_slots) {
             if (slot.elided || (slot.kind == Kind::IncomingArgument && slot.name != "$variadic.home")) continue;
-            if (slot.kind != Kind::CalleeSave || slot.saved_register->id >= lr) {
+            if (slot.kind != Kind::CalleeSave || (!t16 && slot.saved_register->id >= lr)) {
                 words = 0;
                 break;
             }
             ++words;
         }
-        if (words % 2) save(lr);
+        if (words % 2) {
+            const auto fixed = [&](unsigned r) {
+                return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
+            };
+            if (!t16 || (pop_link && !link && !fixed(lr))) save(lr);
+            else for (unsigned r = 4; r < 8; ++r) {
+                if (fixed(r) || lowering.own.preserved_bits[r] < 32 ||
+                    std::ranges::find(f.callee_saved_registers, machine::PhysicalRegisterId{r}) !=
+                        f.callee_saved_registers.end()) continue;
+                save(r);
+                break;
+            }
+        }
     }
     std::vector<machine::StackSlotId> locals;
     std::vector<machine::StackSlot*> saves;
@@ -171,7 +191,6 @@ bool frame(native::FunctionLowering& lowering) {
         outgoing = machine::place_frame_slots(f, spills, outgoing);
     }
     frame.local_size = machine::place_frame_slots(f, locals, outgoing);
-    const auto goal = lowering.options.optimize_for;
     if (!t16 && lowering.options.peephole2 && frame.local_size > 1024 && outgoing < 1024 &&
         (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize))
         place_vfp_slots(f, locals, outgoing);
@@ -218,11 +237,15 @@ bool frame(native::FunctionLowering& lowering) {
         pair(reserve, release);
     }
     std::ranges::sort(saves, {}, [](auto* slot) { return slot->saved_register->id; });
+    const auto same_list = [&](std::size_t end) {
+        return !t16 || saves[end]->saved_register->id < 8 ||
+            (pop_link && !home && saves[end]->saved_register->id == lr && saves[end - 1]->saved_register->id < 8);
+    };
     for (std::size_t begin = 0, end; begin < saves.size(); begin = end) {
         // Core lists use a mask. VFP pushes a consecutive range.
         const bool vfp = floating(saves[begin]->saved_register->id);
         end = begin + 1;
-        while (end < saves.size() && (!t16 || saves[end]->saved_register->id < 8) && floating(saves[end]->saved_register->id) == vfp &&
+        while (end < saves.size() && same_list(end) && floating(saves[end]->saved_register->id) == vfp &&
                (!vfp || saves[end]->saved_register->id == saves[end - 1]->saved_register->id + 1)) ++end;
         machine::FrameEffect push;
         push.base = hard(sp);
@@ -252,7 +275,14 @@ bool frame(native::FunctionLowering& lowering) {
         release.stack_delta = -adjust.stack_delta;
         pair(adjust, release);
     };
-    if (t16) {
+    if (compact && below > 4 * 508) {
+        // Form the adjustment in the saved low scratch. Only the
+        // final ADD changes SP, so the CFA still changes in one step.
+        adjust_stack(below);
+        const auto temp = hard(thumb_scratch(lowering.subtarget, lowering.options));
+        for (auto* i : {&program.prologue.back(), &program.epilogue.back()})
+            i->clobbers = {temp, hard(apsr)};
+    } else if (t16) {
         while (below) {
             const auto step = std::min(508U, below);
             adjust_stack(step);

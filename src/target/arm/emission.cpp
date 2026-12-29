@@ -542,6 +542,21 @@ private:
         const auto& e = *i.frame_effect;
         using F = machine::FrameOperation;
         if (e.operation == F::AdjustStack) {
+            if (encoding.t16 && std::abs(e.stack_delta) > 508) {
+                const auto temp = name(i.clobbers.front());
+                const auto n = static_cast<unsigned>(std::abs(e.stack_delta));
+                unsigned shift = 24;
+                while (!(n >> shift)) shift -= 8;
+                line("movs " + temp + ",#" + std::to_string(n >> shift));
+                while (shift) {
+                    shift -= 8;
+                    line("lsls " + temp + "," + temp + ",#8");
+                    if (const auto byte = (n >> shift) & 255)
+                        line("adds " + temp + ",#" + std::to_string(byte));
+                }
+                if (e.stack_delta < 0) line("rsbs " + temp + "," + temp + ",#0");
+                return line("add r13," + temp);
+            }
             line(std::string(e.stack_delta < 0 ? "sub" : "add") + " r13,r13,#" + std::to_string(std::abs(e.stack_delta)));
         } else if (e.operation == F::CopyBase) {
             line("mov " + name(*e.destination) + "," + name(e.base));

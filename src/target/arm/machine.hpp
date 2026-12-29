@@ -45,7 +45,7 @@ inline bool thumb_commutes(Op op) {
 }
 void schedule_thumb1(machine::Function&, const native::RegisterFile&);
 void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
-void thumb_homes(machine::Function&, const native::RegisterFile&, bool speed, bool invariants, unsigned scratch);
+void thumb_homes(machine::Function&, const native::RegisterFile&, OptimizationGoal, bool invariants, unsigned scratch);
 void thumb_transfers(machine::Function&, const std::vector<machine::Register>&);
 void thumb1_words(machine::Function&, unsigned& label, const Subtarget&, const CompilerOptions&, Diagnostics&);
 unsigned thumb1_max_bytes(const machine::Instruction&, bool pic);

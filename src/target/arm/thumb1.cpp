@@ -180,11 +180,15 @@ void constrain_thumb1(machine::Function& f, native::AllocationPolicy& policy) {
 
 // All the slots in a spill color have disjoint lifetimes, including
 // parallel copies. Count PHI inputs where the copies actually run.
-void thumb_homes(machine::Function& f, const native::RegisterFile& file, bool speed,
+void thumb_homes(machine::Function& f, const native::RegisterFile& file, OptimizationGoal goal,
                  bool invariants, unsigned scratch) {
+    const bool speed = goal == OptimizationGoal::Speed;
+    const bool size = goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize;
     std::vector<unsigned> available;
     if (!file.reserved.contains(ip)) available.push_back(ip);
-    for (unsigned r = 8; r <= fp; ++r)
+    // A move to a high register takes the same two bytes as an
+    // SP-relative spill. Only IP costs no extra saves and restores.
+    if (!size) for (unsigned r = 8; r <= fp; ++r)
         if (!file.reserved.contains(r)) available.push_back(r);
     const auto weights = speed ? native::estimated_block_frequencies(f, 1024) : std::vector<std::uint64_t>{};
     const auto weight = [&](machine::BlockId b) { return speed ? weights[b.value] : 1; };
@@ -372,15 +376,33 @@ static void fold_high(Instruction& move, Instruction& i, const native::LiveSet& 
     move = {};
 }
 
+static bool debug_marker(const Instruction& i) {
+    return i.opcode == Op::DebugAnchor || i.opcode == Op::DebugExit;
+}
+
 static void high_operands(machine::Function& f) {
+    // Debug anchors describe the old definitions of expanded or
+    // eliminated words. They do not kill physical values, even at
+    // the head of a successor. Keep them for location reporting.
+    using Registers = std::vector<Register>;
+    std::vector<std::pair<Registers*, Registers>> saved;
+    for (auto& b : f.blocks) for (auto& i : b.instructions) {
+        if (!debug_marker(i)) continue;
+        for (auto* regs : {&i.defs, &i.clobbers})
+            if (!regs->empty()) saved.emplace_back(regs, Registers{}).second.swap(*regs);
+    }
     const auto live = native::unit_liveness(f, fpscr + 1, [](const auto&) { return false; });
+    for (auto& [regs, values] : saved) regs->swap(values);
     for (auto& b : f.blocks) {
         auto out = live.blocks[live.index(b.id)].out;
         auto& code = b.instructions;
         if (std::ranges::any_of(code, [](const auto& i) { return i.opcode == Op::Label; })) continue;
         for (auto n = code.size(); n > 0; --n) {
             auto& i = code[n - 1];
-            if (n >= 2) fold_high(code[n - 2], i, out);
+            if (debug_marker(i)) continue;
+            auto prev = n - 1;
+            while (prev && debug_marker(code[prev - 1])) --prev;
+            if (prev) fold_high(code[prev - 1], i, out);
             for (auto r : i.defs) out.erase(r.id);
             for (auto r : i.uses) out.insert(r.id);
         }
@@ -407,8 +429,10 @@ static bool nearby_literal(std::span<Instruction> before, Instruction& load) {
         }
         return {};
     };
-    unsigned written = 0;
+    unsigned written = 0, remaining = 16;
     for (const auto& i : before | std::views::reverse) {
+        if (debug_marker(i)) continue;
+        if (!remaining--) break;
         if (i.kind != InstructionKind::Target || i.opcode == Op::Label || i.opcode == Op::Builtin ||
             i.frame_effect || i.local_program || !i.clobbers.empty()) break;
         if ((i.opcode == Op::Literal || i.opcode == Op::Mov) && i.uses.empty() && !i.patch &&
@@ -428,6 +452,33 @@ static bool nearby_literal(std::span<Instruction> before, Instruction& load) {
     return false;
 }
 
+// Thumb data-processing instructions already set N and Z. After
+// allocation even a short move or a tied operation can be the test.
+static void reuse_thumb_flags(std::vector<Instruction>& code, Instruction& branch) {
+    auto pos = code.size();
+    while (pos && debug_marker(code[pos - 1])) --pos;
+    if (!pos) return;
+    const auto& cmp = code[--pos];
+    if (cmp.opcode != Op::Cmp || cmp.uses.size() != 1 ||
+        cmp.operands.size() != 2 || cmp.operands[1] != immediate_operand(0)) return;
+    const auto reg = cmp.uses.front();
+    auto& cc = std::get<machine::ImmediateOperand>(branch.operands[0]).value;
+    if (cc != Eq && cc != Ne && cc != Ge && cc != Lt) return;
+    for (const auto& w : std::span(code).first(pos) | std::views::reverse) {
+        if (debug_marker(w)) continue;
+        if (w.frame_effect || w.opcode == Op::Label || w.opcode == Op::Bcc || !w.clobbers.empty() ||
+            w.kind == InstructionKind::Call || w.opcode == Op::Builtin) break;
+        if (writes_flags(w)) {
+            if (w.defs.size() != 2 || w.defs.front() != reg) break;
+            if (cc == Ge) cc = Pl;
+            if (cc == Lt) cc = Mi;
+            code.erase(code.begin() + static_cast<std::ptrdiff_t>(pos));
+            return;
+        }
+        if (std::ranges::find(w.defs, reg) != w.defs.end()) break;
+    }
+}
+
 void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, const CompilerOptions& options,
                   Diagnostics& diagnostics) {
     if (options.peephole2 && options.register_allocation) high_operands(f);
@@ -436,6 +487,14 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
     const auto fixed = [&](unsigned r) {
         return register_reserved(cpu.target(), options, cpu.abi_info(), name(hard(r)));
     };
+    const bool compact = options.optimize_for == OptimizationGoal::Size ||
+                         options.optimize_for == OptimizationGoal::MinimumSize;
+    std::map<unsigned, unsigned> loads;
+    if (compact && options.peephole2) machine::for_each_instruction(f, [&](const Instruction& i) {
+        if (i.opcode == Op::Literal)
+            if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0]))
+                ++loads[static_cast<unsigned>(imm->value)];
+    });
     const bool fixed_ip = fixed(ip);
     const auto bridge = [&] {
         if (!fixed_ip) return hard(ip);
@@ -458,10 +517,13 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
             }
             if (!live && i.opcode == Op::Literal && options.peephole2) {
                 const auto prefix = std::span(block.instructions).first(static_cast<std::size_t>(&i - block.instructions.data()));
-                if (nearby_literal(prefix.last(std::min<std::size_t>(prefix.size(), 16)), i)) continue;
-                if (options.optimize_for != OptimizationGoal::Speed) continue;
+                if (nearby_literal(prefix, i)) continue;
+                if (options.optimize_for != OptimizationGoal::Speed && !compact) continue;
                 if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0])) {
                     const auto n = static_cast<unsigned>(imm->value);
+                    // Two instructions replace a load and a word.
+                    // A pool shared by three loads is already smaller.
+                    if (compact && loads[n] > 2) continue;
                     if (n > 255 && (n <= 510 || ~n <= 255 || (n >> std::countr_zero(n)) <= 255))
                         i.opcode = Op::Constant;
                 }
@@ -550,6 +612,9 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                 if (op != Op::Mvns) i.operands.push_back(immediate_operand(op == Op::Lsls ? shift : n - 255));
                 i.defs.push_back(hard(apsr));
             }
+            if (options.compare_branch_fusion && i.opcode == Op::Bcc &&
+                std::holds_alternative<machine::BlockOperand>(i.operands[1]))
+                reuse_thumb_flags(result, i);
             if (i.opcode == Op::CmpEq) {
                 const auto done = immediate_operand(label++);
                 put(Op::Bcc, {immediate_operand(Ne), done}).uses = {hard(apsr)};
@@ -605,6 +670,8 @@ unsigned thumb1_max_bytes(const Instruction& i, bool pic) {
     if (i.opcode == Op::ArmEnd) return 8;
     if (i.opcode == Op::PoolWord) return 6;
     if (i.opcode == Op::Blx) return 8;
+    // Four bytes of magnitude, three shifts, a possible negate and ADD.
+    if (i.frame_effect && std::abs(i.frame_effect->stack_delta) > 508) return 18;
     if (i.opcode == Op::Bl || i.opcode == Op::Builtin || i.frame_effect) return 4;
     if (i.opcode == Op::B || i.opcode == Op::Bcc) return pic ? 14 : 12;
     return 2;
