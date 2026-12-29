@@ -88,6 +88,36 @@ typedef i32 (*unary_function)(i32 x);
     return before + words[n];
 }
 
+[[noinline]] static u32 scramble(u32 x) { return x * 7 + 1; }
+
+// The loop may step a pointer through the table and compare it with the end.
+[[noinline]] global u32 walked_table(u32 s) {
+    const u32 steps[7] = {3, 9, 27, 81, 243, 729, 2187};
+    for (u32 i = 0; i < 7; ++i) s = scramble(s ^ steps[i]);
+    return s;
+}
+
+[[noinline]] global u32 walked_pointer(u32 s) {
+    const u32 steps[7] = {5, 25, 125, 625, 3125, 15625, 78125};
+    for (const u32 *p = &steps[0]; p != &steps[7]; ++p) s = scramble(s ^ *p);
+    return s;
+}
+
+// A pointer that may walk either of two tables names neither.
+[[noinline]] global u32 either_table(u32 s, u32 second) {
+    const u32 low[6] = {11, 12, 13, 14, 15, 16}, high[6] = {91, 92, 93, 94, 95, 96};
+    const u32 *p = second ? &high[0] : &low[0];
+    for (u32 i = 0; i < 6; ++i) s = scramble(s ^ *p++);
+    return s;
+}
+
+[[noinline]] static u32 folded(const volatile u32 *p, u32 n, u32 s) {
+    for (u32 i = 0; i < n; ++i) s = scramble(s ^ p[i]);
+    return s;
+}
+static u32 powers[14] = {3, 9, 27, 81, 243, 729, 2187, 5, 25, 125, 625, 3125, 15625, 78125};
+static u32 ranges[12] = {11, 12, 13, 14, 15, 16, 91, 92, 93, 94, 95, 96};
+
 global i32 test_entry() {
     if (choose_weight(2) != -0.627 || choose_weight(3) != 0.875) return 1;
     if (choose_reference(1) != 19 || choose_reference(2) != 7) return 2;
@@ -99,6 +129,8 @@ global i32 test_entry() {
     if (big_table(13) != 59) return 8;
     if (mutable_table(1, 5) != 202007 || mutable_table(1, 8) != 202010 ||
         mutable_table(30, 3) != 779010 || mutable_table(31, 2) != 889010) return 9;
+    if (walked_table(5) != folded(powers, 7, 5) || walked_pointer(6) != folded(&powers[7], 7, 6)) return 10;
+    if (either_table(7, 0) != folded(ranges, 6, 7) || either_table(7, 1) != folded(&ranges[6], 6, 7)) return 11;
     return 0;
 }
 

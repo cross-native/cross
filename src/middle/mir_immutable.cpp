@@ -24,6 +24,8 @@ struct Point {
 struct Aggregate {
     bool eligible{};
     bool indexed{};
+    // A pointer walks the object in a loop.
+    bool walked{};
     std::vector<std::pair<ValueId, Point>> reads;
     std::vector<std::pair<ValueId, Point>> stores;
 };
@@ -40,28 +42,34 @@ bool derives_pointer(const ManagedFunction& function, const hir::Module& hir,
            dest.address_space == source.address_space;
 }
 
+// The slot that a pointer addresses, also one that a loop advances.
 std::vector<std::optional<SlotId>> pointer_roots(const ManagedFunction& function,
                                                 const hir::Module& hir) {
-    std::vector<std::optional<SlotId>> roots(function.values.size());
-    std::vector<bool> known(function.values.size());
-    std::vector<ValueId> derived;
-    for (const auto& value : function.values) {
-        auto at = value.id;
-        while (!known[at.value]) {
-            const auto& source = function.values[at.value];
-            known[at.value] = true;
-            if (source.kind == ValueKind::SlotAddress) {
-                roots[at.value] = source.slot;
-                break;
+    constexpr auto open = UINT32_MAX, none = UINT32_MAX - 1U;
+    std::vector<std::uint32_t> roots(function.values.size(), open);
+    // Every value goes from open to a slot to none at most.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& value : function.values) {
+            auto root = none;
+            if (value.kind == ValueKind::SlotAddress) root = value.slot->value;
+            else if (derives_pointer(function, hir, value)) root = roots[value.operands.front().value];
+            else if (value.kind == ValueKind::Phi && hir.type(value.type).kind == hir::Type::Kind::Pointer) {
+                root = open;
+                for (const auto& incoming : value.incoming) {
+                    const auto from = roots[incoming.value.value];
+                    if (from != open) root = root == open || root == from ? from : none;
+                }
             }
-            if (!derives_pointer(function, hir, source)) break;
-            derived.push_back(at);
-            at = source.operands.front();
+            if (root == roots[value.id.value]) continue;
+            roots[value.id.value] = root;
+            changed = true;
         }
-        for (auto id : derived) roots[id.value] = roots[at.value];
-        derived.clear();
     }
-    return roots;
+    std::vector<std::optional<SlotId>> result(roots.size());
+    for (std::size_t i = 0; i < roots.size(); ++i)
+        if (roots[i] < none) result[i] = SlotId{roots[i]};
+    return result;
 }
 
 bool ordinary_aggregate(const ManagedSlot& slot, const hir::Module& hir) {
@@ -81,10 +89,16 @@ std::vector<Aggregate> collect_uses(const ManagedFunction& function, const hir::
     const auto reject = [&](ValueId id) {
         if (const auto root = roots[id.value]) aggregates[root->value].eligible = false;
     };
+    const auto within_one = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::Binary && value.binary >= BinaryOperation::Equal &&
+               roots[value.operands[0].value] == roots[value.operands[1].value];
+    };
     for (const auto& block : function.blocks) {
         for (std::size_t index = 0; index < block.values.size(); ++index) {
             const auto id = block.values[index];
             const auto& value = function.values[id.value];
+            if (value.kind == ValueKind::Phi)
+                if (const auto root = roots[id.value]) aggregates[root->value].walked = true;
             if (const auto slot = value.slot) {
                 if (value.kind == ValueKind::Load && !value.is_volatile_access)
                     aggregates[slot->value].reads.emplace_back(id, Point{block.id, index});
@@ -95,7 +109,7 @@ std::vector<Aggregate> collect_uses(const ManagedFunction& function, const hir::
             }
             for (std::size_t operand = 0; operand < value.operands.size(); ++operand) {
                 const auto root = roots[value.operands[operand].value];
-                if (!root) continue;
+                if (!root || within_one(value)) continue;
                 auto& aggregate = aggregates[root->value];
                 if (operand != 0 || value.is_volatile_access) {
                     aggregate.eligible = false;
@@ -110,7 +124,8 @@ std::vector<Aggregate> collect_uses(const ManagedFunction& function, const hir::
                     aggregate.eligible = false;
                 }
             }
-            for (const auto& incoming : value.incoming) reject(incoming.value);
+            if (!roots[id.value])
+                for (const auto& incoming : value.incoming) reject(incoming.value);
             for (const auto& argument : value.call_arguments) {
                 if (argument.value) reject(*argument.value);
                 if (argument.cell) aggregates[argument.cell->value].eligible = false;
@@ -176,8 +191,9 @@ std::optional<data::Object> constant_image(const ManagedFunction& function,
     const auto size = hir::layout_size(hir, slot.type, target).value_or(0);
     if (!size || !std::in_range<unsigned>(size)) return std::nullopt;
     const auto scalar = std::max(1U, subtarget.integer_register_bits() / 8U);
-    bool indexed = aggregate.indexed;
+    bool indexed = aggregate.indexed || aggregate.walked;
     for (const auto& [id, point] : aggregate.reads) {
+        if (aggregate.walked) break;
         const auto address = access.access(function.values[id.value]);
         if (!address || address->address.base != MemoryAddress::Base::Slot ||
             address->address.id != slot.id.value) return std::nullopt;

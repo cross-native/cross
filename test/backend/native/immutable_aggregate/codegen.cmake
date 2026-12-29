@@ -14,7 +14,8 @@ set(flags -target "${TARGET}" "-march=${CPU}" -O2 -g -fPIC
 execute_process(COMMAND "${CC}" ${flags} -S "${SOURCE}" -o "${OUTPUT}.s"
                 COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${OUTPUT}.s" assembly)
-foreach(function choose_weight choose_reference choose_function recursive_table big_table)
+foreach(function choose_weight choose_reference choose_function recursive_table big_table
+        walked_table walked_pointer)
     if(NOT assembly MATCHES "\\.Lcross\\.aggregate\\.${function}\\.[0-9]+")
         message(FATAL_ERROR "${TARGET} did not share ${function}'s initializer")
     endif()
