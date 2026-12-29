@@ -104,8 +104,19 @@ enum class ChainMerge { All, Tests, Returns, KeepLatches };
 [[nodiscard]] bool repeat_comparisons(ManagedFunction& function, const hir::Module& module,
                                       const TargetInfo& target, const floating::Environment& environment,
                                       FunctionAnalysisManager& analyses);
-[[nodiscard]] bool factor_common_phi_tails(
-    ManagedFunction& function, const hir::Module& hir_module);
+// Joins the members, predecessors of a block, in a block of their own that
+// branches to it. Values that differ between them meet in its phis.
+BlockId join_predecessors(ManagedFunction& function, BlockId header, std::span<const BlockId> members);
+// Whether two ordinary operations differ in nothing but the values they
+// read and what the source says about the storage they access.
+[[nodiscard]] bool same_operation(const ManagedValue& a, const ManagedValue& b);
+// Operations that several predecessors of a join end with, on other values
+// at most, run once behind the join, or behind one of their own in front of
+// it. Phis take the values that differ. Counts instructions, so it suits
+// size goals: a member can need a move or a constant for a phi.
+[[nodiscard]] bool sink_common_tails(ManagedFunction& function, const hir::Module& module,
+                                     const Subtarget& subtarget, const CompilerOptions& options,
+                                     const GroupEffects* effects);
 // Reuse an existing unsigned `index + 1` latch value in expressions shaped
 // as `(base + index) + 1`. This is modular integer algebra, but deliberately
 // requires a canonical unit recurrence so the rewrite removes an add instead

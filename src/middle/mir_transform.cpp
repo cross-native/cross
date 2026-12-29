@@ -833,320 +833,6 @@ bool modular_count(const hir::Module& module, const Subtarget& subtarget, const 
            bits <= subtarget.integer_register_bits();
 }
 
-bool commutative_tail_operation(BinaryOperation operation) {
-    return operation == BinaryOperation::Add ||
-        operation == BinaryOperation::Multiply ||
-        operation == BinaryOperation::BitAnd ||
-        operation == BinaryOperation::BitOr ||
-        operation == BinaryOperation::BitXor;
-}
-
-bool factorable_integer_tail(const ManagedValue& value,
-                             const hir::Module& hir_module) {
-    if (value.kind != ValueKind::Binary || value.operands.size() != 2 ||
-        scalar_integer_bits(hir_module, value.type) == 0 ||
-        value.effect_input || value.effect_output) {
-        return false;
-    }
-    const bool operation_supported =
-        value.binary == BinaryOperation::Add ||
-        value.binary == BinaryOperation::Subtract ||
-        value.binary == BinaryOperation::Multiply ||
-        value.binary == BinaryOperation::BitAnd ||
-        value.binary == BinaryOperation::BitOr ||
-        value.binary == BinaryOperation::BitXor;
-    return operation_supported;
-}
-
-struct PhiTailCandidate {
-    BlockId predecessor;
-    ValueId result;
-    ValueId operands[2];
-    BinaryOperation operation{BinaryOperation::Add};
-    hir::TypeId type;
-    SourceLocation location;
-};
-
-struct PhiTailMember {
-    BlockId predecessor;
-    ValueId result;
-    ValueId varying;
-};
-
-struct PhiTailPlan {
-    BlockId join;
-    ValueId join_phi;
-    BinaryOperation operation{BinaryOperation::Add};
-    hir::TypeId type;
-    ValueId common;
-    unsigned common_index{};
-    SourceLocation location;
-    std::vector<PhiTailMember> members;
-};
-
-std::optional<ValueId> varying_tail_operand(
-    const PhiTailCandidate& candidate, BinaryOperation operation,
-    hir::TypeId type, ValueId common, unsigned common_index) {
-    if (candidate.operation != operation || candidate.type != type) {
-        return std::nullopt;
-    }
-    if (candidate.operands[common_index] == common) {
-        return candidate.operands[1U - common_index];
-    }
-    if (commutative_tail_operation(operation) &&
-        candidate.operands[1U - common_index] == common) {
-        return candidate.operands[common_index];
-    }
-    return std::nullopt;
-}
-
-std::vector<PhiTailPlan> collect_phi_tail_plans(
-    const ManagedFunction& function, const hir::Module& hir_module) {
-    const UseLists uses(function);
-    std::vector<PhiTailPlan> plans;
-    for (const auto& join : function.blocks) {
-        std::vector<ValueId> phis;
-        for (const auto id : join.values) {
-            if (function.values[id.value].kind == ValueKind::Phi) {
-                phis.push_back(id);
-            }
-        }
-        // Factoring every other join phi would require one corresponding phi
-        // in each shared tail. Keep the initial profitability proof narrow.
-        if (phis.size() != 1 || join.predecessors.size() < 3) continue;
-        const auto phi_id = phis.front();
-        const auto& phi = function.values[phi_id.value];
-        std::vector<PhiTailCandidate> candidates;
-        for (const auto& incoming : phi.incoming) {
-            if (incoming.predecessor.value >= function.blocks.size() ||
-                incoming.value.value >= function.values.size()) {
-                continue;
-            }
-            const auto& predecessor =
-                function.blocks[incoming.predecessor.value];
-            const auto& value = function.values[incoming.value.value];
-            const auto& reverse_uses = uses.uses(incoming.value);
-            if (predecessor.terminator.kind != TerminatorKind::Branch ||
-                predecessor.terminator.successors.size() != 1 ||
-                predecessor.terminator.successors.front() != join.id ||
-                uses.definition_block(incoming.value) !=
-                    incoming.predecessor ||
-                reverse_uses.size() != 1 ||
-                reverse_uses.front().kind != UseKind::PhiIncoming ||
-                reverse_uses.front().block != incoming.predecessor ||
-                reverse_uses.front().user != phi_id ||
-                value.operands.size() != 2 ||
-                value.operands[0].value >= function.values.size() ||
-                value.operands[1].value >= function.values.size() ||
-                !factorable_integer_tail(value, hir_module) ||
-                function.values[value.operands[0].value].type != value.type ||
-                function.values[value.operands[1].value].type != value.type) {
-                continue;
-            }
-            candidates.push_back(
-                {incoming.predecessor, incoming.value,
-                 {value.operands[0], value.operands[1]}, value.binary,
-                 value.type, value.location});
-        }
-
-        std::unordered_set<std::uint32_t> selected;
-        while (true) {
-            std::optional<PhiTailPlan> best;
-            for (const auto& seed : candidates) {
-                if (selected.contains(seed.result.value)) continue;
-                for (unsigned common_index = 0; common_index < 2;
-                     ++common_index) {
-                    PhiTailPlan candidate;
-                    candidate.join = join.id;
-                    candidate.join_phi = phi_id;
-                    candidate.operation = seed.operation;
-                    candidate.type = seed.type;
-                    candidate.common = seed.operands[common_index];
-                    candidate.common_index =
-                        commutative_tail_operation(seed.operation)
-                        ? 0U : common_index;
-                    candidate.location = seed.location;
-                    for (const auto& member : candidates) {
-                        if (selected.contains(member.result.value)) continue;
-                        const auto varying = varying_tail_operand(
-                            member, seed.operation, seed.type,
-                            candidate.common, common_index);
-                        if (!varying) continue;
-                        candidate.members.push_back(
-                            {member.predecessor, member.result, *varying});
-                    }
-                    if (candidate.members.size() >= 3 &&
-                        (!best || candidate.members.size() >
-                                      best->members.size())) {
-                        best = std::move(candidate);
-                    }
-                }
-            }
-            if (!best) break;
-            for (const auto& member : best->members) {
-                selected.insert(member.result.value);
-            }
-            plans.push_back(std::move(*best));
-        }
-    }
-    return plans;
-}
-
-template <typename Items, typename Item, typename Predecessor>
-Items collapse_tail_predecessors(
-    const Items& source,
-    const std::unordered_set<std::uint32_t>& collapsed,
-    Item replacement, Predecessor predecessor) {
-    Items result;
-    result.reserve(source.size());
-    bool inserted = false;
-    for (const auto& item : source) {
-        if (!collapsed.contains(predecessor(item).value)) {
-            result.push_back(item);
-        } else if (!inserted) {
-            result.push_back(replacement);
-            inserted = true;
-        }
-    }
-    return result;
-}
-
-bool apply_phi_tail_plan(ManagedFunction& function, const PhiTailPlan& plan,
-                         std::unordered_set<std::uint32_t>& removed) {
-    if (plan.join.value >= function.blocks.size() ||
-        plan.join_phi.value >= function.values.size() ||
-        plan.common.value >= function.values.size() ||
-        plan.common_index > 1 || plan.members.size() < 3) {
-        return false;
-    }
-
-    // Plans are collected before any rewrite. Validate the complete plan
-    // against the current function first so several disjoint groups may be
-    // applied to one join without a failed late check leaving partial SSA.
-    const auto& join = function.blocks[plan.join.value];
-    const auto& join_phi = function.values[plan.join_phi.value];
-    if (join.effect.value >= function.effects.size() ||
-        join_phi.kind != ValueKind::Phi || join_phi.type != plan.type ||
-        std::count(join.values.begin(), join.values.end(), plan.join_phi) !=
-            1) {
-        return false;
-    }
-    const auto& join_effect = function.effects[join.effect.value];
-    if (join_effect.kind != EffectKind::Phi) return false;
-
-    std::unordered_set<std::uint32_t> collapsed;
-    std::unordered_set<std::uint32_t> results;
-    for (const auto& member : plan.members) {
-        if (member.predecessor.value >= function.blocks.size() ||
-            member.result.value >= function.values.size() ||
-            member.varying.value >= function.values.size() ||
-            removed.contains(member.result.value) ||
-            !collapsed.insert(member.predecessor.value).second ||
-            !results.insert(member.result.value).second) {
-            return false;
-        }
-        const auto& predecessor =
-            function.blocks[member.predecessor.value];
-        if (predecessor.terminator.kind != TerminatorKind::Branch ||
-            predecessor.terminator.successors.size() != 1 ||
-            predecessor.terminator.successors.front() != plan.join ||
-            std::count(predecessor.values.begin(), predecessor.values.end(),
-                       member.result) != 1 ||
-            function.values[member.varying.value].type != plan.type ||
-            std::count(join.predecessors.begin(), join.predecessors.end(),
-                       member.predecessor) != 1 ||
-            std::count_if(
-                join_phi.incoming.begin(), join_phi.incoming.end(),
-                [&](const PhiIncoming& incoming) {
-                    return incoming.predecessor == member.predecessor &&
-                        incoming.value == member.result;
-                }) != 1 ||
-            std::count_if(
-                join_effect.incoming.begin(), join_effect.incoming.end(),
-                [&](const EffectIncoming& incoming) {
-                    return incoming.predecessor == member.predecessor &&
-                        incoming.effect == predecessor.terminator.effect;
-                }) != 1) {
-            return false;
-        }
-    }
-
-    const BlockId shared_id{
-        static_cast<std::uint32_t>(function.blocks.size())};
-    const EffectId shared_effect_id{
-        static_cast<std::uint32_t>(function.effects.size())};
-    const ValueId varying_id{
-        static_cast<std::uint32_t>(function.values.size())};
-
-    ManagedValue varying;
-    varying.id = varying_id;
-    varying.location = plan.location;
-    varying.type = plan.type;
-    varying.kind = ValueKind::Phi;
-    for (const auto& member : plan.members) {
-        varying.incoming.push_back({member.predecessor, member.varying});
-    }
-    function.values.push_back(std::move(varying));
-
-    const ValueId result_id{
-        static_cast<std::uint32_t>(function.values.size())};
-    ManagedValue result;
-    result.id = result_id;
-    result.location = plan.location;
-    result.type = plan.type;
-    result.kind = ValueKind::Binary;
-    result.binary = plan.operation;
-    result.operands = plan.common_index == 0
-        ? std::vector<ValueId>{plan.common, varying_id}
-        : std::vector<ValueId>{varying_id, plan.common};
-    function.values.push_back(std::move(result));
-
-    ManagedEffect shared_effect;
-    shared_effect.id = shared_effect_id;
-    shared_effect.location = plan.location;
-    shared_effect.kind = EffectKind::Phi;
-    for (const auto& member : plan.members) {
-        auto& predecessor = function.blocks[member.predecessor.value];
-        predecessor.terminator.successors.front() = shared_id;
-        shared_effect.incoming.push_back(
-            {member.predecessor, predecessor.terminator.effect});
-        removed.insert(member.result.value);
-    }
-
-    auto& mutable_join = function.blocks[plan.join.value];
-    mutable_join.predecessors = collapse_tail_predecessors(
-        mutable_join.predecessors, collapsed, shared_id,
-        [](BlockId predecessor) { return predecessor; });
-    auto& mutable_join_effect =
-        function.effects[mutable_join.effect.value];
-    mutable_join_effect.incoming = collapse_tail_predecessors(
-        mutable_join_effect.incoming, collapsed,
-        EffectIncoming{shared_id, shared_effect_id},
-        [](const EffectIncoming& incoming) {
-            return incoming.predecessor;
-        });
-    auto& mutable_join_phi = function.values[plan.join_phi.value];
-    mutable_join_phi.incoming = collapse_tail_predecessors(
-        mutable_join_phi.incoming, collapsed,
-        PhiIncoming{shared_id, result_id},
-        [](const PhiIncoming& incoming) { return incoming.predecessor; });
-
-    ManagedBlock shared;
-    shared.id = shared_id;
-    shared.location = plan.location;
-    shared.values = {varying_id, result_id};
-    for (const auto& member : plan.members) {
-        shared.predecessors.push_back(member.predecessor);
-    }
-    shared.effect = shared_effect_id;
-    shared.terminator = {
-        TerminatorKind::Branch, plan.location, std::nullopt,
-        {plan.join}, shared_effect_id};
-    function.effects.push_back(std::move(shared_effect));
-    function.blocks.push_back(std::move(shared));
-    return true;
-}
-
 bool recorded_use_matches(const ManagedFunction& function,
                           const ValueUse& use, ValueId from) {
     if (use.kind == UseKind::Terminator) {
@@ -2637,6 +2323,14 @@ void compact_managed_values(ManagedFunction& function) {
     remap_debug_values(function, remap);
 }
 
+bool same_operation(const ManagedValue& a, const ManagedValue& b) {
+    return a.kind == b.kind && a.type == b.type && a.integer == b.integer && a.integer_high == b.integer_high &&
+        a.slot == b.slot && a.object == b.object && a.callee == b.callee && a.call_signature == b.call_signature &&
+        a.label == b.label && a.unary == b.unary && a.binary == b.binary && a.cast == b.cast &&
+        a.intrinsic == b.intrinsic && a.memory_alignment == b.memory_alignment && a.bound == b.bound &&
+        a.rare->lanes16 == b.rare->lanes16 && a.rare->lanes24 == b.rare->lanes24;
+}
+
 // Compare complete blocks before promotion, allowing only block-local
 // renaming. A cell has the same identity on every path, even if different
 // definitions reach it. A value defined outside must be the same SSA value.
@@ -2656,10 +2350,7 @@ static bool same_dispatch_block(const ManagedFunction& f, const hir::Module& mod
     for (std::size_t i = 0; i < a.values.size(); ++i) {
         const auto& x = f.values[a.values[i].value];
         const auto& y = f.values[b.values[i].value];
-        if (x.kind != y.kind || x.type != y.type || x.slot != y.slot ||
-            x.object != y.object || x.integer != y.integer || x.integer_high != y.integer_high ||
-            x.cast != y.cast || x.unary != y.unary || x.binary != y.binary ||
-            x.memory_alignment != y.memory_alignment || x.type_classes != y.type_classes ||
+        if (!same_operation(x, y) || x.type_classes != y.type_classes ||
             x.access_record != y.access_record || x.access_offset != y.access_offset ||
             x.access_begin != y.access_begin || x.access_end != y.access_end ||
             x.rare->patch_sink || y.rare->patch_sink || x.rare->patch_id || y.rare->patch_id || x.call_probe || y.call_probe ||
@@ -2845,22 +2536,48 @@ bool join_indirect_branches(ManagedFunction& function, hir::Module& module,
     return true;
 }
 
-bool factor_common_phi_tails(ManagedFunction& function,
-                             const hir::Module& hir_module) {
-    const auto plans = collect_phi_tail_plans(function, hir_module);
-    std::unordered_set<std::uint32_t> removed;
-    bool changed = false;
-    for (const auto& plan : plans) {
-        changed = apply_phi_tail_plan(function, plan, removed) || changed;
+BlockId join_predecessors(ManagedFunction& function, BlockId header, std::span<const BlockId> members) {
+    const auto joins = [&](BlockId block) { return std::ranges::find(members, block) != members.end(); };
+    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
+    ManagedBlock join;
+    join.id = id;
+    join.location = function.blocks[members.front().value].terminator.location;
+    ManagedEffect effect;
+    effect.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
+    effect.location = join.location;
+    effect.kind = EffectKind::Phi;
+    auto& incoming_effects = function.effects[function.blocks[header.value].effect.value].incoming;
+    for (const auto& incoming : incoming_effects)
+        if (joins(incoming.predecessor)) effect.incoming.push_back(incoming);
+    std::erase_if(incoming_effects, [&](const EffectIncoming& incoming) { return joins(incoming.predecessor); });
+    incoming_effects.push_back({id, effect.id});
+    for (const auto value : function.blocks[header.value].values) {
+        if (function.values[value.value].kind != ValueKind::Phi) continue;
+        auto merged = function.values[value.value];
+        erase_if(merged.incoming, [&](const PhiIncoming& incoming) { return !joins(incoming.predecessor); });
+        auto carried = merged.incoming.front().value;
+        if (!std::ranges::all_of(merged.incoming, [&](const PhiIncoming& incoming) {
+                return incoming.value == carried;
+            })) {
+            carried = merged.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            join.values.push_back(carried);
+            function.values.push_back(std::move(merged));
+        }
+        auto& incoming = function.values[value.value].incoming;
+        erase_if(incoming, [&](const PhiIncoming& from) { return joins(from.predecessor); });
+        incoming.push_back({id, carried});
     }
-    if (!changed) return false;
-    for (auto& block : function.blocks) {
-        std::erase_if(block.values, [&](ValueId value) {
-            return removed.contains(value.value);
-        });
-    }
-    compact_managed_values(function);
-    return true;
+    auto& entries = function.blocks[header.value].predecessors;
+    std::ranges::copy_if(entries, std::back_inserter(join.predecessors), joins);
+    std::erase_if(entries, joins);
+    entries.push_back(id);
+    for (const auto member : members)
+        std::ranges::replace(function.blocks[member.value].terminator.successors, header, id);
+    join.effect = effect.id;
+    join.terminator = {TerminatorKind::Branch, join.location, std::nullopt, {header}, effect.id};
+    function.effects.push_back(std::move(effect));
+    function.blocks.push_back(std::move(join));
+    return id;
 }
 
 bool rotate_guarded_loops(ManagedFunction& function,
@@ -2989,52 +2706,6 @@ bool shares_counter(const ManagedFunction& function, const NaturalLoop& loop) {
     });
 }
 
-// Joins the loop's latches in a block that branches to the header. Values
-// that differ between them meet in its phis.
-void join_latches(ManagedFunction& function, const NaturalLoop& loop) {
-    const auto header = loop.header;
-    const auto joins = [&](BlockId block) { return std::ranges::find(loop.latches, block) != loop.latches.end(); };
-    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
-    ManagedBlock join;
-    join.id = id;
-    join.location = function.blocks[loop.latches.front().value].terminator.location;
-    ManagedEffect effect;
-    effect.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
-    effect.location = join.location;
-    effect.kind = EffectKind::Phi;
-    auto& incoming_effects = function.effects[function.blocks[header.value].effect.value].incoming;
-    for (const auto& incoming : incoming_effects)
-        if (joins(incoming.predecessor)) effect.incoming.push_back(incoming);
-    std::erase_if(incoming_effects, [&](const EffectIncoming& incoming) { return joins(incoming.predecessor); });
-    incoming_effects.push_back({id, effect.id});
-    for (const auto value : function.blocks[header.value].values) {
-        if (function.values[value.value].kind != ValueKind::Phi) continue;
-        auto merged = function.values[value.value];
-        erase_if(merged.incoming, [&](const PhiIncoming& incoming) { return !joins(incoming.predecessor); });
-        auto carried = merged.incoming.front().value;
-        if (!std::ranges::all_of(merged.incoming, [&](const PhiIncoming& incoming) {
-                return incoming.value == carried;
-            })) {
-            carried = merged.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
-            join.values.push_back(carried);
-            function.values.push_back(std::move(merged));
-        }
-        auto& incoming = function.values[value.value].incoming;
-        erase_if(incoming, [&](const PhiIncoming& from) { return joins(from.predecessor); });
-        incoming.push_back({id, carried});
-    }
-    auto& entries = function.blocks[header.value].predecessors;
-    std::ranges::copy_if(entries, std::back_inserter(join.predecessors), joins);
-    std::erase_if(entries, joins);
-    entries.push_back(id);
-    for (const auto latch : loop.latches)
-        std::ranges::replace(function.blocks[latch.value].terminator.successors, header, id);
-    join.effect = effect.id;
-    join.terminator = {TerminatorKind::Branch, join.location, std::nullopt, {header}, effect.id};
-    function.effects.push_back(std::move(effect));
-    function.blocks.push_back(std::move(join));
-}
-
 // `while (n-- > 0)` steps its counter beside the test, which reads the old
 // value, so both stay live. Steps that only the passes read, and code after
 // the test that a copy can serve, move into the body, to its end if only
@@ -3161,7 +2832,7 @@ bool canonicalize_loops(ManagedFunction& function, const hir::Module& module, co
     }
     for (const auto& loop : forest.loops()) {
         if (!shares_counter(function, loop)) continue;
-        join_latches(function, loop);
+        (void)join_predecessors(function, loop.header, loop.latches);
         changed = true;
     }
     if (changed) refresh_debug_bindings(function);

@@ -1711,16 +1711,6 @@ bool pointer_type(const hir::Module& module, hir::TypeId id) {
     return module.type(id).kind == hir::Type::Kind::Pointer;
 }
 
-bool load_kind(ValueKind kind) {
-    return kind == ValueKind::Load || kind == ValueKind::GlobalLoad ||
-           kind == ValueKind::PointerLoad || kind == ValueKind::IndexedLoad;
-}
-
-bool store_kind(ValueKind kind) {
-    return kind == ValueKind::Store || kind == ValueKind::GlobalStore ||
-           kind == ValueKind::PointerStore;
-}
-
 using Address = MemoryAddress;
 using Access = MemoryAccess;
 

@@ -124,16 +124,6 @@ hir::TypeId memory_unit_type(hir::Module& module, const MemoryUnit& unit) {
 
 namespace {
 
-bool load_kind(ValueKind kind) {
-    return kind == ValueKind::Load || kind == ValueKind::GlobalLoad ||
-           kind == ValueKind::PointerLoad || kind == ValueKind::IndexedLoad;
-}
-
-bool store_kind(ValueKind kind) {
-    return kind == ValueKind::Store || kind == ValueKind::GlobalStore ||
-           kind == ValueKind::PointerStore;
-}
-
 // The operand that a store writes.
 std::size_t stored_operand(const ManagedValue& store) {
     return store.kind == ValueKind::PointerStore ? 1U : 0U;

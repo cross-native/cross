@@ -522,6 +522,14 @@ private:
     std::vector<std::optional<BlockId>> definition_blocks_;
 };
 
+// Whole-function SSA liveness: the values live into and out of each block,
+// where a phi reads its operands on its predecessor edges.
+struct BlockLiveness {
+    std::vector<std::unordered_set<std::uint32_t>> live_in;
+    std::vector<std::unordered_set<std::uint32_t>> live_out;
+};
+[[nodiscard]] BlockLiveness block_liveness(const ManagedFunction& function);
+
 // Dominance from the entry and from each block that code outside the
 // function enters (ManagedLabel::external), which no other block dominates.
 class DominatorTree {

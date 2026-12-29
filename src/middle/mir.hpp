@@ -181,6 +181,14 @@ enum class ValueKind : std::uint8_t {
     // Keep existing sample profile operation numbers stable.
     Undefined,
 };
+// Ordinary memory accesses.
+[[nodiscard]] constexpr bool load_kind(ValueKind kind) {
+    return kind == ValueKind::Load || kind == ValueKind::GlobalLoad ||
+        kind == ValueKind::PointerLoad || kind == ValueKind::IndexedLoad;
+}
+[[nodiscard]] constexpr bool store_kind(ValueKind kind) {
+    return kind == ValueKind::Store || kind == ValueKind::GlobalStore || kind == ValueKind::PointerStore;
+}
 enum class IntrinsicOperation : std::uint8_t {
     Expect,
     Assume,

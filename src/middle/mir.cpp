@@ -24598,12 +24598,7 @@ private:
     mutable std::unordered_map<const AbiEntry*, std::unordered_set<std::string_view>> clobbered_;
 };
 
-// Whole-function SSA liveness: the values live into and out of each block,
-// where a phi reads its operands on its predecessor edges.
-struct BlockLiveness {
-    std::vector<std::unordered_set<std::uint32_t>> live_in;
-    std::vector<std::unordered_set<std::uint32_t>> live_out;
-};
+} // namespace
 
 BlockLiveness block_liveness(const ManagedFunction& function) {
     // Each read walks backward from its block until it reaches the block
@@ -24661,6 +24656,8 @@ BlockLiveness block_liveness(const ManagedFunction& function) {
     }
     return result;
 }
+
+namespace {
 
 // A shared step and its input may both need registers until the
 // combined add. Charge the extra lifetime against volatile GPRs only.
@@ -43141,7 +43138,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::TailMerging,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                return factor_common_phi_tails(function, hir_module)
+                return sink_common_tails(function, hir_module, function.processor(subtarget), options, group_effects)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });

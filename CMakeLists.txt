@@ -323,6 +323,7 @@ add_library(cross_middle
     src/middle/mir_vector_lowering.cpp
     src/middle/mir_share.cpp
     src/middle/mir_soft_float.cpp
+    src/middle/mir_tails.cpp
     src/middle/shrink_wrap.cpp
 )
 target_link_libraries(cross_middle PUBLIC cross_frontend cross_targets)
@@ -19355,6 +19356,13 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64 powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.integer
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/word_orders.x")
+    foreach(level O0 O2 Os Oz)
+        add_native_matrix_runtime(common_tails common-tails middle "middle;feature.optimization;feature.branch" ${level})
+    endforeach()
+    cross_target_tests(cross_common_tails_codegen "${CMAKE_SOURCE_DIR}/test/middle/common_tails.py"
+        ARCHS mips aarch64 x86_64 powerpc arm
+        LABELS check.codegen middle backend.native feature.optimization feature.branch
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/common_tails.x")
     foreach(level O0 O2 Os)
         add_native_matrix_runtime(table_rounds table-rounds middle "middle;feature.optimization;feature.register_allocation" ${level})
     endforeach()
