@@ -27,6 +27,9 @@ struct Cell { u32 key, x, y, z; };
     second: return 21;
 }
 
+[[noinline]] global u32 three(u32 a, u32 b) { return a * 3 + b; }
+[[noinline]] global u32 seven(u32 a) { return a * 7; }
+
 global i32 test_main() {
     if (handlers[0] != mask || handlers[1] != reverse_bytes) return 1;
     if (tail(handlers[1], 0x12345678u32) != 0x78563412u32) return 2;
@@ -38,5 +41,6 @@ global i32 test_main() {
     data[0] = 2;
     if (lookup(cells, &data[128], 1) != 17) return 4;
     if (choose(0) + choose(1) != 38) return 5;
+    if (three(5, 0xfffffff0u32) != 0xffffffffu32 || seven(0x30000001u32) != 0x50000007u32) return 6;
     return 0;
 }

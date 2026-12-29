@@ -237,16 +237,29 @@ bool extend_products(machine::Function& f, machine::Block& block, const std::vec
     return changed;
 }
 
-// A32 can fold the first shift into Operand2. A short constant
+// A32 and T32 can fold the first shift into Operand2. A short constant
 // multiplier terminates after the last significant byte on ARM7TDMI.
 bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& cpu,
-                 OptimizationGoal goal, const std::vector<unsigned>& constants) {
+                 OptimizationGoal goal, const std::vector<unsigned>& constants, const std::vector<unsigned>& uses,
+                 std::vector<unsigned>& depths) {
     using machine::Register;
     const Encoding state(cpu);
     const auto minimum = cpu.latency(*find_instruction_cost(cpu.target(), "mul"));
     const auto maximum = cpu.schedule().empty() ? minimum : cpu.schedule()[2];
     auto& code = block.instructions;
+    const auto accumulate = cpu.latency(*find_instruction_cost(cpu.target(), "mla"));
     std::vector<machine::Instruction> out;
+    // Where a loop holds the factor, MLA takes over an addition that alone
+    // reads the product.
+    const auto added = [&](std::size_t j) {
+        const auto product = code[j].defs.front();
+        if (state.t16 || product.kind != machine::RegisterKind::Virtual || uses[product.id] != 1 ||
+            std::ranges::none_of(std::span(code).subspan(j + 1), [&](const auto& i) {
+                return i.opcode == Op::Add && i.uses.size() == 2 && (i.uses[0] == product || i.uses[1] == product);
+            })) return false;
+        if (depths.empty()) depths = native::loop_depths(f);
+        return depths[block.id.value] > 0;
+    };
     for (std::size_t j = 0; j < code.size(); ++j) {
         auto& i = code[j];
         if (i.opcode == Op::Mul && i.uses[0].kind == machine::RegisterKind::Virtual &&
@@ -260,7 +273,8 @@ bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& c
             const auto width = static_cast<unsigned>(std::bit_width(std::min(n, ~n)));
             const auto cycles = std::min(maximum, minimum + (width ? (width - 1) / 8 : 0));
             if (n > 1 && (sub || add || odd == 1) &&
-                count <= (goal == OptimizationGoal::Speed ? cycles : 2U)) {
+                count <= (goal == OptimizationGoal::Speed ? cycles : state.thumb && !state.t16 ? 1U : 2U) &&
+                (count + 1 < accumulate || !added(j))) {
                 if (out.empty()) {
                     out.reserve(code.size() + 2);
                     std::move(code.begin(), code.begin() + static_cast<std::ptrdiff_t>(j), std::back_inserter(out));
@@ -368,6 +382,7 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
             }
     std::vector<const machine::Instruction*> low_products(f.virtual_registers.size());
     for (auto& block : f.blocks) {
+    std::vector<unsigned> depths;
         std::map<std::pair<unsigned, unsigned>, machine::Instruction*> products;
         for (auto& i : block.instructions) {
             if (i.opcode != Op::Mul && i.opcode != Op::Umull && i.opcode != Op::Smull) continue;
@@ -391,10 +406,8 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
         std::erase_if(block.instructions, [](const auto& i) {
             return i.kind == InstructionKind::Target && i.opcode.empty();
         });
-        if (state.t16 || !state.thumb)
-            changed |= extend_products(f, block, uses, state.t16, constants);
-        if (state.t16 || !state.thumb)
-            changed |= scale_words(f, block, cpu, goal, constants);
+        changed |= extend_products(f, block, uses, state.t16, constants);
+        changed |= scale_words(f, block, cpu, goal, constants, uses, depths);
         if (state.t16) continue;
         changed |= accumulate_products(block, uses, low_products, zero, Encoding::dsp(cpu));
         for (auto& i : block.instructions) {

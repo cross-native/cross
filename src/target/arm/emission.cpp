@@ -640,7 +640,6 @@ private:
             if (const auto* id = std::get_if<machine::ImmediateOperand>(&i.operands[n]))
                 stubs.emplace(static_cast<unsigned>(id->value), base + ".to." + std::to_string(id->value));
         }
-        out_ << ".p2align 2\n";
         line(std::string(bytes ? "tbb [r15," : "tbh [r15,") + name(i.uses[0]) + (bytes ? "]" : ",lsl #1]"), false);
         out_ << base << ":\n";
         for (auto id : function_->jump_tables[index].entries) {
