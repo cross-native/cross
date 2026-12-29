@@ -1112,11 +1112,14 @@ declarations. Local names and typedefs become visible at their declaration.
   copy-back address is known. Inlined parameters and cells returned in
   registers retain their source types.
 - On ELF and COFF a debugger can recover unchanged by-value parameters
-  passed entirely in registers, including unused and split parameters.
-  Direct calls can describe incoming values with constants, arguments,
-  preserved registers or frame slots and integer expressions up to
-  address width. An inline argument can stay visible throughout its
-  scope even when its computation disappears.
+  passed in registers, including unused and split parameters. Direct calls
+  can describe incoming values up to address width with constants,
+  arguments, preserved registers or frame slots and integer expressions.
+  An inline argument can stay visible throughout its scope even when its
+  computation disappears.
+- A scalar parameter passed on the stack stays visible in the caller's
+  argument area, unless a sibling call reuses the area.
+- At a call, a variable keeps its location only if the call preserves it.
 
 ### Unwinding
 
