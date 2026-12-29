@@ -32,13 +32,35 @@ if arch == "aarch64":
     assert re.search(r"\bmov x12, x10\b", body(text, "named"))
     assert not re.search(r"\t(?:ldr|str|ldp|stp) [qwd]", body(text, "pass_pointer"))
 
+    # The callee alone may return the pointer. The reverse direction
+    # must synthesize that return after the call.
+    source = Path("mixed.x")
+    source.write_text("""// SPDX-License-Identifier: GPL-3.0-or-later
+struct big { u32 v[16]; };
+global struct big extra();
+global struct big inspect(u32 *seed);
+[[abi("aapcs64")]] global struct big plain();
+[[abi("aapcs64")]] global struct big discard() { return extra(); }
+global struct big require_address() { return plain(); }
+global struct big keep_frame(u32 seed) { return inspect(&seed); }
+""")
+    text = subprocess.check_output([cc, *custom, "-O2", "-fcheck-machine-writes", "-S",
+                                    source, "-o", "-"], text=True)
+    assert re.search(r"\tb extra\b", body(text, "discard"))
+    assert re.search(r"\tbl plain\b", body(text, "require_address"))
+    assert re.search(r"\tbl inspect\b", body(text, "keep_frame"))
+
 for level in ("-O2", "-Os"):
     text = subprocess.check_output([cc, *flags, level, "-S", here / "record_boundaries_codegen.x",
                                     "-o", "-"], text=True)
-    # The forwarding function may save the link and the incoming
-    # pointer, but never transfers the record itself.
     relay = body(text, "relay")
-    assert len(re.findall(r"\t" + load, relay)) <= 3, (level, relay)
+    assert re.search(r"\tb make\b", relay), (level, relay)
+    disabled = subprocess.check_output([cc, *flags, level, "-fno-optimize-sibling-calls", "-S",
+                                        here / "record_boundaries_codegen.x", "-o", "-"], text=True)
+    # A regular call may save the link and the incoming pointer, but
+    # still passes the address without transferring the record.
+    call = body(disabled, "relay")
+    assert re.search(r"\tbl make\b", call) and len(re.findall(r"\t" + load, call)) <= 3, (level, call)
     # A local built in the result object needs no reload from the frame.
     named = body(text, "named")
     assert not re.search(r"\t" + load, named), (level, named)

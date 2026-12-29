@@ -2374,10 +2374,20 @@ void FunctionSelector::lower_block(const mir::ManagedBlock& block) {
 }
 
 std::optional<mir::ValueId> FunctionSelector::returned_call(const mir::ManagedBlock& block) const {
-    const auto last = std::ranges::find_if(block.values | std::views::reverse,
-        [&](mir::ValueId id) { return value(id).kind != mir::ValueKind::LifetimeEnd; });
-    if (last == block.values.rend() || value(*last).kind != mir::ValueKind::Call) return {};
     const auto& end = block.terminator;
+    // A forwarded record ends with the address of the result object.
+    // Its register is the one captured on entry, with no work after the call.
+    const auto last = std::ranges::find_if(block.values | std::views::reverse, [&](mir::ValueId id) {
+        return value(id).kind != mir::ValueKind::LifetimeEnd &&
+               !(end.in_memory && end.value == id && value(id).kind == mir::ValueKind::SlotAddress);
+    });
+    if (last == block.values.rend() || value(*last).kind != mir::ValueKind::Call) return {};
+    if (end.in_memory) {
+        const auto& address = value(*end.value);
+        if (end.kind == mir::TerminatorKind::Return && address.kind == mir::ValueKind::SlotAddress &&
+            source_->slots[address.slot->value].result && value(*last).slot == address.slot) return *last;
+        return {};
+    }
     // A function without a result drops the call's.
     const auto result = has_result(value(*last)) && !is_void(hir_, hir_.function(source_->source).result_type)
         ? std::optional(*last) : std::nullopt;
@@ -3124,7 +3134,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             placements.push_back({pointer, &piece});
         }
     }
-    if (item.must_tail && !result_addresses_.empty()) {
+    if (tail && !result_addresses_.empty()) {
         for (std::size_t index = 0; index < result_addresses_.size(); ++index)
             placements.push_back({result_addresses_[index].first, &layout.results.front().pieces[index]});
     }
@@ -3580,7 +3590,7 @@ bool FunctionSelector::same_channel(const ValuePiece& a, const ValuePiece& b) co
 }
 
 std::string_view FunctionSelector::tail_layout_failure(const hir::FunctionSignature& signature, const AbiEntry& abi,
-                                                       const SignatureLayout& layout) const {
+                                                       const SignatureLayout& layout, bool sibling) const {
     const auto popped = hir::manual_interface(signature) && signature.stack_cleanup == "callee"
         ? layout.call.outgoing_area_size : 0;
     if (const auto failure = tail_stack_failure(*abi_, layout_->call, popped_bytes_, abi, layout.call, popped);
@@ -3593,7 +3603,7 @@ std::string_view FunctionSelector::tail_layout_failure(const hir::FunctionSignat
     if (returned != signature.result_type ||
         !compatible_tail_results(layout_->results, layout.results,
             [&](std::string_view a, std::string_view b) { return same_register(a, b); },
-            [&](const ValuePiece& a, const ValuePiece& b) { return same_channel(a, b); }))
+            [&](const ValuePiece& a, const ValuePiece& b) { return same_channel(a, b); }, sibling))
         return "caller and callee result locations are incompatible";
     return {};
 }
@@ -3652,14 +3662,19 @@ bool FunctionSelector::can_sibling_call(const mir::ManagedValue& item, const hir
     }
     // The two ABIs must agree on the return address and the callee's
     // argument area must fit at the caller's entry SP.
-    if (!tail_layout_failure(signature, abi, layout).empty() ||
-        std::ranges::any_of(layout.results, [](const auto& result) { return result.indirect; })) return false;
+    if (!tail_layout_failure(signature, abi, layout, true).empty()) return false;
     const auto clobbered = [&](std::string_view reg) {
         const auto unit = facts_.unit(reg);
         return unit && *unit != facts_.link_register && std::ranges::any_of(abi_->call_clobbers, [&](const std::string& name) {
             return facts_.unit(name) == unit;
         });
     };
+    for (const auto& result : layout.results) {
+        if (!result.indirect) continue;
+        if (!item.slot || !source_->slots[item.slot->value].result ||
+            !clobbered(result.pieces.front().location.reg) ||
+            (!result.indirect_result_reg.empty() && !clobbered(result.indirect_result_reg))) return false;
+    }
     for (const auto& assignment : layout.call.arguments) {
         if (assignment.indirect) return false;
         for (const auto* piece : argument_pieces(assignment)) {
@@ -3682,7 +3697,8 @@ bool FunctionSelector::can_sibling_call(const mir::ManagedValue& item, const hir
     }
     return sibling_frame_safe_ &&
         std::ranges::none_of(source_->slots, [&](const mir::ManagedSlot& slot) {
-            return slot.physical_location || sibling_access_->captured(slot.id, item.id);
+            // The result object belongs to our caller and survives the jump.
+            return slot.physical_location || (!slot.result && sibling_access_->captured(slot.id, item.id));
         }) &&
         std::ranges::equal(sibling_preserved_.preserved_bits, kept.preserved_bits,
             [](auto required, auto preserved) { return required <= preserved; });

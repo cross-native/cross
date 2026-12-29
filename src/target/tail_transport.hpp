@@ -62,12 +62,13 @@ bool same_tail_piece(const ValuePiece& left, const ValuePiece& right, SameRegist
 template<typename SameRegister, typename SamePiece>
 bool compatible_tail_results(
     const std::vector<ReturnAssignment>& caller, const std::vector<ReturnAssignment>& callee,
-    SameRegister same_register, SamePiece same_piece) {
+    SameRegister same_register, SamePiece same_piece, bool allow_extra_address = false) {
     return std::ranges::equal(caller, callee, [&](const auto& left, const auto& right) {
-        if (!left || !right || left.indirect != right.indirect ||
-            (left.indirect_result_reg != right.indirect_result_reg &&
-             (left.indirect_result_reg.empty() || right.indirect_result_reg.empty() ||
-              !same_register(left.indirect_result_reg, right.indirect_result_reg)))) return false;
+        if (!left || !right || left.indirect != right.indirect) return false;
+        const auto& required = left.indirect_result_reg;
+        const auto& returned = right.indirect_result_reg;
+        if (required != returned && !(allow_extra_address && required.empty()) &&
+            (required.empty() || returned.empty() || !same_register(required, returned))) return false;
         return std::ranges::equal(left.pieces, right.pieces, [&](const auto& a, const auto& b) {
             if (!left.indirect) return same_piece(a, b);
             return a.value_bit_offset == b.value_bit_offset &&

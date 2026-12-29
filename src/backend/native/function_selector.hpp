@@ -507,7 +507,7 @@ protected:
     [[nodiscard]] bool same_register(std::string_view a, std::string_view b) const;
     [[nodiscard]] bool same_channel(const ValuePiece& a, const ValuePiece& b) const;
     [[nodiscard]] std::string_view tail_layout_failure(const hir::FunctionSignature& signature, const AbiEntry& abi,
-                                                       const SignatureLayout& layout) const;
+                                                       const SignatureLayout& layout, bool sibling = false) const;
     [[nodiscard]] const mir::ManagedValue* single_store(mir::SlotId slot, std::optional<mir::ValueId> call = {}) const;
     [[nodiscard]] bool forwarded_input(mir::ValueId id, const ValuePiece& destination) const;
     bool can_sibling_call(const mir::ManagedValue& item, const hir::FunctionSignature& signature,
