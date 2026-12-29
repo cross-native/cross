@@ -209,6 +209,11 @@ for flags in ((), ("-fno-peephole2",)):
     body = (work / "plain.s").read_text().split("\nprobe:\n")[1].split(".size")[0]
     assert any("vldr " in line and "[r12" in line for line in body.splitlines()) == bool(flags)
 
+# The unread f64 result of a private call covers both halves of d0.
+for level in ("-O1", "-O2", "-O3", "-Os"):
+    for state in ((), ("-mthumb",)):
+        check("armv7", "cortex-a9", source / "vfp_results.x", level, ("-mabi=aapcs_vfp", *state))
+
 # The Boolean in ranked feeds both arms of an IT and one more
 # addition. Keeping it low pays even if a low save is needed.
 check("armv7", "cortex-a9", source / "operands.x", "-Os", ("-mthumb",))

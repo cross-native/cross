@@ -103,8 +103,11 @@ CallPreservation instruction_preservation(const RegisterFile& file,
     const machine::Instruction& call) {
     CallPreservation result;
     for (const auto& unit : file.units) result.preserved_bits.push_back(unit.bits);
-    for (auto reg : call.clobbers) if (file.units[reg.id].writable) result.preserved_bits[reg.id] = 0;
-    for (auto reg : call.defs) if (reg.kind == machine::RegisterKind::Physical && file.units[reg.id].writable) result.preserved_bits[reg.id] = 0;
+    for (const auto* regs : {&call.clobbers, &call.defs}) for (const auto reg : *regs) {
+        if (reg.kind != machine::RegisterKind::Physical || !file.units[reg.id].writable) continue;
+        // A wide result covers several units, as an ARM D register does.
+        file.each_unit(file.view(reg.id, reg.mode.bits), [&](unsigned unit) { result.preserved_bits[unit] = 0; });
+    }
     for (auto reg : call.call_preserved_views) result.preserved_bits[reg.id] = reg.mode.bits;
     return result;
 }
