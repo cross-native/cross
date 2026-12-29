@@ -12642,17 +12642,20 @@ private:
             }
             return false;
         };
-        // The colorings leave copies between webs whose colors were each free
-        // for the other alone.
-        const auto merge_copies = [&] {
-            if (!options_.cprop_registers || naked_) return;
+        const auto preservation = [&] {
             native::CallPreservation own;
             for (std::uint32_t unit = 0; unit < file.units.size(); ++unit) {
                 const machine::PhysicalRegisterId physical{unit};
                 const auto name = unit >= fpr_physical_base ? fpr_name(physical) : gpr_name(physical);
                 own.preserved_bits.push_back(name.empty() || !function_clobbers(name) ? file.units[unit].bits : 0U);
             }
-            native::recolor_copies(function, file, own, policy, problem, allocation_weights(function));
+            return own;
+        };
+        // The colorings leave copies between webs whose colors were each free
+        // for the other alone.
+        const auto merge_copies = [&] {
+            if (!options_.cprop_registers || naked_) return;
+            native::recolor_copies(function, file, preservation(), policy, problem, allocation_weights(function));
         };
         if (naked_ || (fully_colored() && !splits_values() && !preserves_values())) {
             merge_copies();
@@ -12939,10 +12942,17 @@ private:
             const auto scratch_colored = [&] {
                 return scratch_colors_ && scratch_values_colored(function);
             };
-            if (!fully_colored()) {
+            const auto retry = [&](bool traffic) {
                 const bool scratch_full = scratch_colored();
                 function.virtual_register_assignments = initial_assignments;
-                color_values(true);
+                if (traffic) {
+                    auto trial = policy;
+                    trial.evict = true;
+                    trial.prioritize_spill_cost = true;
+                    (void)native::color_registers(function, file, preservation(), trial, problem);
+                } else {
+                    color_values(true);
+                }
                 // Prefer a scratch-safe trial even with floating spills;
                 // never lose one merely to reduce floating spill cost.
                 const bool scratch_trial = scratch_colored();
@@ -12951,9 +12961,25 @@ private:
                      coloring_cost() >= best_cost)) {
                     function.virtual_register_assignments = best;
                 } else {
+                    changed = changed || best != function.virtual_register_assignments;
                     best = function.virtual_register_assignments;
                     best_cost = coloring_cost();
                 }
+            };
+            if (!fully_colored()) retry(false);
+            // An eviction can keep a long live range through a loop at
+            // the cost of spilling several short ones. On machines where
+            // dependent loads take longer than the ordinary frame access
+            // estimate, also try the common allocator's traffic orders.
+            if (options_.optimize_for == OptimizationGoal::Speed &&
+                subtarget_.latency(Instruction::Lw) > frame_access_cycles &&
+                !fully_colored() && !scratch_colored()) {
+                for (std::uint32_t id = 0; id < count; ++id) {
+                    auto& value = problem.values[id];
+                    value.spill_cost = accesses[id] + (capture[id] ? capture_homes : 0U);
+                    value.length = length[id];
+                }
+                retry(true);
             }
             if (splits_values()) {
                 const bool full = fully_colored();

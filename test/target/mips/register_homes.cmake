@@ -111,6 +111,18 @@ if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp|t[0-3]),[$]f[0-9]+\n")
 endif()
 
 compile(o32-frame -mprofile=vr4300-o32 -fno-spill-to-registers)
+# The long-latency trial should sacrifice a cold range rather than spill
+# the temporary chain in word_mix. Keep the other bank out of this test.
+compile(slow-frame -mprofile=vr4300-o32 -fno-spill-to-registers
+        "--model=${OUTPUT}.slow.xm" -mtune=long-load)
+foreach(variant o32-frame slow-frame)
+    function_body(${variant} word_mix body)
+    string(REGEX MATCHALL "\n\t(lw|sw)\t[^\n]+[(][$]sp[)]" accesses "${body}")
+    list(LENGTH accesses count_${variant})
+endforeach()
+if(NOT count_slow-frame LESS count_o32-frame)
+    message(FATAL_ERROR "word_mix kept the same spill traffic with long loads")
+endif()
 function_body(o32-frame scaled_rows body)
 if(NOT body MATCHES "${scalar_frame_reload}" OR body MATCHES "${factor_capture}")
     message(FATAL_ERROR "-fno-spill-to-registers scaled_rows has no frame homes\n${body}")
