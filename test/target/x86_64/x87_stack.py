@@ -27,3 +27,13 @@ for mode, flags in [('speed', ['-O2']), ('size', ['-Os']), ('strict', ['-O3', '-
             assert op in mixed, op
         after_call = code.split('\nadjusted:\n', 1)[1].split('\n.size adjusted,', 1)[0].split('call\t')[-1]
         assert 'fstpt' not in after_call and 'fldt' not in after_call
+
+# An extended array has a sixteen-byte stride. Keep the actual loops
+# rolled so that a per-element shift cannot hide in a fixed offset.
+rolled = subprocess.check_output([*args, '-O2', '-fno-unroll-loops', '-fno-peel-loops',
+                                  '-S', source, '-o', '-'], text=True)
+for name in ('poly', 'norm'):
+    body = rolled.split(f'\n{name}:\n', 1)[1].split(f'\n.size {name},', 1)[0]
+    latch = body[body.index('fmul'):body.index('faddp') + 5]
+    assert 'shl' not in latch and 'fstpt' not in body, name
+    assert 'addq\t$16,' in body, name

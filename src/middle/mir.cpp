@@ -31892,6 +31892,19 @@ bool reduce_affine_address_inductions(
             // check below credits.
             const auto risc_weight =
                 100U - std::min(options.risc_cisc_balance, 100U);
+            // A narrow index widened for an unencodable element scale
+            // still needs a shift on a base-plus-index machine. Count
+            // it once when a single stream can retire the counter.
+            // Only price a complete scalar access. Record members and
+            // rows can share the scaled address with other fields.
+            const auto explicit_shift = [&](const Group& group) {
+                return groups.size() == 1 && options.optimize_for == OptimizationGoal::Speed &&
+                       indexed_displacement && indexed_displacement(1, 0) &&
+                       index_bits < hir_module.address_bits && group.scale == 1 &&
+                       scalar_type(hir_module, *hir_module.type(group.pointer_type).pointee) &&
+                       std::has_single_bit(group.element_size) &&
+                       !indexed_displacement(group.element_size, 0);
+            };
             std::vector<bool> selected(groups.size());
             for (std::size_t index = 0; index < groups.size(); ++index) {
                 const auto& group = groups[index];
@@ -31910,6 +31923,7 @@ bool reduce_affine_address_inductions(
                     weight += addresses.size() * 100U *
                               multiply_latency(byte_scale);
                 }
+                if (explicit_shift(group)) weight = std::max<std::uint64_t>(weight, 100U);
                 selected[index] = weight > 100U ||
                     (weight == 100U && !target.cost_model.indexed_address);
             }
@@ -32157,7 +32171,11 @@ bool reduce_affine_address_inductions(
                             return access.element_offset == 0;
                         });
                     bool writeback = false;
-                    if (price_offsets && std::has_single_bit(group.element_size)) {
+                    if (explicit_shift(group)) {
+                        if (!bound) return false;
+                        saving += 100;
+                        extended = true;
+                    } else if (price_offsets && std::has_single_bit(group.element_size)) {
                         // A narrow subscript is computed before extension.
                         // Price the actual memory scale, not its product
                         // with the scale already paid in that subscript.
