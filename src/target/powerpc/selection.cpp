@@ -1127,7 +1127,26 @@ private:
             else {
                 const auto [a, ah] = wide_.at(item.operands[0].value);
                 const auto [b, bh] = wide_.at(item.operands[1].value);
-                define(Opcode::CmpPair, cr(), {ah, bh, a, b}, {sign});
+                // Either word of a constant can be an immediate of its own.
+                const auto n = constant_of(item.operands[1]);
+                const auto high = static_cast<std::int32_t>(n.value_or(0) >> 32);
+                const auto low = static_cast<std::uint32_t>(n.value_or(0));
+                Instruction test = target(Opcode::CmpPair);
+                test.defs = {cr()};
+                const auto word = [&](Register left, Register right, std::optional<std::int64_t> constant) {
+                    test.uses.push_back(left);
+                    test.operands.push_back(register_operand(left));
+                    if (constant) test.operands.push_back(immediate_operand(static_cast<std::uint64_t>(*constant)));
+                    else {
+                        test.uses.push_back(right);
+                        test.operands.push_back(register_operand(right));
+                    }
+                };
+                const bool fitting = n && (sign ? fits(high) : high >= 0 && high <= 65535);
+                word(ah, bh, fitting ? std::optional<std::int64_t>{high} : std::nullopt);
+                word(a, b, n && low <= 65535 ? std::optional<std::int64_t>{low} : std::nullopt);
+                test.operands.push_back(immediate_operand(sign));
+                emit(std::move(test));
             }
             return condition(op);
         }

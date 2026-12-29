@@ -230,10 +230,19 @@ private:
         case Opcode::CmpPair: {
             // An unequal high word already gives the final ordering.
             const auto label = imm(next_label_++);
-            const auto sign = std::get<machine::ImmediateOperand>(i.operands.back()).value;
-            word(sign ? Opcode::Cmpw : Opcode::Cmplw, {cr()}, {i.uses[0], i.uses[1]}, {i.operands[0], i.operands[1]});
+            const bool sign = std::get<machine::ImmediateOperand>(i.operands.back()).value;
+            std::size_t used = 0;
+            const auto compare = [&](std::size_t at, bool ordered) {
+                const bool constant = std::holds_alternative<machine::ImmediateOperand>(i.operands[at + 1]);
+                const auto left = i.uses[used++];
+                const auto op = constant ? (ordered ? Opcode::Cmpwi : Opcode::Cmplwi)
+                                         : ordered ? Opcode::Cmpw : Opcode::Cmplw;
+                if (constant) word(op, {cr()}, {left}, {i.operands[at], i.operands[at + 1]});
+                else word(op, {cr()}, {left, i.uses[used++]}, {i.operands[at], i.operands[at + 1]});
+            };
+            compare(0, sign);
             word(Opcode::Bc, {}, {cr()}, {imm(6), label});
-            word(Opcode::Cmplw, {cr()}, {i.uses[2], i.uses[3]}, {i.operands[2], i.operands[3]});
+            compare(2, false);
             word(Opcode::LocalLabel, {}, {}, {label});
             keep_ = false;
             return;

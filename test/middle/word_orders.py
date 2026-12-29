@@ -48,6 +48,10 @@ for level in ("-O2", "-Os"):
         assert words(code["twice"])[:2] == ["adds", "adc"], code["twice"]
     if arch == "powerpc":
         assert words(code["twice"])[:2] == ["addc", "adde"], code["twice"]
+        # Either word of a constant is an immediate.
+        for name in "nine_lt pick_nine_gt unine_ge pick_unine_le".split():
+            tests = [w for w in words(code[name]) if w.startswith("cmp")]
+            assert len(tests) == 2 and tests[1] == "cmplwi" and tests[0].endswith("wi"), (level, name, code[name])
     if arch == "mips":
         for name in "less_signed greater_signed larger_signed less_unsigned nine_lt pick_nine_gt".split():
             body = words(code[name])
