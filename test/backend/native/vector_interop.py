@@ -1,0 +1,155 @@
+# Copyright (C) 2026 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Pass vectors between Cross and C functions under the platform C ABIs.
+
+usage: vector_interop.py CC AS LD WORK ARCHITECTURE
+"""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+cc, assembler, ld, directory, architecture = sys.argv[1:]
+work = Path(directory)
+work.mkdir(parents=True, exist_ok=True)
+
+SMALL = {"b2": ("u8", 2), "b4": ("u8", 4), "h2": ("i16", 4)}
+PAIRS = {"b8": ("u8", 8), "h4": ("i16", 8)}
+WORDS = {"w2": ("u32", 8), "f2": ("f32", 8)}
+QUADS = {"w4": ("u32", 16), "f4": ("f32", 16), "d2": ("f64", 16), "l2": ("i64", 16)}
+EVERY = {**SMALL, **PAIRS, **WORDS, **QUADS}
+# Records of vectors, and one that puts a 16-byte vector at an odd word.
+RECORDS = {"Quad": ("w4 v;", "w4"), "Row": ("f4 a; f4 b;", "f4"), "Two": ("f2 a; f2 b;", "f2"), "Tiny": ("b4 v;", "b4")}
+
+MIPS = "-ffreestanding -mno-abicalls -fno-pic -G0"
+# ABI: options of Cross, start code, emulator, a C function attribute, and
+# for each C compiler its command and the vectors on which it is followed.
+START = {
+    "x86_64": "call test_main\nmovl %eax,%edi\nmovl $60,%eax\nsyscall",
+    "aarch64": "bl test_main\nmov x8,#93\nsvc #0",
+    "arm": "bl test_main\nmov r7,#1\nsvc #0",
+    "mips": ".set noreorder\naddiu $sp,$sp,-64\njal test_main\nnop\nmove $a0,$v0\nli $v0,4001\nsyscall",
+    "mips64": ".set noreorder\ndaddiu $sp,$sp,-64\njal test_main\nnop\nmove $a0,$v0\nli $v0,5058\nsyscall",
+}
+CASES = {
+    "x86_64": [
+        ("sysv_abi", "-target x86_64-unknown-linux-gnu", "x86_64", [], "",
+         {"gcc": ("-ffreestanding -fno-pie", EVERY), "clang": ("-target x86_64-linux-gnu -ffreestanding", EVERY)}),
+        ("ms_abi", "-target x86_64-unknown-linux-gnu", "x86_64", [], "__attribute__((ms_abi))",
+         {"gcc": ("-ffreestanding -fno-pie", EVERY), "clang": ("-target x86_64-linux-gnu -ffreestanding", QUADS)}),
+    ],
+    "aarch64": [
+        ("aapcs64", "-target aarch64-unknown-linux-gnu", "aarch64", ["qemu-aarch64"], "",
+         {"aarch64-none-elf-gcc": ("-ffreestanding", EVERY),
+          "clang": ("-target aarch64-linux-gnu -ffreestanding", {**PAIRS, **WORDS, **QUADS})}),
+    ],
+    "arm": [
+        ("aapcs", "-target armv7-none-eabi", "arm", ["qemu-arm", "-cpu", "cortex-a9"], "",
+         {"arm-none-eabi-gcc": ("-march=armv7-a -mfloat-abi=soft -marm -ffreestanding", EVERY),
+          "clang": ("-target armv7-none-eabi -mfloat-abi=soft -marm -ffreestanding", {**WORDS, **QUADS})}),
+        ("aapcs_vfp", "-target armv7-none-eabi -mneon", "arm", ["qemu-arm", "-cpu", "cortex-a9"], "",
+         {"arm-none-eabi-gcc": ("-march=armv7-a -mfpu=neon -mfloat-abi=hard -marm -ffreestanding", EVERY),
+          "clang": ("-target armv7-none-eabihf -mfpu=neon -marm -ffreestanding", {**WORDS, **QUADS})}),
+    ],
+    "mips": [
+        ("o32", "-target mips-unknown-linux-gnu -march=mips32r2", "mips", ["qemu-mips", "-cpu", "24Kf"], "",
+         {"mips64-elf-gcc": ("-mabi=32 -march=mips32r2 -mfp32 " + MIPS, EVERY),
+          "clang": ("-target mips-linux-gnu -march=mips32r2 " + MIPS, EVERY)}),
+        ("n64", "-target mips64-unknown-linux-gnu -march=mips64r2", "mips64",
+         ["qemu-mips64", "-cpu", "MIPS64R2-generic"], "",
+         {"mips64-elf-gcc": ("-mabi=64 -march=mips64r2 " + MIPS, EVERY),
+          "clang": ("-target mips64-linux-gnu -march=mips64r2 " + MIPS, {**PAIRS, **WORDS, **QUADS})}),
+        ("eabi32", "-target mips-unknown-elf -march=mips32r2", "mips", ["qemu-mips", "-cpu", "24Kf"], "",
+         {"mips64-elf-gcc": ("-mabi=eabi -mgp32 -march=mips32r2 -mfp32 " + MIPS, EVERY)}),
+    ],
+}
+
+
+def functions(types, me, peer, linkage, attribute):
+    """The same functions for both languages: ME defines them and calls PEER's."""
+    text, calls = "", ""
+    for number, name in enumerate(types):
+        kind = f"struct {name}" if name in RECORDS else name
+        letters = "abcdefghi"
+        many = ", ".join(f"{kind} {letter}" for letter in letters)
+        signatures = [f"{kind} {{0}}_echo_{name}(i32 x, {kind} a, {kind} b)",
+                      f"i32 {{0}}_spread_{name}(i32 x, {kind} a, f64 y, {kind} b)",
+                      f"i32 {{0}}_many_{name}({many})",
+                      f"i32 {{0}}_stacked_{name}(i64 p, i64 q, i64 r, i64 s, i64 t, i64 u, i64 v, i64 w, i64 y, {kind} a, i32 z)"]
+        checks = ["return x == 3 ? b : a;",
+                  "return x != 7 || differs(&y, 8, 3) || differs(&a, (u32)sizeof(a), 1) || differs(&b, (u32)sizeof(b), 2);",
+                  "return " + " || ".join(f"differs(&{l}, (u32)sizeof({l}), {i + 1})" for i, l in enumerate(letters)) + ";",
+                  "return differs(&y, 8, 3) || z != 6 || differs(&a, (u32)sizeof(a), 1);"]
+        for signature, body in zip(signatures, checks):
+            result, rest = signature.split(" {0}")
+            text += f"{linkage}{result} {attribute} {peer}{rest};\n"
+            text += f"{linkage}{result} {attribute} {me}{rest} {{ {body} }}\n"
+        fills = " ".join(f"{kind} {l}; fill(&{l}, (u32)sizeof({l}), {i + 1});" for i, l in enumerate(letters))
+        calls += (f"    {{ {fills} f64 y; fill(&y, 8, 3); i64 w; fill(&w, 8, 3);\n      {kind} r = {peer}_echo_{name}(3, a, b);\n"
+                  f"      if (differs(&r, (u32)sizeof(r), 2)) return {number * 4 + 1};\n"
+                  f"      if ({peer}_spread_{name}(7, a, y, b)) return {number * 4 + 2};\n"
+                  f"      if ({peer}_many_{name}({', '.join(letters)})) return {number * 4 + 3};\n"
+                  f"      if ({peer}_stacked_{name}(w, w, w, w, w, w, w, w, w, a, 6)) return {number * 4 + 4}; }}\n")
+    return text + f"{linkage}i32 {attribute} {me}_calls({'void' if me == 'c' else ''}) {{\n{calls}    return 0;\n}}\n"
+
+
+def source(types, language, attribute):
+    vector = "[[vector_size({})]]" if language == "x" else "__attribute__((vector_size({})))"
+    head = "" if language == "x" else (
+        "typedef unsigned char u8; typedef short i16; typedef int i32; typedef unsigned u32;\n"
+        "typedef long long i64; typedef float f32; typedef double f64;\n")
+    head += "".join(f"typedef {element} {name} {vector.format(size)};\n" for name, (element, size) in types.items())
+    records = {name: fields for name, (fields, member) in RECORDS.items() if member in types}
+    head += "".join(f"struct {name} {{ {fields} }};\n" for name, fields in records.items())
+    head += """static u8 pattern(u32 at, u32 kind) { return (u8)(0x30 + ((kind * 7 + at * 3) & 31)); }
+static void fill(void *p, u32 size, u32 kind) {
+    u8 *to = (u8 *)p;
+    for (u32 i = 0; i < size; ++i) to[i] = pattern(i, kind);
+}
+static i32 differs(const void *p, u32 size, u32 kind) {
+    const u8 *from = (const u8 *)p;
+    for (u32 i = 0; i < size; ++i) if (from[i] != pattern(i, kind)) return 1;
+    return 0;
+}
+"""
+    me, peer = ("x", "c") if language == "x" else ("c", "x")
+    head += functions([*types, *records], me, peer, "global " if language == "x" else "", attribute)
+    if language == "c":
+        head += f"i32 {attribute} x_calls(void);\ni32 test_main(void) {{ i32 bad = c_calls(); return bad ? bad : (bad = x_calls()) ? bad + 100 : 0; }}\n"
+    return head
+
+
+def run(*command):
+    result = subprocess.run([str(part) for part in command], capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        sys.exit(f"{' '.join(str(part) for part in command)}: {result.returncode}\n{result.stderr[:2000]}")
+
+
+tested = 0
+for abi, options, start, emulator, attribute, compilers in CASES[architecture]:
+    if emulator and not shutil.which(emulator[0]):
+        continue
+    options = options.split()
+    entry = work / f"{abi}.s"
+    entry.write_text(f".text\n.globl _start\n_start:\n{START[start]}\n")
+    selected = ["-mabi=" + abi] if architecture == "mips" else []
+    run(assembler, *options, *selected, entry, "-o", work / f"{abi}-start.o")
+    for compiler, (flags, types) in compilers.items():
+        if not shutil.which(compiler):
+            continue
+        stem = work / f"{abi}-{'clang' if compiler == 'clang' else 'gcc'}"
+        stem.with_suffix(".c").write_text(source(types, "c", attribute))
+        stem.with_suffix(".x").write_text(source(types, "x", ""))
+        run(compiler, *flags.split(), "-O2", "-w", "-fno-builtin", "-fno-stack-protector", "-c",
+            stem.with_suffix(".c"), "-o", f"{stem}-c.o")
+        for level in ("-O0", "-O2"):
+            run(cc, *options, "-mabi=" + abi, level, "-fcheck-machine-writes", "-c",
+                stem.with_suffix(".x"), "-o", f"{stem}-x.o")
+            program = f"{stem}{level}"
+            run(ld, work / f"{abi}-start.o", f"{stem}-c.o", f"{stem}-x.o", "-o", program)
+            run(*emulator, program)
+            tested += 1
+if not tested:
+    print("no C compiler or emulator for", architecture)
+    sys.exit(77)
+print(tested, "programs")

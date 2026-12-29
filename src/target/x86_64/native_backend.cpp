@@ -641,6 +641,10 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
         }
         return result;
     }
+    if (is_vector(module, id)) {
+        result.element_count = type.lanes;
+        result.elements.push_back(abi_value_for(module, *type.element, abi));
+    }
     result.mode = abi_scalar_mode(module, id, abi);
     result.signed_integer = is_signed_integer(module, id);
     return result;

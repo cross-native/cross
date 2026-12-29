@@ -127,7 +127,7 @@ abi "aapcs" {
     }
     rule "record-result" {
         applies_to = ["results"];
-        match = ["aggregate", "array"];
+        match = ["aggregate", "array", "vector"];
         action = "coerce";
         bank = "integer";
         max_bits = 32;
@@ -242,7 +242,7 @@ abi "aapcs_vfp" {
         variadic_functions = false;
         requires_features = ["vfp-abi", "vfpv2"];
         max_members = 4;
-        member_banks = ["single", "double"];
+        member_banks = ["single", "double", "quad"];
     }
 }
 

@@ -200,6 +200,8 @@ struct AbiRule {
     AbiExtensionKind extension{AbiExtensionKind::None};
     AbiPromotionKind promotion{AbiPromotionKind::None};
     unsigned max_elements{~0U};
+    // Kinds of an array's elements or a vector's lanes; empty admits all.
+    std::vector<AbiValueKind> element_kinds;
     // Register cursors are counted in model-defined slots rather than bytes.
     // Some ABIs align a value to an even slot and/or consume more slots than
     // the number of physical endpoints used by the value (for example a
@@ -218,6 +220,8 @@ struct AbiRule {
     // arguments use FPRs until a GPR argument is encountered".
     std::vector<std::string> requires_unused_banks;
     unsigned stack_alignment{};
+    // Align a value that no register holds to its own alignment instead.
+    bool stack_alignment_value{};
     unsigned stack_size{};
     bool stack_low_bytes{};
     // Nonzero: the largest alignment of a value the rule places on the

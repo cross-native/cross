@@ -2168,7 +2168,7 @@ private:
                     block.properties,
                     {"match", "action", "bank", "min_bits", "max_bits",
                      "unit_bits", "carrier_bits", "extension", "promotion",
-                     "max_elements",
+                     "max_elements", "element_kinds",
                      "cursor_alignment", "cursor_advance",
                      "argument_limit", "requires_unused_banks",
                      "stack_alignment", "stack_size", "stack_low_bytes",
@@ -2244,6 +2244,14 @@ private:
                     unsigned_property(block.properties, "max_elements")) {
                 rule.max_elements = *value;
             }
+            if (const auto kinds =
+                    list_property(block.properties, "element_kinds")) {
+                for (const auto& spelling : *kinds) {
+                    const auto parsed = abi_value_kind(spelling, block.line);
+                    if (!parsed) return std::nullopt;
+                    rule.element_kinds.push_back(*parsed);
+                }
+            }
             // A stated alignment, or "value" for the placed value's own.
             if (const auto found = block.properties.find("cursor_alignment");
                 found != block.properties.end() &&
@@ -2271,8 +2279,18 @@ private:
                     block.properties, "requires_unused_banks")) {
                 rule.requires_unused_banks = *value;
             }
-            if (const auto value =
-                    unsigned_property(block.properties, "stack_alignment")) {
+            if (const auto found = block.properties.find("stack_alignment");
+                found != block.properties.end() &&
+                found->second.value.kind == ModelValue::Kind::Text) {
+                if (found->second.value.text != "value") {
+                    fail(found->second.line,
+                         "ABI rule stack_alignment must be a power of two "
+                         "or \"value\"");
+                    return std::nullopt;
+                }
+                rule.stack_alignment_value = true;
+            } else if (const auto value =
+                           unsigned_property(block.properties, "stack_alignment")) {
                 rule.stack_alignment = *value;
             }
             if (const auto value =
@@ -3007,9 +3025,9 @@ private:
                     [](AbiValueKind kind) {
                         return kind != AbiValueKind::Aggregate && kind != AbiValueKind::Structure &&
                                kind != AbiValueKind::Union && kind != AbiValueKind::Array &&
-                               kind != AbiValueKind::Pair;
+                               kind != AbiValueKind::Vector && kind != AbiValueKind::Pair;
                     }))) {
-                fail(rule_line, rule_model + " uses stack_low_bytes outside record arguments");
+                fail(rule_line, rule_model + " uses stack_low_bytes outside record and vector arguments");
                 return false;
             }
             if ((!rule.merge_banks.empty() || !rule.member_banks.empty() ||

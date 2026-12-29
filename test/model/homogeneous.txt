@@ -34,3 +34,29 @@ homogeneous_stack: (f64, f64, f64, {f64, f64}, f64) -> void
   3: sp+0[0:64] sp+8[64:128]
   4: xmm3
   stack: 16 bytes
+
+# element_kinds and max_elements of vectors, and flattened lanes.
+vector_lanes: (i32x4) -> i32x4
+  0: rdi[0:64] rsi[64:128]
+  result: rax[0:64] rdx[64:128]
+vector_lanes: (i32x8, f32x2, f32x4) -> f32x2
+  0: sp+0
+  1: xmm0[0:32] xmm1[32:64]
+  2: xmm2[0:32] xmm3[32:64] sp+32[64:96] sp+40[96:128]
+  result: xmm0[0:32] xmm1[32:64]
+  stack: 48 bytes
+
+# stack_alignment of a record that finds no register.
+vector_lanes: (i64, {i64, i64}, i64, {i64, i64} aligned 16) -> void
+  0: rdi
+  1: rsi[0:64] sp+0[64:128]
+  2: sp+8
+  3: sp+16[0:64] sp+24[64:128]
+  stack: 32 bytes
+vector_lanes: (i64, i64, i64, {i64, i64} aligned 16, {i64, i64}) -> void
+  0: rdi
+  1: rsi
+  2: sp+0
+  3: sp+16[0:64] sp+24[64:128]
+  4: sp+32[0:64] sp+40[64:128]
+  stack: 48 bytes

@@ -217,11 +217,13 @@ without changing arithmetic options. Packed `f32` arithmetic requires
 `-ffast-math` because NEON flushes subnormals and rounds to nearest.
 The compiler uses scalar operations for `f64` lanes.
 
-The 64- and 128-bit containerized vectors of `aapcs` return in r0–r1 and r0–r3. For a
-nonvariadic `aapcs_vfp` call they use one double register or an aligned
-pair of double registers, subject to the same overflow rule as floating
-arguments. With NEON, nonvariadic `x` calls also use D and Q registers
-for these vectors. Enable NEON consistently on both sides of an `x` call.
+The 64- and 128-bit containerized vectors of `aapcs` return in r0–r1 and
+r0–r3, narrower ones in r0. For a nonvariadic `aapcs_vfp` call the
+containerized vectors use one double register or an aligned pair of double
+registers, subject to the same overflow rule as floating arguments. With
+NEON, a record of up to four 128-bit vectors uses one Q register for each,
+and nonvariadic `x` calls also use D and Q registers for these vectors.
+Enable NEON consistently on both sides of an `x` call.
 
 `-mtune=cortex-a7`, `cortex-a8`, `cortex-a9` and `cortex-a15` price
 packed arithmetic, permutations and transfers to the integer core.
@@ -841,6 +843,12 @@ to 32 bits by its type, as GCC and Clang pass it; Cross callees, like
 Clang-compiled ones, rely on it. The bits above a narrower result, and above
 any narrower integer under `ms_abi`, are unspecified.
 
+`sysv_abi` passes a vector of eight or more bytes in one SIMD register if
+the CPU has one of its size, and a narrower one like an integer. `ms_abi`
+passes a vector of up to eight bytes like an integer and a wider one by
+reference. A vector argument with one floating lane goes through memory
+under both, as in GCC.
+
 `ms_abi` preserves only the low 128 bits of `xmm6`-`xmm15`. The upper
 YMM/ZMM bits and all vector registers 16-31 and mask registers are volatile.
 Managed vector comparisons use volatile mask registers. Under a user ABI
@@ -1220,6 +1228,10 @@ argument uses the corresponding floating register. Other chunks, unions
 and unnamed arguments use integer registers. Structures of one or two
 floating members return in `f0` and `f2`. Other records up to 16 bytes
 return in `v0` and `v1`. Larger results use a hidden pointer.
+
+The C ABIs pass a vector like a record of its size, as GCC does. `eabi32`
+passes a vector of eight bytes with integer lanes by value. `o32` returns
+vectors of up to 16 bytes with integer lanes in `v0`, `v1`, `a0` and `a1`.
 
 ### MIPS floating point
 

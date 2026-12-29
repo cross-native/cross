@@ -850,6 +850,36 @@ abi "sysv_abi" {
         applies_to = ["arguments"];
     }
 
+    # As GCC passes them: a vector of one floating lane in memory, and an
+    # integer vector of at most four bytes like an integer.
+    rule "vector-single-argument" {
+        match = ["vector"];
+        element_kinds = ["floating"];
+        max_elements = 1;
+        max_bits = 64;
+        action = "stack";
+        applies_to = ["arguments"];
+    }
+
+    rule "vector-single-result" {
+        match = ["vector"];
+        element_kinds = ["floating"];
+        max_elements = 1;
+        max_bits = 64;
+        action = "indirect";
+        bank = "integer";
+        applies_to = ["results"];
+    }
+
+    rule "vector-word" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 32;
+        unit_bits = 64;
+    }
+
     rule "vector" {
         match = ["vector"];
         action = "direct";
@@ -1123,11 +1153,32 @@ abi "ms_abi" {
         applies_to = ["results"];
     }
 
+    # A vector of at most eight bytes travels like __m64, as an integer, but
+    # GCC passes one with a single floating lane by reference.
+    rule "vector-single-argument" {
+        match = ["vector"];
+        element_kinds = ["floating"];
+        max_elements = 1;
+        max_bits = 64;
+        action = "indirect";
+        bank = "integer";
+        applies_to = ["arguments"];
+    }
+
+    rule "vector-word" {
+        match = ["vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 64;
+        unit_bits = 64;
+    }
+
     rule "vector-result" {
         match = ["vector"];
         action = "direct";
         bank = "floating";
-        min_bits = 64;
+        min_bits = 65;
         max_bits = 128;
         applies_to = ["results"];
     }
@@ -1189,7 +1240,7 @@ abi "ms_abi" {
         match = ["vector"];
         action = "indirect";
         bank = "integer";
-        min_bits = 64;
+        min_bits = 65;
         max_bits = 128;
         applies_to = ["arguments"];
     }

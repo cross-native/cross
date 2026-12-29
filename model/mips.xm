@@ -606,8 +606,22 @@ abi "o32" {
         applies_to = ["results"];
     }
 
+    # As GCC returns them, an integer vector through 16 bytes travels like an
+    # integer of its size, two bytes in the low bits, and any other vector in
+    # memory.
+    rule "vector-result" {
+        match = ["vector"];
+        element_kinds = ["integer"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 128;
+        unit_bits = 32;
+        applies_to = ["results"];
+    }
+
     rule "aggregate-argument" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "coerce";
         bank = "integer";
         min_bits = 1;
@@ -618,7 +632,7 @@ abi "o32" {
     }
 
     rule "aggregate-result-memory" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         applies_to = ["results"];
@@ -899,6 +913,7 @@ abi "n64" {
         padding_bank = "integer";
         merge_full_chunk_banks = ["floating"];
         cursor_alignment = "value";
+        stack_alignment = "value";
         members = "none";
         applies_to = ["fixed_arguments"];
         requires_features = ["mips3", "hard-float"];
@@ -922,19 +937,33 @@ abi "n64" {
     # integer data in the same register and stack sequence, or
     # in v0 and v1 as a result through 128 bits.
     rule "aggregate-integer" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "coerce";
         bank = "integer";
         min_bits = 1;
         unit_bits = 64;
         carrier_bits = 64;
         cursor_alignment = "value";
+        stack_alignment = "value";
         applies_to = ["arguments"];
         requires_features = ["mips3"];
     }
 
+    # As GCC returns it, an integer vector narrower than a register fills the
+    # low bits, like an integer.
+    rule "vector-word-result" {
+        match = ["vector"];
+        element_kinds = ["integer"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 63;
+        applies_to = ["results"];
+        requires_features = ["mips3"];
+    }
+
     rule "aggregate-integer-result" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "coerce";
         bank = "integer";
         min_bits = 1;
@@ -946,7 +975,7 @@ abi "n64" {
     }
 
     rule "aggregate-result-memory" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         applies_to = ["results"];
@@ -1235,9 +1264,24 @@ abi "eabi32" {
         applies_to = ["results"];
     }
 
+    # As GCC passes it, an integer vector of eight bytes travels like an
+    # integer; other vectors travel like records of their size.
+    rule "vector-pair-argument" {
+        match = ["vector"];
+        element_kinds = ["integer"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 33;
+        max_bits = 64;
+        unit_bits = 32;
+        cursor_alignment = 2;
+        stack_alignment = 8;
+        applies_to = ["arguments"];
+    }
+
     rule "small-aggregate-argument" {
         stack_low_bytes = true;
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "coerce";
         bank = "integer";
         min_bits = 1;
@@ -1250,7 +1294,7 @@ abi "eabi32" {
     # reference, so the caller may pass the address of the argument's own
     # object; an unnamed one is the caller's copy.
     rule "aggregate-argument-reference" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         min_bits = 33;
@@ -1259,7 +1303,7 @@ abi "eabi32" {
     }
 
     rule "aggregate-variadic-reference" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         min_bits = 33;
@@ -1267,7 +1311,7 @@ abi "eabi32" {
     }
 
     rule "small-aggregate-result" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "coerce";
         bank = "integer";
         min_bits = 1;
@@ -1277,7 +1321,7 @@ abi "eabi32" {
     }
 
     rule "aggregate-result-memory" {
-        match = ["pair", "aggregate", "array"];
+        match = ["pair", "aggregate", "array", "vector"];
         action = "indirect";
         bank = "integer";
         min_bits = 65;

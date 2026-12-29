@@ -127,3 +127,38 @@ abi "homogeneous_stack" {
         applies_to = ["arguments"];
     }
 }
+
+# Vectors told apart by the kind and number of their lanes, and records split
+# between registers and a stack that keeps their alignment.
+abi "vector_lanes" {
+    inherits = "homogeneous_test";
+    argument_register_failure = "partial";
+
+    rule "integer-lanes" {
+        match = ["vector"];
+        element_kinds = ["integer"];
+        max_elements = 4;
+        action = "coerce";
+        bank = "integer";
+        before = "argument-memory";
+    }
+
+    rule "floating-lanes" {
+        match = ["vector"];
+        element_kinds = ["floating"];
+        action = "flatten";
+        max_members = 4;
+        before = "argument-memory";
+    }
+
+    rule "record" {
+        match = ["aggregate", "array"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 128;
+        unit_bits = 64;
+        cursor_alignment = "value";
+        stack_alignment = "value";
+    }
+}

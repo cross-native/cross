@@ -22,6 +22,7 @@
 #include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 #include "model/model.hpp"
+#include "middle/abi_value.hpp"
 #include "middle/known_extension.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_profile.hpp"
@@ -1315,72 +1316,6 @@ unsigned storage_size(const hir::Module& module, hir::TypeId id,
 unsigned storage_alignment(const hir::Module& module, hir::TypeId id,
                            const TargetInfo& target) {
     return static_cast<unsigned>(hir::layout_alignment(module, id, target).value_or(1));
-}
-
-ScalarMode scalar_mode(const hir::Module& module, hir::TypeId id,
-                       const AbiEntry& abi) {
-    const auto& type = module.type(id);
-    const auto bits = static_cast<std::uint16_t>(type_bits(module, id));
-    if (type.kind == hir::Type::Kind::Pointer && model_address_space(type.address_space))
-        return ScalarMode::integer(static_cast<std::uint16_t>(bits));
-    if (type.kind == hir::Type::Kind::Pointer ||
-        (type.kind == hir::Type::Kind::Builtin &&
-         type.builtin == BuiltinType::Label)) {
-        return ScalarMode::pointer(static_cast<std::uint16_t>(abi.address_bits));
-    }
-    if (type.kind == hir::Type::Kind::Record) {
-        return ScalarMode::aggregate(bits);
-    }
-    if (type.kind == hir::Type::Kind::Array) return ScalarMode::array(bits);
-    if (type.kind == hir::Type::Kind::Vector) return ScalarMode::vector(bits);
-    if (is_floating(module, id)) return ScalarMode::floating(bits);
-    return bits == 0 ? ScalarMode::zero() : ScalarMode::integer(bits);
-}
-
-AbiValue abi_value_for(const hir::Module& module, hir::TypeId id,
-                       const TargetInfo& target, const AbiEntry& abi,
-                       ValueTransport transport = ValueTransport::Direct) {
-    AbiValue result;
-    result.byte_order = target.data_layout.byte_order;
-    result.mode = scalar_mode(module, id, abi);
-    result.transport = transport;
-    result.signed_integer = is_signed_integer(module, id);
-    // A value is transported as its type without the type's own request.
-    result.alignment_bits = static_cast<std::uint16_t>(std::min<std::uint64_t>(
-        hir::natural_alignment(module, id, target).value_or(1) * 8U,
-        std::numeric_limits<std::uint16_t>::max()));
-    const auto& type = module.type(id);
-    if (type.kind == hir::Type::Kind::Record && type.record) {
-        const auto& record = module.record(*type.record);
-        result.union_value = record.is_union;
-        result.flexible_array = record.flexible.has_value();
-        result.elements.reserve(record.members.size());
-        result.element_offsets_bits.reserve(record.members.size());
-        for (const auto& part : hir::record_parts(module, record, target)) {
-            result.elements.push_back(
-                abi_value_for(module, part.type, target, abi));
-            result.elements.back().bits = part.bits;
-            result.element_offsets_bits.push_back(
-                static_cast<std::uint32_t>(part.offset * 8U));
-        }
-    } else if (type.kind == hir::Type::Kind::Array && type.element) {
-        auto element = abi_value_for(module, *type.element, target, abi);
-        result.element_count = type.lanes;
-        const auto stride = storage_size(module, *type.element, target) * 8U;
-        if (stride == element.mode.bits) {
-            result.elements.push_back(std::move(element));
-            return result;
-        }
-        // Padded elements are placed explicitly at their storage stride.
-        result.mode = ScalarMode::array(static_cast<std::uint16_t>(
-            std::min<std::uint64_t>(std::uint64_t{stride} * type.lanes,
-                                    std::numeric_limits<std::uint16_t>::max())));
-        for (std::uint32_t index = 0; index < type.lanes; ++index) {
-            result.elements.push_back(element);
-            result.element_offsets_bits.push_back(index * stride);
-        }
-    }
-    return result;
 }
 
 const AbiEntry* abi_model(AbiId id) {

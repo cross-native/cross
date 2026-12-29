@@ -234,6 +234,10 @@ std::optional<AbiValue> abi_value(const hir::Module& module,
         result.mode = ScalarMode::pointer(
             static_cast<std::uint16_t>(abi.address_bits));
     } else if (item.kind == hir::Type::Kind::Vector && !item.scalable) {
+        auto lane = abi_value(module, *item.element, abi);
+        if (!lane) return std::nullopt;
+        result.element_count = item.lanes;
+        result.elements.push_back(std::move(*lane));
         result.mode = ScalarMode::vector(static_cast<std::uint16_t>(bits));
     } else if (floating_type(module, type)) {
         result.mode = ScalarMode::floating(static_cast<std::uint16_t>(bits));

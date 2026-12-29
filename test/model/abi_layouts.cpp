@@ -61,8 +61,11 @@ Type floating(std::uint16_t bits) {
 Type pointer() { return scalar(ScalarMode::pointer(64), "ptr"); }
 
 Type vector(const Type& element, std::uint16_t lanes) {
-    return scalar(ScalarMode::vector(static_cast<std::uint16_t>(element.size * 8U * lanes)),
-                  element.text + "x" + std::to_string(lanes));
+    auto result = scalar(ScalarMode::vector(static_cast<std::uint16_t>(element.size * 8U * lanes)),
+                         element.text + "x" + std::to_string(lanes));
+    result.value.element_count = lanes;
+    result.value.elements = {element.value};
+    return result;
 }
 
 Type record(std::initializer_list<Type> fields, std::uint32_t request = 0,
@@ -388,6 +391,14 @@ std::string custom_listing(const ModelRegistry& registry) {
     list.signature("homogeneous_test", join({{i64}, {record({i64, i64}), i64}}));
     list.note("The same signature with stack instead of exhaust.");
     list.signature("homogeneous_stack", join({repeat(f64, 3), {record({f64, f64}), f64}}));
+    const auto i32 = integer(32);
+    const auto aligned = record({i64, i64}, 16);
+    list.note("element_kinds and max_elements of vectors, and flattened lanes.");
+    list.signature("vector_lanes", {vector(i32, 4)}, vector(i32, 4));
+    list.signature("vector_lanes", {vector(i32, 8), vector(f32, 2), vector(f32, 4)}, vector(f32, 2));
+    list.note("stack_alignment of a record that finds no register.");
+    list.signature("vector_lanes", {i64, record({i64, i64}), i64, aligned});
+    list.signature("vector_lanes", {i64, i64, i64, aligned, record({i64, i64})});
     return list.text();
 }
 

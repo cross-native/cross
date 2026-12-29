@@ -46,6 +46,9 @@ AbiValue abi_value_for(const hir::Module& module, hir::TypeId id, const TargetIn
             result.elements.back().bits = part.bits;
             result.element_offsets_bits.push_back(static_cast<std::uint32_t>(part.offset * 8U));
         }
+    } else if (type.kind == hir::Type::Kind::Vector && type.element) {
+        result.element_count = type.lanes;
+        result.elements.push_back(abi_value_for(module, *type.element, target, abi));
     } else if (type.kind == hir::Type::Kind::Array && type.element) {
         auto element = abi_value_for(module, *type.element, target, abi);
         result.element_count = type.lanes;

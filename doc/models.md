@@ -642,6 +642,7 @@ A `rule` block places values:
 | `min_bits` | integer | `0` | no |
 | `max_bits` | integer | `0` (no limit) | no |
 | `max_elements` | integer | no limit | no |
+| `element_kinds` | list | all | no |
 | `argument_limit` | integer | `0` (no limit) | no |
 | `requires_unused_banks` | list | `[]` | no |
 | `requires_features` | list | `[]` | no |
@@ -654,7 +655,7 @@ A `rule` block places values:
 | `register_failure` | text | the entry's | no |
 | `cursor_alignment` | integer or `"value"` | `1` | no |
 | `cursor_advance` | integer | `0` | no |
-| `stack_alignment` | integer | `0` | no |
+| `stack_alignment` | integer or `"value"` | `0` | no |
 | `stack_size` | integer | `0` | no |
 | `stack_low_bytes` | boolean | `false` | no |
 | `max_stack_alignment` | integer | `0` (no limit) | no |
@@ -687,9 +688,13 @@ The filters are:
   without `...`; it does not filter results;
 - `min_bits` and `max_bits`: inclusive limits on the value's width, where a
   `max_bits` of `0` sets no limit;
-- `max_elements`: the largest element count of an `"array"` value, and the
-  largest member count of a structure or union; it does not filter other
-  kinds;
+- `max_elements`: the largest element count of an `"array"` value, lane count
+  of a `"vector"`, and member count of a structure or union; it does not
+  filter other kinds;
+- `element_kinds`: the [value kinds](#value-kinds) that the elements of an
+  `"array"` value or the lanes of a `"vector"` may have; it does not filter
+  other kinds. The shipped `o32` entry returns a vector of at most 16 bytes in
+  registers when its lanes are integers and in memory otherwise, as GCC does;
 - `members`: `"only"` limits the rule to the fields and elements that a
   `"flatten"` rule places, `"none"` to whole values, and the default
   `"any"` matches both;
@@ -717,8 +722,8 @@ The actions are:
   of `bank` and at its original bit offset;
 - `"coerce"`: the value's bits, whatever its kind, in `unit_bits` pieces of
   `bank`, as when a small structure travels in integer registers;
-- `"flatten"`: each field or element placed by the rules on its own, then
-  merged as described below;
+- `"flatten"`: each field, element, or lane placed by the rules on its own,
+  then merged as described below;
 - `"indirect"`: the value in memory and its address in a register of
   `bank`. With `unit_bits`, which must be a multiple of 8, each `unit_bits`
   piece gets its own address. For a result, the caller passes the address
@@ -807,7 +812,10 @@ odd single-precision registers.
 
 `stack_alignment`, a power of two, and `stack_size`, both in bytes,
 override the alignment and the minimum size of a value that the rule places
-on the stack. For an unnamed argument passed through one indirect pointer,
+on the stack. A value whose rule uses `"partial"` and that finds no register
+starts at the next slot unless the rule states an alignment; there `"value"`
+stands for the value's own, at most the entry's `stack_alignment`, as for the
+16-byte-aligned structures of the shipped `n64` entry. For an unnamed argument passed through one indirect pointer,
 the pointer determines the slot size and alignment. The argument copy has
 its own storage. `max_stack_alignment`, a power of two in bytes, caps that
 alignment, as AAPCS64 starts an argument aligned above 16 bytes at a
@@ -815,8 +823,8 @@ alignment, as AAPCS64 starts an argument aligned above 16 bytes at a
 entry's `stack_alignment` and the alignments of the values on the stack,
 and its size is rounded up to that alignment.
 
-When `stack_low_bytes` is true, a record argument smaller than a stack
-slot and passed entirely in that slot occupies its least significant
+When `stack_low_bytes` is true, a record or vector argument smaller than a
+stack slot and passed entirely in that slot occupies its least significant
 bytes. This advances its address by the unused bytes on big-endian
 targets. The slot size and subsequent offsets stay the same.
 

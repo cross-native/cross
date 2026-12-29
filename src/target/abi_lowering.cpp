@@ -197,10 +197,16 @@ bool rule_matches(const AbiEntry& abi, const AbiRule& rule,
         (rule.max_bits != 0 && bits > rule.max_bits)) {
         return false;
     }
-    if ((kind == AbiValueKind::Array &&
-         value.element_count > rule.max_elements) ||
+    const bool repeats = kind == AbiValueKind::Array || kind == AbiValueKind::Vector;
+    if ((repeats && value.element_count > rule.max_elements) ||
         (kind == AbiValueKind::Aggregate &&
          value.elements.size() > rule.max_elements)) {
+        return false;
+    }
+    if (repeats && !rule.element_kinds.empty() &&
+        (value.elements.empty() ||
+         std::ranges::find(rule.element_kinds, model_kind(value.elements.front().mode.kind)) ==
+             rule.element_kinds.end())) {
         return false;
     }
     return !rule.require_natural_alignment || naturally_aligned(value);
@@ -374,7 +380,7 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
             }
             running = offset + value.elements[index].mode.bits;
         }
-        if (value.mode.kind == ScalarKind::Array &&
+        if ((value.mode.kind == ScalarKind::Array || value.mode.kind == ScalarKind::Vector) &&
             value.element_count > value.elements.size() &&
             value.elements.size() == 1) {
             const auto element = value.elements.front();
@@ -1191,10 +1197,11 @@ SignatureClassificationResult classify_signature_values(
                             false);
                     }
                 } else {
-                    auto alignment =
-                        assignment.pieces.empty() && work.lowered.rule
-                            ? std::size_t{work.lowered.rule->stack_alignment}
-                            : std::size_t{1};
+                    std::size_t alignment = 1;
+                    if (const auto* rule = work.lowered.rule; rule && assignment.pieces.empty())
+                        alignment = rule->stack_alignment_value
+                            ? std::min<std::size_t>(value_alignment(arguments[index], abi), abi.stack_alignment)
+                            : rule->stack_alignment;
                     for (const auto& pending : work.partial_stack) {
                         if (!allocate_partial_stack_piece(
                                 abi, pending.request, pending.cursor,
@@ -1208,7 +1215,7 @@ SignatureClassificationResult classify_signature_values(
                         alignment = 1;
                     }
                 }
-                // Place a sub-slot record in the low bytes of its stack word.
+                // Place a sub-slot value in the low bytes of its stack word.
                 const auto& value = arguments[index];
                 const auto bytes = value_bytes(value, abi);
                 if (work.lowered.rule && work.lowered.rule->stack_low_bytes &&
