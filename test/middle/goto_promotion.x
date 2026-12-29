@@ -319,6 +319,60 @@ indirect:
     goto next;
 }
 
+// Each handler forms records of its own, across calls and over several
+// blocks.
+struct Cell { u32 value; u32 tag; };
+[[noinline]] global struct Cell make_cell(u32 value) {
+    visits += 1u32;
+    return (struct Cell){ .value = value, .tag = value & 7u32 };
+}
+
+[[noinline]] global u32 run_cells(const u8 *code, struct Cell *top) {
+    static const label table[4] = { run_cells::stop, run_cells::push, run_cells::add, run_cells::flip };
+    goto table[*code++ & 3u32];
+push: {
+        struct Cell made = make_cell(*code++);
+        made.tag = advance(made.tag);
+        *top++ = made;
+        goto table[*code++ & 3u32];
+    }
+add: {
+        struct Cell right = *--top;
+        struct Cell left = *--top;
+        struct Cell sum = { .value = left.value + right.value, .tag = 0u32 };
+        if (left.tag > right.tag) sum.tag = advance(left.tag);
+        else sum.tag = right.tag;
+        *top++ = sum;
+        goto table[*code++ & 3u32];
+    }
+flip: {
+        struct Cell cell = *--top;
+        if (*code++ & 1u32) cell.value ^= 0x55u32;
+        *top++ = cell;
+        goto table[*code++ & 3u32];
+    }
+stop:
+    return (top - 1)->value * 100u32 + (top - 1)->tag;
+}
+
+// This one lives through the dispatch.
+[[noinline]] global u32 last_cell(const u8 *code) {
+    static const label table[4] = { last_cell::stop, last_cell::set, last_cell::keep, last_cell::count };
+    struct Cell last = { .value = 3u32, .tag = 4u32 };
+    goto table[*code++ & 3u32];
+set:
+    last = make_cell(*code++);
+    goto table[*code++ & 3u32];
+keep:
+    last.tag = advance(last.tag);
+    goto table[*code++ & 3u32];
+count:
+    last.value += last.tag;
+    goto table[*code++ & 3u32];
+stop:
+    return last.value * 100u32 + last.tag;
+}
+
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -357,6 +411,13 @@ global u32 test_entry() {
     if (((u32)updated ^ (u32)(updated >> 32)) != 32u32) return 20u32;
     if (write_word(0, 7, 11) != 7u64 || visits != 1u32) return 21u32;
     if (chosen(order, 5, 7) != 15u32) return 22u32;
+    // 30 with tag 11 and 13 with tag 10 add up to 43 with tag 16.
+    struct Cell cells[4];
+    u8 script[8] = {1, 30, 1, 13, 2, 3, 1, 0};
+    visits = 0u32;
+    if (run_cells(script, cells) != (43u32 ^ 0x55u32) * 100u32 + 16u32 || visits != 5u32) return 23u32;
+    u8 changes[7] = {3, 2, 1, 9, 2, 3, 0};
+    if (last_cell(changes + 2) != 1506u32 || last_cell(changes + 5) != 704u32) return 24u32;
     return 0u32;
 }
 

@@ -3506,42 +3506,48 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         }
     }
     if (local_only) {
-        // A dispatch with calls can pay to save a promoted field even on
-        // paths that never touch it. A temporary initialized and used in
-        // one stretch between calls has no such cost. Recover it when a
-        // wide read after a narrower store would block store forwarding.
-        struct Temporary {
-            unsigned region{};
-            const Access* last_store{};
-            bool reload{};
-        };
-        std::vector<Temporary> temps(original_slots);
-        unsigned region = 0;
-        for (const auto& block : function.blocks) {
-            ++region;
-            for (const auto id : block.values) {
-                const auto& value = function.values[id.value];
-                if (value.kind == ValueKind::Call) ++region;
-                if (value.kind == ValueKind::LifetimeStart && value.slot) {
-                    auto& temp = temps[value.slot->value];
-                    temp.region = region;
-                    temp.last_store = nullptr;
-                }
-                const auto& access = accesses[id.value];
+        // A field that lives through the dispatch would join there with every
+        // other arm's, and its register would be saved on paths that never
+        // touch it. Take the records that each arm forms again. Their bytes
+        // are read only after a start of their lifetime or a whole store.
+        const auto count = function.blocks.size();
+        std::vector<std::vector<bool>> live(count, std::vector<bool>(original_slots));
+        const auto enter = [&](const ManagedBlock& block, std::vector<bool>& state) {
+            for (auto it = block.values.rbegin(); it != block.values.rend(); ++it) {
+                const auto& value = function.values[it->value];
+                if (value.kind == ValueKind::LifetimeStart && value.slot) state[value.slot->value] = false;
+                const auto& access = accesses[it->value];
                 if (!access) continue;
                 const auto slot = access->slot.value;
-                auto& temp = temps[slot];
-                if (temp.region != region) eligible[slot] = false;
-                if (access->store) {
-                    temp.last_store = &*access;
-                } else if (temp.last_store && access->offset == temp.last_store->offset &&
-                           access->bytes > temp.last_store->bytes) {
-                    temp.reload = true;
-                }
+                const auto size = module.record(*module.type(function.slots[slot].type).record).size;
+                if (!access->store) state[slot] = true;
+                else if (!access->offset && access->bytes == size) state[slot] = false;
             }
+        };
+        std::vector<std::uint32_t> work;
+        std::vector<bool> pending(count, true);
+        for (std::uint32_t id = 0; id < count; ++id) work.push_back(id);
+        while (!work.empty()) {
+            const auto id = work.back();
+            work.pop_back();
+            pending[id] = false;
+            const auto& block = function.blocks[id];
+            std::vector<bool> state(original_slots);
+            for (const auto next : block.terminator.successors)
+                for (std::size_t slot = 0; slot < original_slots; ++slot)
+                    if (live[next.value][slot]) state[slot] = true;
+            enter(block, state);
+            if (state == live[id]) continue;
+            live[id] = std::move(state);
+            for (const auto pred : block.predecessors)
+                if (!pending[pred.value]) {
+                    pending[pred.value] = true;
+                    work.push_back(pred.value);
+                }
         }
-        for (std::size_t i = 0; i < original_slots; ++i)
-            if (!temps[i].reload) eligible[i] = false;
+        for (const auto& label : function.labels)
+            for (std::size_t slot = 0; slot < original_slots; ++slot)
+                if (live[label.block.value][slot]) eligible[slot] = false;
     }
     for (std::size_t index = 0; index < original_slots; ++index) {
         eligible[index] = eligible[index] && used[index];

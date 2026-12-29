@@ -169,8 +169,15 @@ if(TEST_ARCH STREQUAL "x86_64")
     function_body(temporary write_word body -O2 -target x86_64-unknown-linux-gnu
                   -mabi=sysv_abi -fcheck-machine-writes)
     if(body MATCHES "[(]%r[bs]p[)]")
-        message(FATAL_ERROR "handler-local union went through the frame\\n${body}")
+        message(FATAL_ERROR "handler-local union went through the frame\n${body}")
     endif()
+    foreach(level O2 Os)
+        function_body(cells_${level} run_cells body -${level} -target x86_64-unknown-linux-gnu
+                      -mabi=sysv_abi -fcheck-machine-writes)
+        if(body MATCHES "[(]%r[bs]p[)]")
+            message(FATAL_ERROR "handler-local records went through the frame at -${level}\n${body}")
+        endif()
+    endforeach()
 
     # The cursor update and its phi can share a register across the call.
     function_body(cursor scan body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
