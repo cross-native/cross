@@ -813,8 +813,9 @@ struct FunctionPlan {
     // block, by block ID.
     std::vector<std::vector<machine::FrameEffect>> component_entry_saves;
     SourceLocation function_location;
-    bool frame_pointer_active{};
-    std::string_view local_frame_base;
+    // The register that addresses the locals. In a realigned frame that is
+    // $sp, where $fp may only anchor the incoming frame.
+    std::uint32_t local_frame_base{29};
     bool saves_fp{};
     bool saves_ra{};
     bool has_call{};

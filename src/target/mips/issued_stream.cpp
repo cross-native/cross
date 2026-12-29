@@ -1131,7 +1131,7 @@ void FunctionPlanner::prepare_variable_locations(const machine::Function& functi
         return;
     // Homes are given from the CFA where it is exact, and otherwise from
     // the frame register, which a shrink-wrapped frame moves.
-    const unsigned base = plan_.frame_pointer_active ? 30 : 29;
+    const auto base = plan_.local_frame_base;
     std::vector<std::optional<native::DebugLocation>> homes(function.virtual_registers.size());
     native::VariableLocations::Target target;
     target.spill_location = [&function, base](machine::StackSlotId id) -> std::optional<native::DebugLocation> {
@@ -2454,7 +2454,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
 // also hold around a shrink-wrapped frame.
 void FunctionPlanner::describe_homes(const machine::Function& function) {
     if (!debug_->variables() || hir_.function(function.source).naked) return;
-    const unsigned base = plan_.frame_pointer_active ? 30 : 29;
+    const auto base = plan_.local_frame_base;
     // A realigned $fp has no fixed distance from the CFA.
     if (plan_.cfi && !plan_.realignment) debug_->frame_base(base, plan_.frame_size);
     else if (function.frame.prologue_block) return;

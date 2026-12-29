@@ -575,12 +575,7 @@ bool FunctionPlanner::prepare_function(machine::Function& function) {
     }
     plan_.stack_usage = {plan_.frame_size, has_dynamic_stack(function)};
     plan_.function_location = function.location;
-    plan_.frame_pointer_active = function.frame.has_frame_pointer;
-    plan_.local_frame_base = "sp";
-    if (function.frame.program) {
-        const auto& addresses = *function.frame.program->addresses;
-        plan_.local_frame_base = gpr_name({addresses.local.base.id});
-    }
+    plan_.local_frame_base = function.frame.program ? function.frame.program->addresses->local.base.id : 29U;
     return true;
 }
 

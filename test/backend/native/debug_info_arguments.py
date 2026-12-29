@@ -62,6 +62,25 @@ def check_halves(unit):
     assert writes and places, (code, info)
 
 
+def check_realigned(unit):
+    """A spill in a frame that realigns $sp is found from $sp; $fp keeps the incoming frame."""
+    code = Path(output) / "realigned.x"
+    code.write_text("""[[abi("o32"), noinline]]
+global u64 realigned(in u64 a, in u64 b, in u64 c) {
+    u64 keep = a ^ c;
+    u64 first = a / b;
+    u64 second = c / (first | 1);
+    return keep + second;
+}
+""")
+    fixed = [f"-ffixed-s{n}" for n in range(8)]
+    subprocess.run([cc, "-target", "mips-unknown-linux-gnu", "-O2", "-g", *fixed, "-c", code, "-o", unit], check=True, timeout=60)
+    text = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", "--disassemble-symbols=realigned", unit], text=True)
+    info = subprocess.check_output([dump, "--debug-info", "--name=keep", unit], text=True)
+    assert re.search(r"and\s+\$sp, \$sp", text) and re.search(r"move\s+\$fp, \$sp", text), text
+    assert re.search(r"DW_OP_breg29 [^,]*, DW_OP_piece 0x4, DW_OP_breg29 ", info) and "breg30" not in info, (text, info)
+
+
 for target, abi in targets:
     unit = Path(output) / (target + ".o")
     subprocess.run([cc, "-target", target, "-mabi=" + abi, "-O0", "-g", "-c", source, "-o", unit], check=True, timeout=60)
@@ -101,6 +120,8 @@ for target, abi in targets:
                 assert not re.search(r"DW_OP_fbreg [+]?[0-9]", die), (target, die)
     if abi == "aapcs_vfp":
         check_halves(unit)
+    if arch == "mips":
+        check_realigned(Path(output) / "realigned.o")
     info = subprocess.check_output([dump, "--debug-info", "--name=steps", "-c", unit], text=True)
     spans = {}
     for die in info.split("DW_TAG_variable")[1:]:

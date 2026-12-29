@@ -629,7 +629,7 @@ bool FunctionPlanner::direct_return() const { return plan_.frame_size == 0 || !p
 
 std::string_view FunctionPlanner::frame_base() const {
     require_frame();
-    return plan_.local_frame_base;
+    return gpr_name({plan_.local_frame_base});
 }
 
 // Records the first home slot of each virtual register (spill_slot);
