@@ -2965,6 +2965,14 @@ struct Prices {
                 r.lane_op == LaneOp::SaturateSignedToUnsigned)) arithmetic += 3;
             if (r.kind == RecipeKind::Bits)
                 arithmetic += scalar_bit_cost(map.get(r.source), r.from, map.m, target);
+            // Both alternatives pay for divider occupancy. The ordinary
+            // binary charge below already accounts for the first slot.
+            if (r.kind == RecipeKind::Binary && r.operation == O::Divide) {
+                if (const auto fp = target.target().cost_model.floating_instructions) {
+                    const auto divide = fp(target, map.real_width(r.source)).divide;
+                    arithmetic += std::max(1U, target.instruction_cost(divide).issue) - 1;
+                }
+            }
             arithmetic += r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
                           r.kind == RecipeKind::Quotient ||
                           r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||

@@ -484,8 +484,8 @@ abi "aapcs64" {
 # cycles, from the documents and measurements named at each group. A shared
 # mnemonic takes the cost of the 64-bit integer form or of double precision,
 # and a range its upper end. A group lists what differs from the Neoverse N1
-# or from another group of its processors. Memory instructions keep the
-# defaults.
+# or from another group of its processors. Round reciprocal throughput
+# up to a whole cycle. Use the unflushed floating-point latencies.
 
 # Arm Neoverse N1 Software Optimization Guide, issue 5.0, section 3.
 cpu "cost-neoverse-n1" {
@@ -544,29 +544,204 @@ cpu "cost-neoverse-n1" {
     instruction "umsubl" { latency = 2; }
     instruction "sdiv" { latency = 20; }
     instruction "udiv" { latency = 20; }
-    instruction "fdiv" { latency = 15; }
-    instruction "fsqrt" { latency = 17; }
+    instruction "fadd" { latency = 2; }
+    instruction "fsub" { latency = 2; }
+    instruction "fmin" { latency = 2; }
+    instruction "fmax" { latency = 2; }
+    instruction "fminnm" { latency = 2; }
+    instruction "fmaxnm" { latency = 2; }
     instruction "fmul" { latency = 3; }
+    instruction "fnmul" { latency = 3; }
+    instruction "fmulx" { latency = 3; }
     instruction "fmadd" { latency = 4; }
     instruction "fmsub" { latency = 4; }
     instruction "fnmadd" { latency = 4; }
     instruction "fnmsub" { latency = 4; }
-    instruction "fadd" { latency = 2; }
-    instruction "fsub" { latency = 2; }
+    instruction "fmadd/acc" { latency = 2; }
     instruction "fabs" { latency = 2; }
     instruction "fneg" { latency = 2; }
+    instruction "fmov" { latency = 2; }
+    instruction "fmov/in" { latency = 3; }
+    instruction "fmov/out" { latency = 2; }
+    instruction "fcsel" { latency = 2; }
     instruction "fcmp" { latency = 2; }
     instruction "fcmpe" { latency = 2; }
     instruction "fccmp" { latency = 2; }
     instruction "fccmpe" { latency = 2; }
+    instruction "frintn" { latency = 3; }
+    instruction "frinta" { latency = 3; }
+    instruction "frintz" { latency = 3; }
+    instruction "frintp" { latency = 3; }
+    instruction "frintm" { latency = 3; }
+    instruction "frinti" { latency = 3; }
+    instruction "frintx" { latency = 3; }
     instruction "fcvt" { latency = 3; }
-    instruction "fcvtzs" { latency = 4; }
-    instruction "fcvtzu" { latency = 4; }
     instruction "scvtf" { latency = 6; }
     instruction "ucvtf" { latency = 6; }
+    instruction "fcvtzs" { latency = 4; }
+    instruction "fcvtzu" { latency = 4; }
+    instruction "fcvtas" { latency = 4; }
+    instruction "fcvtau" { latency = 4; }
+    instruction "fcvtms" { latency = 4; }
+    instruction "fcvtmu" { latency = 4; }
+    instruction "fcvtps" { latency = 4; }
+    instruction "fcvtpu" { latency = 4; }
+    instruction "fcvtns" { latency = 4; }
+    instruction "fcvtnu" { latency = 4; }
+    instruction "fdiv" { latency = 15; issue = 7; }
+    instruction "fdiv/s" { latency = 10; issue = 3; }
+    instruction "fsqrt" { latency = 17; issue = 8; }
+    instruction "fsqrt/s" { latency = 10; issue = 3; }
+    instruction "fdiv/2s" { latency = 10; issue = 5; }
+    instruction "fdiv/4s" { latency = 10; issue = 9; }
+    instruction "fdiv/2d" { latency = 15; issue = 14; }
+    instruction "add/v" { latency = 2; }
+    instruction "sub/v" { latency = 2; }
+    instruction "neg/v" { latency = 2; }
+    instruction "urhadd" { latency = 2; }
+    instruction "and/v" { latency = 2; }
+    instruction "bic/v" { latency = 2; }
+    instruction "eor/v" { latency = 2; }
+    instruction "orr/v" { latency = 2; }
+    instruction "orn/v" { latency = 2; }
+    instruction "not" { latency = 2; }
+    instruction "mov/v" { latency = 2; }
+    instruction "bsl" { latency = 2; }
+    instruction "bit" { latency = 2; }
+    instruction "bif" { latency = 2; }
+    instruction "cmeq" { latency = 2; }
+    instruction "cmge" { latency = 2; }
+    instruction "cmgt" { latency = 2; }
+    instruction "cmhi" { latency = 2; }
+    instruction "cmhs" { latency = 2; }
+    instruction "cmle" { latency = 2; }
+    instruction "cmlt" { latency = 2; }
+    instruction "cmtst" { latency = 2; }
+    instruction "clz/v" { latency = 2; }
+    instruction "cnt" { latency = 2; }
+    instruction "cls" { latency = 2; }
+    instruction "abs" { latency = 2; }
+    instruction "sqadd" { latency = 2; }
+    instruction "uqadd" { latency = 2; }
+    instruction "sqsub" { latency = 2; }
+    instruction "uqsub" { latency = 2; }
+    instruction "sabd" { latency = 2; }
+    instruction "uabd" { latency = 2; }
+    instruction "smax" { latency = 2; }
+    instruction "smin" { latency = 2; }
+    instruction "umax" { latency = 2; }
+    instruction "umin" { latency = 2; }
+    instruction "smaxp" { latency = 2; }
+    instruction "sminp" { latency = 2; }
+    instruction "umaxp" { latency = 2; }
+    instruction "uminp" { latency = 2; }
+    instruction "saddlp" { latency = 2; }
+    instruction "uaddlp" { latency = 2; }
+    instruction "addp" { latency = 2; }
+    instruction "sadalp" { latency = 4; }
+    instruction "uadalp" { latency = 4; }
+    instruction "uadalp/acc" { latency = 1; }
+    instruction "addv" { latency = 6; issue = 2; }
+    instruction "sminv" { latency = 6; issue = 2; }
+    instruction "smaxv" { latency = 6; issue = 2; }
+    instruction "uminv" { latency = 6; issue = 2; }
+    instruction "umaxv" { latency = 6; issue = 2; }
+    instruction "reduce/4" { latency = 3; }
+    instruction "reduce/8" { latency = 5; }
+    instruction "mul/d" { latency = 4; }
+    instruction "sqdmulh/d" { latency = 4; }
+    instruction "sqrdmulh/d" { latency = 4; }
+    instruction "mla/d" { latency = 4; }
+    instruction "mls/d" { latency = 4; }
+    instruction "mul/q" { latency = 5; issue = 2; }
+    instruction "sqdmulh" { latency = 5; issue = 2; }
+    instruction "sqrdmulh" { latency = 5; issue = 2; }
+    instruction "mla" { latency = 5; issue = 2; }
+    instruction "mls" { latency = 5; issue = 2; }
+    instruction "smull/v" { latency = 4; }
+    instruction "umull/v" { latency = 4; }
+    instruction "smull2" { latency = 4; }
+    instruction "umull2" { latency = 4; }
+    instruction "smlal" { latency = 4; }
+    instruction "umlal" { latency = 4; }
+    instruction "smlsl" { latency = 4; }
+    instruction "umlsl" { latency = 4; }
+    instruction "smlal2" { latency = 4; }
+    instruction "umlal2" { latency = 4; }
+    instruction "smlsl2" { latency = 4; }
+    instruction "umlsl2" { latency = 4; }
+    instruction "sqdmull" { latency = 4; }
+    instruction "sqdmull2" { latency = 4; }
+    instruction "smlal/acc" { latency = 1; }
+    instruction "mla/acc" { latency = 2; }
+    instruction "shl" { latency = 2; }
+    instruction "sshr" { latency = 2; }
+    instruction "ushr" { latency = 2; }
+    instruction "shrn" { latency = 2; }
+    instruction "shrn2" { latency = 2; }
+    instruction "uxtl" { latency = 2; }
+    instruction "uxtl2" { latency = 2; }
+    instruction "sxtl" { latency = 2; }
+    instruction "sxtl2" { latency = 2; }
+    instruction "rshrn" { latency = 4; }
+    instruction "rshrn2" { latency = 4; }
+    instruction "sshl/d" { latency = 2; }
+    instruction "ushl/d" { latency = 2; }
+    instruction "sshl" { latency = 2; }
+    instruction "ushl" { latency = 2; }
+    instruction "sqxtn" { latency = 4; }
+    instruction "sqxtn2" { latency = 4; }
+    instruction "sqxtun" { latency = 4; }
+    instruction "sqxtun2" { latency = 4; }
+    instruction "uqxtn" { latency = 4; }
+    instruction "uqxtn2" { latency = 4; }
+    instruction "xtn" { latency = 2; }
+    instruction "xtn2" { latency = 2; }
+    instruction "rev16/v" { latency = 2; }
+    instruction "rev32/v" { latency = 2; }
+    instruction "rev64" { latency = 2; }
+    instruction "rbit/v" { latency = 2; }
+    instruction "ext" { latency = 2; }
+    instruction "zip1" { latency = 2; }
+    instruction "zip2" { latency = 2; }
+    instruction "uzp1" { latency = 2; }
+    instruction "uzp2" { latency = 2; }
+    instruction "trn1" { latency = 2; }
+    instruction "trn2" { latency = 2; }
     instruction "movi" { latency = 2; }
     instruction "dup" { latency = 3; }
+    instruction "dup/lane" { latency = 2; }
+    instruction "ins" { latency = 2; }
+    instruction "ins/gpr" { latency = 5; }
     instruction "umov" { latency = 2; }
+    instruction "tbl" { latency = 2; }
+    instruction "tbx" { latency = 2; }
+    instruction "tbl/q" { latency = 2; }
+    instruction "fmla" { latency = 4; }
+    instruction "fmls" { latency = 4; }
+    instruction "fmla/d" { latency = 4; }
+    instruction "fmls/d" { latency = 4; }
+    instruction "fmla/acc" { latency = 2; }
+    instruction "fcmeq" { latency = 2; }
+    instruction "fcmge" { latency = 2; }
+    instruction "fcmgt" { latency = 2; }
+    instruction "fcmle" { latency = 2; }
+    instruction "fcmlt" { latency = 2; }
+    instruction "faddp/d" { latency = 2; }
+    instruction "faddp" { latency = 2; }
+    instruction "fcvtl" { latency = 3; }
+    instruction "fcvtl2" { latency = 3; }
+    instruction "fcvtn" { latency = 3; }
+    instruction "fcvtn2" { latency = 3; }
+    instruction "scvtf/v" { latency = 3; }
+    instruction "ucvtf/v" { latency = 3; }
+    instruction "fcvtzs/v" { latency = 3; }
+    instruction "fcvtzu/v" { latency = 3; }
+    instruction "scvtf/4s" { latency = 4; issue = 2; }
+    instruction "ucvtf/4s" { latency = 4; issue = 2; }
+    instruction "fcvtzs/4s" { latency = 4; issue = 2; }
+    instruction "fcvtzu/4s" { latency = 4; issue = 2; }
+    instruction "frint/4s" { latency = 4; issue = 2; }
 }
 
 # Arm Cortex-A77 Software Optimization Guide, issue 4.0, section 3.
@@ -578,11 +753,40 @@ cpu "cost-cortex-a77" {
     instruction "msub" { latency = 2; }
     instruction "umulh" { latency = 3; }
     instruction "smulh" { latency = 3; }
-    instruction "fsqrt" { latency = 17; }
-    instruction "fcvtzs" { latency = 4; }
-    instruction "fcvtzu" { latency = 4; }
+    instruction "frintn" { latency = 3; }
+    instruction "frinta" { latency = 3; }
+    instruction "frintz" { latency = 3; }
+    instruction "frintp" { latency = 3; }
+    instruction "frintm" { latency = 3; }
+    instruction "frinti" { latency = 3; }
+    instruction "frintx" { latency = 3; }
     instruction "scvtf" { latency = 6; }
     instruction "ucvtf" { latency = 6; }
+    instruction "fcvtzs" { latency = 4; }
+    instruction "fcvtzu" { latency = 4; }
+    instruction "fcvtas" { latency = 4; }
+    instruction "fcvtau" { latency = 4; }
+    instruction "fcvtms" { latency = 4; }
+    instruction "fcvtmu" { latency = 4; }
+    instruction "fcvtps" { latency = 4; }
+    instruction "fcvtpu" { latency = 4; }
+    instruction "fcvtns" { latency = 4; }
+    instruction "fcvtnu" { latency = 4; }
+    instruction "fsqrt" { latency = 17; issue = 8; }
+    instruction "fsqrt/s" { latency = 10; issue = 3; }
+    instruction "addv" { latency = 6; issue = 2; }
+    instruction "sminv" { latency = 6; issue = 2; }
+    instruction "smaxv" { latency = 6; issue = 2; }
+    instruction "uminv" { latency = 6; issue = 2; }
+    instruction "umaxv" { latency = 6; issue = 2; }
+    instruction "reduce/4" { latency = 3; }
+    instruction "reduce/8" { latency = 5; }
+    instruction "mul/q" { latency = 5; issue = 2; }
+    instruction "sqdmulh" { latency = 5; issue = 2; }
+    instruction "sqrdmulh" { latency = 5; issue = 2; }
+    instruction "mla" { latency = 5; issue = 2; }
+    instruction "mls" { latency = 5; issue = 2; }
+    instruction "mla/acc" { latency = 2; }
 }
 
 # Arm Cortex-A78C Software Optimization Guide, issue 4.0, section 3. The
@@ -596,18 +800,47 @@ cpu "cost-cortex-a78" {
     instruction "msub" { latency = 2; }
     instruction "umulh" { latency = 3; }
     instruction "smulh" { latency = 3; }
-    instruction "fsqrt" { latency = 16; }
-    instruction "fcvtzs" { latency = 3; }
-    instruction "fcvtzu" { latency = 3; }
+    instruction "frintn" { latency = 2; }
+    instruction "frinta" { latency = 2; }
+    instruction "frintz" { latency = 2; }
+    instruction "frintp" { latency = 2; }
+    instruction "frintm" { latency = 2; }
+    instruction "frinti" { latency = 2; }
+    instruction "frintx" { latency = 2; }
     instruction "scvtf" { latency = 3; }
     instruction "ucvtf" { latency = 3; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "fcvtas" { latency = 3; }
+    instruction "fcvtau" { latency = 3; }
+    instruction "fcvtms" { latency = 3; }
+    instruction "fcvtmu" { latency = 3; }
+    instruction "fcvtps" { latency = 3; }
+    instruction "fcvtpu" { latency = 3; }
+    instruction "fcvtns" { latency = 3; }
+    instruction "fcvtnu" { latency = 3; }
+    instruction "fsqrt" { latency = 16; issue = 8; }
+    instruction "fsqrt/s" { latency = 9; issue = 2; }
+    instruction "addv" { latency = 4; issue = 2; }
+    instruction "sminv" { latency = 4; issue = 2; }
+    instruction "smaxv" { latency = 4; issue = 2; }
+    instruction "uminv" { latency = 4; issue = 2; }
+    instruction "umaxv" { latency = 4; issue = 2; }
+    instruction "reduce/4" { latency = 2; }
+    instruction "reduce/8" { latency = 4; }
+    instruction "mul/q" { latency = 4; }
+    instruction "sqdmulh" { latency = 4; }
+    instruction "sqrdmulh" { latency = 4; }
+    instruction "mla" { latency = 4; }
+    instruction "mls" { latency = 4; }
+    instruction "mla/acc" { latency = 1; }
 }
 
-# Integer cycles from Arm UAN 0015B, sections 3.5 and 3.7, also for the
-# Cortex-A72, whose guide lists the same, and the Cortex-A73. Floating point
-# keeps the Neoverse N1's cycles: with the A57's own, ordered sums stay
-# scalar and run slower.
-cpu "cost-cortex-a57" {
+# Arm Cortex-A57 Software Optimization Guide, UAN 0015B, section 3.
+# Single-table TBL issue measured on Cortex-A57.
+# The architecture default combines A57 integer and N1 floating-point
+# and SIMD costs. A named tune supplies its own overrides.
+cpu "cost-armv8" {
     architecture = "aarch64";
     inherits = "cost-neoverse-n1";
     instruction "bfi" { latency = 2; }
@@ -638,6 +871,196 @@ cpu "cost-cortex-a57" {
     instruction "sbfx" { latency = 1; }
 }
 
+cpu "cost-cortex-a57" {
+    architecture = "aarch64";
+    inherits = "cost-armv8";
+    instruction "fadd" { latency = 5; }
+    instruction "fsub" { latency = 5; }
+    instruction "fmin" { latency = 5; }
+    instruction "fmax" { latency = 5; }
+    instruction "fminnm" { latency = 5; }
+    instruction "fmaxnm" { latency = 5; }
+    instruction "fmul" { latency = 6; }
+    instruction "fnmul" { latency = 6; }
+    instruction "fmulx" { latency = 6; }
+    instruction "fmadd" { latency = 10; }
+    instruction "fmsub" { latency = 10; }
+    instruction "fnmadd" { latency = 10; }
+    instruction "fnmsub" { latency = 10; }
+    instruction "fmadd/acc" { latency = 4; }
+    instruction "fabs" { latency = 3; }
+    instruction "fneg" { latency = 3; }
+    instruction "fmov" { latency = 3; }
+    instruction "fmov/in" { latency = 5; }
+    instruction "fmov/out" { latency = 5; }
+    instruction "fcsel" { latency = 3; }
+    instruction "fcmp" { latency = 3; }
+    instruction "fcmpe" { latency = 3; }
+    instruction "fccmp" { latency = 3; }
+    instruction "fccmpe" { latency = 3; }
+    instruction "frintn" { latency = 5; }
+    instruction "frinta" { latency = 5; }
+    instruction "frintz" { latency = 5; }
+    instruction "frintp" { latency = 5; }
+    instruction "frintm" { latency = 5; }
+    instruction "frinti" { latency = 5; }
+    instruction "frintx" { latency = 5; }
+    instruction "fcvt" { latency = 5; }
+    instruction "scvtf" { latency = 10; }
+    instruction "ucvtf" { latency = 10; }
+    instruction "fcvtzs" { latency = 10; }
+    instruction "fcvtzu" { latency = 10; }
+    instruction "fcvtas" { latency = 10; }
+    instruction "fcvtau" { latency = 10; }
+    instruction "fcvtms" { latency = 10; }
+    instruction "fcvtmu" { latency = 10; }
+    instruction "fcvtps" { latency = 10; }
+    instruction "fcvtpu" { latency = 10; }
+    instruction "fcvtns" { latency = 10; }
+    instruction "fcvtnu" { latency = 10; }
+    instruction "fdiv" { latency = 32; issue = 30; }
+    instruction "fdiv/s" { latency = 17; issue = 8; }
+    instruction "fsqrt" { latency = 32; issue = 30; }
+    instruction "fsqrt/s" { latency = 17; issue = 8; }
+    instruction "fdiv/2s" { latency = 17; issue = 15; }
+    instruction "fdiv/4s" { latency = 34; issue = 30; }
+    instruction "fdiv/2d" { latency = 64; issue = 60; }
+    instruction "add/v" { latency = 3; }
+    instruction "sub/v" { latency = 3; }
+    instruction "neg/v" { latency = 3; }
+    instruction "urhadd" { latency = 3; }
+    instruction "and/v" { latency = 3; }
+    instruction "bic/v" { latency = 3; }
+    instruction "eor/v" { latency = 3; }
+    instruction "orr/v" { latency = 3; }
+    instruction "orn/v" { latency = 3; }
+    instruction "not" { latency = 3; }
+    instruction "mov/v" { latency = 3; }
+    instruction "bsl" { latency = 3; }
+    instruction "bit" { latency = 3; }
+    instruction "bif" { latency = 3; }
+    instruction "cmeq" { latency = 3; }
+    instruction "cmge" { latency = 3; }
+    instruction "cmgt" { latency = 3; }
+    instruction "cmhi" { latency = 3; }
+    instruction "cmhs" { latency = 3; }
+    instruction "cmle" { latency = 3; }
+    instruction "cmlt" { latency = 3; }
+    instruction "cmtst" { latency = 3; }
+    instruction "clz/v" { latency = 3; }
+    instruction "cnt" { latency = 3; }
+    instruction "cls" { latency = 3; }
+    instruction "abs" { latency = 3; }
+    instruction "sqadd" { latency = 3; }
+    instruction "uqadd" { latency = 3; }
+    instruction "sqsub" { latency = 3; }
+    instruction "uqsub" { latency = 3; }
+    instruction "sabd" { latency = 3; }
+    instruction "uabd" { latency = 3; }
+    instruction "smax" { latency = 3; }
+    instruction "smin" { latency = 3; }
+    instruction "umax" { latency = 3; }
+    instruction "umin" { latency = 3; }
+    instruction "smaxp" { latency = 3; }
+    instruction "sminp" { latency = 3; }
+    instruction "umaxp" { latency = 3; }
+    instruction "uminp" { latency = 3; }
+    instruction "saddlp" { latency = 3; }
+    instruction "uaddlp" { latency = 3; }
+    instruction "addp" { latency = 3; }
+    instruction "addv" { latency = 8; issue = 2; }
+    instruction "sminv" { latency = 8; issue = 2; }
+    instruction "smaxv" { latency = 8; issue = 2; }
+    instruction "uminv" { latency = 8; issue = 2; }
+    instruction "umaxv" { latency = 8; issue = 2; }
+    instruction "reduce/4" { latency = 4; }
+    instruction "reduce/8" { latency = 7; }
+    instruction "mul/d" { latency = 5; }
+    instruction "sqdmulh/d" { latency = 5; }
+    instruction "sqrdmulh/d" { latency = 5; }
+    instruction "mla/d" { latency = 5; }
+    instruction "mls/d" { latency = 5; }
+    instruction "mul/q" { latency = 6; issue = 2; }
+    instruction "sqdmulh" { latency = 6; issue = 2; }
+    instruction "sqrdmulh" { latency = 6; issue = 2; }
+    instruction "mla" { latency = 6; issue = 2; }
+    instruction "mls" { latency = 6; issue = 2; }
+    instruction "smull/v" { latency = 5; }
+    instruction "umull/v" { latency = 5; }
+    instruction "smull2" { latency = 5; }
+    instruction "umull2" { latency = 5; }
+    instruction "smlal" { latency = 5; }
+    instruction "umlal" { latency = 5; }
+    instruction "smlsl" { latency = 5; }
+    instruction "umlsl" { latency = 5; }
+    instruction "smlal2" { latency = 5; }
+    instruction "umlal2" { latency = 5; }
+    instruction "smlsl2" { latency = 5; }
+    instruction "umlsl2" { latency = 5; }
+    instruction "sqdmull" { latency = 5; }
+    instruction "sqdmull2" { latency = 5; }
+    instruction "shl" { latency = 3; }
+    instruction "sshr" { latency = 3; }
+    instruction "ushr" { latency = 3; }
+    instruction "shrn" { latency = 3; }
+    instruction "shrn2" { latency = 3; }
+    instruction "uxtl" { latency = 3; }
+    instruction "uxtl2" { latency = 3; }
+    instruction "sxtl" { latency = 3; }
+    instruction "sxtl2" { latency = 3; }
+    instruction "sshl/d" { latency = 3; }
+    instruction "ushl/d" { latency = 3; }
+    instruction "sshl" { latency = 4; issue = 2; }
+    instruction "ushl" { latency = 4; issue = 2; }
+    instruction "xtn" { latency = 3; }
+    instruction "xtn2" { latency = 3; }
+    instruction "rev16/v" { latency = 3; }
+    instruction "rev32/v" { latency = 3; }
+    instruction "rev64" { latency = 3; }
+    instruction "rbit/v" { latency = 3; }
+    instruction "ext" { latency = 3; }
+    instruction "zip1" { latency = 3; }
+    instruction "zip2" { latency = 3; }
+    instruction "uzp1" { latency = 3; }
+    instruction "uzp2" { latency = 3; }
+    instruction "trn1" { latency = 3; }
+    instruction "trn2" { latency = 3; }
+    instruction "movi" { latency = 3; }
+    instruction "dup" { latency = 8; }
+    instruction "dup/lane" { latency = 3; }
+    instruction "ins" { latency = 3; }
+    instruction "ins/gpr" { latency = 8; }
+    instruction "umov" { latency = 6; }
+    instruction "tbl" { latency = 3; }
+    instruction "tbx" { latency = 3; }
+    instruction "tbl/q" { latency = 6; issue = 2; }
+    instruction "fmla" { latency = 10; }
+    instruction "fmls" { latency = 10; }
+    instruction "fmla/d" { latency = 9; }
+    instruction "fmls/d" { latency = 9; }
+    instruction "fmla/acc" { latency = 4; }
+    instruction "fcmeq" { latency = 5; }
+    instruction "fcmge" { latency = 5; }
+    instruction "fcmgt" { latency = 5; }
+    instruction "fcmle" { latency = 5; }
+    instruction "fcmlt" { latency = 5; }
+    instruction "faddp/d" { latency = 5; }
+    instruction "faddp" { latency = 8; issue = 2; }
+    instruction "fcvtl" { latency = 8; issue = 2; }
+    instruction "fcvtl2" { latency = 8; issue = 2; }
+    instruction "fcvtn" { latency = 8; issue = 2; }
+    instruction "fcvtn2" { latency = 8; issue = 2; }
+    instruction "scvtf/v" { latency = 5; }
+    instruction "ucvtf/v" { latency = 5; }
+    instruction "fcvtzs/v" { latency = 5; }
+    instruction "fcvtzu/v" { latency = 5; }
+    instruction "scvtf/4s" { latency = 5; }
+    instruction "ucvtf/4s" { latency = 5; }
+    instruction "fcvtzs/4s" { latency = 5; }
+    instruction "fcvtzu/4s" { latency = 5; }
+    instruction "frint/4s" { latency = 5; }
+}
+
 # Arm Cortex-A75 Software Optimization Guide, issue 3.0, section 3.
 cpu "cost-cortex-a75" {
     architecture = "aarch64";
@@ -656,24 +1079,193 @@ cpu "cost-cortex-a75" {
     instruction "umaddl" { latency = 3; }
     instruction "smsubl" { latency = 3; }
     instruction "umsubl" { latency = 3; }
-    instruction "fsqrt" { latency = 18; }
+    instruction "sdiv" { latency = 20; }
+    instruction "udiv" { latency = 20; }
+    instruction "fadd" { latency = 3; }
+    instruction "fsub" { latency = 3; }
+    instruction "fmin" { latency = 3; }
+    instruction "fmax" { latency = 3; }
+    instruction "fminnm" { latency = 3; }
+    instruction "fmaxnm" { latency = 3; }
+    instruction "fmul" { latency = 3; }
+    instruction "fnmul" { latency = 3; }
+    instruction "fmulx" { latency = 3; }
     instruction "fmadd" { latency = 5; }
     instruction "fmsub" { latency = 5; }
     instruction "fnmadd" { latency = 5; }
     instruction "fnmsub" { latency = 5; }
-    instruction "fadd" { latency = 3; }
-    instruction "fsub" { latency = 3; }
+    instruction "fmadd/acc" { latency = 3; }
+    instruction "fabs" { latency = 2; }
+    instruction "fneg" { latency = 2; }
+    instruction "fmov" { latency = 3; }
+    instruction "fmov/in" { latency = 4; }
+    instruction "fmov/out" { latency = 4; }
+    instruction "fcsel" { latency = 2; }
     instruction "fcmp" { latency = 3; }
     instruction "fcmpe" { latency = 3; }
     instruction "fccmp" { latency = 3; }
     instruction "fccmpe" { latency = 3; }
+    instruction "frintn" { latency = 3; }
+    instruction "frinta" { latency = 3; }
+    instruction "frintz" { latency = 3; }
+    instruction "frintp" { latency = 3; }
+    instruction "frintm" { latency = 3; }
+    instruction "frinti" { latency = 3; }
+    instruction "frintx" { latency = 3; }
+    instruction "fcvt" { latency = 3; }
+    instruction "scvtf" { latency = 6; }
+    instruction "ucvtf" { latency = 6; }
     instruction "fcvtzs" { latency = 5; }
     instruction "fcvtzu" { latency = 5; }
-    instruction "movi" { latency = 3; }
+    instruction "fcvtas" { latency = 5; }
+    instruction "fcvtau" { latency = 5; }
+    instruction "fcvtms" { latency = 5; }
+    instruction "fcvtmu" { latency = 5; }
+    instruction "fcvtps" { latency = 5; }
+    instruction "fcvtpu" { latency = 5; }
+    instruction "fcvtns" { latency = 5; }
+    instruction "fcvtnu" { latency = 5; }
+    instruction "fdiv" { latency = 15; issue = 15; }
+    instruction "fdiv/s" { latency = 10; issue = 5; }
+    instruction "fsqrt" { latency = 18; issue = 18; }
+    instruction "fsqrt/s" { latency = 11; issue = 6; }
+    instruction "fdiv/2s" { latency = 10; issue = 10; }
+    instruction "fdiv/4s" { latency = 20; issue = 20; }
+    instruction "fdiv/2d" { latency = 15; issue = 15; }
+    instruction "add/v" { latency = 3; }
+    instruction "sub/v" { latency = 3; }
+    instruction "neg/v" { latency = 3; }
+    instruction "urhadd" { latency = 3; }
+    instruction "and/v" { latency = 3; }
+    instruction "bic/v" { latency = 3; }
+    instruction "eor/v" { latency = 3; }
+    instruction "orr/v" { latency = 3; }
+    instruction "orn/v" { latency = 3; }
+    instruction "not" { latency = 3; }
+    instruction "mov/v" { latency = 3; }
+    instruction "bsl" { latency = 3; }
+    instruction "bit" { latency = 3; }
+    instruction "bif" { latency = 3; }
+    instruction "cmeq" { latency = 3; }
+    instruction "cmge" { latency = 3; }
+    instruction "cmgt" { latency = 3; }
+    instruction "cmhi" { latency = 3; }
+    instruction "cmhs" { latency = 3; }
+    instruction "cmle" { latency = 3; }
+    instruction "cmlt" { latency = 3; }
+    instruction "cmtst" { latency = 3; }
+    instruction "clz/v" { latency = 3; }
+    instruction "cnt" { latency = 3; }
+    instruction "cls" { latency = 3; }
+    instruction "abs" { latency = 3; }
+    instruction "sqadd" { latency = 3; }
+    instruction "uqadd" { latency = 3; }
+    instruction "sqsub" { latency = 3; }
+    instruction "uqsub" { latency = 3; }
+    instruction "sabd" { latency = 3; }
+    instruction "uabd" { latency = 3; }
+    instruction "smax" { latency = 3; }
+    instruction "smin" { latency = 3; }
+    instruction "umax" { latency = 3; }
+    instruction "umin" { latency = 3; }
+    instruction "smaxp" { latency = 3; }
+    instruction "sminp" { latency = 3; }
+    instruction "umaxp" { latency = 3; }
+    instruction "uminp" { latency = 3; }
+    instruction "saddlp" { latency = 3; }
+    instruction "uaddlp" { latency = 3; }
+    instruction "addp" { latency = 3; }
+    instruction "addv" { latency = 6; issue = 2; }
+    instruction "sminv" { latency = 6; issue = 2; }
+    instruction "smaxv" { latency = 6; issue = 2; }
+    instruction "uminv" { latency = 6; issue = 2; }
+    instruction "umaxv" { latency = 6; issue = 2; }
+    instruction "reduce/4" { latency = 3; }
+    instruction "reduce/8" { latency = 6; }
+    instruction "mul/d" { latency = 4; }
+    instruction "sqdmulh/d" { latency = 4; }
+    instruction "sqrdmulh/d" { latency = 4; }
+    instruction "mla/d" { latency = 4; }
+    instruction "mls/d" { latency = 4; }
+    instruction "mul/q" { latency = 5; issue = 2; }
+    instruction "sqdmulh" { latency = 5; issue = 2; }
+    instruction "sqrdmulh" { latency = 5; issue = 2; }
+    instruction "mla" { latency = 5; issue = 2; }
+    instruction "mls" { latency = 5; issue = 2; }
+    instruction "smull/v" { latency = 4; }
+    instruction "umull/v" { latency = 4; }
+    instruction "smull2" { latency = 4; }
+    instruction "umull2" { latency = 4; }
+    instruction "smlal" { latency = 4; }
+    instruction "umlal" { latency = 4; }
+    instruction "smlsl" { latency = 4; }
+    instruction "umlsl" { latency = 4; }
+    instruction "smlal2" { latency = 4; }
+    instruction "umlal2" { latency = 4; }
+    instruction "smlsl2" { latency = 4; }
+    instruction "umlsl2" { latency = 4; }
+    instruction "sqdmull" { latency = 4; }
+    instruction "sqdmull2" { latency = 4; }
+    instruction "shl" { latency = 3; }
+    instruction "sshr" { latency = 3; }
+    instruction "ushr" { latency = 3; }
+    instruction "shrn" { latency = 3; }
+    instruction "shrn2" { latency = 3; }
+    instruction "uxtl" { latency = 3; }
+    instruction "uxtl2" { latency = 3; }
+    instruction "sxtl" { latency = 3; }
+    instruction "sxtl2" { latency = 3; }
+    instruction "sshl/d" { latency = 3; }
+    instruction "ushl/d" { latency = 3; }
+    instruction "sshl" { latency = 4; issue = 2; }
+    instruction "ushl" { latency = 4; issue = 2; }
+    instruction "xtn" { latency = 3; }
+    instruction "xtn2" { latency = 3; }
+    instruction "rev16/v" { latency = 2; }
+    instruction "rev32/v" { latency = 2; }
+    instruction "rev64" { latency = 2; }
+    instruction "rbit/v" { latency = 2; }
+    instruction "ext" { latency = 2; }
+    instruction "zip1" { latency = 2; }
+    instruction "zip2" { latency = 2; }
+    instruction "uzp1" { latency = 2; }
+    instruction "uzp2" { latency = 2; }
+    instruction "trn1" { latency = 2; }
+    instruction "trn2" { latency = 2; }
+    instruction "movi" { latency = 2; }
     instruction "dup" { latency = 8; }
+    instruction "dup/lane" { latency = 2; }
+    instruction "ins" { latency = 2; }
+    instruction "ins/gpr" { latency = 7; }
     instruction "umov" { latency = 4; }
-    instruction "sdiv" { latency = 20; }
-    instruction "udiv" { latency = 20; }
+    instruction "tbl" { latency = 3; }
+    instruction "tbx" { latency = 3; }
+    instruction "tbl/q" { latency = 6; issue = 2; }
+    instruction "fmla" { latency = 5; }
+    instruction "fmls" { latency = 5; }
+    instruction "fmla/d" { latency = 5; }
+    instruction "fmls/d" { latency = 5; }
+    instruction "fmla/acc" { latency = 3; }
+    instruction "fcmeq" { latency = 3; }
+    instruction "fcmge" { latency = 3; }
+    instruction "fcmgt" { latency = 3; }
+    instruction "fcmle" { latency = 3; }
+    instruction "fcmlt" { latency = 3; }
+    instruction "faddp/d" { latency = 3; }
+    instruction "faddp" { latency = 5; }
+    instruction "fcvtl" { latency = 3; }
+    instruction "fcvtl2" { latency = 3; }
+    instruction "fcvtn" { latency = 3; }
+    instruction "fcvtn2" { latency = 3; }
+    instruction "scvtf/v" { latency = 3; }
+    instruction "ucvtf/v" { latency = 3; }
+    instruction "fcvtzs/v" { latency = 3; }
+    instruction "fcvtzu/v" { latency = 3; }
+    instruction "scvtf/4s" { latency = 4; issue = 2; }
+    instruction "ucvtf/4s" { latency = 4; issue = 2; }
+    instruction "fcvtzs/4s" { latency = 4; issue = 2; }
+    instruction "fcvtzu/4s" { latency = 4; issue = 2; }
+    instruction "frint/4s" { latency = 4; issue = 2; }
 }
 
 # Arm Cortex-A55 Software Optimization Guide, issue 4.0, section 4.
@@ -700,39 +1292,123 @@ cpu "cost-cortex-a55" {
     instruction "umaddl" { latency = 3; }
     instruction "smsubl" { latency = 3; }
     instruction "umsubl" { latency = 3; }
-    instruction "fdiv" { latency = 22; }
-    instruction "fsqrt" { latency = 22; }
-    instruction "fmul" { latency = 4; }
-    instruction "fmadd" { latency = 4; }
-    instruction "fmsub" { latency = 4; }
-    instruction "fnmadd" { latency = 4; }
-    instruction "fnmsub" { latency = 4; }
-    instruction "fadd" { latency = 4; }
-    instruction "fsub" { latency = 4; }
-    instruction "fabs" { latency = 4; }
-    instruction "fneg" { latency = 4; }
-    instruction "fcmp" { latency = 1; }
-    instruction "fcmpe" { latency = 1; }
-    instruction "fccmp" { latency = 1; }
-    instruction "fccmpe" { latency = 1; }
-    instruction "fcvt" { latency = 4; }
-    instruction "fcvtzs" { latency = 3; }
-    instruction "fcvtzu" { latency = 3; }
-    instruction "scvtf" { latency = 5; }
-    instruction "ucvtf" { latency = 5; }
-    instruction "movi" { latency = 1; }
-    instruction "dup" { latency = 3; }
-    instruction "umov" { latency = 2; }
     instruction "sxtb" { latency = 1; }
     instruction "sxth" { latency = 1; }
     instruction "uxtb" { latency = 1; }
     instruction "uxth" { latency = 1; }
+    instruction "fadd" { latency = 4; }
+    instruction "fsub" { latency = 4; }
+    instruction "fmin" { latency = 4; }
+    instruction "fmax" { latency = 4; }
+    instruction "fminnm" { latency = 4; }
+    instruction "fmaxnm" { latency = 4; }
+    instruction "fmul" { latency = 4; }
+    instruction "fnmul" { latency = 4; }
+    instruction "fmulx" { latency = 4; }
+    instruction "fmadd" { latency = 4; }
+    instruction "fmsub" { latency = 4; }
+    instruction "fnmadd" { latency = 4; }
+    instruction "fnmsub" { latency = 4; }
+    instruction "fmadd/acc" { latency = 4; }
+    instruction "fabs" { latency = 4; }
+    instruction "fneg" { latency = 4; }
+    instruction "fmov" { latency = 1; }
+    instruction "fmov/in" { latency = 2; }
+    instruction "fmov/out" { latency = 1; }
+    instruction "fcmp" { latency = 1; }
+    instruction "fcmpe" { latency = 1; }
+    instruction "fccmp" { latency = 1; }
+    instruction "fccmpe" { latency = 1; }
+    instruction "frintn" { latency = 4; }
+    instruction "frinta" { latency = 4; }
+    instruction "frintz" { latency = 4; }
+    instruction "frintp" { latency = 4; }
+    instruction "frintm" { latency = 4; }
+    instruction "frinti" { latency = 4; }
+    instruction "frintx" { latency = 4; }
+    instruction "fcvt" { latency = 4; }
+    instruction "scvtf" { latency = 5; }
+    instruction "ucvtf" { latency = 5; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "fcvtas" { latency = 3; }
+    instruction "fcvtau" { latency = 3; }
+    instruction "fcvtms" { latency = 3; }
+    instruction "fcvtmu" { latency = 3; }
+    instruction "fcvtps" { latency = 3; }
+    instruction "fcvtpu" { latency = 3; }
+    instruction "fcvtns" { latency = 3; }
+    instruction "fcvtnu" { latency = 3; }
+    instruction "fdiv" { latency = 22; issue = 19; }
+    instruction "fdiv/s" { latency = 13; issue = 10; }
+    instruction "fsqrt" { latency = 22; issue = 19; }
+    instruction "fsqrt/s" { latency = 12; issue = 9; }
+    instruction "fdiv/2s" { latency = 13; issue = 10; }
+    instruction "fdiv/4s" { latency = 13; issue = 10; }
+    instruction "fdiv/2d" { latency = 22; issue = 19; }
+    instruction "and/v" { latency = 1; }
+    instruction "bic/v" { latency = 1; }
+    instruction "eor/v" { latency = 1; }
+    instruction "orr/v" { latency = 1; }
+    instruction "orn/v" { latency = 1; }
+    instruction "not" { latency = 1; }
+    instruction "cmtst" { latency = 3; }
+    instruction "abs" { latency = 3; }
+    instruction "sqadd" { latency = 3; }
+    instruction "uqadd" { latency = 3; }
+    instruction "sqsub" { latency = 3; }
+    instruction "uqsub" { latency = 3; }
+    instruction "sabd" { latency = 3; }
+    instruction "uabd" { latency = 3; }
+    instruction "saddlp" { latency = 3; }
+    instruction "uaddlp" { latency = 3; }
+    instruction "addp" { latency = 3; }
+    instruction "sadalp" { latency = 4; issue = 2; }
+    instruction "uadalp" { latency = 4; issue = 2; }
+    instruction "uadalp/acc" { latency = 4; }
+    instruction "addv" { latency = 3; }
+    instruction "sminv" { latency = 4; }
+    instruction "smaxv" { latency = 4; }
+    instruction "uminv" { latency = 4; }
+    instruction "umaxv" { latency = 4; }
+    instruction "reduce/8" { latency = 3; }
+    instruction "mul/q" { latency = 4; }
+    instruction "sqdmulh" { latency = 4; }
+    instruction "sqrdmulh" { latency = 4; }
+    instruction "mla" { latency = 4; }
+    instruction "mls" { latency = 4; }
+    instruction "mla/acc" { latency = 1; }
+    instruction "rshrn" { latency = 3; }
+    instruction "rshrn2" { latency = 3; }
+    instruction "movi" { latency = 1; }
+    instruction "dup" { latency = 3; }
+    instruction "ins/gpr" { latency = 2; }
+    instruction "umov" { latency = 2; }
+    instruction "fmla" { latency = 4; }
+    instruction "fmls" { latency = 4; }
+    instruction "fmla/d" { latency = 4; }
+    instruction "fmls/d" { latency = 4; }
+    instruction "fmla/acc" { latency = 4; }
+    instruction "faddp/d" { latency = 4; }
+    instruction "faddp" { latency = 4; }
+    instruction "fcvtl" { latency = 4; }
+    instruction "fcvtl2" { latency = 4; }
+    instruction "fcvtn" { latency = 4; }
+    instruction "fcvtn2" { latency = 4; }
+    instruction "scvtf/v" { latency = 4; }
+    instruction "ucvtf/v" { latency = 4; }
+    instruction "fcvtzs/v" { latency = 4; }
+    instruction "fcvtzu/v" { latency = 4; }
+    instruction "scvtf/4s" { latency = 4; }
+    instruction "ucvtf/4s" { latency = 4; }
+    instruction "fcvtzs/4s" { latency = 4; }
+    instruction "fcvtzu/4s" { latency = 4; }
+    instruction "frint/4s" { latency = 4; }
 }
 
-# Shifts, fields and products as Cross measured them on a Cortex-A53, other
-# integer cycles from the Cortex-A55. Floating point keeps the Neoverse N1's
-# cycles.
-cpu "cost-cortex-a53" {
+# Cortex-A53, measured with dependent and independent instruction streams.
+# Unmeasured integer cycles from the Cortex-A55.
+cpu "cost-integer-a53" {
     architecture = "aarch64";
     inherits = "cost-neoverse-n1";
     instruction "lsl" { latency = 2; }
@@ -761,6 +1437,119 @@ cpu "cost-cortex-a53" {
     instruction "umsubl" { latency = 3; }
     instruction "sdiv" { latency = 20; }
     instruction "udiv" { latency = 20; }
+}
+
+cpu "cost-cortex-a53" {
+    architecture = "aarch64";
+    inherits = "cost-integer-a53";
+    instruction "fadd" { latency = 4; }
+    instruction "fsub" { latency = 4; }
+    instruction "fmin" { latency = 4; }
+    instruction "fmax" { latency = 4; }
+    instruction "fminnm" { latency = 4; }
+    instruction "fmaxnm" { latency = 4; }
+    instruction "fmul" { latency = 4; }
+    instruction "fnmul" { latency = 4; }
+    instruction "fmulx" { latency = 4; }
+    instruction "fmadd" { latency = 8; }
+    instruction "fmsub" { latency = 8; }
+    instruction "fnmadd" { latency = 8; }
+    instruction "fnmsub" { latency = 8; }
+    instruction "fmadd/acc" { latency = 5; }
+    instruction "fabs" { latency = 4; }
+    instruction "fneg" { latency = 4; }
+    instruction "fmov" { latency = 1; }
+    instruction "fmov/in" { latency = 2; }
+    instruction "fmov/out" { latency = 1; }
+    instruction "fcmp" { latency = 1; }
+    instruction "fcmpe" { latency = 1; }
+    instruction "fccmp" { latency = 1; }
+    instruction "fccmpe" { latency = 1; }
+    instruction "frintn" { latency = 4; }
+    instruction "frinta" { latency = 4; }
+    instruction "frintz" { latency = 4; }
+    instruction "frintp" { latency = 4; }
+    instruction "frintm" { latency = 4; }
+    instruction "frinti" { latency = 4; }
+    instruction "frintx" { latency = 4; }
+    instruction "fcvt" { latency = 4; }
+    instruction "scvtf" { latency = 4; }
+    instruction "ucvtf" { latency = 4; }
+    instruction "fcvtzs" { latency = 3; }
+    instruction "fcvtzu" { latency = 3; }
+    instruction "fcvtas" { latency = 3; }
+    instruction "fcvtau" { latency = 3; }
+    instruction "fcvtms" { latency = 3; }
+    instruction "fcvtmu" { latency = 3; }
+    instruction "fcvtps" { latency = 3; }
+    instruction "fcvtpu" { latency = 3; }
+    instruction "fcvtns" { latency = 3; }
+    instruction "fcvtnu" { latency = 3; }
+    instruction "fdiv" { latency = 23; issue = 20; }
+    instruction "fdiv/s" { latency = 14; issue = 11; }
+    instruction "fsqrt" { latency = 22; issue = 19; }
+    instruction "fsqrt/s" { latency = 12; issue = 9; }
+    instruction "fdiv/2s" { latency = 14; issue = 11; }
+    instruction "fdiv/4s" { latency = 14; issue = 11; }
+    instruction "fdiv/2d" { latency = 23; issue = 20; }
+    instruction "and/v" { latency = 1; }
+    instruction "bic/v" { latency = 1; }
+    instruction "eor/v" { latency = 1; }
+    instruction "orr/v" { latency = 1; }
+    instruction "orn/v" { latency = 1; }
+    instruction "not" { latency = 1; }
+    instruction "cmtst" { latency = 3; }
+    instruction "abs" { latency = 3; }
+    instruction "sqadd" { latency = 3; }
+    instruction "uqadd" { latency = 3; }
+    instruction "sqsub" { latency = 3; }
+    instruction "uqsub" { latency = 3; }
+    instruction "sabd" { latency = 3; }
+    instruction "uabd" { latency = 3; }
+    instruction "saddlp" { latency = 3; }
+    instruction "uaddlp" { latency = 3; }
+    instruction "addp" { latency = 3; }
+    instruction "sadalp" { latency = 4; issue = 2; }
+    instruction "uadalp" { latency = 4; issue = 2; }
+    instruction "uadalp/acc" { latency = 2; }
+    instruction "addv" { latency = 3; }
+    instruction "sminv" { latency = 4; }
+    instruction "smaxv" { latency = 4; }
+    instruction "uminv" { latency = 4; }
+    instruction "umaxv" { latency = 4; }
+    instruction "reduce/8" { latency = 3; }
+    instruction "mul/q" { latency = 4; }
+    instruction "sqdmulh" { latency = 4; }
+    instruction "sqrdmulh" { latency = 4; }
+    instruction "mla" { latency = 4; }
+    instruction "mls" { latency = 4; }
+    instruction "mla/acc" { latency = 1; }
+    instruction "rshrn" { latency = 3; }
+    instruction "rshrn2" { latency = 3; }
+    instruction "movi" { latency = 1; }
+    instruction "dup" { latency = 2; }
+    instruction "ins/gpr" { latency = 2; }
+    instruction "umov" { latency = 3; }
+    instruction "fmla" { latency = 8; }
+    instruction "fmls" { latency = 8; }
+    instruction "fmla/d" { latency = 8; }
+    instruction "fmls/d" { latency = 8; }
+    instruction "fmla/acc" { latency = 5; }
+    instruction "faddp/d" { latency = 4; }
+    instruction "faddp" { latency = 4; }
+    instruction "fcvtl" { latency = 4; }
+    instruction "fcvtl2" { latency = 4; }
+    instruction "fcvtn" { latency = 4; }
+    instruction "fcvtn2" { latency = 4; }
+    instruction "scvtf/v" { latency = 4; }
+    instruction "ucvtf/v" { latency = 4; }
+    instruction "fcvtzs/v" { latency = 4; }
+    instruction "fcvtzu/v" { latency = 4; }
+    instruction "scvtf/4s" { latency = 4; }
+    instruction "ucvtf/4s" { latency = 4; }
+    instruction "fcvtzs/4s" { latency = 4; }
+    instruction "fcvtzu/4s" { latency = 4; }
+    instruction "frint/4s" { latency = 4; }
 }
 
 # Dougall Johnson's measurements of the M1's Firestorm cores,
@@ -1315,7 +2104,7 @@ cpu "pipeline-c1-nano" { architecture = "aarch64"; inherits = "cost-cortex-a55";
 cpu "pipeline-c1-premium" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
 cpu "pipeline-c1-ultra" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
 cpu "pipeline-cortex-a320" { architecture = "aarch64"; inherits = "cost-cortex-a55"; issue_width = 1; }
-cpu "pipeline-cortex-a510" { architecture = "aarch64"; inherits = "cost-cortex-a53"; issue_width = 3; }
+cpu "pipeline-cortex-a510" { architecture = "aarch64"; inherits = "cost-integer-a53"; issue_width = 3; }
 cpu "pipeline-cortex-a53" { architecture = "aarch64"; inherits = "cost-cortex-a53"; issue_width = 2; }
 cpu "pipeline-cortex-a55" { architecture = "aarch64"; inherits = "cost-cortex-a55"; issue_width = 2; }
 cpu "pipeline-cortex-a57" {
@@ -1323,10 +2112,10 @@ cpu "pipeline-cortex-a57" {
     issue_width = 3;
     function_alignment = 16;
 }
-cpu "pipeline-cyclone" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
-cpu "pipeline-exynos-m3" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
-cpu "pipeline-exynos-m4" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
-cpu "pipeline-exynos-m5" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 6; }
+cpu "pipeline-cyclone" { architecture = "aarch64"; inherits = "cost-armv8"; issue_width = 6; }
+cpu "pipeline-exynos-m3" { architecture = "aarch64"; inherits = "cost-armv8"; issue_width = 6; }
+cpu "pipeline-exynos-m4" { architecture = "aarch64"; inherits = "cost-armv8"; issue_width = 6; }
+cpu "pipeline-exynos-m5" { architecture = "aarch64"; inherits = "cost-armv8"; issue_width = 6; }
 cpu "pipeline-falkor" { architecture = "aarch64"; inherits = "cost-falkor"; issue_width = 8; }
 cpu "pipeline-hip12" { architecture = "aarch64"; inherits = "cost-hip12"; issue_width = 8; }
 cpu "pipeline-kryo" { architecture = "aarch64"; inherits = "cost-cortex-a57"; issue_width = 5; }
@@ -1349,7 +2138,7 @@ cpu "pipeline-tsv110" { architecture = "aarch64"; inherits = "cost-tsv110"; issu
 # three instructions per cycle.
 cpu "armv8-a" {
     architecture = "aarch64";
-    inherits = ["pipeline-cortex-a510", "cost-cortex-a57"];
+    inherits = ["pipeline-cortex-a510", "cost-armv8"];
     features = ["armv8-a"];
 }
 cpu "armv8.1-a" {
@@ -1502,8 +2291,7 @@ cpu "cost-arm-divide-signed-12-20" {
 # uses the load delay to price reloads across calls.
 cpu "cost-cross-a53" {
     architecture = "aarch64";
-    instruction "tbl/q" { issue = 2; }
-    # Estimates from LLVM's Cortex-A53 scheduling model (reciprocal throughput).
+    # Independent streams on Cortex-A53.
     instruction "ld2/d" { issue = 2; }
     instruction "ld3/d" { issue = 4; }
     instruction "ld4/d" { issue = 5; }
@@ -1511,21 +2299,21 @@ cpu "cost-cross-a53" {
     instruction "st3/d" { issue = 3; }
     instruction "st4/d" { issue = 3; }
     instruction "ld2/q" { issue = 4; }
-    instruction "ld3/q" { issue = 4; }
-    instruction "ld4/q" { issue = 5; }
+    instruction "ld3/q" { issue = 7; }
+    instruction "ld4/q" { issue = 9; }
     instruction "st2/q" { issue = 2; }
-    instruction "st3/q" { issue = 3; }
-    instruction "st4/q" { issue = 3; }
+    instruction "st3/q" { issue = 4; }
+    instruction "st4/q" { issue = 5; }
     instruction "ld2/2d" { issue = 4; }
-    instruction "ld3/2d" { issue = 3; }
-    instruction "ld4/2d" { issue = 4; }
+    instruction "ld3/2d" { issue = 6; }
+    instruction "ld4/2d" { issue = 8; }
     instruction "st2/2d" { issue = 2; }
-    instruction "st3/2d" { issue = 2; }
-    instruction "st4/2d" { issue = 2; }
+    instruction "st3/2d" { issue = 3; }
+    instruction "st4/2d" { issue = 4; }
     instruction "ldp/d" { issue = 2; }
-    instruction "ldp/q" { issue = 2; }
+    instruction "ldp/q" { issue = 4; }
     instruction "stp/d" { issue = 1; }
-    instruction "stp/q" { issue = 1; }
+    instruction "stp/q" { issue = 2; }
     schedule = ["alu=1", "shift=2", "rotate=2", "variable=1",
                 "multiply=4", "multiply.issue=2", "fadd=4",
                 "load=2", "load.address=3", "load.store=1", "address.extra=1",
@@ -1566,7 +2354,6 @@ cpu "cost-cross-structures" {
 cpu "cost-cross-a57" {
     architecture = "aarch64";
     inherits = ["cost-cross-structures"];
-    instruction "tbl/q" { issue = 3; }
     schedule = ["alu=1", "shift=2", "rotate=1", "variable=1",
                 "multiply=5", "multiply.issue=3", "fadd=5",
                 "load=4", "load.address=5", "load.store=4", "address.extra=0",
@@ -1580,7 +2367,7 @@ cpu "cortex-a53" {
     architecture = "aarch64";
     in_order = true;
     per_site_indirect_prediction = true;
-    inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-cortex-a53",
+    inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-cortex-a53", "cost-integer-a53",
                 "cost-cross-a53"];
 }
 cpu "cortex-a35" { architecture = "aarch64"; inherits = ["cortex-a53", "cost-cortex-a53"]; schedule = []; }
@@ -1641,10 +2428,109 @@ cpu "cortex-a57" {
     instruction "udiv/x" { latency = 36; issue = 36; minimum_latency = 4; minimum_issue = 4; }
     instruction "umulh" { latency = 6; issue = 4; }
 }
-cpu "cortex-a72" {
-    instruction "tbl/q" { issue = 3; }
+# Arm Cortex-A72 Software Optimization Guide, UAN 0016A, section 3.
+cpu "cost-cortex-a72" {
     architecture = "aarch64";
-    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-cortex-a57",
+    inherits = "cost-cortex-a57";
+    instruction "fadd" { latency = 4; }
+    instruction "fsub" { latency = 4; }
+    instruction "fmin" { latency = 3; }
+    instruction "fmax" { latency = 3; }
+    instruction "fminnm" { latency = 3; }
+    instruction "fmaxnm" { latency = 3; }
+    instruction "fmul" { latency = 4; }
+    instruction "fnmul" { latency = 4; }
+    instruction "fmulx" { latency = 4; }
+    instruction "fmadd" { latency = 7; }
+    instruction "fmsub" { latency = 7; }
+    instruction "fnmadd" { latency = 7; }
+    instruction "fnmsub" { latency = 7; }
+    instruction "fmadd/acc" { latency = 3; }
+    instruction "frintn" { latency = 3; }
+    instruction "frinta" { latency = 3; }
+    instruction "frintz" { latency = 3; }
+    instruction "frintp" { latency = 3; }
+    instruction "frintm" { latency = 3; }
+    instruction "frinti" { latency = 3; }
+    instruction "frintx" { latency = 3; }
+    instruction "fcvt" { latency = 3; }
+    instruction "scvtf" { latency = 8; }
+    instruction "ucvtf" { latency = 8; }
+    instruction "fcvtzs" { latency = 8; }
+    instruction "fcvtzu" { latency = 8; }
+    instruction "fcvtas" { latency = 8; }
+    instruction "fcvtau" { latency = 8; }
+    instruction "fcvtms" { latency = 8; }
+    instruction "fcvtmu" { latency = 8; }
+    instruction "fcvtps" { latency = 8; }
+    instruction "fcvtpu" { latency = 8; }
+    instruction "fcvtns" { latency = 8; }
+    instruction "fcvtnu" { latency = 8; }
+    instruction "fdiv" { latency = 18; issue = 16; }
+    instruction "fdiv/s" { latency = 11; issue = 5; }
+    instruction "fdiv/2s" { latency = 11; issue = 9; }
+    instruction "fdiv/4s" { latency = 22; issue = 18; }
+    instruction "fdiv/2d" { latency = 36; issue = 32; }
+    instruction "addv" { latency = 6; issue = 2; }
+    instruction "sminv" { latency = 6; issue = 2; }
+    instruction "smaxv" { latency = 6; issue = 2; }
+    instruction "uminv" { latency = 6; issue = 2; }
+    instruction "umaxv" { latency = 6; issue = 2; }
+    instruction "reduce/4" { latency = 3; }
+    instruction "reduce/8" { latency = 6; }
+    instruction "mul/d" { latency = 4; }
+    instruction "sqdmulh/d" { latency = 4; }
+    instruction "sqrdmulh/d" { latency = 4; }
+    instruction "mla/d" { latency = 4; }
+    instruction "mls/d" { latency = 4; }
+    instruction "mul/q" { latency = 5; issue = 2; }
+    instruction "sqdmulh" { latency = 5; issue = 2; }
+    instruction "sqrdmulh" { latency = 5; issue = 2; }
+    instruction "mla" { latency = 5; issue = 2; }
+    instruction "mls" { latency = 5; issue = 2; }
+    instruction "smull/v" { latency = 4; }
+    instruction "umull/v" { latency = 4; }
+    instruction "smull2" { latency = 4; }
+    instruction "umull2" { latency = 4; }
+    instruction "smlal" { latency = 4; }
+    instruction "umlal" { latency = 4; }
+    instruction "smlsl" { latency = 4; }
+    instruction "umlsl" { latency = 4; }
+    instruction "smlal2" { latency = 4; }
+    instruction "umlal2" { latency = 4; }
+    instruction "smlsl2" { latency = 4; }
+    instruction "umlsl2" { latency = 4; }
+    instruction "sqdmull" { latency = 4; }
+    instruction "sqdmull2" { latency = 4; }
+    instruction "fmla" { latency = 7; }
+    instruction "fmls" { latency = 7; }
+    instruction "fmla/d" { latency = 7; }
+    instruction "fmls/d" { latency = 7; }
+    instruction "fmla/acc" { latency = 3; }
+    instruction "fcmeq" { latency = 3; }
+    instruction "fcmge" { latency = 3; }
+    instruction "fcmgt" { latency = 3; }
+    instruction "fcmle" { latency = 3; }
+    instruction "fcmlt" { latency = 3; }
+    instruction "faddp/d" { latency = 4; }
+    instruction "faddp" { latency = 7; issue = 2; }
+    instruction "fcvtl" { latency = 3; }
+    instruction "fcvtl2" { latency = 3; }
+    instruction "fcvtn" { latency = 3; }
+    instruction "fcvtn2" { latency = 3; }
+    instruction "scvtf/v" { latency = 3; }
+    instruction "ucvtf/v" { latency = 3; }
+    instruction "fcvtzs/v" { latency = 3; }
+    instruction "fcvtzu/v" { latency = 3; }
+    instruction "scvtf/4s" { latency = 4; issue = 2; }
+    instruction "ucvtf/4s" { latency = 4; issue = 2; }
+    instruction "fcvtzs/4s" { latency = 4; issue = 2; }
+    instruction "fcvtzu/4s" { latency = 4; issue = 2; }
+    instruction "frint/4s" { latency = 4; issue = 2; }
+}
+cpu "cortex-a72" {
+    architecture = "aarch64";
+    inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-cortex-a72",
                 "cost-cross-structures"];
     # Arm Cortex-A72 Software Optimization Guide, table 4-5.
     instruction "sdiv/w" { latency = 12; issue = 12; minimum_latency = 4; minimum_issue = 4; }
@@ -2204,7 +3090,32 @@ cpu "cortex-a76.cortex-a55" {
 cpu "generic" {
     architecture = "aarch64";
     in_order = true;
-    inherits = ["armv8-a", "cost-cortex-a57", "cost-cross-a53"];
+    inherits = ["armv8-a", "cost-cortex-a53", "cost-cross-a53"];
+    # A57 scalar integer costs and A53 SIMD and FP costs except FDIV.
+    # On A57 a packed divide occupies the divider for as long as
+    # the individual lanes together. Charge that interval so that
+    # packing must also save work outside the divide.
+    instruction "fdiv/s" { latency = 18; issue = 8; }
+    instruction "fdiv/2s" { latency = 18; issue = 16; }
+    instruction "fdiv/4s" { latency = 32; issue = 32; }
+    instruction "fdiv" { latency = 32; issue = 30; }
+    instruction "fdiv/2d" { latency = 60; issue = 60; }
+    instruction "mul" { latency = 5; }
+    instruction "madd" { latency = 5; }
+    instruction "msub" { latency = 5; }
+    instruction "sdiv" { latency = 36; }
+    instruction "udiv" { latency = 36; }
+    instruction "lsl" { latency = 1; }
+    instruction "lsr" { latency = 1; }
+    instruction "asr" { latency = 1; }
+    instruction "ror" { latency = 1; }
+    instruction "sxtb" { latency = 1; }
+    instruction "sxth" { latency = 1; }
+    instruction "sxtw" { latency = 1; }
+    instruction "uxtb" { latency = 1; }
+    instruction "uxth" { latency = 1; }
+    instruction "ubfx" { latency = 1; }
+    instruction "sbfx" { latency = 1; }
     # Midpoint of the small and large cores, rounded up.
     instruction "ld2/d" { issue = 2; }
     instruction "ld3/d" { issue = 3; }
@@ -2213,19 +3124,19 @@ cpu "generic" {
     instruction "st3/d" { issue = 3; }
     instruction "st4/d" { issue = 4; }
     instruction "ld2/q" { issue = 3; }
-    instruction "ld3/q" { issue = 4; }
-    instruction "ld4/q" { issue = 5; }
+    instruction "ld3/q" { issue = 5; }
+    instruction "ld4/q" { issue = 7; }
     instruction "st2/q" { issue = 3; }
     instruction "st3/q" { issue = 5; }
-    instruction "st4/q" { issue = 6; }
+    instruction "st4/q" { issue = 7; }
     instruction "ld2/2d" { issue = 3; }
-    instruction "ld3/2d" { issue = 4; }
-    instruction "ld4/2d" { issue = 4; }
+    instruction "ld3/2d" { issue = 5; }
+    instruction "ld4/2d" { issue = 6; }
     instruction "st2/2d" { issue = 3; }
-    instruction "st3/2d" { issue = 4; }
-    instruction "st4/2d" { issue = 5; }
+    instruction "st3/2d" { issue = 5; }
+    instruction "st4/2d" { issue = 6; }
     instruction "ldp/d" { issue = 2; }
-    instruction "ldp/q" { issue = 2; }
+    instruction "ldp/q" { issue = 3; }
     instruction "stp/d" { issue = 2; }
     instruction "stp/q" { issue = 3; }
     per_site_indirect_prediction = true;

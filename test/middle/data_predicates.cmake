@@ -48,7 +48,7 @@ elseif(ARCH STREQUAL "aarch64")
     set(target -target aarch64-none-elf)
     set(branch "[ \t](b[.][a-z]+|[tc]bn?z)[ \t]")
     set(select "[ \t]f?csel[ \t]")
-    set(float_limit 4)
+    set(float_limit 5)
 else()
     set(target -target mips-unknown-elf -mabi=o32 -march=${ARCH} -mfp32)
     set(end_mark ".end ")
@@ -91,7 +91,7 @@ check(mixed_sign branch)
 check(data_sign branch)
 
 # The two floating arms cost four in total. SSE2 adds three, BLENDVPS
-# adds two, and the two RISC conditional moves add one each.
+# and FCSEL add two each, and a MIPS conditional move adds one.
 math(EXPR price "${float_limit} + 1")
 compile(sign -fif-conversion-limit=${float_limit} -fif-conversion-memory-limit=${price})
 check(data_sign select)

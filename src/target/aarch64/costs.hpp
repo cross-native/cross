@@ -224,11 +224,67 @@ inline std::optional<unsigned> vector_multiply_add_shift(std::uint64_t multiplie
     return static_cast<unsigned>(std::countr_zero(multiplier - 1));
 }
 
+// Keep the mnemonic as the availability check. A tune may refine its
+// price for a particular register view.
+inline InstructionCostId form_cost(const Subtarget& target, Instruction op, std::string_view name) {
+    const auto id = find_instruction_cost(target.target(), name);
+    return id && target.latency(*id) ? *id : InstructionCostId{op};
+}
+
+inline InstructionCostId vector_cost(const Subtarget& target, Instruction op, unsigned bits, unsigned lane) {
+    using I = Instruction;
+    const bool d = bits == 64;
+    const bool four = bits == 128 && lane == 32;
+    const auto form = [&](std::string_view name) { return form_cost(target, op, name); };
+    switch (op) {
+    case I::VectorAdd: return form("add/v");
+    case I::VectorSub: return form("sub/v");
+    case I::VectorNeg: return form("neg/v");
+    case I::VectorAnd: return form("and/v");
+    case I::VectorBic: return form("bic/v");
+    case I::VectorOrr: return form("orr/v");
+    case I::VectorOrn: return form("orn/v");
+    case I::VectorEor: return form("eor/v");
+    case I::VectorMov: return form("mov/v");
+    case I::VectorClz: return form("clz/v");
+    case I::VectorRbit: return form("rbit/v");
+    case I::Rev16: return form("rev16/v");
+    case I::VectorRev32: return form("rev32/v");
+    case I::VectorMul: return form(d ? "mul/d" : "mul/q");
+    case I::VectorSmull: return form("smull/v");
+    case I::VectorUmull: return form("umull/v");
+    case I::VectorMla: if (d) return form("mla/d"); break;
+    case I::VectorMls: if (d) return form("mls/d"); break;
+    case I::VectorSshl: if (d) return form("sshl/d"); break;
+    case I::VectorUshl: if (d) return form("ushl/d"); break;
+    case I::VectorFadd: return I::Fadd;
+    case I::VectorFsub: return I::Fsub;
+    case I::VectorFmul: return I::Fmul;
+    case I::VectorFneg: return I::Fneg;
+    case I::VectorFmov: return I::Fmov;
+    case I::VectorFmla: if (d) return form("fmla/d"); break;
+    case I::VectorFmls: if (d) return form("fmls/d"); break;
+    case I::VectorFaddp: if (d) return form("faddp/d"); break;
+    case I::VectorFdiv: return form(d ? "fdiv/2s" : four ? "fdiv/4s" : "fdiv/2d");
+    case I::VectorScvtf: return form(four ? "scvtf/4s" : "scvtf/v");
+    case I::VectorUcvtf: return form(four ? "ucvtf/4s" : "ucvtf/v");
+    case I::VectorFcvtzs: return form(four ? "fcvtzs/4s" : "fcvtzs/v");
+    case I::VectorFcvtzu: return form(four ? "fcvtzu/4s" : "fcvtzu/v");
+    case I::VectorTbl: if (!d) return form("tbl/q"); break;
+    case I::VectorAddv:
+        if (bits / lane == 4) return form("reduce/4");
+        if (bits / lane == 8) return form("reduce/8");
+        break;
+    default: break;
+    }
+    return op;
+}
+
 // The Advanced SIMD instructions of a packed operation on 64- or 128-bit
 // vectors, or none where lanes need scalar instructions. A shift right by
 // the lanes of a register negates them for ushl or sshl. A select uses one
 // of bsl, bit, and bif.
-inline std::vector<InstructionCostId> vector_operation_instructions(
+inline std::vector<InstructionCostId> vector_instructions(
     const Subtarget& subtarget, const VectorOperationCostQuery& query) {
     using I = Instruction;
     using O = CostedVectorOperation;
@@ -417,6 +473,24 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         return {};
     default: return {};
     }
+}
+
+inline std::vector<InstructionCostId> vector_operation_instructions(
+    const Subtarget& target, const VectorOperationCostQuery& q) {
+    using I = Instruction;
+    using O = CostedVectorOperation;
+    auto code = vector_instructions(target, q);
+    for (auto& id : code) {
+        if (!target.has_instruction(id)) return {};
+        const auto op = static_cast<I>(id.value);
+        if (op == I::Fdiv && q.element_bits == 32) id = form_cost(target, op, "fdiv/s");
+        else if (op == I::VectorDup && q.operation != O::BroadcastWord && q.operation != O::PackSignedToFloat)
+            id = form_cost(target, op, "dup/lane");
+        else if (op == I::VectorIns && q.operation == O::PackSignedToFloat)
+            id = form_cost(target, op, "ins/gpr");
+        else id = vector_cost(target, op, q.vector_bits, q.element_bits);
+    }
+    return code;
 }
 
 } // namespace cross::aarch64

@@ -2548,6 +2548,20 @@ The instruction table gives each instruction a default latency and issue
 cost, 1 unless it states otherwise; an instruction that neither the entry
 nor a base describes, or a property that its block omits, has the default. `cc --print-costs` shows
 the costs in effect and prints a range when a lower bound is specified.
+On AArch64, a mnemonic shared with integer instructions has a separate
+`/v` cost for Advanced SIMD, or `/d` and `/q` costs for the 64- and 128-bit
+vectors. For a vector-only mnemonic, the unsuffixed cost applies to the
+128-bit form and also to the 64-bit form unless a `/d` cost is given.
+`tbl` and `tbl/q` describe a single table register with a 64- and 128-bit
+result respectively. `/s` distinguishes a single-precision scalar from the
+double-precision default. `/2s`, `/4s` and `/2d` select lane arrangements.
+`dup/lane` and `ins/gpr` distinguish the source operands from the defaults
+of a general register for `dup` and a lane for `ins`. `fmov/in` and
+`fmov/out` transfer to and from the floating-point bank. `reduce/4`
+and `reduce/8` give integer reduction costs by lane count. `/acc` gives
+the latency from one accumulation to the next in a chain. Issue intervals
+are whole cycles, at least one even where independent instructions can
+issue together.
 For x86-64, the `movzbl.2`, `movzwl.2`, `movl.2`, and `movq.2` costs
 describe integer loads of 8, 16, 32, and 64 bits separately from register
 moves. A zero latency leaves the load cost unspecified. On MIPS, the issue

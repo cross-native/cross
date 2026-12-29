@@ -202,7 +202,14 @@ const InstructionModel instruction_model{
      "ld2/d", "ld3/d", "ld4/d", "st2/d", "st3/d", "st4/d",
      "ld2/q", "ld3/q", "ld4/q", "st2/q", "st3/q", "st4/q",
      "ld2/2d", "ld3/2d", "ld4/2d", "st2/2d", "st3/2d", "st4/2d",
-     "ldp/d", "ldp/q", "stp/d", "stp/q"},
+     "ldp/d", "ldp/q", "stp/d", "stp/q",
+     "fmadd/acc", "fmov/in", "fmov/out", "fdiv/s", "fsqrt/s", "fdiv/2s", "fdiv/4s",
+     "fdiv/2d", "add/v", "sub/v", "neg/v", "and/v", "bic/v", "eor/v", "orr/v", "orn/v",
+     "mov/v", "clz/v", "uadalp/acc", "reduce/4", "reduce/8", "mul/d", "sqdmulh/d",
+     "sqrdmulh/d", "mla/d", "mls/d", "mul/q", "smull/v", "umull/v", "smlal/acc", "mla/acc",
+     "sshl/d", "ushl/d", "rev16/v", "rev32/v", "rbit/v", "dup/lane", "ins/gpr", "fmla/d",
+     "fmls/d", "fmla/acc", "faddp/d", "scvtf/v", "ucvtf/v", "fcvtzs/v", "fcvtzu/v",
+     "scvtf/4s", "ucvtf/4s", "fcvtzs/4s", "fcvtzu/4s", "frint/4s"},
 };
 
 TargetInfo make_target() {
@@ -247,11 +254,12 @@ TargetInfo make_target() {
     result.cost_model.packed_mask_bits = [](const Subtarget& target, unsigned width) {
         return width == 128 && target.has_feature("simd") ? 4U : 0U;
     };
-    result.cost_model.floating_instructions = [](const Subtarget&, unsigned bits) {
+    result.cost_model.floating_instructions = [](const Subtarget& target, unsigned bits) {
         using I = aarch64::Instruction;
-        // Scalar and packed divider throughput in the generic AArch64 scheduling model.
-        const auto interval = bits == 32 ? 10U : 19U;
-        return TargetCostModel::FloatingInstructions{I::Fadd, I::Fsub, I::Fmul, I::Fdiv, I::Fmov, interval};
+        const auto divide = bits == 32 ? aarch64::form_cost(target, I::Fdiv, "fdiv/s") :
+                                        InstructionCostId{I::Fdiv};
+        return TargetCostModel::FloatingInstructions{I::Fadd, I::Fsub, I::Fmul, divide, I::Fmov,
+                                                      target.instruction_cost(divide).issue};
     };
     result.cost_model.select_size_delta = &aarch64::select_size_delta;
     result.cost_model.cheaper_zero_branch = true;

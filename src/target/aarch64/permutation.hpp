@@ -55,14 +55,16 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
         choice.offer({{I::VectorExt, first, last, start * bits / 8}});
     if (choice.best && choice.best->issue == 1) return choice.best;
 
-    // A table mask is another live input, materialized once. Use the
-    // tune's quadword issue cost, including split operations on A57.
+    // A literal mask needs a page address and a quadword load. As for
+    // ordinary rows in a transpose, charge half a pair for one load.
     if (q.bits() == 128) {
         const auto price = find_instruction_cost(target.target(), "tbl/q");
         const auto issue = price && target.instruction_cost(*price).issue
             ? target.instruction_cost(*price).issue : 3U;
         const auto lookup = target.instruction_cost(I::VectorTbl).issue;
-        const auto extra = 1U + (issue > lookup ? issue - lookup : 0U);
+        const auto pair = find_instruction_cost(target.target(), "ldp/q");
+        const auto load = pair ? (target.instruction_cost(*pair).issue + 1) / 2 : 1U;
+        const auto extra = 1U + load + (issue > lookup ? issue - lookup : 0U);
         if (single) choice.offer({{I::VectorTbl, first}}, extra);
         else choice.offer({{I::VectorTbl, 0}, {I::VectorTbl, 1}, {I::VectorOrr, 2, 3}}, 2 * extra);
     }

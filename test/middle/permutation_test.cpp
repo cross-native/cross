@@ -217,7 +217,7 @@ bool wide_bytes(const Subtarget& t) {
     return !valid_permutation(f, m, v);
 }
 
-bool neon(const Subtarget& t, unsigned issue) {
+bool neon(const Subtarget& t, unsigned lookup, unsigned load) {
     using I = aarch64::Instruction;
     const auto one = [&](Quad mask, I op) {
         const auto p = t.lane_permutation({32, true, mask});
@@ -228,7 +228,7 @@ bool neon(const Subtarget& t, unsigned issue) {
     return one({0, 4, 1, 5}, I::VectorZip1) && one({1, 3, 5, 7}, I::VectorUzp2) &&
         one({0, 4, 2, 6}, I::VectorTrn1) && one({1, 0, 3, 2}, I::VectorRev64) &&
         one({2, 3, 4, 5}, I::VectorExt) && one({0, 7, 2, 3}, I::VectorIns) &&
-        one({1, 1, 1, 1}, I::VectorDup) && table && table->issue == issue + 1;
+        one({1, 1, 1, 1}, I::VectorDup) && table && table->issue == lookup + load + 1;
 }
 } // namespace
 
@@ -265,10 +265,10 @@ int main(int argc, char** argv) {
             options.machine_combine = options.peephole2 = options.register_allocation = true;
             const bool small = tune == "cortex-a53";
             const bool generic = tune == "generic";
-            if (!price || !neon(*t, small || generic ? 2 : 3) ||
+            if (!price || !neon(*t, small || generic ? 1 : 2, small || generic ? 2 : 1) ||
                 price(*t, options, {16, 4, false, true}, 2, 4).structure != (small ? 4U : generic ? 3U : 2U) ||
-                price(*t, options, {16, 8, false, true}, 3, 8).structure != (small ? 3U : 4U) ||
-                price(*t, options, {16, 1, true, true}, 4, 1).structure != (small ? 3U : generic ? 6U : 8U)) {
+                price(*t, options, {16, 8, false, true}, 3, 8).structure != (small ? 6U : generic ? 5U : 4U) ||
+                price(*t, options, {16, 1, true, true}, 4, 1).structure != (small ? 5U : generic ? 7U : 8U)) {
                 std::cerr << "permutation or price failed on " << cpu << '\n';
                 return 1;
             }
