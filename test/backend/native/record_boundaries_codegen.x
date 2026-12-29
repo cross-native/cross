@@ -11,6 +11,9 @@ struct huge { u32 v[64]; };
 global void take(in struct big b);
 global struct big make(in u32 seed);
 
+// The hidden result address goes straight to the callee.
+global struct big relay(in u32 seed) { return make(seed); }
+
 // The argument copies from the pointer into its registers and stack slots.
 global void pass_pointer(in const struct big *r) { take(*r); }
 
@@ -49,3 +52,11 @@ global void literal_reads(in struct huge *p, in u32 a) {
 struct pair_words { u64 first; u64 second; };
 global u64 take_words(in struct pair_words words);
 global u64 pass_words(in const struct pair_words *p) { return take_words(*p); }
+
+// Computing the address of a nested record can fold into the first
+// copy load, even when the copy has a debug location.
+struct payload { u32 v[6]; };
+struct tagged_payload { u32 tag; struct payload data; };
+global struct payload fetch(in const struct tagged_payload *p, in u32 n) {
+    return p[n].data;
+}

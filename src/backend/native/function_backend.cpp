@@ -418,24 +418,28 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
         if (const auto quad = four_word_float(module, cpu); quad &&
             std::ranges::any_of(function.values, [&](const auto& v) { return v.type == *quad; }))
             changed |= mir::expand_wide_integers(function, module, cpu, diagnostics, options, false, true);
+        const auto layout = classify(module.function(function.source));
+        const auto* result = layout && layout->results.size() == 1 &&
+            module.type(function.result_type).kind == hir::Type::Kind::Record ? &layout->results.front() : nullptr;
         std::vector<mir::RecordRegisterPiece> returns;
         if (options.tree_sra) {
-            if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
-                const auto layout = classify(module.function(function.source));
-                if (layout && layout->results.size() == 1)
-                    returns = mir::record_register_pieces(module, subtarget, layout->results.front(), bank);
-            }
+            if (result) returns = mir::record_register_pieces(module, subtarget, *result, bank);
             if (mir::scalarize_record_boundaries(function, module, cpu, options, returns, call_results,
                                                  call_arguments, false)) {
                 mir::optimize_record_arguments(function, module, cpu, options, diagnostics);
                 changed = true;
             }
         }
-        if (managed.record_effects)
-            changed = mir::deliver_borrowed_results(function, module, subtarget.target(),
-                                                     *managed.record_effects) || changed;
-        changed = mir::lower_record_parameter_storage(function, module, cpu, options,
-                                                      classify, bank) || changed;
+        // Only one hidden pointer to the entire record can replace a local.
+        // In particular, keep returned register calls intact for sibling selection.
+        const bool indirect = result && result->indirect && result->pieces.size() == 1 &&
+            result->pieces.front().value_bit_offset == 0 &&
+            result->pieces.front().indirect_value_bits == type_bits(module, function.result_type);
+        changed |= mir::lower_record_boundaries(function, module, cpu.target(),
+                                                 managed.record_effects.get(), {}, indirect);
+        if (layout)
+            changed |= mir::lower_record_parameters(function, module, cpu, options,
+                                                     layout->call.arguments, bank, {});
         changed = mir::pack_records(function, module, cpu, options, returns) || changed;
     }
     if (changed && !mir::verify(managed, module, diagnostics)) return false;

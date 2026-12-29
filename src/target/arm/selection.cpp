@@ -880,7 +880,7 @@ private:
     }
     Address address_of(mir::ValueId id, unsigned bytes) override {
         const auto& item = value(through_casts(id));
-        if (item.kind == mir::ValueKind::SlotAddress) return Address::in_slot({item.slot->value});
+        if (frame_address(item)) return Address::in_slot({item.slot->value});
         if (options_.combine_addresses && item.kind == mir::ValueKind::IndexedAddress)
             return indexed_address(item.operands[0], item.operands[1], element_size(item), bytes);
         return Address::at(reg(id));

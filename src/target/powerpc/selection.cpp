@@ -864,7 +864,7 @@ private:
     }
     Address address_of(mir::ValueId id, unsigned bytes) override {
         const auto& item = value(through_casts(id));
-        if (item.kind == mir::ValueKind::SlotAddress) return Address::in_slot({item.slot->value});
+        if (frame_address(item)) return Address::in_slot({item.slot->value});
         if (options_.combine_addresses) {
             if (const auto path = mir::object_offset(*source_, hir_, subtarget_, id, uses_))
                 return object_address(path->object, path->bytes, bytes);

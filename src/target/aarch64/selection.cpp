@@ -1922,7 +1922,7 @@ private:
                 return object_address(path->object, path->bytes, bytes);
         }
         const auto& source = value(through_casts(pointer));
-        if (source.kind == mir::ValueKind::SlotAddress) {
+        if (frame_address(source)) {
             return Address::in_slot({source.slot->value});
         }
         if (source.kind == mir::ValueKind::IndexedAddress) {
@@ -1960,15 +1960,14 @@ private:
                 const auto sum = static_cast<std::int64_t>(
                     static_cast<std::uint64_t>(offset) + *inner_known * element_size(inner));
                 const bool slot =
-                    value(through_casts(inner.operands[0])).kind ==
-                        mir::ValueKind::SlotAddress &&
+                    frame_address(value(through_casts(inner.operands[0]))) &&
                     sum >= 0 && sum <= std::numeric_limits<std::int32_t>::max();
                 if (!slot && !encodable_memory_offset(sum, bytes)) break;
                 offset = sum;
                 root = inner.operands[0];
             }
             const auto& origin = value(through_casts(root));
-            if (origin.kind == mir::ValueKind::SlotAddress && offset >= 0 &&
+            if (frame_address(origin) && offset >= 0 &&
                 offset <= std::numeric_limits<std::int32_t>::max()) {
                 return Address::in_slot({origin.slot->value}, offset);
             }

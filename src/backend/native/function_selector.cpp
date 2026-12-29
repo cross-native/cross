@@ -74,6 +74,7 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
         ? layout_->call.outgoing_area_size : 0;
     create_slots();
     if (!entity.naked) capture_result_addresses();
+    if (diagnostics_.errors() != errors) return std::nullopt;
     create_registers();
     prepare_returned_cells();
     if (!entity.naked) machine::share_frame_slots(function, mir::slot_conflicts(source, hir_, options_.stack_reuse));
@@ -606,6 +607,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
         return;
     }
     case ValueKind::SlotAddress: {
+        if (source_->slots[item.slot->value].result) return;
         auto instruction = target(facts_.stack_address);
         instruction.operands.push_back(
             machine::StackSlotOperand{{item.slot->value}, 0, machine::IntegerMode{word_bits_}});
@@ -1421,7 +1423,7 @@ void FunctionSelector::indexed_copy_loop(const Instruction& item, machine::Block
 Register FunctionSelector::load_piece(const Address& address, unsigned bits, unsigned alignment,
                                       bool is_volatile, unsigned carrier) {
     const auto total = (bits + 7U) / 8U;
-    const auto usable = carrier ? alignment : assumed_alignment(alignment);
+    const auto usable = assumed_alignment(alignment);
     if (carrier == 0) carrier = total * 8U;
     std::optional<Register> value;
     for (unsigned offset = 0; offset < total;) {
@@ -1439,7 +1441,7 @@ Register FunctionSelector::load_piece(const Address& address, unsigned bits, uns
 void FunctionSelector::store_piece(Register data, const Address& address, unsigned bits, unsigned alignment,
                                    bool is_volatile, unsigned carrier) {
     const auto total = (bits + 7U) / 8U;
-    const auto usable = carrier ? alignment : assumed_alignment(alignment);
+    const auto usable = assumed_alignment(alignment);
     if (carrier == 0) carrier = total * 8U;
     for (unsigned offset = 0; offset < total;) {
         const auto bytes = chunk_bytes(total - offset, usable);
@@ -1939,6 +1941,7 @@ void FunctionSelector::create_slots() {
         machine::StackSlot target;
         target.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
         target.kind = machine::StackSlotKind::Local;
+        target.elided = slot.result;
         const auto size = hir::layout_size(hir_, slot.type, target_).value_or(0);
         target.alignment = std::max(
             {static_cast<unsigned>(hir::layout_alignment(hir_, slot.type, target_).value_or(1)),
@@ -1987,7 +1990,9 @@ void FunctionSelector::create_registers() {
         const bool memory_vector = type.kind == hir::Type::Kind::Vector && !type.scalable &&
             target_.select_vector && !target_.select_vector(subtarget_, type_bits(hir_, *type.element),
                                                             type.lanes, is_floating(hir_, *type.element));
-        if (item.kind == mir::ValueKind::Call && item.slot) {
+        if (item.kind == mir::ValueKind::SlotAddress && source_->slots[item.slot->value].result) {
+            registers_[item.id.value] = result_addresses_.front().first;
+        } else if (item.kind == mir::ValueKind::Call && item.slot) {
             aggregates_.emplace(item.id.value, machine::StackSlotId{item.slot->value});
         } else if (memory_vector || is_aggregate(hir_, item.type)) {
             aggregates_.emplace(item.id.value,
@@ -2805,6 +2810,16 @@ bool FunctionSelector::floating_piece(const ValuePiece& piece, unsigned alignmen
 
 Register FunctionSelector::load_transported(const Address& address, const ValuePiece& piece,
                                             unsigned alignment) {
+    // An under-aligned floating member can span two integer registers.
+    // Assemble its halves as bits, without an unaligned FP access.
+    if (piece.value_bits == 2 * word_bits_ && !floating_piece(piece, alignment) &&
+        floating_piece(piece, 16)) {
+        const auto first = load_piece(address, word_bits_, alignment);
+        const auto second = load_piece(advanced(address, word_bits_ / 8, word_bits_ / 8), word_bits_, alignment);
+        const auto to = new_floating(piece.value_bits);
+        join_pair(to, big_endian_ ? second : first, big_endian_ ? first : second);
+        return to;
+    }
     if (piece.value_bits > 64 && !floating_piece(piece, alignment)) {
         unsupported(location_, "record pieces wider than 64 bits below their alignment");
         return new_register(word_bits_);
@@ -3099,11 +3114,14 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
          (has_result(item) && !result_slot && whole_indirect(layout.results.front(), bits_of(item.id))));
     if (memory_result && !tail && layout.results.front().indirect && !result_slot)
         result_slot = temporary_slot(aggregate_bytes(item.type), aggregate_alignment(item.type), "$result", item.location);
+    const bool in_place = item.slot && source_->slots[item.slot->value].result;
     if (result_slot && layout.results.front().indirect) {
         for (const auto& piece : layout.results.front().pieces) {
-            placements.push_back({slot_address(*result_slot,
-                                               piece.value_bit_offset / 8U),
-                                  &piece});
+            const auto offset = piece.value_bit_offset / 8U;
+            const auto pointer = in_place
+                ? address_register(Address::at(result_addresses_.front().first, offset))
+                : slot_address(*result_slot, static_cast<std::int32_t>(offset));
+            placements.push_back({pointer, &piece});
         }
     }
     if (item.must_tail && !result_addresses_.empty()) {
@@ -3340,18 +3358,22 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
     }
     if (result_slot) {
         const auto slot = *result_slot;
+        const auto base = in_place ? Address::at(result_addresses_.front().first) : Address::in_slot(slot);
+        const auto alignment = in_place ? aggregate_alignment(item.type)
+                                        : result_.function.stack_slots[slot.value].alignment;
         for (const auto& [physical, piece] : results) {
             const auto offset = piece->value_bit_offset / 8U;
-            if (floating_piece(*piece, offset_alignment(offset))) {
+            const auto aligned = std::min(alignment, offset_alignment(offset));
+            const auto to = advanced(base, offset, (piece->value_bits + 7U) / 8U);
+            if (floating_piece(*piece, aligned)) {
                 const auto part = new_floating(piece->value_bits);
                 copy(part, hard_register(physical.id, piece->value_bits));
-                store(part, Address::in_slot(slot, offset), piece->value_bits / 8U);
+                store(part, to, piece->value_bits / 8U);
                 continue;
             }
             const auto part = new_register(word_bits_);
             move(part, hard_register(physical.id, word_bits_));
-            store_piece(part, Address::in_slot(slot, offset), piece->value_bits,
-                        offset_alignment(offset), false, piece->carrier_bits);
+            store_piece(part, to, piece->value_bits, aligned, false, piece->carrier_bits);
         }
         if (vector_result) vector_memory(item.id, Address::in_slot(slot), true, vector_slot_alignment());
         return;
@@ -3384,7 +3406,14 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
                                           const std::unordered_map<const ValuePiece*, Register>& buffers,
                                           std::vector<Placement>& placements) {
     const auto size = aggregate_bytes(argument.type);
-    const auto alignment = argument.in_memory ? aggregate_alignment(argument.type) : 16U;
+    const auto alignment = !argument.in_memory ? 16U
+        : argument.memory_alignment ? argument.memory_alignment : aggregate_alignment(argument.type);
+    if (!call.must_tail && whole_indirect(assignment, size * 8U) &&
+        assignment.pieces.front().callee_copies && alignment >= aggregate_alignment(argument.type)) {
+        const auto pointer = address_register(source);
+        for (const auto* piece : argument_pieces(assignment)) placements.push_back({pointer, piece});
+        return true;
+    }
     std::optional<machine::StackSlotId> copy_slot;
     if (assignment.indirect && !call.must_tail) {
         // Passing a fresh snapshot by address gives the callee its
@@ -3415,7 +3444,7 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
         if (const auto found = buffers.find(part); found != buffers.end()) {
             copy_bytes(Address::at(found->second), advanced(source, offset, 8),
                        (piece.indirect_value_bits + 7U) / 8U,
-                       std::min(aggregate_alignment(argument.type), offset_alignment(offset)));
+                       std::min({alignment, aggregate_alignment(argument.type), offset_alignment(offset)}));
             placements.push_back({found->second, part});
             continue;
         }
@@ -3816,14 +3845,20 @@ bool FunctionSelector::return_aggregate(const mir::ManagedTerminator& terminator
     if (layout_->results.size() != 1) return false;
     const auto& assignment = layout_->results.front();
     const auto type = terminator.in_memory ? source_->result_type : value(*terminator.value).type;
-    // Aggregate temporaries have at least 16-byte alignment. A pointer
-    // to an existing object guarantees only the alignment of its type.
-    const auto alignment = terminator.in_memory ? aggregate_alignment(type) : 16U;
+    const auto alignment = !terminator.in_memory ? 16U
+        : terminator.memory_alignment ? terminator.memory_alignment : aggregate_alignment(type);
     if (assignment.indirect) {
+        const auto& returned = value(*terminator.value);
+        if (terminator.in_memory && returned.kind == mir::ValueKind::SlotAddress &&
+            source_->slots[returned.slot->value].result) {
+            return_result_address(result);
+            return true;
+        }
         for (const auto& [address, piece] : result_addresses_) {
-            copy_bytes(Address::at(address), advanced(source, piece->value_bit_offset / 8U, 8),
+            const auto offset = piece->value_bit_offset / 8U;
+            copy_bytes(Address::at(address), advanced(source, offset, 8),
                        (piece->indirect_value_bits + 7U) / 8U,
-                       std::min(16U, aggregate_alignment(type)));
+                       std::min({alignment, aggregate_alignment(type), offset_alignment(offset)}));
         }
         return_result_address(result);
         return true;

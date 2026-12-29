@@ -19283,6 +19283,11 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
     endfunction()
     native_choice_tests(record_joins record-joins -fno-tree-sra feature.sra feature.records)
+    cross_target_tests(cross_record_memory "${CMAKE_SOURCE_DIR}/test/backend/native/record_memory.py"
+        ARCHS aarch64 arm powerpc
+        LABELS check.codegen check.runtime backend.native feature.records feature.calls feature.abi
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>)
     cross_target_tests(cross_record_results_codegen "${CMAKE_SOURCE_DIR}/test/middle/record_results.py"
         ARCHS aarch64 powerpc
         LABELS check.codegen middle backend.native feature.sra feature.records feature.calls feature.abi

@@ -244,6 +244,9 @@ protected:
     // `address` plus `delta`, in a form that reaches an access of `bytes`.
     virtual Address advanced(const Address& address, std::int64_t delta, unsigned bytes) = 0;
     virtual Register address_register(const Address& address) = 0;
+    bool frame_address(const mir::ManagedValue& item) const {
+        return item.kind == mir::ValueKind::SlotAddress && !source_->slots[item.slot->value].result;
+    }
     virtual Address address_of(mir::ValueId pointer, unsigned bytes) = 0;
     virtual Address indexed_address(mir::ValueId base, mir::ValueId index, std::uint64_t size,
                                     unsigned bytes) = 0;

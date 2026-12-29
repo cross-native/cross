@@ -2273,7 +2273,7 @@ public:
         return run();
     }
 
-    bool run(const GroupEffects* effects = nullptr, bool borrowed_only = false) {
+    bool run(const GroupEffects* effects = nullptr, bool result_object = true) {
         const auto& entity = module_.function(function_.source);
         if (entity.naked || hir::manual_interface(entity)) return false;
         const UseLists uses(function_);
@@ -2287,14 +2287,10 @@ public:
                 module_.function(*value.callee).returns_twice())
                 returns_twice_ = true;
         }
-        if (!parameters_only_) deliver_results(uses, analysis, effects, borrowed_only);
-        if (borrowed_only) {
-            if (changed_) remove_effectful_values(function_, removed_);
-            return changed_;
-        }
+        if (!parameters_only_) deliver_results(uses, analysis, effects);
         read_arguments(uses, analysis);
         read_returns(uses, analysis);
-        if (!parameters_only_) place_result(analysis);
+        if (!parameters_only_ && result_object) place_result(analysis);
         if (!changed_) return false;
         finish();
         return true;
@@ -2482,7 +2478,7 @@ private:
     // pointer addresses the slot itself. `return f();` is planned for the
     // result object.
     void deliver_results(const UseLists& uses, const AccessAnalysis& analysis,
-                         const GroupEffects* effects, bool borrowed_only) {
+                         const GroupEffects* effects) {
         std::optional<AccessAnalysis> captures;
         for (const auto& block : function_.blocks) {
             for (std::size_t position = 0; position < block.values.size(); ++position) {
@@ -2493,7 +2489,7 @@ private:
                 if (list.size() != 1) continue;
                 const auto& use = list.front();
                 if (use.kind == UseKind::Terminator) {
-                    if (borrowed_only || block.terminator.kind != TerminatorKind::Return ||
+                    if (block.terminator.kind != TerminatorKind::Return ||
                         use.block != block.id ||
                         !same_record(call.type, function_.result_type) ||
                         !std::all_of(block.values.begin() + static_cast<std::ptrdiff_t>(position) + 1,
@@ -2525,7 +2521,7 @@ private:
                     if (!captures) captures.emplace(function_, module_, target_, effects);
                     const auto access = captures->access(store);
                     if (!access || captures->call_may_reach(call, *access)) continue;
-                } else if (borrowed_only) continue;
+                }
                 function_.values[id.value].slot = slot.id;
                 removed_.insert(store.id.value);
                 changed_ = true;
@@ -5703,17 +5699,8 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
 
 bool lower_record_boundaries(ManagedFunction& function, hir::Module& module,
                              const TargetInfo& target, const GroupEffects* effects,
-                             const RecordArgumentFilter& reads) {
-    return RecordBoundaries(function, module, target, reads).run(effects);
-}
-
-bool deliver_borrowed_results(ManagedFunction& function, hir::Module& module,
-                              const TargetInfo& target, const GroupEffects& effects) {
-    if (std::ranges::none_of(function.slots, &ManagedSlot::address_taken) ||
-        std::ranges::none_of(function.values, [&](const ManagedValue& v) {
-            return v.kind == ValueKind::Call && copied_record(module, v.type);
-        })) return false;
-    return RecordBoundaries(function, module, target, {}).run(&effects, true);
+                             const RecordArgumentFilter& reads, bool result_object) {
+    return RecordBoundaries(function, module, target, reads).run(effects, result_object);
 }
 
 } // namespace cross::mir

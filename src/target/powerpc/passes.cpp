@@ -967,8 +967,14 @@ void fold_updates(machine::Function& function) {
         auto& code = block.instructions;
         for (std::size_t n = 1; n < code.size(); ++n) {
             auto& i = code[n];
-            auto& add = code[n - 1];
-            if (add.opcode != Opcode::Addi || !displaced(i) || i.frame_effect ||
+            if (!displaced(i) || i.frame_effect) continue;
+            // An expanded record copy can leave its location anchor
+            // between the address calculation and the first word.
+            auto first = n;
+            while (first && code[first - 1].opcode == Opcode::DebugAnchor) --first;
+            if (!first) continue;
+            auto& add = code[first - 1];
+            if (add.opcode != Opcode::Addi ||
                 add.frame_effect || add.defs[0] != add.uses[0] || add.defs[0].id == stack_pointer ||
                 !std::holds_alternative<machine::ImmediateOperand>(add.operands.back()) ||
                 !fits(decode_opcode(i.opcode), static_cast<std::int32_t>(imm(add, 1)))) continue;
@@ -978,6 +984,11 @@ void fold_updates(machine::Function& function) {
             if (add.defs[0] != r || !r.id || r.id == data.id || imm(i, base + 1)) continue;
             i.defs.push_back(r);
             i.operands[base + 1] = add.operands.back();
+            if (!function.debug_states.empty()) {
+                // The base does not hold its new value until the transfer.
+                const auto run = std::span(code).subspan(first, n - first + 1);
+                native::restrict_locations(function, {&run, 1});
+            }
             add = {};
         }
         std::erase_if(code, [](const auto& i) { return i.kind == InstructionKind::Target && i.opcode.empty(); });

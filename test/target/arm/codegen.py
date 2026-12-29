@@ -67,7 +67,12 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             records = source.parents[1] / "backend/native/word_copies.x"
             check(target, cpu, records, level)
             pick = (work / "plain.s").read_text().split("\npick:\n")[1].split(".size")[0]
-            assert "ldmia " in pick and "stmia " in pick
+            # The result now goes straight to the caller. A private call
+            # can promise to preserve all but one scratch register.
+            assert "r13" not in pick
+            check(target, cpu, records, level, ("-fno-ipa-ra",))
+            pick = (work / "plain.s").read_text().split("\npick:\n")[1].split(".size")[0]
+            assert "ldmia " in pick and "stmia " in pick and "r13" not in pick
             check(target, cpu, records, level, ("-fno-machine-combine",))
             check(target, cpu, source.parents[1] / "backend/native/join_words.x", level)
             assert "orr " not in (work / "plain.s").read_text().split("combine:")[0]
