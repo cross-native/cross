@@ -429,6 +429,7 @@ protected:
         };
         policy.destructive = [&](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
             if (instruction.opcode == Opcode::VectorLoadThree) return {{1, 0}};
+            if (instruction.opcode == Opcode::Bfi || instruction.opcode == Opcode::Bfxil) return {{0, 0}};
             // Interleaving extends the lifetimes of partial results.
             // Give coalescing a chance to repair a split accumulator.
             if (options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
@@ -441,7 +442,7 @@ protected:
             return {};
         };
         policy.preferred_uses = [&](const machine::Instruction& instruction) -> std::vector<std::size_t> {
-            if (instruction.opcode == Opcode::Bfi || overwrites_first(instruction)) return {0};
+            if (overwrites_first(instruction)) return {0};
             return {};
         };
         policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
@@ -577,7 +578,7 @@ private:
             for (unsigned j = 1; j < instruction.defs.size(); ++j)
                 for (unsigned k = 0; k < j; ++k)
                     result.distinct.emplace_back(instruction.defs[j], instruction.defs[k]);
-        } else if (opcode == Opcode::VectorInsertLane || opcode == Opcode::Bfi ||
+        } else if (opcode == Opcode::VectorInsertLane || opcode == Opcode::Bfi || opcode == Opcode::Bfxil ||
                    opcode == Opcode::VectorSadalp || opcode == Opcode::VectorUadalp ||
                    opcode == Opcode::VectorSqxtn2 || opcode == Opcode::VectorSqxtun2 ||
                    opcode == Opcode::VectorUqxtn2 || opcode == Opcode::VectorShrn2 || opcode == Opcode::VectorRshrn2) {

@@ -23,12 +23,12 @@ std::optional<unsigned> immediate(const Instruction& i) {
 }
 
 class Operands {
-    std::vector<const Instruction*> defs;
+    std::vector<Instruction*> defs;
     std::vector<unsigned> uses;
     const Encoding encoding;
     const bool extend, fields, dsp;
 
-    const Instruction* source(Register r) const {
+    Instruction* source(Register r) const {
         return virt(r) ? defs[r.id] : nullptr;
     }
     std::optional<unsigned> constant(Register r) const {
@@ -55,7 +55,7 @@ class Operands {
         if (!fields || i.opcode != Op::Orr || i.uses.size() != 2) return false;
         for (unsigned n : {0U, 1U}) {
             const auto* clear = source(i.uses[n]);
-            const auto* bits = source(i.uses[1 - n]);
+            auto* bits = source(i.uses[1 - n]);
             if (!clear || !bits) continue;
             const auto kept = mask(*clear);
             if (!kept || *kept == ~0U) continue;
@@ -68,8 +68,19 @@ class Operands {
             if (masked) x = bits->uses[0];
             if (start) {
                 const auto* shift = source(x);
-                if (!shift || shift->opcode != Op::Lsl || immediate(*shift) != start) continue;
-                x = shift->uses[0];
+                if (shift && shift->opcode == Op::Lsl && immediate(*shift) == start) {
+                    x = shift->uses[0];
+                } else if (masked && uses[i.uses[1 - n].id] == 1) {
+                    // A field in its place moves down where BFI reads it.
+                    auto down = start;
+                    if (shift && shift->opcode == Op::Lsr && immediate(*shift).value_or(32) + start < 32) {
+                        down += *immediate(*shift);
+                        x = shift->uses[0];
+                    }
+                    replace(*bits, Op::Lsr, x);
+                    bits->operands.push_back(immediate_operand(down));
+                    x = i.uses[1 - n];
+                } else continue;
             }
             if (!masked && (low << start) != (~0U << start)) {
                 const auto* part = source(x);

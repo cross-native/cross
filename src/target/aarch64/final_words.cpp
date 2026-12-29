@@ -379,7 +379,8 @@ private:
                 instruction.uses = {zero};
             }
             return;
-        case Opcode::Bfi: {
+        case Opcode::Bfi:
+        case Opcode::Bfxil: {
             const auto to = instruction.defs.front();
             const auto base = reg(instruction, 0);
             if (to.id != base.id) {

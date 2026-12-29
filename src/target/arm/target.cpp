@@ -358,6 +358,22 @@ TargetInfo make_target() {
             path.push_back(*find_instruction_cost(cpu.target(), bits == 16 ? "rev16" : "rev"));
         return path;
     };
+    // UBFX or an extension, AND or BIC with an immediate, or a pair of shifts.
+    result.cost_model.shifted_mask = [](const Subtarget& cpu, unsigned bits, int left, std::uint64_t mask) {
+        const arm::Encoding encoding(cpu);
+        const auto kept = static_cast<std::uint32_t>(mask), all = UINT32_MAX >> (32 - bits);
+        const unsigned shift = left != 0;
+        if (kept == all) return shift;
+        // Small code shares a mask in a register among its readers.
+        if (encoding.t16) return 1U + shift;
+        const bool low = !(kept & (kept + 1U));
+        if (low && ((left <= 0 && arm::Encoding::v7(cpu)) ||
+                    (!left && encoding.low_move && (kept == 0xffU || kept == 0xffffU)))) return 1U;
+        if (encoding.modified(kept) || encoding.modified(~kept)) return 1U + shift;
+        const auto high = ~kept & all;
+        if (low || !(high & (high + 1U))) return 2U;
+        return 1U + shift + cpu.integer_constant_materialization_cost({bits, kept, 0, false});
+    };
     result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t) { return bits == 32; };
     result.cost_model.integer_operand_registers = [](const Subtarget& cpu) {
         return arm::Encoding(cpu).t16 ? 8U : 0U;

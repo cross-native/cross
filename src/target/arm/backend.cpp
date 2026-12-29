@@ -1394,10 +1394,11 @@ private:
         if (!state.t16 && speed && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
             schedule_values(f, lowering.subtarget, lowering.file, lowering.own);
         if (state.t16) constrain_thumb1(f, policy);
-        else if (speed || lowering.subtarget.has_feature("neon"))
-            policy.destructive = [](const auto& i) {
-                return std::vector<machine::OperandTie>(i.ties.begin(), i.ties.end());
-            };
+        else policy.destructive = [ties = speed || lowering.subtarget.has_feature("neon")](const auto& i) {
+            if (i.opcode == Op::Bfi) return std::vector<machine::OperandTie>{{0, 0}};
+            return ties ? std::vector<machine::OperandTie>(i.ties.begin(), i.ties.end())
+                        : std::vector<machine::OperandTie>{};
+        };
         auto& file = lowering.file;
         if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) file.reserved.insert(fp);
         reserve_phi_units(f, file, lowering.subtarget);

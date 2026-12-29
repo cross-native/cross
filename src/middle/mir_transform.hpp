@@ -55,7 +55,7 @@ canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hi
 // Shifts and masks of one integer, or of the test of one of its bits, become
 // one shift and one mask.
 [[nodiscard]] bool simplify_bit_moves(ManagedFunction& function, const hir::Module& module,
-                                      const Subtarget& subtarget);
+                                      const Subtarget& subtarget, const CompilerOptions& options);
 // For native selection, compute just the observed low bits of integer lanes.
 [[nodiscard]] std::optional<ManagedFunction> narrow_vector_expressions(
     const ManagedFunction& source, const hir::Module& module, unsigned minimum_vector_bits);

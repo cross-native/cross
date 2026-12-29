@@ -1107,6 +1107,8 @@ private:
         unsigned start;
         unsigned width;
         std::uint64_t mask;
+        // How far down the source of BFI moves first.
+        unsigned right{};
     };
     std::unordered_map<std::uint32_t, FieldForm> fields_;
 
@@ -1198,18 +1200,30 @@ private:
             if (a.source == b.source && !a.shift && !b.shift && logical_immediate(mask, bits)) {
                 form = {Opcode::AndImmediate, {}, a.source, 0, 0, mask};
             } else {
-                if (a.shift || (!b.shift && (a.mask & 1U))) std::swap(a, b);
-                if (a.shift || b.shift < 0 || b.shift >= static_cast<int>(bits) ||
-                    !b.mask || (a.mask & b.mask) || mask != all) return false;
+                const auto run = [](std::uint64_t field) {
+                    if (field) field >>= std::countr_zero(field);
+                    return field && !(field & (field + 1U));
+                };
+                // Insert the part that moves. If neither does, prefer the low one.
+                if (a.shift || (!b.shift && run(a.mask) && ((a.mask & 1U) || !run(b.mask)))) std::swap(a, b);
+                if (a.shift || b.shift >= static_cast<int>(bits) ||
+                    !run(b.mask) || (a.mask & b.mask) || mask != all) return false;
                 // The instruction that computes a narrower base clears the
                 // field. ORR then folds the shift without a destructive
                 // destination. A parameter's register can have any upper bits.
                 if (a.mask == low_mask(bits_of(a.source)) &&
                     value(a.source).kind != mir::ValueKind::Parameter) return false;
-                const auto start = static_cast<unsigned>(b.shift);
-                const auto width = static_cast<unsigned>(std::countr_one(b.mask >> start));
-                if (width == 0 || (low_mask(width) << start) != b.mask) return false;
-                form = {Opcode::Bfi, a.source, b.source, start, width, 0};
+                const auto start = static_cast<unsigned>(std::countr_zero(b.mask));
+                const auto width = static_cast<unsigned>(std::popcount(b.mask));
+                const auto right = static_cast<unsigned>(static_cast<int>(start) - b.shift);
+                if (!right) {
+                    form = {Opcode::Bfi, a.source, b.source, start, width, 0};
+                } else if (!start && right + width <= bits) {
+                    form = {Opcode::Bfxil, a.source, b.source, right, width, 0};
+                } else {
+                    if (consumed.size() < 2) return false;
+                    form = {Opcode::Bfi, a.source, b.source, start, width, 0, right};
+                }
             }
         }
         if (consumed.empty()) return false;
@@ -1507,7 +1521,11 @@ private:
                 move(reg(item.id), compute(f.opcode, 64, {reg(f.source)}, {f.start, f.width}));
             else if (f.opcode == Opcode::Ubfx || f.opcode == Opcode::Sbfx || f.opcode == Opcode::Ubfiz)
                 define(f.opcode, reg(item.id), {reg(f.source)}, {f.start, f.width});
-            else define(f.opcode, reg(item.id), {reg(f.base), reg(f.source)}, {f.start, f.width});
+            else {
+                auto source = reg(f.source);
+                if (f.right) source = compute(Opcode::LsrImmediate, operation_bits(bits_of(f.source)), {source}, {f.right});
+                define(f.opcode, reg(item.id), {reg(f.base), source}, {f.start, f.width});
+            }
             return true;
         }
         if (const auto found = halfword_reversals_.find(item.id.value); found != halfword_reversals_.end()) {

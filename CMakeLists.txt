@@ -19363,6 +19363,13 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64 powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.branch
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/common_tails.x")
+    foreach(level O0 O1 O2 Os)
+        add_native_matrix_runtime(bit_forms bit-forms middle "middle;feature.optimization;feature.bitfields" ${level})
+    endforeach()
+    cross_target_tests(cross_bit_forms_codegen "${CMAKE_SOURCE_DIR}/test/middle/bit_forms.py"
+        ARCHS mips aarch64 x86_64 powerpc arm
+        LABELS check.codegen middle backend.native feature.optimization feature.bitfields
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/bit_forms.x")
     foreach(level O0 O2 Os)
         add_native_matrix_runtime(table_rounds table-rounds middle "middle;feature.optimization;feature.register_allocation" ${level})
     endforeach()

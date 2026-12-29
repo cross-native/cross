@@ -84,7 +84,7 @@ Kind classify(const Word& word) {
         return std::get<machine::ImmediateOperand>(word.operands[2]).value ? Kind::Shift : Kind::Simple;
     case Opcode::AddExtended: case Opcode::SubExtended:
     case Opcode::LslImmediate: case Opcode::LsrImmediate: case Opcode::AsrImmediate:
-    case Opcode::Ubfx: case Opcode::Sbfx: case Opcode::Ubfiz:
+    case Opcode::Ubfx: case Opcode::Sbfx: case Opcode::Ubfiz: case Opcode::Bfi: case Opcode::Bfxil:
     case Opcode::Sxtb: case Opcode::Sxth: case Opcode::Sxtw: case Opcode::Uxtb: case Opcode::Uxth:
         return Kind::Shift;
     case Opcode::Lslv: case Opcode::Lsrv: case Opcode::Asrv: return Kind::Variable;
@@ -458,7 +458,9 @@ bool reuse_destinations(std::span<Bundle> code, std::span<Op> ops) {
     for (unsigned i = 0; i + 1 < code.size(); ++i) {
         auto& a = ops[i];
         auto& b = ops[i + 1];
-        if ((a.kind != Kind::Shift && a.kind != Kind::Load) ||
+        // An insertion keeps the rest of its destination.
+        const auto opcode = decode_opcode(code[i].back().opcode);
+        if ((a.kind != Kind::Shift && a.kind != Kind::Load) || opcode == Opcode::Bfi || opcode == Opcode::Bfxil ||
             (b.kind != Kind::Shift && b.kind != Kind::Simple) ||
             !std::has_single_bit(a.writes) || ((a.writes | b.writes) >> frame_pointer) ||
             code[i + 1].back().opcode == Opcode::Mov || !std::has_single_bit(b.writes) ||

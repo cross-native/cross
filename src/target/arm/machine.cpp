@@ -18,13 +18,6 @@ std::string_view mnemonic(machine::TargetOpcodeId id) noexcept {
     return id.value < std::size(names) ? names[id.value] : "";
 }
 
-bool Encoding::modified(std::uint32_t n) const {
-    if (t16) return n < 256;
-    if (thumb) return thumb_modified(n).has_value();
-    for (int i = 0; i < 32; i += 2) if (std::rotl(n, i) < 256) return true;
-    return false;
-}
-
 std::optional<std::uint32_t> unit(std::string_view text) {
     if (text == "apsr") return apsr;
     if (text == "fpscr") return fpscr;

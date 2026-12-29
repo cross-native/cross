@@ -16013,10 +16013,10 @@ private:
              subtarget_.has_feature(Feature::Vr54Macc));
         if (!words && !doublewords && !octeon && !macc) return false;
         const auto count = function.virtual_registers.size();
-        std::vector<const machine::Instruction*> definitions(count);
+        std::vector<machine::Instruction*> definitions(count);
         std::vector<unsigned> uses(count);
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
+        for (auto& block : function.blocks) {
+            for (auto& instruction : block.instructions) {
                 for (const auto definition : instruction.defs) {
                     if (definition.kind == machine::RegisterKind::Virtual &&
                         definition.id < count) {
@@ -16388,6 +16388,18 @@ private:
                             materialize.operands = {immediate_operand(*constant >> position,
                                                                       0, result.mode)};
                             constants.emplace(&instruction, std::move(materialize));
+                        } else if (const auto part = single_mask(source, bits);
+                                   position && part && part->mask == field) {
+                            // A field in its place moves down where INS reads it.
+                            const auto* shift = single(part->source, Opcode::ShrU, bits);
+                            const auto down = shift ? amount_of(*shift, bits).value_or(0) : 0;
+                            const bool both = down && down + position < bits;
+                            const auto from = both ? shift->uses.front() : part->source;
+                            auto& moved = *definitions[source.id];
+                            moved.opcode = Opcode::ShrU;
+                            moved.uses = {from};
+                            moved.operands = {register_operand(from),
+                                              immediate_operand(position + (both ? down : 0), 0, machine::i32)};
                         } else {
                             const auto* shifted = single(source, Opcode::Shl, bits);
                             const auto shift_position = shifted ? amount_of(*shifted, bits)

@@ -397,6 +397,252 @@ private:
     unsigned budget_{};
 };
 
+// The bits of an integer from the lowest up: constants, or bits of SOURCE or
+// their complements.
+struct Bits {
+    static constexpr std::uint8_t zero = 0, one = 1, plain = 2, inverse = plain + 64;
+    static bool copies(std::uint8_t bit) { return bit >= plain; }
+    static std::uint8_t flipped(std::uint8_t bit) {
+        return static_cast<std::uint8_t>(bit < plain ? 1 - bit : bit < inverse ? bit + 64 : bit - 64);
+    }
+    std::optional<ValueId> source;
+    unsigned count{};
+    std::array<std::uint8_t, 64> from{};
+};
+
+// Masks, constants, shifts and joins that only copy, flip, set or clear bits
+// of one integer become one shift, one mask and one constant at most. An
+// update of a bit field in place is then an operation on the whole word, and
+// a row of them is one. Lineage: LLVM's SimplifyDemandedBits and GCC's
+// bit-field merging in store-merging.
+class BitForms {
+public:
+    BitForms(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget)
+        : function_(function), module_(module), subtarget_(subtarget), inside_(function.values.size()) {}
+
+    bool run() {
+        // An operand from a block that stands later counts as a source.
+        for (const auto& block : function_.blocks) for (const auto id : block.values) {
+            const auto& value = function_.values[id.value];
+            const auto width = bitwise(value) ? bits(id) : 0;
+            if (!width || width > subtarget_.integer_register_bits()) continue;
+            if (const auto form = operation(value, width); form && cheapest(*form)) forms_.emplace(id.value, *form);
+        }
+        return !forms_.empty() &&
+            replace_values<Plan>(function_, module_, [&](ValueId id) { return match(id); },
+                                 [&](Emitter& to, const Plan& plan) { return emit(to, plan); });
+    }
+
+private:
+    // SOURCE's bits LEFT places up, or down where that is negative, where
+    // MASK keeps them in WIDTH bits, then set and flipped.
+    struct Plan {
+        ValueId source;
+        unsigned width{};
+        int left{};
+        std::uint64_t mask{};
+        std::uint64_t set{};
+        std::uint64_t flip{};
+        unsigned cost{};
+    };
+
+    unsigned bits(ValueId id) const { return integer_bits(module_, function_.values[id.value].type); }
+
+    static bool bitwise(const ManagedValue& value) {
+        if (value.rare->patch_sink) return false;
+        if (value.kind == K::Unary) return value.unary == UnaryOperation::BitNot;
+        if (value.kind == K::Cast)
+            return value.cast == C::ZeroExtend || value.cast == C::SignExtend || value.cast == C::Truncate ||
+                value.cast == C::Reinterpret;
+        if (value.kind != K::Binary) return false;
+        switch (value.binary) {
+        case B::BitAnd: case B::BitOr: case B::BitXor: case B::Add: case B::ShiftLeft:
+        case B::ShiftRightLogical: case B::ShiftRightArithmetic: case B::RotateLeft: case B::RotateRight:
+            return true;
+        default: return false;
+        }
+    }
+
+    std::optional<Bits> form(ValueId id) const {
+        if (const auto known = forms_.find(id.value); known != forms_.end()) return known->second;
+        Bits whole{id, bits(id)};
+        if (!whole.count) return std::nullopt;
+        const auto number = constant(function_, id);
+        if (number) whole.source.reset();
+        for (unsigned i = 0; i < whole.count; ++i)
+            whole.from[i] = static_cast<std::uint8_t>(number ? *number >> i & 1 : Bits::plain + i);
+        return whole;
+    }
+
+    // The bits of a value, or none if it combines bits of two integers or two of one.
+    std::optional<Bits> operation(const ManagedValue& value, unsigned count) const {
+        auto x = form(value.operands.front());
+        if (!x) return std::nullopt;
+        if (value.kind == K::Unary) {
+            for (unsigned i = 0; i < count; ++i) x->from[i] = Bits::flipped(x->from[i]);
+            return x;
+        }
+        if (value.kind == K::Cast) {
+            const auto fill = value.cast == C::SignExtend ? x->from[x->count - 1] : Bits::zero;
+            for (auto i = x->count; i < count; ++i) x->from[i] = fill;
+            x->count = count;
+            return x;
+        }
+        const auto y = form(value.operands[1]);
+        if (!y) return std::nullopt;
+        const auto operation = value.binary;
+        if (operation == B::BitAnd || operation == B::BitOr || operation == B::BitXor || operation == B::Add) {
+            if (x->source && y->source && *x->source != *y->source) return std::nullopt;
+            for (unsigned i = 0; i < count; ++i) {
+                const auto a = x->from[i], b = y->from[i];
+                auto& bit = x->from[i];
+                if (operation == B::Add && a && b) return std::nullopt;
+                if (operation == B::BitAnd) {
+                    if (!a || !b || a == Bits::flipped(b)) bit = Bits::zero;
+                    else if (a == Bits::one) bit = b;
+                    else if (b != Bits::one && a != b) return std::nullopt;
+                } else if (operation == B::BitXor) {
+                    if (b < Bits::plain) bit = b ? Bits::flipped(a) : a;
+                    else if (a < Bits::plain) bit = a ? Bits::flipped(b) : b;
+                    else if (a == b) bit = Bits::zero;
+                    else if (a == Bits::flipped(b)) bit = Bits::one;
+                    else return std::nullopt;
+                } else {
+                    if (a == Bits::one || b == Bits::one || (a && a == Bits::flipped(b))) bit = Bits::one;
+                    else if (!a) bit = b;
+                    else if (b && a != b) return std::nullopt;
+                }
+            }
+            if (!x->source) x->source = y->source;
+            return x;
+        }
+        const auto number = constant(function_, value.operands[1]);
+        const bool turns = operation == B::RotateLeft || operation == B::RotateRight;
+        if (!number || (!turns && *number >= count)) return std::nullopt;
+        const bool left = operation == B::ShiftLeft || operation == B::RotateLeft;
+        const auto by = static_cast<unsigned>(*number % count);
+        const auto fill = operation == B::ShiftRightArithmetic ? x->from[count - 1] : Bits::zero;
+        auto moved = *x;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto at = left ? i + by : i + count - by;
+            moved.from[at % count] = turns || (left ? at < count : at >= count) ? x->from[i] : fill;
+        }
+        return moved;
+    }
+
+    unsigned masking(unsigned width, int left, std::uint64_t mask) const {
+        const auto query = subtarget_.target().cost_model.shifted_mask;
+        return query ? query(subtarget_, width, left, mask) : (left != 0) + (mask != ones(width));
+    }
+    // An immediate that sets or flips bits, or a constant in a register.
+    unsigned constant_operation(unsigned width, std::uint64_t number) const {
+        return number ? std::max(1U, subtarget_.integer_constant_materialization_cost({width, number, 0, false})) : 0;
+    }
+
+    std::optional<Plan> cheapest(const Bits& form) const {
+        if (!form.source) return std::nullopt;
+        Plan plan{*form.source, form.count};
+        std::optional<int> left;
+        std::uint64_t copied = 0;
+        for (unsigned i = 0; i < form.count; ++i) {
+            const auto bit = form.from[i];
+            const auto at = std::uint64_t{1} << i;
+            if (!Bits::copies(bit)) {
+                if (bit == Bits::one) plan.set |= at;
+                continue;
+            }
+            const auto from = static_cast<int>(i) - (bit - (bit < Bits::inverse ? Bits::plain : Bits::inverse));
+            if (left && *left != from) return std::nullopt;
+            left = from;
+            copied |= at;
+            if (bit >= Bits::inverse) plan.flip |= at;
+        }
+        if (!left) return std::nullopt;
+        plan.left = *left;
+        const auto width = bits(plan.source);
+        const auto all = ones(form.count);
+        const auto reach = (plan.left >= 0 ? ones(width) << plan.left : ones(width) >> -plan.left) & all;
+        // Bits that are set need no clearing first if all the others stay.
+        const bool clears = reach & ~(copied | plan.set);
+        plan.mask = clears ? copied : all;
+        if (plan.flip && (clears || !(plan.set & reach))) {
+            plan.flip |= plan.set;
+            plan.set = 0;
+        }
+        plan.cost = masking(form.count, plan.left, plan.mask) + constant_operation(form.count, plan.set) +
+            constant_operation(form.count, plan.flip);
+        return plan;
+    }
+
+    // How far up a value moves another one, if it is a shift by a constant.
+    std::optional<int> displacement(ValueId id) const {
+        const auto& value = function_.values[id.value];
+        if (value.kind != K::Binary || (value.binary != B::ShiftLeft && value.binary != B::ShiftRightLogical)) return std::nullopt;
+        const auto number = constant(function_, value.operands[1]);
+        if (!number || *number >= bits(id)) return std::nullopt;
+        return value.binary == B::ShiftLeft ? static_cast<int>(*number) : -static_cast<int>(*number);
+    }
+
+    // Whether PLAN takes less than ROOT and the values that only it reads,
+    // which GONE then names. One instruction can shift and mask.
+    bool pays(const Plan& plan, ValueId root, std::vector<ValueId>& gone) {
+        if (!uses_) uses_.emplace(function_);
+        gone = {root};
+        std::unordered_map<std::uint32_t, std::size_t> read;
+        std::vector<ValueId> masked;
+        unsigned cost = 0;
+        for (std::size_t i = 0; i < gone.size(); ++i) {
+            const auto& value = function_.values[gone[i].value];
+            for (const auto operand : value.operands)
+                if (operand != plan.source && bitwise(function_.values[operand.value]) &&
+                    ++read[operand.value] == uses_->uses(operand).size()) gone.push_back(operand);
+            if (value.kind == K::Cast || std::ranges::find(masked, value.id) != masked.end()) continue;
+            const auto number = value.kind == K::Binary ? constant(function_, value.operands[1]) : std::nullopt;
+            const auto width = bits(value.id);
+            if (number && value.binary == B::BitAnd) {
+                const auto from = value.operands[0];
+                const auto moved = from != plan.source && uses_->uses(from).size() == 1 ? displacement(from) : std::nullopt;
+                if (moved) masked.push_back(value.operands[0]);
+                cost += masking(width, moved.value_or(0), *number & ones(width));
+            } else if (number && (value.binary == B::BitOr || value.binary == B::BitXor)) {
+                cost += constant_operation(width, *number & ones(width));
+            } else {
+                ++cost;
+            }
+        }
+        return plan.cost < cost;
+    }
+
+    std::optional<Plan> match(ValueId id) {
+        const auto form = forms_.find(id.value);
+        if (form == forms_.end() || inside_[id.value] || function_.values[id.value].kind == K::Cast) return std::nullopt;
+        const auto plan = cheapest(form->second);
+        if (!plan || bits(plan->source) > subtarget_.integer_register_bits()) return std::nullopt;
+        std::vector<ValueId> gone;
+        if (!pays(*plan, id, gone)) return std::nullopt;
+        for (const auto part : gone) inside_[part.value] = true;
+        return plan;
+    }
+
+    static ValueId emit(Emitter& to, const Plan& plan) {
+        auto value = plan.source;
+        if (plan.left < 0) value = to.binary(B::ShiftRightLogical, to.convert(value, std::max(plan.width, to.bits(value))),
+                                             static_cast<unsigned>(-plan.left));
+        value = to.convert(value, plan.width);
+        if (plan.left > 0) value = to.binary(B::ShiftLeft, value, static_cast<unsigned>(plan.left));
+        if (plan.mask != ones(plan.width)) value = to.mask(value, plan.mask);
+        if (plan.set) value = to.binary(B::BitOr, value, plan.set);
+        return plan.flip ? to.binary(B::BitXor, value, plan.flip) : value;
+    }
+
+    ManagedFunction& function_;
+    const hir::Module& module_;
+    const Subtarget& subtarget_;
+    std::unordered_map<std::uint32_t, Bits> forms_;
+    std::vector<bool> inside_;
+    std::optional<UseLists> uses_;
+};
+
 // A shift, a mask, and another shift of one integer become one shift and one
 // mask, and the test of a bit read as 0 or 1 moves that bit, where the target
 // takes fewer instructions for them.
@@ -632,8 +878,10 @@ bool simplify_byte_moves(ManagedFunction& function, const hir::Module& module, c
     return ByteMoves{function, module, subtarget}.run();
 }
 
-bool simplify_bit_moves(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget) {
-    return subtarget.target().cost_model.shifted_mask && BitMoves{function, module, subtarget}.run();
+bool simplify_bit_moves(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                        const CompilerOptions& options) {
+    const bool formed = options.tree_ccp && options.tree_bit_ccp && BitForms{function, module, subtarget}.run();
+    return (subtarget.target().cost_model.shifted_mask && BitMoves{function, module, subtarget}.run()) || formed;
 }
 
 } // namespace cross::mir

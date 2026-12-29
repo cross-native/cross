@@ -42864,7 +42864,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const auto& cpu = function.processor(subtarget);
                 const bool tests = fold_shifted_mask_tests(function, hir_module, cpu);
-                return simplify_bit_moves(function, hir_module, cpu) || tests
+                return simplify_bit_moves(function, hir_module, cpu, options) || tests
                     ? PassResult::changed_values()
                     : PassResult::unchanged();
             });

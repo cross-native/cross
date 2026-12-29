@@ -5,6 +5,8 @@
 #include "target/arm/instructions.hpp"
 #include "target/subtarget.hpp"
 
+#include <bit>
+
 namespace cross::arm {
 
 enum class Op : std::uint16_t {
@@ -61,7 +63,12 @@ struct Encoding {
         return (op == Op::Ldr || op == Op::Str) && n >= 0 && n <= 1020 && n % 4 == 0;
     }
 
-    bool modified(std::uint32_t n) const;
+    bool modified(std::uint32_t n) const {
+        if (t16) return n < 256;
+        if (thumb) return thumb_modified(n).has_value();
+        for (int i = 0; i < 32; i += 2) if (std::rotl(n, i) < 256) return true;
+        return false;
+    }
     bool immediate(Op op, std::uint32_t n) const {
         if (t16) return (op == Op::Add || op == Op::Sub || op == Op::Cmp) && n < 256;
         return (thumb && (op == Op::Add || op == Op::Sub) && n < 4096) || modified(n);

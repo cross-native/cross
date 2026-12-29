@@ -23,7 +23,8 @@ def run(*args):
 
 
 def compile_object(name, file=source, *flags, module="fixture"):
-    return run(cc, "-mprofile=vr4300-o32", "-O2", "-ffunction-sections", "-fno-eval-calls",
+    # The recorded addresses belong to code that keeps both complements.
+    return run(cc, "-mprofile=vr4300-o32", "-O2", "-ffunction-sections", "-fno-eval-calls", "-fno-tree-bit-ccp",
                f"-fprofile-sample-module={module}", *flags, "-c", file, "-o", f"{name}.o")
 
 
