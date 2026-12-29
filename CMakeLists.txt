@@ -19355,6 +19355,13 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64 powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.integer
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/word_orders.x")
+    foreach(level O0 O2 Os)
+        add_native_matrix_runtime(table_rounds table-rounds middle "middle;feature.optimization;feature.register_allocation" ${level})
+    endforeach()
+    cross_target_tests(cross_table_rounds_codegen "${CMAKE_SOURCE_DIR}/test/middle/table_rounds.py"
+        ARCHS aarch64 arm
+        LABELS check.codegen middle backend.native feature.optimization feature.register_allocation
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/table_rounds.x")
     add_native_matrix_runtime(callback_types callback-types middle "middle;feature.abi;feature.optimization")
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records")
     add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records")

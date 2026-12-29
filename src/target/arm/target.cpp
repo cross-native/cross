@@ -322,6 +322,25 @@ TargetInfo make_target() {
         return {"no-thumb"};
     };
     result.select_pair_arithmetic = true;
+    result.cost_model.register_pressure = [](const Subtarget& cpu, const CompilerOptions&, const RegisterPressureQuery&) {
+        const arm::Encoding encoding(cpu);
+        RegisterPressureModel model;
+        model.spills_around_loops = true;
+        model.integer = {"integer", 32, 0, {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"}, 1};
+        if (!encoding.t16) {
+            for (const auto r : {"r8", "r9", "r10", "r11", "r12", "r14"}) model.integer.registers.push_back(r);
+            model.integer.scratch_registers = 2;
+        }
+        if (!encoding.vfp(cpu)) return model;
+        // A double takes two singles, a vector four.
+        const unsigned bits = cpu.has_feature("neon") ? 128 : 64;
+        model.floating = {"floating", bits, bits == 128 ? bits : 0U, {}};
+        model.floating.part_bits = 32;
+        for (const auto& reg : cpu.target().registers)
+            if (reg.register_class == "floating" && reg.bits == bits && cpu.supports_registry_feature(reg.feature))
+                model.floating.registers.push_back(reg.name);
+        return model;
+    };
     result.cost_model.cheaper_zero_branch = true;
     result.cost_model.integer_operation = integer_operation;
     result.cost_model.bit_operation = [](const Subtarget& cpu, CostedBitOperation op, unsigned bits) {

@@ -853,10 +853,10 @@ private:
         query.interfaces.push_back(
             find_abi(target_, module_.function(function_.source).abi));
         const auto model = describe(subtarget_, options_, query);
-        const auto half = [](const RegisterPressureBank& bank) {
+        const auto half = [&](const RegisterPressureBank& bank) {
             const auto colors = bank.registers.size() > bank.scratch_registers
                 ? static_cast<unsigned>(bank.registers.size()) - bank.scratch_registers : 0U;
-            return std::max(2U, colors / 2U);
+            return std::max(model.spills_around_loops ? 8U : 2U, colors / 2U);
         };
         return {half(model.integer), model.floating.registers.empty() ? 0U : half(model.floating)};
     }

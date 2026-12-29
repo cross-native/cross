@@ -117,6 +117,9 @@ for fixture in (tests / "backend/native/scratch_colors.x",
                 guarded = raw.split("\n" + label + ":\n", 1)[1].split("\n.size " + label + ",", 1)[0]
                 before, address = compare_loop(guarded)
                 assert re.search(reload + address + r"\n\Z", before, re.M), guarded
+            # Forming the address again would need no reload at all.
+            body = subprocess.check_output([*args, *flags, *mode, "-fno-rematerialize", "-S", source, "-o", "-"], text=True)
+            body = body.split("\n" + symbol + ":\n", 1)[1].split("\n.size " + symbol + ",", 1)[0]
             stores = list(re.finditer(r"^\tmovb\s+%\w+, (?:[123])?\((%\w+),%\w+\)$", body, re.M))
             assert len(stores) >= 4, body
             first, fourth = stores[0], stores[3]

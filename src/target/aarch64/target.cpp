@@ -246,6 +246,15 @@ TargetInfo make_target() {
     };
     result.options = target_options();
     result.subtargets = &subtargets;
+    result.cost_model.register_pressure = [](const Subtarget&, const CompilerOptions&, const RegisterPressureQuery&) {
+        RegisterPressureModel model;
+        model.spills_around_loops = true;
+        model.integer = {"integer", 64, 0, {}, 3};
+        for (std::size_t i = 0; i < 29; ++i) if (i != 18) model.integer.registers.push_back(x_names[i]);
+        const auto& vectors = simd_names<'v'>();
+        model.floating = {"simd", 64, 128, {vectors.begin(), vectors.end()}};
+        return model;
+    };
     result.cost_model.integer_operation = &aarch64::integer_operation_instructions;
     result.cost_model.bit_operation = &aarch64::bit_operation_instructions;
     result.cost_model.shifted_mask = &aarch64::shifted_mask_instructions;

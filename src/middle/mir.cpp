@@ -11376,9 +11376,10 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                         : nullptr;
                                 if (argument.native_piece_count) {
                                     if (!actual || argument.type != expected || forwarded ||
-                                        argument.in_memory || !hir_module.type(expected).record ||
+                                        argument.in_memory || (!hir_module.type(expected).record &&
+                                        hir_module.type(expected).kind != hir::Type::Kind::Vector) ||
                                         ordinary_index + argument.native_piece_count > value.operands.size()) {
-                                        fail(value.location, "invalid native record argument pieces");
+                                        fail(value.location, "invalid native argument pieces");
                                     } else {
                                         for (std::size_t part = 0; part < argument.native_piece_count; ++part) {
                                             const auto piece = value.operands[ordinary_index + part];
@@ -24399,12 +24400,16 @@ public:
                    unsigned vector_bits = 0, std::optional<unsigned> integer_bits = std::nullopt,
                    bool use_abi = false, bool include_saved = false)
         : function_(function), module_(module), target_(subtarget.target()) {
-        const auto* abi = use_abi ? find_abi(target_, module.function(function.source).abi) : nullptr;
+        const auto* own = find_abi(target_, module.function(function.source).abi);
+        const auto* abi = use_abi ? own : nullptr;
         if (const auto describe = target_.cost_model.register_pressure) {
             auto query = loop_register_query(function, module, subtarget, options);
             if (integer_bits) query.integer_bits = *integer_bits;
             const auto model = describe(subtarget, options, query);
             banks_ = {model.integer, model.floating};
+            spills_around_loops_ = model.spills_around_loops;
+            // Vectors take whole registers.
+            if (vector_bits) for (auto& bank : banks_) bank.part_bits = 0;
             modeled_ = true;
         } else if (abi) {
             // Without an allocation palette, use the scalar ABI's volatile
@@ -24451,7 +24456,7 @@ public:
                 const auto* reg = find_register(target_, name);
                 if (!reg || (modeled_ && reg->register_class != banks_[bank].register_class) ||
                     !subtarget.supports_registry_feature(reg->feature) ||
-                    (abi && register_reserved(target_, options, *abi, name))) continue;
+                    (own && register_reserved(target_, options, *own, name))) continue;
                 const auto reserved = [&](std::string_view symbol) {
                     const auto* other = find_register(target_, symbol);
                     return other && other->storage == reg->storage;
@@ -24474,6 +24479,9 @@ public:
     // Whether the target describes its registers.
     [[nodiscard]] bool modeled() const { return modeled_; }
 
+    // Whether values that a loop does not read take none of its registers.
+    [[nodiscard]] bool spills_around_loops() const { return spills_around_loops_; }
+
     [[nodiscard]] unsigned loop_load_interlock(unsigned bank) const {
         return banks_[bank].loop_load_interlock;
     }
@@ -24486,7 +24494,7 @@ public:
         for (const auto& name : abi->call_preserved_views) {
             if (const auto* reg = find_register(target_, name)) available.erase(reg->storage);
         }
-        const auto count = static_cast<unsigned>(std::count_if(
+        const auto count = parts(bank) * static_cast<unsigned>(std::count_if(
             storage_[bank].begin(), storage_[bank].end(),
             [&](std::string_view storage) { return available.contains(storage); }));
         const auto scratch = banks_[bank].scratch_registers;
@@ -24494,6 +24502,12 @@ public:
     }
 
     [[nodiscard]] unsigned volatile_vector_capacity() const { return volatile_capacity(1); }
+
+    // The registers of a packed loop whose plan does not price saves. Where
+    // the allocator spills around loops these are the volatile ones.
+    [[nodiscard]] unsigned vector_capacity() const {
+        return modeled_ && !spills_around_loops_ ? capacity()[1] : volatile_vector_capacity();
+    }
 
     // The colors of each bank, integer and floating, less its scratch
     // colors; across calls of the ABIs `calls` (an unknown one is null),
@@ -24504,10 +24518,10 @@ public:
         for (unsigned bank = 0; bank < banks_.size(); ++bank) {
             const auto& storage = storage_[bank];
             const auto scratch = banks_[bank].scratch_registers;
-            result[bank] = storage.size() > scratch
-                ? static_cast<unsigned>(storage.size()) - scratch : 0U;
+            const auto colors = parts(bank) * static_cast<unsigned>(storage.size());
+            result[bank] = colors > scratch ? colors - scratch : 0U;
             if (calls.empty()) continue;
-            const auto preserved = static_cast<unsigned>(std::count_if(
+            const auto preserved = parts(bank) * static_cast<unsigned>(std::count_if(
                 storage.begin(), storage.end(), [&](std::string_view held) {
                     return std::all_of(calls.begin(), calls.end(), [&](const AbiEntry* abi) {
                         return abi && !clobbered(*abi).contains(held);
@@ -24528,15 +24542,16 @@ public:
         unsigned bank = floating_type(module_, value.type) &&
                         banks_[1].register_bits != 0 ? 1U : 0U;
         auto bits = type_bits(module_, value.type);
-        unsigned width = banks_[bank].register_bits;
+        const auto scalar = [&](const RegisterPressureBank& b) { return b.part_bits ? b.part_bits : b.register_bits; };
+        unsigned width = scalar(banks_[bank]);
         if (type.kind == hir::Type::Kind::Vector && type.element) {
             if (banks_[1].vector_bits != 0 && bits <= banks_[1].vector_bits) {
                 bank = 1;
-                width = banks_[1].vector_bits;
+                width = banks_[1].part_bits ? banks_[1].part_bits : banks_[1].vector_bits;
             } else {
                 bank = floating_type(module_, *type.element) &&
                        banks_[1].register_bits != 0 ? 1U : 0U;
-                width = banks_[bank].register_bits;
+                width = scalar(banks_[bank]);
                 if (width != 0) {
                     result[bank] = type.lanes *
                         ((type_bits(module_, *type.element) + width - 1U) / width);
@@ -24549,6 +24564,10 @@ public:
     }
 
 private:
+    [[nodiscard]] unsigned parts(unsigned bank) const {
+        return banks_[bank].part_bits ? banks_[bank].register_bits / banks_[bank].part_bits : 1U;
+    }
+
     // The storage that a call under the ABI changes.
     const std::unordered_set<std::string_view>& clobbered(const AbiEntry& abi) const {
         auto [found, inserted] = clobbered_.try_emplace(&abi);
@@ -24565,6 +24584,7 @@ private:
     const hir::Module& module_;
     const TargetInfo& target_;
     bool modeled_{};
+    bool spills_around_loops_{};
     std::array<RegisterPressureBank, 2> banks_{};
     std::array<std::vector<std::string_view>, 2> storage_{};
     mutable std::unordered_map<const AbiEntry*, std::unordered_set<std::string_view>> clobbered_;
@@ -25032,7 +25052,7 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                 const auto units = budget.weight(id);
                 bool fits = true;
                 for (unsigned bank = 0; bank < pressure.size(); ++bank) {
-                    fits = fits && pressure[bank] + units[bank] <= capacity[bank];
+                    fits = fits && (!units[bank] || pressure[bank] + units[bank] <= capacity[bank]);
                 }
                 if (!fits) continue;
                 for (unsigned bank = 0; bank < pressure.size(); ++bank) pressure[bank] += units[bank];
@@ -25627,6 +25647,24 @@ std::vector<const AbiEntry*> loop_call_abis(const ManagedFunction& function,
     return result;
 }
 
+// The values that these blocks define or read.
+std::unordered_set<std::uint32_t> values_used_in(const ManagedFunction& function, const auto& blocks) {
+    std::unordered_set<std::uint32_t> used;
+    for (const auto id : blocks) {
+        const auto& block = function.blocks[BlockId{id}.value];
+        for (const auto at : block.values) {
+            const auto& value = function.values[at.value];
+            used.insert(at.value);
+            for (const auto operand : value.operands) used.insert(operand.value);
+            for (const auto& edge : value.incoming) used.insert(edge.value.value);
+            for (const auto& argument : value.call_arguments)
+                if (argument.value) used.insert(argument.value->value);
+        }
+        if (block.terminator.value) used.insert(block.terminator.value->value);
+    }
+    return used;
+}
+
 // The most values of each bank, as `budget` weighs them, live at once at a
 // point of `blocks`, and right after one of their calls, where only the
 // registers the calls preserve hold them.
@@ -25651,10 +25689,12 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
                            bool count_register_units = false,
                            PressureJoin* join = nullptr) {
     LoopPressure result;
+    const auto used = budget.spills_around_loops() ? values_used_in(function, blocks) : std::unordered_set<std::uint32_t>{};
     const auto count = [&](const std::unordered_set<std::uint32_t>& live,
                            std::array<unsigned, 2>& most) {
         std::array<unsigned, 2> pressure{};
         for (const auto id : live) {
+            if (budget.spills_around_loops() && !used.contains(id)) continue;
             if (count_register_units && function.values[id].kind == ValueKind::ConstantInteger) continue;
             const auto units = budget.weight(ValueId{id});
             for (unsigned bank = 0; bank < pressure.size(); ++bank)
@@ -26234,11 +26274,12 @@ bool move_loop_invariants(ManagedFunction& function,
             return value.kind == ValueKind::ConstantInteger ||
                    value.kind == ValueKind::ConstantFloating;
         };
-        // Without a register budget the address of a symbol has a price as
+        // Without a limit on registers the address of a symbol has a price as
         // well, two instructions, also after a cast or a constant offset.
         const auto symbol = [&](ValueId id) -> const ManagedValue* {
-            if (subtarget.target().cost_model.register_pressure || !rematerializable_invariant(function, id))
-                return nullptr;
+            if (!rematerializable_invariant(function, id)) return nullptr;
+            if (!budget) budget.emplace(function, hir_module, subtarget, options);
+            if (budget->modeled() && !budget->spills_around_loops()) return nullptr;
             const auto* root = &function.values[id.value];
             while (!root->operands.empty()) root = &function.values[root->operands[0].value];
             return root->kind == ValueKind::GlobalAddress || root->kind == ValueKind::FunctionAddress ? root : nullptr;
@@ -26474,11 +26515,19 @@ bool move_loop_invariants(ManagedFunction& function,
                 }
                 return true;
             };
+            // Without a register it costs a load at each read, no more than
+            // forming it, but it may push out what other passes read. One in
+            // eight should need it then, unlike the arms of a long switch.
+            const auto steady = [&](ValueId id) {
+                if (!budget->spills_around_loops() || options.optimize_for != OptimizationGoal::Speed) return false;
+                if (!frequencies) frequencies = block_frequencies(module, function, hir_module, branch_certain);
+                return (*frequencies)[definition_block[id.value]->value] >= (*frequencies)[loop.header.value] / 8;
+            };
             for (const auto id : optional_roots) {
                 roots.push_back(id);
                 auto trial = close(roots);
                 const auto added = registers_added(trial);
-                if (fits(id, added)) {
+                if (fits(id, added) || steady(id)) {
                     accepted = added;
                     required = std::move(trial);
                 } else {
@@ -32431,17 +32480,7 @@ bool reduce_affine_address_inductions(
                             return id == loop.header.value ||
                                 function.blocks[id].terminator.kind == TerminatorKind::Branch;
                         })) {
-                        std::unordered_set<std::uint32_t> active;
-                        for (const auto b : loop.blocks) {
-                            const auto& block = function.blocks[b];
-                            for (const auto id : block.values) {
-                                active.insert(id.value);
-                                const auto& value = function.values[id.value];
-                                for (const auto v : value.operands) active.insert(v.value);
-                                for (const auto& edge : value.incoming) active.insert(edge.value.value);
-                            }
-                            if (block.terminator.value) active.insert(block.terminator.value->value);
-                        }
+                        const auto active = values_used_in(function, loop.blocks);
                         for (const auto b : loop.blocks)
                             std::erase_if(live.live_out[b], [&](auto id) { return !active.contains(id); });
                         const auto peak = loop_pressure(function, budget, live, loop.blocks, {}, true).peak;
@@ -34053,7 +34092,7 @@ bool loop_pressure_fits(const ManagedFunction& function,
                                 integer_bits);
     if (!budget.modeled() && !packed_piece_bits) return true;
     auto capacity = budget.capacity();
-    if (!budget.modeled()) capacity[1] = budget.volatile_vector_capacity();
+    if (!budget.modeled() || packed_piece_bits) capacity[1] = budget.vector_capacity();
     // Toward CISC, spills fold into memory operands and cost less than
     // the loop overhead unrolling removes; tolerate up to twice the colors.
     for (auto& colors : capacity) {
@@ -34063,7 +34102,7 @@ bool loop_pressure_fits(const ManagedFunction& function,
     // output loop. A memory operand cannot supply a lane broadcast on
     // all targets, so use the native palette for these lifetimes.
     if (invariant_vectors)
-        capacity[1] = budget.modeled() ? budget.capacity()[1] : budget.volatile_vector_capacity();
+        capacity[1] = budget.vector_capacity();
     // Plans that price saves explicitly must fit physical vector colors,
     // including the preserved part of the palette, without spill credit.
     const auto volatile_vectors = saved_vectors ? budget.volatile_vector_capacity() : 0U;
@@ -34087,9 +34126,11 @@ bool loop_pressure_fits(const ManagedFunction& function,
     const auto liveness = block_liveness(function);
     const auto& live_in = liveness.live_in;
     const auto& live_out = liveness.live_out;
+    const auto used = budget.spills_around_loops() ? values_used_in(function, blocks) : LiveSet{};
     const auto fits = [&](const LiveSet& live) {
         std::array<unsigned, 2> pressure{extra_integer, invariant_vectors};
         for (const auto id : live) {
+            if (budget.spills_around_loops() && !used.contains(id)) continue;
             const auto units = weight(ValueId{id});
             for (unsigned bank = 0; bank < units.size(); ++bank) {
                 if (!entries_only || units[bank] == 1) {
@@ -38202,7 +38243,7 @@ bool is_scan_index(const ManagedFunction& function, ValueId candidate, ValueId i
 unsigned packed_output_registers(const ManagedFunction& function, const hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options, unsigned native_bits) {
     const RegisterBudget budget(function, module, target, options, native_bits);
-    return budget.modeled() ? budget.capacity()[1] : budget.volatile_vector_capacity();
+    return budget.vector_capacity();
 }
 
 bool packed_output_pressure_fits(const ManagedFunction& function, const hir::Module& module,

@@ -153,7 +153,12 @@ endif()
 expect(packed overlapping "${integer_add}" TRUE)
 expect(packed pointer_windows "${integer_product}" TRUE)
 compile(constrained -mrisc-cisc-balance=0 -fno-tree-slp-vectorize)
-expect(constrained crowded_columns "${product}" FALSE)
+# AArch64 leaves the held values in memory while the loop runs.
+set(vectorized FALSE)
+if(ARCH STREQUAL "aarch64")
+    set(vectorized TRUE)
+endif()
+expect(constrained crowded_columns "${product}" ${vectorized})
 # Hold the independent runtime unroller off to count packed terms in the
 # three-term nest on either side of the complete-peeling limit.
 foreach(limit 1 3)

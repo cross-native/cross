@@ -168,6 +168,20 @@ TargetInfo make_target() {
         return alignment >= 4 && (bytes == 4 || bytes == 8) ? 1U : 0U;
     };
     result.select_pair_arithmetic = true;
+    result.cost_model.register_pressure = [](const Subtarget& cpu, const CompilerOptions&, const RegisterPressureQuery&) {
+        // r1, r2 and r13 are pointers, and r0 cannot address memory.
+        RegisterPressureModel model;
+        model.spills_around_loops = true;
+        model.integer = {"integer", 32, 0, {}, 2};
+        model.floating = {"floating", 64, cpu.has_feature("paired") ? 64U : 0U, {}};
+        for (const auto& reg : cpu.target().registers) {
+            if (reg.register_class == "integer" && reg.name != "r0" && reg.name != "r1" && reg.name != "r2" && reg.name != "r13")
+                model.integer.registers.push_back(reg.name);
+            if (reg.name.starts_with("f") && reg.register_class == "floating" &&
+                cpu.supports_registry_feature(reg.feature)) model.floating.registers.push_back(reg.name);
+        }
+        return model;
+    };
     result.cost_model.integer_register_bits = [](const Subtarget&) { return 32U; };
     result.cost_model.integer_operation = &powerpc::integer_operation;
     result.cost_model.bit_operation = &powerpc::bit_operation;

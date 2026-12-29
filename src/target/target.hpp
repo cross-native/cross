@@ -1020,11 +1020,18 @@ struct RegisterPressureBank {
     unsigned call_scratch_registers{};
     // Cycles of scheduling slack lost when a loop load takes the last color.
     unsigned loop_load_interlock{};
+    // The part of a register that a scalar of this width takes alone, or zero
+    // where each scalar takes a register. Scratch registers count as parts.
+    unsigned part_bits{};
 };
 
 struct RegisterPressureModel {
     RegisterPressureBank integer;
     RegisterPressureBank floating;
+    // The allocator prices spills by loop: what a loop does not read waits in
+    // memory, and an invariant without a register costs a load or is formed
+    // again. Loops need registers only for what they read.
+    bool spills_around_loops{};
 };
 
 // Issue work for the same complete rows using a structure instruction
