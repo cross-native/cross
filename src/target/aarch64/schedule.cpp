@@ -567,15 +567,18 @@ void schedule_run(machine::Function& function, std::span<Bundle> code,
             (reads.score.address_wait < best.score.address_wait || reads.score.data_wait < best.score.data_wait))
             best = reads;
     }
+    const bool debug = !function.debug_states.empty();
     if (rename && reuse_destinations(code, ops)) {
         const auto alternative = plan(costs, ops, count, Order::PreserveMemory);
         if (alternative.score.improves(original) && alternative.score.cycles < best.score.cycles) {
+            // A renamed destination no longer holds the old locations.
+            if (debug) native::restrict_locations(function, code);
             apply_names(code, ops);
             best = alternative;
         }
     }
     if (best.score.cycles == original.cycles) return;
-    if (!function.debug_states.empty()) native::restrict_locations(function, code);
+    if (debug) native::restrict_locations(function, code, std::span(best.order).first(count));
     scratch.clear();
     scratch.reserve(count);
     for (unsigned i = 0; i < count; ++i)

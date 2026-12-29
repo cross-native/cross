@@ -6,7 +6,9 @@ At -O2 a caller's frame, which a debugger looks up inside the call, does not
 name a register that the callee can change, and the value that an argument had
 on entry is named only where an address-sized stack can hold it. A parameter
 on the stack keeps its place in the caller's area, unless a sibling call fills
-that area again."""
+that area again. A local has a place from its definition to its last use, also
+in two registers and in scheduled code, but never one that holds something
+else."""
 from pathlib import Path
 import re
 import shutil
@@ -41,6 +43,23 @@ def covered(info, die):
             return False
         low = max(low, end)
     return low >= high
+
+
+def check_halves(unit):
+    """No word writes either half of a d register inside the range of a variable there."""
+    code = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", "--disassemble-symbols=halves", unit], text=True)
+    writes = {}
+    for at, bank, number in re.findall(r"^ *([0-9a-f]+): +\tv(?!cmp|str|push|stm)\S+\s+([sd])(\d+)", code, re.M):
+        writes[int(at, 16)] = {int(number)} if bank == "s" else {2 * int(number), 2 * int(number) + 1}
+    info = subprocess.check_output([dump, "--debug-info", "--name=halves", "-c", unit], text=True)
+    places = 0
+    for die in info.split("DW_TAG_"):
+        for first, end, number in re.findall(r"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): DW_OP_regx 0x([45][0-9a-f])\b", die) if '"f64"' in die else ():
+            places += 1
+            low = int(number, 16) - 64
+            for at in range(int(first, 16), int(end, 16) - 4, 4):
+                assert not writes.get(at, set()) & {low, low + 1}, (hex(at), code, die)
+    assert writes and places, (code, info)
 
 
 for target, abi in targets:
@@ -80,6 +99,20 @@ for target, abi in targets:
                 assert name not in stacked or covered(info, die), (target, die)
             elif "DW_AT_call_tail_call" in info:
                 assert not re.search(r"DW_OP_fbreg [+]?[0-9]", die), (target, die)
+    if abi == "aapcs_vfp":
+        check_halves(unit)
+    info = subprocess.check_output([dump, "--debug-info", "--name=steps", "-c", unit], text=True)
+    spans = {}
+    for die in info.split("DW_TAG_variable")[1:]:
+        parts = re.findall(r"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): DW_OP", die.split("DW_TAG_")[0])
+        spans[re.search(r'"(\w+)"', die)[1]] = sum(int(end, 16) - int(first, 16) for first, end in parts)
+    # The next operation reads `rest` for the last time, and the last one
+    # `twice`. A value in a high register of Thumb-1 has no place.
+    del spans["rest"]
+    if "thumbv6m" in target:
+        assert sum(map(bool, spans.values())) >= 2, (target, spans, info)
+    else:
+        assert len(spans) == 4 and all(spans.values()) and spans["twice"] >= 16, (target, spans, info)
     info = subprocess.check_output([dump, "--debug-info", "--name=inside", "-c", unit], text=True)
     after = int(re.search(r"DW_AT_call_return_pc\t\(0x([0-9a-f]+)\)", info)[1], 16)
     wide = not re.match("x86_64|aarch64", target)

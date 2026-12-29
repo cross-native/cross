@@ -147,6 +147,10 @@ public:
     void resolve(machine::Function& function) const;
 
 private:
+    // Whether one of the places `written` is a register that holds a part
+    // of `value`.
+    [[nodiscard]] bool overwritten(machine::Register value, const std::vector<DebugLocation>& written) const;
+
     const machine::Function& function_;
     Target target_;
     bool active_{};
@@ -171,8 +175,10 @@ void settle_resolved_locations(machine::Function& function);
 
 // Once locations are resolved, a word that a scheduler moves within RUN can
 // describe a register where another value is in it. Removes the locations in
-// registers that the run writes. Each element of RUN is a word behind the
-// debug anchors that move with it.
-void restrict_locations(machine::Function& function, std::span<const std::span<machine::Instruction>> run);
+// registers that the run writes. Where RUN is still in its old order and word
+// ORDER[N] of it moves to place N, only those that another write reaches go.
+// Each element of RUN is a word behind the debug anchors that move with it.
+void restrict_locations(machine::Function& function, std::span<const std::span<machine::Instruction>> run,
+                        std::span<const unsigned> order = {});
 
 } // namespace cross::native

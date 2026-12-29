@@ -106,8 +106,9 @@ struct Pipeline {
 
 // Before allocation, overlap long independent paths only if the extra
 // live temporaries fit. Afterwards all register aliases (including CR
-// and CA) are ordinary storage dependencies.
-bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end,
+// and CA) are ordinary storage dependencies, and the variables of
+// `located` are where its instructions say.
+bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end, machine::Function* located,
              const machine::Function* f = nullptr, const native::LiveSet* live = nullptr,
              Pressure::Counts scratch = {}) {
     if (code.size() < 2) return false;
@@ -181,6 +182,7 @@ bool reorder(std::span<const Bundle> code, const Subtarget& cpu, const Word* end
         }
         if (after.score() >= before.score()) return false;
     }
+    if (located) native::restrict_locations(*located, code, std::span(order).first(count));
     std::vector<Word> sorted;
     sorted.reserve(count);
     for (unsigned n = 0; n < count; ++n) std::ranges::move(code[order[n]], std::back_inserter(sorted));
@@ -213,7 +215,7 @@ bool schedule_values(native::FunctionLowering& lowering) {
         std::size_t count = 0;
         native::LiveSet out;
         const auto flush = [&](std::size_t first) {
-            changed |= reorder(std::span(words).subspan(first, count), cpu, nullptr, &f, &out, scratch);
+            changed |= reorder(std::span(words).subspan(first, count), cpu, nullptr, nullptr, &f, &out, scratch);
             count = 0;
         };
         native::walk_liveness(block, edges, identity, phi, [&](std::size_t n, const auto&, const auto& after) {
@@ -248,7 +250,7 @@ void schedule_words(machine::Function& f, const Subtarget& cpu) {
         }
         std::vector<Bundle> run;
         const auto flush = [&](const Word* end) {
-            if (reorder(run, cpu, end) && debug) native::restrict_locations(f, run);
+            (void)reorder(run, cpu, end, debug ? &f : nullptr);
             run.clear();
         };
         std::size_t first = 0;

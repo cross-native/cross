@@ -763,6 +763,7 @@ bool FunctionBackend::finish_allocation(machine::Function& function, RegisterFil
     const CompilerOptions& options, Diagnostics& diagnostics, unsigned frame_base,
     machine::TargetOpcodeId exchange_xor, const SelectConstraints& constraints) const {
     const auto is_phi = [&](const machine::Instruction& i) { return i.opcode == facts_.phi; };
+    function.register_part_bits = file.part_bits;
     if (entity.naked) {
         const auto layout = interfaces::classify_function(hir_module, entity, subtarget, abi);
         std::vector<std::uint32_t> results;

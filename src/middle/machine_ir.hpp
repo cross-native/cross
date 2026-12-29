@@ -763,6 +763,9 @@ struct Function {
     // moves them back, where a frame home would be loaded and stored.
     // Registers past the end of the table have no such home.
     std::vector<std::optional<PhysicalRegisterId>> virtual_register_homes;
+    // Where wide registers overlap narrow ones: the bits of a narrow one. A
+    // wider value takes that many consecutive physical registers. Else zero.
+    std::uint16_t register_part_bits{};
     // Physical storage this function must preserve: allocator colors from
     // its ABI-preserved set plus bridge saves required by stronger caller
     // contracts. The target frame lowerer owns the slots and unwind records.
