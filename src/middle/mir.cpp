@@ -2371,9 +2371,9 @@ private:
                     (void)store_pointer(positions[i].address, full, location);
                 }
             }
+            const auto width = std::max<std::size_t>(abi.stack_slot_bytes, part.bytes);
             const auto spilled = split
-                ? stack(std::max(abi.stack_slot_bytes, part.bytes),
-                        std::max(abi.stack_slot_bytes, part.bytes), 0)
+                ? stack(&part == &first ? std::max(width, plan.partial_alignment) : width, width, 0)
                 : stack(plan.stack_alignment, plan.stack_size, plan.stack_offset);
             terminate(TerminatorKind::Branch, location, std::nullopt, {join});
             enter(join);

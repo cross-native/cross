@@ -3277,7 +3277,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
                               ((!aggregate_result && bits == facts_.vector_bits && piece.value_bits == facts_.vector_bits) ||
                                (aggregate_result && piece.value_bits == facts_.vector_bits) || (vector_result && !aggregate_result && bits == facts_.vector_bits));
             auto view_bits = whole ? facts_.vector_bits : std::min(bits, word_bits_);
-            if (vector_result && !result_slot) {
+            if (vector_result && !result_slot && facts_.floating(*physical)) {
                 // The register view can be wider than the payload (paired singles).
                 const auto mode = vector_parts_.at(item.id.value).front().mode;
                 if (mode.bits > facts_.vector_bits) view_bits = mode.bits;

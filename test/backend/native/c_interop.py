@@ -22,7 +22,7 @@ WIDE = {"q1": ("i128", 0)}
 # Fields, and the type above that the C compiler must share.
 RECORDS = {"Quad": ("w4 v;", "w4"), "Row": ("f4 a; f4 b;", "f4"), "Two": ("f2 a; f2 b;", "f2"), "Tiny": ("b4 v;", "b4"),
            "Wide": ("q1 v; i64 w; i64 x;", "q1"), "Single": ("f32 v;", None), "Double": ("f64 v;", None),
-           "Long": ("i64 v;", None), "Pair": ("i32 a; f32 b;", None), "Five": ("u8 v[5];", None),
+           "One": ("f32 v[1];", None), "Long": ("i64 v;", None), "Pair": ("i32 a; f32 b;", None), "Five": ("u8 v[5];", None),
            "Six": ("i16 a; i16 v[2];", None), "Large": ("i64 a; i32 b[4];", None)}
 
 MIPS = "-ffreestanding -mno-abicalls -fno-pic -G0"
@@ -80,9 +80,25 @@ CASES = {
 }
 
 
-def functions(types, me, peer, linkage, attribute):
+def unnamed(abi, compiler, name):
+    """Whether NAME can be an unnamed argument there."""
+    if abi == "ms_abi" and compiler == "gcc":
+        return False  # GCC for Linux reads a record in place of its address.
+    if abi == "sysv_ppc" and compiler == "clang":
+        return False  # Clang's own reader of records fails.
+    if abi == "aapcs64" and compiler != "clang" and name in ("Quad", "Row", "Two"):
+        return False  # GCC 16 reads a record of vectors before storing it.
+    if abi == "o32" and compiler == "clang" and name in SMALL:
+        return False  # Clang reads a vector below a slot from its other end.
+    return True
+
+
+def functions(types, me, peer, linkage, attribute, reads):
     """The same functions for both languages: ME defines them and calls PEER's."""
     text, calls = "", ""
+    first, after = "VA_LIST ap; VA_START(ap, a); ", "VA_END(ap); "
+    if me == "x":
+        first = after = ""
     for number, name in enumerate(types):
         kind = f"struct {name}" if name in RECORDS else name
         letters = "abcdefghi"
@@ -101,14 +117,26 @@ def functions(types, me, peer, linkage, attribute):
             text += f"{linkage}{result} {attribute} {me}{rest} {{ {body} }}\n"
         fills = " ".join(f"{kind} {l}; fill(&{l}, (u32)sizeof({l}), {i + 1});" for i, l in enumerate(letters))
         calls += (f"    {{ {fills} f64 y; fill(&y, 8, 3); i64 w; fill(&w, 8, 3);\n      {kind} r = {peer}_echo_{name}(3, a, b);\n"
-                  f"      if (differs(&r, (u32)sizeof(r), 2)) return {number * 4 + 1};\n"
-                  f"      if ({peer}_spread_{name}(7, a, y, b)) return {number * 4 + 2};\n"
-                  f"      if ({peer}_many_{name}({', '.join(letters)})) return {number * 4 + 3};\n"
-                  f"      if ({peer}_stacked_{name}(w, w, w, w, w, w, w, w, w, a, 6)) return {number * 4 + 4}; }}\n")
+                  f"      if (differs(&r, (u32)sizeof(r), 2)) return {number + 1};\n"
+                  f"      if ({peer}_spread_{name}(7, a, y, b)) return {number + 28};\n"
+                  f"      if ({peer}_many_{name}({', '.join(letters)})) return {number + 55};\n"
+                  f"      if ({peer}_stacked_{name}(w, w, w, w, w, w, w, w, w, a, 6)) return {number + 82};\n")
+        if reads(name):
+            # Registers run out at different places before and in a value.
+            kinds = [kind, "i32", kind, "f64", kind, "i64", kind, kind, "i32"]
+            text += f"{linkage}{kind} {attribute} {peer}_rest_{name}(i32 x, {kind} a, ...);\n"
+            binding = '[[variadic(void *ap "va_list")]] ' if me == "x" else ""
+            values = " ".join(f"{k} v{i} = VA_ARG(ap, {k});" for i, k in enumerate(kinds))
+            bad = " || ".join(["differs(&a, (u32)sizeof(a), 1)"] + [f"differs(&v{i}, (u32)sizeof(v{i}), {i + 2})" for i in range(len(kinds))])
+            text += f"{binding}{linkage}{kind} {attribute} {me}_rest_{name}(i32 x, {kind} a, ...) {{ {first}{values} {after}return {bad} ? a : v7; }}\n"
+            calls += "      " + " ".join(f"{k} v{i}; fill(&v{i}, (u32)sizeof(v{i}), {i + 2});" for i, k in enumerate(kinds))
+            calls += (f"\n      {kind} s = {peer}_rest_{name}(5, a, {', '.join(f'v{i}' for i in range(len(kinds)))});\n"
+                      f"      if (differs(&s, (u32)sizeof(s), 9)) return {number + 109};\n")
+        calls += "    }\n"
     return text + f"{linkage}i32 {attribute} {me}_calls({'void' if me == 'c' else ''}) {{\n{calls}    return 0;\n}}\n"
 
 
-def source(types, language, attribute):
+def source(types, language, attribute, reads):
     vector = "[[vector_size({})]]" if language == "x" else "__attribute__((vector_size({})))"
     head = "" if language == "x" else (
         "typedef unsigned char u8; typedef short i16; typedef int i32; typedef unsigned u32;\n"
@@ -131,9 +159,15 @@ static i32 differs(const void *p, u32 size, u32 kind) {
 }
 """
     me, peer = ("x", "c") if language == "x" else ("c", "x")
-    head += functions([*types, *records], me, peer, "global " if language == "x" else "", attribute)
+    if language == "x":
+        head += "#define VA_ARG(ap, T) $::variadic_next(ap, T)\n"
+    else:
+        builtin = "__builtin_ms_va" if attribute else "__builtin_va"
+        head += (f"#define VA_LIST {builtin}_list\n#define VA_START {builtin}_start\n#define VA_END {builtin}_end\n"
+                 "#define VA_ARG(ap, T) __builtin_va_arg(ap, T)\n")
+    head += functions([*types, *records], me, peer, "global " if language == "x" else "", attribute, reads)
     if language == "c":
-        head += f"i32 {attribute} x_calls(void);\ni32 test_main(void) {{ i32 bad = c_calls(); return bad ? bad : (bad = x_calls()) ? bad + 100 : 0; }}\n"
+        head += f"i32 {attribute} x_calls(void);\ni32 test_main(void) {{ i32 bad = c_calls(); return bad ? bad : x_calls() ? 255 : 0; }}\n"
     return head
 
 
@@ -156,8 +190,9 @@ for abi, options, start, emulator, attribute, compilers in CASES[architecture]:
         if not shutil.which(compiler):
             continue
         stem = work / f"{abi}-{'clang' if compiler == 'clang' else 'gcc'}"
-        stem.with_suffix(".c").write_text(source(types, "c", attribute))
-        stem.with_suffix(".x").write_text(source(types, "x", ""))
+        def reads(name): return unnamed(abi, compiler, name)
+        stem.with_suffix(".c").write_text(source(types, "c", attribute, reads))
+        stem.with_suffix(".x").write_text(source(types, "x", "", reads))
         run(compiler, *flags.split(), "-O2", "-w", "-fno-builtin", "-fno-stack-protector", "-c",
             stem.with_suffix(".c"), "-o", f"{stem}-c.o")
         for level in ("-O0", "-O2"):

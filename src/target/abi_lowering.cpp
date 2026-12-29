@@ -623,6 +623,15 @@ std::size_t stack_value_alignment(const AbiEntry& abi, const AbiValue& value,
     return std::max<std::size_t>(alignment, abi.stack_slot_bytes);
 }
 
+// The alignment of a value whose rule splits it between registers and the
+// stack, if it finds no register: only what the rule states.
+std::size_t partial_value_alignment(const AbiEntry& abi, const AbiValue& value, const LoweredValue& lowered) {
+    const auto* rule = lowered.rule;
+    if (rule && rule->stack_alignment_value)
+        return std::min<std::size_t>(value_alignment(value, abi), abi.stack_alignment);
+    return std::max(1U, rule ? rule->stack_alignment : 0U);
+}
+
 unsigned stack_object_alignment(const AbiEntry& abi, const ArgumentAssignment& assignment) {
     if (!abi.writable_stack_arguments || assignment.indirect || assignment.pieces.empty() ||
         assignment.value.transport != ValueTransport::Direct ||
@@ -1196,16 +1205,12 @@ SignatureClassificationResult classify_signature_values(
                             false);
                     }
                 } else {
-                    std::size_t alignment = 1;
-                    if (const auto* rule = work.lowered.rule; rule && assignment.pieces.empty())
-                        alignment = rule->stack_alignment_value
-                            ? std::min<std::size_t>(value_alignment(arguments[index], abi), abi.stack_alignment)
-                            : rule->stack_alignment;
+                    auto alignment = assignment.pieces.empty()
+                        ? partial_value_alignment(abi, arguments[index], work.lowered) : std::size_t{1};
                     for (const auto& pending : work.partial_stack) {
                         if (!allocate_partial_stack_piece(
                                 abi, pending.request, pending.cursor,
-                                stack, assignment,
-                                std::max<std::size_t>(alignment, 1))) {
+                                stack, assignment, alignment)) {
                             return signature_fail(
                                 std::move(layout),
                                 ClassificationError::SizeOverflow,
@@ -1226,9 +1231,11 @@ SignatureClassificationResult classify_signature_values(
                         piece.location.stack_offset += abi.stack_slot_bytes - bytes;
                 }
                 assignment.stack_object_alignment = stack_object_alignment(abi, assignment);
+                // The unnamed arguments start at the next slot.
                 if (fixed_argument_count &&
-                    index + 1 == *fixed_argument_count) {
-                    layout.call.variadic_stack_offset = stack.stack_cursor;
+                    index + 1 == *fixed_argument_count &&
+                    !checked_align(stack.stack_cursor, abi.stack_slot_bytes, layout.call.variadic_stack_offset)) {
+                    return signature_fail(std::move(layout), ClassificationError::SizeOverflow, index, false);
                 }
             }
             break;
@@ -1523,6 +1530,7 @@ std::optional<VariadicArgument> classify_variadic_read(
          value.mode.kind == ScalarKind::Floating);
     const auto slot = abi.stack_slot_bytes;
     result.stack_alignment = stack_value_alignment(abi, transport, *lowered);
+    result.partial_alignment = partial_value_alignment(abi, transport, *lowered);
     if (!checked_align(std::max<std::size_t>(bytes, lowered->rule->stack_size),
                        slot, result.stack_size)) return {};
     if (low && bytes < slot) result.stack_offset = slot - bytes;
@@ -1584,7 +1592,7 @@ std::optional<VariadicArgument> classify_variadic_read(
         // pair) may be represented once in the save area.
         const bool home = bank.canonical_name == abi.variadic_home_bank;
         std::int64_t origin = abi.variadic_home_base;
-        std::size_t scale = abi.variadic_home_stride;
+        std::size_t scale = abi.variadic_home_stride, group = 1;
         if (!home) {
             scale = 0;
             for (const auto& name : abi.variadic_save_banks) {
@@ -1592,11 +1600,14 @@ std::optional<VariadicArgument> classify_variadic_read(
                 if (!saved || saved->cursor != bank.cursor || saved->arguments.empty() ||
                     positions % saved->arguments.size()) continue;
                 const auto step = positions / saved->arguments.size();
+                // A rule may use only the first position of each register.
+                const auto taken = lowered->cursor_alignment == step ? step : 1;
                 bool same = true;
-                for (std::size_t i = 0; i < positions; ++i)
+                for (std::size_t i = 0; i < positions; i += taken)
                     same &= bank.arguments[i] == saved->arguments[i / step];
                 if (!same) continue;
                 scale = saved->register_bits / (8U * step);
+                group = taken;
                 origin = static_cast<std::int64_t>(variadic_save_bank_offset(abi, name));
                 break;
             }
@@ -1635,10 +1646,12 @@ std::optional<VariadicArgument> classify_variadic_read(
         const auto size = (piece.value_bits + 7U) / 8U;
         // A merged aggregate starts at the first byte of its carrier.
         // The carrier itself can occupy just the low word of a saved FPR.
-        const auto occupied = low ? size : !lowered->rule->merge_banks.empty()
-            ? (piece.carrier_bits + 7U) / 8U : scale;
-        const auto pad = value.byte_order == ByteOrder::Big && occupied < scale
-            ? scale - occupied : 0;
+        const auto carrier = (piece.carrier_bits + 7U) / 8U;
+        const auto space = scale * group;
+        const auto occupied = low ? size : group > 1 || !lowered->rule->merge_banks.empty()
+            ? carrier : scale;
+        const auto pad = value.byte_order == ByteOrder::Big && occupied < space
+            ? space - occupied : 0;
         result.pieces.push_back({static_cast<std::size_t>(cursor - result.cursors.begin()),
             area, offset + static_cast<std::int64_t>(pad), scale,
             piece.value_bit_offset / 8U, size,

@@ -1277,10 +1277,11 @@ abi "eabi32" {
         applies_to = ["results"];
     }
 
-    # As in GCC, a structure around one floating value travels like that value,
-    # and a record of eight bytes with their alignment like an i64.
+    # As in GCC, a structure around one floating value, or an array of one,
+    # travels like that value, and a record of eight bytes with their alignment
+    # like an i64.
     rule "floating32-member" {
-        match = ["structure"];
+        match = ["structure", "array"];
         action = "flatten";
         min_bits = 32;
         max_bits = 32;
@@ -1292,7 +1293,7 @@ abi "eabi32" {
     }
 
     rule "floating32-member-pair" {
-        match = ["structure"];
+        match = ["structure", "array"];
         action = "flatten";
         min_bits = 32;
         max_bits = 32;
@@ -1306,7 +1307,7 @@ abi "eabi32" {
     }
 
     rule "floating64-member" {
-        match = ["structure"];
+        match = ["structure", "array"];
         action = "flatten";
         min_bits = 64;
         max_bits = 64;

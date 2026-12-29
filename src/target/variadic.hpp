@@ -28,6 +28,8 @@ struct VariadicArgument {
     // For a linear list, the cursor itself is the next address.
     const AbiVariadicField* stack{};
     std::size_t stack_alignment{};
+    // Of the first piece of a value that its rule splits, on the stack.
+    std::size_t partial_alignment{1};
     std::size_t stack_size{};
     std::size_t stack_offset{};
     std::size_t cursor_alignment{};
