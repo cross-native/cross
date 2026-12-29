@@ -162,6 +162,10 @@ struct DispatchCopy {
     const machine::Function& function, const Subtarget& subtarget,
     const CompilerOptions& options, const DispatchPolicy& policy);
 
+// Materialize the sites on targets with a single-word indirect branch
+// and a zero opcode for fallthrough. Run before branch relaxation.
+void duplicate_dispatch_paths(machine::Function& function, std::span<const DispatchCopy> sites);
+
 // Finish the layout after PHI copies have been planned. Put the latch at
 // the end of a contiguous loop when its back edge and the new fallthrough
 // need no edge-specific instructions.

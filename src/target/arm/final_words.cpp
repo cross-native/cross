@@ -1114,6 +1114,22 @@ void pair_floating_words(machine::Function& f) {
     }
 }
 
+// Independent jump sites let the predictor distinguish the handlers.
+// Count final words, leaving literals and predicated sequences in place.
+void duplicate_dispatch(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
+    const auto price = [](const Instruction& i) -> std::optional<unsigned> {
+        switch (opcode(i.opcode)) {
+        case Op::DebugAnchor: return 0;
+        case Op::Ldrb: case Op::Ldrh: case Op::Ldr: case Op::Mov: case Op::And:
+        case Op::Movw: case Op::Movt: case Op::Lsl: case Op::Add: case Op::AddLsl:
+        case Op::Uxtb: case Op::Uxth: case Op::Ubfx: return 2;
+        default: return {};
+        }
+    };
+    const native::DispatchPolicy policy{Op::B, Op::Bx, 0, price, true};
+    native::duplicate_dispatch_paths(f, native::dispatch_copies(f, cpu, options, policy));
+}
+
 // A multiple transfer needs aligned words and
 // visits registers in increasing address order. A32 LDRD/STRD also need
 // an even pair and, before ARMv7, proof of doubleword alignment.
@@ -1357,6 +1373,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         group_words(f, cpu, options);
         if (encoding.vfp(cpu) && !Encoding::single_only(cpu)) pair_floating_words(f);
     }
+    duplicate_dispatch(f, cpu, options);
     predicate_arms(f, cpu, options);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent, compact);

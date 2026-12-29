@@ -302,3 +302,11 @@ for triple, cpu, state in (("arm", "arm926", ()), ("armv7", "cortex-a9", ("-marm
     check(triple, cpu, source / "m_dispatch.x", "-O2", state)
     body = (work / "plain.s").read_text().split("dispatch:\n", 1)[1].split(".size", 1)[0]
     assert "cmpeq" not in body, (triple, state)
+
+# Give each computed branch its own prediction history. At size goals
+# and with jump threading disabled the handlers still share a jump.
+for state in ("-marm", "-mthumb"):
+    for level, opts, sites in (("-O2", (), 4), ("-O2", ("-fno-thread-jumps",), 2), ("-Os", (), 2)):
+        check("armv7", "cortex-a9", source / "dispatch_sites.x", level, (state, *opts))
+        body = (work / "plain.s").read_text().split("run_stream:")[1].split(".size")[0]
+        assert len(re.findall(r"\bbx r[0-9]+", body)) == sites, (state, opts, sites)

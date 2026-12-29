@@ -67,57 +67,7 @@ void duplicate_dispatch(machine::Function& function, const Subtarget& subtarget,
         }
     };
     const native::DispatchPolicy policy{Opcode::B, Opcode::Br, 0, price, true};
-    const auto sites = native::dispatch_copies(function, subtarget, options, policy);
-    if (sites.empty()) return;
-    using Kind = machine::InstructionKind;
-    for (const auto site : sites) {
-        auto& from = function.blocks[site.source.value];
-        auto& tail = function.blocks[site.tail.value];
-        if (tail.predecessors.size() <= 1 ||
-            (from.successors.size() == 2 && from.successors[0] == from.successors[1])) continue;
-        auto& code = from.instructions;
-        const machine::BlockId first{static_cast<std::uint32_t>(function.blocks.size())};
-        if (code.back().kind == Kind::ConditionalBranch) {
-            // select_condition ended the block with a conditional and B.
-            // The conditional alone now reaches both successors.
-            code.pop_back();
-            code.back().kind = Kind::ConditionalBranch;
-            code.back().operands.emplace_back(machine::BlockOperand{first});
-            std::swap(from.successors[0], from.successors[1]);
-        } else {
-            code.back().opcode = Opcode::None;
-            code.back().operands.front() = machine::BlockOperand{first};
-        }
-        from.redirect_successor(tail.id, first);
-        std::erase(tail.predecessors, from.id);
-        auto at = std::ranges::find(function.layout, from.id);
-        // Keep PHI home changes at their original block boundaries.
-        // An earlier copy may already have made a link a fallthrough.
-        auto part = site.tail;
-        for (;;) {
-            auto& original = function.blocks[part.value];
-            original.count.reset();
-            machine::Block copy;
-            copy.id = {static_cast<std::uint32_t>(function.blocks.size())};
-            copy.location = original.location;
-            copy.instructions = original.instructions;
-            copy.successors = original.successors;
-            copy.reachable = true;
-            copy.debug_phi_homes = original.debug_phi_homes;
-            const bool more = copy.successors.size() == 1;
-            if (more) {
-                part = copy.successors.front();
-                const machine::BlockId next{copy.id.value + 1};
-                copy.instructions.back().opcode = Opcode::None;
-                copy.instructions.back().operands.front() = machine::BlockOperand{next};
-                copy.successors.front() = next;
-            }
-            at = function.layout.insert(at + 1, copy.id);
-            function.blocks.push_back(std::move(copy));
-            if (!more) break;
-        }
-    }
-    // Relaxation rebuilds predecessor lists after placing branch islands.
+    native::duplicate_dispatch_paths(function, native::dispatch_copies(function, subtarget, options, policy));
 }
 
 class Backend final : public native::FunctionBackend {

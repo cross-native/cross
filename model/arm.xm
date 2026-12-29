@@ -359,6 +359,7 @@ cpu "arm1176jzf-s" {
 }
 cpu "mpcore" { architecture = "arm"; inherits = "arm11mpcore"; }
 cpu "armv7-a" {
+    per_site_indirect_prediction = true;
     architecture = "arm";
     inherits = "armv6k";
     features = ["a32", "v7-a"];
