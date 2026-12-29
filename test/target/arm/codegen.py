@@ -116,7 +116,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             assert ranked.count("\tcmp ") == 1 and "\ttst " not in ranked
             assert "\tand " not in ranked and "\tuxtb " not in ranked
             assert "\tmov " in body_of("small") and "\tmvn " in body_of("minus")
-            assert "\tldr " in body_of("repeated") and "\tmovt " not in body_of("repeated")
+            # At speed the loop's literal waits in a register.
+            loop = inner_loops(body_of("repeated"))[-1]
+            assert ("\tldr " in loop) == (level == "-Os") and "\tmovt " not in loop, loop
             for name, op in (("wide", "movt"), ("half", "movw"), ("extract", "ubfx"),
                              ("signed_field", "sbfx"), ("insert", "bfi")):
                 assert ("\t" + op + " " in body_of(name)) == (target == "armv7"), (name, target)
@@ -171,7 +173,11 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             text = (work / "plain.s").read_text()
             assert "\tldmib " in body_of("adjacent") and body_of("adjacent").count("\tldr ") == 1
             assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
-            assert level != "-O2" or body_of("halves").count("],#2") == 2
+            if level == "-O2":
+                assert body_of("halves").count("],#2") == 2
+                # Its three factors stay in registers, and a loaded byte needs no mask.
+                loop = inner_loops(body_of("shades"))[-1]
+                assert "],#1" in loop and "],#3" in loop and "\tmov " not in loop and "\tand " not in loop, loop
             check(target, cpu, source / "decoder_loops.x", level, ("-fno-unroll-loops",))
             if level == "-O2":
                 text = (work / "plain.s").read_text()

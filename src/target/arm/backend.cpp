@@ -484,6 +484,11 @@ bool redundant_extensions(machine::Function& f) {
                 return static_cast<unsigned>(shift->value);
         return 0;
     };
+    const auto immediate = [](const machine::Instruction& i) -> std::optional<std::uint32_t> {
+        if (i.uses.size() != 1 || i.operands.size() != 2) return {};
+        const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
+        return imm ? std::optional{static_cast<std::uint32_t>(imm->value)} : std::nullopt;
+    };
     const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
     std::vector<const machine::Instruction*> left(f.virtual_registers.size());
     for (const auto& b : f.blocks) for (const auto& i : b.instructions)
@@ -507,7 +512,9 @@ bool redundant_extensions(machine::Function& f) {
         case Op::Sxth: case Op::Ldrsh: return {32, 16};
         case Op::Lsr: return width(32 - amount(i));
         case Op::Asr: return {32, 32 - amount(i)};
-        case Op::And: return width(std::min(source(0).zero, source(1).zero));
+        case Op::And:
+            if (const auto mask = immediate(i)) return width(std::min(source(0).zero, static_cast<unsigned>(std::bit_width(*mask))));
+            return width(std::min(source(0).zero, source(1).zero));
         case Op::Orr: case Op::Eor: return width(std::max(source(0).zero, source(1).zero));
         default: break;
         }
@@ -526,6 +533,8 @@ bool redundant_extensions(machine::Function& f) {
             from = shift->uses[0];
         } else if (op == Op::Uxtb || op == Op::Sxtb) bits = 8;
         else if (op == Op::Uxth || op == Op::Sxth) bits = 16;
+        else if (const auto mask = op == Op::And ? immediate(i) : std::nullopt; mask && !(*mask & (*mask + 1)))
+            bits = static_cast<unsigned>(std::bit_width(*mask));
         else continue;
         const bool sign = op == Op::Asr || op == Op::Sxtb || op == Op::Sxth;
         if ((sign ? known[from.id].sign : known[from.id].zero) > bits) continue;
@@ -959,20 +968,45 @@ void optimize(native::FunctionLowering& lowering) {
     });
     manager.add(passes[8], [&](auto& f) {
         if (!options.move_loop_invariants || !options.register_allocation || lowering.entity.naked ||
-            options.optimize_for != OptimizationGoal::Speed || lowering.subtarget.has_feature("v5t")) return false;
-        native::LoopConstantPolicy policy;
-        policy.is_constant = [](const auto& i) { return i.opcode == Op::Literal; };
-        policy.is_phi = phi;
-        policy.bank = [](machine::Register r) -> std::optional<unsigned> {
-            if (r.kind != machine::RegisterKind::Virtual) return {};
-            return 0;
+            options.optimize_for != OptimizationGoal::Speed ||
+            (state.t16 && lowering.subtarget.has_feature("v5t"))) return false;
+        // One instruction forms a small constant. Keep it on paths that most
+        // passes do not take, such as the arms of a dispatch.
+        const auto small = [](const auto& i) {
+            return i.opcode == Op::Mov && i.uses.empty() && i.defs.size() == 1 && !i.patch;
         };
-        unsigned colors = 0;
-        for (auto r : lowering.file.classes.front().order)
-            if (lowering.file.available(r)) ++colors;
-        if (colors <= 2) return false;
-        policy.capacity = {colors};
-        policy.colors = {colors};
+        std::vector<bool> steady(state.t16 ? 0 : f.virtual_registers.size());
+        if (!steady.empty()) {
+            const auto headers = native::innermost_loop_headers(f);
+            const auto runs = native::estimated_block_frequencies(f, 1024);
+            for (const auto& block : f.blocks) {
+                const auto b = block.id.value;
+                if (!headers[b] || 2 * runs[b] < runs[*headers[b]]) continue;
+                for (const auto& i : block.instructions)
+                    if (small(i) && i.defs[0].kind == machine::RegisterKind::Virtual) steady[i.defs[0].id] = true;
+            }
+        }
+        native::LoopConstantPolicy policy;
+        policy.is_constant = [&](const auto& i) {
+            return i.opcode == Op::Literal || i.opcode == Op::Vliteral ||
+                   (!state.t16 && small(i) && i.defs[0].kind == machine::RegisterKind::Virtual && steady[i.defs[0].id]);
+        };
+        policy.is_phi = phi;
+        policy.bank = [&](machine::Register r) -> std::optional<unsigned> {
+            if (r.kind != machine::RegisterKind::Virtual) return {};
+            return f.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Floating ? 1U : 0U;
+        };
+        const auto count = [&](std::size_t bank) {
+            return bank < lowering.file.classes.size()
+                ? static_cast<unsigned>(std::ranges::count_if(lowering.file.classes[bank].order,
+                      [&](auto r) { return lowering.file.available(r); })) : 0U;
+        };
+        // Class 2 holds the doubles. Leave room for PHIs and their copies.
+        policy.colors = {count(0), count(state.t16 ? 9 : 2)};
+        const unsigned room = state.t16 ? 0 : 3;
+        for (const auto n : policy.colors) policy.capacity.push_back(n > room ? n - room : 0);
+        if (policy.colors.front() <= 2) return false;
+        policy.prioritize_latch = policy.price_backedges = !state.t16;
         return native::hoist_loop_constants(f, policy);
     });
     (void)manager.run(lowering.selected.function, lowering.printer, lowering.diagnostics, phi);
