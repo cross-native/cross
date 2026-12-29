@@ -38,7 +38,37 @@ done:
     return seed;
 }
 
+// The table is read in each handler. The loads can feed one jump
+// through a PHI even though the base is absent from the jump block.
+[[noinline, runtime_only]]
+global u32 route(const u8 *pc, u32 *sp, u32 a, u32 b, u32 c, u32 d) {
+    static const label table[6] = {
+        route::done, route::left, route::right, route::add, route::next, route::flip
+    };
+    goto table[*pc++];
+done:
+    return *sp + a + b + c + d;
+left:
+    a = tick(a);
+    goto table[*pc++];
+right:
+    b = tick(b);
+    goto table[*pc++];
+add:
+    *sp += a;
+    goto table[*pc++];
+next:
+    ++sp;
+    goto table[*pc++];
+flip:
+    *sp ^= b;
+    goto table[*pc++];
+}
+
 global u32 test_main() {
+    u8 code[6] = {1, 3, 4, 2, 5, 0};
+    u32 values[2] = {10, 15};
+    if (route(code, values, 8, 6, 1, 2) != 22 || values[0] != 14) return 2;
     u32 stream[6] = {2, 6, 1, 7, 5, 0};
     u32 a[2] = {8, 15};
     u32 b[2] = {3, 4};

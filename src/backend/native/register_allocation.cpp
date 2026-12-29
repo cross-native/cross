@@ -526,6 +526,45 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             result.copies.push_back(std::move(moves));
         }
     }
+    // A computed jump can merge targets loaded by many handlers. The
+    // table base and the stack cursor then have few uses in the jump
+    // block itself. Count distinct blocks reading an address, ignoring
+    // PHI copies that merely forward it through unrelated handlers.
+    if (weighted && policy.prioritize_dispatch_base && policy.dispatch_load_cost &&
+        !function.labels.empty() && !result.calls.empty()) {
+        std::size_t width = 0;
+        LiveSet carried;
+        for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+            const auto& block = function.blocks[b];
+            if (!multiway_dispatch(block)) continue;
+            width = std::max(width, block.successors.size());
+            carried.unite(result.live.blocks[b].out);
+        }
+        if (width) {
+            struct Reads {
+                std::size_t last{}, blocks{}, loads{};
+            };
+            std::vector<Reads> reads(count);
+            for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+                for (const auto& op : function.blocks[b].instructions) {
+                    if (policy.is_phi(op)) continue;
+                    for (auto reg : op.uses) {
+                        if (!virtual_reg(reg) || !carried.contains(reg.id)) continue;
+                        auto& read = reads[reg.id];
+                        if (read.last != b + 1) {
+                            read.last = b + 1;
+                            ++read.blocks;
+                        }
+                        if (op.may_load) ++read.loads;
+                    }
+                }
+            }
+            carried.each([&](std::size_t id) {
+                if (reads[id].loads > 1 && 2 * reads[id].blocks >= width)
+                    result.values[id].dispatch_priority = true;
+            });
+        }
+    }
     // Visit lower neighbors in order. The reverse edges then arrive
     // already sorted and unique. For a dense row a bitmap walk examines
     // at most one word per edge and handles duplicates in the same pass.
