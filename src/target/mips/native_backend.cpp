@@ -3703,6 +3703,7 @@ private:
                 // that the hidden pointer's home holds.
                 target.size = 1;
                 target.alignment = 1;
+                target.elided = !slot.declared;
             }
             if (target.size == 0) {
                 diagnostics_.error(
@@ -4681,6 +4682,24 @@ private:
                 const auto first = ret.result_slot ? 0U : 1U;
                 cells.assign(ret.uses.begin() + first, ret.uses.end());
             }
+            machine::Instruction* forwarded = nullptr;
+            if (in_place && assignment.indirect && !hir::manual_interface(entity) &&
+                block.instructions.size() >= 2) {
+                auto& call = block.instructions[block.instructions.size() - 2];
+                if (call.kind == machine::InstructionKind::Call && call.result_slot == ret.result_slot &&
+                    call.direct_callee && call.defs.empty() && !hir::manual_interface(hir_.function(*call.direct_callee))) {
+                    const auto site = classify_call_site(hir_, subtarget_, options_, call);
+                    const auto same = [](std::string_view a, std::string_view b) {
+                        return physical_register_id(a) == physical_register_id(b);
+                    };
+                    if (site && site->second.results.size() == 1 &&
+                        compatible_tail_result(assignment, site->second.results.front(), same,
+                            [&](const auto& a, const auto& b) { return same_tail_piece(a, b, same); }, true)) {
+                        call.forwards_result = true;
+                        forwarded = &call;
+                    }
+                }
+            }
             ret.result_slot.reset();
             ret.returned_memory_alignment = 0;
             ret.operands.clear();
@@ -4696,7 +4715,16 @@ private:
                     if (i || assignment.indirect_result_reg.empty()) continue;
                     auto result = piece;
                     result.location = {LocationKind::Register, assignment.indirect_result_reg};
-                    endpoint = send_piece(pointer, result, true, ret.location, code, copies);
+                    if (forwarded) {
+                        // Read the address returned by the call, so the
+                        // incoming pointer need not live across it.
+                        const auto reg = machine::Register::physical_register(
+                            *physical_register_id(result.location.reg), pointer.mode);
+                        forwarded->defs.push_back(reg);
+                        endpoint = register_operand(reg);
+                    } else {
+                        endpoint = send_piece(pointer, result, true, ret.location, code, copies);
+                    }
                 } else {
                     endpoint = transfer_record(object, piece, true, true, nullptr, ret.location, code, copies);
                 }

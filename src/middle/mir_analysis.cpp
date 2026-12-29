@@ -281,7 +281,10 @@ std::vector<bool> calls_with_live_frame_addresses(const ManagedFunction& functio
         if (value.kind == StackAddress || value.parameter_stack_address)
             return std::vector<bool>(result.size(), true);
         if (value.kind == LifetimeStart) starts[value.slot->value] = true;
-        if (value.kind == SlotAddress) addressed[value.slot->value] = true;
+        // The result object's address belongs to the caller. It survives
+        // releasing this frame, even if we spill the pointer itself.
+        if (value.kind == SlotAddress && !function.slots[value.slot->value].result)
+            addressed[value.slot->value] = true;
         if (value.kind != Call) continue;
         if (value.callee && module.function(*value.callee).returns_twice()) reentry = true;
         for (const auto& argument : value.call_arguments)

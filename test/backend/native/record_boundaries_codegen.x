@@ -14,6 +14,16 @@ global struct big make(in u32 seed);
 // The hidden result address goes straight to the callee.
 global struct big relay(in u32 seed) { return make(seed); }
 
+// The first callee still needs the frame. The second result changes
+// after the call. Neither can inherit the caller's return address.
+global struct big inspect_seed(u32 *seed);
+global struct big live_frame(u32 seed) { return inspect_seed(&seed); }
+global struct big changed(u32 seed) {
+    struct big result = make(seed);
+    ++result.v[0];
+    return result;
+}
+
 // The argument copies from the pointer into its registers and stack slots.
 global void pass_pointer(in const struct big *r) { take(*r); }
 

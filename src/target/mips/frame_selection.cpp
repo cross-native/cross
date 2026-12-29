@@ -1627,7 +1627,8 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
         (result_type.builtin == BuiltinType::I128 || result_type.builtin == BuiltinType::U128);
     if (caller.result_type != callee.result_type ||
         result.result_extension != machine::ExtensionKind::None ||
-        (call.defs.empty() && !wide_tail) || call.defs.size() != result.uses.size() ||
+        (call.defs.empty() && !wide_tail && !call.forwards_result) ||
+        call.defs.size() != result.uses.size() ||
         !std::equal(call.defs.begin(), call.defs.end(), result.uses.begin(),
             [&](auto left, auto right) { return same_physical_assignment(function, left, right); }) ||
         plan_.active_signature->layout.results.size() != 1 ||
@@ -1637,6 +1638,14 @@ bool FunctionPlanner::can_emit_tail_call(const machine::Function& function,
     const auto& caller_result =
         plan_.active_signature->layout.results.front();
     const auto& callee_result = signature->layout.results.front();
+    if (call.forwards_result && caller_result.indirect && callee_result.indirect) {
+        return call.fixed_arguments && std::ranges::all_of(callee_result.pieces, [&](const ValuePiece& piece) {
+            const auto reg = piece.location.kind == LocationKind::Register
+                ? physical_register_id(piece.location.reg) : std::nullopt;
+            return reg && std::ranges::find(function.callee_saved_registers, *reg) ==
+                function.callee_saved_registers.end();
+        });
+    }
     if (caller_result.indirect || callee_result.indirect ||
         (!wide_tail && (caller_result.stack_size != 0 || callee_result.stack_size != 0)) ||
         caller_result.pieces.size() != callee_result.pieces.size()) {

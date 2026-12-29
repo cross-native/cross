@@ -60,20 +60,27 @@ bool same_tail_piece(const ValuePiece& left, const ValuePiece& right, SameRegist
 // Hidden result pointers are inputs that can be moved. The object each
 // pointer describes, and any register returning that pointer, are outputs.
 template<typename SameRegister, typename SamePiece>
+bool compatible_tail_result(
+    const ReturnAssignment& left, const ReturnAssignment& right,
+    SameRegister same_register, SamePiece same_piece, bool allow_extra_address = false) {
+    if (!left || !right || left.indirect != right.indirect) return false;
+    const auto& required = left.indirect_result_reg;
+    const auto& returned = right.indirect_result_reg;
+    if (required != returned && !(allow_extra_address && required.empty()) &&
+        (required.empty() || returned.empty() || !same_register(required, returned))) return false;
+    return std::ranges::equal(left.pieces, right.pieces, [&](const auto& a, const auto& b) {
+        if (!left.indirect) return same_piece(a, b);
+        return a.value_bit_offset == b.value_bit_offset &&
+               a.indirect_value_bits == b.indirect_value_bits && a.value_bits == b.value_bits;
+    });
+}
+
+template<typename SameRegister, typename SamePiece>
 bool compatible_tail_results(
     const std::vector<ReturnAssignment>& caller, const std::vector<ReturnAssignment>& callee,
     SameRegister same_register, SamePiece same_piece, bool allow_extra_address = false) {
     return std::ranges::equal(caller, callee, [&](const auto& left, const auto& right) {
-        if (!left || !right || left.indirect != right.indirect) return false;
-        const auto& required = left.indirect_result_reg;
-        const auto& returned = right.indirect_result_reg;
-        if (required != returned && !(allow_extra_address && required.empty()) &&
-            (required.empty() || returned.empty() || !same_register(required, returned))) return false;
-        return std::ranges::equal(left.pieces, right.pieces, [&](const auto& a, const auto& b) {
-            if (!left.indirect) return same_piece(a, b);
-            return a.value_bit_offset == b.value_bit_offset &&
-                   a.indirect_value_bits == b.indirect_value_bits && a.value_bits == b.value_bits;
-        });
+        return compatible_tail_result(left, right, same_register, same_piece, allow_extra_address);
     });
 }
 

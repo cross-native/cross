@@ -1023,6 +1023,7 @@ bool same_allocated_instruction(const AllocatedStorage& storage, machine::Instru
         left.home_register_effects == right.home_register_effects &&
         left.call_preserved_views == right.call_preserved_views &&
         left.result_slot == right.result_slot &&
+        left.forwards_result == right.forwards_result &&
         left.returned_memory_alignment == right.returned_memory_alignment &&
         left.variadic_state == right.variadic_state &&
         left.input_projection == right.input_projection &&

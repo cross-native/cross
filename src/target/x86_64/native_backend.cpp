@@ -8555,6 +8555,11 @@ private:
                                    const ReturnAssignment& result,
                                    std::vector<machine::Instruction>& code) {
         if (result.indirect) {
+            if (call.result_slot && call.result_slot == result_pointer_home_ && call.fixed_arguments) {
+                const auto own = own_result();
+                call.forwards_result = own && compatible_tail_result(*own, result, same_tail_register,
+                    [](const auto& a, const auto& b) { return same_tail_piece(a, b, same_tail_register); }, true);
+            }
             if (!result.indirect_result_reg.empty()) {
                 const auto* view = find_register_view(result.indirect_result_reg);
                 call.defs.push_back(machine::Register::physical_register(
@@ -9973,8 +9978,12 @@ private:
                 const auto* view = find_register_view(assignment->indirect_result_reg);
                 const auto endpoint = machine::Register::physical_register(
                     {view->storage_id}, machine::i64);
-                loads.push_back(boundary_access(result, frame_address(*hidden_result_home(0)),
-                                                endpoint, assignment->pieces.front().value_bits, true));
+                // An immediately returned call already put our address in
+                // its result register. Keep it there even for a normal call.
+                if (!in_place || code.empty() || !code.back().forwards_result ||
+                    code.back().defs.size() != 1 || code.back().defs.front() != endpoint)
+                    loads.push_back(boundary_access(result, frame_address(*hidden_result_home(0)),
+                                                    endpoint, assignment->pieces.front().value_bits, true));
                 result.uses.push_back(endpoint);
                 result.operands.push_back(register_operand(endpoint));
             }
@@ -10457,6 +10466,7 @@ private:
                 // that the hidden pointer's home holds.
                 target.size = 1;
                 target.alignment = 1;
+                target.elided = !slot.declared;
             }
             if (slot.physical_location) {
                 const auto* view =
@@ -10549,7 +10559,7 @@ private:
                 if (whole_result && index == 0) {
                     result_pointer_home_ = result_pointer.id;
                     for (const auto& slot : source.slots) {
-                        if (slot.result)
+                        if (slot.result && slot.declared)
                             current_.stack_slots[slot.id.value].address_home = result_pointer.id;
                     }
                 }
@@ -13298,6 +13308,39 @@ private:
         }
     }
 
+    // A wrapper with a single use of the incoming result pointer can
+    // capture it in a virtual register like any other register parameter.
+    // A named result still needs the stable home used by its debug entry.
+    bool capture_forwarded_pointer(machine::Block& entry, std::size_t parameters,
+                                   const ValuePiece& piece, const machine::Instruction& boundary,
+                                   std::vector<machine::Instruction>& registers) {
+        if (!result_pointer_home_ || current_.blocks.size() != 1 || !options_.register_allocation ||
+            piece.location.kind != LocationKind::Register || piece.value_bits != 64 ||
+            fixed_piece_access(piece) ||
+            std::ranges::any_of(current_.stack_slots, [&](const auto& slot) {
+                return slot.address_home == result_pointer_home_;
+            })) return false;
+        auto& code = entry.instructions;
+        if (code.size() < 2 || !code[code.size() - 2].forwards_result) return false;
+        auto load = code.end();
+        for (auto it = code.begin(); it != code.end(); ++it) {
+            for (const auto& operand : it->operands) {
+                const auto* slot = std::get_if<machine::StackSlotOperand>(&operand);
+                if (!slot || slot->slot != *result_pointer_home_) continue;
+                if (load != code.end() || it->opcode != Opcode::AbiLoad || slot->offset ||
+                    it->defs.size() != 1 || it->defs.front().kind != machine::RegisterKind::Virtual ||
+                    it->defs.front().mode != machine::i64 || std::size_t(it - code.begin()) < parameters)
+                    return false;
+                load = it;
+            }
+        }
+        if (load == code.end()) return false;
+        registers.push_back(boundary_copy(load->defs.front(), piece_endpoint(piece, machine::i64), boundary));
+        code.erase(load);
+        current_.stack_slots[result_pointer_home_->value].elided = true;
+        return true;
+    }
+
     void hoist_parameter_captures() {
         if (manual_plans_.find(current_.source)) return;
         const auto count =
@@ -13336,6 +13379,8 @@ private:
         std::vector<machine::Instruction> stack;
         for (std::size_t index = 0; index < selected_result_homes_.size(); ++index) {
             const auto& piece = result->pieces[index];
+            if (selected_result_homes_.size() == 1 &&
+                capture_forwarded_pointer(*entry, count, piece, boundary, registers)) continue;
             const auto home = frame_address(selected_result_homes_[index]);
             if (piece.location.kind == LocationKind::Register)
                 registers.push_back(boundary_access(boundary, home,
@@ -28106,7 +28151,8 @@ std::string_view tail_call_failure(
     } else if (callee_void) {
         return "caller and callee results differ";
     } else {
-        if (caller.result_type != callee.result_type || !forwarded) {
+        if (caller.result_type != callee.result_type ||
+            (!forwarded && !(call.forwards_result && result.uses.empty()))) {
             return "the result is not forwarded unchanged";
         }
         const auto* caller_result = caller_plan && caller_plan->result
@@ -28117,27 +28163,37 @@ std::string_view tail_call_failure(
             ? &*callee_plan->result
             : callee_stable && !callee_stable->results.empty()
                 ? &callee_stable->results.front() : nullptr;
-        if (!caller_result || !callee_result || !*caller_result ||
-            !*callee_result || caller_result->indirect ||
-            callee_result->indirect || caller_result->stack_size != 0 ||
-            callee_result->stack_size != 0 ||
-            caller_result->pieces.size() != callee_result->pieces.size() ||
-            (caller_result->pieces.size() != 1 && !returned)) {
-            return "the result does not use the same register pieces";
-        }
-        for (std::size_t index = 0; index < caller_result->pieces.size(); ++index) {
-            const auto& mine = caller_result->pieces[index];
-            const auto& theirs = callee_result->pieces[index];
-            const auto* caller_view = mine.location.kind == LocationKind::Register
-                ? find_register_view(mine.location.reg) : nullptr;
-            const auto* callee_view = theirs.location.kind == LocationKind::Register
-                ? find_register_view(theirs.location.reg) : nullptr;
-            if (!caller_view || !callee_view || caller_view->storage_id != callee_view->storage_id ||
-                caller_view->bit_offset != callee_view->bit_offset ||
-                mine.value_bit_offset != theirs.value_bit_offset || mine.value_bits != theirs.value_bits ||
-                mine.carrier_bits != theirs.carrier_bits || mine.extension != theirs.extension ||
-                mine.promotion != theirs.promotion) {
-                return "caller and callee result registers are incompatible";
+        if (call.forwards_result && callee_result && callee_result->indirect) {
+            for (const auto& piece : callee_result->pieces) {
+                const auto* view = piece.location.kind == LocationKind::Register
+                    ? find_register_view(piece.location.reg) : nullptr;
+                if (!view || std::ranges::any_of(function.callee_saved_registers,
+                        [&](auto reg) { return reg.value == view->storage_id; }))
+                    return "a hidden result pointer conflicts with caller restoration";
+            }
+        } else {
+            if (!caller_result || !callee_result || !*caller_result ||
+                !*callee_result || caller_result->indirect ||
+                callee_result->indirect || caller_result->stack_size != 0 ||
+                callee_result->stack_size != 0 ||
+                caller_result->pieces.size() != callee_result->pieces.size() ||
+                (caller_result->pieces.size() != 1 && !returned)) {
+                return "the result does not use the same register pieces";
+            }
+            for (std::size_t index = 0; index < caller_result->pieces.size(); ++index) {
+                const auto& mine = caller_result->pieces[index];
+                const auto& theirs = callee_result->pieces[index];
+                const auto* caller_view = mine.location.kind == LocationKind::Register
+                    ? find_register_view(mine.location.reg) : nullptr;
+                const auto* callee_view = theirs.location.kind == LocationKind::Register
+                    ? find_register_view(theirs.location.reg) : nullptr;
+                if (!caller_view || !callee_view || caller_view->storage_id != callee_view->storage_id ||
+                    caller_view->bit_offset != callee_view->bit_offset ||
+                    mine.value_bit_offset != theirs.value_bit_offset || mine.value_bits != theirs.value_bits ||
+                    mine.carrier_bits != theirs.carrier_bits || mine.extension != theirs.extension ||
+                    mine.promotion != theirs.promotion) {
+                    return "caller and callee result registers are incompatible";
+                }
             }
         }
     }

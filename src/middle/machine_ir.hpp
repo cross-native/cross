@@ -539,6 +539,9 @@ struct Instruction {
     bool must_tail : 1 {};
     // A live caller object may be visible to the callee at this call.
     bool may_access_frame : 1 {};
+    // The callee receives our incoming object with compatible result
+    // channels. Keep this proof when selection consumes result_slot.
+    bool forwards_result : 1 {};
     // Combining this transfer must not require natural alignment.
     bool may_be_unaligned : 1 {};
     bool noreturn_call{};
