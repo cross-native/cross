@@ -23,6 +23,7 @@ global F sum(F a, F b, F c) { return (a + b) + c; }
 global F once(F a, F b) { return a * b; }
 global u128 quot(u128 a, u128 b, u128 c) { return a / b + b / c; }
 global u128 powers(u128 a, u128 b) { return a % 16 + b % 32; }
+global u64 masks(u64 a, u64 b) { return a % (1 << 7) + b % (1 << 5); }
 """.replace("F", real))
 
 

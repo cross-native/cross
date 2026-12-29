@@ -394,10 +394,13 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         const auto words = [&](hir::TypeId type) { return (type_bits(hir, type) + word - 1) / word; };
         const auto operand_registers = cpu.target().cost_model.integer_operand_registers;
         const bool limited = operand_registers && operand_registers(cpu);
-        // Expose constant expression trees before a call could hide them
-        // from the constant folder in the software expansion.
+        // Fold before a shared call hides constant inputs. In particular,
+        // an expression such as 1 << k can turn a wide remainder into a mask.
         if (options.tree_ccp && std::ranges::any_of(function.values, [&](const auto& v) {
-                return software_float_instructions(function, hir, cpu, v) != 0;
+                return software_float_instructions(function, hir, cpu, v) != 0 ||
+                    (division_result(v) && hir.type(v.type).kind == hir::Type::Kind::Builtin &&
+                     !hir::is_floating(hir, v.type) && type_bits(hir, v.type) > word &&
+                     function.values[v.operands[1].value].kind != ValueKind::ConstantInteger);
             }))
             (void)fold_constants(function, hir, options.floating_environment, cpu.nan_encoding());
         std::optional<std::size_t> processor;
