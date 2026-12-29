@@ -288,12 +288,12 @@ public:
         }
     }
 
-    bool run() {
+    bool run(const ManagedModule& managed) {
         const bool joined = join_records();
         const bool dropped = drop_qualifier_conversions();
         // Units beat a record's home only where registers hold them.
         const bool copied = options_.register_allocation && copy_changed_parameters();
-        return (options_.register_allocation && expand_copies()) || joined || dropped || copied;
+        return (options_.register_allocation && expand_copies(&managed)) || joined || dropped || copied;
     }
 
     // Whole-record joins can survive until the ABI is known, notably at
@@ -369,8 +369,8 @@ private:
             });
     }
 
-    bool expand_copies() {
-        plan();
+    bool expand_copies(const ManagedModule* managed = nullptr) {
+        plan(managed);
         if (copies_.empty()) return false;
         rebuild();
         // The replaced operations, no longer in any block, and their effects.
@@ -920,57 +920,102 @@ private:
         copy.units = std::move(units);
     }
 
-    // The units of a copy from a slot that the stores before it in its block
-    // wrote: each unit is what one store wrote, where the target can move
-    // it, so that the loads of the units take the stored values. Elsewhere
-    // the ordinary plan applies.
+    // Use the units of preceding stores where the target can move
+    // them, so ordinary forwarding can take the stored values. For a
+    // local slot, match fields throughout the block for promotion. For
+    // other memory, look only for stores close enough to stall a wider
+    // load and leave the rest of the transfer wide.
     std::vector<MemoryUnit> source_units(const ManagedBlock& block, std::size_t position,
                                          const MemoryAccess& source, std::uint64_t size,
                                          unsigned load_alignment, unsigned store_alignment,
                                          const AccessAnalysis& analysis,
-                                         const CompilerOptions& options, MemoryUnitUse use = MemoryUnitUse::Transfer) const {
+                                         const CompilerOptions& options, MemoryUnitUse use = MemoryUnitUse::Transfer,
+                                         unsigned window = 0) const {
+        struct Extent {
+            std::uint64_t first, last;
+            bool floating;
+        };
         std::vector<std::optional<std::size_t>> writer(size);
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> extents;
+        std::vector<Extent> extents;
+        const auto mark = [&](std::uint64_t first, std::uint64_t last, bool floating, bool whole = true) {
+            // A store that spills past the copy writes bytes of no unit.
+            extents.push_back({whole ? first : size, last, floating});
+            for (auto at = first; at < last; ++at)
+                if (!writer[at]) writer[at] = extents.size() - 1;
+        };
+        unsigned distance = 0;
         for (auto index = position; index-- > 0;) {
             const auto& value = function_.values[block.values[index].value];
+            if (window && value.kind != ValueKind::LifetimeStart && value.kind != ValueKind::LifetimeEnd) {
+                if (distance == window || value.is_volatile_access ||
+                    (value.effect_output && !store_kind(value.kind) && !load_kind(value.kind))) break;
+                // Constants, field offsets and pointer casts usually fold
+                // into the memory instruction.
+                if (value.kind != ValueKind::ConstantInteger && value.kind != ValueKind::Cast &&
+                    value.kind != ValueKind::IndexedAddress) ++distance;
+            }
             if ((value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) &&
                 value.slot && source.address.base == MemoryAddress::Base::Slot &&
                 value.slot->value == source.address.id) break;
             if (!store_kind(value.kind)) continue;
             const auto access = analysis.access(value);
             if (!access || access->address.base != source.address.base ||
-                access->address.id != source.address.id || access->address.index ||
-                source.address.index) continue;
+                access->address.id != source.address.id ||
+                access->address.index != source.address.index || access->address.scale != source.address.scale ||
+                (!window && source.address.index)) continue;
+            if (window) {
+                const auto offset = static_cast<std::uint64_t>(access->address.offset) -
+                                    static_cast<std::uint64_t>(source.address.offset);
+                if (offset >= size || access->size > size - offset) continue;
+                // A record store can itself be a copy split into fields.
+                // These are hints for widths only. Intervening stores to
+                // other addresses may alias and still prevent forwarding.
+                const auto plan = stores_.find(value.id.value);
+                if (plan != stores_.end()) {
+                    for (const auto& unit : copies_[plan->second].units)
+                        mark(offset + unit.offset, offset + unit.offset + unit.bytes, unit.floating);
+                } else {
+                    const auto type = function_.values[value.operands[stored_operand(value)].value].type;
+                    mark(offset, offset + access->size, floating_copy_type(module_, type));
+                }
+                continue;
+            }
             const auto begin = access->address.offset - source.address.offset;
             const auto end = begin + static_cast<std::int64_t>(access->size);
             const auto limit = static_cast<std::int64_t>(size);
             if (end <= 0 || begin >= limit) continue;
             const auto first = static_cast<std::uint64_t>(std::max<std::int64_t>(begin, 0));
             const auto last = static_cast<std::uint64_t>(std::min(end, limit));
-            // A store that spills past the copy writes bytes of no unit.
-            extents.push_back({begin >= 0 && end <= limit ? first : size, last});
-            for (auto at = first; at < last; ++at)
-                if (!writer[at]) writer[at] = extents.size() - 1;
+            mark(first, last, false, begin >= 0 && end <= limit);
         }
+        if (window && extents.empty()) return {};
         if (extents.empty())
             return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options, use);
         const auto register_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
         const auto vector_bytes = use == MemoryUnitUse::ScalarTransfer
             ? 0U : preferred_vector_bits(subtarget_, options, false, 64) / 8U;
         std::vector<MemoryUnit> units;
+        unsigned matched = 0;
         for (std::uint64_t offset = 0; offset < size;) {
             if (const auto store = writer[offset]; store && extents[*store].first == offset) {
-                const auto bytes = extents[*store].second - offset;
+                const auto bytes = extents[*store].last - offset;
                 bool whole = true;
                 for (auto at = offset; at < offset + bytes; ++at) whole = whole && writer[at] == store;
-                const bool vector = bytes > register_bytes;
-                if (whole && std::has_single_bit(bytes) &&
+                const auto width = static_cast<unsigned>(bytes);
+                const auto floats = target_.cost_model.floating_copy_access;
+                const bool floating = extents[*store].floating && floats &&
+                    floats(subtarget_, width, aligned_at(load_alignment, offset)) &&
+                    floats(subtarget_, width, aligned_at(store_alignment, offset));
+                const bool vector = !floating && bytes > register_bytes;
+                const bool movable = floating || (std::has_single_bit(bytes) &&
                     (!vector || (bytes >= 16 && bytes <= vector_bytes)) &&
                     subtarget_.memory_access_instructions(
-                        options, {static_cast<unsigned>(bytes), aligned_at(load_alignment, offset), false, vector}) &&
+                        options, {width, aligned_at(load_alignment, offset), false, vector}) &&
                     subtarget_.memory_access_instructions(
-                        options, {static_cast<unsigned>(bytes), aligned_at(store_alignment, offset), true, vector})) {
-                    units.push_back({offset, static_cast<unsigned>(bytes), vector});
+                        options, {width, aligned_at(store_alignment, offset), true, vector}));
+                if (whole && movable) {
+                    units.push_back({offset, width, vector, floating});
+                    ++matched;
                     offset += bytes;
                     continue;
                 }
@@ -985,6 +1030,9 @@ private:
             }
             offset = next;
         }
+        // Allow at most two extra transfers over a load and a store,
+        // counting a matched load as forwarded.
+        if (window && (!matched || 2 * units.size() > matched + 4)) return {};
         return units;
     }
 
@@ -1301,7 +1349,8 @@ private:
         }
     }
 
-    void plan() {
+    void plan(const ManagedModule* managed) {
+        std::vector<std::uint64_t> visits;
         const auto& entity = module_.function(function_.source);
         if (entity.naked) return;
         const UseLists uses(function_);
@@ -1438,7 +1487,24 @@ private:
                                    ? MemoryUnitUse::ScalarTransfer : MemoryUnitUse::Transfer)
                 : plan_memory_units(size, load_alignment, store_alignment,
                                     subtarget_, options_);
-            if (!split && target_.cost_model.floating_copy_access && limits[1] != 0 &&
+            bool recent = false;
+            if (managed && !split && source && (source->address.base != MemoryAddress::Base::Slot ||
+                source->address.index) && options_.optimize_for == OptimizationGoal::Speed && options_.tree_fre &&
+                copy.units.size() == 1 && size >= 4 && copy.stores.size() == 1) {
+                if (visits.empty()) visits = block_frequencies(*managed, function_, module_, 1U << 20);
+                const auto frequency = visits[block.id.value];
+                const auto entry = visits[function_.entry.value];
+                if (frequency && frequency >= entry / 4) {
+                    // Look farther back on paths traversed repeatedly.
+                    auto parts = source_units(block, position, *source, size, load_alignment, store_alignment,
+                                              analysis, options_, MemoryUnitUse::Transfer, frequency > entry ? 12 : 8);
+                    if (parts.size() > 1 && (parts.size() == 2 || frequency >= entry)) {
+                        copy.units = std::move(parts);
+                        recent = true;
+                    }
+                }
+            }
+            if (!split && !recent && target_.cost_model.floating_copy_access && limits[1] != 0 &&
                 copy.units.size() <= straight_unit_limit(options_)) {
                 std::vector<MemoryUnit> fields;
                 const auto collect = [&](const std::optional<MemoryAccess>& access, BlockId at) {
@@ -1471,8 +1537,10 @@ private:
             }
             std::array<unsigned, 2> counts{};
             for (const auto& unit : copy.units) ++counts[unit.vector || unit.floating ? 1U : 0U];
-            copy.large = !split && (counts[0] > limits[0] || counts[1] > limits[1]);
-            if (forward(copy, value, source, analysis)) {
+            copy.large = !split && !recent && (counts[0] > limits[0] || counts[1] > limits[1]);
+            // Gather matching loads before a possibly aliasing store
+            // so that it cannot hide the other fields from forwarding.
+            if (!recent && forward(copy, value, source, analysis)) {
                 copy.strategy = Strategy::Forward;
             } else if (copy.large) {
                 // A value that may overlap its destination partially,
@@ -2841,9 +2909,9 @@ bool joins_records(const ManagedFunction& function, const hir::Module& module) {
     return found;
 }
 
-bool copy_records_by_units(ManagedFunction& function, hir::Module& module,
+bool copy_records_by_units(ManagedFunction& function, const ManagedModule& managed, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options) {
-    return AggregateCopyExpansion(function, module, subtarget, options).run();
+    return AggregateCopyExpansion(function, module, subtarget, options).run(managed);
 }
 
 bool split_record_arguments(ManagedFunction& function, hir::Module& module,

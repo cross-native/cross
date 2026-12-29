@@ -145,6 +145,31 @@ global void copy_lanes(struct quad *dest, const struct quad *source, u32 index) 
     dest[index] = source[1];
 }
 
+// These stores feed one copy. The reload should not wait for both
+// stores when their values are still available.
+[[noinline, runtime_only]]
+global void copy_updated(struct pair *dest, struct pair *p, u32 a, u32 b) {
+    p->x = a;
+    p->y = b;
+    *dest = *p;
+}
+
+[[noinline, runtime_only]]
+global void copy_partial(struct quad *dest, struct quad *p, f32 a, f32 b) {
+    p->a = a;
+    p->b = b;
+    *dest = *p;
+}
+
+[[noinline, runtime_only]]
+global u32 copy_later(struct pair *dest, struct pair *p, u32 a, u32 b) {
+    p->x = a;
+    p->y = b;
+    for (u32 i = 0; i < 6; ++i) a = (a * 33) ^ (a >> 7);
+    *dest = *p;
+    return a;
+}
+
 global i32 test_entry() {
     struct words list[2] = {{ 1, 2 }, { 3, 4 }};
     list[1].hi = $::runtime(5u64);
@@ -154,6 +179,15 @@ global i32 test_entry() {
     lanes[1].c = $::runtime(9.0f32);
     copy_lanes(lanes, lanes, 0);
     if (lanes[0].a != 5 || lanes[0].c != 9 || lanes[0].d != 8) return 18;
+    copy_partial(lanes, &lanes[1], 13, 15);
+    if (lanes[0].a != 13 || lanes[0].b != 15 || lanes[0].c != 9 || lanes[0].d != 8) return 19;
+    struct pair first, second;
+    copy_updated(&first, &second, 7, 11);
+    if (first.x != 7 || first.y != 11 || second.y != 11) return 20;
+    copy_updated(&first, &first, 13, 23);
+    if (first.x != 13 || first.y != 23) return 21;
+    copy_later(&first, &second, 3, 31);
+    if (first.x != 3 || first.y != 31) return 22;
     struct words input = { 6, 11 }, result;
     if (update_words(&result, &input, 0) != 12 || result.lo != 7 || result.hi != 11) return 15;
     if (update_words(&result, &result, 1) != 10 || result.lo != 7 || result.hi != 13) return 16;

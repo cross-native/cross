@@ -41667,7 +41667,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if (options.tree_dce)
                     remove_dead_values(function, hir_context, options.floating_environment);
             }
-            const bool copies = copy_records_by_units(function, hir_context, cpu, options);
+            const bool copies = copy_records_by_units(function, module, hir_context, cpu, options);
             refresh_debug_bindings(function);
             if (copies && options.tree_fre) {
                 const auto room = call_register_room(function, hir_context, cpu, options);
