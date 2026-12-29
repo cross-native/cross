@@ -19729,7 +19729,26 @@ private:
                     if (bank && delta[*bank] <= 0) discount = *bank;
                 }
             }
-            if (prefer_early[index]) score += 64;
+            if (prefer_early[index]) {
+                // An early cursor advance keeps both addresses live,
+                // forcing a copy at the backedge. Wait for the last
+                // load or the store that ends the scheduling region.
+                const auto advances_cursor = [&] {
+                    if ((candidate.opcode != Opcode::AddImm && candidate.opcode != Opcode::SubImm) ||
+                        candidate.defs.size() != 1 || candidate.uses.size() != 1 ||
+                        candidate.uses.front().kind != machine::RegisterKind::Virtual) return false;
+                    const auto source = candidate.uses.front();
+                    const auto phi = backedge_phi_sources.find(candidate.defs.front().id);
+                    if (phi == backedge_phi_sources.end() || phi->second != source.id) return false;
+                    const auto last = block_reads_.at(source.id).last;
+                    if (last <= begin + index || last > end) return false;
+                    const auto& access = instructions[last];
+                    return (access.opcode == Opcode::PointerLoad || access.opcode == Opcode::PointerStore) &&
+                           !access.uses.empty() && access.uses.front() == source &&
+                           (last == end || reads[source.id].readers > 1);
+                };
+                if (!advances_cursor()) score += 64;
+            }
             for (const auto& use : candidate.uses) {
                 if (use.kind == machine::RegisterKind::Virtual &&
                     use.id < reads.size() &&

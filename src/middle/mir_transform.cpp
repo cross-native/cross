@@ -1278,14 +1278,20 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                              const floating::Environment& environment,
                              bool load_scheduling, DominatingEdgeIndex& edges,
                              const RotationPrice& price) {
-    if (!loop.preheader || loop.latches.size() != 1 ||
+    if (loop.latches.size() != 1 ||
         loop.header.value >= function.blocks.size()) {
         return false;
     }
     const auto header_id = loop.header;
-    const auto preheader_id = *loop.preheader;
+    // Scalar remainders can have several entries, from the size and
+    // dependence checks and from the packed loop. Keep their join at
+    // the original header. Only the latch edge moves to the body.
+    const auto& head = function.blocks[header_id.value];
+    const bool tail = head.copies_priced && !size_goal && !load_scheduling &&
+                      loop.blocks.size() == 2 && head.predecessors.size() > 2;
+    if (!loop.preheader && !tail) return false;
     const auto latch_id = loop.latches.front();
-    if (preheader_id.value >= function.blocks.size() ||
+    if ((loop.preheader && loop.preheader->value >= function.blocks.size()) ||
         latch_id.value >= function.blocks.size() || latch_id == header_id) {
         return false;
     }
@@ -1293,9 +1299,9 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     const auto header_snapshot = function.blocks[header_id.value];
     const auto latch_snapshot = function.blocks[latch_id.value];
     const bool has_header_effect = header_snapshot.terminator.effect != header_snapshot.effect;
-    if (header_snapshot.predecessors.size() != 2 ||
-        std::count(header_snapshot.predecessors.begin(),
-                   header_snapshot.predecessors.end(), preheader_id) != 1 ||
+    if ((!tail && (header_snapshot.predecessors.size() != 2 ||
+                   std::count(header_snapshot.predecessors.begin(),
+                              header_snapshot.predecessors.end(), *loop.preheader) != 1)) ||
         std::count(header_snapshot.predecessors.begin(),
                    header_snapshot.predecessors.end(), latch_id) != 1 ||
         header_snapshot.terminator.kind !=
@@ -1318,7 +1324,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
         else exit_id = successor;
     }
     if (!body_id || !exit_id || *body_id == header_id ||
-        *exit_id == preheader_id ||
+        *exit_id == loop.preheader ||
         body_id->value >= function.blocks.size() ||
         exit_id->value >= function.blocks.size()) {
         return false;
@@ -1432,7 +1438,7 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     if (load_scheduling && !reload) return false;
     struct StatePhi {
         ValueId header;
-        ValueId initial;
+        std::optional<ValueId> initial;
         ValueId carried;
         ValueId body;
         ValueId exit;
@@ -1444,17 +1450,17 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     for (const auto id : header_snapshot.values) {
         const auto& value = function.values[id.value];
         if (value.kind != ValueKind::Phi) continue;
-        if (value.incoming.size() != 2) return false;
+        if (value.incoming.size() != header_snapshot.predecessors.size()) return false;
         std::optional<ValueId> initial;
         std::optional<ValueId> carried;
         for (const auto& incoming : value.incoming) {
             if (incoming.value.value >= function.values.size()) return false;
-            if (incoming.predecessor == preheader_id) initial = incoming.value;
+            if (incoming.predecessor == loop.preheader) initial = incoming.value;
             else if (incoming.predecessor == latch_id) carried = incoming.value;
         }
-        if (!initial || !carried) return false;
+        if ((!tail && !initial) || !carried) return false;
         state_index.emplace(id.value, states.size());
-        states.push_back({id, *initial, *carried, {}, {}, value.type,
+        states.push_back({id, initial, *carried, {}, {}, value.type,
                           value.location});
     }
     if (states.empty() && !reload) return false;
@@ -1543,7 +1549,8 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     }
     std::unordered_map<std::uint32_t, UInt128> entry;
     for (const auto& state : states) {
-        const auto& initial = function.values[state.initial.value];
+        if (!state.initial) continue;
+        const auto& initial = function.values[state.initial->value];
         const auto bits = scalar_integer_bits(hir_module, initial.type);
         if (initial.kind == ValueKind::ConstantInteger && bits != 0) {
             entry.emplace(state.header.value,
@@ -1560,9 +1567,9 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     // runs first.
     const bool continue_on_true =
         loop.blocks.contains(header_snapshot.terminator.successors[0].value);
-    const bool entered = !reload && !first_test &&
+    const bool entered = !tail && !reload && !first_test &&
         (header_snapshot.entered ||
-         first_test_continues(function, hir_module, dominators, preheader_id, header_id,
+         first_test_continues(function, hir_module, dominators, *loop.preheader, header_id,
                               condition_id, !continue_on_true, &edges));
     if (entered) {
         first_test = continue_on_true ? UInt128{1} : UInt128{};
@@ -1571,7 +1578,16 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     // At a size goal the first test must disappear. For an inner or
     // compact speed loop whose guard survives, require the caller to
     // price the copied predicate and the state it carries.
-    if (size_goal) {
+    if (tail) {
+        // Testing the updated counter directly allows the decrement to
+        // supply the branch flags. A separate limit still needs a compare.
+        const auto& test = function.values[condition_id.value];
+        if (guard_clone_order.size() != 1 || test.kind != ValueKind::Binary ||
+            test.binary != BinaryOperation::NotEqual || !state_index.contains(test.operands[0].value))
+            return false;
+        const auto& limit = function.values[test.operands[1].value];
+        if (limit.kind != ValueKind::ConstantInteger || limit.integer || limit.integer_high) return false;
+    } else if (size_goal) {
         if (!first_test) return false;
     } else if ((loop.parent || *body_id == latch_id) && !specializes && !reload) {
         if (!price) return false;
