@@ -416,6 +416,33 @@ if(NOT fp_fixed_result MATCHES "[\t ]c[.]lt[.]d[\t ]" OR
         "${fp_fixed_result}")
 endif()
 
+# Forming a word in two instructions and moving it to the FPU takes as much
+# space as LUI, LWC1 and a four-byte literal. A pair of one-word
+# constants and two transfers similarly tie a pooled double.
+foreach(mode IN ITEMS Os Oz O2 disabled)
+    set(flags "-${mode}")
+    if(mode STREQUAL "disabled")
+        set(flags -Os -fno-machine-combine)
+    endif()
+    set(out "${OUTPUT}.literal.${mode}.s")
+    execute_process(COMMAND "${CC}" -S -target mips-unknown-elf -march=mips32r2 -mabi=o32
+                    -fcheck-machine-writes -fno-eval-calls ${flags}
+                    "${CMAKE_CURRENT_LIST_DIR}/../float_literals.x" -o "${out}"
+                    RESULT_VARIABLE status ERROR_VARIABLE stderr)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "floating literals ${mode} failed\n${stderr}")
+    endif()
+    function_body("${out}" single_literal single)
+    function_body("${out}" double_literal pair)
+    if(mode MATCHES "^O[sz]$")
+        if(NOT single MATCHES "lwc1" OR NOT pair MATCHES "ldc1")
+            message(FATAL_ERROR "missed literal load at ${mode}")
+        endif()
+    elseif(single MATCHES "lwc1" OR pair MATCHES "ldc1")
+        message(FATAL_ERROR "unexpected literal load at ${mode}")
+    endif()
+endforeach()
+
 function_body("${OUTPUT}.size.s" mips_fp_literal pooled_literal)
 function_body("${OUTPUT}.size_no_machine_combine.s"
               mips_fp_literal materialized_literal)

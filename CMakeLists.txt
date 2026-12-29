@@ -17909,6 +17909,20 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/target/mips/float_gpr_arguments.cmake")
     set_tests_properties(cross_mips_float_gpr_arguments_codegen PROPERTIES
         LABELS "check.compile;arch.mips;backend.native;feature.abi;feature.calls;feature.floating;profile.o32;isa.vr4300;isa.r3000;opt.O2")
+    foreach(level Os Oz)
+        add_test(NAME cross_mips_float_literals_runtime_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc>
+                -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/float_literals.x
+                -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-float-literals-${level}
+                -DMIPS_CPUS=mips32r2 -DQEMU_CPU=MIPS64R2-generic -DEXPECTED=P
+                "-DCC_FLAGS=-${level};-fno-eval-calls;-fcheck-machine-writes"
+                -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+        set_tests_properties(cross_mips_float_literals_runtime_${level} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.floating;profile.o32;isa.mips32r2;endian.big;endian.little;opt.${level}"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    endforeach()
     foreach(level O0 O2)
         add_test(NAME cross_mips_float_gpr_arguments_runtime_${level}
             COMMAND "${CMAKE_COMMAND}"

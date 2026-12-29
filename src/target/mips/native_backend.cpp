@@ -452,35 +452,46 @@ unsigned immediate_instructions(std::uint64_t value) {
            ((low >> 16U) != 0 ? 3U : 1U) + ((low & 0xffffU) != 0 ? 1U : 0U);
 }
 
-// Under a size goal, a pool entry pays for its load and eight data bytes.
-bool pool_smaller(const CompilerOptions& options, bool large,
-                  unsigned instructions, bool split_load) {
+// Charge both the load sequence and a complete copy of the constant,
+// even if another use in the unit could share it.
+std::optional<unsigned> literal_words(const CompilerOptions& options, unsigned address_bits,
+                                      unsigned data_words, bool split_load) {
     if (!options.machine_combine ||
         (options.optimize_for != OptimizationGoal::Size &&
-         options.optimize_for != OptimizationGoal::MinimumSize)) {
-        return false;
-    }
+         options.optimize_for != OptimizationGoal::MinimumSize)) return std::nullopt;
+    const bool large = address_bits > 32 && options.code_model == CodeModel::Large;
     unsigned load = literal_data_base(options) ? 1U : large ? 7U : 2U;
     if (split_load) load += 2U;
-    return load + 2U < instructions;
+    return load + data_words;
 }
 
 bool prefer_integer_literal(const CompilerOptions& options, unsigned address_bits,
                             const machine::ImmediateOperand& immediate) {
-    return immediate.mode.bits == 64 &&
-        pool_smaller(options, address_bits > 32 && options.code_model == CodeModel::Large,
-                     immediate_instructions(immediate.value), false);
+    if (immediate.mode.bits != 64) return false;
+    const auto pool = literal_words(options, address_bits, 2, false);
+    return pool && *pool < immediate_instructions(immediate.value);
 }
 
 bool prefer_float_literal(const CompilerOptions& options, const Subtarget& subtarget,
                           unsigned address_bits, const machine::ImmediateOperand& immediate) {
-    if (immediate.mode.bits != 64) return false;
-    const auto words = subtarget.has_feature(Feature::Mips3)
-        ? immediate_instructions(immediate.value) + 1U
-        : word_instructions(static_cast<std::uint32_t>(immediate.value)) +
-          word_instructions(static_cast<std::uint32_t>(immediate.value >> 32U)) + 2U;
-    return pool_smaller(options, address_bits > 32 && options.code_model == CodeModel::Large,
-                        words, !subtarget.has_feature(Feature::Mips2));
+    const bool single = immediate.mode.bits == 32;
+    if (!single && immediate.mode.bits != 64) return false;
+    const bool split = !subtarget.has_feature(Feature::Mips2);
+    const auto pool = literal_words(options, address_bits, single ? 1U : 2U, split);
+    if (!pool) return false;
+
+    // When transferring words into the FPU, break a tie in favour
+    // of one floating load. It saves issue slots and the pool entry
+    // can be shared. Avoid introducing a GOT setup or a split load.
+    const bool pair = !subtarget.has_feature(Feature::Mips3);
+    const bool word_transfer = (single || pair) && !split && address_bits == 32 &&
+                               pic_model(subtarget, options) == PicModel::None;
+    if (single && !word_transfer) return false;
+    const auto low = word_instructions(static_cast<std::uint32_t>(immediate.value));
+    const auto words = single ? low + 1U : pair
+        ? low + word_instructions(static_cast<std::uint32_t>(immediate.value >> 32U)) + 2U
+        : immediate_instructions(immediate.value) + 1U;
+    return *pool < words || (word_transfer && *pool == words);
 }
 
 // Whether a load or store adds an immediate displacement to its base in one

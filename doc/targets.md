@@ -1390,6 +1390,13 @@ can keep sums of full word products in the accumulator. This requires
 `-fmachine-combine` and register allocation. The intermediate products
 and carries must have no other uses.
 
+At `-Os` and `-Oz`, `-fmachine-combine` counts the literal itself when
+it compares a floating-point load with building the constant in general
+registers. With 32-bit addresses on MIPS II and later and without
+`-mabicalls`, a tie favours a single load over moving one or two words
+into the floating-point registers. Functions in the same unit can share
+the literal.
+
 ### MIPS position-independent code
 
 `-mabicalls` code is SVR4 abicalls code, as GCC produces it for MIPS
