@@ -373,6 +373,7 @@ protected:
     bool compact_copies_{};
     bool fold_homes_{};
     void expand_record_copy_loops();
+    void drop_unused_records();
     // The `bits` at `address`, which is `alignment` aligned, in a register
     // whose other bits are zero: a value of that width, or with `carrier`
     // the first bytes of a record in a register of so many bits, which start

@@ -4797,7 +4797,7 @@ public:
             const auto signature = hir::call_signature(module_, function_.values[id].callee, function_.values[id].call_signature);
             if (!signature || hir::manual_interface(*signature) ||
                 (function_.values[id].callee && module_.function(*function_.values[id].callee).naked)) continue;
-            receive({id}, results, uses, local, !returns.empty() && returned_calls);
+            receive({id}, results, uses, local, !returns.empty(), returned_calls);
             for (std::size_t index = 0; index < function_.values[id].call_arguments.size(); ++index) {
                 if (index < signature->parameters.size() && signature->parameters[index].mode != ParameterMode::In) continue;
                 deliver({id}, index, arguments, uses, analysis, local);
@@ -4808,7 +4808,12 @@ public:
             if (returns.empty() || end.kind != TerminatorKind::Return || !end.value || end.in_memory) continue;
             const auto source = unqualified(*end.value);
             const auto value = function_.values[source.value];
-            if (value.kind != ValueKind::Parameter || !copied_record(module_, value.type)) continue;
+            if (!copied_record(module_, value.type)) continue;
+            if (load_kind(value.kind)) {
+                if (sole_chain(*end.value, std::nullopt, uses)) split_load(source, returns, local);
+                continue;
+            }
+            if (value.kind != ValueKind::Parameter) continue;
             const auto home = parameter_home(value, uses, analysis);
             if (!home) continue;
             const auto plan = units(returns, slot_alignment(*home), false);
@@ -5008,7 +5013,8 @@ private:
 
     // The stores, returns and arguments that share a call's result.
     template <typename Local>
-    void receive(ValueId id, const RecordCallPieces& classify, const UseLists& uses, const Local& local, bool returned) {
+    void receive(ValueId id, const RecordCallPieces& classify, const UseLists& uses, const Local& local,
+                 bool returned, bool returned_calls) {
         const auto call = function_.values[id.value];
         if (call.slot || call.register_record_result() || !copied_record(module_, call.type)) return;
         std::vector<ValueId> pending{id}, stores, conversions, forwarded;
@@ -5049,6 +5055,8 @@ private:
             }
         }
         if (stores.empty() && ends.empty()) return;
+        // A call whose result is only returned can become a sibling call.
+        if (stores.empty() && forwarded.empty() && !returned_calls) return;
         // A sole local store already matches record_call_writes.
         if (stores.size() == 1 && ends.empty() && forwarded.empty() &&
             local(function_.values[stores.front().value])) return;
@@ -5116,18 +5124,28 @@ private:
             target.call_arguments[index].value = read;
             return;
         }
-        auto source = *argument.value;
-        for (auto user = id;; user = std::exchange(source, function_.values[source.value].operands[0])) {
-            if (std::ranges::any_of(uses.uses(source), [&](const ValueUse& use) { return use.user != user; })) return;
-            const auto& value = function_.values[source.value];
-            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret || value.operands.size() != 1 ||
-                module_.type(function_.values[value.operands[0].value].type).record !=
-                    module_.type(argument.type).record) break;
+        if (sole_chain(*argument.value, id, uses))
+            split_load(unqualified(*argument.value), classify(call, index), local);
+    }
+
+    // Whether only `user`, or the end of a block, reads the record behind
+    // `value`, and only this value each of its conversions.
+    bool sole_chain(ValueId value, std::optional<ValueId> user, const UseLists& uses) const {
+        for (const auto source = unqualified(value);; user = std::exchange(value, function_.values[value.value].operands[0])) {
+            const auto& list = uses.uses(value);
+            if (std::ranges::any_of(list, [&](const ValueUse& use) { return use.user != user; }) ||
+                (!user && list.size() != 1)) return false;
+            if (value == source) return true;
         }
+    }
+
+    // Loads a record in the pieces of the interface that takes it.
+    template <typename Local>
+    void split_load(ValueId source, std::span<const RecordRegisterPiece> pieces, const Local& local) {
         const auto load = function_.values[source.value];
         if (!load_kind(load.kind) || load.is_volatile_access || local(load)) return;
         const auto alignment = access_alignment(function_, module_, target_, load, load.type);
-        const auto plan = units(classify(call, index), alignment, false);
+        const auto plan = units(pieces, alignment, false);
         if (plan.empty()) return;
         const auto slot = add_slot(load.type, load);
         auto& list = before_[source.value];

@@ -19283,6 +19283,10 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
     endfunction()
     native_choice_tests(record_joins record-joins -fno-tree-sra feature.sra feature.records)
+    cross_target_tests(cross_record_results_codegen "${CMAKE_SOURCE_DIR}/test/middle/record_results.py"
+        ARCHS aarch64 powerpc
+        LABELS check.codegen middle backend.native feature.sra feature.records feature.calls feature.abi
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/record_results.x")
     native_choice_tests(record_fields record-fields -fno-tree-sra feature.sra feature.records)
     native_choice_tests(record_transport record-transport -fno-tree-sra feature.sra feature.records feature.calls)
     native_choice_tests(slp_records slp-records -fno-tree-slp-vectorize feature.vector feature.records)

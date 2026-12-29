@@ -130,8 +130,25 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
         save_variadic_registers(entity);
     }
     if (large_copies_) expand_record_copy_loops();
+    drop_unused_records();
     if (diagnostics_.errors() != errors) return std::nullopt;
     return std::move(result_);
+}
+
+// A call in tail position leaves its record to the caller, and other calls
+// deliver theirs in place. The home chosen before selection needs no frame.
+void FunctionSelector::drop_unused_records() {
+    auto& function = result_.function;
+    std::vector<bool> used(function.stack_slots.size());
+    for (const auto& block : function.blocks)
+        for (const auto& instruction : block.instructions) {
+            for (const auto& operand : instruction.operands)
+                if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) used[slot->slot.value] = true;
+            if (instruction.result_slot) used[instruction.result_slot->value] = true;
+            if (instruction.parameter_slot) used[instruction.parameter_slot->value] = true;
+        }
+    for (const auto& [id, home] : aggregates_)
+        if (home.value >= source_->slots.size() && !used[home.value]) function.stack_slots[home.value].elided = true;
 }
 
 Register FunctionSelector::reg(mir::ValueId id) {
