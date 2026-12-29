@@ -49,7 +49,9 @@ if arch == "x86_64":
     require("ld.bfd")
     flags = ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi"]
     # An AVX-free target loads the 32-byte entry with two 16-byte loads.
-    level = ["-Oz", "-DVECTOR_BYTES=32"]
+    # Keep the 32-byte literal whole even on an SSE2 target whose
+    # return convention allows two independent 16-byte pieces.
+    level = ["-Oz", "-DVECTOR_BYTES=32", "-fno-tree-sra"]
     widths = {4, 8, 16, 32}
     startup = work / "start.s"
     startup.write_text(""".text
@@ -156,7 +158,7 @@ if arch == "x86_64":
         asm = run(cc, *flags, *level, *options, "-S", source, "-o", "-")
         assert {int(size) for size in re.findall(check_names, asm, re.M)} == widths
         assert re.search(rb'^pool_named:\n', asm, re.M)
-    asm = run(cc, *flags, "-Oz", "-DVECTOR_BYTES=64", "-ffunction-sections", "-S", source, "-o", "-")
+    asm = run(cc, *flags, "-Oz", "-fno-tree-sra", "-DVECTOR_BYTES=64", "-ffunction-sections", "-S", source, "-o", "-")
     assert b'.section ".rodata.pool_extra","a",@progbits\n.p2align 6\n' in asm
     assert b'.rodata.cst64' not in asm
     for target in ("x86_64-pc-windows-msvc", "x86_64-apple-darwin"):

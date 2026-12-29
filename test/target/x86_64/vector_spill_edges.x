@@ -27,6 +27,34 @@ global Words edge_out;
     return result;
 }
 
+[[abi(TEST_ABI), noinline]] global Words vector_add(Words a, Words b) {
+    return a + b;
+}
+
+[[abi(TEST_ABI), noinline]] global Words vector_call(Words a, Words b) {
+    return vector_add(b, a) + a;
+}
+
+[[noinline]] global Words ninth(Words a, Words b, Words c, Words d, Words e,
+                                Words f, Words g, Words h, Words i) {
+    return i;
+}
+
+global Words ninth_call(Words a) {
+    return ninth(a, a, a, a, a, a, a, a, a) + a;
+}
+
+typedef f32 Singles [[vector_size(16)]];
+typedef Singles Loose [[aligned(1)]];
+struct Envelope [[packed]] { u8 tag; Singles value; };
+
+global Singles add_aligned(Singles a, const Singles *b) { return a + *b; }
+global Singles add_loose(Singles a, const Loose *b) { return a + *b; }
+global Singles add_field(Singles a, const struct Envelope *b) { return a + b->value; }
+
+typedef i32 Pair [[vector_size(32)]];
+[[noinline]] global Pair wide_stack(Pair a, Pair b) { return a + b; }
+
 global i32 test_entry() {
     for (u32 i = 0; i < LANES; ++i) {
         edge_left[i] = (i32)i - 5;
@@ -42,5 +70,11 @@ global i32 test_entry() {
     }
     if (edge_literal(15u32) != 14.0f32) return 2;
     if (edge_literal(12u32) != -1.0f32) return 3;
+    Words r = vector_call(edge_left, edge_right);
+    for (u32 i = 0; i < LANES; ++i)
+        if (r[i] != edge_left[i] * 2 + edge_right[i]) return 4;
+    Pair wide = wide_stack((Pair)15, (Pair)27);
+    for (u32 i = 0; i < 8; ++i)
+        if (wide[i] != 42) return 5;
     return 0;
 }

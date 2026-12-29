@@ -7,6 +7,7 @@
 #include "middle/mir_carry.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/mir_vector_lowering.hpp"
 #include "backend/native/shrink_wrap.hpp"
 #include "backend/native/symbols.hpp"
 #include "backend/native/shared_endings.hpp"
@@ -2653,8 +2654,18 @@ private:
         const auto target = value_.defs.front();
         const auto from = color(source);
         const auto to = color(target);
-        if (source.mode.bits == 128 && target.mode.bits == 128 && !value_.abi_copy_endpoints.empty()) {
-            copy_vector(source, target);
+        if (source.mode.bits >= 128 && target.mode == source.mode && !value_.abi_copy_endpoints.empty()) {
+            // Load into the endpoint itself. Staging in XMM0 could destroy
+            // an earlier argument or the low half of a split result.
+            if (!from && to) {
+                if (is_rematerialized_zero_vector(function_, source)) vector_zero(*to);
+                else {
+                    vector_move(slot(source, source.mode.bits), r(*to));
+                    code_.back().uses.push_back(source);
+                }
+            } else {
+                copy_vector(source, target);
+            }
         } else if (source.kind == machine::RegisterKind::Physical &&
                    target.kind == machine::RegisterKind::Physical && value_.opcode == Op::ScalarMove) {
             const auto bits = target.mode.bits;
@@ -3360,6 +3371,18 @@ private:
             : canonical_storage_view({value.id})->register_class == RegisterClass::simd;
         const auto offset = std::get<machine::ImmediateOperand>(value_.operands[load ? 0 : 1]).value;
         const machine::AbiStackOperand address{area, static_cast<std::uint32_t>(offset)};
+        if (bits >= 128) {
+            const auto work = load ? color(value).value_or(xmm(0, bits)) : load_vector(value, 0, 0, bits);
+            const auto move = bits == 512 ? Op::ScalarVmovdqu64 :
+                bits == 256 || avx() ? Op::ScalarVmovdqu : Op::ScalarMovdqu;
+            if (load) {
+                form(move, {address}, r(work));
+                store_vector(value, work);
+            } else {
+                form(move, {r(work)}, address).has_side_effects = true;
+            }
+            return;
+        }
         const auto work = color(value).value_or(floating ? xmm(0, bits) : gpr("rax", bits));
         const auto transfer = floating ? (bits == 32 ? Op::SimdMovss : Op::SimdMovsd) : integer_move(bits);
         if (load) {
@@ -8063,8 +8086,14 @@ private:
                type_bits(hir_, type) <= 64;
     }
 
-    // One whole scalar in a low register view. Wider or split values keep
-    // their existing home-based transport.
+    bool register_boundary_type(hir::TypeId type) const {
+        if (!is_vector(hir_, type)) return scalar_boundary_type(type);
+        const auto bits = type_bits(hir_, type);
+        return bits == 128 || (bits == 256 && subtarget_.has_feature(Feature::Avx)) ||
+               (bits == 512 && subtarget_.has_feature(Feature::Avx512f));
+    }
+
+    // One whole scalar or vector in a low register view.
     std::optional<machine::Register> scalar_endpoint(
         const ValuePiece& piece, machine::Register value) const {
         if (piece.location.kind != LocationKind::Register ||
@@ -8077,6 +8106,11 @@ private:
             piece.extension != AbiExtensionKind::None && view->bits >= piece.carrier_bits;
         if (value.mode.bits > (extended ? 64U : view->bits)) return std::nullopt;
         const auto bank = current_.virtual_register_classes[value.id];
+        if (bank == machine::VirtualRegisterClass::Vector) {
+            if (view->register_class != RegisterClass::simd || piece.value_bits != value.mode.bits ||
+                view->storage_id >= 32) return std::nullopt;
+            return machine::Register::physical_register({view->storage_id}, value.mode);
+        }
         if (bank != machine::VirtualRegisterClass::Integer &&
             bank != machine::VirtualRegisterClass::Floating) return std::nullopt;
         const bool floating = bank == machine::VirtualRegisterClass::Floating;
@@ -8465,9 +8499,18 @@ private:
                 }
             } else {
                 const auto bits = std::min<unsigned>(target.mode.bits, piece->value_bits - delta * 8U);
-                code.push_back(boundary_access(parameter,
-                    abi_stack(machine::AbiStackArea::Incoming, piece->location.stack_offset + delta),
-                    target, bits, true));
+                if (bits >= 128 && bits == target.mode.bits && is_vector(hir_, value.type)) {
+                    auto load = parameter;
+                    load.opcode = Opcode::IncomingLoad;
+                    load.operands = {immediate_operand(piece->location.stack_offset + delta, 0, machine::i64)};
+                    load.may_load = true;
+                    load.may_be_unaligned = argument.stack_alignment < 16;
+                    code.push_back(std::move(load));
+                } else {
+                    code.push_back(boundary_access(parameter,
+                        abi_stack(machine::AbiStackArea::Incoming, piece->location.stack_offset + delta),
+                        target, bits, true));
+                }
             }
             code.back().parameter_byte_offset = value.parameter_byte_offset;
             code.back().parameter_memory = value.parameter_memory;
@@ -8531,7 +8574,7 @@ private:
     void select_parameter(const mir::ManagedValue& value,
                           machine::Instruction& instruction) {
         if (!explicit_entry_ || instruction.defs.size() != 1 ||
-            !scalar_boundary_type(value.type) || value.parameter_byte_offset ||
+            !register_boundary_type(value.type) || value.parameter_byte_offset ||
             value.parameter_memory || value.parameter_address) return;
         const auto& argument = entry_arguments()->arguments[value.parameter_index];
         if (argument.indirect || argument.pieces.size() != 1) return;
@@ -8541,6 +8584,7 @@ private:
             return;
         if (piece.location.kind == LocationKind::Stack) {
             instruction.opcode = Opcode::IncomingLoad;
+            instruction.may_be_unaligned = argument.stack_alignment < 16;
             instruction.operands = {immediate_operand(piece.location.stack_offset,
                                                        0, machine::i64)};
             instruction.may_load = true;
@@ -8556,7 +8600,7 @@ private:
         const mir::ManagedValue& value, machine::Instruction& call,
         const std::optional<SignatureLayout>& layout) {
         if (call.defs.size() != 1 || call.must_tail || call.result_slot ||
-            !scalar_boundary_type(value.type))
+            !register_boundary_type(value.type))
             return std::nullopt;
         if (!layout || layout->results.size() != 1) return std::nullopt;
         const auto& result = layout->results.front();
@@ -8768,7 +8812,8 @@ private:
                      scalar_endpoint(piece, source->value).has_value());
             };
             const bool from_storage = argument.indirect || !source ||
-                (!reference && !scalar_boundary_type(call.call_argument_types[index])) ||
+                (!reference && !register_boundary_type(call.call_argument_types[index])) ||
+                (index < call.call_memory_alignments.size() && call.call_memory_alignments[index]) ||
                 argument.pieces.size() != 1 || !scalar_channel(argument.pieces.front()) ||
                 (argument.pieces.front().location.kind == LocationKind::Register &&
                  argument.pieces.front().extension != AbiExtensionKind::None &&
@@ -8851,6 +8896,15 @@ private:
             code.push_back(std::move(prepare));
         }
 
+        const auto stack_store = [&](machine::Register source, std::size_t offset) {
+            auto store = target_instruction(tail ? Opcode::IncomingStore : Opcode::OutgoingStore, call.location);
+            store.inline_site = call.inline_site;
+            store.uses = {source, rsp};
+            store.operands = {register_operand(source), immediate_operand(offset, 0, machine::i64)};
+            store.may_store = true;
+            store.has_side_effects = true;
+            code.push_back(std::move(store));
+        };
         struct LocatedPiece {
             const ValuePiece* piece;
             std::optional<machine::Register> source;
@@ -8914,6 +8968,17 @@ private:
                 const auto& argument = arguments[index];
                 const auto& original = value.call_arguments[index];
                 if (original.native_piece_count) {
+                    if (is_vector(hir_, original.type)) {
+                        const auto& piece = argument.pieces.front();
+                        auto offset = piece.location.stack_offset;
+                        for (unsigned n = 0; n < original.native_piece_count; ++n) {
+                            const auto part = reg(value.operands[input++]);
+                            stack_store(part, offset);
+                            offset += mode_bytes(part.mode);
+                        }
+                        pieces_at_call[index].push_back({&piece, {}, {}, false});
+                        continue;
+                    }
                     for (const auto& piece : argument.pieces) {
                         const auto carrier = record_piece_extension(reg(value.operands[input++]), piece, call, code);
                         pieces_at_call[index].push_back({&piece, carrier, {}, false});
@@ -9046,19 +9111,13 @@ private:
                     call.uses.push_back(*endpoint);
                 } else if (tail) {
                     const auto address = abi_stack(stack_area, piece.location.stack_offset);
-                    code.push_back(boundary_access(call, address, source, source.mode.bits, false));
+                    if (source.mode.bits >= 128) stack_store(source, piece.location.stack_offset);
+                    else code.push_back(boundary_access(call, address, source, source.mode.bits, false));
                     operand = address.base;
                 } else {
                     const auto offset = immediate_operand(piece.location.stack_offset,
                                                           0, machine::i64);
-                    auto store = target_instruction(Opcode::OutgoingStore,
-                                                    call.location);
-                    store.inline_site = call.inline_site;
-                    store.uses = {source, rsp};
-                    store.operands = {register_operand(source), offset};
-                    store.may_store = true;
-                    store.has_side_effects = true;
-                    code.push_back(std::move(store));
+                    stack_store(source, piece.location.stack_offset);
                     operand = offset;
                 }
             }
@@ -10069,7 +10128,9 @@ private:
         }
         const auto source = result.uses.front();
         if (source.kind != machine::RegisterKind::Virtual ||
-            source.mode.bits > 64) {
+            (source.mode.bits > 64 &&
+             (current_.virtual_register_classes[source.id] != machine::VirtualRegisterClass::Vector ||
+              !register_boundary_type(hir_.function(current_.source).result_type)))) {
             return;
         }
         const auto assignment = own_result();
@@ -10457,6 +10518,19 @@ private:
                result->pieces.front().indirect_value_bits == type_bits(hir_, entity.result_type);
     }
 
+    // A callee may use aligned stores for wide vector members.
+    // Strengthen the result buffer without changing the record layout.
+    unsigned vector_boundary(const AbiValue& value) const {
+        if (value.mode.kind == ScalarKind::Vector) {
+            if (value.mode.bits == 512 && subtarget_.has_feature(Feature::Avx512f)) return 64;
+            if (value.mode.bits == 256 && subtarget_.has_feature(Feature::Avx)) return 32;
+        }
+        unsigned alignment = 1;
+        for (const auto& member : value.elements)
+            alignment = std::max(alignment, vector_boundary(member));
+        return alignment;
+    }
+
     void create_stack_slots(const mir::ManagedFunction& source) {
         result_pointer_home_.reset();
         selected_result_homes_.clear();
@@ -10644,6 +10718,7 @@ private:
                 }
             }
         }
+        const auto first_spill = current_.stack_slots.size();
         for (std::size_t index = 0; index < current_.virtual_registers.size();
              ++index) {
             const auto mode = current_.virtual_registers[index];
@@ -10658,6 +10733,20 @@ private:
             spill.spill_for = machine::VirtualRegisterId{
                 static_cast<std::uint32_t>(index)};
             current_.stack_slots.push_back(std::move(spill));
+        }
+        // The callee may store a whole vector into an indirect result.
+        // Before slot forwarding that buffer is the call's value home.
+        if (!subtarget_.has_feature(Feature::Avx)) return;
+        for (const auto& v : source.values) {
+            if (v.kind != mir::ValueKind::Call || (!v.slot && !has_result(v))) continue;
+            const auto callee = hir::call_signature(hir_, v.callee, v.call_signature);
+            if (!callee || !is_aggregate(hir_, callee->result_type)) continue;
+            const auto* abi = abi_model(callee->abi);
+            if (!abi) continue;
+            if (v.slot && record_slot(*v.slot) == result_pointer_home_) continue;
+            auto& slot = current_.stack_slots[v.slot ? record_slot(*v.slot).value : first_spill + reg(v.id).id];
+            const auto result = abi_value_for(hir_, callee->result_type, *abi);
+            slot.alignment = std::max(slot.alignment, vector_boundary(result));
         }
     }
 
@@ -11655,6 +11744,19 @@ private:
             // through fixed physical scratch. A live call result may occupy
             // any model-selected register, including those scratch locations.
             // A scalar access stages only a home-resident address or result.
+            if (instruction.opcode == Opcode::VpointerLoad) {
+                // A cast from a scalar stream does not increase its
+                // alignment. Require an aligned vector object at the base.
+                auto id = value.operands.front();
+                while (source_->values[id.value].kind == ValueKind::Cast)
+                    id = source_->values[id.value].operands.front();
+                const auto& base = source_->values[id.value];
+                const auto element = hir_.type(base.type).pointee;
+                instruction.may_be_unaligned = !element || !is_vector(hir_, *element) ||
+                    storage_alignment(hir_, *element) < 16 || storage_alignment(hir_, value.type) < 16 ||
+                    (value.memory_alignment && value.memory_alignment < 16) ||
+                    (base.kind != ValueKind::Parameter && base.kind != ValueKind::Load);
+            }
             if (instruction.opcode == Opcode::AggregatePointerLoad) {
                 append_fixed_clobber(instruction, "r10", machine::i64);
                 const auto bytes = value_size(hir_, value.type);
@@ -13459,6 +13561,7 @@ private:
         const auto& capture_plan = parameter_storage_;
         const auto scratch_free = [&](const machine::Instruction& instruction, unsigned index) {
             if (instruction.opcode == Opcode::AbiLoad ||
+                (instruction.opcode == Opcode::IncomingLoad && instruction.defs.front().mode.bits >= 128) ||
                 instruction.opcode == Opcode::AbiMemoryCopy) return false;
             return instruction.parameter_byte_offset ||
                    instruction.opcode == Opcode::AbiStore ||
@@ -18710,11 +18813,7 @@ private:
     }
 
     void fold_vector_memory_operands() {
-        // Machine IR does not prove the alignment of an indexed vector access,
-        // so only a form that is VEX-encoded at every width may consume it.
-        if (!options_.fold_memory_operands || !subtarget_.has_feature(Feature::Avx)) {
-            return;
-        }
+        if (!options_.fold_memory_operands) return;
         std::vector<unsigned> uses(current_.virtual_registers.size());
         for (const auto& block : current_.blocks) {
             for (const auto& instruction : block.instructions) {
@@ -18753,12 +18852,15 @@ private:
                         (consumer.opcode == Opcode::Vmul || consumer.opcode == Opcode::Vadd)) continue;
                     if (floating_operation_width(subtarget_, options_, consumer.defs.front()) !=
                         consumer.defs.front().mode.bits) continue;
-                } else if (!vex_packed_integer_form(subtarget_, 128) ||
-                           (consumer.opcode != Opcode::Vadd && consumer.opcode != Opcode::Vxor)) {
+                } else if (consumer.opcode != Opcode::Vadd && consumer.opcode != Opcode::Vxor) {
                     continue;
                 }
+                const auto width = consumer.defs.front().mode.bits;
+                if (width < 128) continue;
+                const bool vex = shape.floating ? subtarget_.has_feature(Feature::Avx)
+                                                : vex_packed_integer_form(subtarget_, 128);
                 // Keep FP operand order, including the choice of NaN payload.
-                for (std::size_t memory_index = shape.floating ? 1U : 0U;
+                for (std::size_t memory_index = shape.floating || !vex ? 1U : 0U;
                      memory_index < 2; ++memory_index) {
                     const auto loaded = consumer.uses[memory_index];
                     if (loaded.kind != machine::RegisterKind::Virtual ||
@@ -18772,21 +18874,21 @@ private:
                         continue;
                     }
                     const auto& load = block.instructions[found->second];
-                    if (load.opcode != Opcode::VindexedLoad ||
-                        load.defs.size() != 1 || load.uses.size() != 2 ||
-                        load.operands.size() < 3 ||
-                        load.operands.size() > 4 || load.patch ||
-                        load.has_side_effects) {
-                        continue;
-                    }
-                    const auto* scale =
-                        std::get_if<machine::ImmediateOperand>(
-                            &load.operands[2]);
-                    if (!scale || (scale->value != 1 &&
-                                   scale->value != 2 &&
-                                   scale->value != 4 &&
-                                   scale->value != 8)) {
-                        continue;
+                    if (load.has_side_effects || load.patch || load.defs.size() != 1 ||
+                        (!vex && load.may_be_unaligned)) continue;
+                    const bool incoming = load.opcode == Opcode::IncomingLoad;
+                    const bool pointer = load.opcode == Opcode::VpointerLoad;
+                    // Scalar streams retain the existing indexed fold.
+                    // Extending their address live ranges can cause spills.
+                    if (pointer && load.may_be_unaligned) continue;
+                    if (!incoming && !pointer) {
+                        // A scalar index can change the alignment of a
+                        // naturally aligned base by as little as one byte.
+                        if (!vex || load.opcode != Opcode::VindexedLoad || load.uses.size() != 2 ||
+                            load.operands.size() < 3 || load.operands.size() > 4) continue;
+                        const auto* scale = std::get_if<machine::ImmediateOperand>(&load.operands[2]);
+                        if (!scale || (scale->value != 1 && scale->value != 2 &&
+                                       scale->value != 4 && scale->value != 8)) continue;
                     }
                     const bool crosses_write = std::any_of(
                         block.instructions.begin() +
@@ -18803,15 +18905,19 @@ private:
 
                     const auto other = consumer.uses[1 - memory_index];
                     const auto metadata = consumer.operands.back();
-                    consumer.uses = {other, load.uses[0], load.uses[1]};
-                    consumer.operands = {
-                        machine::RegisterOperand{other}, load.operands[0],
-                        load.operands[1], load.operands[2],
-                        load.operands.size() == 4
-                            ? load.operands[3]
-                            : machine::Operand{machine::ImmediateOperand{
-                                  0, 0, machine::i64, true}},
-                        metadata};
+                    consumer.uses = {other};
+                    consumer.operands = {machine::RegisterOperand{other}};
+                    if (incoming) {
+                        const auto offset = std::get<machine::ImmediateOperand>(load.operands[0]).value;
+                        consumer.operands.push_back(machine::AbiStackOperand{
+                            machine::AbiStackArea::Incoming, static_cast<std::uint32_t>(offset)});
+                    } else {
+                        for (const auto reg : load.uses) consumer.uses.push_back(reg);
+                        for (const auto& operand : load.operands) consumer.operands.push_back(operand);
+                        if (load.operands.size() == (pointer ? 1U : 3U))
+                            consumer.operands.push_back(machine::ImmediateOperand{0, 0, machine::i64, true});
+                    }
+                    consumer.operands.push_back(metadata);
                     consumer.memory = load.memory;
                     consumer.may_trap |= load.may_trap;
                     consumer.may_load = true;
@@ -22193,6 +22299,14 @@ private:
             if (needs.copy && jump.clobbers.size() == needs.base) overwritten.insert(jump.uses.front().id);
         }
         for (auto& block : current_.blocks) {
+            // A capture with no consumer needs neither a color nor a home.
+            if (!manual) erase_if(block.instructions, [&](const machine::Instruction& op) {
+                if (!op.source_parameter || op.defs.size() != 1 ||
+                    (op.kind != machine::InstructionKind::Copy && op.opcode != Opcode::IncomingLoad)) return false;
+                const auto def = op.defs.front();
+                return def.kind == machine::RegisterKind::Virtual && !reads[def.id] &&
+                    current_.virtual_register_classes[def.id] == machine::VirtualRegisterClass::Vector;
+            });
             native::LiveSet dword_writes;
             for (auto& instruction : block.instructions) {
                 if (instruction.kind == machine::InstructionKind::Call) dword_writes = {};
@@ -22233,6 +22347,7 @@ private:
                 };
                 const bool has_vector_register = any_operand(vector_register_operand);
                 static constexpr std::array direct_vector_forms{
+                    Opcode::IncomingLoad, Opcode::IncomingStore, Opcode::OutgoingStore,
                     Opcode::Vphi, Opcode::Vsplat, Opcode::VsplatConstant, Opcode::Vconstant,
                     Opcode::VinsertIndexed, Opcode::VinsertPointer,
                     Opcode::VbroadcastIndexed, Opcode::VbroadcastPointer, Opcode::VlaneStoreIndexed, Opcode::VlaneStorePointer,
@@ -22964,6 +23079,19 @@ private:
         const auto count = current_.virtual_registers.size();
         if (count == 0) return;
         const auto& incoming = parameter_storage_;
+        // A stack input may have disappeared into a packed arithmetic
+        // operand. Reserve capture scratch only for remaining transfers.
+        const bool capture_scratch = incoming.needs_capture_scratch &&
+            (!explicit_entry_ ||
+             std::ranges::none_of(hir_.function(current_.source).parameters,
+                                  [&](const auto& param) { return is_vector(hir_, param.type); }) ||
+             std::ranges::any_of(current_.blocks, [&](const auto& block) {
+                return std::ranges::any_of(block.instructions, [&](const auto& op) {
+                    if (!parameter_instruction(op) || op.kind == machine::InstructionKind::Copy) return false;
+                    const auto index = parameter_index(op);
+                    return index >= incoming.scratch_free_capture.size() || !incoming.scratch_free_capture[index];
+                });
+            }));
         using Reservation = machine::RegisterReservation;
         using Scope = Reservation::Scope;
         const auto reserve = [](machine::Instruction& instruction, machine::PhysicalRegisterId unit,
@@ -23007,7 +23135,7 @@ private:
                         own_endpoint = static_cast<std::uint16_t>(instruction.uses.front().id);
                     for (const auto endpoint : incoming.used)
                         if (own_endpoint != endpoint) reserve(instruction, {endpoint}, {Scope::Defs});
-                    if (incoming.needs_capture_scratch) {
+                    if (capture_scratch) {
                         for (const auto name : {"rax", "rdx", "r10", "xmm0"})
                             if (const auto* view = find_register_view(name))
                                 reserve(instruction, {view->storage_id}, {Scope::Defs});
@@ -23823,6 +23951,7 @@ private:
             if (emitter_may_form_fma && (code == O::Fadd || code == O::Fmul ||
                                          code == O::Vadd || code == O::Vmul)) return false;
             if (!scalar_float_arithmetic(binary_base_opcode(code)).empty() ||
+                code == O::IncomingLoad || code == O::OutgoingStore || code == O::IncomingStore ||
                 code == O::Fparameter || code == O::Fconstant ||
                 code == O::FrecordLane || code == O::FrecordPack ||
                 home_only_simd(op) ||
@@ -25229,6 +25358,16 @@ private:
                 SimdSelection selection(current_, subtarget_, options_, homes, operation, code,
                                         &next_local_label, comparison_mask_);
                 if (selection.run(diagnostics_) || materialize_x87_arithmetic(operation, homes, code)) {
+                    // SIMD expansion replaces the virtual destination by
+                    // physical views. A later argument copy can disappear
+                    // entirely, so preserve the completed vector definition.
+                    if (!current_.debug_states.empty() && start < code.size() && operation.defs.size() == 1) {
+                        const auto result = operation.defs.front();
+                        if (result.kind == machine::RegisterKind::Virtual &&
+                            current_.virtual_register_classes[result.id] == machine::VirtualRegisterClass::Vector &&
+                            current_.virtual_register_assignments[result.id])
+                            code.back().debug_definition = machine::VirtualRegisterId{result.id};
+                    }
                     const auto [precision, flush] =
                         x87_environment_changes(operation, subtarget_, options_);
                     // Adding 2^64 back to the signed interpretation of a
@@ -25273,8 +25412,9 @@ private:
                 const auto* immediate = shift && operation.uses.size() == 1 &&
                     operation.operands.size() >= 3
                     ? std::get_if<machine::ImmediateOperand>(&operation.operands[1]) : nullptr;
-                const bool indexed = operation.may_load && operation.uses.size() == 3 &&
-                    operation.operands.size() == 6;
+                const bool indexed = operation.may_load && (opcode == Opcode::PackedAdd ||
+                    opcode == Opcode::PackedSub || opcode == Opcode::PackedMul ||
+                    opcode == Opcode::PackedDiv || opcode == Opcode::PackedXor);
                 if (opcode == Opcode::Invalid || operation.defs.size() != 1 ||
                     (!immediate && !indexed && operation.uses.size() != 2) ||
                     shape.lanes * shape.element_bits != operation.defs.front().mode.bits) {
@@ -25341,8 +25481,13 @@ private:
                     auto destination = resident(target).value_or(resident(first) ?
                         vector_scratch(2, width) : left);
                     auto arithmetic = step(product ? Opcode::PackedFma : opcode);
-                    if (indexed) {
-                        for (unsigned index = 1; index <= 2; ++index) {
+                    if (indexed && operation.uses.size() == 1) {
+                        auto address = std::get<machine::AbiStackOperand>(operation.operands[1]);
+                        address.offset += chunk * (width.bits / 8U);
+                        arithmetic.operands.push_back(address);
+                        arithmetic.may_load = true;
+                    } else if (indexed) {
+                        for (unsigned index = 1; index < operation.uses.size(); ++index) {
                             auto address = std::get<machine::RegisterOperand>(operation.operands[index]).value;
                             if (const auto color = assigned(address)) {
                                 address = *color;
@@ -25357,10 +25502,11 @@ private:
                             arithmetic.uses.push_back(address);
                             arithmetic.operands.push_back(register_operand(address));
                         }
-                        const auto scale = operation.operands[3];
-                        auto displacement = std::get<machine::ImmediateOperand>(operation.operands[4]);
+                        if (operation.uses.size() == 3)
+                            arithmetic.operands.push_back(operation.operands[3]);
+                        auto displacement = std::get<machine::ImmediateOperand>(
+                            operation.operands[operation.operands.size() - 2]);
                         displacement.value += chunk * (width.bits / 8U);
-                        arithmetic.operands.push_back(scale);
                         arithmetic.operands.push_back(displacement);
                         arithmetic.may_load = true;
                     }
@@ -32993,7 +33139,8 @@ private:
     // A floating copy between registers moves the whole register: MOVAPS
     // is renamed away, while MOVSS or MOVSD would merge into, and so wait
     // for, the destination's previous value.
-    std::string vector_move_opcode(unsigned width) const {
+    std::string vector_move_opcode(unsigned width, bool aligned = false) const {
+        if (width == 128 && aligned && !processor().has_feature(Feature::Avx)) return "movaps";
         if (width == 512) return "vmovdqu64";
         if (width == 256 || processor().has_feature(Feature::Avx)) return "vmovdqu";
         return short_vector_moves() ? "movups" : "movdqu";
@@ -33436,7 +33583,8 @@ private:
                        function.stack_slots[slot.slot.value].spill_for->value] ==
                        machine::VirtualRegisterClass::Vector) {
             mnemonic = value.opcode == Opcode::PackedReload || value.opcode == Opcode::PackedSpill
-                ? vector_move_opcode(reg.mode.bits) : simd_vector_move_opcode(reg.mode.bits);
+                ? vector_move_opcode(reg.mode.bits, function.stack_slots[slot.slot.value].alignment >= 16 &&
+                                      slot.offset % 16 == 0) : simd_vector_move_opcode(reg.mode.bits);
             operand = "%" + simd_register(*view, reg.mode.bits);
         } else {
             mnemonic = "mov" + float_suffix(reg);
@@ -34937,7 +35085,11 @@ private:
         };
         const std::string opcode = value.opcode == Opcode::PhiExchange ? "xchgq"
             : value.opcode == Opcode::PhiBits ? (bits == 64 ? "movq" : "movd")
-            : value.opcode == Opcode::PackedMove ? vector_move_opcode(bits)
+            : value.opcode == Opcode::PackedMove ? vector_move_opcode(bits, [&] {
+                if (src && dst) return true;
+                const auto& slot = std::get<machine::StackSlotOperand>(src ? to : from);
+                return function.stack_slots[slot.slot.value].alignment >= 16 && slot.offset % 16 == 0;
+            }())
             : sse ? (src && dst ? "movaps" : bits == 64 ? "movsd" : "movss")
             : "mov" + std::string(1, suffix(bits));
         instruction(opcode, render(from, src) + ", " + render(to, dst));
@@ -35423,7 +35575,7 @@ private:
                 return "%" + simd_register(*selected_view(function, operand), operand.mode.bits);
             };
             const auto target = reg(value.defs.front());
-            const bool immediate = value.operands.size() == 2;
+            const bool immediate = !value.may_load && value.operands.size() == 2;
             const auto mnemonic = packed_arithmetic_mnemonic(value.opcode, vector_shape(value),
                                                                value.defs.front().mode.bits, immediate);
             if (value.opcode == Opcode::PackedFma || value.opcode == Opcode::PackedFma213 ||
@@ -35437,6 +35589,11 @@ private:
                     const auto number = [&](unsigned index) {
                         return std::get<machine::ImmediateOperand>(value.operands[index]).value;
                     };
+                    if (const auto* stack = std::get_if<machine::AbiStackOperand>(&value.operands[0]))
+                        return incoming_memory(stack->offset);
+                    if (value.uses.size() == 2)
+                        return std::to_string(static_cast<std::int64_t>(number(1))) +
+                            "(" + register_name(selected_view(function, value.uses[1])->storage_name, 64) + ")";
                     const auto displacement = static_cast<std::int64_t>(number(3));
                     const auto scale = number(2);
                     return (displacement == 0 ? std::string{} : std::to_string(displacement)) +
@@ -36097,11 +36254,83 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece) {
     return Bank::Unsupported;
 }
 
+// Split wide values only after choosing the ABI. For example, without AVX
+// a 32-byte System V parameter is a contiguous stack image but its return
+// channels are two independent XMM registers.
+static bool split_wide_vectors(mir::ManagedFunction& f, hir::Module& module,
+                               const DynamicAbiPlans& plans, const Subtarget& cpu) {
+    const auto& entity = module.function(f.source);
+    if (cpu.has_feature(Feature::Avx512f) || entity.naked || hir::manual_interface(entity) ||
+        plans.find(f.source)) return false;
+    const unsigned width = cpu.has_feature(Feature::Avx) ? 256 : 128;
+    const auto wide = [&](hir::TypeId type) {
+        return is_vector(module, type) && type_bits(module, type) > width;
+    };
+    if (!wide(f.result_type) && std::ranges::none_of(entity.parameters, [&](const auto& p) {
+            return wide(p.type);
+        })) return false;
+    const auto layout = stable_function_layout(module, entity, cpu);
+    if (!layout) return false;
+    const auto direct = [&](const SignatureLayout& signature, hir::TypeId type) {
+        if (signature.results.size() != 1 || signature.results.front().indirect) return false;
+        unsigned offset = 0;
+        for (const auto& piece : signature.results.front().pieces) {
+            if (piece.location.kind != LocationKind::Register || piece.value_bit_offset != offset ||
+                piece.value_bits != width || record_piece_bank(piece) != mir::RecordPieceBank::Vector)
+                return false;
+            offset += width;
+        }
+        return offset == type_bits(module, type);
+    };
+    mir::VectorChannels channels{};
+    channels.bits = width;
+    channels.returns = wide(f.result_type) && direct(*layout, f.result_type);
+    using K = mir::ValueKind;
+    for (const auto& v : f.values) {
+        if (v.kind == K::MachineInstruction || v.must_tail) return false;
+        if (v.kind == K::ExtractElement && wide(f.values[v.operands[0].value].type) &&
+            f.values[v.operands[1].value].kind != K::ConstantInteger) return false;
+        if (!wide(v.type)) continue;
+        const auto bits = type_bits(module, v.type);
+        if (bits > 512 || bits % width || !selected_vector_width(bits) ||
+            type_bits(module, *module.type(v.type).element) > 64 || v.kind == K::Intrinsic) return false;
+        if (v.kind == K::Parameter) {
+            if (v.slot || v.parameter_byte_offset || v.parameter_index >= layout->call.arguments.size())
+                return false;
+            const auto& arg = layout->call.arguments[v.parameter_index];
+            if (arg.indirect || arg.pieces.size() != 1 ||
+                arg.pieces.front().location.kind != LocationKind::Stack ||
+                arg.pieces.front().value_bit_offset || arg.pieces.front().value_bits != bits) return false;
+            channels.parameters.insert(v.id.value);
+        }
+        if (v.kind == K::Call && !v.slot && (!v.callee || (!plans.find(*v.callee) &&
+            !hir::manual_interface(module.function(*v.callee))))) {
+            const auto call = record_call_layout(module, cpu, v);
+            if (!call || !direct(*call, v.type)) continue;
+            channels.calls.insert(v.id.value);
+            for (unsigned i = 0; i < v.call_arguments.size(); ++i) {
+                const auto& argument = v.call_arguments[i];
+                const auto& placement = call->call.arguments[i];
+                if (argument.value && wide(argument.type) && !placement.indirect &&
+                    placement.pieces.size() == 1 &&
+                    placement.pieces.front().location.kind == LocationKind::Stack &&
+                    !placement.pieces.front().value_bit_offset &&
+                    placement.pieces.front().value_bits == type_bits(module, argument.type))
+                    channels.stack_arguments.emplace(v.id.value, i);
+            }
+        }
+    }
+    if (!channels.returns && channels.parameters.empty()) return false;
+    mir::split_vector_channels(f, module, cpu, channels);
+    return true;
+}
+
 bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& module,
                                   const DynamicAbiPlans& dynamic_plans, const Subtarget& subtarget,
                                   const CompilerOptions& options, Diagnostics& diagnostics,
                                   std::vector<mir::RecordRegisterPiece>& returns) {
     if (!options.tree_sra) return false;
+    const bool split = split_wide_vectors(function, module, dynamic_plans, subtarget);
     if (module.type(function.result_type).kind == hir::Type::Kind::Record) {
         const auto* dynamic = dynamic_plans.find(function.source);
         const auto assignment = dynamic && dynamic->result ? dynamic->result
@@ -36123,7 +36352,7 @@ bool lower_register_record_values(mir::ManagedFunction& function, hir::Module& m
             ? mir::record_register_pieces(module, subtarget, layout->call.arguments[index], record_piece_bank)
             : std::vector<mir::RecordRegisterPiece>{};
     };
-    if (!mir::scalarize_record_boundaries(function, module, subtarget, options, returns, results, arguments, true)) return false;
+    if (!mir::scalarize_record_boundaries(function, module, subtarget, options, returns, results, arguments, true)) return split;
     mir::optimize_record_arguments(function, module, subtarget, options, diagnostics);
     return true;
 }

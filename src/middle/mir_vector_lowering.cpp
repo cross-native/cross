@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "middle/mir_vector_lowering.hpp"
 #include "middle/mir_permutation.hpp"
 
 #include <algorithm>
@@ -47,13 +48,14 @@ public:
         : f_(f), m_(m), target_(target), index_(*m.builtin(BuiltinType::Uptr)),
           bool_(*m.builtin(BuiltinType::Bool)), parts_(f.values.size()) {}
 
-    void run() {
+    void run(const VectorChannels* channels = nullptr, bool scalar = false) {
+        channels_ = channels;
         // Reserve typed forward references, including loop backedges, before
         // visiting any blocks. A native value is its own only part.
         for (unsigned i = 0; i < parts_.size(); ++i) {
             const auto type = f_.values[i].type;
             if (!fixed(m_, type)) continue;
-            if (!split(m_, target_, type)) {
+            if (channels ? type_bits(m_, type) <= channels->bits : !scalar && !split(m_, target_, type)) {
                 parts_[i].push_back({0, m_.type(type).lanes, type, {i}});
                 continue;
             }
@@ -62,7 +64,9 @@ public:
             const auto lanes = m_.type(type).lanes;
             for (unsigned first = 0; first < lanes;) {
                 unsigned count = 1;
-                for (const auto& width : target_.vector_widths()) {
+                if (channels) {
+                    count = channels->bits / bits;
+                } else if (!scalar) for (const auto& width : target_.vector_widths()) {
                     const auto n = width.bits / bits;
                     if (n > count && n <= lanes - first &&
                         width.supports(target_, is_floating(m_, element), bits)) count = n;
@@ -97,7 +101,15 @@ public:
             if (end.value && divided(*end.value) && !f_.values[end.value->value].must_tail) {
                 location_ = end.location;
                 site_ = end.inline_site;
-                end.value = join(*end.value);
+                if (channels && channels->returns) {
+                    ManagedValue result;
+                    result.kind = K::RecordPieces;
+                    result.type = type(*end.value);
+                    for (const auto& p : parts_[end.value->value]) result.operands.push_back(p.value);
+                    end.value = add(std::move(result));
+                } else {
+                    end.value = join(*end.value);
+                }
             }
             end.effect = effect_;
         }
@@ -367,6 +379,7 @@ private:
             const auto& input = containing(id, p.first);
             if (input.first != p.first || input.count != p.count) return false;
         }
+        if (channels_ && !target_.target().legalize_vector_arithmetic) return true;
         if (v.kind == K::Cast && target_.target().legalize_vector_arithmetic &&
             v.cast != C::Reinterpret) {
             if (v.cast != C::SignExtend && v.cast != C::ZeroExtend) return false;
@@ -446,6 +459,30 @@ private:
         return f_.slots.back().id;
     }
     void receive(ValueId id) {
+        if (channels_ && (channels_->parameters.contains(id.value) || channels_->calls.contains(id.value))) {
+            auto& root = f_.values[id.value];
+            const bool parameter = root.kind == K::Parameter;
+            const auto index = root.parameter_index;
+            if (parameter) root.parameter_unused = root.parameter_fields = true;
+            else root.integer = parts_[id.value].size();
+            unsigned number = 0;
+            for (const auto& p : parts_[id.value]) {
+                ManagedValue part;
+                part.type = p.type;
+                if (parameter) {
+                    part.kind = K::Parameter;
+                    part.parameter_index = index;
+                    part.parameter_byte_offset = number * (channels_->bits / 8);
+                } else {
+                    part.kind = K::RecordResultPiece;
+                    part.operands = {id};
+                    part.integer = number;
+                }
+                replacements_.add(p.value, add(std::move(part)));
+                ++number;
+            }
+            return;
+        }
         ManagedValue store;
         store.kind = K::Store;
         store.type = *m_.builtin(BuiltinType::Void);
@@ -476,12 +513,23 @@ private:
         switch (v.kind) {
         case K::Call: {
             unsigned operand = v.call_signature ? 1 : 0;
+            unsigned argument = 0;
             for (auto& arg : v.call_arguments) {
+                const auto index = argument++;
                 if (arg.native_piece_count) {
                     operand += arg.native_piece_count;
                     continue;
                 }
                 if (!arg.value) continue;
+                if (divided(*arg.value) && channels_ &&
+                    channels_->stack_arguments.contains({v.id.value, index})) {
+                    const auto& parts = parts_[arg.value->value];
+                    arg.value = parts.front().value;
+                    arg.native_piece_count = static_cast<unsigned>(parts.size());
+                    v.operands.insert(v.operands.begin() + operand, parts.size() - 1, ValueId{});
+                    for (const auto& part : parts) v.operands[operand++] = part.value;
+                    continue;
+                }
                 if (divided(*arg.value)) {
                     arg.value = join(*arg.value);
                     v.operands[operand] = *arg.value;
@@ -546,6 +594,7 @@ private:
         }
     }
 
+    const VectorChannels* channels_{};
     ManagedFunction& f_;
     hir::Module& m_;
     const Subtarget& target_;
@@ -586,13 +635,53 @@ void bind_vector_stores(ManagedFunction& f, const hir::Module& m, const Subtarge
     refresh_debug_bindings(f);
 }
 
+bool use_scalar_lanes(const ManagedFunction& function, const hir::Module& module,
+                      const Subtarget& subtarget, const CompilerOptions& options) {
+    if (subtarget.target().legalize_vector_arithmetic) {
+        // When all FP operands already live in memory and only scalar
+        // arithmetic is permitted, keep the original scalar transfers.
+        return !subtarget.vector_float_allowed() &&
+            (!fixed(module, function.result_type) || !options.tree_copy_prop ||
+             (options.optimize_for != OptimizationGoal::Speed && function.blocks.size() > 1)) &&
+            std::ranges::all_of(function.values, [&](const auto& v) {
+                return !fixed(module, v.type) ||
+                    (is_floating(module, *module.type(v.type).element) && v.kind != K::Parameter &&
+                     v.kind != K::Call && v.kind != K::Phi && v.kind != K::MachineInstruction);
+            });
+    }
+    // Without a vector interface or arithmetic, reading scalar lanes
+    // directly avoids a packed load followed by a series of extracts.
+    return subtarget.target().narrow_before_vector_split &&
+        !fixed(module, function.result_type) &&
+        // Constant lane trees can still become packed reductions.
+        std::ranges::any_of(function.values, [&](const auto& v) {
+            return v.kind == K::ExtractElement &&
+                   function.values[v.operands[1].value].kind != K::ConstantInteger;
+        }) &&
+        std::ranges::all_of(function.values, [&](const auto& v) {
+            if (!fixed(module, v.type)) return true;
+            const auto& shape = module.type(v.type);
+            return (type_bits(module, v.type) <= 64 ||
+                    (type_bits(module, *shape.element) >= 32 && shape.lanes <= 8)) &&
+                   !v.is_volatile_access &&
+                   (v.kind == K::Load || v.kind == K::PointerLoad || v.kind == K::GlobalLoad ||
+                    v.kind == K::IndexedLoad || (v.kind == K::Cast && v.cast == C::Reinterpret));
+        });
+}
+
 } // namespace
+
+void split_vector_channels(ManagedFunction& function, hir::Module& module,
+                           const Subtarget& target, const VectorChannels& channels) {
+    VectorLowering(function, module, target).run(&channels);
+}
 
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
+    const bool scalar = use_scalar_lanes(function, module, subtarget, options);
     const auto needs_lowering = [&](const ManagedFunction& f) {
         return std::ranges::any_of(f.values, [&](const auto& v) {
-            return split(module, subtarget, v.type) ||
+            return (scalar && fixed(module, v.type)) || split(module, subtarget, v.type) ||
                    (subtarget.target().legalize_vector_arithmetic && fixed(module, v.type) && checked_operation(v));
         });
     };
@@ -624,7 +713,7 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                 split(module, subtarget, slot.type)) cells.push_back(slot.id);
         if (!cells.empty()) promote_scalar_slots(function, module, cells);
     }
-    VectorLowering(function, module, subtarget).run();
+    VectorLowering(function, module, subtarget).run(nullptr, scalar);
 }
 
 } // namespace cross::mir

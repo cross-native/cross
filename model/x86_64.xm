@@ -435,6 +435,7 @@ abi "x" {
         bank = "wide-512";
         min_bits = 512;
         max_bits = 512;
+        stack_alignment = 64;
         requires_features = ["avx512f"];
         applies_to = ["fixed_arguments", "results"];
     }
@@ -477,6 +478,7 @@ abi "x" {
         bank = "wide-256";
         min_bits = 256;
         max_bits = 256;
+        stack_alignment = 32;
         requires_features = ["avx"];
         applies_to = ["fixed_arguments", "results"];
     }
@@ -783,6 +785,7 @@ abi "sysv_abi" {
         bank = "wide-512";
         min_bits = 512;
         max_bits = 512;
+        stack_alignment = 64;
         requires_features = ["avx512f"];
         applies_to = ["fixed_arguments", "results"];
     }
@@ -825,6 +828,7 @@ abi "sysv_abi" {
         bank = "wide-256";
         min_bits = 256;
         max_bits = 256;
+        stack_alignment = 32;
         requires_features = ["avx"];
         applies_to = ["fixed_arguments", "results"];
     }

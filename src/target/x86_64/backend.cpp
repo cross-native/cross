@@ -746,13 +746,16 @@ public:
                         } else if (packed_alu || packed_copy || opcode == Opcode::PackedZero) {
                             const bool fma = opcode == Opcode::PackedFma ||
                                 opcode == Opcode::PackedFma213 || opcode == Opcode::PackedFma231;
-                            const bool indexed = packed_alu && instruction.may_load;
+                            const bool memory = packed_alu && instruction.may_load;
                             const bool immediate = packed_alu && instruction.operands.size() == 2;
-                            const auto inputs = packed_alu
-                                ? (fma || indexed ? 3U : immediate ? 1U : 2U) : packed_copy ? 1U : 0U;
-                            const auto simd_uses = indexed ? 1U : inputs;
+                            const auto operands = instruction.operands.size();
+                            const bool incoming = memory && operands == 2 &&
+                                std::holds_alternative<machine::AbiStackOperand>(instruction.operands[0]);
+                            const auto inputs = memory ? (incoming ? 1U : operands == 3 ? 2U : 3U) :
+                                packed_alu ? (fma ? 3U : immediate ? 1U : 2U) : packed_copy ? 1U : 0U;
+                            const auto simd_uses = memory ? 1U : inputs;
                             if (instruction.uses.size() != inputs ||
-                                (indexed && instruction.operands.size() != 5) ||
+                                (memory && (fma || (!incoming && operands != 3 && operands != 5))) ||
                                 !std::ranges::all_of(instruction.uses | std::views::take(simd_uses), simd) ||
                                 (fma && (instruction.ties.size() != 1 ||
                                          instruction.ties.front().definition != 0 ||

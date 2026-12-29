@@ -60,13 +60,13 @@ compile_extension(preferred128 -mavx512f -mprefer-vector-width=128)
 if(base MATCHES "%[yz]mm" OR base MATCHES "[\t ]v(add|mul|padd|pmul)")
     message(FATAL_ERROR "baseline selection acquired an ISA extension\n${base}")
 endif()
-if(NOT base MATCHES "pcmpgtd[\t ]+%xmm0, %xmm1" OR
-   NOT base MATCHES "pshufd[\t ]+[$]0, %xmm2, %xmm2")
+if(NOT base MATCHES "pcmpgtd[\t ]+%xmm[0-9]+, %xmm[0-9]+" OR
+   NOT base MATCHES "pshufd[\t ]+[$]0, %xmm[0-9]+, %xmm[0-9]+")
     message(FATAL_ERROR "baseline SSE2 packed comparisons are incomplete\n${base}")
 endif()
-if(NOT avx MATCHES "vaddps[\t ]+%ymm1, %ymm0, %ymm0" OR
-   NOT avx MATCHES "vmulps[\t ]+%ymm1, %ymm0, %ymm0" OR
-   NOT avx MATCHES "vxorps[\t ]+%ymm1, %ymm0, %ymm0" OR
+if(NOT avx MATCHES "vaddps[\t ]+%ymm[0-9]+, %ymm[0-9]+, %ymm[0-9]+" OR
+   NOT avx MATCHES "vmulps[\t ]+%ymm[0-9]+, %ymm[0-9]+, %ymm[0-9]+" OR
+   NOT avx MATCHES "vxorps[\t ]+%ymm[0-9]+, %ymm[0-9]+, %ymm[0-9]+" OR
    avx MATCHES "vp(add|mul)[a-z]+[\t ]+%ymm" OR
    avx MATCHES "vps(ll|ra|rl)v[a-z]+[\t ]+%ymm")
     message(FATAL_ERROR "AVX floating selection is incomplete or used AVX2\n${avx}")

@@ -1941,9 +1941,15 @@ std::string DebugInfo::finish(std::string assembly) {
                     child.attributes.push_back({dw::at_location, dw::form_exprloc,
                         udata(1 + writer.address_bytes()) + "\t.byte " +
                             std::to_string(dw::op_addr) + '\n' + writer.address(address)});
-                } else if (var.slot && used[var.slot->value])
-                    add_home(child, function, body.slots[var.slot->value], index, ranges);
-                else if (var.argument) {
+                } else if (var.slot && used[var.slot->value]) {
+                    // Forwarding can leave only a later lane update in a
+                    // vector's slot. Its initial value lives in the register
+                    // or spill that supplied that update.
+                    const auto& slot = body.slots[var.slot->value];
+                    if (module_.type(var.type).kind != hir::Type::Kind::Vector ||
+                        slot.address_taken || slot.is_volatile || !add_placements(child, function, index, ranges))
+                        add_home(child, function, slot, index, ranges);
+                } else if (var.argument) {
                     auto variable = index;
                     std::optional<DebugLocation> fallback;
                     if (var.argument->kind == mir::DebugArgument::Kind::Constant) {
