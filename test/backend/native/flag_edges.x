@@ -212,6 +212,23 @@ global u32 sign_copies(in volatile i32 *p, in i32 step, in u32 x, in u32 y) {
     return x * 3u32 + y + (u32)left;
 }
 
+// A shift by a constant leaves the flags of its result, but a count in a
+// register can be zero and leave those before.
+[[noinline, link_name("high_bits")]]
+global u64 high_bits(in u64 x, in u64 y) {
+    u64 n = x >> 9u64;
+    return n != 0u64 ? n : y;
+}
+
+[[noinline, link_name("by_count")]]
+global u32 by_count(in u32 x, in u32 n, in u32 y) {
+    u32 v = x << (n & 31u32);
+    return v != 0u32 ? v : y;
+}
+
+[[noinline, link_name("low_half")]]
+global u32 low_half(in u32 x, in u32 a, in u32 b) { return (x & 0xffffu32) != 0u32 ? a : b; }
+
 global u32 test_entry() {
     volatile u64 wide = 0u64;
     volatile u32 narrow = 0u32;
@@ -263,6 +280,9 @@ global u32 test_entry() {
     if (edge_copies(bytes, 15u8, 1, 2) != 5 || edge_copies(bytes, 15u8, 2, 0) != 2) return 28;
     volatile i32 words[3] = {0, -9, 4};
     if (sign_copies(words, 3, 1, 2) != 12 || sign_copies(words, 3, 2, 0) != 9) return 29;
+    if (high_bits(511, 7) != 7 || high_bits(0x8000000000000000u64, 7) != 0x40000000000000u64) return 30;
+    if (by_count(0, 0, 9) != 9 || by_count(1, 0, 9) != 1 || by_count(0x80000000u32, 1, 9) != 9) return 31;
+    if (low_half(0x10000u32, 4, 5) != 5 || low_half(0x8000u32, 4, 5) != 4) return 32;
     return 0;
 }
 

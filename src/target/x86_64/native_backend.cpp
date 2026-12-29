@@ -1692,6 +1692,7 @@ void append_location_move(std::vector<machine::Instruction>& code,
 }
 
 unsigned masked_test_bits(unsigned source_bits, const machine::ImmediateOperand& mask);
+bool selects_register(unsigned bits, const machine::ImmediateOperand& mask);
 
 bool safe_assembly_text(std::string_view text);
 
@@ -2568,7 +2569,9 @@ public:
             if (has_property(op, OpcodeProperty::Test)) {
                 const auto& mask = std::get<machine::ImmediateOperand>(value_.operands.back());
                 const auto width = masked_test_bits(bits, mask);
-                compare(test(width), imm(mask.value, true), lhs(width));
+                if (!in_frame && selects_register(width, mask))
+                    form(test(width), {lhs(width), lhs(width)}).defs = {flags()};
+                else compare(test(width), imm(mask.value, true), lhs(width));
                 return op == Op::TestEqImm ? Op::FlagsEq : Op::FlagsNe;
             }
             if (has_property(op, OpcodeProperty::Immediate)) {
@@ -3004,7 +3007,7 @@ private:
                     // produce the same condition flags.
                     if (!test && immediate->value == 0 && immediate->high == 0) {
                         test = true;
-                    } else {
+                    } else if (!masked || !selects_register(bits, *immediate)) {
                         right = imm(immediate->value, (op == Op::ScalarSelectTest ? source.mode.bits : bits) == 64);
                     }
                 } else {
@@ -28072,6 +28075,11 @@ unsigned masked_test_bits(unsigned source_bits,
     return source_bits;
 }
 
+// TEST reg, reg then needs no immediate. A 16-bit one would also slow the decoder.
+bool selects_register(unsigned bits, const machine::ImmediateOperand& mask) {
+    return bits < 64 && mask.high == 0 && mask.value == (std::uint64_t{1} << bits) - 1;
+}
+
 std::string register_name(std::string_view storage, unsigned bits) {
     if (storage == "rax") {
         return bits <= 8 ? "%al" : bits <= 16 ? "%ax" :
@@ -30647,6 +30655,17 @@ private:
         }
     }
 
+    // A count of zero would leave the flags as they were.
+    static bool shift_flags(const machine::Instruction& op) {
+        switch (decode_opcode(op.opcode)) {
+        case Opcode::ScalarShll: case Opcode::SimdShlq: case Opcode::SimdShrl: case Opcode::SimdShrq:
+        case Opcode::ScalarSarl: case Opcode::SimdSarq: break;
+        default: return false;
+        }
+        const auto* count = std::get_if<machine::ImmediateOperand>(&op.operands.front());
+        return count && (count->value & (op.defs.front().mode.bits - 1U));
+    }
+
     static native::FlagEffect flag_effect(const machine::Instruction& op) {
         using Effect = native::FlagEffect;
         using Kind = machine::InstructionKind;
@@ -30667,8 +30686,8 @@ private:
             form == Opcode::SpillSave || form == Opcode::SpillRestore)
             return Effect::Preserve;
         if (op.has_side_effects || op.may_store || op.defs.empty()) return Effect::Barrier;
-        if (integer_result_flags(form) && op.defs.size() >= 2 && op.defs[1] == flags &&
-            op.defs.front().kind == machine::RegisterKind::Physical) return Effect::Result;
+        if (op.defs.size() >= 2 && op.defs[1] == flags && op.defs.front().kind == machine::RegisterKind::Physical &&
+            (integer_result_flags(form) || shift_flags(op))) return Effect::Result;
         if (op.defs.size() != 1 || op.defs.front() != flags || op.may_load || op.may_trap ||
             op.operands.size() != 2 || !std::ranges::all_of(op.operands, [](const auto& operand) {
                 const auto* reg = std::get_if<machine::RegisterOperand>(&operand);

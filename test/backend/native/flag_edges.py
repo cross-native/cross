@@ -54,6 +54,9 @@ def check(target, enabled):
         expect("both", r"\btest", 0)
         expect("edge_copies", r"\btest", 0)
         expect("sign_copies", r"\b(?:test|cmp)", 0)
+        expect("high_bits", r"\btest", 0)
+        expect("by_count", r"\btest", 1)
+        expect("low_half", r"\btestw\s+%", 1)
 
 
 targets = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-none-elf"}
