@@ -274,6 +274,22 @@ public:
                        v.operands.size() == 2 && !constant_of(v.operands[1]);
             }))
             (void)fold_constants(function_, module_, options_.floating_environment, subtarget_.nan_encoding());
+        // A pair of complementary variable shifts needs two selections
+        // per half. A split rotate swaps the two halves just once.
+        if (options_.peephole2 && options_.tree_dce && half_bits_ == 32 &&
+            std::ranges::any_of(function_.values, [&](const auto& v) {
+                return v.kind == ValueKind::Binary && v.binary == BinaryOperation::BitOr && wide(v.type);
+            })) {
+            const UseLists uses(function_);
+            for (const auto& b : function_.blocks) for (const auto id : b.values) {
+                auto& v = function_.values[id.value];
+                if (v.kind != ValueKind::Binary || v.binary != BinaryOperation::BitOr || !wide(v.type)) continue;
+                if (const auto r = match_rotate(function_, module_, uses, b.id, id); r && !constant_of(r->amount)) {
+                    v.binary = r->operation;
+                    v.operands = {r->input, r->amount};
+                }
+            }
+        }
         for (const auto block : block_order()) rebuild(block);
         for (const auto& [id, placeholder] : placeholders_) {
             const auto found = halves_.find(id);

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/arm/machine.hpp"
+#include "backend/native/list_schedule.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_transform.hpp"
 
@@ -24,10 +25,6 @@ bool writes_flags(const Instruction& i) {
 
 bool arm_product(const Instruction& i) {
     return i.opcode == Op::Umull || i.opcode == Op::Smull || i.opcode == Op::LongProduct;
-}
-
-bool commutes(Op op) {
-    return op == Op::Adds || op == Op::Adcs || op == Op::Muls || op == Op::Ands || op == Op::Orrs || op == Op::Eors;
 }
 
 // The Thumb arithmetic forms have a mandatory flag output. Destructive
@@ -80,6 +77,98 @@ bool unassigned_phi(const machine::Function& f, const Instruction& i, std::vecto
 }
 
 } // namespace
+
+// Schedule backwards before tying the short arithmetic forms. Fixed
+// registers (including carry) end a region. Keep memory in source order.
+static bool movable(const Instruction& i) {
+    const auto virt = [](Register r) { return r.kind == machine::RegisterKind::Virtual; };
+    if (i.kind != InstructionKind::Target || i.defs.size() != 1 || !virt(i.defs[0]) ||
+        !std::ranges::all_of(i.uses, virt) || i.has_side_effects || i.may_trap || i.is_volatile_access ||
+        i.patch || i.frame_effect || !i.clobbers.empty() || !i.constraints.empty() || !i.ties.empty() ||
+        !i.required_homes.empty() || !i.register_reservations.empty() || i.local_program) return false;
+    const auto op = opcode(i.opcode);
+    return op == Op::Mov || op == Op::Literal || op == Op::Mvn || op == Op::Mul ||
+           op == Op::Add || op == Op::Sub || op == Op::Rsb || op == Op::And ||
+           (op >= Op::Orr && op <= Op::Ror) || (op >= Op::Ldr && op <= Op::Ldrsh) ||
+           op == Op::Rev || op == Op::Rev16 || (op >= Op::Uxtb && op <= Op::Sxth);
+}
+
+static void schedule_low(std::span<Instruction> code, const native::LiveSet& out, unsigned colors) {
+    using Mask = std::uint64_t;
+    struct Step {
+        Mask reads{}, writes{};
+        bool load{};
+        Mask before(Mask live) const { return (live & ~writes) | reads; }
+    };
+    native::SchedulePressure<1> names;
+    Mask live = 0;
+    bool fits = true;
+    out.each([&](auto id) {
+        const auto bit = names.value(static_cast<unsigned>(id), 0);
+        if (!bit) fits = false;
+        live |= bit;
+    });
+    if (!fits) return;
+    std::array<Step, native::ScheduleGraph::capacity> steps;
+    const auto n = static_cast<unsigned>(code.size());
+    for (unsigned k = 0; k < n; ++k) {
+        const auto& i = code[n - k - 1];
+        auto& step = steps[k];
+        step.load = i.may_load;
+        step.writes = names.value(i.defs[0].id, 0);
+        if (!step.writes) return;
+        for (auto r : i.uses) {
+            const auto bit = names.value(r.id, 0);
+            if (!bit) return;
+            step.reads |= bit;
+        }
+    }
+    const auto pressure = [colors](Mask live) {
+        const auto count = static_cast<unsigned>(std::popcount(live));
+        return count > colors ? count - colors : 0U;
+    };
+    auto incoming = live;
+    unsigned old = 0;
+    for (unsigned k = 0; k < n; ++k)
+        old += pressure(incoming = steps[k].before(incoming));
+    if (!old) return;
+    const auto graph = native::ScheduleGraph::build<Step>({steps.data(), n},
+        [](auto&, auto&, Mask) { return 0U; }, [](auto& a, auto& b) { return a.load && b.load; });
+    std::array<unsigned, native::ScheduleGraph::capacity> order;
+    unsigned pos = n, cost = 0;
+    const auto rank = [&](unsigned i) { return std::popcount(steps[i].before(live)); };
+    const auto issue = [&](unsigned i) {
+        order[--pos] = n - i - 1;
+        live = steps[i].before(live);
+        cost += pressure(live);
+    };
+    if (!graph.schedule(n, rank, issue, [](unsigned) { return true; }) || cost >= old) return;
+    std::vector<Instruction> result;
+    result.reserve(n);
+    for (unsigned k = 0; k < n; ++k) result.push_back(std::move(code[order[k]]));
+    std::move(result.begin(), result.end(), code.begin());
+}
+
+void schedule_thumb1(machine::Function& f, const native::RegisterFile& file) {
+    unsigned colors = 0;
+    for (auto r : file.classes.front().order) colors += file.available(r);
+    const auto live = native::virtual_liveness(f, [](const Instruction& i) { return i.opcode == Op::Phi; });
+    for (auto& block : f.blocks) {
+        auto out = live.blocks[live.index(block.id)].out;
+        auto& code = block.instructions;
+        for (auto end = code.size(); end;) {
+            auto begin = end;
+            while (begin && end - begin < native::ScheduleGraph::capacity && movable(code[begin - 1])) --begin;
+            if (end - begin >= 3) schedule_low(std::span(code).subspan(begin, end - begin), out, colors);
+            if (begin == end) --begin;
+            while (end > begin) {
+                const auto& i = code[--end];
+                for (auto r : i.defs) if (r.kind == machine::RegisterKind::Virtual) out.erase(r.id);
+                for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) out.insert(r.id);
+            }
+        }
+    }
+}
 
 void constrain_thumb1(machine::Function& f, native::AllocationPolicy& policy) {
     for (auto& block : f.blocks) for (auto& i : block.instructions) {
@@ -299,6 +388,46 @@ static void high_operands(machine::Function& f) {
     }
 }
 
+// In Thumb a pool read and a short add take the same space. Only
+// borrow an already allocated low register, without lengthening a live
+// range. Arithmetic is modulo the target word, even for symbol addends.
+static bool nearby_literal(std::span<Instruction> before, Instruction& load) {
+    if (load.defs.size() != 1 || load.defs.front().id >= 8 || load.patch || load.operands.size() != 1)
+        return false;
+    const auto distance = [&](const machine::Operand& base) -> std::optional<unsigned> {
+        if (const auto* n = std::get_if<machine::ImmediateOperand>(&load.operands[0])) {
+            if (const auto* m = std::get_if<machine::ImmediateOperand>(&base))
+                return static_cast<unsigned>(n->value) - static_cast<unsigned>(m->value);
+        } else if (const auto* to = std::get_if<machine::SymbolOperand>(&load.operands[0])) {
+            const auto* from = std::get_if<machine::SymbolOperand>(&base);
+            if (!from || to->is_function || to->patch_cell || to->jump_table || !to->object) return {};
+            auto symbol = *to;
+            symbol.addend = from->addend;
+            if (symbol == *from) return static_cast<unsigned>(to->addend) - static_cast<unsigned>(from->addend);
+        }
+        return {};
+    };
+    unsigned written = 0;
+    for (const auto& i : before | std::views::reverse) {
+        if (i.kind != InstructionKind::Target || i.opcode == Op::Label || i.opcode == Op::Builtin ||
+            i.frame_effect || i.local_program || !i.clobbers.empty()) break;
+        if ((i.opcode == Op::Literal || i.opcode == Op::Mov) && i.uses.empty() && !i.patch &&
+            i.operands.size() == 1 && i.defs.size() == 1 && i.defs[0].id < 8 && !(written & (1U << i.defs[0].id))) {
+            const auto delta = distance(i.operands[0]);
+            const auto limit = i.defs[0] == load.defs[0] ? 255U : 7U;
+            if (delta && std::min(*delta, -*delta) <= limit) {
+                load.opcode = *delta <= limit ? Op::Adds : Op::Subs;
+                load.operands = {register_operand(i.defs[0]), immediate_operand(std::min(*delta, -*delta))};
+                load.uses = i.defs;
+                load.defs.push_back(hard(apsr));
+                return true;
+            }
+        }
+        for (auto r : i.defs) if (r.id < 8) written |= 1U << r.id;
+    }
+    return false;
+}
+
 void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, const CompilerOptions& options,
                   Diagnostics& diagnostics) {
     if (options.peephole2 && options.register_allocation) high_operands(f);
@@ -327,7 +456,10 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                 i.opcode = Op::Movs;
                 i.defs.push_back(hard(apsr));
             }
-            if (!live && i.opcode == Op::Literal && options.peephole2 && options.optimize_for == OptimizationGoal::Speed) {
+            if (!live && i.opcode == Op::Literal && options.peephole2) {
+                const auto prefix = std::span(block.instructions).first(static_cast<std::size_t>(&i - block.instructions.data()));
+                if (nearby_literal(prefix.last(std::min<std::size_t>(prefix.size(), 16)), i)) continue;
+                if (options.optimize_for != OptimizationGoal::Speed) continue;
                 if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0])) {
                     const auto n = static_cast<unsigned>(imm->value);
                     if (n > 255 && (n <= 510 || ~n <= 255 || (n >> std::countr_zero(n)) <= 255))
@@ -441,7 +573,7 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                     if (dest == src) continue;
                     const auto other = 1U - tie.use;
                     if (i.uses.size() >= 2 && dest == i.uses[other]) {
-                        if (!commutes(opcode(i.opcode)))
+                        if (!thumb_commutes(opcode(i.opcode)))
                             diagnostics.error(i.location, "Thumb-1 result overlaps the second operand");
                         std::swap(i.uses[0], i.uses[1]);
                         std::swap(i.operands[0], i.operands[1]);

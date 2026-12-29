@@ -4,6 +4,7 @@
 
 #include "backend/native/control_flow.hpp"
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/known_bits.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/word_offsets.hpp"
 #include "target/arm/machine.hpp"
@@ -486,6 +487,68 @@ bool narrow_comparisons(machine::Function& f, Encoding state) {
     return changed;
 }
 
+// Thumb-1 extends with two shifts before v6. Track the original word
+// through copies and PHIs as well as the explicit v6 extensions.
+bool narrow_thumb_words(machine::Function& f) {
+    using native::KnownBits;
+    const auto amount = [](const machine::Instruction& i) -> unsigned {
+        if (i.uses.size() == 1 && i.operands.size() == 2)
+            if (const auto* shift = std::get_if<machine::ImmediateOperand>(&i.operands[1]))
+                return static_cast<unsigned>(shift->value);
+        return 0;
+    };
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    std::vector<const machine::Instruction*> left(f.virtual_registers.size());
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions)
+        if (i.opcode == Op::Lsl && i.defs.size() == 1 && virt(i.defs[0]) && amount(i))
+            left[i.defs[0].id] = &i;
+    const auto known = native::known_bits(f, Op::Phi, [&](const auto& i, const auto& input) -> KnownBits {
+        const auto source = [&](unsigned n) {
+            return n < i.uses.size() && virt(i.uses[n]) ? input[i.uses[n].id] : KnownBits{};
+        };
+        const auto width = [](unsigned n) { return KnownBits{n, n < 32 ? n + 1 : 64}; };
+        if (native::plain_copy(i)) return source(0);
+        switch (opcode(i.opcode)) {
+        case Op::Mov: case Op::Literal:
+            if (i.uses.empty() && i.operands.size() == 1 && !i.patch)
+                if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0]))
+                    return width(32U - static_cast<unsigned>(std::countl_zero(static_cast<unsigned>(imm->value))));
+            break;
+        case Op::Uxtb: case Op::Ldrb: return width(8);
+        case Op::Uxth: case Op::Ldrh: return width(16);
+        case Op::Sxtb: case Op::Ldrsb: return {32, 8};
+        case Op::Sxth: case Op::Ldrsh: return {32, 16};
+        case Op::Lsr: return width(32 - amount(i));
+        case Op::Asr: return {32, 32 - amount(i)};
+        case Op::And: return width(std::min(source(0).zero, source(1).zero));
+        case Op::Orr: case Op::Eor: return width(std::max(source(0).zero, source(1).zero));
+        default: break;
+        }
+        return {};
+    });
+    bool changed = false;
+    for (auto& b : f.blocks) for (auto& i : b.instructions) {
+        if (i.uses.size() != 1 || !virt(i.uses[0]) || i.defs.size() != 1 || !virt(i.defs[0])) continue;
+        auto from = i.uses[0];
+        const auto op = opcode(i.opcode);
+        unsigned bits;
+        if (op == Op::Lsr || op == Op::Asr) {
+            const auto* shift = left[from.id];
+            if (!shift || amount(i) != amount(*shift) || !virt(shift->uses[0])) continue;
+            bits = 32 - amount(i);
+            from = shift->uses[0];
+        } else if (op == Op::Uxtb || op == Op::Sxtb) bits = 8;
+        else if (op == Op::Uxth || op == Op::Sxth) bits = 16;
+        else continue;
+        const bool sign = op == Op::Asr || op == Op::Sxtb || op == Op::Sxth;
+        if ((sign ? known[from.id].sign : known[from.id].zero) > bits) continue;
+        i.uses[0] = from;
+        native::replace_with_copy(i);
+        changed = true;
+    }
+    return changed;
+}
+
 // Peeling can leave an unsigned load in the loop header and its
 // extension on a later edge. The core register already contains all
 // 32 bits of the result. Match across blocks before allocating copies.
@@ -713,7 +776,9 @@ void optimize(native::FunctionLowering& lowering) {
         bool changed = !lowering.subtarget.has_feature("v5t") && fold_words(f, state);
         changed |= narrow_comparisons(f, state);
         if (!state.t16) changed |= fold_operands(f, lowering.subtarget);
-        if (lowering.subtarget.has_feature("neon") && options.cprop_registers && folded_extensions(f)) {
+        if (options.cprop_registers &&
+            ((state.t16 && narrow_thumb_words(f)) ||
+             (lowering.subtarget.has_feature("neon") && folded_extensions(f)))) {
             (void)native::propagate_word_copies(f, Op::Phi);
             changed = true;
         }
@@ -802,6 +867,9 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
     if (i.opcode == Op::Bfi) result.distinct.emplace_back(i.defs[0], i.uses[1]);
     if (i.opcode == Op::Divide)
         for (auto d : i.defs) result.distinct.emplace_back(d, i.uses[1]);
+    // A short commutative operation may consume either input. The final
+    // word selector puts the one sharing the result in the tied position.
+    if (!i.ties.empty() && thumb_commutes(opcode(i.opcode))) return result;
     for (auto tie : i.ties)
         for (unsigned n = 0; n < i.uses.size(); ++n)
             if (n != tie.use) result.distinct.emplace_back(i.defs[tie.definition], i.uses[n]);
@@ -1021,6 +1089,8 @@ private:
         policy.call_split = [speed](const native::CallSplitCosts& c) {
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };
+        if (state.t16 && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
+            schedule_thumb1(f, lowering.file);
         if (state.t16) constrain_thumb1(f, policy);
         else if (lowering.subtarget.has_feature("neon"))
             policy.destructive = [](const auto& i) {

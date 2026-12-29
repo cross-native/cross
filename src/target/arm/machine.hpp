@@ -40,6 +40,10 @@ std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, cons
                                              const CompilerOptions&, Diagnostics&);
 bool frame(native::FunctionLowering& lowering);
 unsigned thumb_scratch(const Subtarget&, const CompilerOptions&);
+inline bool thumb_commutes(Op op) {
+    return op == Op::Adds || op == Op::Adcs || op == Op::Muls || op == Op::Ands || op == Op::Orrs || op == Op::Eors;
+}
+void schedule_thumb1(machine::Function&, const native::RegisterFile&);
 void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
 void thumb_homes(machine::Function&, const native::RegisterFile&, bool speed, bool invariants, unsigned scratch);
 void thumb_transfers(machine::Function&, const std::vector<machine::Register>&);

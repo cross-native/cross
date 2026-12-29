@@ -69,9 +69,13 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
     limited = ("-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r10")
     check(hot, "-O2", *limited)
     check(hot, "-O2", "-fno-move-loop-invariants")
+    check(hot, "-O2", "-fno-schedule-insns", "-fno-peephole2")
+    check(hot, "-Os", *limited)
     plain = check(hot, "-O2")
     assert code_lines(plain.encode()) == code_lines(check(hot, "-O2", "-g").encode())
     assert "lsls" in plain.split("bump:")[1].split(".size")[0]
+    near = plain.split("neighbors:")[1].split(".size")[0]
+    assert near.count("ldr ") == 1 and "adds " in near and "subs " in near
     loop = plain.split("scramble:")[1].split(".size")[0]
     assert re.search(r"\bmov r(?:8|9|10|11),r[0-7]", loop)
     if arch == "armv4t":
