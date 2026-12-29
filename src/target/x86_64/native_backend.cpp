@@ -29,6 +29,7 @@
 #include "target/assembly_format.hpp"
 #include "target/x86_64/bit_operations.hpp"
 #include "target/x86_64/features.hpp"
+#include "target/x86_64/x87_stack.hpp"
 #include "target/x86_64/instructions.hpp"
 #include "target/x86_64/machine_description.hpp"
 #include "target/x86_64/register_extensions.hpp"
@@ -1170,6 +1171,10 @@ public:
             const auto check = [&](machine::Register reg) {
                 const auto id = register_unit(function_, reg);
                 if (!id || !held_[next_ - 1].contains(*id)) return;
+                // The flat walk has no edge copies and cannot interpret
+                // stack shifts. verify_x87_stack follows the edge programs
+                // and checks the selected stack operands and ABI depths.
+                if (reg.kind == machine::RegisterKind::Physical && reg.mode.bits == 80) return;
                 const auto* view = canonical_storage_view({static_cast<std::uint32_t>(*id)});
                 diagnostics_.error(locations_[next_ - 1], "expansion of '" +
                     std::string(opcode_name(names_[next_ - 1])) + "' overwrites the live register " +
@@ -5994,6 +5999,23 @@ private:
             return;
         }
         if (bits == 80) {
+            if (options_.register_allocation && function_.labels.empty() &&
+                ((!literal.value && !literal.high) ||
+                 (literal.value == (std::uint64_t{1} << 63) && literal.high == 0x3fff))) {
+                step(literal.value ? Op::SimdFld1 : Op::SimdFldz).defs = {st(0)};
+                x87_store(Op::SimdFstpt, slot(target, 80));
+                return;
+            }
+            if (options_.register_allocation && function_.labels.empty() && double_literal_pool(options_)) {
+                const auto entry = x87_literal(literal);
+                const auto load = entry.mode.bits == 32 ? Op::SimdFlds :
+                                  entry.mode.bits == 64 ? Op::SimdFldl : Op::SimdFldt;
+                form(load, {entry.mode.bits == 128
+                    ? machine::LiteralPoolOperand{entry, {}, 0, machine::LiteralPoolKind::Vector}
+                    : scalar_literal(entry)}).defs = {st(0)};
+                x87_store(Op::SimdFstpt, slot(target, 80));
+                return;
+            }
             form(Op::SimdMovabsq, {imm(literal.value)}, r(rax));
             form(Op::SimdMovq, {r(rax)}, slot(target, 64));
             form(Op::SimdMovl, {imm(static_cast<std::uint16_t>(literal.high))}, r(view(rax, 32)));
@@ -6699,6 +6721,21 @@ private:
         const auto rax = gpr("rax", 64);
         const auto rdx = gpr("rdx", 64);
         const auto r10 = gpr("r10", 64);
+        if (options_.register_allocation && function_.labels.empty() && signed_value &&
+            (source.mode.bits == 32 || source.mode.bits == 64)) {
+            const auto bits = source.mode.bits;
+            const auto opcode = bits == 32 ? Op::SimdFildl : Op::SimdFildq;
+            if (!color(source) && !rematerialized_immediate(function_, source)) {
+                x87_push(opcode, slot(source, bits), 0);
+                code_.back().uses.push_back(source);
+            } else {
+                load_integer(source, rax);
+                form(integer_move(bits), {r(view(rax, bits))}, slot(target, bits));
+                x87_push(opcode, slot(target, bits), 0);
+            }
+            x87_store(Op::SimdFstpt, slot(target, 80));
+            return;
+        }
         const auto power_of_two_64 = [&](unsigned depth) {
             form(Op::SimdMovabsq, {imm(std::uint64_t{1} << 63, true)}, r(r10));
             form(Op::SimdMovq, {r(r10)}, cell);
@@ -7459,8 +7496,8 @@ private:
             append_location_move(code_, value_, Op::X87SlotStore, r(st0), slot(target, 80));
             return;
         }
-        push(input, false);
         if (op == Op::Fsqrt || op == Op::Fabs) {
+            push(input, false);
             auto& arithmetic = step(op == Op::Fsqrt ? Op::SimdFsqrt : Op::SimdFabs);
             arithmetic.uses = {st0};
             arithmetic.defs = {st0};
@@ -7470,14 +7507,12 @@ private:
             return;
         }
         if (op == Op::Fiszero) {
+            push(input, false);
             auto& zero = step(Op::SimdFldz);
             zero.uses = {st0};
             zero.defs = {st0, st1};
         } else {
             const auto right = value_.uses[1];
-            push(right, true);
-            pop(true);
-            pop(false);
             push(right, false);
             push(input, true);
         }
@@ -26563,6 +26598,52 @@ private:
         }
     }
 
+    // Arithmetic already names spill homes. Expose the same operands on
+    // accesses and ABI copies before laying out the frame. Global
+    // relocations and all unselected operations still require their homes.
+    void select_x87_stack() {
+        if (!options_.register_allocation || !current_.labels.empty() ||
+            hir_.function(current_.source).naked || manual_plans_.find(current_.source) ||
+            std::ranges::none_of(current_.virtual_registers, [](auto m) { return m.bits == 80; })) return;
+        using Op = Opcode;
+        std::vector<std::optional<machine::StackSlotId>> homes(current_.virtual_registers.size());
+        for (const auto& slot : current_.stack_slots)
+            if (slot.spill_for && !slot.elided) homes[slot.spill_for->value] = slot.id;
+        const auto extended = [](machine::Register r) { return r.mode.bits == 80; };
+        unsigned anchor = 0;
+        for (auto& block : current_.blocks) {
+            std::vector<machine::Instruction> code;
+            code.reserve(block.instructions.size());
+            for (auto& inst : block.instructions) {
+                const auto op = inst.opcode;
+                const bool access = op == Op::Fload || op == Op::Fstore ||
+                    op == Op::FpointerLoad || op == Op::FpointerStore ||
+                    op == Op::FindexedLoad || op == Op::FindexedStore ||
+                    op == Op::AbiLoad || op == Op::AbiStore;
+                if ((access && (std::ranges::any_of(inst.uses, extended) ||
+                                std::ranges::any_of(inst.defs, extended))) ||
+                    (op == Op::AbiMemoryCopy && inst.operands.size() > 7) ||
+                    op == Op::AbiX87Push || op == Op::AbiX87Pop) {
+                    SimdSelection selection(current_, subtarget_, options_, homes, inst, code);
+                    if (selection.storage_access(SymbolAddress::Rip, nullptr, false, anchor, diagnostics_) ||
+                        selection.residual_scalar(false, false, diagnostics_)) continue;
+                }
+                code.push_back(std::move(inst));
+            }
+            block.instructions = std::move(code);
+        }
+        allocate_x87_stack(current_, homes);
+        // The edge programs now implement these PHIs. A virtual use
+        // left on the marker would unnecessarily retain its frame slot.
+        for (auto& block : current_.blocks)
+            std::erase_if(block.instructions, [](const auto& op) {
+                return op.opcode == Op::Fphi && op.defs.front().mode.bits == 80;
+            });
+        std::vector<bool> extended_homes;
+        for (auto mode : current_.virtual_registers) extended_homes.push_back(mode.bits == 80);
+        elide_inactive_homes(extended_homes);
+    }
+
     void elide_inactive_homes(const std::vector<bool>& candidates) {
         if (candidates.empty()) return;
         std::vector<bool> used(current_.virtual_registers.size());
@@ -26806,6 +26887,7 @@ private:
             }
         }
         elide_inactive_homes(shared_gpr_ranges_);
+        select_x87_stack();
         if (has_call && !dynamic_stack) protect_private_calls();
         // Only surviving wide vector homes need a stronger stack contract.
         // An existing aligned frame already owns its anchor. A fixed frame
@@ -28603,6 +28685,8 @@ public:
             const auto align = aligned_loop_headers(function);
             const bool wide = uses_wide_vectors(function);
             if (share_allocated_tails(function, wide)) index_storage(function);
+            const auto* manual = manual_plans_.find(function.source);
+            if (!verify_x87_stack(function, manual ? manual->x87.input_depth : 0, diagnostics_)) return;
             const auto targets = compact_layout(function, align);
             const auto framed = machine::framed_blocks(function);
             const auto depths = options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed
@@ -33664,7 +33748,7 @@ private:
     // Only the staging operands in this short instruction sequence are
     // virtual. Their IDs name preferred physical registers until the parallel
     // assignment has selected noninterfering registers for this transfer.
-    std::vector<machine::Instruction> expand_phi_copy(const PhiCopy& copy,
+    std::vector<machine::Instruction> expand_phi_copy(const machine::Function& function, const PhiCopy& copy,
                                                        const machine::Instruction& branch) const {
         std::vector<machine::Instruction> code;
         const auto scratch = [](std::string_view name, machine::IntegerMode mode) {
@@ -33683,6 +33767,13 @@ private:
         const bool stack_source = std::holds_alternative<machine::StackSlotOperand>(copy.from);
         const bool stack_target = std::holds_alternative<machine::StackSlotOperand>(copy.to);
         const bool immediate = std::holds_alternative<machine::ImmediateOperand>(copy.from);
+        if (copy.phi == Opcode::Fphi && copy.mode.bits == 80 && stack_source && stack_target &&
+            options_.register_allocation && function.labels.empty()) {
+            const auto top = register_operand(x87_top());
+            move(Opcode::X87SlotLoad, copy.from, top);
+            move(Opcode::X87SlotStore, top, copy.to);
+            return code;
+        }
         if (copy.phi == Opcode::Phi && copy.mode.bits == 128) {
             const auto lo = scratch("rax", machine::i64), hi = scratch("rdx", machine::i64);
             move(Opcode::PhiMove, chunk(copy.from, 0, machine::i64), lo);
@@ -33749,7 +33840,7 @@ private:
             const auto op = decode_opcode(phi->opcode);
             auto& copy = copies.emplace_back(PhiCopy{phi_source(function, source, op), phi_operand(function, target),
                                                       src, dst, target.mode, op, {}});
-            copy.moves = expand_phi_copy(copy, branch);
+            copy.moves = expand_phi_copy(function, copy, branch);
         }
         if (copies.empty()) return code;
 
@@ -33898,7 +33989,7 @@ private:
                 save.to = edge_home(function, "$edge.parallel", save.mode);
                 save.target = {CopyLocation::Kind::Temporary};
             }
-            emit(expand_phi_copy(save, branch));
+            emit(expand_phi_copy(function, save, branch));
             for (auto& copy : copies) {
                 if (copy.source == save.source) {
                     copy.from = save.to;
@@ -33907,7 +33998,7 @@ private:
                         std::get<machine::RegisterOperand>(copy.to).value.mode = copy.mode;
                     }
                     copy.source = save.target;
-                    copy.moves = expand_phi_copy(copy, branch);
+                    copy.moves = expand_phi_copy(function, copy, branch);
                 }
             }
         }
@@ -34610,7 +34701,7 @@ private:
         copy_edge(std::nullopt);
         const auto true_pred = transfer.condition_predicate;
         const auto false_pred = inverse_flags(true_pred);
-        if (speculative_advance) {
+        if (speculative_advance && !edge_requires_copies(function, owner.id, truth)) {
             branch(truth, true_pred);
             copy_edge(falsity);
             fallthrough_or_jump(falsity);

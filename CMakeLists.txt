@@ -425,6 +425,7 @@ add_library(cross_native_backend
     src/target/x86_64/manual_abi_plan.cpp
     src/target/x86_64/register_extensions.cpp
     src/target/x86_64/native_backend.cpp
+    src/target/x86_64/x87_stack.cpp
 )
 target_link_libraries(cross_native_backend PUBLIC cross_middle cross_targets
                                                 cross_raw_backend)
@@ -2515,7 +2516,18 @@ if(BUILD_TESTING)
     cross_component(cross_x86_register_extensions_test)
     add_test(NAME cross_x86_register_extension_facts COMMAND $<TARGET_FILE:cross_x86_register_extensions_test>)
     set_tests_properties(cross_x86_register_extension_facts PROPERTIES LABELS "arch.x86_64;check.unit;feature.optimization")
+    add_executable(cross_x86_x87_verifier_test test/target/x86_64/x87_verifier.cpp)
+    target_link_libraries(cross_x86_x87_verifier_test PRIVATE cross_native_backend)
+    cross_component(cross_x86_x87_verifier_test)
+    add_test(NAME cross_x86_x87_verifier COMMAND $<TARGET_FILE:cross_x86_x87_verifier_test>)
+    set_tests_properties(cross_x86_x87_verifier PROPERTIES
+        LABELS "arch.x86_64;check.unit;feature.floating;feature.registers;feature.ir")
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        add_test(NAME cross_x86_x87_stack
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/x87_stack.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-x87-stack")
+        set_tests_properties(cross_x86_x87_stack PROPERTIES
+            LABELS "arch.x86_64;check.codegen;check.runtime;feature.optimization;feature.floating;feature.registers")
         add_test(NAME cross_x86_float_extrema
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/float_extrema.py"
                     $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-float-extrema")
