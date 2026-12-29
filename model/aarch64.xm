@@ -1440,6 +1440,10 @@ cpu "cost-integer-a53" {
 }
 
 cpu "cost-cortex-a53" {
+    # With no intervening instructions the next accumulation can
+    # take a product directly. A gap loses this forwarding path.
+    instruction "smull/acc" { latency = 1; }
+    instruction "fmul/acc" { latency = 1; }
     architecture = "aarch64";
     inherits = "cost-integer-a53";
     instruction "fadd" { latency = 4; }
@@ -3117,6 +3121,8 @@ cpu "generic" {
     instruction "ubfx" { latency = 1; }
     instruction "sbfx" { latency = 1; }
     # Midpoint of the small and large cores, rounded up.
+    instruction "sshl" { latency = 2; issue = 2; }
+    instruction "ushl" { latency = 2; issue = 2; }
     instruction "ld2/d" { issue = 2; }
     instruction "ld3/d" { issue = 3; }
     instruction "ld4/d" { issue = 4; }

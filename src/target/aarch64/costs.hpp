@@ -227,8 +227,16 @@ inline std::optional<unsigned> vector_multiply_add_shift(std::uint64_t multiplie
 // Keep the mnemonic as the availability check. A tune may refine its
 // price for a particular register view.
 inline InstructionCostId form_cost(const Subtarget& target, Instruction op, std::string_view name) {
-    const auto id = find_instruction_cost(target.target(), name);
-    return id && target.latency(*id) ? *id : InstructionCostId{op};
+    // The model appends the named forms after the instruction set.
+    // Search from that end on the scheduler's per-operation path.
+    const auto& entries = target.target().instruction_costs;
+    for (auto i = entries.size(); i != 0; --i) {
+        if (entries[i - 1].name != name) continue;
+        const InstructionCostId id{static_cast<std::uint16_t>(i - 1)};
+        if (target.latency(id)) return id;
+        break;
+    }
+    return op;
 }
 
 inline InstructionCostId vector_cost(const Subtarget& target, Instruction op, unsigned bits, unsigned lane) {

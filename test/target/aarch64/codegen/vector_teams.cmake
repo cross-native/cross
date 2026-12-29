@@ -14,7 +14,8 @@ foreach(case "generic|1|1" "cortex-a53|1|1" "cortex-a57|1|0" "neoverse-n1|0|0")
     list(GET case 0 cpu)
     list(GET case 1 floating)
     list(GET case 2 integer)
-    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O3 -mtune=${cpu}
+    # Inspect the vectorizer's order before target scheduling.
+    execute_process(COMMAND "${CC}" -target aarch64-none-elf -O3 -mtune=${cpu} -fno-schedule-insns
                             -S "${SOURCE}" -o "${OUTPUT}/${cpu}.s" COMMAND_ERROR_IS_FATAL ANY)
     file(READ "${OUTPUT}/${cpu}.s" text)
     foreach(check "polynomial|${quad}|${floating}" "blend_block|${pair}|${integer}")
@@ -36,4 +37,19 @@ foreach(case "generic|1|1" "cortex-a53|1|1" "cortex-a57|1|0" "neoverse-n1|0|0")
             message(FATAL_ERROR "${cpu} ${fn}: interleaved ${found}, expected ${expected}\n${body}")
         endif()
     endforeach()
+    if(integer)
+        # The in-order scheduler can use the bypass from a widening
+        # product directly into the accumulator of the next operation.
+        execute_process(COMMAND "${CC}" -target aarch64-none-elf -O3 -mtune=${cpu}
+                                -fcheck-machine-writes -S "${SOURCE}" -o "${OUTPUT}/${cpu}-scheduled.s"
+                                COMMAND_ERROR_IS_FATAL ANY)
+        file(READ "${OUTPUT}/${cpu}-scheduled.s" scheduled)
+        string(REGEX MATCH "blend_block:[^;]*[.]size blend_block," blend "${scheduled}")
+        string(REGEX MATCH "	umull (v[0-9]+)[^
+]*
+	umlal (v[0-9]+)" chain "${blend}")
+        if(NOT chain OR NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2)
+            message(FATAL_ERROR "${cpu} blend_block: expected forwarded widening product")
+        endif()
+    endif()
 endforeach()

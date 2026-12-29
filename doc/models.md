@@ -2511,6 +2511,14 @@ removes these costs. A nonempty list contains each target setting once as
   shifts and bit fields. `pair.compare` allows a comparison and its
   conditional branch to issue together. Each takes 0 or 1.
 
+On AArch64 with `in_order`, scheduling before allocation also uses the
+instruction latencies and issue intervals of floating-point and SIMD
+operations. The scalar `fadd` schedule setting takes precedence for scalar
+addition and subtraction. A nonzero `smull/acc` or `fmul/acc` gives the
+delay from a widening integer or floating-point product to an immediately
+following accumulation. Without a schedule list, only independent runs
+of floating-point and SIMD operations are considered.
+
 ARM defines `alu` (1 to 32), `load` and `multiply` (1 to 64) for dependent
 result latency in cycles, and `branch-penalty` (0 to 64) for a misprediction.
 

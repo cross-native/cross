@@ -47,6 +47,24 @@ global u64 pipeline(u64 a, u64 b, u64 c, u64 d) {
     return (first + second) ^ (third + fourth);
 }
 
+typedef f32 floats4 [[vector_size(16)]];
+[[noinline, runtime_only]]
+global floats4 packed_products(floats4 a, floats4 b, floats4 c, floats4 d) {
+    floats4 first = a * b + c;
+    first = first * d + b;
+    floats4 second = c * d + a;
+    second = second * b + d;
+    return first - second;
+}
+[[noinline, runtime_only]]
+global f32 scalar_products(f32 a, f32 b, f32 c, f32 d) {
+    f32 first = a * b + c;
+    first = first * d + b;
+    f32 second = c * d + a;
+    second = second * b + d;
+    return first - second;
+}
+
 [[noinline, runtime_only]]
 global u64 late_pressure(const u64 *p, const u32 *q, volatile u64 *sink) {
     u64 left = (*p + 16) ^ 7u64;
@@ -74,5 +92,10 @@ global u32 test_main() {
     u64 sink[5] = {0, 1, 2, 3, 4};
     if (late_pressure(a, &c, sink) != 41 || sink[0] != 31) return 6;
     if (pipeline(8, 7, 9, 6) != 17) return 7;
+    if (scalar_products(1.0f32, 2.0f32, 3.0f32, 4.0f32) != -8.0f32) return 8;
+    floats4 diff = packed_products((floats4)1.0f32, (floats4)2.0f32,
+                                   (floats4)3.0f32, (floats4)4.0f32);
+    for (u32 i = 0; i < 4; ++i)
+        if (diff[i] != -8.0f32) return 9;
     return 0;
 }

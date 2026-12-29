@@ -434,17 +434,8 @@ protected:
         policy.constraints = [&](const machine::Instruction& instruction) {
             return allocation_constraints(body, instruction);
         };
-        policy.destructive = [&](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
-            if (instruction.opcode == Opcode::VectorLoadThree) return {{1, 0}};
-            // BSL, BIT and BIF overwrite the mask, false or true input.
-            // Any one sharing the result avoids an extra vector copy.
-            if (instruction.opcode == Opcode::VectorSelect &&
-                local_selects.contains(instruction.defs.front().id)) return {{0, 0}, {0, 2}, {0, 1}};
-            return {};
-        };
-        policy.preferred_uses = [](const machine::Instruction& instruction) -> std::vector<std::size_t> {
+        const auto overwrites_first = [](const machine::Instruction& instruction) {
             switch (decode_opcode(instruction.opcode)) {
-            case Opcode::Bfi:
             case Opcode::VectorLd1Lane:
             case Opcode::VectorInsert:
             case Opcode::VectorInsertLane:
@@ -466,9 +457,26 @@ protected:
             case Opcode::VectorMla:
             case Opcode::VectorMls:
             case Opcode::VectorFmlaElement:
-            case Opcode::VectorFmlsElement: return {0};
-            default: return {};
+            case Opcode::VectorFmlsElement: return true;
+            default: return false;
             }
+        };
+        policy.destructive = [&](const machine::Instruction& instruction) -> std::vector<machine::OperandTie> {
+            if (instruction.opcode == Opcode::VectorLoadThree) return {{1, 0}};
+            // Interleaving extends the lifetimes of partial results.
+            // Give coalescing a chance to repair a split accumulator.
+            if (options.optimize_for == OptimizationGoal::Speed && options.schedule_insns &&
+                subtarget.in_order() && overwrites_first(instruction))
+                return {{0, 0}};
+            // BSL, BIT and BIF overwrite the mask, false or true input.
+            // Any one sharing the result avoids an extra vector copy.
+            if (instruction.opcode == Opcode::VectorSelect &&
+                local_selects.contains(instruction.defs.front().id)) return {{0, 0}, {0, 2}, {0, 1}};
+            return {};
+        };
+        policy.preferred_uses = [&](const machine::Instruction& instruction) -> std::vector<std::size_t> {
+            if (instruction.opcode == Opcode::Bfi || overwrites_first(instruction)) return {0};
+            return {};
         };
         policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
             return (unit > 0 && saved.contains(unit - 1U)) || saved.contains(unit + 1U) ? 0U : 1U;
