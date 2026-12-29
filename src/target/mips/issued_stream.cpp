@@ -905,8 +905,10 @@ std::string FunctionPlanner::memory(std::int64_t offset,
 }
 
 void FunctionPlanner::emit_gp_frame_entry(const machine::Function& function) {
+    // A distant GOT save includes the selected words of a stack
+    // displacement, just like the reload after a call.
     for (const auto& word : function.frame.program->after_prologue)
-        emit_control_word(word, control_mnemonic(decode_opcode(word.opcode)));
+        issue_target(function, word);
 }
 
 std::optional<std::string_view> FunctionPlanner::assigned_fpr(

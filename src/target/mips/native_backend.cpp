@@ -28879,7 +28879,18 @@ std::optional<unsigned> call_transport(const hir::Module& module, const hir::Fun
     const auto layout = abi ? classify_managed_interface(module, callee, subtarget, *abi)
                             : std::nullopt;
     if (!layout) return std::nullopt;
-    return transport_instructions(*abi, *layout);
+    auto cost = transport_instructions(*abi, *layout);
+    if (options.optimize_for == OptimizationGoal::Speed &&
+        pic_model(subtarget, options) == PicModel::Pic) {
+        // select_calls loads a global target from the GOT. A local
+        // target also needs the low part added to its page address.
+        const machine::SymbolOperand symbol{callee.link_symbol, 0, true, std::nullopt, callee.id};
+        cost += local_symbol(module, symbol) ? 2U : 1U;
+        // Estimate one reload when the ABI leaves the caller to
+        // restore the GOT base. The last call may not need it.
+        if (abi_clobbers(*abi, "gp", true)) ++cost;
+    }
+    return cost;
 }
 
 

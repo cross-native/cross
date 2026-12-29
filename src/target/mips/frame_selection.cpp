@@ -1968,11 +1968,21 @@ void FunctionPlanner::select_dynamic_frames(machine::Function& function) {
                     continue;
                 }
                 append_control_frame_access(code, sp, address, false);
-                const bool one_page =
-                    function.frame.outgoing_argument_alignment > function.frame.stack_alignment &&
-                    size + alignment - 1 <= 4096;
-                auto unaligned = t0;
                 const auto delta = -static_cast<std::int64_t>(size);
+                // StackAllocate keeps the incoming stack alignment.
+                // If subtracting the argument size preserves the required
+                // alignment, the size alone bounds the distance to probe.
+                if (size <= 4096 && alignment <= function.frame.stack_alignment &&
+                    size % alignment == 0) {
+                    if (size) {
+                        code.push_back(control_word(address_adjustment(), {sp}, {sp}, control_immediate(delta)));
+                        code.push_back(control_word(Opcode::LateSw, {}, {control_register("zero"), sp},
+                                                    FrameAddressOperand{sp, 0}));
+                    }
+                    break;
+                }
+                const bool one_page = size + alignment - 1 <= 4096;
+                auto unaligned = t0;
                 if (one_page && !size) {
                     unaligned = sp;
                 } else if (std::in_range<std::int16_t>(delta)) {

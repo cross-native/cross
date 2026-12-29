@@ -31,6 +31,19 @@ function(run_cc label)
     endif()
 endfunction()
 
+# The second call needs the GOT again. The frame puts its saved base
+# beyond a signed displacement, including for the initial save.
+file(WRITE "${OUTPUT}/distant.x" [=[// SPDX-License-Identifier: GPL-3.0-or-later
+u32 use_buffer(u8 *p);
+global u32 two_calls() {
+    stack u8 bytes[40000];
+    u32 x = use_buffer(bytes);
+    return x + use_buffer(bytes);
+}
+]=])
+run_cc("distant GOT save" -target mips-unknown-linux-gnu -march=vr4300 -mabi=o32
+       -mabicalls -O2 -fcheck-machine-writes -c "${OUTPUT}/distant.x" -o "${OUTPUT}/distant.o")
+
 function(expect label text)
     foreach(pattern IN LISTS ARGN)
         if(NOT text MATCHES "${pattern}")

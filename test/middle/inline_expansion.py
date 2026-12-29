@@ -96,3 +96,32 @@ def dispatch(*flags):
 
 assert dispatch()["taken"] == 100
 assert dispatch("-finline-limit=48")["expansion"] > 0
+
+
+# A local PIC call forms the low address bits after loading the GOT
+# page. A global call loads the target directly.
+if vr4300:
+    source.write_text("""
+static inline u32 hidden(u32 x, u32 y) { return (x + y) ^ (x * y); }
+global u32 public_fn(u32 x, u32 y) { return (x ^ y) + (x * y); }
+global u32 invoke(u32 x, u32 y) {
+    return hidden(x, y) + public_fn(x, y);
+}
+""")
+
+    def prices(*flags):
+        result = subprocess.run(
+            [cc, "-target", "mips-unknown-linux-gnu", "-march=mips32r2", "-mabi=o32", "-O2",
+             *flags, "-fno-eval-calls", "-fcheck-machine-writes", "--print-inlining",
+             "-S", source, "-o", source.with_suffix(".s")],
+            check=True, capture_output=True, text=True,
+        )
+        rows = (line.split("\t") for line in result.stderr.splitlines())
+        return {row[2].endswith("hidden"): int(row[9]) for row in rows
+                if row[:2] == ["inline-call", "invoke"] and row[6] == "taken"}
+
+    direct = prices("-mno-abicalls")
+    assert direct == prices("-mabicalls", "-mno-shared")
+    pic = prices("-mabicalls")
+    assert pic[True] == direct[True] + 12
+    assert pic[False] == direct[False] + 8
