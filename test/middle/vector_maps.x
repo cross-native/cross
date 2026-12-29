@@ -7,6 +7,26 @@
     return i;
 }
 
+[[noinline]] global u8 *guarded_copy(u8 *d, const u8 *s, i32 n) {
+    if (n) {
+        do *d++ = *s++; while (--n);
+    }
+    return d;
+}
+
+[[noinline]] global u8 *different_guard(u8 *d, const u8 *s, i32 n, bool enable) {
+    if (enable) {
+        do *d++ = *s++; while (--n);
+    }
+    return d;
+}
+
+[[noinline]] global void guarded_volatile(volatile u8 *d, const u8 *s, i32 n) {
+    if (n) {
+        do *d++ = *s++; while (--n);
+    }
+}
+
 [[noinline]] global void products(u32 *d, const u32 *a, const u32 *b, uptr n) {
     for (uptr i = 0; i < n; ++i) d[i] = a[i] * b[i] + 19u32;
 }
@@ -1307,6 +1327,8 @@ global i32 test_main() {
         b[i] = (u32)i * 827453u32 + 151u32;
         d[i] = 0;
     }
+    if (guarded_copy(actual, actual, 0) != actual) return 130;
+    if (different_guard(actual, actual, 17, 0) != actual) return 131;
     for (i32 offset = -64; offset <= 64; ++offset) {
         for (i32 i = 0; i < 344; ++i)
             actual[i] = reference[i] = (u8)(i*131 + offset);
@@ -1316,6 +1338,13 @@ global i32 test_main() {
         if (mix_bytes(actual+64+offset, actual+64, actual+33, n+3) != n+3) return 1;
         for (i32 j = 0; j < 344; ++j)
             if (actual[j] != reference[j]) return 2;
+        // Test forward propagation even when the distance is shorter
+        // than a vector. Check the cursor at the loop exit as well.
+        for (i32 j = 0; j < n; ++j)
+            reference[64+offset+j] = reference[64+j];
+        if (guarded_copy(actual+64+offset, actual+64, n) != actual+64+offset+n) return 132;
+        for (i32 j = 0; j < 344; ++j)
+            if (actual[j] != reference[j]) return 133;
         for (i32 j = 0; j < n; ++j) {
             reference[64+offset+j] = 17;
             reference[64+offset+j] = (u8)(reference[64+j] ^ 43);

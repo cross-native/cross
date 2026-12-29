@@ -4850,6 +4850,110 @@ struct Emit {
     }
 };
 
+// A guarded do/while map has the same test on entry and after each
+// decrement. Reuse the latch as a top test so the regular map planner
+// can check the forward distance and emit a scalar remainder.
+bool vectorize_guarded_map(ManagedFunction& f, hir::Module& m, const Subtarget& target,
+                            const CompilerOptions& options, const UseLists& uses,
+                            const ManagedModule& managed) {
+    const auto nonzero = [&](const ManagedBlock& block) -> std::optional<ValueId> {
+        const auto& term = block.terminator;
+        if (term.kind != TerminatorKind::ConditionalBranch || !term.value) return {};
+        const auto& test = f.values[term.value->value];
+        if (test.kind != K::Binary || test.binary != B::NotEqual) return {};
+        const auto& zero = f.values[test.operands[1].value];
+        if (zero.kind != K::ConstantInteger || zero.integer || zero.integer_high) return {};
+        return test.operands[0];
+    };
+    for (const auto& body : f.blocks) {
+        if (body.copies_priced || body.predecessors.size() != 2 ||
+            body.terminator.kind != TerminatorKind::Branch || body.id == f.entry) continue;
+        const auto& test = f.blocks[body.terminator.successors.front().value];
+        if (test.predecessors.size() != 1 || test.copies_priced || test.id == f.entry) continue;
+        const auto next = nonzero(test);
+        if (!next || test.terminator.successors[0] != body.id) continue;
+        const auto entry = body.predecessors[body.predecessors.front() == test.id ? 1 : 0];
+        const auto& guard = f.blocks[entry.value];
+        const auto initial = nonzero(guard);
+        if (!initial || guard.terminator.successors[0] != body.id) continue;
+        const auto& step = f.values[next->value];
+        const auto condition = *test.terminator.value;
+        if (step.kind != K::Binary || uses.definition_block(*next) != test.id ||
+            uses.definition_block(condition) != test.id ||
+            uses.definition_block(f.values[condition.value].operands[1]) == body.id) continue;
+        const auto index = step.operands.front();
+        const auto& count = f.values[index.value];
+        if (count.kind != K::Phi || uses.definition_block(index) != body.id ||
+            incoming_from(count, entry) != initial || incoming_from(count, test.id) != next) continue;
+        if (std::ranges::any_of(test.values, [&](ValueId id) {
+                return id != *next && id != condition && f.values[id.value].kind != K::ConstantInteger;
+            })) continue;
+        const auto stored = [&](ValueId id) { return f.values[id.value].kind == K::PointerStore; };
+        const auto loaded = [&](ValueId id) { return Map::load(f.values[id.value]); };
+        if (std::ranges::none_of(body.values, stored) || std::ranges::none_of(body.values, loaded)) continue;
+
+        // At the new exit each induction PHI holds the final update.
+        // Reject any other live-out, including the former last inputs.
+        std::vector<std::pair<ValueId, ValueId>> updates;
+        for (auto id : body.values) {
+            const auto& value = f.values[id.value];
+            if (value.kind == K::Phi)
+                updates.emplace_back(*incoming_from(value, test.id), id);
+        }
+        const auto closed = [&](ValueId id) {
+            for (const auto& use : uses.uses(id)) {
+                if (use.block != body.id && use.block != test.id) return false;
+                if (use.kind != UseKind::PhiIncoming || uses.definition_block(*use.user) == body.id) continue;
+                if (use.block != test.id || std::ranges::none_of(updates,
+                        [&](auto pair) { return pair.first == id; })) return false;
+            }
+            return true;
+        };
+        if (!std::ranges::all_of(body.values, closed) || !std::ranges::all_of(test.values, closed)) continue;
+
+        // Keep the guard. Its taken edge supplies a dedicated preheader.
+        // Moving the PHIs to the test leaves the memory effects in order.
+        auto trial = f;
+        LoopBuilder builder{trial, m, body.location};
+        const auto pre = builder.block();
+        auto& preheader = trial.blocks[pre.value];
+        auto& header = trial.blocks[test.id.value];
+        auto& latch = trial.blocks[body.id.value];
+        trial.blocks[entry.value].terminator.successors[0] = pre;
+        preheader.predecessors.push_back(entry);
+        trial.effects[preheader.effect.value].incoming.push_back({entry, guard.terminator.effect});
+        builder.branch(pre, {test.id}, preheader.effect);
+        std::erase(latch.predecessors, entry);
+        std::erase_if(trial.effects[latch.effect.value].incoming, [&](auto e) { return e.predecessor == entry; });
+
+        header.values.clear();
+        for (const auto& [update, id] : updates) {
+            header.values.push_back(id);
+            auto& phi = trial.values[id.value];
+            phi.incoming = {{pre, *incoming_from(phi, entry)}, {body.id, update}};
+            for (const auto& use : uses.uses(update))
+                if (use.block == test.id && use.kind == UseKind::PhiIncoming &&
+                    uses.definition_block(*use.user) != body.id)
+                    trial.values[use.user->value].incoming[use.index].value = id;
+        }
+        for (auto id : test.values) if (id != *next) header.values.push_back(id);
+        std::erase_if(latch.values, [&](ValueId id) { return f.values[id.value].kind == K::Phi; });
+        latch.values.push_back(*next);
+        trial.values[condition.value].operands[0] = index;
+        const CanonicalLoop loop{test.id, pre, {body.id.value, test.id.value}};
+        const UseLists trial_uses(trial);
+        Map map{trial, m, target, options, loop, trial_uses};
+        std::optional<AccessAnalysis> access;
+        if (!map.analyze(access) || !map.countdown || cold_preheader(map, managed)) continue;
+        const auto plan = Prices{map}.choose(managed);
+        if (!plan) continue;
+        Emit{trial, m, map, *plan}.run();
+        f = std::move(trial);
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const Subtarget& target,
@@ -4867,7 +4971,7 @@ unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const
 bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& target,
                          const CompilerOptions& options, std::span<const CanonicalLoop> loops,
                          const UseLists& uses, const ManagedModule& managed, bool wide_reductions) {
-    if (loops.empty() || m.function(f.source).temperature == hir::FunctionTemperature::Cold)
+    if (m.function(f.source).temperature == hir::FunctionTemperature::Cold)
         return false;
     // Plan sibling loops against one set of definitions and aliases.
     // Emission appends blocks and changes the entry and header edges.
@@ -4889,7 +4993,10 @@ bool vectorize_loop_maps(ManagedFunction& f, hir::Module& m, const Subtarget& ta
         plans.emplace_back(std::move(map), *plan);
     }
     for (const auto& [map, plan] : plans) Emit{f, m, map, plan}.run();
-    return !plans.empty();
+    if (!plans.empty()) return true;
+    return !wide_reductions && options.tree_loop_vectorize && !target.vector_widths().empty() &&
+        options.optimize_for == OptimizationGoal::Speed &&
+        vectorize_guarded_map(f, m, target, options, uses, managed);
 }
 
 } // namespace cross::mir

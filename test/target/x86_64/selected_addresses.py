@@ -33,7 +33,8 @@ if level in ("-O2", "-O3"):
     assert selects == len(bodies), text
 
 if level == "-O2":
-    repeat = text.split("\nrepeat:\n", 1)[1].split(".size")[0]
+    scalar = subprocess.run([*options, "-fno-tree-loop-vectorize", "-S", "-o", "-"], check=True, capture_output=True, text=True).stdout
+    repeat = scalar.split("\nrepeat:\n", 1)[1].split(".size")[0]
     assert "leaq" not in repeat
 
 driver = "#include <cstdint>\n"
