@@ -65,6 +65,16 @@ for level in ("-O2", "-Os"):
     named = body(text, "named")
     assert not re.search(r"\t" + load, named), (level, named)
 
+if arch == "arm":
+    # A point at offset four is only word-aligned. Its two fields
+    # can travel together in d0, except for distinct volatile stores.
+    for extra in ([], ["-mthumb"]):
+        text = subprocess.check_output([cc, *flags, *extra, "-O2", "-S", here / "record_memory.x",
+                                        "-o", "-"], text=True)
+        assert "vldr d0," in body(text, "load_point")
+        assert "vstr d0," in body(text, "store_point")
+        assert body(text, "store_fields").count("vstr s") == 2
+
 emulator = "qemu-" + ("ppc" if arch == "powerpc" else arch)
 qemu = shutil.which(emulator) or shutil.which(emulator + "-static")
 if not qemu:

@@ -1065,6 +1065,55 @@ void fold_updates(machine::Function& f, Encoding encoding) {
     }
 }
 
+// On little-endian ARM, S2n and S2n+1 are the low and high words of
+// Dn. VLDR and VSTR need only word alignment for either width. Join
+// adjacent fields after allocation, when the register pair is known.
+void pair_floating_words(machine::Function& f) {
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 0; n + 1 < code.size(); ++n) {
+            auto& i = code[n];
+            const bool load = i.opcode == Op::Vldr;
+            if (!load && i.opcode != Op::Vstr) continue;
+            const unsigned b = load ? 0 : 1;
+            const auto data = [load](const Instruction& word) { return load ? word.defs[0] : word.uses[0]; };
+            const auto plain = [&](const Instruction& word) {
+                return word.opcode == i.opcode && !word.has_side_effects && !word.is_volatile_access &&
+                       !word.frame_effect && !word.patch && !word.may_be_unaligned && word.clobbers.empty() &&
+                       word.defs.size() == 1 - b && word.uses.size() == b + 1 && word.operands.size() == b + 2 &&
+                       std::holds_alternative<machine::ImmediateOperand>(word.operands.back()) &&
+                       data(word).mode.bits == 32;
+            };
+            if (!plain(i)) continue;
+            auto k = n + 1;
+            while (k < code.size() && code[k].opcode == Op::DebugAnchor) ++k;
+            if (k == code.size()) break;
+            auto& j = code[k];
+            if (!plain(j) || i.uses[b] != j.uses[b] || (data(i).id ^ data(j).id) != 1) continue;
+            const bool reversed = data(i).id & 1;
+            const auto& low = reversed ? j : i;
+            const auto& high = reversed ? i : j;
+            const auto offset = [](const Instruction& word) {
+                return std::get<machine::ImmediateOperand>(word.operands.back()).value;
+            };
+            if (offset(low) + 4 != offset(high)) continue;
+            restrict_range(f, code, n, k);
+            const auto pair = hard(data(low).id, 64);
+            i.operands.back() = low.operands.back();
+            if (load) i.defs[0] = pair;
+            else {
+                i.uses[0] = pair;
+                i.operands[0] = register_operand(pair);
+            }
+            j = {};
+            n = k;
+        }
+        std::erase_if(code, [](const auto& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
+}
+
 // A multiple transfer needs aligned words and
 // visits registers in increasing address order. A32 LDRD/STRD also need
 // an even pair and, before ARMv7, proof of doubleword alignment.
@@ -1306,6 +1355,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         if (cpu.has_feature("neon")) stream_updates(f);
         fold_updates(f, encoding);
         group_words(f, cpu, options);
+        if (encoding.vfp(cpu) && !Encoding::single_only(cpu)) pair_floating_words(f);
     }
     predicate_arms(f, cpu, options);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
