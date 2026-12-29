@@ -848,6 +848,7 @@ void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::De
     instruction_ = 0;
     entry_end_ = {};
     at_entry_ = false;
+    refills_arguments_ = false;
     body_ = managed_.find(function);
     machine_fragments_ = fragments;
     has_fragments_ = !fragments.empty() || (body_ &&
@@ -874,8 +875,24 @@ void DebugInfo::parameter_layouts(
         const bool pointer_transport = !hir::manual_interface(entity);
         auto& parameters = it->second;
         parameters.resize(entity.parameters.size());
+        const bool big = subtarget_.target().data_layout.byte_order == ByteOrder::Big;
         for (const auto& arg : layout->arguments) {
             const auto index = arg.argument_index;
+            if (std::ranges::any_of(arg.pieces, [](const auto& piece) {
+                    return piece.location.kind == LocationKind::Stack; })) {
+                auto& stacked = stack_interfaces_[id.value];
+                stacked.resize(entity.parameters.size());
+                if (index < stacked.size() && !arg.indirect && entity.parameters[index].mode == ParameterMode::In &&
+                    module_.type(entity.parameters[index].type).kind != hir::Type::Kind::Record)
+                    for (const auto& piece : arg.pieces) {
+                        if (piece.location.kind != LocationKind::Stack || piece.value_bit_offset % 8 || piece.value_bits % 8)
+                            continue;
+                        const auto above = big && piece.promotion != AbiExtensionKind::None && piece.carrier_bits > piece.value_bits
+                            ? (piece.carrier_bits - piece.value_bits) / 8 : 0U;
+                        stacked[index].push_back({piece.value_bit_offset / 8, piece.value_bits / 8,
+                                                  static_cast<std::int64_t>(piece.location.stack_offset + above)});
+                    }
+            }
             if (index >= parameters.size() || arg.indirect) continue;
             if (entity.parameters[index].mode != ParameterMode::In &&
                 (!pointer_transport || returns_parameter_cell(entity, index))) continue;
@@ -909,6 +926,10 @@ void DebugInfo::parameter_layouts(
 void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, bool tail,
                           const LocationState& surviving) {
     if (!variables() || !body_ || format_ == ObjectFormat::MachO) return;
+    if (tail) {
+        const auto callee = id && id->value < body_->values.size() ? body_->values[id->value].callee : std::nullopt;
+        refills_arguments_ |= !callee || !interfaces_.contains(callee->value) || stack_interfaces_.contains(callee->value);
+    }
     auto& site = calls_.emplace_back(CallSite{{}, place_label(out).label, tail, {}});
     if (!id || id->value >= body_->values.size()) return;
     const auto& call = body_->values[id->value];
@@ -1312,7 +1333,8 @@ std::string DebugInfo::end_function(hir::FunctionId function, std::string symbol
                           std::move(cold_symbol_), frame,
                           std::move(homes_), std::move(parameter_homes_),
                           frame ? base_ : std::nullopt, std::move(scopes_), hot_end_.instruction, instruction_,
-                          std::move(placements_), std::exchange(calls_, {}), std::move(entry_end_)});
+                          std::move(placements_), std::exchange(calls_, {}), std::move(entry_end_),
+                          std::exchange(refills_arguments_, false)});
     hot_end_ = {};
     cold_symbol_.clear();
     homes_.clear();
@@ -1493,6 +1515,11 @@ std::string DebugInfo::finish(std::string assembly) {
         }
         case DebugLocation::Kind::Register:
             return register_bytes(location.reg);
+        case DebugLocation::Kind::Argument:
+            // The frame base is the CFA.
+            bytes.push_back(static_cast<std::uint8_t>(dw::op_fbreg));
+            append_sleb(bytes, location.offset);
+            break;
         case DebugLocation::Kind::LocalSlot: {
             const auto found = function.homes.find(location.reg);
             const auto* body = managed_.find(function.source);
@@ -1596,9 +1623,11 @@ std::string DebugInfo::finish(std::string assembly) {
             }
             if (physical_entry) {
                 auto direct = *fallback;
-                if (direct.kind == DebugLocation::Kind::Composite) {
-                    for (auto& piece : direct.pieces) piece.kind = DebugLocation::Kind::Register;
-                } else direct.kind = DebugLocation::Kind::Register;
+                const auto arrive = [](DebugLocation& place) {
+                    if (place.kind == DebugLocation::Kind::EntryRegister) place.kind = DebugLocation::Kind::Register;
+                };
+                arrive(direct);
+                for (auto& piece : direct.pieces) arrive(piece);
                 complete.insert(complete.begin(), {Range{{function.symbol}, function.entry_end},
                     location_bytes(location_bytes, function, direct, size)});
             }
@@ -1612,12 +1641,23 @@ std::string DebugInfo::finish(std::string assembly) {
         return true;
     };
     // An unmodified by-value parameter can always use its incoming
-    // register pieces, including where no selected instruction reads it.
-    const auto parameter_entry = [&](hir::FunctionId function, unsigned index) -> std::optional<DebugLocation> {
-        const auto it = interfaces_.find(function.value);
+    // pieces, including where no selected instruction reads it.
+    const auto parameter_entry = [&](const Function& function, unsigned index) -> std::optional<DebugLocation> {
+        const auto it = interfaces_.find(function.source.value);
         if (it == interfaces_.end() || index >= it->second.size()) return {};
-        const auto& pieces = it->second[index];
-        const auto& parameter = module_.function(function).parameters[index];
+        struct Part {
+            std::uint64_t offset, bytes;
+            DebugLocation place;
+        };
+        std::vector<Part> pieces;
+        for (const auto& part : it->second[index])
+            pieces.push_back({part.offset, part.bytes, {DebugLocation::Kind::EntryRegister, part.reg}});
+        if (const auto stacked = stack_interfaces_.find(function.source.value);
+            stacked != stack_interfaces_.end() && function.frame && !function.refills_arguments)
+            for (const auto& part : stacked->second[index])
+                pieces.push_back({part.offset, part.bytes, {DebugLocation::Kind::Argument, 0, part.place}});
+        std::ranges::stable_sort(pieces, {}, &Part::offset);
+        const auto& parameter = module_.function(function.source).parameters[index];
         const auto size = parameter.mode == ParameterMode::In
             ? hir::natural_size(module_, parameter.type, subtarget_.target()).value_or(0)
             : writer.address_bytes();
@@ -1626,7 +1666,7 @@ std::string DebugInfo::finish(std::string assembly) {
         std::uint64_t cursor = 0;
         for (const auto& part : pieces) {
             if (part.offset != cursor || !part.bytes || cursor + part.bytes > size) return {};
-            DebugLocation piece{DebugLocation::Kind::EntryRegister, part.reg};
+            auto piece = part.place;
             if (part.bytes == size) return piece;
             piece.bytes = part.bytes;
             composite.pieces.push_back(std::move(piece));
@@ -1873,7 +1913,7 @@ std::string DebugInfo::finish(std::string assembly) {
                                 static_cast<std::int64_t>(var.argument->value)};
                     } else {
                         const auto parameter = static_cast<unsigned>(var.argument->value);
-                        fallback = parameter_entry(function.source, parameter);
+                        fallback = parameter_entry(function, parameter);
                         // Reuse the caller's direct locations when it still
                         // holds the actual argument throughout this copy.
                         for (std::uint32_t id = 0; id < body.debug_variables.size(); ++id) {
@@ -2018,7 +2058,7 @@ std::string DebugInfo::finish(std::string assembly) {
                 } else if (var) {
                     // A scalarized record only has reads of its original value.
                     const auto fallback = captured || !var->slot
-                        ? parameter_entry(function.source, static_cast<unsigned>(index)) : std::nullopt;
+                        ? parameter_entry(function, static_cast<unsigned>(index)) : std::nullopt;
                     auto ranges = code_ranges(function);
                     const bool physical_entry = fallback && !function.entry_end.label.empty();
                     if (physical_entry) ranges.front().begin = function.entry_end;

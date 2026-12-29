@@ -33,7 +33,8 @@ std::vector<std::uint8_t> indirect_cfa_expression(unsigned reg, std::int64_t dis
 
 // Where a variable's value is at a point of the code.
 struct DebugLocation {
-    enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite, EntryRegister, LocalSlot };
+    // An argument is in the caller's area, `offset` bytes above the CFA.
+    enum class Kind : std::uint8_t { None, Register, Memory, Constant, Composite, EntryRegister, LocalSlot, Argument };
     Kind kind{Kind::None};
     // The DWARF register that holds the value or addresses its memory.
     unsigned reg{};
@@ -218,6 +219,15 @@ private:
     };
     using Parameters = std::vector<std::vector<EntryPiece>>;
     std::unordered_map<std::uint32_t, Parameters> interfaces_;
+    struct StackPiece {
+        std::uint64_t offset, bytes;
+        std::int64_t place;
+    };
+    // The parts of scalar `in` parameters on the stack, by function.
+    // Functions with any argument there are in the map.
+    std::unordered_map<std::uint32_t, std::vector<std::vector<StackPiece>>> stack_interfaces_;
+    // A sibling call of the function being emitted fills the area again.
+    bool refills_arguments_{};
     using CallValue = std::vector<std::variant<DebugLocation, std::uint8_t>>;
     struct CallSite {
         std::optional<hir::FunctionId> callee;
@@ -248,6 +258,7 @@ private:
         std::unordered_map<std::uint32_t, std::vector<Placement>> placements;
         std::vector<CallSite> calls;
         CodePosition entry_end;
+        bool refills_arguments{};
     };
 
     [[nodiscard]] std::optional<Position> position(SourceLocation location);
