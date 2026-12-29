@@ -14073,6 +14073,25 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             if (leaves_recursive_requirement(*call.callee, call_id))
                 return reject("recursive-requirement", &candidate);
             if (wished) return candidate;
+            // Retiring a private body can make a slow arm look free.
+            // Doubling a small inline guard then charges every copy
+            // for that arm. Keep the call while the other arm can
+            // return directly and several sites can use the guard.
+            if (speed && relative && sites && !module.sample_profile && !hot && state.size > 0 &&
+                state.size <= static_cast<std::ptrdiff_t>(ordinary_limit) && growth >= state.size &&
+                caller_entity.definition && caller_entity.definition->inline_hint &&
+                sites->calls[caller.source.value] > 1 && !sites->kept[call.callee->value]) {
+                const auto& entry = caller.blocks[caller.entry.value].terminator;
+                if (entry.kind == TerminatorKind::ConditionalBranch &&
+                    std::ranges::any_of(entry.successors, [&](auto id) { return id.value == block_index; }) &&
+                    std::ranges::any_of(entry.successors, [&](auto id) {
+                        return id.value != block_index && caller.blocks[id.value].terminator.kind == TerminatorKind::Return;
+                    })) {
+                    (void)run_time(caller);
+                    if (frequencies[caller.source.value][block_index] <= entry_visits / 2)
+                        return reject("growth", &candidate);
+                }
+            }
             if (cold && growth > 0 && (cold_ws || overall > 0)) return reject("cold", &candidate);
             // A private body can disappear when all remaining calls expand.
             // Credit that saving against the ordinary size limit only
@@ -14111,8 +14130,14 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                   (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
                   exposes_pack()))
                 return reject("limit", &candidate);
+            // Scalar replacement can remove record transfers from a
+            // hinted helper in a computed dispatch. Charge the folded
+            // body to the per-handler allowance when its growth costs
+            // at most two calls. Keep the ordinary unit budget.
+            const bool small_record = speed && relative && !module.sample_profile &&
+                entity.definition && entity.definition->inline_hint && cost <= 3 * own;
             if (!hot && !candidate.fits_call && state.expanded_units + operations > expansion_limit &&
-                (state.expanded_units + operations > state.expansion_allowance || record_parameters ||
+                (state.expanded_units + operations > state.expansion_allowance || (record_parameters && !small_record) ||
                  record_value_type(hir_module, callee->result_type)))
                 return reject("expansion", &candidate);
             if (allocates_dynamic_stack(*callee)) return reject("dynamic-stack", &candidate);

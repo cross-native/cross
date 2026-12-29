@@ -86,7 +86,7 @@ global f32 dispatch(u32 i, f32 a, f32 b) {{
 
 def dispatch(*flags):
     result = subprocess.run(
-        [cc, *abi, "-O2", *flags, "-fno-inline-unit-growth", "-fcheck-machine-writes",
+        [cc, *abi, "-O2", "-fno-inline-unit-growth", *flags, "-fcheck-machine-writes",
          "--print-inlining", "-S", source, "-o", source.with_suffix(".s")],
         check=True, capture_output=True, text=True,
     )
@@ -96,6 +96,58 @@ def dispatch(*flags):
 
 assert dispatch()["taken"] == 100
 assert dispatch("-finline-limit=48")["expansion"] > 0
+
+
+if wide:
+    # A private call that more than doubles a guard would be charged
+    # to every caller. Price the guard before expanding its slow arm.
+    source.write_text("""
+global i32 rare(i32 *x);
+static i32 slow(i32 *x) {
+    *x = 100;
+    if (rare(x)) {
+        *x += 2;
+        *x ^= 45;
+        *x -= rare(x);
+        *x += 31;
+        return 1;
+    }
+    return 0;
+}
+static inline i32 check(i32 *x) {
+    if (--*x <= 0) return slow(x);
+    else return 0;
+}
+global i32 first(i32 *x) { return check(x); }
+global i32 second(i32 *x) { return check(x); }
+global i32 third(i32 *x) { return check(x); }
+""")
+    result = subprocess.run(
+        [cc, *abi, "-O2", "-fcheck-machine-writes", "--print-inlining",
+         "-S", source, "-o", source.with_suffix(".s")],
+        check=True, capture_output=True, text=True,
+    )
+    calls = [line.split("\t") for line in result.stderr.splitlines() if line.startswith("inline-call\t")]
+    guards = [row for row in calls if row[2].endswith("_check") and row[6] == "taken"]
+    assert len(guards) == 3 and all(int(row[8]) < 64 for row in guards), guards
+
+    # A small scalar result can consume record arguments in the extra
+    # space allowed for independent handlers. The unit limit still applies.
+    arms = "\n".join(f"arm{i}: return fold(v) + {i}u32;" for i in range(100))
+    source.write_text(f"""
+struct Word {{ u32 x, y; }};
+static inline u32 fold(struct Word v) {{
+    return v.x + v.y + v.x + v.y + v.x + v.y + v.x + v.y;
+}}
+global u32 dispatch(u32 i, struct Word v) {{
+    static const label routes[100] = {{ {table} }};
+    goto routes[i % 100u32];
+{arms}
+}}
+""")
+    assert dispatch("-finline-unit-growth=1000")["taken"] == 100
+    assert dispatch("-finline-unit-growth=1")["budget"] > 0
+    assert dispatch("-finline-limit=48")["expansion"] > 0
 
 
 # A local PIC call forms the low address bits after loading the GOT
