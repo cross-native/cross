@@ -282,6 +282,32 @@ local_calls(local-fixed FALSE -Os -fno-private-abi)
 local_calls(local-opaque FALSE -Os -fno-ipa-ra)
 local_calls(local-speed FALSE -O2)
 
+# With the registered clobber contract, the recursive call cannot
+# force the exported caller to save the entire preserved FPR bank.
+file(WRITE "${OUTPUT}/recursive.x" [=[// SPDX-License-Identifier: GPL-3.0-or-later
+global volatile u32 cell;
+[[noinline]] static u32 sum(u32 x) {
+    if (!x) return cell;
+    return (sum(x - 1u32) ^ x) + cell;
+}
+global u32 exported(u32 x) { return sum(x) + cell; }
+]=])
+foreach(cpu IN ITEMS mips32r2 vr4300)
+    set(base "${OUTPUT}/recursive-${cpu}")
+    run_cc("recursive-${cpu}" -S -target mips-unknown-linux-gnu -march=${cpu} -mabi=o32
+           -fPIC -Os -fcheck-machine-writes "${OUTPUT}/recursive.x" -o "${base}.s")
+    file(READ "${base}.s" assembly)
+    count_matches("recursive-${cpu}" "${assembly}" "\tbal\t" 2)
+    reject("recursive-${cpu}" "${assembly}" "\tsdc1\t" "\tldc1\t")
+endforeach()
+
+# A private scalar call passes words in the same registers as o32.
+run_cc(word-pic -S -target mips-unknown-linux-gnu -march=vr4300 -mabi=o32 -fPIC -Os
+       -fcheck-machine-writes "${OUTPUT}/local.x" -o "${OUTPUT}/word-pic.s")
+file(READ "${OUTPUT}/word-pic.s" assembly)
+count_matches(word-pic "${assembly}" "\tbal\t" 2)
+reject(word-pic "${assembly}" "\tsll\t")
+
 # expect_error(LABEL PATTERN SOURCE-TEXT CC-OPTION...)
 function(expect_error label pattern text)
     set(source "${OUTPUT}/${label}.x")

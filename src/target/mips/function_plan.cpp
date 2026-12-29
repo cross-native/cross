@@ -177,7 +177,7 @@ std::unordered_set<std::uint32_t> FunctionPlanner::shorten_pic_calls(
                 });
             })) continue;
         body.function = &f;
-        body.local = mir::private_direct_entry(e, aliases) && !e.dynamic_registered_abi;
+        body.local = mir::private_direct_entry(e, aliases);
     }
     check_gp_inputs(module, hir_, bodies);
     find_gp_clobbers(bodies);

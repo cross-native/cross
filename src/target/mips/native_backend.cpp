@@ -29043,10 +29043,73 @@ bool forwards_call_result(const mir::ManagedFunction& function,
            });
 }
 
+// When the registered interface uses the same GPRs for plain words,
+// keep its sign extension. A wider private carrier with unspecified
+// high bits costs a shift by zero at each receiving end.
+bool word_interface(const SignatureLayout& normal, const SignatureLayout& candidate) {
+    if (normal.call.arguments.empty() && normal.results.empty()) return false;
+    const auto word = [](const auto& a, const auto& b) {
+        if (a.indirect || b.indirect || a.pieces.size() != 1 || b.pieces.size() != 1) return false;
+        const auto& x = a.pieces.front();
+        const auto& y = b.pieces.front();
+        return x.location.kind == LocationKind::Register && y.location.kind == LocationKind::Register &&
+               gpr_id(x.location.reg) && x.location.reg == y.location.reg &&
+               x.value_bits == 32 && x.carrier_bits == 32 && x.extension == AbiExtensionKind::Sign &&
+               y.value_bits == 32 && y.carrier_bits == 64 && y.extension == AbiExtensionKind::None;
+    };
+    return std::ranges::equal(normal.call.arguments, candidate.call.arguments, word) &&
+           std::ranges::equal(normal.results, candidate.results, word);
+}
+
+// A call back to a function still being allocated has no summary.
+// Narrow its clobber contract at the definition so callers need not
+// save a whole floating bank across a recursive component.
+void choose_pic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
+                           const Subtarget& cpu, const CompilerOptions& options) {
+    if (!options.private_abi || !options.ipa_ra || !options.register_allocation ||
+        module.address_bits != 32 || pic_model(cpu, options) != PicModel::Pic ||
+        (options.optimize_for != OptimizationGoal::Size && options.optimize_for != OptimizationGoal::MinimumSize))
+        return;
+
+    const auto count = managed.functions.size();
+    native::DirectCalls graph(count);
+    for (std::size_t i = 0; i < count; ++i) graph.define(managed.functions[i].source.value, i);
+    for (std::size_t i = 0; i < count; ++i)
+        for (const auto& call : managed.functions[i].values)
+            if (call.kind == mir::ValueKind::Call && call.callee) graph.call(i, call.callee->value);
+    const auto order = graph.callee_first();
+    std::vector<bool> back_edge(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        for (const auto& call : managed.functions[i].values) {
+            if (call.kind != mir::ValueKind::Call || !call.callee) continue;
+            const auto j = graph.indices.find(call.callee->value);
+            if (j != graph.indices.end() && !order.precedes(j->second, i)) back_edge[j->second] = true;
+        }
+    }
+    const auto aliases = mir::alias_targets(module);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!back_edge[i] && !cpu.has_feature(Feature::Mips3)) continue;
+        auto& e = module.function(managed.functions[i].source);
+        if (!mir::private_direct_entry(e, aliases) || e.target_override || e.naked || hir::manual_interface(e))
+            continue;
+        const auto* abi = abi_model(e.abi);
+        const auto* candidate = managed_abi_model(module, e, cpu, options);
+        if (!abi || !candidate || abi == candidate) continue;
+        const auto normal = base_interface(module, e, cpu, *abi);
+        if (!normal) continue;
+        const bool saves_bank = back_edge[i] && std::ranges::any_of(candidate->call_clobbers, [&](const auto& name) {
+            return fpr_id(name) && abi_clobbers(*candidate, name, true) && !abi_clobbers(*abi, name, true);
+        });
+        const auto wide = base_interface(module, e, cpu, *candidate);
+        if (saves_bank || (wide && word_interface(*normal, *wide))) e.dynamic_registered_abi = true;
+    }
+}
+
 } // namespace
 
 void adopt_tail_contracts(const mir::ManagedModule& managed, hir::Module& module,
                           const Subtarget& subtarget, const CompilerOptions& options) {
+    choose_pic_interfaces(managed, module, subtarget, options);
     const unsigned register_bits = subtarget.has_feature(Feature::Mips3) ? 64U : 32U;
     for (bool changed = true; changed;) {
         changed = false;

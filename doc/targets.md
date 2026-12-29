@@ -1422,6 +1422,11 @@ The caller can omit the reload when every path through the callee
 preserves or restores the GOT base. External calls keep the ordinary
 entry convention.
 
+When both interfaces pass the same words in the same registers, a
+private function can keep the registered ABI's sign extension. A
+recursive call for which the allocator lacks a callee summary can also
+use the registered ABI when it preserves more floating-point registers.
+
 `n64` preserves `$gp`. A function with a free `$t9` can hold the GOT pointer
 there if its calls neither need the pointer nor precede a use of it. A
 function that uses `$gp` saves the caller's value. The `x32` and `x64` ABIs
