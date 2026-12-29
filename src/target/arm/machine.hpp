@@ -53,7 +53,7 @@ void thumb1_branches(machine::Function&, unsigned scratch, bool pic);
 void verify_thumb1(const machine::Function&, Diagnostics&);
 void prefer_narrow(native::AllocationPolicy&, const machine::Function&, OptimizationGoal);
 void narrow_words(machine::Function&);
-bool fold_operands(machine::Function&, const Subtarget&, bool compact);
+bool fold_operands(machine::Function&, const Subtarget&, bool speed, bool products);
 std::optional<unsigned> predicate_condition(const machine::Instruction&);
 void thumb_branches(machine::Function&, const CompilerOptions&);
 void verify_thumb(const machine::Function&, Diagnostics&);

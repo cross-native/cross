@@ -80,6 +80,10 @@ for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
         check(source / "machine.x", level, "-mabi=aapcs_vfp", "-g")
 
 assert "vldr d" in check(source / "vfp_constants.x", "-O2")
+products = check(source / "vfp_products.x", "-O2", "-mabi=aapcs_vfp", "-ffp-contract=off")
+assert "vmla.f32" in products and "vmls.f64" in products and "vnmls.f32" in products
+assert "vmov" not in products.split("\nround_trip:\n")[1].split(".size")[0]
+assert "vmla." not in check(source / "vfp_products.x", "-O2", "-fno-machine-combine")
 
 # Borrow across a signed comparison, shift into N, and share a
 # modified immediate between far fields. T32 STRD can name r1, r0.

@@ -58,6 +58,14 @@ global i16 signed_half = -1234;
 global i8 signed_byte = -71;
 global u16 halves[2] = {0x8777, 0x4321};
 global volatile u32 input = 0x12345678u32;
+[[noinline]] global u64 carry(u64 x) { return x + 1; }
+
+[[noinline]] global void low_parts(u8 *a, u16 *b, u32 x, u32 y) {
+    a[0] = (u8)(x + y);
+    a[1] = (u8)(x >> 8);
+    *b = (u16)(x - y);
+}
+
 global i32 test_main() {
     u32 x = input;
     if (scaled(x, 4) != 0x12345698 || reverse(x, 3) != 0x01234564) return 1;
@@ -77,5 +85,10 @@ global i32 test_main() {
     if (rotate_left(x, 0) != x || rotate_left(x, 32) != x) return 15;
     if (rotate_left(x, 31) != 0x091a2b3c || rotate_left(x, 33) != 0x2468acf0) return 16;
     if (half_load(&signed_half) != -1234 || byte_load(&signed_byte) != -71) return 17;
+    u8 bytes[2];
+    u16 part;
+    low_parts(bytes, &part, x, 0x101);
+    if (bytes[0] != 0x79 || bytes[1] != 0x56 || part != 0x5577) return 18;
+    if (carry(0xffffffffu64) != 0x100000000u64) return 19;
     return different(x, x) != 2 || different(x, 0) != 17;
 }

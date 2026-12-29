@@ -141,17 +141,17 @@ class Operands {
         return false;
     }
 
-    // Scalar VMLA and VMLS round the product before adding, including
-    // on VFPv4. Only the fused VFMA family needs contraction permission.
-    bool accumulate(Instruction& i) const {
+    // VMLA and VMLS round the product before accumulating it, even
+    // on VFPv4. VNMLS subtracts the accumulator from the product.
+    bool accumulate(Instruction& i, bool speed) const {
         if (i.opcode != Op::Vadd && i.opcode != Op::Vsub) return false;
         for (unsigned n : {1U, 0U}) {
-            if (!n && i.opcode == Op::Vsub) break;
+            if (!speed && !n && i.opcode == Op::Vsub) break;
             const auto x = i.uses[n];
             const auto* mul = source(x);
             if (!mul || mul->opcode != Op::Vmul || uses[x.id] != 1) continue;
             const auto acc = i.uses[1 - n];
-            i.opcode = i.opcode == Op::Vadd ? Op::Vmla : Op::Vmls;
+            i.opcode = i.opcode == Op::Vadd ? Op::Vmla : n ? Op::Vmls : Op::Vnmls;
             i.uses = {acc, mul->uses[0], mul->uses[1]};
             i.operands = {register_operand(acc), mul->operands[0], mul->operands[1]};
             i.ties = {{0, 0}};
@@ -159,6 +159,21 @@ class Operands {
         }
         return false;
     }
+
+    // Byte and halfword stores discard the high bits themselves. A
+    // rotated extension also selects a lane and must be retained.
+    bool narrow_store(Instruction& i) const {
+        if (i.opcode != Op::Strb && i.opcode != Op::Strh) return false;
+        const auto* src = source(i.uses[0]);
+        if (!src || uses[i.uses[0].id] != 1 || src->operands.size() != 1 ||
+            src->uses.size() != 1 || !virt(src->uses[0])) return false;
+        if (src->opcode != Op::Uxth && src->opcode != Op::Sxth &&
+            (i.opcode != Op::Strb || (src->opcode != Op::Uxtb && src->opcode != Op::Sxtb))) return false;
+        i.uses[0] = src->uses[0];
+        i.operands[0] = register_operand(i.uses[0]);
+        return true;
+    }
+
     bool equality(Instruction& i) const {
         const bool zero = (i.opcode == Op::Cmp && immediate(i) == 0) ||
                           (i.opcode == Op::Tst && i.uses[0] == i.uses[1]);
@@ -233,7 +248,7 @@ public:
         for (const auto& b : f.blocks) for (const auto& i : b.instructions)
             for (auto r : i.uses) if (virt(r)) ++uses[r.id];
     }
-    bool run(machine::Block& b, bool compact) {
+    bool run(machine::Block& b, bool speed, bool products) {
         bool changed = false;
         // Match both masks before changing either to an extraction.
         for (auto& i : b.instructions) {
@@ -242,7 +257,8 @@ public:
         }
         for (auto& i : b.instructions) {
             if (i.kind != machine::InstructionKind::Target) continue;
-            if ((compact && accumulate(i)) || extract(i) || add_extended(i) || data(i)) changed = true;
+            if ((products && accumulate(i, speed)) || (speed && narrow_store(i)) ||
+                extract(i) || add_extended(i) || data(i)) changed = true;
         }
         if (b.instructions.size() >= 2 && b.instructions.back().kind == machine::InstructionKind::ConditionalBranch &&
             std::get<machine::ImmediateOperand>(b.instructions.back().operands[0]).value <= Ne)
@@ -432,10 +448,10 @@ void narrow_words(machine::Function& f) {
     }
 }
 
-bool fold_operands(machine::Function& f, const Subtarget& cpu, bool compact) {
+bool fold_operands(machine::Function& f, const Subtarget& cpu, bool speed, bool products) {
     Operands forms(f, cpu);
     bool changed = false;
-    for (auto& block : f.blocks) changed |= forms.run(block, compact);
+    for (auto& block : f.blocks) changed |= forms.run(block, speed, products);
     return changed;
 }
 

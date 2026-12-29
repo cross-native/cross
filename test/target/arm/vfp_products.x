@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Cross contributors
+
+struct Pair { f32 x; f32 y; };
+struct Transform { struct Pair a; struct Pair b; };
+
+[[noinline]] global f32 dot(struct Transform t, f32 bias) {
+    return bias + t.a.x * t.b.x + t.a.y * t.b.y;
+}
+
+[[noinline]] global f64 difference(f64 x, f64 y, f64 z) {
+    return x - y * z;
+}
+
+[[noinline]] global f32 reverse(f32 x, f32 y, f32 z) {
+    return y * z - x;
+}
+
+// The accumulator still has a use after both products.
+[[noinline]] global f32 live(f32 x, f32 y, f32 z) {
+    return (x + y * z) * (x - y * y) + x;
+}
+
+union Bits { f32 x; u32 i; };
+
+[[noinline]] global f32 round_trip(f32 x) {
+    union Bits from;
+    union Bits to;
+    from.x = x;
+    to.i = from.i;
+    return to.x;
+}
+
+global i32 test_main() {
+    struct Transform t = {{3.0f32, 4.0f32}, {-5.0f32, 2.0f32}};
+    if (dot(t, 4.0f32) != -3.0f32) return 1;
+    if (difference(2.0, 5.0, 3.0) != -13.0) return 2;
+    if (reverse(2.0f32, 5.0f32, 3.0f32) != 13.0f32) return 3;
+    if (live(2.0f32, 3.0f32, 4.0f32) != -96.0f32) return 4;
+    // The product rounds to one before the subtraction.
+    if (difference(1.0, 0x1.0000000000001p0, 0x1.ffffffffffffep-1) != 0.0) return 5;
+    if (reverse(1.0f32, 0x1.000002p0f32, 0x1.fffffcp-1f32) != 0.0f32) return 6;
+    if (round_trip(-3.5f32) != -3.5f32) return 7;
+    return 0;
+}

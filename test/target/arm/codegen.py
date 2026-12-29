@@ -93,6 +93,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             for name, load, extend in (("half_load", "ldrsh", "sxth"), ("byte_load", "ldrsb", "sxtb")):
                 assert "\t" + load + " " in body_of(name) and extend not in body_of(name)
             assert "\tcmn " in body_of("negative") and "\tteq " in body_of("different")
+            if level == "-O2" and target == "armv7":
+                assert "adc " in body_of("carry") and "mov " not in body_of("carry")
+                assert "uxth " not in body_of("low_parts")
             # Both selects and the returned bit can use one comparison.
             ranked = body_of("ranked")
             assert ranked.count("\tcmp ") == 1 and "\ttst " not in ranked
@@ -183,6 +186,12 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             if level == "-O2":
                 check(target, cpu, source / "vfp_constants.x", level)
                 assert "vldr d" in (work / "plain.s").read_text()
+                check(target, cpu, source / "vfp_products.x", level, ("-mabi=aapcs_vfp", "-ffp-contract=off"))
+                text = (work / "plain.s").read_text()
+                assert "vmla.f32" in text and "vmls.f64" in text and "vnmls.f32" in text
+                assert "vmov" not in text.split("\nround_trip:\n")[1].split(".size")[0]
+                check(target, cpu, source / "vfp_products.x", level, ("-ffp-exception-behavior=strict",))
+                assert "vmla." not in (work / "plain.s").read_text()
             check(target, cpu, source / "machine.x", level)
         else:
             check(target, cpu, fp, level)

@@ -171,7 +171,8 @@ def main():
         cases.append("middle/index_sums.x")
     cases.extend({
         "arm": ["target/arm/thumb.x", "target/arm/dispatch.x", "target/arm/predication.x",
-                "target/arm/countdown.x", "target/arm/streams.x", "target/arm/machine.x", "target/arm/operands.x"],
+                "target/arm/vfp_products.x", "target/arm/countdown.x", "target/arm/streams.x",
+                "target/arm/machine.x", "target/arm/operands.x"],
         "mips": ["backend/native/shrink_wrap/mips.x", "middle/loop_shapes.x", "middle/narrow_shifts.x",
                  "target/mips/crossjumping.x"],
         "aarch64": ["target/aarch64/codegen/vla.x", "target/aarch64/codegen/tail_frames.x", "target/mips/crossjumping.x",

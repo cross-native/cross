@@ -359,7 +359,7 @@ private:
         case Op::Npadal: case Op::Nspadal:
             line(text + std::to_string(immediate_at(i, 2)) + " " + name(i.defs[0]) + "," + arg(1));
             return;
-        case Op::Vmla: case Op::Vmls:
+        case Op::Vmla: case Op::Vmls: case Op::Vnmls:
             text += ".f" + std::to_string(i.defs[0].mode.bits);
             [[fallthrough]];
         case Op::Nsmlal: case Op::Numlal:

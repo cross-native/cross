@@ -488,9 +488,9 @@ bool narrow_comparisons(machine::Function& f, Encoding state) {
     return changed;
 }
 
-// Thumb-1 extends with two shifts before v6. Track the original word
-// through copies and PHIs as well as the explicit v6 extensions.
-bool narrow_thumb_words(machine::Function& f) {
+// Track the original word through copies and PHIs. Look at extensions
+// before operand folding can turn one into a rotated lane extraction.
+bool redundant_extensions(machine::Function& f) {
     using native::KnownBits;
     const auto amount = [](const machine::Instruction& i) -> unsigned {
         if (i.uses.size() == 1 && i.operands.size() == 2)
@@ -546,6 +546,32 @@ bool narrow_thumb_words(machine::Function& f) {
         i.uses[0] = from;
         native::replace_with_copy(i);
         changed = true;
+    }
+    return changed;
+}
+
+// Scalarized record pieces can take a round trip through the core
+// bank. VMOV transfers the bits unchanged, even for signaling NaNs.
+// Bypass the intermediate word before matching floating products.
+bool bypass_bank_moves(machine::Function& f) {
+    const auto word = [](auto r) { return r.kind == machine::RegisterKind::Virtual && r.mode.bits == 32; };
+    const auto move = [&](const auto& i) {
+        return i.opcode == Op::Vmov && i.defs.size() == 1 && i.uses.size() == 1 &&
+               word(i.defs[0]) && word(i.uses[0]);
+    };
+    std::vector<const machine::Instruction*> moves(f.virtual_registers.size());
+    bool changed = false;
+    for (auto& block : f.blocks) {
+        for (auto& i : block.instructions) {
+            if (!move(i)) continue;
+            if (const auto* prev = moves[i.uses[0].id]) {
+                i.uses[0] = prev->uses[0];
+                native::replace_with_copy(i);
+                changed = true;
+            } else moves[i.defs[0].id] = &i;
+        }
+        for (const auto& i : block.instructions)
+            if (move(i)) moves[i.defs[0].id] = nullptr;
     }
     return changed;
 }
@@ -807,14 +833,20 @@ void optimize(native::FunctionLowering& lowering) {
     });
     manager.add(passes[4], [&](auto& f) {
         if (!options.machine_combine || !options.register_allocation || lowering.entity.naked) return false;
-        bool changed = !lowering.subtarget.has_feature("v5t") && fold_words(f, state);
-        changed |= narrow_comparisons(f, state);
-        // Prove the width before folding shifts into their readers.
-        if ((state.t16 || compact) && options.cprop_registers && narrow_thumb_words(f)) {
+        const bool speed = options.optimize_for == OptimizationGoal::Speed;
+        bool changed = (speed || !lowering.subtarget.has_feature("v5t")) && fold_words(f, state);
+        if (options.cprop_registers && (state.t16 || speed || compact) && redundant_extensions(f)) {
             (void)native::propagate_word_copies(f, Op::Phi);
             changed = true;
         }
-        if (!state.t16) changed |= fold_operands(f, lowering.subtarget, compact);
+        changed |= narrow_comparisons(f, state);
+        const bool products = speed && state.vfp(lowering.subtarget) &&
+                              options.floating_environment == floating::Environment{};
+        if (products && options.cprop_registers && bypass_bank_moves(f)) {
+            (void)native::propagate_word_copies(f, Op::Phi);
+            changed = true;
+        }
+        if (!state.t16) changed |= fold_operands(f, lowering.subtarget, speed, products || compact);
         if (options.cprop_registers && lowering.subtarget.has_feature("neon") && folded_extensions(f)) {
             (void)native::propagate_word_copies(f, Op::Phi);
             changed = true;
@@ -1223,7 +1255,7 @@ private:
         if (state.t16 && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
             schedule_thumb1(f, lowering.file);
         if (state.t16) constrain_thumb1(f, policy);
-        else if (lowering.subtarget.has_feature("neon"))
+        else if (speed || lowering.subtarget.has_feature("neon"))
             policy.destructive = [](const auto& i) {
                 return std::vector<machine::OperandTie>(i.ties.begin(), i.ties.end());
             };

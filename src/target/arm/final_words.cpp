@@ -696,7 +696,7 @@ private:
             [[fallthrough]];
         }
         case Op::Npadal: case Op::Nspadal:
-        case Op::Vmla: case Op::Vmls:
+        case Op::Vmla: case Op::Vmls: case Op::Vnmls:
         case Op::Ninsert: case Op::Nselect: case Op::Nmla: case Op::Nmls: case Op::Nfma: case Op::Nfmla:
             if (i.defs[0] != i.uses[0]) {
                 debug_anchor();
@@ -1289,7 +1289,8 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 options.optimize_for == OptimizationGoal::Speed, !encoding.t16 && cpu.has_feature("v5te"),
                 Encoding::single_only(cpu), compact);
     if (options.peephole2 && options.register_allocation && encoding.vfp(cpu) &&
-        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize))
+        (options.optimize_for == OptimizationGoal::Speed || options.optimize_for == OptimizationGoal::Size ||
+         options.optimize_for == OptimizationGoal::MinimumSize))
         floating_transfers(f, encoding);
     if (cpu.has_feature("vfpv3")) group_lanes(f, cpu.has_feature("neon"));
     words.run();
