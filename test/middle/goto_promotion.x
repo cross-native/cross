@@ -295,6 +295,30 @@ slow:
     return mix(which, value);
 }
 
+// One jump reads its target from the constant table, the other from a
+// variable. Both can share one dispatch.
+[[noinline]] global u32 chosen(const u8 *p, u32 a, u32 b) {
+    static const label table[4] = { chosen::done, chosen::add, chosen::blend, chosen::step };
+    label next;
+    goto table[*p++];
+done:
+    return a + b;
+add:
+    a += b;
+    goto shared;
+blend:
+    a ^= b + 2u32;
+    goto shared;
+step:
+    b += 3u32;
+    next = table[b & 1u32];
+    goto indirect;
+shared:
+    next = table[*p++];
+indirect:
+    goto next;
+}
+
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -332,6 +356,7 @@ global u32 test_entry() {
     u64 updated = write_word(1, 37, 0x500000005u64);
     if (((u32)updated ^ (u32)(updated >> 32)) != 32u32) return 20u32;
     if (write_word(0, 7, 11) != 7u64 || visits != 1u32) return 21u32;
+    if (chosen(order, 5, 7) != 15u32) return 22u32;
     return 0u32;
 }
 

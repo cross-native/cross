@@ -70,7 +70,7 @@ canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hi
 [[nodiscard]] bool factor_zero_extended_bitwise_chains(
     ManagedFunction& function, const hir::Module& hir_module);
 // Collect local computed gotos before constructing scalar SSA.
-[[nodiscard]] bool join_indirect_branches(ManagedFunction& function, const hir::Module& module,
+[[nodiscard]] bool join_indirect_branches(ManagedFunction& function, hir::Module& module,
                                           const CompilerOptions& options);
 
 // Split a single successor edge and update the destination's phi inputs.

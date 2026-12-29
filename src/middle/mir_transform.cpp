@@ -2684,7 +2684,7 @@ static bool merge_dispatch_tails(ManagedFunction& f, const hir::Module& module,
 // The value of a local label names the instruction at the target, so the
 // indirect edges cannot run different phi copies. Join the dispatches while
 // locals still have cells. Promotion can then put copies on the direct edges.
-bool join_indirect_branches(ManagedFunction& function, const hir::Module& module,
+bool join_indirect_branches(ManagedFunction& function, hir::Module& module,
                             const CompilerOptions& options) {
     if (function.labels.empty() || module.function(function.source).naked ||
         std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
@@ -2717,6 +2717,27 @@ bool join_indirect_branches(ManagedFunction& function, const hir::Module& module
     if (!mixed && options.tree_tail_merge) {
         if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);
         if (merge_dispatch_tails(function, module, branches)) return true;
+    }
+
+    // A target read from a const table keeps the qualifier, one from a
+    // variable has none. The join has one type.
+    const auto type_of = [&](BlockId id) { return function.values[function.blocks[id.value].terminator.value->value].type; };
+    if (std::ranges::any_of(branches, [&](auto id) { return type_of(id) != type_of(branches.front()); })) {
+        for (const auto id : branches) {
+            const auto plain = module.unqualified(type_of(id));
+            if (type_of(id) == plain) continue;
+            auto& block = function.blocks[id.value];
+            ManagedValue cast;
+            cast.id = {static_cast<std::uint32_t>(function.values.size())};
+            cast.kind = ValueKind::Cast;
+            cast.cast = CastOperation::Reinterpret;
+            cast.type = plain;
+            cast.location = block.terminator.location;
+            cast.operands = {*block.terminator.value};
+            block.values.push_back(cast.id);
+            block.terminator.value = cast.id;
+            function.values.push_back(std::move(cast));
+        }
     }
 
     ManagedBlock join;

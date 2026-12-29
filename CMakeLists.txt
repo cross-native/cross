@@ -7155,6 +7155,8 @@ if(BUILD_TESTING)
         LABELS check.compile backend.native middle feature.labels feature.optimization opt.O0 opt.O2
         MIPS_LABELS profile.o32 isa.vr4300 endian.big
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/goto_promotion.x)
+    set_property(TEST cross_goto_promotion_codegen_x86_64 cross_goto_promotion_codegen_aarch64
+        cross_goto_promotion_codegen_mips PROPERTY ENVIRONMENT "CROSS_VERIFY_MIR=1")
     # Values in frame homes and the code around them: a scan of byte keys
     # at a record's constant offset, loops with calls that a goto skips,
     # and branches on comparisons' falsity, against an independent C
