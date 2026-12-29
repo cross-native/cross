@@ -187,7 +187,12 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             text = (work / "plain.s").read_text()
             if level == "-O2":
                 up = text.split("up:")[1].split(".size")[0]
-                assert "\tsubs " in up and up.count("\tcmp ") == 1
+                assert "\tsubs " in inner_loops(up)[-1] and "\tcmp " not in inner_loops(up)[-1], up
+                for name, op in (("reverse", "subs"), ("ones", "ands")):
+                    body = body_of(name)
+                    loop = inner_loops(body)[-1]
+                    assert "\t" + op + " " in loop and "\tcmp " not in loop and "\ttst " not in loop, loop
+                    assert "\tb " not in body, body
             mask = text.split("mask:")[1].split(".size")[0]
             assert "\tands " in mask and "\ttst " not in mask
             check(target, cpu, source / "bursts.x", level, ("-fno-unroll-loops",))

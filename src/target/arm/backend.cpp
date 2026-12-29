@@ -6,6 +6,7 @@
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/known_bits.hpp"
 #include "backend/native/register_allocation.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "backend/native/word_offsets.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/arm/machine.hpp"
@@ -246,9 +247,8 @@ bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& c
     const Encoding state(cpu);
     const auto minimum = cpu.latency(*find_instruction_cost(cpu.target(), "mul"));
     const auto maximum = cpu.schedule().empty() ? minimum : cpu.schedule()[2];
-    auto& code = block.instructions;
     const auto accumulate = cpu.latency(*find_instruction_cost(cpu.target(), "mla"));
-    std::vector<machine::Instruction> out;
+    auto& code = block.instructions;
     // Where a loop holds the factor, MLA takes over an addition that alone
     // reads the product.
     const auto added = [&](std::size_t j) {
@@ -260,6 +260,7 @@ bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& c
         if (depths.empty()) depths = native::loop_depths(f);
         return depths[block.id.value] > 0;
     };
+    std::vector<machine::Instruction> out;
     for (std::size_t j = 0; j < code.size(); ++j) {
         auto& i = code[j];
         if (i.opcode == Op::Mul && i.uses[0].kind == machine::RegisterKind::Virtual &&
@@ -381,8 +382,8 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
                 zero[i.defs[0].id] = !imm->value;
             }
     std::vector<const machine::Instruction*> low_products(f.virtual_registers.size());
-    for (auto& block : f.blocks) {
     std::vector<unsigned> depths;
+    for (auto& block : f.blocks) {
         std::map<std::pair<unsigned, unsigned>, machine::Instruction*> products;
         for (auto& i : block.instructions) {
             if (i.opcode != Op::Mul && i.opcode != Op::Umull && i.opcode != Op::Smull) continue;
@@ -707,21 +708,22 @@ constexpr native::MachinePassInfo passes[] = {
     {Pass::Constants, Stage::ControlFlow, "hoist-loop-constants"},
 };
 
-// The form of an operation that sets N and Z for its result.
-std::optional<Op> flag_setting(const machine::Instruction& i, Encoding encoding) {
-    const auto* imm = i.operands.size() == 2 ? std::get_if<machine::ImmediateOperand>(&i.operands[1]) : nullptr;
-    switch (opcode(i.opcode)) {
-    // ADDW and SUBW have no flag-setting form.
-    case Op::Add: return !imm || encoding.modified(static_cast<unsigned>(imm->value)) ? std::optional{Op::Adds} : std::nullopt;
-    case Op::Sub: return !imm || encoding.modified(static_cast<unsigned>(imm->value)) ? std::optional{Op::Subs} : std::nullopt;
-    case Op::Adc: return Op::Adcs;
-    case Op::Sbc: return Op::Sbcs;
-    case Op::And: return Op::Ands;
-    case Op::Orr: return Op::Orrs;
-    case Op::Eor: return Op::Eors;
-    case Op::Mov: return Op::Movs;
-    default: return std::nullopt;
-    }
+// Extract a field and test it. The shift that puts it on top serves a test
+// that is alone, a mask that is an immediate also other readers of a low byte.
+bool test_field(machine::Instruction& i, Encoding encoding, bool alone) {
+    const auto value = [&](std::size_t n) {
+        return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[n]).value);
+    };
+    const bool word = i.opcode == Op::Uxth, field = i.opcode == Op::Ubfx;
+    if ((!word && !field && i.opcode != Op::Uxtb) || i.uses.size() != 1 || i.operands.size() != (field ? 3U : 1U)) return false;
+    const auto first = field ? value(1) : 0, width = field ? value(2) : word ? 16 : 8;
+    const auto mask = (~0U >> (32 - width)) << first;
+    if (alone ? first && !encoding.modified(mask) : i.opcode != Op::Uxtb) return false;
+    const bool shift = alone && !first;
+    i.opcode = shift ? Op::Lsls : Op::Ands;
+    i.operands.resize(1);
+    i.operands.push_back(immediate_operand(shift ? 32 - width : mask));
+    return true;
 }
 
 // A comparison with zero reads the sign and zero of a word that the block
@@ -735,7 +737,12 @@ bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
         return i.kind == InstructionKind::Call || i.opcode == Op::Builtin || !i.clobbers.empty() ||
                std::ranges::find(i.defs, flags) != i.defs.end();
     };
+    std::vector<unsigned> uses(f.virtual_registers.size());
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions)
+        for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
     bool changed = false;
+    // Registers that a test alone reads now hold something else than the value.
+    std::vector<bool> shifted(f.virtual_registers.size());
     std::vector<machine::ImmediateOperand*> tests;
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -752,9 +759,12 @@ bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
                    !reads(code[n - 1]) && !writes(code[n - 1])) --n;
             if (!n) continue;
             auto& source = code[n - 1];
-            const auto form = source.defs.size() == 1 && source.defs.front() == input && source.clobbers.empty()
-                ? flag_setting(source, encoding) : std::nullopt;
-            if (!form) continue;
+            if (source.defs.size() != 1 || source.defs.front() != input || !source.clobbers.empty()) continue;
+            auto field = source;
+            const bool alone = uses[input.id] == test.uses.size();
+            const bool narrow = (alone || !compact) && test_field(field, encoding, alone);
+            const auto form = narrow ? std::nullopt : flag_setting(source, encoding);
+            if (!form && !narrow) continue;
             tests.clear();
             bool sign = false, known = true;
             for (auto j = k + 1; known && j < code.size(); ++j) {
@@ -773,15 +783,19 @@ bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
                 if (writes(reader)) break;
             }
             // Size goals test a masked field by a shift; see branch_flags.
-            if (!known || tests.empty() || (compact && !sign && source.opcode == Op::And)) continue;
+            if (!known || tests.empty() || (narrow && alone && sign) ||
+                (compact && !sign && source.opcode == Op::And)) continue;
             for (auto* cc : tests)
                 if (cc->value > Ne) cc->value = cc->value == Lt ? Mi : Pl;
-            source.opcode = *form;
+            if (narrow) source = std::move(field);
+            else source.opcode = *form;
+            shifted[input.id] = narrow && alone;
             source.defs.push_back(flags);
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(k--));
             changed = true;
         }
     }
+    native::discard_debug_values(f, shifted);
     return changed;
 }
 
@@ -795,6 +809,7 @@ bool branch_flags(machine::Function& f, Encoding encoding, bool compact) {
             for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
     }
     bool changed = false, folded_boolean = false;
+    std::vector<bool> shifted(f.virtual_registers.size());
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         if (code.size() < 3 || code.back().kind != InstructionKind::ConditionalBranch ||
@@ -866,6 +881,7 @@ bool branch_flags(machine::Function& f, Encoding encoding, bool compact) {
                 }
                 i.opcode = Op::Lsls;
                 i.operands[1] = immediate_operand(shift);
+                shifted[input.id] = true;
                 break;
             }
             case Op::Sub: i.opcode = Op::Subs; break;
@@ -881,6 +897,7 @@ bool branch_flags(machine::Function& f, Encoding encoding, bool compact) {
             break;
         }
     }
+    native::discard_debug_values(f, shifted);
     if (folded_boolean) (void)native::eliminate_dead_definitions(f, {}, true);
     return changed || folded_boolean;
 }
@@ -1503,6 +1520,10 @@ private:
             if (options.register_allocation && options.reorder_blocks) {
                 (void)native::thread_jumps(f);
                 (void)native::schedule_block_layout(f, options.optimize_for);
+                constexpr native::BranchTests tests{[](const machine::Instruction& i) {
+                    return i.opcode == Op::Cmp || i.opcode == Op::Tst || i.opcode == Op::Cmn || i.opcode == Op::Teq;
+                }, [](machine::Instruction& i) { std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 1; }};
+                native::improve_fallthroughs(f, options.optimize_for == OptimizationGoal::Speed, tests);
             }
             native::settle_resolved_locations(f);
             native::physicalize_registers(f);

@@ -471,9 +471,9 @@ private:
         }
         const bool rotate = (op >= Op::Uxtb && op <= Op::Sxth && i.operands.size() == 2) ||
                             ((op == Op::Uxtab || op == Op::Uxtah) && i.operands.size() == 3);
-        const bool unary = op == Op::Mov || op == Op::Mvn || op == Op::Movs;
+        const bool unary = op == Op::Mov || op == Op::Mvn || op == Op::Movs || op == Op::Mvns;
         const bool data = (op >= Op::Add && op <= Op::Bic) || (op >= Op::Cmn && op <= Op::CmpEq) ||
-                          op == Op::Adcs || op == Op::Sbcs;
+                          op == Op::Adcs || op == Op::Sbcs || op == Op::Bics;
         const bool shift = unary ? i.operands.size() == 3 : data && i.operands.size() == 4;
         const auto count = i.operands.size() - (rotate ? 1 : shift ? 2 : 0);
         for (std::size_t n = 0; n < count; ++n) {

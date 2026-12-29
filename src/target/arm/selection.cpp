@@ -1062,11 +1062,15 @@ private:
             return test;
         }
         const auto a = promoted(left, sign);
-        const auto n = constant_of(right);
-        if (n && encoding.modified(static_cast<unsigned>(*n)) && bits_of(right) == 32)
-            define(Op::Cmp, hard(apsr), {a}, {static_cast<unsigned>(*n)});
-        else if (!encoding.t16 && n && bits_of(right) == 32 && encoding.modified(-static_cast<unsigned>(*n)))
-            define(Op::Cmn, hard(apsr), {a}, {static_cast<std::uint64_t>(-static_cast<unsigned>(*n))});
+        std::optional<unsigned> n;
+        if (const auto literal = constant_of(right)) {
+            // The constant of a narrow comparison is extended like its input.
+            const auto unused = 32 - std::min(32U, bits_of(right));
+            const auto top = static_cast<unsigned>(*literal) << unused;
+            n = sign ? static_cast<unsigned>(static_cast<std::int32_t>(top) >> unused) : top >> unused;
+        }
+        if (n && encoding.modified(*n)) define(Op::Cmp, hard(apsr), {a}, {*n});
+        else if (!encoding.t16 && n && encoding.modified(-*n)) define(Op::Cmn, hard(apsr), {a}, {static_cast<std::uint64_t>(-*n)});
         else {
             const auto b = promoted(right, sign);
             define(Op::Cmp, hard(apsr), {a, b});

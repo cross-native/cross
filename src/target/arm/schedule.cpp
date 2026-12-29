@@ -86,6 +86,8 @@ struct Model {
         case Op::Sxth: case Op::Uxtab: case Op::Uxtah: case Op::Ubfx: case Op::Sbfx: case Op::AddLsl:
         case Op::Adds: case Op::Subs: case Op::Rsbs: case Op::Adc: case Op::Sbc: case Op::Rsc:
         case Op::Adcs: case Op::Sbcs: case Op::Tst: case Op::Cmn: case Op::Cmp: case Op::Teq:
+        case Op::Movs: case Op::Mvns: case Op::Ands: case Op::Orrs: case Op::Eors: case Op::Bics:
+        case Op::Lsls: case Op::Lsrs: case Op::Asrs: case Op::Rors:
             break;
         case Op::Mul: case Op::Mla: case Op::Mls: case Op::Smull: case Op::Umull:
         case Op::Umlal: case Op::Smlal: case Op::Umaal:

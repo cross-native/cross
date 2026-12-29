@@ -19,11 +19,69 @@
     return s + r;
 }
 
+struct link;
+struct link { struct link *next; u32 value; };
+
+// The copy of the next element tells whether there is one.
+[[noinline]] global struct link *reverse(struct link *list) {
+    struct link *last = 0;
+    while (list) {
+        struct link *next = list->next;
+        list->next = last;
+        last = list;
+        list = next;
+    }
+    return last;
+}
+
+[[noinline]] global u32 ones(u32 x) {
+    u32 n = 0;
+    while (x) { x = x & (x - 1); ++n; }
+    return n;
+}
+
+// Neither exit of this loop needs a comparison of its own.
+[[noinline]] global i32 trailing(const i32 *t, i32 n) {
+    while (n && !t[n - 1]) n--;
+    return n;
+}
+
+// The difference can wrap, so that its flags tell another order.
+[[noinline]] global i32 above(i32 x, i32 y, i32 *result) {
+    i32 d = (i32)((u32)x - (u32)y);
+    *result = d;
+    return d > 0 ? 5 : 9;
+}
+
+// The carry of the addition is not that of a comparison with zero.
+[[noinline]] global i32 higher(u32 x, u32 y, u32 *result) {
+    u32 s = x + y;
+    *result = s;
+    return s > 0 ? 5 : 9;
+}
+
 global volatile u32 initial = 7;
 
 global i32 test_main() {
     if (up(initial, 0) != 7 || up(initial, 4) != (7 ^ (7 << 12))) return 1;
     if (mask(8, initial) != 31 || mask(initial, 5) != 7) return 2;
     if (carry(initial, 7, 0xffffffffu64, 3) != 0x300000006u64) return 3;
-    return carry(initial, 1, 4, 1) != 11;
+    if (carry(initial, 1, 4, 1) != 11) return 4;
+    struct link links[3];
+    for (u32 i = 0; i < 3; ++i) { links[i].next = i < 2 ? &links[i + 1] : 0; links[i].value = i + initial; }
+    struct link *first = reverse(links);
+    if (first->value != 9 || first->next->value != 8 || first->next->next->value != 7 || links[0].next) return 5;
+    if (reverse(0)) return 6;
+    if (ones(0) != 0 || ones(initial) != 3 || ones(0u32 - initial) != 30) return 7;
+    i32 table[4] = {3, 0, (i32)initial, 0};
+    if (trailing(table, 4) != 3 || trailing(table, 2) != 1 || trailing(table, 0) != 0) return 8;
+    table[0] = 0;
+    if (trailing(table, 2) != 0) return 9;
+    i32 low;
+    u32 sum;
+    if (above(-0x7fffffff - 1, (i32)initial, &low) != 5 || low != 0x7ffffff9) return 10;
+    if (above(4, (i32)initial, &low) != 9 || above(7, (i32)initial, &low) != 9 || above(8, (i32)initial, &low) != 5) return 11;
+    if (higher(0u32 - initial, initial, &sum) != 9 || sum != 0) return 12;
+    if (higher(0u32 - 1, initial, &sum) != 5 || sum != 6 || higher(1, initial, &sum) != 5) return 13;
+    return 0;
 }

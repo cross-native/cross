@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <ranges>
 
 namespace cross::arm {
 namespace {
@@ -1140,6 +1141,143 @@ void pair_floating_words(machine::Function& f) {
     }
 }
 
+// A jump to a block that only compares and branches takes a copy where it
+// stands in front of one of the destinations, as on the way into a loop.
+// Predication has chosen its arms by now, and needs their jumps.
+void copy_tests(machine::Function& f) {
+    const auto words = [](const machine::Block& block) {
+        return std::views::filter(block.instructions, [](const auto& i) { return facts().emits_word(i); });
+    };
+    for (std::size_t n = 0; n + 1 < f.layout.size(); ++n) {
+        auto& from = f.blocks[f.layout[n].value];
+        if (from.instructions.empty() || from.instructions.back().kind != machine::InstructionKind::Branch ||
+            from.instructions.back().opcode != Op::B) continue;
+        const auto id = std::get<machine::BlockOperand>(from.instructions.back().operands[0]).target;
+        auto& tested = f.blocks[id.value];
+        std::vector<Instruction> test;
+        for (const auto& i : words(tested)) if (test.size() < 3) test.push_back(i);
+        if (id == from.id || tested.cold != from.cold || test.empty() || test.size() > 2 || test.back().opcode != Op::Bcc ||
+            (test.size() == 2 && (predicate_condition(test[0]) || test[0].patch ||
+                (test[0].opcode != Op::Cmp && test[0].opcode != Op::Tst && test[0].opcode != Op::Cmn && test[0].opcode != Op::Teq))) ||
+            (test.size() == 1 && !mentions(from.instructions.back().uses, hard(apsr)))) continue;
+        auto& branch = test.back();
+        const auto next = f.layout[n + 1];
+        auto targets = tested.successors;
+        if (targets.size() != 2 || targets[0] == targets[1] || (next != targets[0] && next != targets[1])) continue;
+        if (next == targets[0]) {
+            std::get<machine::ImmediateOperand>(branch.operands[0]).value ^= 1;
+            std::swap(branch.operands[1], branch.operands[2]);
+            std::swap(targets[0], targets[1]);
+        }
+        from.instructions.pop_back();
+        std::ranges::move(test, std::back_inserter(from.instructions));
+        from.successors = std::move(targets);
+        from.prediction = tested.prediction;
+        std::erase(tested.predecessors, from.id);
+        for (const auto successor : from.successors) f.blocks[successor.value].predecessors.push_back(from.id);
+    }
+}
+
+// Copies from other blocks and the block layout can put a test for zero beside
+// the operation that formed its value. SUBS with zero sets every flag as the
+// comparison does; the other operations tell only zero apart.
+class ZeroTests {
+public:
+    ZeroTests(machine::Function& f, Encoding encoding) : f_(f), encoding_(encoding) {}
+
+    void run() {
+        for (auto& block : f_.blocks) move_to_predecessors(block);
+        for (auto& block : f_.blocks) {
+            auto& code = block.instructions;
+            for (std::size_t k = 1; k < code.size(); ++k) {
+                if (!zero_test(code[k])) continue;
+                const auto n = source(code, k, code[k].uses.front());
+                if (!n || (!copy(code[*n]) && !reads_zero(code, k + 1))) continue;
+                auto& i = code[*n];
+                if (copy(i)) {
+                    i.opcode = Op::Subs;
+                    i.operands.push_back(imm(0));
+                } else i.opcode = *flag_setting(i, encoding_);
+                i.defs.push_back(flags);
+                code.erase(code.begin() + static_cast<std::ptrdiff_t>(k--));
+            }
+        }
+    }
+
+private:
+    machine::Function& f_;
+    const Encoding encoding_;
+    const Register flags = hard(apsr);
+
+    static bool copy(const Instruction& i) {
+        return i.opcode == Op::Mov && i.operands.size() == 1 && i.uses.size() == 1;
+    }
+    static bool zero_test(const Instruction& i) {
+        if (i.kind != machine::InstructionKind::Target || i.patch || predicate_condition(i) || i.operands.size() != 2) return false;
+        if (i.opcode == Op::Tst) return i.uses.size() == 2 && i.uses[0] == i.uses[1];
+        const auto* zero = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
+        return i.opcode == Op::Cmp && i.uses.size() == 1 && zero && !zero->value;
+    }
+    bool neutral(const Instruction& i) const {
+        return i.kind == machine::InstructionKind::Target && i.clobbers.empty() &&
+               (i.opcode.empty() || i.opcode == Op::DebugAnchor || i.opcode == Op::Literal || i.opcode == Op::Vliteral ||
+                opcode(i.opcode) >= Op::Mov) && !mentions(i.uses, flags) && !mentions(i.defs, flags);
+    }
+    // The operation that forms `input` and whose flags would stand at `end`.
+    std::optional<std::size_t> source(const std::vector<Instruction>& code, std::size_t end, Register input) const {
+        while (end && neutral(code[end - 1]) && !mentions(code[end - 1].defs, input)) --end;
+        if (!end) return {};
+        const auto& i = code[end - 1];
+        if (!neutral(i) || !straight_line(i) || i.defs.size() != 1 || i.defs[0] != input ||
+            (!copy(i) && !flag_setting(i, encoding_))) return {};
+        return end - 1;
+    }
+    bool reads_zero(const std::vector<Instruction>& code, std::size_t n) const {
+        for (; n < code.size(); ++n) {
+            const auto& i = code[n];
+            if (mentions(i.uses, flags)) {
+                if (i.kind == machine::InstructionKind::Branch)
+                    return reads_zero(f_.blocks[std::get<machine::BlockOperand>(i.operands[0]).target.value].instructions, 0);
+                // A branch that predication replaced still states its condition.
+                const auto cc = i.opcode == Op::Bcc || i.kind == machine::InstructionKind::ConditionalBranch
+                    ? std::optional{static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[0]).value)}
+                    : predicate_condition(i);
+                if (!cc || *cc > Ne) return false;
+            }
+            if (mentions(i.defs, flags) && !predicate_condition(i)) break;
+        }
+        return true;
+    }
+    // A loop's test stands behind its body. Where all but one of the ways to
+    // a test have its flags for free, each brings its own.
+    void move_to_predecessors(machine::Block& block) {
+        auto& code = block.instructions;
+        std::size_t k = 0;
+        while (k < code.size() && neutral(code[k])) ++k;
+        if (block.id == f_.entry || block.predecessors.empty() || k + 1 >= code.size() || !zero_test(code[k]) ||
+            std::ranges::any_of(f_.labels, [&](const auto& label) { return label.block == block.id; })) return;
+        const auto input = code[k].uses.front();
+        if (std::ranges::any_of(std::span(code).first(k), [&](const auto& i) { return mentions(i.defs, input); })) return;
+        const bool zero = reads_zero(code, k + 1);
+        unsigned others = 0;
+        for (const auto id : block.predecessors) {
+            const auto& from = f_.blocks[id.value];
+            if (id == block.id || from.cold != block.cold || from.instructions.empty() ||
+                from.instructions.back().kind != machine::InstructionKind::Branch) return;
+            const auto n = source(from.instructions, from.instructions.size() - 1, input);
+            others += !n || (!zero && !copy(from.instructions[*n]));
+        }
+        if (others > (block.predecessors.size() > 1)) return;
+        const auto test = code[k];
+        code.erase(code.begin() + static_cast<std::ptrdiff_t>(k));
+        for (const auto id : block.predecessors) {
+            auto& from = f_.blocks[id.value].instructions;
+            from.back().uses.push_back(flags);
+            from.insert(from.end() - 1, test);
+        }
+    }
+};
+
 // Independent jump sites let the predictor distinguish the handlers.
 // Count final words, leaving literals and predicated sequences in place.
 void duplicate_dispatch(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
@@ -1402,6 +1540,10 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     }
     duplicate_dispatch(f, cpu, options);
     predicate_arms(f, cpu, options);
+    if (options.reorder_blocks && options.register_allocation && !naked && options.optimize_for == OptimizationGoal::Speed)
+        copy_tests(f);
+    if (options.peephole2 && options.compare_branch_fusion && options.register_allocation && !naked)
+        ZeroTests(f, encoding).run();
     if (!naked && options.optimize_for == OptimizationGoal::Speed && options.schedule_insns2 && options.register_allocation)
         schedule_words(f, cpu);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);

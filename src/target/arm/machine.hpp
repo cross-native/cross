@@ -54,6 +54,8 @@ void thumb1_words(machine::Function&, unsigned& label, const Subtarget&, const C
 unsigned thumb1_max_bytes(const machine::Instruction&, bool pic);
 void thumb1_branches(machine::Function&, unsigned scratch, bool pic);
 void verify_thumb1(const machine::Function&, Diagnostics&);
+// The form of an operation that sets N and Z for its result.
+std::optional<Op> flag_setting(const machine::Instruction&, Encoding);
 void prefer_narrow(native::AllocationPolicy&, const machine::Function&, OptimizationGoal);
 void narrow_words(machine::Function&);
 bool fold_operands(machine::Function&, const Subtarget&, bool speed, bool products);

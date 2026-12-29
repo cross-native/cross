@@ -374,6 +374,29 @@ void shorten(Instruction& i, bool live) {
 
 } // namespace
 
+std::optional<Op> flag_setting(const Instruction& i, Encoding encoding) {
+    const auto imm = i.operands.size() == 2 ? immediate(i) : std::nullopt;
+    switch (opcode(i.opcode)) {
+    // ADDW and SUBW have no flag-setting form.
+    case Op::Add: return !imm || encoding.modified(*imm) ? std::optional{Op::Adds} : std::nullopt;
+    case Op::Sub: return !imm || encoding.modified(*imm) ? std::optional{Op::Subs} : std::nullopt;
+    case Op::Rsb: return Op::Rsbs;
+    case Op::Adc: return Op::Adcs;
+    case Op::Sbc: return Op::Sbcs;
+    case Op::And: return Op::Ands;
+    case Op::Orr: return Op::Orrs;
+    case Op::Eor: return Op::Eors;
+    case Op::Bic: return Op::Bics;
+    case Op::Mov: return Op::Movs;
+    case Op::Mvn: return Op::Mvns;
+    case Op::Lsl: return Op::Lsls;
+    case Op::Lsr: return Op::Lsrs;
+    case Op::Asr: return Op::Asrs;
+    case Op::Ror: return Op::Rors;
+    default: return std::nullopt;
+    }
+}
+
 void prefer_narrow(native::AllocationPolicy& policy, const machine::Function& f, OptimizationGoal goal) {
     std::vector<unsigned> bytes(f.virtual_registers.size());
     const bool compact = goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize;
