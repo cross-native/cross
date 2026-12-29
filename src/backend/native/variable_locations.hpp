@@ -31,7 +31,8 @@ public:
     void begin_block(const mir::ManagedBlock& block, machine::Block& target);
     // The instructions from `first` on hold what the variables hold before
     // the MIR value or terminator they were selected for.
-    void mark(std::vector<machine::Instruction>& instructions, std::size_t first);
+    void mark(std::vector<machine::Instruction>& instructions, std::size_t first,
+              std::optional<mir::ValueId> value = {});
     // The instructions of MIR value `value` are selected and marked.
     void after_value(mir::ValueId value);
     // Gives the states the machine registers of their MIR values, or their

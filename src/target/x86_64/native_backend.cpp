@@ -13367,7 +13367,7 @@ private:
             bool rejected_tail = false;
             const auto selected = [&] {
                 if (!debug_selection_) return;
-                debug_selection_->mark(target.instructions, first);
+                debug_selection_->mark(target.instructions, first, previous);
                 if (previous) debug_selection_->after_value(*previous);
                 first = target.instructions.size();
             };

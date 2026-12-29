@@ -174,8 +174,19 @@ void DebugBindingSelection::after_value(mir::ValueId value) {
 }
 
 void DebugBindingSelection::mark(std::vector<machine::Instruction>& instructions,
-                                 std::size_t first) {
+                                 std::size_t first, std::optional<mir::ValueId> value) {
     if (!active_ || first >= instructions.size()) return;
+    // A constant can move behind the assignment that first named it. A stop
+    // on the line of that assignment would then show it done.
+    if (value && source_.values[value->value].kind == mir::ValueKind::ConstantInteger) {
+        const Held constant{Held::Kind::Value, *value};
+        const auto& entry = entries_[block_.value];
+        for (std::size_t variable = 0; variable < current_.size(); ++variable) {
+            if (current_[variable] != constant || entry[variable] == constant) continue;
+            for (auto index = first; index < instructions.size(); ++index) instructions[index].location = {};
+            break;
+        }
+    }
     if (states_.empty() || states_.back() != current_ || origins_.back() != block_) {
         states_.push_back(current_);
         origins_.push_back(block_);

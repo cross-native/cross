@@ -106,3 +106,23 @@
         kept = outside(half) + kept;
     return half ^ kept;
 }
+
+// The condition is known only late. The constant of the arm then moves to
+// the product in front of the loop.
+[[noinline]] global u32 decided(in u32 a, in u32 b, in u32 c) {
+    u64 key = (u64)a << 32 | (u64)(b ^ 0x9e3779b9u32);
+    u64 seed = (u64)c << 29 ^ (u64)b ^ 0x0123456789abcdefu64;
+    u64 first = seed + 0x3ffffu64 != 0u64 || seed == 0x1fu64 ? 0xf49ce5c3ca13dd7bu64 : 0xf49ce5c3ca13dd7cu64;
+    u64 settled = seed;
+    if (seed + first + 0x573aa38d256dfafcu64 != 0u64) { settled = $::rotr(first, 63u32); } else { settled = settled ^ (u64)(i64)(i32)c; }
+    u64 sum = (u64)$::ctz((u64)a) >> 14;
+    u32 n = b & 7u32;
+    while (n != 0u32) { sum = 127u64 + settled * key * (u64)((i64)seed % (i64)((u64)(i64)(i32)n & 0xfffffffffffffffeu64 | 2u64)); n = n - 1u32; }
+    u64 last = (u64)((sum >> 34 & 0x1ffffffffffffffu64) + (u64)((i64)settled / (i64)(key & 0xfffffffffffffffeu64 | 2u64)) == 0u64);
+    if ((sum != 0xffffffffffffffu64 ? first : key) + (u64)((i64)first % (i64)(seed & 0xfffffffffffffffeu64 | 2u64)) != 0u64) {
+        last = (u64)(u16)$::rotr((u64)c, (u32)$::bswap((u16)c));
+    } else {
+        last = last ^ (0u64 - settled < (u64)(i64)(i32)c ? 0xffffffffff800002u64 : 0xffffffffff800001u64) ^ (u64)(i64)(i32)c << 2 >> 31;
+    }
+    return (u32)(first ^ first >> 32) ^ (u32)(settled ^ settled >> 32) ^ (u32)(sum ^ sum >> 32) ^ (u32)(last ^ last >> 32);
+}

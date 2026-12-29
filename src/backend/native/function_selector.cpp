@@ -2306,7 +2306,7 @@ void FunctionSelector::lower_block(const mir::ManagedBlock& block) {
     std::optional<mir::ValueId> previous;
     const auto selected = [&] {
         if (!debug_selection_) return;
-        debug_selection_->mark(block_->instructions, marked);
+        debug_selection_->mark(block_->instructions, marked, previous);
         if (previous) debug_selection_->after_value(*previous);
         marked = block_->instructions.size();
     };

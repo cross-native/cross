@@ -61,6 +61,15 @@ for name in ("joined", "derived"):
 # Use a target with 64-bit registers for the wide expression.
 wide = compile_case("vr4300")[1] if arch == "mips" else info
 assert "DW_AT_location" not in variable(wide, "combined"), variable(wide, "combined")
+if arch == "mips":
+    # A stop on the line of an assignment comes before it, also where the
+    # constant that it assigns has moved to its first use.
+    number = 1 + source.read_text().split("settled = $::rotr")[0].count("\n")
+    lines = subprocess.check_output([dump, "--debug-line", source.stem + "-vr4300-O2.o"], text=True)
+    settled = variable(wide, "settled")
+    assert "DW_OP_constu 0xe939cb879427baf7" in settled, settled
+    for row in re.findall(rf"(?m)^(0x\w+)\s+{number}\s.*is_stmt", lines):
+        assert not any("DW_OP_constu" in expr for expr in at(settled, int(row, 16))), settled
 
 total = variable(info, "total")
 if arch == "mips":
