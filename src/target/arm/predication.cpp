@@ -39,10 +39,22 @@ Instruction* zero_test(std::vector<Instruction>& code, std::size_t n) {
     return &test;
 }
 
-bool plain(Op op) {
-    return (op >= Op::Mov && op <= Op::Bfi) || op == Op::AddLsl || op == Op::Literal ||
-           (op >= Op::Ldr && op <= Op::Strh) || op == Op::Ldm || op == Op::Stm ||
-           op == Op::Ldrd || op == Op::Strd;
+// The words an operation counts for under a condition, none if it has no
+// conditional form. A floating result takes longer, and the operation that
+// writes the same register on the other path waits for it.
+unsigned weight(const Instruction& i) {
+    const auto op = opcode(i.opcode);
+    if ((op >= Op::Mov && op <= Op::Bfi) || op == Op::AddLsl || op == Op::Literal ||
+        (op >= Op::Ldr && op <= Op::Strh) || op == Op::Ldm || op == Op::Stm ||
+        op == Op::Ldrd || op == Op::Strd) return 1;
+    // Encodings of the vector unit are unconditional.
+    for (const auto* regs : {&i.defs, &i.uses})
+        for (const auto r : *regs) if (r.mode.bits == 128 || high_lane(r)) return 0;
+    switch (op) {
+    case Op::Vldr: case Op::Vstr: case Op::Vmov: case Op::Vcopy: case Op::Vabs: case Op::Vneg: return 1;
+    case Op::Vadd: case Op::Vsub: case Op::Vmul: return 2;
+    default: return 0;
+    }
 }
 
 // A guarded compare must be the last word before the consumer. On the
@@ -56,8 +68,9 @@ std::optional<unsigned> cost(const Block& arm, bool compare) {
             !i.clobbers.empty() || i.is_volatile_access || i.has_side_effects ||
             std::ranges::find(i.uses, hard(apsr)) != i.uses.end()) return {};
         tested = i.opcode == Op::Cmp || i.opcode == Op::Tst || i.opcode == Op::Cmn || i.opcode == Op::Teq;
-        if (!tested && (!plain(opcode(i.opcode)) || std::ranges::find(i.defs, hard(apsr)) != i.defs.end())) return {};
-        ++words;
+        const auto count = tested ? 1 : weight(i);
+        if (!count || (!tested && std::ranges::find(i.defs, hard(apsr)) != i.defs.end())) return {};
+        words += count;
     }
     if (tested != compare) return {};
     return words;

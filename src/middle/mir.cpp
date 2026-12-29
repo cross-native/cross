@@ -17759,13 +17759,16 @@ void simplify_integer_operations(ManagedFunction& function,
             continue;
         }
         // Later passes and selection look for a constant on the right.
-        if (function.values[value.operands[0].value].kind == ValueKind::ConstantInteger &&
-            function.values[value.operands[1].value].kind != ValueKind::ConstantInteger &&
+        const auto left_kind = function.values[value.operands[0].value].kind;
+        const auto right_kind = function.values[value.operands[1].value].kind;
+        if ((left_kind == ValueKind::ConstantInteger || left_kind == ValueKind::ConstantFloating) &&
+            right_kind != ValueKind::ConstantInteger && right_kind != ValueKind::ConstantFloating &&
             !value.rare->patch_sink) {
             const auto operation = value.binary;
-            const bool commutes = operation == BinaryOperation::Add || operation == BinaryOperation::Multiply ||
-                operation == BinaryOperation::BitAnd || operation == BinaryOperation::BitOr ||
-                operation == BinaryOperation::BitXor;
+            const bool commutes = left_kind == ValueKind::ConstantInteger &&
+                (operation == BinaryOperation::Add || operation == BinaryOperation::Multiply ||
+                 operation == BinaryOperation::BitAnd || operation == BinaryOperation::BitOr ||
+                 operation == BinaryOperation::BitXor);
             if (commutes || comparison(operation)) {
                 std::swap(value.operands[0], value.operands[1]);
                 value.binary = swapped_comparison(operation);

@@ -101,8 +101,8 @@ private:
         else copy(to, from);
     }
     void floating_constant(Register to, std::uint64_t bits) override {
-        if (compact_thumb() && floating_register(to) &&
-            (to.mode.bits == 32 || !Encoding::single_only(subtarget_))) {
+        const bool speed = options_.optimize_for == OptimizationGoal::Speed;
+        if (!encoding.t16 && floating_register(to) && (to.mode.bits == 32 || !Encoding::single_only(subtarget_))) {
             // A VFP immediate uses no core register or literal word.
             const double n = to.mode.bits == 32 ? std::bit_cast<float>(static_cast<unsigned>(bits)) :
                                                   std::bit_cast<double>(bits);
@@ -110,15 +110,12 @@ private:
                 define(Op::Vcopy, to, {}, {bits});
                 return;
             }
-            if (bits && (to.mode.bits == 64 || !encoding.modified(static_cast<unsigned>(bits)))) {
-                define(Op::Vliteral, to, {}, {bits});
-                return;
-            }
         }
-        // Keep double constants out of the core register bank. A single
-        // VLDR reaches both words and needs no VMOV across the banks.
-        if (!encoding.t16 && to.mode.bits == 64 && floating_register(to) &&
-            options_.optimize_for == OptimizationGoal::Speed && bits != 0) {
+        // Keep constants out of the core register bank. A single VLDR
+        // reaches both words of a double and needs no VMOV across the banks.
+        if (!encoding.t16 && floating_register(to) && bits &&
+            (speed || (compact_thumb() && (to.mode.bits == 32 ? !encoding.modified(static_cast<unsigned>(bits))
+                                                              : !Encoding::single_only(subtarget_))))) {
             define(Op::Vliteral, to, {}, {bits});
             return;
         }
@@ -1012,7 +1009,8 @@ private:
         const auto left = item.operands[0], right = item.operands[1];
         auto test = condition(item.binary);
         if (is_floating(hir_, value(left).type)) {
-            if (compact_thumb() && value(right).kind == mir::ValueKind::ConstantFloating && !value(right).integer) {
+            if (value(right).kind == mir::ValueKind::ConstantFloating && !value(right).integer &&
+                !value(right).rare->patch_sink) {
                 define(Op::Vcmp, hard(fpscr), {reg(left)}, {0});
                 define(Op::Vmrs, hard(apsr), {hard(fpscr)});
             } else compare_float(reg(left), reg(right));

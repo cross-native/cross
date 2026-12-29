@@ -375,7 +375,7 @@ private:
                  " " + name(i.defs[0]) + "," + arg(0));
             return;
         case Op::Vcopy:
-            if (i.uses.empty()) {
+            if (std::holds_alternative<machine::ImmediateOperand>(i.operands[0])) {
                 const auto bits = std::get<machine::ImmediateOperand>(i.operands[0]).value;
                 const auto width = i.defs[0].mode.bits;
                 const double n = width == 32 ? std::bit_cast<float>(static_cast<unsigned>(bits)) :

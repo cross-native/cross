@@ -10497,6 +10497,12 @@ if(BUILD_TESTING)
     set_tests_properties(cross_arm_codegen PROPERTIES SKIP_RETURN_CODE 77
         ENVIRONMENT "CROSS_VERIFY_MIR=1"
         LABELS "arch.arm;isa.a32;endian.little;feature.codegen;feature.debug;feature.frame;check.runtime")
+    add_test(NAME cross_arm_floating_code
+        COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/floating_code.py" $<TARGET_FILE:cross_cc>
+                $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/floating-code")
+    set_tests_properties(cross_arm_floating_code PROPERTIES SKIP_RETURN_CODE 77
+        ENVIRONMENT "CROSS_VERIFY_MIR=1"
+        LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.codegen;feature.floating;feature.frame;feature.scheduling;check.runtime;check.codegen")
     add_test(NAME cross_arm_thumb1
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/thumb1.py" $<TARGET_FILE:cross_cc>
                 $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/thumb1")

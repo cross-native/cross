@@ -232,10 +232,14 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
     const auto select = [&](const machine::Block& block, std::size_t i, const auto&, bool, Effect& e) {
         const auto& word = block.instructions[i];
         const auto virt = [](machine::Register r) { return r.kind == machine::RegisterKind::Virtual; };
-        if (word.defs.size() != 1 || !virt(word.defs.front()) || !std::ranges::all_of(word.uses, virt) ||
-            !word.ties.empty() || !word.constraints.empty() || word.spill_value || !word.allocation_operands.empty() ||
+        // A store between two chains of arithmetic keeps its place among
+        // the accesses, but does not part the chains.
+        const bool store = word.opcode == Op::Vstr && word.defs.empty() && word.may_store;
+        if ((!store && (word.may_store || word.defs.size() != 1 || !virt(word.defs.front()))) ||
+            !std::ranges::all_of(word.uses, virt) || !word.constraints.empty() || word.spill_value || !word.allocation_operands.empty() ||
             !word.register_reservations.empty() || !word.home_register_effects.empty() || !word.required_homes.empty() ||
-            word.may_store || !model.describe(word, e) || e.pipe == Pipe::Transfer) return sched::Member{};
+            !model.describe(word, e) || e.pipe == Pipe::Transfer ||
+            (!word.ties.empty() && e.pipe != Pipe::Float)) return sched::Member{};
         const bool arithmetic = e.pipe == Pipe::Float || e.pipe == Pipe::Vector;
         return sched::Member{true, arithmetic || indexed_byte(word), arithmetic, false};
     };
@@ -250,13 +254,21 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
         }
         sched::Pressure pressure;
         const auto bank = [&](std::size_t id) { return sched::bank(f, id); };
+        // Chains of floating values can fill the volatile registers.
+        unsigned bits = 0;
+        for (const auto& word : code) for (const auto* regs : {&word.defs, &word.uses})
+            for (const auto reg : *regs) if (bank(reg.id)) bits = std::max<unsigned>(bits, reg.mode.bits);
+        if (const auto kind = bits ? file.class_for(machine::VirtualRegisterClass::Floating, bits) : std::nullopt)
+            limit[1] = std::max(limit[1], static_cast<unsigned>(std::ranges::count_if(file.classes[*kind].order, [&](auto color) {
+                return file.available(color) && !own.preserved_bits[color.first];
+            })));
         for (unsigned i = 0; i < count; ++i)
             if (!operands(code[i], ops[i], [&](auto reg) { return pressure.value(reg.id, bank(reg.id)); }))
                 return false;
         return sched::plan_values(model, std::span<const Effect>(ops.first(count)), count, pressure,
                                   out, limit, bank, !arithmetic, order);
     };
-    sched::values<Effect>(f, file, own, {4, 12, 12, 16, false, false, true}, phi, select,
+    sched::values<Effect>(f, file, own, {4, 12, 12, 32, false, false, true}, phi, select,
                           [](const auto&) { return false; }, schedule);
 }
 
