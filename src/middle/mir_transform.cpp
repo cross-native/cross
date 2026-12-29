@@ -2765,7 +2765,6 @@ bool join_indirect_branches(ManagedFunction& function, hir::Module& module,
     // another value to a target. Give the label its own entry below, so
     // promotion can place the copies after the indirect jump. Keeping
     // locals in registers pays even with a single shared dispatch site.
-    if (mixed && options.optimize_for != OptimizationGoal::Speed) return false;
     if (!mixed && options.tree_tail_merge) {
         if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);
         if (merge_dispatch_tails(function, module, branches)) return true;

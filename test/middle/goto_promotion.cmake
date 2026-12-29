@@ -55,6 +55,10 @@ foreach(config IN LISTS configs_${TEST_ARCH})
     if(body MATCHES "${stack}")
         message(FATAL_ERROR "${name} mixed handler entries kept the accumulator in memory")
     endif()
+    function_body(${name}_size accumulate_stream small -Os -fcheck-machine-writes ${fields})
+    if(small MATCHES "${stack}")
+        message(FATAL_ERROR "${name} mixed handler entries kept the accumulator in memory at -Os")
+    endif()
     if(name STREQUAL mips)
         # Promotion produces one dispatch. Each of the three paths can
         # then issue the bare jump in place of its branch to the join.
