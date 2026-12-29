@@ -152,6 +152,12 @@ foreach(arch IN LISTS tuned_architectures_${TEST_ARCH})
 endforeach()
 
 if(TEST_ARCH STREQUAL "x86_64")
+    function_body(temporary write_word body -O2 -target x86_64-unknown-linux-gnu
+                  -mabi=sysv_abi -fcheck-machine-writes)
+    if(body MATCHES "[(]%r[bs]p[)]")
+        message(FATAL_ERROR "handler-local union went through the frame\\n${body}")
+    endif()
+
     # The cursor update and its phi can share a register across the call.
     function_body(cursor scan body -O2 -target x86_64-unknown-linux-gnu -fno-eval-calls
                   -fcheck-machine-writes)

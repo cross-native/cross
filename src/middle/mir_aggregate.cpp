@@ -3282,7 +3282,8 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                        const RecordCallPieces* call_pieces = nullptr,
                        const RecordCallArgumentPieces* argument_pieces = nullptr) {
     const bool abi = call_pieces || argument_pieces || !return_pieces.empty();
-    if (!function.labels.empty() && !abi && !allows_local_sra(function, module)) return false;
+    const bool local_only = !function.labels.empty() && !abi && !allows_local_sra(function, module);
+    if (local_only && !allows_slot_phis(function, module)) return false;
     const auto& target = subtarget.target();
     const AccessAnalysis analysis(function, module, target);
     const auto returns = return_pieces.empty()
@@ -3436,6 +3437,44 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                 floating_cost(subtarget, access.bytes, access.bytes)))) {
             width.floating = *module.builtin(access.bytes == 4 ? BuiltinType::F32 : BuiltinType::F64);
         }
+    }
+    if (local_only) {
+        // A dispatch with calls can pay to save a promoted field even on
+        // paths that never touch it. A temporary initialized and used in
+        // one stretch between calls has no such cost. Recover it when a
+        // wide read after a narrower store would block store forwarding.
+        struct Temporary {
+            unsigned region{};
+            const Access* last_store{};
+            bool reload{};
+        };
+        std::vector<Temporary> temps(original_slots);
+        unsigned region = 0;
+        for (const auto& block : function.blocks) {
+            ++region;
+            for (const auto id : block.values) {
+                const auto& value = function.values[id.value];
+                if (value.kind == ValueKind::Call) ++region;
+                if (value.kind == ValueKind::LifetimeStart && value.slot) {
+                    auto& temp = temps[value.slot->value];
+                    temp.region = region;
+                    temp.last_store = nullptr;
+                }
+                const auto& access = accesses[id.value];
+                if (!access) continue;
+                const auto slot = access->slot.value;
+                auto& temp = temps[slot];
+                if (temp.region != region) eligible[slot] = false;
+                if (access->store) {
+                    temp.last_store = &*access;
+                } else if (temp.last_store && access->offset == temp.last_store->offset &&
+                           access->bytes > temp.last_store->bytes) {
+                    temp.reload = true;
+                }
+            }
+        }
+        for (std::size_t i = 0; i < original_slots; ++i)
+            if (!temps[i].reload) eligible[i] = false;
     }
     for (std::size_t index = 0; index < original_slots; ++index) {
         eligible[index] = eligible[index] && used[index];

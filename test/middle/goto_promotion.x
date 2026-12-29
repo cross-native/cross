@@ -280,6 +280,21 @@ seven:
 done:
     return x + a + b;
 }
+
+// A handler can use both widths of a union without keeping it across
+// the call in the other handler.
+union Word { u32 part; u64 whole; };
+[[noinline]] global u64 write_word(u32 which, u32 value, u64 base) {
+    static const label table[2] = { write_word::slow, write_word::fast };
+    goto table[which & 1u32];
+fast:
+    union Word word = { .whole = base };
+    word.part = value;
+    return word.whole;
+slow:
+    return mix(which, value);
+}
+
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -313,6 +328,10 @@ global u32 test_entry() {
     if (guarded(order, 1, 2, 3) != 25u32 || visits != 5u32) return 18u32;
     u8 stream[7] = {3, 8, 1, 5, 2, 7, 0};
     if (accumulate_stream(stream, 11) != 28 || accumulate_stream(stream + 4, 9) != 16) return 19u32;
+    visits = 0u32;
+    u64 updated = write_word(1, 37, 0x500000005u64);
+    if (((u32)updated ^ (u32)(updated >> 32)) != 32u32) return 20u32;
+    if (write_word(0, 7, 11) != 7u64 || visits != 1u32) return 21u32;
     return 0u32;
 }
 
