@@ -71,7 +71,7 @@ canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hi
     ManagedFunction& function, const hir::Module& hir_module);
 // Collect local computed gotos before constructing scalar SSA.
 [[nodiscard]] bool join_indirect_branches(ManagedFunction& function, const hir::Module& module,
-                                          const Subtarget& subtarget, const CompilerOptions& options);
+                                          const CompilerOptions& options);
 
 // Split a single successor edge and update the destination's phi inputs.
 BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);

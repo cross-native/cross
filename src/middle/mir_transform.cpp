@@ -2669,7 +2669,7 @@ static bool merge_dispatch_tails(ManagedFunction& f, const hir::Module& module,
 // indirect edges cannot run different phi copies. Join the dispatches while
 // locals still have cells. Promotion can then put copies on the direct edges.
 bool join_indirect_branches(ManagedFunction& function, const hir::Module& module,
-                            const Subtarget& subtarget, const CompilerOptions& options) {
+                            const CompilerOptions& options) {
     if (function.labels.empty() || module.function(function.source).naked ||
         std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
             return label.external || module.label(label.label).is_global;
@@ -2695,10 +2695,9 @@ bool join_indirect_branches(ManagedFunction& function, const hir::Module& module
     }
     // A direct edge (including fallthrough between handlers) can bring
     // another value to a target. Give the label its own entry below, so
-    // promotion can place the copies after the indirect jump. Only pay
-    // for extra entries where the backend can duplicate the dispatch.
-    if (mixed && (options.optimize_for != OptimizationGoal::Speed ||
-                  !subtarget.per_site_indirect_prediction())) return false;
+    // promotion can place the copies after the indirect jump. Keeping
+    // locals in registers pays even with a single shared dispatch site.
+    if (mixed && options.optimize_for != OptimizationGoal::Speed) return false;
     if (!mixed && options.tree_tail_merge) {
         if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);
         if (merge_dispatch_tails(function, module, branches)) return true;

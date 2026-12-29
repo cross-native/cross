@@ -148,6 +148,24 @@ exit:
     return n;
 }
 
+// The add handler reads either the running total from the dispatch
+// or the doubled value from the preceding handler.
+[[noinline, runtime_only]]
+global u32 accumulate_stream(const u8 *cursor, u32 total) {
+    static const label steps[4] = {finish, twice, add, reset};
+    goto steps[*cursor++ & 3];
+twice:
+    total *= 2;
+add:
+    total += *cursor++;
+    goto steps[*cursor++ & 3];
+reset:
+    total = *cursor++;
+    goto steps[*cursor++ & 3];
+finish:
+    return total;
+}
+
 // An addressed target can also have a direct predecessor.
 [[noinline]]
 global u32 mixed(u32 v) {
@@ -293,6 +311,8 @@ global u32 test_entry() {
     if (lookup(keys, a, b, 1) != 24u32 || visits != 3u32) return 17u32;
     visits = 0u32;
     if (guarded(order, 1, 2, 3) != 25u32 || visits != 5u32) return 18u32;
+    u8 stream[7] = {3, 8, 1, 5, 2, 7, 0};
+    if (accumulate_stream(stream, 11) != 28 || accumulate_stream(stream + 4, 9) != 16) return 19u32;
     return 0u32;
 }
 
