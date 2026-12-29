@@ -288,7 +288,10 @@ void thumb_homes(machine::Function& f, const native::RegisterFile& file, Optimiz
                 break;
             }
         }
+        // A home holds the value that a variable is bound to from here on.
         if (i.opcode == Op::Phi) {
+            if (const auto r = i.defs[0]; r.kind == machine::RegisterKind::Virtual && machine::home_register(f, r.id))
+                i.debug_definition = machine::VirtualRegisterId{r.id};
             for (auto& r : i.uses) map(r);
             for (auto& r : i.defs) map(r);
             for (auto& op : i.operands)
@@ -298,6 +301,7 @@ void thumb_homes(machine::Function& f, const native::RegisterFile& file, Optimiz
         const auto home = machine::home_register(f, i.spill_value->value);
         if (!home) continue;
         (i.may_load ? i.uses : i.defs).push_back(hard(home->value));
+        if (i.may_store) i.debug_definition = *i.spill_value;
         i.may_load = i.may_store = i.has_side_effects = false;
         i.operands.clear();
         i.spill_value.reset();

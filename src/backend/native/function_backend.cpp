@@ -787,10 +787,8 @@ bool FunctionBackend::finish_allocation(machine::Function& function, RegisterFil
         target.is_phi = is_phi;
         target.reg = [this, &function](machine::Register value) -> std::optional<unsigned> {
             if (value.kind == machine::RegisterKind::Physical) return facts_.dwarf_register(value.id);
-            if (value.id >= function.virtual_register_assignments.size() ||
-                !function.virtual_register_assignments[value.id])
-                return std::nullopt;
-            return facts_.dwarf_register(function.virtual_register_assignments[value.id]->value);
+            const auto storage = machine::storage_register(function, value.id);
+            return storage ? std::optional{facts_.dwarf_register(storage->value)} : std::nullopt;
         };
         target.home = [](machine::Register) -> std::optional<DebugLocation> {
             return std::nullopt;

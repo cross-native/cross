@@ -209,12 +209,9 @@ for target, abi in targets:
         parts = re.findall(r"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): DW_OP", die.split("DW_TAG_")[0])
         spans[re.search(r'"(\w+)"', die)[1]] = sum(int(end, 16) - int(first, 16) for first, end in parts)
     # The next operation reads `rest` for the last time, and the last one
-    # `twice`. A value in a high register of Thumb-1 has no place.
+    # `twice`, which Thumb-1 keeps in high registers.
     del spans["rest"]
-    if "thumbv6m" in target:
-        assert sum(map(bool, spans.values())) >= 2, (target, spans, info)
-    else:
-        assert len(spans) == 4 and all(spans.values()) and spans["twice"] >= 16, (target, spans, info)
+    assert len(spans) == 4 and all(spans.values()) and spans["twice"] >= 16, (target, spans, info)
     info = subprocess.check_output([dump, "--debug-info", "--name=inside", "-c", unit], text=True)
     after = int(re.search(r"DW_AT_call_return_pc\t\(0x([0-9a-f]+)\)", info)[1], 16)
     wide = not re.match("x86_64|aarch64", target)

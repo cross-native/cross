@@ -1018,10 +1018,8 @@ void settle_resolved_locations(machine::Function& function) {
     if (function.debug_states.empty()) return;
     const auto physical = [&](const machine::Register& reg) -> std::optional<std::uint32_t> {
         if (reg.kind == machine::RegisterKind::Physical) return reg.id;
-        if (reg.id < function.virtual_register_assignments.size() &&
-            function.virtual_register_assignments[reg.id])
-            return function.virtual_register_assignments[reg.id]->value;
-        return std::nullopt;
+        const auto storage = machine::storage_register(function, reg.id);
+        return storage ? std::optional{storage->value} : std::nullopt;
     };
     VariableLocations::Target target;
     target.reg = physical;

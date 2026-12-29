@@ -295,10 +295,8 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
         target.resolved = true;
         target.reg = [this, &function](machine::Register value) -> std::optional<unsigned> {
             if (value.kind == machine::RegisterKind::Physical) return facts_.dwarf_register(value.id);
-            if (value.id >= function.virtual_register_assignments.size() ||
-                !function.virtual_register_assignments[value.id])
-                return std::nullopt;
-            return facts_.dwarf_register(function.virtual_register_assignments[value.id]->value);
+            const auto storage = machine::storage_register(function, value.id);
+            return storage ? std::optional{facts_.dwarf_register(storage->value)} : std::nullopt;
         };
         target.spill_location = [this, &function](machine::StackSlotId id) {
             const auto& slot = function.stack_slots[id.value];
