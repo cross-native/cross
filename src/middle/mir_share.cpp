@@ -454,11 +454,18 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         };
         std::vector<AbiValue> arguments;
         for (auto type : op.arguments) arguments.push_back(value(type));
+        // A catch-all stack rule can accept a wide scalar without
+        // splitting it into pieces the selector can load.
+        const auto unsupported = [&](const ArgumentAssignment& argument) {
+            return argument.indirect || std::ranges::any_of(argument.pieces, [&](const ValuePiece& piece) {
+                return piece.location.kind == LocationKind::Stack && piece.value_bits > target.selected_integer_bits();
+            });
+        };
         const auto direct = [&](std::uint32_t output) {
             const auto result = value(output);
             const auto layout = classify_signature(abi, arguments, {&result, 1}, target.enabled_features());
             return layout && !layout.layout.results.front().indirect &&
-                   std::ranges::none_of(layout.layout.call.arguments, &ArgumentAssignment::indirect);
+                   std::ranges::none_of(layout.layout.call.arguments, unsupported);
         };
         // Some ABIs return two words directly but require a memory
         // result for four. Keep the quotient in the normal registers.

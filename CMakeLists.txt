@@ -3492,6 +3492,17 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
     foreach(endian big little)
+        set(name cross_mips_shared_quad_${endian})
+        add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/shared_quad.x
+            -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_n64_entry_start.s
+            -DLINKER=${CMAKE_SOURCE_DIR}/test/target/mips/bare-n64.ld -DN64_ENDIAN=${endian}
+            "-DEXTRA_FLAGS=-O1 -march=mips64r2 -fno-eval-calls -fshare-operations"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
+            -P "${CMAKE_SOURCE_DIR}/test/target/mips/n64_runtime.cmake")
+        set_tests_properties(${name} PROPERTIES
+            LABELS "check.runtime;arch.mips;backend.native;feature.floating;feature.optimization;feature.abi;profile.n64;isa.mips64r2;endian.${endian};opt.O1"
+            SKIP_REGULAR_EXPRESSION "skipping MIPS")
         set(name cross_mips_unread_scratches_${endian})
         add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" -DCC=$<TARGET_FILE:cross_cc>
             -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/unread_scratches.x
