@@ -19383,6 +19383,13 @@ if(BUILD_TESTING)
         LABELS check.codegen backend.native feature.calls feature.abi abi.sysv abi.ms_abi
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/target/x86_64/stack_arguments.x")
     foreach(level O0 O2 Os)
+        add_native_matrix_runtime(later_conditions later-conditions target/x86_64 "feature.branch;feature.optimization" ${level})
+    endforeach()
+    cross_target_tests(cross_later_conditions_codegen "${CMAKE_SOURCE_DIR}/test/target/x86_64/later_conditions.py"
+        ARCHS x86_64
+        LABELS check.codegen backend.native feature.branch feature.optimization
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/target/x86_64/later_conditions.x")
+    foreach(level O0 O2 Os)
         add_native_matrix_runtime(dynamic_frames dynamic-frames backend/native
             "feature.frame;feature.calls;feature.arrays" ${level})
     endforeach()

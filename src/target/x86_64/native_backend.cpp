@@ -31850,40 +31850,78 @@ private:
         op.defs.push_back(flags);
     }
 
-    // A SETcc produces exactly zero or one. Reuse its flags if the next
-    // consumer tests that byte and no other user needs the new flags.
-    static bool forward_condition(const machine::Function& function, const machine::Block& block,
-                                  std::size_t first, std::span<machine::Instruction> code,
-                                  const std::vector<native::LiveSet>& after) {
+    // A SETcc produces exactly zero or one. What tests that byte can read
+    // its flags instead if nothing in between writes them. Returns the place
+    // of the test or branch that then no longer reads the byte.
+    static std::optional<std::size_t> forward_condition(const machine::Function& function, const machine::Block& block,
+                                                       std::size_t first, std::span<machine::Instruction> code,
+                                                       const std::vector<bool>& removed,
+                                                       const std::vector<native::LiveSet>& after) {
         using O = Opcode;
         using K = machine::InstructionKind;
         const auto& set = code[first];
         if (set.opcode != O::ScalarSetcc || set.patch || set.defs.empty() ||
-            set.condition_predicate.empty() || first + 1 == code.size()) return false;
+            set.condition_predicate.empty()) return std::nullopt;
         const auto reg = set.defs.front();
-        auto& test = code[first + 1];
-        if (test.patch) return false;
-        if (test.kind == K::ConditionalBranch && test.condition_predicate.empty() &&
-            test.uses.size() == 1 && test.uses.front().mode == machine::i8 &&
-            register_unit(function, test.uses.front()) == reg.id &&
-            std::ranges::none_of(block.edge_programs, [](const auto& edge) { return !edge.target; })) {
-            const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        const auto writes = [&](const machine::Instruction& op) {
+            const auto same = [&](auto r) { return register_unit(function, r) == reg.id; };
+            return std::ranges::any_of(op.defs, same) || std::ranges::any_of(op.clobbers, same);
+        };
+        // MOV can form a zero without the flags that XOR writes.
+        machine::Instruction* zero = nullptr;
+        auto at = first + 1;
+        for (; at < code.size(); ++at) {
+            auto& op = code[at];
+            if (removed[at]) continue;
+            if (op.kind == K::ConditionalBranch || op.opcode == O::SimdTestb) break;
+            if (op.patch || writes(op)) return std::nullopt;
+            if (flag_effect(op) == native::FlagEffect::Preserve) continue;
+            if (zero || op.opcode != O::SimdXorl || op.operands.size() != 2 || op.operands[0] != op.operands[1])
+                return std::nullopt;
+            zero = &op;
+        }
+        if (at == code.size() || code[at].patch) return std::nullopt;
+        auto& test = code[at];
+        const auto keep_flags = [&] {
+            if (!zero) return;
+            zero->opcode = O::SimdMovl;
+            zero->operands[0] = immediate_operand(0, 0, machine::i32);
+            zero->defs.resize(1);
+            zero->uses.clear();
+            zero->ties.clear();
+            zero->clobbers.clear();
+        };
+        if (test.kind == K::ConditionalBranch) {
+            if (!test.condition_predicate.empty() || test.uses.size() != 1 || test.uses.front().mode != machine::i8 ||
+                register_unit(function, test.uses.front()) != reg.id ||
+                std::ranges::any_of(block.edge_programs, [](const auto& edge) { return !edge.target; })) return std::nullopt;
             test.operands.front() = register_operand(flags);
             test.uses = {flags};
             test.condition_predicate = set.condition_predicate;
-            return true;
+            keep_flags();
+            return at;
         }
-        if (test.opcode != O::SimdTestb || test.operands.size() != 2 ||
-            test.operands[0] != register_operand(reg) || test.operands[1] != test.operands[0] ||
-            first + 2 == code.size()) return false;
-        auto& consumer = code[first + 2];
-        if ((consumer.opcode != O::ScalarSetcc && consumer.kind != K::ConditionalBranch) ||
-            consumer.patch || after[first + 2].contains(flags_storage.value) ||
-            (consumer.condition_predicate != O::FlagsEq && consumer.condition_predicate != O::FlagsNe))
-            return false;
-        consumer.condition_predicate = consumer.condition_predicate == O::FlagsNe
-            ? set.condition_predicate : machine_opcode(inverse_flags(set.condition_predicate));
-        return true;
+        if (test.operands.size() != 2 || test.operands[0] != register_operand(reg) ||
+            test.operands[1] != test.operands[0]) return std::nullopt;
+        std::vector<machine::Instruction*> readers;
+        for (auto i = at; after[i].contains(flags_storage.value);) {
+            if (++i == code.size()) return std::nullopt;
+            auto& op = code[i];
+            if (removed[i]) continue;
+            if (std::ranges::find(op.uses, flags) != op.uses.end()) {
+                if ((op.opcode != O::ScalarSetcc && op.opcode != O::ScalarCmovl && op.opcode != O::ScalarCmovq &&
+                     op.kind != K::ConditionalBranch) || op.patch ||
+                    (op.condition_predicate != O::FlagsEq && op.condition_predicate != O::FlagsNe)) return std::nullopt;
+                readers.push_back(&op);
+            }
+            if (std::ranges::find(op.defs, flags) != op.defs.end()) break;
+        }
+        for (auto* reader : readers)
+            reader->condition_predicate = reader->condition_predicate == O::FlagsNe
+                ? set.condition_predicate : machine_opcode(inverse_flags(set.condition_predicate));
+        keep_flags();
+        return at;
     }
 
     // A signed-byte push sign-extends to the word popped. A call
@@ -32306,15 +32344,24 @@ private:
             for (std::size_t i = 0; i < code.size(); ++i) {
                 if (removed[i]) continue;
                 auto& op = code[i];
-                const bool flags_live = after[i].contains(flags_storage.value);
-                if (options_.peephole2 && options_.compare_branch_fusion &&
-                    forward_condition(function, block, i, code, after)) {
-                    // A later use of the byte still needs SETcc. It leaves
+                const auto tested = options_.peephole2 && options_.compare_branch_fusion
+                    ? forward_condition(function, block, i, code, removed, after) : std::nullopt;
+                if (tested) {
+                    // Another reader of the byte still needs SETcc. It leaves
                     // the original flags intact, so either way omit TEST.
-                    if (!after[i + 1].contains(op.defs.front().id)) discard(i);
-                    if (code[i + 1].opcode == Opcode::SimdTestb) discard(i + 1);
+                    const auto unit_of = op.defs.front().id;
+                    const auto reads_byte = [&](const machine::Instruction& step) {
+                        return std::ranges::any_of(step.uses, [&](auto reg) { return unit(reg) == unit_of; });
+                    };
+                    if (code[*tested].opcode == Opcode::SimdTestb) discard(*tested);
+                    bool needed = after[*tested].contains(unit_of);
+                    for (auto j = i + 1; j < *tested; ++j) needed |= !removed[j] && reads_byte(code[j]);
+                    if (!needed) discard(i);
+                    // What stood between them keeps the flags.
+                    for (auto j = i; j <= *tested; ++j) after[j].insert(flags_storage.value);
                     continue;
                 }
+                const bool flags_live = after[i].contains(flags_storage.value);
                 if (options_.peephole2) shorten_integer_form(function, op, flags_live);
                 if (!options_.fold_memory_operands || i == 0 || removed[i - 1]) continue;
                 if (((op.opcode == Opcode::ScalarPointerStore || op.opcode == Opcode::ScalarIndexedStore) &&
