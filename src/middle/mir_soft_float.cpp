@@ -63,6 +63,14 @@ floating::Format ieee_format(Format f) {
            f.bits == 80 ? floating::Format::Extended80 : floating::Format::Binary128;
 }
 
+// When a high product must itself be built from halfwords and
+// normalization needs a search, prefer short, low-pressure sequences.
+bool halfword_arithmetic(const Subtarget& cpu) {
+    return cpu.selected_integer_bits() == 32 &&
+           !cpu.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32) &&
+           !cpu.integer_operation_cost(CostedIntegerOperation::MultiplyHigh, {32, false, {}, true});
+}
+
 // Use the format's storage width for significands, u32 for exponents,
 // and twice the storage width only for the exact product.
 class Expansion {
@@ -278,6 +286,42 @@ private:
                 }
                 return add(offset, clz(first));
             }
+            // Keep the shifted word and count together. A
+            // signed positive test also stops immediately for zero,
+            // which the conversion handles separately.
+            if (normalized && halfwords_ && width == 32) {
+                auto initial = x;
+                auto offset = n(0);
+                if (options_.optimize_for == OptimizationGoal::Speed) {
+                    for (const auto step : {16U, 8U}) {
+                        const auto head = block_, shift = new_block(), done = new_block();
+                        branch(lt(initial, n(1U << (32 - step))), {shift, done});
+                        enter(shift);
+                        const auto shifted = shl(initial, n(step));
+                        const auto advanced = add(offset, n(step));
+                        branch({}, {done});
+                        enter(done);
+                        initial = phi(count_, {{head, initial}, {shift, shifted}});
+                        offset = phi(count_, {{head, offset}, {shift, advanced}});
+                    }
+                }
+                const auto start = block_, test = new_block(), step = new_block(), done = new_block();
+                const auto zero = n(0);
+                branch({}, {test});
+                enter(test);
+                const auto word = phi(count_, {{start, initial}});
+                const auto count = phi(count_, {{start, offset}});
+                branch(op(Binary::SignedGreater, word, zero), {step, done});
+                enter(step);
+                const auto moved = shl(word, n(1));
+                const auto next = add(count, n(1));
+                function_.values[word.value].incoming.push_back({step, moved});
+                function_.values[count.value].incoming.push_back({step, next});
+                branch({}, {test});
+                enter(done);
+                *normalized = word;
+                return count;
+            }
             // Integer conversion needs the shifted word too, and
             // selects zero separately. Keep the result of the search.
             if (normalized && options_.optimize_for == OptimizationGoal::Speed) {
@@ -385,6 +429,31 @@ private:
         return bor(low, shl(high, n(1)));
     }
     ValueId jam(ValueId x, ValueId shift) {
+        // A single pair shift can produce its own sticky bit. Split
+        // at the limb boundary so no word shift has a count of 32.
+        if (type(x) == word_ && work_ == word_ && halfwords_) {
+            const auto lo = resize(count_, x), hi = resize(count_, shr(x, n(32)));
+            const auto near = new_block(), far = new_block(), done = new_block();
+            branch(lt(shift, n(32)), {near, far});
+            enter(near);
+            const auto complement = sub(n(31), shift);
+            const auto dropped = shl(shl(lo, n(1)), complement);
+            const auto spill = shl(shl(hi, n(1)), complement);
+            const auto lower = bor(shr(lo, shift), spill);
+            const auto upper = align(word_, shr(hi, shift), 32);
+            const auto joined = bor(upper, resize(word_, lower));
+            branch({}, {done});
+            enter(far);
+            const auto rest = sub(shift, n(32));
+            const auto last = resize(word_, shr(hi, rest));
+            const auto lower_bits = shl(hi, n(1));
+            const auto lost = bor(lo, shl(lower_bits, sub(n(31), rest)));
+            branch({}, {done});
+            enter(done);
+            const auto kept = phi(word_, {{near, joined}, {far, last}});
+            const auto tail = phi(count_, {{near, dropped}, {far, lost}});
+            return bor(kept, flag(ne(tail, n(0))));
+        }
         const auto kept = shr(x, shift);
         const auto discarded = ne(shl(kept, shift), x);
         return bor(kept, flag(discarded));
@@ -575,9 +644,68 @@ private:
         return bor(high, band(sig, c(1)));
     }
 
+    // Return the leading word or pair, with the discarded bits
+    // collected separately. All partial products fit in a word.
+    ValueId limb_product(ValueId x, ValueId y, Format f, ValueId& sticky) {
+        if (f.bits == 32) {
+            // Two 8 by 16 cross products and a carry fit in one word.
+            const auto xl = fraction(x, 16), yl = fraction(y, 16);
+            const auto lo = mul(xl, yl);
+            const auto xh = shr(x, n(16)), yh = shr(y, n(16));
+            const auto first = mul(xh, yl);
+            const auto cross = add(first, mul(xl, yh));
+            const auto upper = mul(xh, yh);
+            const auto partial = add(shl(upper, n(16)), cross);
+            const auto hi = add(partial, shr(lo, n(16)));
+            sticky = fraction(lo, 16);
+            return hi;
+        }
+        // Four products of 14-bit limbs plus the previous carry fit
+        // in 30 bits. Column three begins at bit 42, two bits below
+        // the sticky position. Only the last four columns survive.
+        const auto digit = [&](ValueId v, unsigned col) {
+            if (col) v = shr(v, n(col * 14));
+            return fraction(resize(count_, v), 14);
+        };
+        ValueId a[4], b[4], carry{}, tail{}, result{};
+        for (unsigned col = 0; col < 7; ++col) {
+            if (col < 4) {
+                a[col] = digit(x, col);
+                b[col] = digit(y, col);
+            }
+            auto sum = carry;
+            for (unsigned i = col > 3 ? col - 3 : 0; i <= std::min(col, 3U); ++i) {
+                const auto term = mul(a[i], b[col - i]);
+                sum = !col ? term : add(sum, term);
+            }
+            if (col < 6) carry = shr(sum, n(14));
+            if (col < 4) {
+                const auto low = fraction(sum, col == 3 ? 2 : 14);
+                tail = col ? bor(tail, low) : low;
+            }
+            if (col == 3) {
+                const auto low = fraction(sum, 14);
+                result = resize(word_, shr(low, n(2)));
+            }
+            if (col > 3) {
+                const auto part = col == 6 ? sum : fraction(sum, 14);
+                result = bor(result, align(word_, part, col * 14 - 44));
+            }
+        }
+        sticky = tail;
+        return result;
+    }
+
     ValueId product(const Normal& a, const Normal& b, Format f) {
         ValueId sig;
-        if (f.width() <= 64) {
+        if (f.bits <= 64 && halfwords_) {
+            ValueId tail;
+            const auto top = limb_product(a.significand, b.significand, f, tail);
+            const auto drop = f.bits == 32 ? 4U : 5U;
+            const auto more = bor(tail, fraction(resize(count_, top), drop));
+            const auto kept = shr(top, n(drop));
+            sig = bor(kept, flag(ne(more, n(0))));
+        } else if (f.width() <= 64) {
             const auto full = integer(2 * f.width());
             const auto left = resize(full, a.significand);
             const auto right = resize(full, b.significand);
@@ -722,7 +850,9 @@ private:
         IntegerOperationCostQuery query{width, false};
         query.native_only = true;
         const bool divide = subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, query).has_value();
-        if (!divide && f.width() <= 64)
+        const bool small = options_.optimize_for == OptimizationGoal::Size ||
+                           options_.optimize_for == OptimizationGoal::MinimumSize;
+        if (!divide && f.width() <= 64 && !(small && halfwords_))
             return reciprocal_quotient(dividend, b.significand, field, f);
         if (divide && 2 * f.fraction + 3 <= width) {
             const auto numerator = align(word_, dividend, f.fraction + 1);
@@ -766,6 +896,16 @@ private:
             const auto borrow = op(Binary::SignedLess, residual, c(0));
             rem = choose(borrow, add(residual, b.significand), residual);
             q = bor(shifted, sub(estimate, flag(borrow)));
+        } else if (small && f.bits == 32 && halfwords_) {
+            const auto trial = sub(scaled, divisor);
+            const auto take = new_block(), next = new_block();
+            branch(op(Binary::SignedLess, trial, c(0)), {next, take});
+            enter(take);
+            const auto advanced = add(shifted, one);
+            branch({}, {next});
+            enter(next);
+            rem = phi(work_, {{loop, scaled}, {take, trial}});
+            q = phi(work_, {{loop, shifted}, {take, advanced}});
         } else {
             const auto trial = sub(scaled, divisor);
             const auto borrow = op(Binary::ShiftRightArithmetic, trial, c(f.width() - 1));
@@ -773,8 +913,8 @@ private:
             const auto next = bor(shifted, one);
             q = add(next, borrow);
         }
-        function_.values[quotient.value].incoming.push_back({loop, q});
-        function_.values[remainder.value].incoming.push_back({loop, rem});
+        function_.values[quotient.value].incoming.push_back({block_, q});
+        function_.values[remainder.value].incoming.push_back({block_, rem});
         branch(lt(q, enough_bits), {loop, done});
         enter(done);
         const auto sticky = flag(ne(rem, c(0)));
@@ -871,7 +1011,75 @@ private:
         return phi(work_, {{head, sig}, {align, shifted}});
     }
 
+    // On a short register bank, put each alternative on its own edge.
+    // In particular, do not carry both original operands across a fast
+    // path that may yet need the general implementation.
+    ValueId short_sum(const Number& a, const Number& b, ValueId bsign, Format f) {
+        const auto head = block_;
+        const auto swap = new_block(), ordered = new_block();
+        const auto right = bor(b.magnitude, bsign);
+        branch(lt(a.magnitude, b.magnitude), {swap, ordered});
+        enter(swap);
+        branch({}, {ordered});
+        enter(ordered);
+        const auto x = phi(work_, {{head, a.raw}, {swap, right}});
+        const auto y = phi(work_, {{head, right}, {swap, a.raw}});
+        const auto sign = band(x, c(f.sign()));
+        const auto signs = op(Binary::BitXor, x, y);
+        const auto minus = op(Binary::SignedLess, signs, c(0));
+        const auto lhs = unpack(fraction(x, f.bits - 1), f);
+        const auto rhs = unpack(fraction(y, f.bits - 1), f);
+        const auto gap = sub(lhs.exponent, rhs.exponent);
+        const auto done = new_block(), near = new_block();
+        const auto early = flush(fraction(x, f.bits - 1), f);
+        const auto dominant = bor(early, sign);
+        branch(lt(n(f.fraction + 2), gap), {done, near});
+        enter(near);
+        const auto l = shl(lhs.significand, n(3));
+        const auto r = align_addend(shl(rhs.significand, n(3)), gap, f);
+        const auto base = sub(lhs.exponent, n(1));
+        const auto plus = new_block(), subtract = new_block(), finish = new_block();
+        branch(minus, {subtract, plus});
+        enter(plus);
+        const auto sum = add(l, r);
+        const auto carry = resize(count_, shr(sum, n(f.fraction + 4)));
+        const auto kept = shift_carry(sum, carry, f);
+        const auto raised = add(base, carry);
+        branch({}, {finish});
+
+        enter(subtract);
+        const auto diff = sub(l, r);
+        const auto zero = c(0);
+        const auto loop = new_block(), lift = new_block();
+        branch(unlikely(eq(diff, zero)), {done, loop});
+        enter(loop);
+        const auto sig = phi(work_, {{subtract, diff}});
+        const auto exp = phi(count_, {{subtract, base}});
+        const auto small = lt(sig, bit_at(f.fraction + 3));
+        branch(unlikely(band(small, ne(exp, n(0)))), {lift, finish});
+        enter(lift);
+        const auto more = shl(sig, n(1));
+        const auto less = sub(exp, n(1));
+        function_.values[sig.value].incoming.push_back({lift, more});
+        function_.values[exp.value].incoming.push_back({lift, less});
+        branch({}, {loop});
+
+        enter(finish);
+        const auto value = phi(work_, {{plus, kept}, {loop, sig}});
+        const auto field = phi(count_, {{plus, raised}, {loop, exp}});
+        auto mag = round(value, field, f, 3);
+        if (!options_.finite_math_only) {
+            const auto overflow = lt(n(2 * f.bias - 1), field);
+            mag = choose(overflow, c(f.infinity()), mag);
+        }
+        const auto rounded = bor(sign, flush(mag, f));
+        branch({}, {done});
+        enter(done);
+        return phi(work_, {{ordered, dominant}, {subtract, zero}, {finish, rounded}});
+    }
+
     ValueId sum(const Number& a, const Number& b, ValueId bsign, Format f) {
+        if (f.bits <= 64 && halfwords_) return short_sum(a, b, bsign, f);
         const bool like = bsign == b.sign &&
             (a.raw == b.raw || (a.facts.clear_sign && b.facts.clear_sign));
         const auto swap = lt(a.magnitude, b.magnitude);
@@ -1177,8 +1385,13 @@ private:
         divert(op(Binary::UnsignedGreaterEqual, base, n(2 * f.bias - 1)), slow);
         const auto signs = op(Binary::BitXor, x, y);
         const auto sign = band(signs, c(f.sign()));
-        const auto a = significand(x, f);
-        const auto b = significand(y, f);
+        const bool limbs = f.bits <= 64 && halfwords_;
+        const auto prepare = [&](ValueId value) {
+            if (!limbs) return significand(value, f);
+            const auto tail = fraction(value, f.fraction);
+            return bor(tail, bit_at(f.fraction));
+        };
+        const auto a = prepare(x), b = prepare(y);
         if (f.width() == 128) {
             const auto left = shr(a, n(15));
             const auto right = shr(b, n(15));
@@ -1188,10 +1401,10 @@ private:
             return round(sig, add(base, carry), f, 117 - f.fraction, sign);
         }
         const bool split = f.width() > subtarget_.integer_register_bits();
-        const auto left = split ? shr(a, n(1)) : a;
-        const auto right = split ? shr(b, n(1)) : b;
+        const auto left = split && !limbs ? shr(a, n(1)) : a;
+        const auto right = split && !limbs ? shr(b, n(1)) : b;
         ValueId low;
-        const auto high = high_product(left, right, f, low);
+        const auto high = limbs ? limb_product(left, right, f, low) : high_product(left, right, f, low);
         const auto point = f.width() - 1 - 2 * unsigned(split);
         const auto carry = shr(high, n(point));
         const auto prefix = bor(sign, align(work_, base, f.fraction));
@@ -1601,7 +1814,7 @@ private:
         // Truncation only needs as many leading bits as the result
         // can hold. Discard the trailing limbs before a variable shift.
         const auto bits = hir::type_bits(module_, to);
-        if (fast_routine() && std::max(32U, bits) <= f.fraction + 1 && !f.extended()) {
+        if ((fast_routine() || (f.bits == 64 && halfwords_)) && std::max(32U, bits) <= f.fraction + 1 && !f.extended()) {
             const auto width = std::max(bits, 32U);
             const auto t = integer(width);
             const auto field = exponent_field(a.magnitude, f);
@@ -1802,6 +2015,7 @@ private:
     const hir::Module& module_;
     SoftwareFloatExpansion mode_;
     const Subtarget& subtarget_;
+    const bool halfwords_{halfword_arithmetic(subtarget_)};
     const CompilerOptions& options_;
     const floating::Environment& environment_;
     floating::NanEncoding encoding_;
@@ -1829,6 +2043,14 @@ std::size_t software_float_instructions(const ManagedFunction& function, const h
         const auto bits = std::max(from ? from->bits : 0U, to ? to->bits : 0U);
         return bits <= 32 ? single : bits <= 64 ? twice : subtarget.selected_integer_bits() == 64 ? quad : 3 * quad;
     };
+    if (v.kind == ValueKind::Binary && halfword_arithmetic(subtarget)) {
+        switch (v.binary) {
+        case Binary::Add: case Binary::Subtract: return pick(190, 345, 270);
+        case Binary::Multiply: return pick(235, 490, 290);
+        case Binary::SignedDivide: case Binary::UnsignedDivide: return pick(220, 390, 320);
+        default: break;
+        }
+    }
     if (v.kind == ValueKind::Cast) return from && to ? pick(50, 60, 75) : pick(25, 35, 40);
     if (v.kind == ValueKind::Intrinsic)
         return v.intrinsic == IntrinsicOperation::Sqrt ? pick(150, 300, 400)

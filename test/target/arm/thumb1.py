@@ -146,7 +146,10 @@ for level in ("-O0", "-O2", "-Os"):
     if level == "-O2":
         assert text.split("product:")[1].split(".size")[0].count("muls") == 5
     check(source / "m_dispatch.x", level)
+    if level in ("-O2", "-Os"):
+        check(source / "m_float.x", level)
 
 products = check(source / "long_products.x", "-O2")
+# Two products for the low word including carry, one for the high word.
 for name in ("triple", "halfword"):
-    assert products.split(name + ":")[1].split(".size")[0].count("muls") == 4
+    assert products.split(name + ":")[1].split(".size")[0].count("muls") == 3

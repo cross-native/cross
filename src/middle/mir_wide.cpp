@@ -889,6 +889,31 @@ private:
     }
 
     Pair product(Pair a, Pair b) {
+        // A halfword times a word needs two low products. The carry
+        // from the lower one fits above the second product.
+        if (half_bits_ == 32 && !subtarget_.integer_operation_cost(
+                CostedIntegerOperation::MultiplyHigh, {32, false, {}, true})) {
+            const auto small = [&](Pair x) {
+                return is_constant(x.high, {}) && known_leading_zeros(function_, module_, x.low) >= 16;
+            };
+            const bool first = small(a);
+            const bool second = small(b);
+            if (first && second)
+                return {binary(BinaryOperation::Multiply, half_, a.low, b.low), zero()};
+            if (first || second) {
+                if (second) std::swap(a, b);
+                const auto lower = binary(BinaryOperation::BitAnd, half_, b.low, constant(half_, {65535}));
+                const auto upper = shifted(BinaryOperation::ShiftRightLogical, b.low, 16);
+                const auto lo = binary(BinaryOperation::Multiply, half_, a.low, lower);
+                const auto mid = binary(BinaryOperation::Multiply, half_, a.low, upper);
+                const auto carry = shifted(BinaryOperation::ShiftRightLogical, lo, 16);
+                const auto sum = binary(BinaryOperation::Add, half_, mid, carry);
+                const auto tail = binary(BinaryOperation::BitAnd, half_, lo, constant(half_, {65535}));
+                const auto high = binary(BinaryOperation::Multiply, half_, a.low, b.high);
+                return {binary(BinaryOperation::BitOr, half_, tail, shifted(BinaryOperation::ShiftLeft, sum, 16)),
+                        binary(BinaryOperation::Add, half_, high, shifted(BinaryOperation::ShiftRightLogical, sum, 16))};
+            }
+        }
         const auto low = binary(BinaryOperation::Multiply, half_, a.low, b.low);
         // If both high words only repeat the sign, the signed high product
         // includes both cross terms. Keep the low product unsigned.
