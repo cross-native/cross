@@ -2500,7 +2500,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             }, usage, native_output ? &tables : nullptr);
         if (native_output) {
             mir::lower_linear_recurrences(managed_mir, hir_module, tables, *subtarget, group_options);
-            mir::clear_known_bits(managed_mir, hir_module, group_options);
+            mir::clear_known_bits(managed_mir, hir_module, *subtarget, group_options);
         }
         mir::share_immutable_aggregates(managed_mir, hir_module, data_module,
                                         *subtarget, group_options);

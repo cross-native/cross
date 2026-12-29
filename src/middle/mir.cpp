@@ -37651,7 +37651,7 @@ bool expand_address_scales(ManagedFunction& function, const hir::Module& hir_mod
 
 // Where a register holds half of an integer, an order with a constant whose
 // low word is zero depends on the high word alone: x < 0, x < 2^32, and
-// x > 2^32 - 1 as x >= 2^32.
+// x > 2^32 - 1 as x >= 2^32. A test for zero reads both at once.
 bool compare_high_words(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget) {
     if (subtarget.integer_register_bits() != 32) return false;
     using B = BinaryOperation;
@@ -37660,15 +37660,14 @@ bool compare_high_words(ManagedFunction& function, const hir::Module& module, co
         for (std::size_t i = 0; i < block.values.size(); ++i) {
             const auto id = block.values[i];
             const auto& test = function.values[id.value];
-            if (test.kind != ValueKind::Binary || !comparison(test.binary) || test.rare->patch_sink ||
-                test.binary == B::Equal || test.binary == B::NotEqual) continue;
+            if (test.kind != ValueKind::Binary || !comparison(test.binary) || test.rare->patch_sink) continue;
             const auto tested = test.operands[0];
             const auto& constant = function.values[test.operands[1].value];
             const auto type = function.values[tested.value].type;
             if (constant.kind != ValueKind::ConstantInteger || !integer_type(module, type) ||
                 type_bits(module, type) != 64) continue;
-            const auto high = high_half_test(test.binary, UInt128{constant.integer}, 32);
-            if (!high) continue;
+            const auto order = half_test(test.binary, UInt128{constant.integer}, 32);
+            if (!order) continue;
             const auto insert = [&](ManagedValue value) {
                 value.id = {static_cast<std::uint32_t>(function.values.size())};
                 value.location = function.values[id.value].location;
@@ -37686,16 +37685,24 @@ bool compare_high_words(ManagedFunction& function, const hir::Module& module, co
             shift.binary = B::ShiftRightLogical;
             shift.type = type;
             shift.operands = {tested, insert(std::move(count))};
-            const bool sign = high->operation == B::SignedLess || high->operation == B::SignedGreaterEqual;
+            const bool sign = order->operation == B::SignedLess || order->operation == B::SignedGreaterEqual;
             const auto word = *module.builtin(sign ? BuiltinType::I32 : BuiltinType::U32);
             const auto half = insert(std::move(shift));
-            const auto left = insert(make_cast(function, module, word, CastOperation::Truncate, half));
+            auto left = insert(make_cast(function, module, word, CastOperation::Truncate, half));
+            if (order->both) {
+                ManagedValue both;
+                both.kind = ValueKind::Binary;
+                both.binary = B::BitOr;
+                both.type = word;
+                both.operands = {insert(make_cast(function, module, word, CastOperation::Truncate, tested)), left};
+                left = insert(std::move(both));
+            }
             ManagedValue limit;
             limit.type = word;
-            make_integer_constant(limit, high->bound);
+            make_integer_constant(limit, order->bound);
             const auto right = insert(std::move(limit));
             auto& result = function.values[id.value];
-            result.binary = high->operation;
+            result.binary = order->operation;
             result.operands = {left, right};
             changed = true;
         }
@@ -41033,7 +41040,7 @@ void optimize_record_arguments(ManagedFunction& function, hir::Module& module,
             (void)fold_constants(function, module, options.floating_environment, subtarget.nan_encoding());
         simplify_integer_operations(function, module, subtarget, options, size_goal);
         if (options.tree_bit_ccp)
-            (void)eliminate_redundant_bit_masks(function, module);
+            (void)eliminate_redundant_bit_masks(function, module, subtarget.integer_register_bits());
         if (options.tree_ccp)
             (void)fold_constants(function, module, options.floating_environment, subtarget.nan_encoding());
         if (options.tree_dce)

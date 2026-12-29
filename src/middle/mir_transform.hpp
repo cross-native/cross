@@ -62,9 +62,10 @@ canonicalize_bitwise_operations(ManagedFunction& function, const hir::Module& hi
 [[nodiscard]] bool narrow_bitwise_values(
     ManagedFunction& function, hir::Module& hir_module,
     const TargetInfo& target);
-// Drops masks and extensions that clear or fill only bits known to be clear.
+// Drops masks and extensions that clear or fill only bits known to be clear,
+// and tests a value without a sign for zero instead of its order with zero.
 [[nodiscard]] bool eliminate_redundant_bit_masks(
-    ManagedFunction& function, const hir::Module& module);
+    ManagedFunction& function, const hir::Module& module, unsigned register_bits);
 // Combine equal-width narrow operands before one shared zero extension. This
 // preserves exact bitwise semantics while shortening wide XOR/OR/AND chains.
 [[nodiscard]] bool factor_zero_extended_bitwise_chains(
@@ -121,18 +122,19 @@ enum class ChainMerge { All, Tests, Returns, KeepLatches };
 // operand width for a comparison), or nothing when the operation is
 // undefined for them or not folded. Shift counts are reduced modulo the
 // width.
-// An order with a constant that the high half of the integer decides alone:
-// x < c where the low half of c is zero, and x <= c and x > c by way of
-// c + 1. The result compares the high half with a constant of its width.
-struct HighHalfTest {
-    BinaryOperation operation;
-    UInt128 bound;
-};
-[[nodiscard]] std::optional<HighHalfTest> high_half_test(
-    BinaryOperation operation, UInt128 bound, unsigned half_bits);
-
 [[nodiscard]] std::optional<UInt128> fold_integer_binary(
     BinaryOperation operation, UInt128 left, UInt128 right, unsigned bits);
+
+// An order of an integer with a constant that one comparison of a half
+// decides: x < c where the low half of c is zero needs the high half alone,
+// x == 0 and an unsigned x < 1 the union of both. x <= c and x > c go by c + 1.
+struct HalfTest {
+    BinaryOperation operation;
+    UInt128 bound;
+    bool both{};
+};
+[[nodiscard]] std::optional<HalfTest> half_test(
+    BinaryOperation operation, UInt128 bound, unsigned half_bits);
 
 // Conservative high-zero-bit proof through integer operations, casts and phis.
 [[nodiscard]] unsigned known_leading_zeros(const ManagedFunction& function,

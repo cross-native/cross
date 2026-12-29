@@ -34,6 +34,19 @@ BOUNDS(i64, zero, 0) BOUNDS(i64, minus, -1) BOUNDS(i64, nine, 9) BOUNDS(i64, wor
 BOUNDS(i64, next, 0x100000000i64) BOUNDS(i64, five, -0x500000000i64) BOUNDS(i64, last, 0x7fffffffffffffffi64)
 BOUNDS(u64, unine, 9u64) BOUNDS(u64, uword, 0xffffffffu64) BOUNDS(u64, unext, 0x100000000u64)
 BOUNDS(u64, utop, 0x8000000000000000u64) BOUNDS(u64, ulast, 0xffffffffffffffffu64)
+BOUNDS(u64, uzero, 0u64) BOUNDS(u64, uone, 1u64) BOUNDS(u32, wzero, 0u32) BOUNDS(u32, wone, 1u32)
+
+// These have no sign, so only zero is not above zero.
+[[noinline]] global i32 some_byte(u8 x) { return (i32)x > 0 ? 5 : 9; }
+[[noinline]] global i32 no_half(u32 x) { return (i32)(x & 0xffff) < 1 ? 5 : 9; }
+[[noinline]] global i32 some_high(u32 x) { return (i32)(x >> 3) >= 1 ? 5 : 9; }
+[[noinline]] global i32 no_field(u32 x) { return (i32)((x >> 5) & 7) <= 0 ? 5 : 9; }
+[[noinline]] global i32 some_wide(u128 x) { return x > (u128)0 ? 5 : 9; }
+[[noinline]] global u32 drain(u64 x) {
+    u32 n = 0;
+    while (x > 0) { x = x & (x - 1); n++; }
+    return n;
+}
 
 // The remainder loop of remquo.
 [[noinline]] global u64 reduce(u64 x, u64 y, i32 n, u32 *quotient) {
@@ -98,6 +111,16 @@ global i32 test_entry() {
         o = ordered(a, 0x100000000, 0); CHECK_BOUND(unext, a, o)
         o = ordered(a, 0x8000000000000000, 0); CHECK_BOUND(utop, a, o)
         o = ordered(a, 0xffffffffffffffff, 0); CHECK_BOUND(ulast, a, o)
+        o = ordered(a, 0, 0); CHECK_BOUND(uzero, a, o)
+        o = ordered(a, 1, 0); CHECK_BOUND(uone, a, o)
+        o = order(0, w, 0, 0, 0); CHECK_BOUND(wzero, w, o)
+        o = order(0, w, 0, 1, 0); CHECK_BOUND(wone, w, o)
+        if (some_byte((u8)w) != ((w & 0xff) != 0 ? 5 : 9) || no_half(w) != ((w & 0xffff) == 0 ? 5 : 9)) return 23;
+        if (some_high(w) != ((w & 0xfffffff8) != 0 ? 5 : 9) || no_field(w) != ((w & 0xe0) == 0 ? 5 : 9)) return 24;
+        if (some_wide((u128)a) != (a != 0 ? 5 : 9) || some_wide((u128)a << 64) != (a != 0 ? 5 : 9)) return 25;
+        u32 bits = 0;
+        for (u32 k = 0; k < 64; ++k) bits += (u32)(a >> k) & 1;
+        if (drain(a) != bits) return 26;
         for (u32 j = 0; j < 18; ++j) {
             const u64 b = values[j];
             o = ordered(a, b, 1);

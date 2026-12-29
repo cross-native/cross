@@ -36,6 +36,22 @@ for level in ("-O2", "-Os"):
     code = bodies(level)
     for name in SIGNS:
         assert not re.search(ISOLATES[arch], code[name]), (level, name, code[name])
+    # An order with zero of a value without a sign reads equality, for both
+    # words of a wide one at once.
+    for name in "wzero_gt wzero_le wone_lt wone_ge uzero_gt uzero_le uone_lt uone_ge".split():
+        body = code["pick_" + name]
+        ordered = {"x86_64": r"cmov(?!n?e)", "aarch64": r", (?!eq|ne)\w\w$", "arm": r"mov(?!eq|ne)\w\w\b",
+                   "mips": r"slt", "powerpc": r"bc (12|4),[01],"}[arch]
+        assert not re.search(ordered, body, re.M), (level, name, body)
+        if name[0] == "u" and arch in ("arm", "mips", "powerpc"):
+            assert {"arm": "orrs", "mips": "or", "powerpc": "or."}[arch] in words(body), (level, name, body)
+            assert not any(w.startswith(("cmp", "slt")) for w in words(body)), (level, name, body)
+    for name in "some_byte no_half some_high no_field".split():
+        # A field needs no instruction of its own, except on AArch64 and MIPS.
+        single = {"x86_64": 1 + (name in ("some_high", "no_field")), "aarch64": 2, "arm": 1 + (name == "no_field"),
+                  "mips": 2, "powerpc": 1}[arch]
+        tests = [w for w in words(code[name]) if re.match(r"test|cmp|tst|shr|sar|and|uxt|ubfx|lsr|lsl|srl|rlwinm|ext", w)]
+        assert len(tests) <= single, (level, name, code[name])
     if arch in ("arm", "mips", "powerpc"):
         # The high word alone decides.
         for name in "negative negative_value above_word minus_gt minus_le word_gt next_lt five_ge uword_le unext_ge".split():

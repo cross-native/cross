@@ -2331,7 +2331,8 @@ bool narrow_bitwise_values(ManagedFunction& function,
     return factored || commuted || narrowed || converted;
 }
 
-bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module& module) {
+bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module& module,
+                                   unsigned register_bits) {
     const auto bits_of = [&](ValueId id) {
         return scalar_integer_bits(module, function.values[id.value].type);
     };
@@ -2485,14 +2486,65 @@ bool eliminate_redundant_bit_masks(ManagedFunction& function, const hir::Module&
         }
     }
     replacements.apply(function);
-    return changed || !replacements.empty();
+    if (!replacements.empty()) {
+        changed = true;
+        uses.reset();
+    }
+    // A value without a sign is above zero unless it is zero. Equality reads
+    // neither carry nor sign, and an extension before it tells nothing more.
+    for (auto& block : function.blocks) {
+        for (std::size_t i = 0; i < block.values.size(); ++i) {
+            using B = BinaryOperation;
+            const auto id = block.values[i];
+            const auto& test = function.values[id.value];
+            if (test.kind != ValueKind::Binary || !is_comparison(test.binary) || test.rare->patch_sink) continue;
+            const bool less = test.binary == B::SignedLess || test.binary == B::UnsignedLess;
+            const bool at_most = test.binary == B::SignedLessEqual || test.binary == B::UnsignedLessEqual;
+            const bool above = test.binary == B::SignedGreater || test.binary == B::UnsignedGreater;
+            const bool at_least = test.binary == B::SignedGreaterEqual || test.binary == B::UnsignedGreaterEqual;
+            const auto& bound = function.values[test.operands[1].value];
+            if ((!less && !at_most && !above && !at_least) || bound.kind != ValueKind::ConstantInteger ||
+                bound.integer_high || bound.integer != (less || at_least ? 1U : 0U)) continue;
+            auto source = test.operands[0];
+            const auto bits = bits_of(source);
+            const bool sign = test.binary == B::SignedLess || test.binary == B::SignedLessEqual ||
+                              test.binary == B::SignedGreater || test.binary == B::SignedGreaterEqual;
+            if (!bits || bits > register_bits || (sign && bit(facts(source).possible, bits - 1))) continue;
+            if (!uses) uses.emplace(function);
+            const auto& extension = function.values[source.value];
+            if (extension.kind == ValueKind::Cast && extension.cast == CastOperation::ZeroExtend &&
+                bits_of(extension.operands.front()) && uses->uses(source).size() == 1)
+                source = extension.operands.front();
+            changed = true;
+            if (less || at_most) {
+                auto& result = function.values[id.value];
+                result.kind = ValueKind::Unary;
+                result.unary = UnaryOperation::IsZero;
+                result.operands = {source};
+                continue;
+            }
+            auto zero = bound;
+            zero.id = {static_cast<std::uint32_t>(function.values.size())};
+            zero.type = function.values[source.value].type;
+            zero.integer = 0;
+            zero.location = test.location;
+            zero.inline_site = test.inline_site;
+            auto& result = function.values[id.value];
+            result.binary = B::NotEqual;
+            result.operands = {source, zero.id};
+            block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(i++), zero.id);
+            function.values.push_back(std::move(zero));
+        }
+    }
+    return changed;
 }
 
-void clear_known_bits(ManagedModule& module, const hir::Module& hir, const CompilerOptions& options) {
+void clear_known_bits(ManagedModule& module, const hir::Module& hir, const Subtarget& subtarget,
+                      const CompilerOptions& options) {
     if (!options.tree_bit_ccp) return;
     run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
         auto& function = module.functions[index];
-        if (!eliminate_redundant_bit_masks(function, hir)) return;
+        if (!eliminate_redundant_bit_masks(function, hir, function.processor(subtarget).integer_register_bits())) return;
         remove_dead_values(function, hir, options.floating_environment);
         refresh_debug_bindings(function);
     });

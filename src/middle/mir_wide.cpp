@@ -1082,8 +1082,10 @@ private:
         }
         if (const auto below = constant_of(b.low), above = constant_of(b.high); below && above) {
             const auto bound = bit_or(*below, shift_left(*above, half_bits_));
-            if (const auto test = high_half_test(operation, bound, half_bits_))
-                return compare(test->operation, a.high, constant(half_, test->bound));
+            if (const auto test = half_test(operation, bound, half_bits_)) {
+                const auto half = test->both ? binary(BinaryOperation::BitOr, half_, a.low, a.high) : a.high;
+                return compare(test->operation, half, constant(half_, test->bound));
+            }
         }
         const auto move = subtarget_.select_cost({half_bits_});
         if (!subtarget_.target().select_pair_arithmetic && move && *move <= 2) return chosen(operation, a, b);
@@ -2432,7 +2434,7 @@ private:
 
 } // namespace
 
-std::optional<HighHalfTest> high_half_test(BinaryOperation operation, UInt128 bound, unsigned half_bits) {
+std::optional<HalfTest> half_test(BinaryOperation operation, UInt128 bound, unsigned half_bits) {
     using B = BinaryOperation;
     const auto bits = 2U * half_bits;
     const bool sign = operation == B::SignedLess || operation == B::SignedLessEqual ||
@@ -2444,6 +2446,8 @@ std::optional<HighHalfTest> high_half_test(BinaryOperation operation, UInt128 bo
         break;
     case B::SignedGreater: case B::UnsignedGreater: case B::SignedGreaterEqual: case B::UnsignedGreaterEqual:
         break;
+    case B::Equal: case B::NotEqual:
+        return bound == UInt128{} ? std::optional{HalfTest{operation, {}, true}} : std::nullopt;
     default: return std::nullopt;
     }
     if (operation == B::SignedLessEqual || operation == B::UnsignedLessEqual ||
@@ -2452,10 +2456,11 @@ std::optional<HighHalfTest> high_half_test(BinaryOperation operation, UInt128 bo
         bound = mask_to(add(bound, UInt128{1}), bits);
     }
     const auto high = shift_right(bound, half_bits);
+    if (!sign && bound == UInt128{1}) return HalfTest{below ? B::Equal : B::NotEqual, {}, true};
     if (mask_to(bound, half_bits) != UInt128{} || (!sign && high == UInt128{})) return std::nullopt;
-    if (!sign && high == UInt128{1}) return HighHalfTest{below ? B::Equal : B::NotEqual, {}};
-    if (sign) return HighHalfTest{below ? B::SignedLess : B::SignedGreaterEqual, high};
-    return HighHalfTest{below ? B::UnsignedLess : B::UnsignedGreaterEqual, high};
+    if (!sign && high == UInt128{1}) return HalfTest{below ? B::Equal : B::NotEqual, {}};
+    if (sign) return HalfTest{below ? B::SignedLess : B::SignedGreaterEqual, high};
+    return HalfTest{below ? B::UnsignedLess : B::UnsignedGreaterEqual, high};
 }
 
 void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
