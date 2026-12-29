@@ -263,6 +263,7 @@ TargetInfo make_target() {
     result.cost_model.lane_permutation = &aarch64::lane_permutation;
     result.cost_model.interleaved_access = &aarch64::interleaved_access;
     result.cost_model.memory_access = &aarch64::memory_access_instructions;
+    result.cost_model.word_pair_access = true;
     result.cost_model.floating_copy_access = [](const Subtarget& subtarget, unsigned bytes, unsigned) {
         return subtarget.has_feature("fp") && (bytes == 4 || bytes == 8) ? 1U : 0U;
     };

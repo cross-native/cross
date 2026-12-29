@@ -134,7 +134,26 @@ done:
     return v.lo ^ v.hi;
 }
 
+// The halves may have been stored one by one just before.
+[[noinline, runtime_only]]
+global void copy_words(struct words *dest, const struct words *source, u32 index) {
+    dest[index] = source[1];
+}
+
+[[noinline, runtime_only]]
+global void copy_lanes(struct quad *dest, const struct quad *source, u32 index) {
+    dest[index] = source[1];
+}
+
 global i32 test_entry() {
+    struct words list[2] = {{ 1, 2 }, { 3, 4 }};
+    list[1].hi = $::runtime(5u64);
+    copy_words(list, list, 0);
+    if (list[0].lo != 3 || list[0].hi != 5 || list[1].lo != 3 || list[1].hi != 5) return 17;
+    struct quad lanes[2] = {{ 1, 2, 3, 4 }, { 5, 6, 7, 8 }};
+    lanes[1].c = $::runtime(9.0f32);
+    copy_lanes(lanes, lanes, 0);
+    if (lanes[0].a != 5 || lanes[0].c != 9 || lanes[0].d != 8) return 18;
     struct words input = { 6, 11 }, result;
     if (update_words(&result, &input, 0) != 12 || result.lo != 7 || result.hi != 11) return 15;
     if (update_words(&result, &result, 1) != 10 || result.lo != 7 || result.hi != 13) return 16;

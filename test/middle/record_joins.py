@@ -21,6 +21,14 @@ for name in (["combine"] if arch == "powerpc" else ["combine", "moment", "sum_po
 if arch == "aarch64":
     update = re.search(r"^update_words:\n(.*?)^\.size update_words\b", text, re.M | re.S)[1]
     assert not re.search(stack, update, re.M), "dispatch spilled a two-word copy"
+    # A wide load waits for two narrow stores to drain. Two words travel
+    # as a pair, four float lanes as one vector.
+    for level in ("-O2", "-O3", "-Os"):
+        text = subprocess.check_output([cc, *flags, level, "-S", source, "-o", "-"], text=True)
+        for name, copy in (("copy_words", r"\tldp x\d+, x\d+.*\n(?:.*\n)*?\tstp x\d+, x\d+"),
+                           ("copy_lanes", r"\tldr q\d+.*\n(?:.*\n)*?\tstr q\d+")):
+            body = re.search(rf"^{name}:\n(.*?)^\.size {name}\b", text, re.M | re.S)[1]
+            assert re.search(copy, body), (level, name, body)
 
 if arch == "x86_64":
     sysv = subprocess.check_output([cc, *flags, "-mabi=sysv_abi", "-O2", "-S", source, "-o", "-"], text=True)

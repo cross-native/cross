@@ -1131,6 +1131,8 @@ struct TargetCostModel {
     unsigned inline_nonleaf_overhead{};
     // Integer uses can read an ordinary spill slot directly.
     bool integer_spill_operand{};
+    // One instruction loads or stores two adjacent words.
+    bool word_pair_access{};
     // Scalar floating selects consume a vector mask made from the condition.
     bool scalar_select_mask{};
     // Can select between two literal doubles with a bit-indexed table load.
