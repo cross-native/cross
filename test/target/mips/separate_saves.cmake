@@ -77,3 +77,38 @@ foreach(config
         endforeach()
     endforeach()
 endforeach()
+
+# The stack pointer moves, but the fixed part addressed through the
+# frame pointer is available for the private call's floating saves.
+set(saved "\n\tsdc1\t")
+foreach(variant separate pinned)
+    set(flags -O2 -target mips-unknown-linux-gnu -march=vr4300 -mabi=32 -mabicalls)
+    if(variant STREQUAL pinned)
+        list(APPEND flags -fno-shrink-wrap-separate)
+    endif()
+    compile(${variant} ${flags})
+    saves_after(${variant} bridge after)
+    function_body(${variant} bridge body)
+    if(NOT body MATCHES "${saved}" OR
+       (variant STREQUAL separate AND NOT after) OR (variant STREQUAL pinned AND after))
+        message(FATAL_ERROR "${variant} misplaced the dynamic frame's call saves")
+    endif()
+endforeach()
+
+# An o32 stack walk through the private callee must recover the caller's
+# frame pointer from the low word of its doubleword save.
+foreach(target mips mipsel)
+    compile(${target} -O2 -target ${target}-unknown-linux-gnu -march=vr4300
+            -mabi=32 -mabicalls -funwind-tables)
+    file(READ "${OUTPUT}.${target}.s" assembly)
+    string(REGEX MATCH "\n([a-zA-Z0-9_]*cold_path):" symbol "${assembly}")
+    function_body(${target} "${CMAKE_MATCH_1}" body)
+    if(NOT body MATCHES "\\.cfi_offset[ \t]+30, *-([0-9]+)")
+        message(FATAL_ERROR "${target} missing frame pointer unwind rule")
+    endif()
+    math(EXPR within "(${CMAKE_MATCH_1} % 8)")
+    if((target STREQUAL mips AND NOT within EQUAL 4) OR
+       (target STREQUAL mipsel AND NOT within EQUAL 0))
+        message(FATAL_ERROR "${target} incorrect word of the saved frame pointer")
+    endif()
+endforeach()

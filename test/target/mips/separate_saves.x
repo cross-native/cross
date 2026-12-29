@@ -179,6 +179,30 @@ global u32 word_kept(in u32 a, in u32 b, in u32 c) {
     return x ^ y ^ z ^ b;
 }
 
+// The array fixes the frame at entry. Only the private call can
+// clobber the preserved floating-point registers in bridge.
+[[noinline]]
+static u32 cold_path(in u32 n) {
+    const f64 a = fopaque((f64)n);
+    const f64 b = fopaque(a);
+    const f64 c = fopaque(b);
+    const f64 d = fopaque(c);
+    const f64 e = fopaque(d);
+    const f64 f = fopaque(e);
+    const f64 g = fopaque(f);
+    const f64 h = fopaque(g);
+    const u32 count = opaque(n);
+    float_result = a + b + c + d + e + f + g + h;
+    return count;
+}
+[[noinline, runtime_only]]
+global u32 bridge(in u32 n, in u32 key, in u32 add) {
+    stack volatile u32 saved[n];
+    saved[n - 1u32] = key;
+    if (key == 43u32) key += cold_path(n);
+    return key + saved[n - 1u32] + add;
+}
+
 // Each check is one line: a macro invocation cannot span lines.
 #define EXPECT(site, call, expected) if ((call) != (expected)) return (site)
 
@@ -207,7 +231,9 @@ global i32 test_entry() {
     EXPECT(22, separate_call(word_kept, 4u32, 2u32, 3u32), 0x0460bc8fu32);
     EXPECT(23, separate_call(word_kept, 12u32, 9u32, 7u32), 0x98b2b874u32);
     EXPECT(24, separate_call(word_kept, 1u32, 2u32, 3u32), 0x9e3779b4u32);
-    if (canary_failures != 0u32) return 25;
-    if (opaque_calls != 44u32) return 26;
+    EXPECT(25, separate_call(bridge, 11u32, 7u32, 0u32), 14u32);
+    EXPECT(26, separate_call(bridge, 13u32, 43u32, 0u32), 147926612u32);
+    if (canary_failures != 0u32) return 27;
+    if (opaque_calls != 53u32) return 28;
     return 0;
 }

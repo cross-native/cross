@@ -1013,7 +1013,8 @@ private:
     std::uint32_t variadic_home_reserve(
         const machine::Function& function) const;
     void select_frame_program(machine::Function& function, bool pinned = false);
-    void wrap_components(machine::Function& function);
+    bool can_separate_saves(const machine::Function& function) const;
+    void wrap_components(machine::Function& function, bool call_clobbers_only = false);
     bool can_shrink_wrap(const machine::Function& function) const;
     static std::optional<std::uint32_t> storage_id(
         const machine::Function& function, machine::Register value);

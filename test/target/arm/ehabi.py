@@ -30,6 +30,19 @@ for state in ["-marm", "-mthumb"]:
     text = subprocess.check_output([readelf, "-u", "image"], text=True, cwd=work)
     assert len(set(re.findall(r"^0x[0-9a-f]+", text, re.M))) == 3, text
     assert "index: 1" in text and "index: 0" in text and "D8" in text, text
+    # Each out-of-line personality 1 record ends with an empty
+    # descriptor list immediately after the extra instruction words.
+    dump = subprocess.check_output([readelf, "-x", ".ARM.extab", "image"], cwd=work, text=True)
+    words = [int.from_bytes(bytes.fromhex(word), "little")
+             for line in dump.splitlines() if line.strip().startswith("0x")
+             for word in line.split()[1:5] if re.fullmatch(r"[0-9a-fA-F]{8}", word)]
+    index = 0
+    while index < len(words):
+        assert words[index] >> 24 == 0x81
+        index += 1 + ((words[index] >> 16) & 255)
+        assert index < len(words) and words[index] == 0, dump
+        index += 1
+    assert index == len(words) and index > 0
     # The following function has no recipe. A backtrace must stop here
     # instead of applying hold's VFP saves to its caller.
     (work / "plain.x").write_text("global i32 next(i32 a) { return a; }\n")

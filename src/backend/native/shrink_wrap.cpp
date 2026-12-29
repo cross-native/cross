@@ -69,6 +69,15 @@ public:
         whole_frame_ = !needs.empty();
         needs.resize(count);
         for (const auto& component : components_) {
+            if (rules_.call_clobbers_only) {
+                for (const auto& block : function_.blocks) {
+                    for (const auto& instruction : block.instructions) {
+                        const auto effect = component_touch(function_, instruction, component);
+                        if (effect.reads || (effect.changes && instruction.kind != InstructionKind::Call))
+                            return std::nullopt;
+                    }
+                }
+            }
             const auto out = component_live_out(function_, component);
             for (std::uint32_t block = 0; block < count; ++block) {
                 if (!tree_.reachable(block) || needs[block]) continue;

@@ -105,6 +105,8 @@ void FunctionPlanner::prepare_frame(machine::Function& function) {
         function.frame.prologue_block = machine::place_prologue(
             function, frame_uses(function));
         if (options_.shrink_wrap_separate) wrap_components(function);
+    } else if (can_separate_saves(function)) {
+        wrap_components(function, true);
     }
 }
 
@@ -157,6 +159,12 @@ void FunctionPlanner::select_final_frames_and_calls(machine::Function& function)
     if (!naked && !function.frame.program) {
         if (!finalize_frame(function)) return;
         select_frame_program(function, true);
+        // The fixed part of a dynamic frame has a stable base throughout
+        // the body. Its saves carry their own unwind records.
+        if (plan_.dynamic_stack && !explicit_unwind() && !plan_.realignment &&
+            !saves_expansion_register(function) &&
+            std::in_range<std::int16_t>(plan_.frame_size) && can_separate_saves(function))
+            wrap_components(function, true);
     }
     if (!naked && plan_.dynamic_stack) select_dynamic_frames(function);
     select_calls(function);
@@ -851,9 +859,16 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
         auto word = frame_instruction(load ? Opcode::FrameRestore : Opcode::FrameSave,
                                       std::move(effect), function.location);
         if (pinned && reg.id != 29 && slot != function.stack_slots.end() && slot->frame_offset) {
+            // An o32 unwinder reads one word even if the private ABI
+            // preserves the whole GPR. Point it at the low word. In
+            // particular, the caller may use this register as its CFA.
+            const bool low_word = !options_.unwind_records && address_bytes() == 4 &&
+                reg.id < fpr_physical_base && reg.mode.bits == 64 &&
+                subtarget_.target().data_layout.byte_order == ByteOrder::Big;
+            const auto offset = static_cast<std::int64_t>(*slot->frame_offset) - plan_.frame_size;
             word.frame_unwind.push_back({
                 load ? FrameUnwindKind::Restore : FrameUnwindKind::Offset, reg.id,
-                load ? 0 : static_cast<std::int64_t>(*slot->frame_offset) - plan_.frame_size});
+                load ? 0 : offset + (low_word ? 4 : 0)});
         }
         return word;
     };
@@ -944,7 +959,7 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
 // Keep the frame pointer, return address, and $gp in the frame program.
 // One doubleword save of an even FPR covers its odd half, unless that has a
 // save of its own.
-void FunctionPlanner::wrap_components(machine::Function& function) {
+void FunctionPlanner::wrap_components(machine::Function& function, bool call_clobbers_only) {
     const bool size = options_.optimize_for == OptimizationGoal::Size ||
         options_.optimize_for == OptimizationGoal::MinimumSize;
     const bool pairs = subtarget_.has_feature(Feature::Mips2) &&
@@ -954,6 +969,7 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
         return std::ranges::find(function.callee_saved_registers, reg) != function.callee_saved_registers.end();
     };
     native::ComponentRules rules;
+    rules.call_clobbers_only = call_clobbers_only;
     rules.separable = [&](machine::PhysicalRegisterId reg) {
         return reg.value != 28 && reg.value != 29 && reg.value != 31 &&
             !(reg.value == 30 && function.frame.has_frame_pointer) &&
@@ -992,12 +1008,24 @@ void FunctionPlanner::wrap_components(machine::Function& function) {
                 can_emit_tail_call(function, call, block.instructions[at + 1])) tails.insert(&call);
     rules.is_tail = [&](const machine::Instruction& call) { return tails.contains(&call); };
     (void)native::wrap_components_separately(function, size, rules);
+    if (call_clobbers_only) return;
     rules.is_tail = {};
     // Moving an adjustment out of a return delay slot can cost a word
     // even when there is still only one copy of the epilogue.
     if (size && !release6(subtarget_)) return;
     if (pic_ == PicModel::None)
         (void)native::wrap_frame_regions(function, frame_uses(function), size, rules);
+}
+
+bool FunctionPlanner::can_separate_saves(const machine::Function& function) const {
+    const auto& entity = hir_.function(function.source);
+    return options_.shrink_wrap && options_.shrink_wrap_separate &&
+        options_.optimize_for == OptimizationGoal::Speed && !function.calls_returns_twice &&
+        !returns_twice_or_interrupt(entity) && !binds_variadic_state(entity) &&
+        !function.frame.elide_incoming_saves && !function.callee_saved_registers.empty() &&
+        std::ranges::none_of(function.labels, [&](const auto& label) {
+            return hir_.labels.at(label.label.value).is_global;
+        });
 }
 
 // Shrink-wrapping moves only the fixed frame program. Entry work that

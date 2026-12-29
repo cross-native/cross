@@ -555,6 +555,9 @@ private:
                  << ".pushsection .ARM.extab,\"a\",%progbits\n.p2align 2\n" << start << ".extab:\n";
             word(0x8100 | ((static_cast<unsigned>(bytes.size()) + 1) / 4), 2);
             while (!bytes.empty()) word(0, 4);
+            // Personality 1 scans descriptors after the unwind opcodes.
+            // Without a terminator it can read the next function's table.
+            out_ << "\t.long 0\n";
         }
         out_ << ".popsection\n";
     }

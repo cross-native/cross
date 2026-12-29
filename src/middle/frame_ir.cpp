@@ -137,6 +137,13 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
         fail("fixed machine frame program has an invalid stack or alignment contract");
         return false;
     }
+    // Saves inside blocks are checked on every path by invalid_components,
+    // independently of whether the target manages the stack pointer.
+    const auto separate = [&](PhysicalRegisterId reg) {
+        return std::ranges::any_of(function.frame.components, [&](const FrameComponent& component) {
+            return component.saved.id == reg.value;
+        });
+    };
     if (program.target_stack_effects) {
         // Check register effects and typed save/restore pairing even when
         // control flow or alignment prevents a linear displacement proof.
@@ -178,7 +185,7 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
         if (!function.frame.elide_incoming_saves && saves != restores)
             fail("target frame program does not restore its incoming saves");
         for (const auto reg : function.callee_saved_registers) {
-            if (std::ranges::none_of(saves, [&](auto id) {
+            if (!separate(reg) && std::ranges::none_of(saves, [&](auto id) {
                     return function.stack_slots[id].saved_register->id == reg.value;
                 })) fail("target frame program omits a required incoming register save");
         }
@@ -361,12 +368,7 @@ bool verify_frame_program(const Function& function, Diagnostics& diagnostics) {
         fail("machine frame prologue does not establish its declared body stack state");
     }
     for (const auto reg : function.callee_saved_registers) {
-        // A separately wrapped register is saved inside blocks instead.
-        if (!saved.contains(reg.value) &&
-            std::none_of(function.frame.components.begin(), function.frame.components.end(),
-                         [&](const FrameComponent& component) {
-                             return component.saved.id == reg.value;
-                         })) {
+        if (!saved.contains(reg.value) && !separate(reg)) {
             fail("machine frame program omits a required incoming register save");
         }
     }

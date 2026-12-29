@@ -49,6 +49,9 @@ struct ComponentRules {
     // frequencies' units, so that a placement that adds code must save at
     // least that many runs per instruction it adds.
     std::uint64_t instruction_weight{};
+    // A pinned entry may use local registers before its first block.
+    // Separate only saves that bridge a weaker callee contract.
+    bool call_clobbers_only{};
 };
 
 // Moves components out of the frame program into the blocks that need them
