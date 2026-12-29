@@ -13247,13 +13247,18 @@ private:
                          !changed_anyway.contains(home.first))) {
                         return std::nullopt;
                     }
-                    // A split reloads the home register from its cell, which
-                    // its reader then moves again.
+                    // A call that splits a register home adds a load before
+                    // the transfer to the reader's bank. Charge the load's
+                    // result latency on this chain, even when normal frame
+                    // reads can overlap other work.
                     const bool fpr_home = home.first >= fpr_physical_base;
                     const bool wide = function.virtual_registers[id].bits > 32;
                     const auto [reloads, saves] = split_accesses(id, home);
+                    const auto load = fpr_home ? (wide ? Instruction::Ldc1 : Instruction::Lwc1)
+                                               : (wide ? Instruction::Ld : Instruction::Lw);
+                    const auto reload_cycles = size ? 1U : subtarget_.latency(load);
                     auto cost = reads[id] * transfer.reload_cycles + writes[id] * transfer.store_cycles +
-                        reloads * access_cycles +
+                        reloads * reload_cycles +
                         saves * memory_issue_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
                                                               : (wide ? Instruction::Sd : Instruction::Sw));
                     const machine::PhysicalRegisterId physical{home.first};

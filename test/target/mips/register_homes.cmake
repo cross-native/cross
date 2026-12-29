@@ -68,6 +68,23 @@ if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[0-9]+\n" OR
    NOT body MATCHES "\n\tlw\t[$](v[01]|a[0-3]|t[4-9]),[0-9]+[(][$]sp[)]\n")
     message(FATAL_ERROR "o32 across_calls lacks a preserved or a split volatile GPR home\n${body}")
 endif()
+# An extra two cycles on LW make a split through a volatile GPR
+# as expensive as reloading from the frame. Unsplit homes still pay.
+file(WRITE "${OUTPUT}.slow.xm" [=[
+# SPDX-License-Identifier: GPL-3.0-or-later
+cpu "long-load" {
+    architecture = "mips";
+    inherits = "vr4300";
+    instruction "lw" { latency = 4; }
+}
+]=])
+compile(slow -mprofile=vr4300-o32 "--model=${OUTPUT}.slow.xm" -mtune=long-load)
+function_body(slow across_calls body)
+if(body MATCHES "\n\tmtc1\t[$](v[01]|a[0-3]|t[4-9]),[$]f[0-9]+\n" OR
+   NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[0-9]+\n" OR
+   NOT body MATCHES "${scalar_frame_reload}")
+    message(FATAL_ERROR "across_calls should keep preserved GPR homes and reload the other factors directly\n${body}")
+endif()
 function_body(o32 word_mix body)
 string(REGEX MATCHALL "\n\tmtc1\t[$][a-z0-9]+,[$]f([6-9]|[12][0-9]|3[01])\n" writes "${body}")
 set(read_home FALSE)
