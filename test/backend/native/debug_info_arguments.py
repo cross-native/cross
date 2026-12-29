@@ -62,6 +62,29 @@ def check_halves(unit):
     assert writes and places, (code, info)
 
 
+def check_slot(unit):
+    """A word from the loop in the slot of its branch also runs where the loop ends."""
+    code = Path(output) / "counted.x"
+    code.write_text("""global u32 counted(in u32 a, in u32 n) {
+    u32 left = n & 15;
+    u32 r = a;
+    while (left != 0) {
+        r = a * 5 + n;
+        left = left - 1;
+    }
+    u32 low = r % 1000;
+    return low ^ a;
+}
+""")
+    subprocess.run([cc, "-target", "mips-unknown-linux-gnu", "-mabi=o32", "-O1", "-g", "-c", code, "-o", unit], check=True, timeout=60)
+    text = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", unit], text=True)
+    info = subprocess.check_output([dump, "--debug-info", "--name=left", unit], text=True)
+    at, reg = re.search(r"^ *([0-9a-f]+): +\tbnez\t\$(\d+),.*\n.*\taddiu\t\$\2, \$\2, -0x1", text, re.M).groups()
+    end = int(at, 16) + 8
+    places = re.findall(rf"\[0x([0-9a-f]+), 0x([0-9a-f]+)\): DW_OP_reg{reg} ", info)
+    assert places and not any(int(first, 16) <= end < int(last, 16) for first, last in places), (hex(end), text, info)
+
+
 def check_realigned(unit):
     """A spill in a frame that realigns $sp is found from $sp; $fp keeps the incoming frame."""
     code = Path(output) / "realigned.x"
@@ -122,6 +145,7 @@ for target, abi in targets:
         check_halves(unit)
     if arch == "mips":
         check_realigned(Path(output) / "realigned.o")
+        check_slot(Path(output) / "counted.o")
     info = subprocess.check_output([dump, "--debug-info", "--name=steps", "-c", unit], text=True)
     spans = {}
     for die in info.split("DW_TAG_variable")[1:]:
