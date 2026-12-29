@@ -71,6 +71,23 @@ typedef i32 (*unary_function)(i32 x);
     return picks[n & 15];
 }
 
+[[noinline]] static u32 replace_word(u32 *p, u32 n, u32 value) {
+    const u32 old = p[n];
+    p[n] = value;
+    return old;
+}
+
+[[noinline]] global u32 mutable_table(u32 n, u32 value) {
+    u32 words[32] = {
+        101001, 202002, 303003, 404004, 505005, 606006, 707007, 808008,
+        109001, 209002, 309003, 409004, 509005, 609006, 709007, 809008,
+        111001, 222002, 333003, 444004, 555005, 666006, 777007, 888008,
+        119001, 229002, 339003, 449004, 559005, 669006, 779007, 889008
+    };
+    const u32 before = replace_word(&words[0], n, value);
+    return before + words[n];
+}
+
 global i32 test_entry() {
     if (choose_weight(2) != -0.627 || choose_weight(3) != 0.875) return 1;
     if (choose_reference(1) != 19 || choose_reference(2) != 7) return 2;
@@ -80,6 +97,8 @@ global i32 test_entry() {
     if (escaped_address(3) != 41 || compared_address(2, 0) != 1) return 6;
     if (recursive_table(3, 1) != 94) return 7;
     if (big_table(13) != 59) return 8;
+    if (mutable_table(1, 5) != 202007 || mutable_table(1, 8) != 202010 ||
+        mutable_table(30, 3) != 779010 || mutable_table(31, 2) != 889010) return 9;
     return 0;
 }
 

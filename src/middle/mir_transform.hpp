@@ -534,6 +534,11 @@ void remap_debug_slots(ManagedFunction& function,
 void rewrite_recorded_use(ManagedFunction& function, const ValueUse& use,
                           ValueId from, ValueId to);
 
+// Copy large local initializers from a private constant.
+void copy_initializer_images(ManagedFunction& function, hir::Module& hir,
+                             data::Module& data, const Subtarget& subtarget,
+                             const CompilerOptions& options);
+
 // Materialize the immutable images recognized in this body.
 bool share_immutable_aggregate_slots(ManagedFunction& function, hir::Module& hir,
                                      data::Module& data, const Subtarget& subtarget,

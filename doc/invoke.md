@@ -628,7 +628,7 @@ Zero for either prevents cloning.
 | `-fcode-hoisting` | O2 O3 Os Oz | Compute an expression shared by the arms of a branch once before the branch. |
 | `-fdiv-by-constant` | Og O1 O2 O3 Os Oz | Replace integer division and remainder by constants with cheaper arithmetic. Floating division by a power of two can use an exact normal reciprocal. |
 | `-ffold-constant-additions` | on | Combine successive additions and subtractions, as in `(x + 12) - 5`. Turning this off leaves other constant and address folding available. |
-| `-fstore-merging` | O2 O3 Os Oz | Combine adjacent stores **and loads** into wider accesses in either byte order. The member offset and the alignment of the enclosing object can prove that a wider access meets the target’s alignment rules. Atomic and volatile widths stay fixed. |
+| `-fstore-merging` | O2 O3 Os Oz | Combine adjacent stores **and loads** into wider accesses in either byte order. The member offset and the alignment of the enclosing object can prove that a wider access meets the target’s alignment rules. Atomic and volatile widths stay fixed. At size goals, a large constant initializer of a local whose address escapes can use a copy from read-only data when the estimated saving covers the data and copy. The local retains its own storage. |
 | `-ftree-bit-ccp` | Og O1 O2 O3 Os Oz | Track zero bits and sign copies across joins and loops. Remove redundant masks and extensions and carry narrow sums and products in registers when only the low bits matter. |
 | `-ftree-ccp` | Og O1 O2 O3 Os Oz | Propagate constants, fold expressions and branches and resolve known indirect calls. See [Floating point](#floating-point) for identities. |
 | `-ftree-copy-prop` | Og O1 O2 O3 Os Oz | Replace copies by their original values. |

@@ -4361,6 +4361,14 @@ private:
         }
 
         const bool little = target_.data_layout.byte_order == ByteOrder::Little;
+        // A vector initializer unit can hold only zero. For dense lists of
+        // constants keep the actual bytes together, without a redundant
+        // loop clearing storage that the scalar stores overwrite.
+        const bool dense = options_.store_merging && options_.tree_dce &&
+            (options_.optimize_for == OptimizationGoal::Size ||
+             options_.optimize_for == OptimizationGoal::MinimumSize) &&
+            size > straight_unit_limit(options_) * (current_.processor(subtarget_).integer_register_bits() / 8U) &&
+            std::ranges::all_of(kinds, [](Kind kind) { return kind == Kind::Constant; });
         std::vector<MemoryUnit> units;
         for (auto at = kinds.begin(); at != kinds.end();) {
             const auto first = std::find_if_not(at, kinds.end(),
@@ -4371,7 +4379,7 @@ private:
             while (aligned > 1 && offset % aligned) aligned /= 2;
             for (auto unit : plan_memory_units(static_cast<std::uint64_t>(last - first),
                                                std::nullopt, aligned, current_.processor(subtarget_), options_,
-                                               MemoryUnitUse::Initializer)) {
+                                               dense ? MemoryUnitUse::ScalarTransfer : MemoryUnitUse::Initializer)) {
                 unit.offset += offset;
                 units.push_back(unit);
             }
@@ -41468,6 +41476,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             reuse.emplace(*module.fit_cache, hir_context, nullptr, "promotion", !data_module);
         (void)promotion.run(module, checked, options.jobs, reuse ? &*reuse : nullptr);
     }
+    if (tables && size_goal && options.store_merging && options.tree_dce)
+        for (auto& function : module.functions)
+            if (!module.settled(function))
+                copy_initializer_images(function, hir_context, tables->data, function.processor(subtarget), options);
+
     // Before widening, peeling or if-conversion hides the shift register.
     if (tables && options.optimize_crc)
         lower_crc_loops(module, hir_context, *tables, subtarget, options);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "middle/mir_loop_builder.hpp"
 
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
@@ -169,7 +170,8 @@ std::optional<data::Object> constant_image(const ManagedFunction& function,
                                            const data::Module& data,
                                            const AccessAnalysis& access,
                                            const Subtarget& subtarget,
-                                           const CompilerOptions& options) {
+                                           const CompilerOptions& options,
+                                           unsigned copy_cost = 0) {
     const auto& target = subtarget.target();
     const auto size = hir::layout_size(hir, slot.type, target).value_or(0);
     if (!size || !std::in_range<unsigned>(size)) return std::nullopt;
@@ -246,7 +248,7 @@ std::optional<data::Object> constant_image(const ManagedFunction& function,
     }
     // Symbol materialization plus one issue slot of margin for read-only data
     // traffic. Indexed addressing and the reads themselves exist in both forms.
-    const auto setup = options.position_independent ? 3U : 2U;
+    const auto setup = (options.position_independent ? 3U : 2U) + copy_cost;
     if (instructions <= setup + 1 || !std::ranges::all_of(written, [](bool b) { return b; }))
         return std::nullopt;
     const bool size_goal = options.optimize_for == OptimizationGoal::Size ||
@@ -284,6 +286,73 @@ hir::ObjectId add_image(hir::Module& hir, data::Module& data,
 }
 
 } // namespace
+
+// A local whose address reaches a call still needs its own storage.
+// Replace a chain of constant initializer stores with a private image
+// and a copy, before the ordinary memory expansion and loop passes.
+void copy_initializer_images(ManagedFunction& function, hir::Module& hir,
+                             data::Module& data, const Subtarget& subtarget,
+                             const CompilerOptions& options) {
+    const auto limit = straight_unit_limit(options);
+    if (std::ranges::count_if(function.values, &ManagedValue::aggregate_initializer_store) <= limit)
+        return;
+    if (options.tree_ccp)
+        (void)fold_constants(function, hir, options.floating_environment, subtarget.nan_encoding());
+    const AccessAnalysis access(function, hir, subtarget.target());
+    std::vector<Aggregate> groups(function.slots.size());
+    for (const auto& block : function.blocks) {
+        for (auto id : block.values) {
+            const auto& v = function.values[id.value];
+            if (!v.aggregate_initializer_store || v.kind != ValueKind::PointerStore ||
+                v.is_volatile_access || v.bit_field_region || v.lane_access) continue;
+            const auto at = access.frame_slot_access(v);
+            if (!at || !access.escaped(at->slot)) continue;
+            auto& group = groups[at->slot.value];
+            if (group.stores.empty()) group.eligible = ordinary_aggregate(function.slots[at->slot.value], hir);
+            else if (group.stores.back().second.block != block.id ||
+                     function.values[group.stores.back().first.value].effect_output != v.effect_input)
+                group.eligible = false;
+            group.stores.emplace_back(id, Point{block.id, 0});
+        }
+    }
+    std::unordered_set<std::uint32_t> removed;
+    for (const auto& slot : function.slots) {
+        const auto& group = groups[slot.id.value];
+        if (!group.eligible || group.stores.size() <= limit) continue;
+        // Budget a loop and one scalar tail as well as address setup.
+        auto image = constant_image(function, slot, group, hir, data, access, subtarget, options, 2 * limit);
+        if (!image || !image->relocations.empty()) continue;
+        const auto size = image->size;
+        const auto object = add_image(hir, data, function, slot.id, std::move(*image));
+        const auto [first, point] = group.stores.front();
+        auto& ids = function.blocks[point.block.value].values;
+        const auto old_size = std::ssize(ids);
+        detail::LoopBuilder builder{function, hir, slot.location};
+        const auto pointer = hir.pointer_to(slot.type);
+        ManagedValue dest;
+        dest.kind = ValueKind::SlotAddress;
+        dest.type = pointer;
+        dest.slot = slot.id;
+        const auto to = builder.append(point.block, std::move(dest));
+        ManagedValue src;
+        src.kind = ValueKind::GlobalAddress;
+        src.type = pointer;
+        src.object = object;
+        const auto from = builder.append(point.block, std::move(src));
+        const auto count = builder.constant(point.block, *hir.builtin(BuiltinType::Uptr), size);
+        std::rotate(std::ranges::find(ids, first), ids.begin() + old_size, ids.end());
+        auto& copy = function.values[first.value];
+        copy.kind = ValueKind::Intrinsic;
+        copy.intrinsic = IntrinsicOperation::Memcpy;
+        copy.operands = {to, from, count};
+        copy.aggregate_initializer_store = false;
+        copy.type_classes = 0;
+        copy.memory_alignment = 0;
+        for (const auto& [id, position] : group.stores)
+            if (id != first) removed.insert(id.value);
+    }
+    remove_effectful_values(function, removed);
+}
 
 bool share_immutable_aggregate_slots(ManagedFunction& function, hir::Module& hir,
                                      data::Module& data, const Subtarget& subtarget,

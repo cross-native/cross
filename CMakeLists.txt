@@ -18163,7 +18163,7 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "skipping")
     endif()
     set(immutable_src "${CMAKE_SOURCE_DIR}/test/backend/native/immutable_aggregate/runtime.x")
-    set(immutable_labels "backend.native;middle;feature.aggregate;feature.initializer;opt.O2")
+    set(immutable_labels "backend.native;middle;feature.aggregate;feature.initializer")
     foreach(triple_cpu IN ITEMS
             mips-unknown-elf:vr4300:mips mipsel-unknown-elf:vr4300:mips
             aarch64-none-elf:cortex-a57:aarch64 x86_64-unknown-linux-gnu:x86-64:x86_64)
@@ -18176,7 +18176,7 @@ if(BUILD_TESTING)
             -DSOURCE=${immutable_src} -DTARGET=${triple} -DCPU=${cpu}
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
             -P "${CMAKE_SOURCE_DIR}/test/backend/native/immutable_aggregate/codegen.cmake")
-        set_tests_properties(${name} PROPERTIES LABELS "check.compile;arch.${arch};feature.pic;feature.debug;${immutable_labels}")
+        set_tests_properties(${name} PROPERTIES LABELS "check.compile;arch.${arch};feature.pic;feature.debug;${immutable_labels};opt.O2;opt.Os;opt.Oz")
     endforeach()
     foreach(endian b l)
         set(name cross_runtime_immutable_aggregate_mips_${endian})
@@ -18188,25 +18188,27 @@ if(BUILD_TESTING)
             -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-fno-private-abi"
             -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}
             -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
-        set_tests_properties(${name} PROPERTIES LABELS "check.runtime;arch.mips;endian.${endian};${immutable_labels}")
+        set_tests_properties(${name} PROPERTIES LABELS "check.runtime;arch.mips;endian.${endian};${immutable_labels};opt.O2")
     endforeach()
-    add_test(NAME cross_runtime_immutable_aggregate_aarch64 COMMAND "${CMAKE_COMMAND}"
-        -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
-        -DSOURCE=${immutable_src} "-DFLAGS=-fno-eval-calls -fno-private-abi"
-        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/immutable-aggregate-aarch64
-        -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
-    set_tests_properties(cross_runtime_immutable_aggregate_aarch64 PROPERTIES
-        LABELS "check.runtime;arch.aarch64;${immutable_labels}" SKIP_REGULAR_EXPRESSION "skipping")
-    if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-        add_test(NAME cross_runtime_immutable_aggregate_x64 COMMAND "${CMAKE_COMMAND}"
-            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
-            -DSOURCE=${immutable_src} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
-            -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-O2;-fno-eval-calls;-fPIC"
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/immutable-aggregate-x64
-            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
-        set_tests_properties(cross_runtime_immutable_aggregate_x64 PROPERTIES
-            LABELS "check.runtime;arch.x86_64;feature.pic;${immutable_labels}")
-    endif()
+    foreach(level O2 Os Oz)
+        add_test(NAME cross_runtime_immutable_aggregate_aarch64_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+            -DSOURCE=${immutable_src} -DOPT_LEVEL=-${level} "-DFLAGS=-fno-eval-calls -fno-private-abi"
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/immutable-aggregate-aarch64-${level}
+            -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_runtime_immutable_aggregate_aarch64_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;${immutable_labels};opt.${level}" SKIP_REGULAR_EXPRESSION "skipping")
+        if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+            add_test(NAME cross_runtime_immutable_aggregate_x64_${level} COMMAND "${CMAKE_COMMAND}"
+                -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+                -DSOURCE=${immutable_src} -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+                -DENTRY=test_entry -DEXPECTED=0 "-DCC_FLAGS=-${level};-fno-eval-calls;-fPIC"
+                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/immutable-aggregate-x64-${level}
+                -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+            set_tests_properties(cross_runtime_immutable_aggregate_x64_${level} PROPERTIES
+                LABELS "check.runtime;arch.x86_64;feature.pic;${immutable_labels};opt.${level}")
+        endif()
+    endforeach()
 
     # Record copies and initializers in register-wide units: x86-64 natively
     # and through LLVM IR, o32 on R3000 and VR4300 and n64, each in both byte
