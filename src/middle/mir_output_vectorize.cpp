@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_slp.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -938,7 +939,9 @@ bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
     if (options.optimize_for != OptimizationGoal::Speed || target.vector_widths().empty() ||
         loops.size() < 2 || options.floating_environment.behavior != floating::ExceptionBehavior::Ignore)
         return false;
+    if (pack_loop_rows(function, module, target, options, loops, uses)) return true;
     for (const auto& outer : loops) {
+        if (function.blocks[outer.header.value].copies_priced) continue;
         for (const auto& inner : loops) {
             if (outer.header == inner.header || !outer.blocks.contains(inner.header.value)) continue;
             const auto nest = output_nest(function, outer, inner, uses);

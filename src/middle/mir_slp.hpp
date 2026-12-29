@@ -6,6 +6,9 @@
 
 namespace cross::mir {
 
+bool pack_loop_rows(ManagedFunction&, hir::Module&, const Subtarget&, const CompilerOptions&,
+                    std::span<const CanonicalLoop> loops, const UseLists&);
+
 bool pack_records(ManagedFunction&, hir::Module&, const Subtarget&, const CompilerOptions&,
                   std::span<const RecordRegisterPiece> returns);
 

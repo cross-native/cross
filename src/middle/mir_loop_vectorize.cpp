@@ -176,7 +176,7 @@ struct Map {
     }
     bool replay() const { return store || !folds.empty(); }
     bool search() const { return !exits.empty(); }
-    bool records{};
+    bool records{}, short_record{};
     struct Flat {
         unsigned active;
         ValueId result;
@@ -184,7 +184,7 @@ struct Map {
         std::vector<Recipe> point{};
     };
     std::optional<Flat> flat{};
-    unsigned reserved_tail() const { return flat && flat->fill ? 1U : 0U; }
+    unsigned reserved_tail() const { return short_record ? 1U : 0U; }
     LaneMask fill_mask(unsigned lanes) const {
         LaneMask indices{};
         for (unsigned i = 0; i < lanes; ++i)
@@ -723,10 +723,10 @@ struct Map {
         return found ? std::optional{sum} : std::nullopt;
     }
 
-    // A record is a complete set of adjacent fields. Use full-width
+    // Group accesses to one record by field. Use full-width
     // subscripts so the induction cannot wrap within a legal object.
     bool field(ValueId id, ValueId base, unsigned bytes, ValueId scaled, std::uint64_t column) {
-        if (!store || store_arm || !folds.empty() || pointer_end || countdown ||
+        if (search() || store_arm || pointer_end || countdown ||
             !constant(initial) || get(initial).integer || bytes != bits / 8 || index_bits != m.address_bits) return false;
         const auto& v = get(scaled);
         if (v.kind != K::Binary || v.operands[0] != index || !constant(v.operands[1])) return false;
@@ -839,16 +839,29 @@ struct Map {
     bool plan_records() {
         if (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
             options.emit != EmitKind::Link) return false;
-        if (!conversions.empty() || group_bits != bits || !folds.empty() || !sequences.empty() || store_condition)
+        if (!conversions.empty() || group_bits != bits || !sequences.empty() || store_condition || partial)
             return false;
-        if (flat_records()) return true;
-        for (const auto& s : streams)
-            if (std::ranges::any_of(s.fields, [](const auto& id) { return !id; })) return false;
+        for (auto& s : streams) {
+            if (s.fields.empty()) continue;
+            if (get(s.access).kind == K::PointerStore) {
+                if (std::ranges::any_of(s.fields, [](auto id) { return !id; })) return false;
+                continue;
+            }
+            // Read from the first used field. A full last group would
+            // extend beyond the last scalar read when its suffix is
+            // absent. Reserve one record for the original loop then.
+            auto first = std::ranges::find_if(s.fields, [](auto id) { return id.has_value(); });
+            s.first = static_cast<unsigned>(first - s.fields.begin());
+            std::rotate(s.fields.begin(), first, s.fields.end());
+            short_record |= !s.fields.back();
+        }
+        if (!store || !folds.empty() || flat_records()) return true;
         auto& out = streams[0];
         if (outputs > 1) return std::ranges::any_of(streams, [](const Stream& s) { return s.stride() > 1; });
         // Compose a pure field permutation before materializing either
         // transpose. A single permutation per register often suffices.
-        if (!out.fields.empty() && streams.size() == 2 && out.stride() == streams[1].stride()) {
+        if (!out.fields.empty() && streams.size() == 2 && out.stride() == streams[1].stride() &&
+            std::ranges::all_of(streams[1].fields, [](auto id) { return id.has_value(); })) {
             const auto& inputs = streams[1].fields;
             for (auto write : out.fields) {
                 const auto id = view(get(*write).operands[1], bits);
@@ -2217,7 +2230,8 @@ struct Prices {
             const auto cost = target.memory_access_instructions(
                 options, {transfer, s.alignment, map.get(s.access).kind == K::PointerStore, vector, false, count * pieces});
             if (!cost) return 0;
-            const auto fields = !vector && map.flat && &s != &map.streams.front() ? map.flat->active : s.stride();
+            const auto fields = !vector && !s.fields.empty() ? static_cast<unsigned>(
+                std::ranges::count_if(s.fields, [](auto id) { return id.has_value(); })) : s.stride();
             sum += fields * cost;
         }
         return sum;
@@ -2458,7 +2472,7 @@ struct Prices {
             control += static_cast<unsigned>(map.streams.size());
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
         Shape rows = s;
-        const bool paired = map.records && !map.flat && row_products(rows);
+        const bool paired = map.records && !map.short_record && !map.flat && row_products(rows);
         // A uniform suffix can be filled either in consecutive vectors
         // or as a whole column by an interleaved store. Compare both
         // when the target knows structure transfers.
@@ -2493,6 +2507,8 @@ struct Prices {
                     auto& layout = shape.layouts[j];
                     if (!layout.plan(target, map.bits, map.fp, s.vf, stream.stride(), j < map.outputs, order))
                         return false;
+                    if (j >= map.outputs && !stream.fields.empty())
+                        layout.project(target, map.bits, map.fp, s.vf, stream.fields);
                     const MemoryAccessCostQuery query{width / 8, stream.alignment, j < map.outputs, true, false, ic};
                     const auto access = stream.stride() * target.memory_access_instructions(options, query);
                     const auto price = target.target().cost_model.interleaved_access;

@@ -39,7 +39,8 @@ inline void subword_pack(PermutationChoice& choice, bool wide, bool vex, unsigne
 
 // A dword shuffle can also move whole groups of smaller elements or the
 // two words of a double. Do not split a group unless they move together.
-inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target, const LanePermutation& q) {
+inline std::optional<PermutationRecipe> price_permutation(
+    const Subtarget& target, const LanePermutation& q, bool resident_index) {
     using I = Instruction;
     const bool vex = target.has_feature(Feature::Avx), avx2 = target.has_feature(Feature::Avx2);
     const bool wide = q.bits() == 256;
@@ -120,6 +121,25 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
             bool groups = true;
             for (unsigned i = 0; i < 8; ++i)
                 groups &= d[i] / 4 == d[i / 4 * 4] / 4 && d[i] % 4 == d[i % 4] % 4;
+            if (!single && avx2) {
+                // Pick one pair of dwords from each source in each
+                // half, then put those pairs in the requested order.
+                // In particular this unzips a column of eight records.
+                std::array<unsigned, 4> picks{}, order{};
+                unsigned seen = 0;
+                bool possible = true;
+                for (unsigned i = 0; i < 4; ++i) {
+                    const auto a = d[2 * i], b = d[2 * i + 1], src = a / 8;
+                    const auto pair = a % 4 + 4 * (b % 4);
+                    if (a / 4 != b / 4 || ((seen >> src) & 1U && picks[src] != pair)) possible = false;
+                    picks[src] = pair;
+                    seen |= 1U << src;
+                    order[i] = (a / 4 % 2) * 2 + src;
+                }
+                if (possible)
+                    choice.offer({{I::Vshufps, 0, 1, picks[0] + 16 * picks[1]},
+                                  {I::Vpermq, 2, 2, control(order[0], order[1], order[2], order[3])}});
+            }
             if (groups) {
                 const PermutationStep halves{I::Vperm2f128, 0, 1, d[0] / 4 + 16 * (d[4] / 4)};
                 if (imm == 0xe4) choice.offer({halves});
@@ -127,7 +147,7 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
             }
             if (single && avx2) {
                 // One variable permutation with a literal dword index vector.
-                choice.offer({{I::Vpermd, first}}, 1);
+                choice.offer({{I::Vpermd, first}}, !resident_index);
                 bool pairs = true;
                 for (unsigned i = 0; i < 8; i += 2) pairs &= d[i] % 2 == 0 && d[i + 1] == d[i] + 1;
                 if (pairs) choice.offer({{I::Vpermq, first, first,
@@ -204,6 +224,10 @@ inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target
         else choice.offer({{I::Pshufb, 0}, {I::Pshufb, 1}, {I::Por, 2, 3}}, 2);
     }
     return choice.best;
+}
+
+inline std::optional<PermutationRecipe> lane_permutation(const Subtarget& target, const LanePermutation& q) {
+    return price_permutation(target, q, false);
 }
 
 } // namespace cross::x86_64

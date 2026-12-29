@@ -106,6 +106,49 @@ struct triple { f32 x, y, z; };
     }
 }
 
+struct square { u32 stamp; f64 row[4][4]; };
+
+[[noinline, runtime_only]] global void double_rows(struct square *d, const struct square *a, const struct square *b) {
+    for (i32 r = 0; r < 4; ++r) for (i32 c = 0; c < 4; ++c) {
+        f64 s = 0.0;
+        for (i32 k = 0; k < 4; ++k) s += a->row[r][k] * b->row[k][c];
+        d->row[r][c] = s;
+    }
+}
+
+[[noinline, runtime_only]] global void double_vector(f64 *d, const struct square *a, const f64 *x) {
+    for (i32 r = 0; r < 4; ++r) {
+        f64 s = 0.0;
+        for (i32 k = 0; k < 4; ++k) s += a->row[r][k] * x[k];
+        d[r] = s;
+    }
+}
+
+[[noinline, runtime_only]] global void word_rows(u32 *d, const u32 *a, const u32 *b) {
+    for (uptr r = 0; r < 4; ++r) for (uptr c = 0; c < 4; ++c) {
+        u32 s = 0;
+        for (uptr k = 0; k < 4; ++k) s += a[4*r+k] * b[4*k+c];
+        d[4*r+c] = s;
+    }
+}
+
+[[noinline, runtime_only]] global void affine_rows(f32 *d, const f32 *a, const f32 *b) {
+    for (uptr r = 0; r < 3; ++r) for (uptr c = 0; c < 4; ++c) {
+        f32 s = 0.0f32;
+        for (uptr k = 0; k < 3; ++k) s += a[4*r+k] * b[4*k+c];
+        if (c == 3) s += a[4*r+3];
+        d[4*r+c] = s;
+    }
+}
+
+[[noinline, runtime_only]] global void matrix_vector(f32 *d, const f32 *a, const f32 *x) {
+    for (uptr r = 0; r < 4; ++r) {
+        f32 s = 0.0f32;
+        for (uptr k = 0; k < 4; ++k) s += a[4*r+k] * x[k];
+        d[r] = s;
+    }
+}
+
 // Include writes that first overlap a source on a later row. Compare
 // every element with the result of doing just one row at a time.
 static i32 rows_match(uptr dst, uptr left, uptr right) {
@@ -312,6 +355,33 @@ global i32 test_entry() {
     if (!rows_match(0, 16, 32) || !rows_match(32, 16, 0)) return 37;
     if (!rows_match(8, 32, 16) || !rows_match(4, 0, 32)) return 38;
     if (!rows_match(0, 0, 16) || !rows_match(19, 0, 16)) return 39;
+    struct square l, h, squares;
+    u32 ints[16], dst[16];
+    for (i32 i = 0; i < 4; ++i) for (i32 j = 0; j < 4; ++j) {
+        l.row[i][j] = (f64)(i + j);
+        h.row[i][j] = (f64)(i == j ? 1 : 0);
+        ints[4*i+j] = (u32)(i + j);
+    }
+    double_rows(&squares, &l, &h);
+    word_rows(dst, ints, ints);
+    if (squares.row[0][2] != 2 || squares.row[3][0] != 3 || squares.row[3][3] != 6) return 40;
+    if (dst[0] != 14 || dst[1] != 20 || dst[15] != 86) return 41;
+    f32 lhs[16] = { 67108864, 1, -67108864, 2, 1, 2, 3, 4, 6, 7, 8, 9, 0, 0, 0, 0 };
+    f32 rhs[16], res[16];
+    for (i32 i = 0; i < 16; ++i) rhs[i] = 1;
+    matrix_vector(res, lhs, rhs);
+    if (res[0] != 2 || res[1] != 10 || res[2] != 30 || res[3] != 0) return 42;
+    affine_rows(res, lhs, rhs);
+    if (res[2] != 0 || res[3] != 2 || res[5] != 6 || res[7] != 10 || res[11] != 30) return 43;
+    for (i32 i = 0; i < 16; ++i) lhs[i] = -0.0f32;
+    matrix_rows(res, lhs, rhs);
+    zero.f = res[0];
+    if (zero.u != 0) return 44;
+    f64 column[4] = { 1, 3, 5, 7 };
+    double_vector(column, &l, column);
+    if (column[0] != 34 || column[1] != 83) return 45;
+    double_vector(column, &l, h.row[2]);
+    if (column[0] != 2 || column[1] != 3 || column[2] != 4 || column[3] != 5) return 46;
     return 0;
 }
 

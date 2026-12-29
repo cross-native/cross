@@ -249,6 +249,50 @@ static u8 left[128], right[128], output[128];
         d[i] = a[3*i]*a[3*i] + a[3*i+1]*a[3*i+1] + a[3*i+2]*a[3*i+2];
 }
 
+[[noinline]] global u32 every_second(const u32 *a, uptr n) {
+    u32 sum = 7;
+    for (uptr i = 0; i < n; ++i) sum += a[2*i];
+    return sum;
+}
+
+[[noinline]] global void outer_pair(u32 *d, const u32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[3*i] - a[3*i+2];
+}
+
+[[noinline]] global void middle_pair(u32 *d, const u32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[4*i+1] + a[4*i+2];
+}
+
+[[noinline]] global void reverse_sequence(u32 *d, const u32 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i) d[i] = a[n-1-i];
+}
+
+static i32 check_columns() {
+    u32 src[399], result[256];
+    volatile u32 expected[399];
+    for (uptr i = 0; i < 399; ++i) src[i] = (u32)(i*i + 13*i + 1);
+    u32 sum = 7;
+    for (uptr n = 0; n <= 100; ++n) {
+        if (every_second(src, n) != sum) return 200;
+        sum += src[2*n];
+        result[n] = 0;
+        outer_pair(result, src, n);
+        for (uptr j = 0; j < n; ++j)
+            if (result[j] != src[3*j] - src[3*j+2]) return 201;
+        middle_pair(result, src, n);
+        for (uptr j = 0; j < n; ++j)
+            if (result[j] != src[4*j+1] + src[4*j+2]) return 202;
+        if (result[n]) return 203;
+    }
+    reverse_sequence(result, src, 256);
+    for (i32 i = 0; i < 256; ++i) if (result[i] != src[255-i]) return 204;
+    for (uptr i = 0; i < 399; ++i) expected[i] = src[i];
+    for (uptr i = 0; i < 100; ++i) expected[86+i] = expected[4*i+1] + expected[4*i+2];
+    middle_pair(src+86, src, 100);
+    for (uptr i = 0; i < 399; ++i) if (src[i] != expected[i]) return 205;
+    return 0;
+}
+
 [[noinline]] global void reverse_bytes(u8 *d, const u8 *a, uptr n) {
     for (uptr i = 0; i < n; ++i) d[i] = a[n - 1 - i];
 }
@@ -1307,6 +1351,8 @@ static i32 check_tiles() {
 }
 
 global i32 test_main() {
+    i32 columns_status = check_columns();
+    if (columns_status) return columns_status;
     i32 tiles_result = check_tiles();
     if (tiles_result) return tiles_result;
     i32 widths = check_widths();

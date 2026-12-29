@@ -190,6 +190,38 @@ struct Transpose {
         return valid;
     }
 
+    // Retain only the shuffles that feed a used field. Inputs and
+    // intermediates share a numbering, so compact in definition order.
+    void project(const Subtarget& target, unsigned bits, bool fp, unsigned n,
+                 std::span<const std::optional<ValueId>> fields) {
+        const auto count = static_cast<unsigned>(fields.size());
+        if (std::ranges::all_of(fields, [](auto id) { return id.has_value(); })) return;
+        std::vector<bool> live(count + steps.size());
+        for (unsigned i = 0; i < count; ++i)
+            if (fields[i]) live[outputs[i]] = true;
+        for (auto i = steps.size(); i-- > 0;) {
+            if (!live[count + i]) continue;
+            live[steps[i].a] = live[steps[i].b] = true;
+        }
+        std::vector<unsigned> index(live.size());
+        for (unsigned i = 0; i < count; ++i) index[i] = i;
+        unsigned kept = 0;
+        issue = instructions = 0;
+        for (unsigned i = 0; i < steps.size(); ++i) {
+            if (!live[count + i]) continue;
+            auto step = steps[i];
+            step.a = index[step.a];
+            step.b = index[step.b];
+            const auto code = target.lane_permutation({bits, fp, {step.mask.data(), n}});
+            issue += code->issue;
+            instructions += static_cast<unsigned>(code->steps.size());
+            index[count + i] = count + kept;
+            steps[kept++] = step;
+        }
+        steps.resize(kept);
+        for (unsigned i = 0; i < count; ++i) outputs[i] = index[outputs[i]];
+    }
+
     template<class Emit>
     std::vector<ValueId> emit(const ManagedFunction& f, const Subtarget& target, unsigned bits, bool fp,
                               unsigned n, std::vector<ValueId> values, Emit append) const {

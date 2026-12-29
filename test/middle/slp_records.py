@@ -28,6 +28,12 @@ def body(asm, name):
 on = compile_with()
 off = compile_with("-fno-tree-slp-vectorize")
 if arch == "x86_64":
+    rows = body(on, "matrix_rows")
+    assert rows.count("mulps") == 16 and "mulss" in rows
+    assert body(on, "double_rows").count("mulpd") == 32
+    assert body(on, "double_vector").count("mulpd") == 8
+    assert body(on, "matrix_vector").count("mulps") == 4
+    assert body(on, "affine_rows").count("mulps") == 9
     assert "mulps" in body(on, "product") and "mulps" not in body(off, "product")
     assert "mulps" in body(compile_with("-fno-tree-loop-vectorize"), "product")
     assert re.search(r"cmp\w*ps", body(on, "split_rows"))
@@ -46,6 +52,9 @@ if arch == "x86_64":
         three = body(compile_with("-mabi=" + abi), "scale_three")
         assert "movq" not in three and "movd" not in three, three
     avx = compile_with("-march=x86-64-v3")
+    assert body(avx, "double_rows").count("vmulpd") == 16
+    assert body(avx, "double_vector").count("vmulpd") == 4
+    assert "vpmulld" in body(avx, "word_rows")
     assert "vaddsubps" in body(avx, "turn_pair")
     assert body(avx, "gather_four").count("vinsertps") == 3
     assert "vunpcklps" in body(avx, "every_other")
@@ -70,7 +79,7 @@ elif arch == "aarch64":
     # Four input rows and four invariant coefficient rows. All four
     # products reuse those coefficients, with a scalar loop on overlap.
     rows = body(compile_with("-O3"), "matrix_rows")
-    assert rows.count("fmul v") == 16 and rows.count("fmul s") == 16, rows
+    assert rows.count("fmul v") == 16 and rows.count("fmul s") == 1, rows
     assert rows.count("ldp q") * 2 + rows.count("ldr q") == 8, rows
     assert rows.count("stp q") * 2 + rows.count("str q") == 4, rows
 elif arch == "powerpc":

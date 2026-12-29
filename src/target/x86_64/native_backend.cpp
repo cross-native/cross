@@ -36,7 +36,7 @@
 #include "target/x86_64/select_operations.hpp"
 #include "target/x86_64/target.hpp"
 #include "target/x86_64/vector_operations.hpp"
-#include "target/permutation.hpp"
+#include "target/x86_64/permutation.hpp"
 #include "target/x86_64/lane_width.hpp"
 #include "middle/mir_lane_width.hpp"
 #include "middle/mir_permutation.hpp"
@@ -11093,6 +11093,42 @@ private:
         for (auto id : leaves) local_packs_.insert(id.value);
     }
 
+    // A literal index costs one load outside a loop. Discount it
+    // only where loop motion can keep another invariant vector live.
+    std::unordered_set<unsigned> resident_permutations_;
+    bool priced_permutations_{};
+
+    void price_loop_indices() {
+        priced_permutations_ = true;
+        const auto& target = subtarget_.target();
+        const auto& abi = *abi_model(current_.abi);
+        const auto model = target.cost_model.register_pressure(subtarget_, options_, {});
+        const auto reserved = std::ranges::count_if(model.floating.registers,
+            [&](auto name) { return register_reserved(target, options_, abi, name); });
+        const mir::DominatorTree dom(*source_);
+        const mir::LoopForest forest(*source_, dom);
+        for (const auto& loop : forest.loops()) {
+            std::vector<mir::BlockId> blocks;
+            std::vector<unsigned> shuffles;
+            std::vector<mir::LaneMask> masks;
+            for (auto member : loop.blocks) {
+                const auto& block = source_->blocks[member];
+                blocks.push_back(block.id);
+                for (auto id : block.values) {
+                    const auto& op = source_->values[id.value];
+                    if (mir::is_permutation(op) && op.operands.size() == 1 && type_bits(hir_, op.type) == 256) {
+                        const auto mask = mir::permutation_mask(op);
+                        if (std::ranges::find(masks, mask) == masks.end()) masks.push_back(mask);
+                        shuffles.push_back(id.value);
+                    }
+                }
+            }
+            if (!shuffles.empty() && mir::packed_output_pressure_fits(*source_, hir_, subtarget_, options_,
+                    blocks, 256, static_cast<unsigned>(masks.size()) + static_cast<unsigned>(reserved)))
+                resident_permutations_.insert(shuffles.begin(), shuffles.end());
+        }
+    }
+
     machine::Instruction lower_permutation(const mir::ManagedValue& value,
                                            std::vector<machine::Instruction>& before) {
         using I = x86_64::Instruction;
@@ -11123,7 +11159,15 @@ private:
                 return inst;
             }
         }
-        return lower_lane_steps(value, before, subtarget_.lane_permutation(query), &query);
+        auto plan = subtarget_.lane_permutation(query);
+        if (query.bits() == 256 && value.operands.size() == 1 && plan && plan->steps.size() > 1 &&
+            options_.move_loop_invariants && options_.optimize_for == OptimizationGoal::Speed &&
+            allocates_registers() && subtarget_.has_feature(Feature::Avx2)) {
+            if (!priced_permutations_) price_loop_indices();
+            if (resident_permutations_.contains(value.id.value))
+                plan = price_permutation(subtarget_, query, true);
+        }
+        return lower_lane_steps(value, before, plan, &query);
     }
 
     machine::Instruction lower_lane_steps(const mir::ManagedValue& value,
@@ -27117,6 +27161,8 @@ private:
         shared_gpr_ranges_.clear();
         software_float_returns_.clear();
         source_ = &source;
+        priced_permutations_ = false;
+        resident_permutations_.clear();
         address_uses_ = mir::address_use_counts(source);
         if (std::ranges::any_of(source.values, [&](const mir::ManagedValue& value) {
                 const auto& t = hir_.type(value.type);
