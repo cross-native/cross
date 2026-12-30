@@ -3924,6 +3924,8 @@ bool RangeSplits::lend_registers(bool spare) {
     };
     std::vector<Loan> loans;
     std::vector<Sleep> sleeps;
+    // Whether a loop has values that could lend besides those that offer to.
+    std::vector<bool> more(loops.size());
     std::vector<std::optional<Border>> borders(loops.size());
     const auto first_code = [&](const machine::Block& block) {
         return std::find_if_not(block.instructions.begin(), block.instructions.end(),
@@ -4027,7 +4029,7 @@ bool RangeSplits::lend_registers(bool spare) {
             if (direct_ && (waiting_.contains(id) ||
                 std::ranges::any_of(splits[id], [&](unsigned b) { return !loop.members[b]; }) ||
                 std::ranges::any_of(sleeps, [&](const auto& s) { return s.value == id; }))) return;
-            if (!colors[id] || unspillable_[id] || !definition[id]) return;
+            if (!colors[id] || unspillable_[id] || !definition[id] || refused_loans_.contains({id, header.id.value})) return;
             const auto view = file_.view(colors[id]->value, function_.virtual_registers[id].bits);
             if (view.count != 1 || (direct_ && file_.intersects(shared, view)) ||
                 std::ranges::any_of(mentions[id], [&](unsigned b) { return loop.members[b]; }) ||
@@ -4047,6 +4049,7 @@ bool RangeSplits::lend_registers(bool spare) {
         std::size_t lent = 0;
         while (lent < sleeping.size() && (sleeping[lent].cost < 0 ||
                (lent < wanted.size() && std::cmp_greater(wanted[lent].gain, sleeping[lent].cost)))) ++lent;
+        more[l] = lent < sleeping.size();
         sleeping.resize(lent);
         // Short ranges can share a register.
         const auto most = 4 * lent + (spare ? 8 : 0);
@@ -4299,9 +4302,14 @@ bool RangeSplits::lend_registers(bool spare) {
         }
         if (std::ranges::none_of(sleeps, &Sleep::used) && std::ranges::none_of(loans, &Loan::taken)) break;
     }
-    // An inner loop may have what an outer one lacks.
-    for (const auto& loan : loans) if (!loan.taken)
-        refused_loans_.emplace(loan.owner, function_.blocks[loops[loan.loop].header].id.value);
+    // An inner loop may have what an outer one lacks. A register that no loan
+    // could take makes room for the next offer.
+    const auto refuse = [&](std::uint32_t value, unsigned l) {
+        return refused_loans_.emplace(value, function_.blocks[loops[l].header].id.value).second;
+    };
+    std::vector<bool> retry(loops.size());
+    for (const auto& s : sleeps) if (!s.used && more[s.loop] && refuse(s.value, s.loop)) retry[s.loop] = true;
+    for (const auto& loan : loans) if (!loan.taken && !retry[loan.loop]) refuse(loan.owner, loan.loop);
     if (std::ranges::none_of(sleeps, &Sleep::used) && std::ranges::none_of(loans, &Loan::taken)) {
         if (before) std::tie(function_.blocks, function_.layout, next_block_) = std::move(*before);
         return true;
