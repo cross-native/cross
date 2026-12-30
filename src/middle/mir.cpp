@@ -16006,12 +16006,33 @@ void propagate_phi_scc_copies(ManagedFunction& function) {
 bool fold_literal_cast(ManagedValue& value, const hir::Module& module,
                        CastOperation operation, const ManagedValue& input);
 
+// Bits that pass through a type of the other register bank, as a union's
+// members do, need no moves there and back.
+bool uncross_cast(ManagedValue& value, const ManagedFunction& function, const hir::Module& module) {
+    if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret) return false;
+    const bool floating = floating_type(module, value.type);
+    bool crossed = false;
+    for (auto source = value.operands.front();;) {
+        const auto& step = function.values[source.value];
+        if (floating_type(module, step.type) != floating) {
+            crossed = true;
+        } else if (crossed) {
+            value.operands.front() = source;
+            return true;
+        }
+        if (step.kind != ValueKind::Cast || step.cast != CastOperation::Reinterpret) return false;
+        source = step.operands.front();
+    }
+}
+
 void fold_cast_operand(ManagedValue& value, const ManagedFunction& function,
                        const hir::Module& module) {
     if (value.kind != ValueKind::Cast || value.operands.size() != 1) return;
     const auto& input = function.values[value.operands.front().value];
     if (input.kind == ValueKind::ConstantInteger && integer_type(module, value.type)) {
         fold_literal_cast(value, module, value.cast, input);
+    } else {
+        (void)uncross_cast(value, function, module);
     }
 }
 
@@ -44292,6 +44313,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 }
                 if (options.finite_math_only || !options.signed_zeros)
                     simplify_floating_math(function, hir_module, options, encoding);
+                // The halves of 64-bit integers have joined by now.
+                bool crossed = false;
+                for (auto& value : function.values) crossed |= uncross_cast(value, function, hir_module);
+                if (crossed && options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
                 return PassResult::changed_values();
             });
     }

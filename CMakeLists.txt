@@ -19511,11 +19511,16 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(reread_choices reread-choices middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
         add_native_matrix_runtime(goto_threads goto-threads middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
         add_native_matrix_runtime(known_bits known-bits middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
+        add_native_matrix_runtime(reinterpreted_bits reinterpreted-bits middle "middle;feature.optimization;feature.floating" ${level} -fno-eval-calls)
         add_native_matrix_runtime(handler_layout handler-layout backend/native "feature.optimization;feature.branch" ${level} -fno-eval-calls)
     endforeach()
     cross_target_tests(cross_reread_choices "${CMAKE_SOURCE_DIR}/test/middle/reread_choices.py"
         ARCHS x86_64 aarch64 arm
         LABELS check.codegen middle feature.optimization feature.branch
+        ARGS $<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_reinterpreted_bits "${CMAKE_SOURCE_DIR}/test/middle/reinterpreted_bits.py"
+        ARCHS x86_64 aarch64 arm mips
+        LABELS check.codegen middle feature.optimization feature.floating
         ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_known_bits "${CMAKE_SOURCE_DIR}/test/middle/known_bits.py"
         ARCHS x86_64 aarch64 mips
