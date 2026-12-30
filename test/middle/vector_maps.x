@@ -1442,7 +1442,49 @@ static i32 check_tiles() {
     return 0;
 }
 
+[[noinline]] global i64 dot64(const i16 *x, const i16 *y, uptr n, i64 start) {
+    for (uptr j = 0; j < n; ++j) start += x[j] * y[j];
+    return start;
+}
+
+[[noinline]] global void dot_rows(const i16 *x, const i16 *y, i64 *results) {
+    for (i32 i = 0; i < 9; ++i) {
+        i64 sum = 0;
+        for (i32 j = 0; j < 50; ++j)
+            sum += x[i + j] * y[j];
+        results[i] = sum;
+    }
+}
+
+static i32 check_wide_products() {
+    i16 x[137], y[137];
+    i64 results[9];
+    for (uptr i = 0; i < 137; ++i) {
+        x[i] = (i16)-32768;
+        y[i] = (i16)-32768;
+    }
+    dot_rows(x, y, results);
+    for (uptr i = 0; i < 9; ++i)
+        if (results[i] != 53687091200i64) return 221;
+    // Both ends of the interval of a pair sum, and every tail.
+    for (uptr n = 0; n <= 137; ++n)
+        if (dot64(x, y, n, -91) != 1073741824i64 * (i64)n - 91) return 222;
+    for (uptr i = 0; i < 137; ++i) y[i] = 32767;
+    for (uptr n = 0; n <= 137; ++n)
+        if (dot64(x, y, n, 49) != -1073709056i64 * (i64)n + 49) return 223;
+    i64 expected = 532;
+    for (uptr i = 0; i < 137; ++i) {
+        x[i] = (i16)(i * 53077);
+        y[i] = (i16)(i * 173 + 8934);
+        expected += x[i] * y[i];
+        if (dot64(x, y, i + 1, 532) != expected) return 224;
+    }
+    return 0;
+}
+
 global i32 test_main() {
+    i32 wide_products = check_wide_products();
+    if (wide_products) return wide_products;
     i32 joined = check_words();
     if (joined) return joined;
     i32 cursors = check_cursors();

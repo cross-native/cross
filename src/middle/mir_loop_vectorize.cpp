@@ -215,6 +215,8 @@ struct Map {
     unsigned widths{}; // Union of the non-default power-of-two lane widths.
     unsigned group_bits{}; // Smallest lane occupying a full register.
     bool partial{};
+    enum class Dot { None, PairSum, Biased };
+    Dot dot{};
 
     // An SSA definition may feed several consumers with different
     // demands. Preserve the plain ID for the usual single-width case.
@@ -1801,7 +1803,36 @@ struct Map {
 
     // These expressions need only a sum of partials modulo 2^32.
     // No partial can be observed separately or used by another recipe.
-    std::optional<Pair> partial_sum() const {
+    // An i16 product fits in i32, but two such products need 33
+    // bits. Either widen while adding the pair, or repair the one
+    // exceptional result of a wrapping pair multiply-add.
+    std::optional<Pair> wide_dot(const ManagedValue& term) {
+        if (term.cast != C::SignExtend || options.optimize_for != OptimizationGoal::Speed ||
+            !options.machine_combine) return {};
+        const auto& product = get(view(term.operands[0], 32));
+        if (product.kind != K::Binary || product.binary != B::Multiply || width_of(product.type) != 32)
+            return {};
+        const auto input = [&](ValueId id) -> std::optional<ValueId> {
+            const auto& v = get(view(id, 32));
+            if (v.kind != K::Cast || v.cast != C::SignExtend) return {};
+            const auto& x = get(v.operands[0]);
+            if (!inside(x.id) || (x.kind != K::PointerLoad && x.kind != K::IndexedLoad) ||
+                width_of(x.type) != 16) return {};
+            return x.id;
+        };
+        const auto a = input(product.operands[0]), b = input(product.operands[1]);
+        if (!a || !b) return {};
+        if (operation_size(O::SignedPairSum, 128, false)) {
+            dot = Dot::PairSum;
+        } else {
+            const auto cost = target.vector_operation({O::SignedPairProducts, 32, 128, false});
+            if (!cost || cost->empty()) return {};
+            dot = Dot::Biased;
+        }
+        return Pair{O::SignedPairProducts, *a, *b};
+    }
+
+    std::optional<Pair> partial_sum() {
         // A grouped sum consumes several input elements per lane.
         if (search() || store || folds.size() != 1) return {};
         const auto& fold = folds.front();
@@ -1815,6 +1846,7 @@ struct Map {
             if (inside(read.id) && (read.kind == K::PointerLoad || read.kind == K::IndexedLoad) &&
                 width_of(read.type) * 2 == bits && operation_size(op, 128, false))
                 return Pair{op, read.id, {}};
+            if (bits == 64) return wide_dot(term);
         }
         if (bits != 32) return {};
         const auto input = [&](ValueId id, bool word) -> std::optional<ValueId> {
@@ -2517,6 +2549,21 @@ struct Prices {
         for (const auto& r : map.recipes) {
             if (r.kind == RecipeKind::Read || r.kind == RecipeKind::View ||
                 r.kind == RecipeKind::Uniform) continue;
+            if (r.pair && map.dot != Map::Dot::None) {
+                if (map.dot == Map::Dot::PairSum) {
+                    if (!charge_lanes(O::WideningMultiply, 32, 2) ||
+                        !charge_lanes(O::SignedPairSum, 64, 2)) return {};
+                } else {
+                    // A bias per pair and one scalar correction after
+                    // the last vector, also when there is a cleanup.
+                    if (!charge_lanes(O::SignedPairProducts, 32, 1) || !charge_lanes(O::Add, 32, 1) ||
+                        !charge_lanes(O::ZeroExtendLow, 64, 1) || !charge_lanes(O::ZeroExtendHigh, 64, 1))
+                        return {};
+                    s.setup += map.trips ? 2 : 4;
+                }
+                if (!charge_lanes(O::Add, 64, 1)) return {};
+                continue;
+            }
             if (r.kind == RecipeKind::Previous) {
                 const auto n = width / map.bits;
                 if (n > LaneMask{}.size()) return {};
@@ -3268,7 +3315,7 @@ struct Prices {
         unsigned loads = 0;
         for (unsigned j = map.outputs; j < map.streams.size(); ++j)
             loads += map.transfers(map.streams[j]) * map.streams[j].stride();
-        const auto live = std::max(loads, pressure());
+        const auto live = std::max({loads, pressure(), map.dot == Map::Dot::None ? 0U : 5U});
         const auto first = constants + map.folds.size() + map.previous.has_value() + live + 1;
         // Single-use literals can be fetched at their use. Bound the
         // live working set separately and charge each reload below.
@@ -3722,6 +3769,32 @@ struct Emit {
         if (other) v.operands.push_back(*other);
         v.integer = shift;
         return b.append(body, std::move(v));
+    }
+
+    static constexpr std::uint64_t pair_bias = 0x7fffffff;
+
+    ValueId wide_dot(BlockId body, hir::TypeId packed, unsigned vf, ValueId a, ValueId c) {
+        const auto half = integer_lane(32);
+        const auto pairs = m.vector_of(half, 2 * vf);
+        if (map.dot == Map::Dot::PairSum) {
+            const auto sum = [&](LaneOp ext) {
+                const auto x = packed_op(body, pairs, ext, a);
+                const auto y = packed_op(body, pairs, ext, c);
+                const auto product = b.binary(body, pairs, B::Multiply, x, y);
+                return packed_op(body, packed, LaneOp::SignedPairSum, product);
+            };
+            const auto lo = sum(LaneOp::SignExtendLow);
+            const auto hi = sum(LaneOp::SignExtendHigh);
+            return b.binary(body, packed, B::Add, lo, hi);
+        }
+        // A pair lies in [-2^31 + 65536, 2^31]. Adding the bias
+        // modulo 2^32 maps this entire interval into unsigned lanes.
+        const auto bias = splat(pairs, b.constant(entry, half, pair_bias));
+        const auto x = packed_op(body, pairs, LaneOp::SignedPairProducts, a, c);
+        const auto y = b.binary(body, pairs, B::Add, x, bias);
+        const auto lo = packed_op(body, packed, LaneOp::ZeroExtendLow, y);
+        const auto hi = packed_op(body, packed, LaneOp::ZeroExtendHigh, y);
+        return b.binary(body, packed, B::Add, lo, hi);
     }
 
     void resize(BlockId body, const Shape& s, Group& values, const Recipe& r) {
@@ -4525,6 +4598,12 @@ struct Emit {
                 }
                 const auto pieces = map.registers(r);
                 const auto result_type = m.vector_of(element(r), map.partial ? s.vf : s.lanes() / pieces);
+                if (r.pair && map.dot != Map::Dot::None) {
+                    const auto a = values.at(r.pair->left.value);
+                    const auto c = values.at(r.pair->right->value);
+                    values.emplace(r.source.value, wide_dot(body, packed, s.vf, a, c));
+                    continue;
+                }
                 if (r.pair) {
                     ManagedValue op;
                     op.kind = K::Intrinsic;
@@ -5144,6 +5223,17 @@ struct Emit {
             const auto exit = f.blocks[header.value].terminator.successors[1];
             b.branch(entry, {exit}, f.blocks[entry.value].effect);
             return;
+        }
+        if (map.dot == Map::Dot::Biased) {
+            // Remove the bias for exactly the pairs completed by
+            // both packed loops. The correction is modulo 2^64.
+            const auto u64 = *m.builtin(BuiltinType::U64);
+            const auto terms = convert(entry, consumed, u64);
+            const auto pairs = b.binary(entry, u64, B::ShiftRightLogical, terms, b.constant(entry, u64, 1));
+            const auto bias = b.binary(entry, u64, B::Multiply, pairs, b.constant(entry, u64, pair_bias));
+            auto& total = states.front().accumulator;
+            const auto corrected = b.binary(entry, u64, B::Subtract, convert(entry, total, u64), bias);
+            total = convert(entry, corrected, lane);
         }
         resume_scalar(entry, consumed);
         if (map.replaces_body(plan.main.step())) {
