@@ -1462,6 +1462,149 @@ bool mixed_phi_cycle_test(bool wide_reader) {
     return ok;
 }
 
+// Blocks with ids 0 to N-1 and one branch each, conditional with two targets.
+void connect(machine::Function& f, const std::vector<std::vector<unsigned>>& successors) {
+    f.blocks.resize(successors.size());
+    f.layout.clear();
+    for (unsigned b = 0; b < successors.size(); ++b) {
+        f.blocks[b].id = {b};
+        f.layout.push_back({b});
+    }
+    for (unsigned b = 0; b < successors.size(); ++b) {
+        machine::Instruction branch;
+        const auto& to = successors[b];
+        branch.kind = to.empty() ? machine::InstructionKind::Return
+            : to.size() == 1 ? machine::InstructionKind::Branch : machine::InstructionKind::ConditionalBranch;
+        for (auto t : to) {
+            branch.operands.emplace_back(machine::BlockOperand{{t}});
+            f.blocks[b].successors.push_back({t});
+            f.blocks[t].predecessors.push_back({b});
+        }
+        f.blocks[b].instructions.push_back(branch);
+    }
+}
+
+machine::Instruction reading(unsigned id) {
+    machine::Instruction read;
+    read.opcode = 3;
+    read.uses = {reg(id)};
+    read.operands = {machine::RegisterOperand{reg(id)}};
+    return read;
+}
+
+// A value in a volatile register needs one store for all calls, and one
+// reload in front of a read rather than one behind each call.
+bool call_save_test() {
+    native::AllocationPolicy policy;
+    policy.is_phi = is_phi;
+    policy.call_split = [](const native::CallSplitCosts&) { return true; };
+    const auto file = tiny_file(2);
+    const native::CallPreservation own{{0, 0}};
+    const auto model = pressure_function(1, true);
+    const auto value = model.blocks[0].instructions[0], call = model.blocks[0].instructions[1];
+    std::ostringstream errors;
+    Diagnostics diagnostics(errors);
+    const auto allocate = [&](const std::vector<std::vector<unsigned>>& edges, const std::vector<std::vector<machine::Instruction>>& code) {
+        auto f = pressure_function(1, false);
+        f.blocks.clear();
+        connect(f, edges);
+        for (unsigned b = 0; b < code.size(); ++b)
+            f.blocks[b].instructions.insert(f.blocks[b].instructions.begin(), code[b].begin(), code[b].end());
+        if (!native::allocate_registers(f, file, own, policy, diagnostics).valid) f.blocks.clear();
+        return f;
+    };
+    const auto count = [](const machine::Function& f, unsigned b, bool load) {
+        return std::ranges::count_if(f.blocks[b].instructions, [&](const auto& i) { return i.spill_value && (load ? i.may_load : i.may_store); });
+    };
+    const auto verify = [&](const machine::Function& f) { return native::verify_allocation(f, file, own, is_phi, diagnostics); };
+
+    auto loop = allocate({{1}, {1, 2}, {}}, {{value}, {call, call, reading(0)}, {}});
+    if (!expect(loop.blocks.size() == 3, "allocate calls in a loop")) return false;
+    bool ok = expect(count(loop, 0, false) == 1 && !count(loop, 1, false), "store in front of a loop with calls");
+    ok &= expect(count(loop, 1, true) == 1, "reload once behind two calls");
+    ok &= expect(verify(loop), "verify a store outside the loop");
+    auto missing = loop;
+    std::erase_if(missing.blocks[0].instructions, [](const auto& i) { return i.may_store; });
+    ok &= expect(!verify(missing), "reject a call without a store in front of the loop");
+    missing = loop;
+    std::erase_if(missing.blocks[1].instructions, [](const auto& i) { return i.spill_value && i.may_load; });
+    ok &= expect(!verify(missing), "reject a read behind a call without a reload");
+
+    // The call behind the join needs a store of its own only if one arm has none.
+    for (const bool both : {false, true}) {
+        auto f = allocate({{1, 2}, {3}, {3}, {}}, {{value}, {call}, both ? std::vector{call} : std::vector<machine::Instruction>{}, {call, reading(0)}});
+        if (!expect(f.blocks.size() == 4, "allocate calls on two paths")) return false;
+        ok &= expect(count(f, 1, false) == 1 && count(f, 2, false) == both && count(f, 3, false) == !both,
+                     "store before the first call on each path");
+        ok &= expect(verify(f), "verify stores on two paths");
+        std::erase_if(f.blocks[both ? 2 : 3].instructions, [](const auto& i) { return i.spill_value && i.may_store; });
+        ok &= expect(!verify(f), "reject a call that one path reaches without a store");
+    }
+    policy.fewer_saves = true;
+    const auto small = allocate({{1, 2}, {3}, {3}, {}}, {{value}, {call}, {call}, {reading(0)}});
+    ok &= expect(small.blocks.size() == 4 && count(small, 0, false) == 1 && !count(small, 1, false) && !count(small, 2, false),
+                 "one store is smaller than two");
+    if (!ok) std::cerr << errors.str();
+    return ok;
+}
+
+// A register and a home exchange their values. The edge has a scratch for
+// transfers between homes. It can hold the overwritten value, unless a
+// transfer of a register that only copies reach goes through it. Then a
+// free register does, except one that the address of a home can take.
+bool scratch_cycle_test() {
+    bool ok = true;
+    for (const bool copy_only : {false, true}) for (const bool distant : {false, true}) {
+        auto file = tiny_file(3);
+        if (copy_only) {
+            file.copy_only = native::DenseSet(3);
+            file.copy_only.insert(0);
+        }
+        if (distant) file.home_address = 2;
+        machine::Function f;
+        connect(f, {{1}, {}});
+        f.virtual_registers.assign(5, machine::i64);
+        f.virtual_register_assignments = {machine::PhysicalRegisterId{0}, std::nullopt, std::nullopt,
+            machine::PhysicalRegisterId{0}, machine::PhysicalRegisterId{1}};
+        for (unsigned id : {1U, 2U, 4U}) {
+            machine::StackSlot slot;
+            slot.id = {static_cast<unsigned>(f.stack_slots.size())};
+            slot.kind = machine::StackSlotKind::Spill;
+            slot.size = slot.alignment = 8;
+            slot.frame_offset = id == 4 ? 8 : 0;
+            if (id == 4) slot.name = "$phi.cycle";
+            else slot.spill_for = machine::VirtualRegisterId{id};
+            f.stack_slots.push_back(slot);
+        }
+        machine::Instruction scratch;
+        scratch.kind = machine::InstructionKind::Scratch;
+        scratch.defs = {reg(4)};
+        f.blocks[0].instructions.insert(f.blocks[0].instructions.begin(), scratch);
+        for (unsigned i = 0; i < 2; ++i) {
+            machine::Instruction phi;
+            phi.opcode = 1;
+            phi.defs = {reg(i)};
+            phi.uses = {reg(i + 2)};
+            phi.operands = {machine::BlockOperand{{0}}, machine::RegisterOperand{reg(i + 2)}};
+            f.blocks[1].instructions.insert(f.blocks[1].instructions.end() - 1, phi);
+        }
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        ok &= expect(native::materialize_phi_copies(f, file, {{0, 0, 0}}, is_phi, {}, diagnostics), "exchange a register and a home");
+        const auto& code = f.blocks[0].instructions;
+        const auto writes = [&](unsigned id) {
+            return std::ranges::any_of(code, [&](const auto& i) { return !i.defs.empty() && i.defs[0].id == id; });
+        };
+        const auto cell = std::ranges::any_of(std::span(code).first(code.size() - 1), [&](const auto& i) {
+            return !i.operands.empty() && f.stack_slots[std::get<machine::StackSlotOperand>(i.operands[0]).slot.value].name == "$phi.cycle";
+        });
+        ok &= expect(cell == (copy_only && distant) && (cell || code.size() == 4), "exchange a register and a home with three moves");
+        ok &= expect(cell || (writes(1) == !copy_only && writes(2) == copy_only), "hold the overwritten value in a register that nothing else needs");
+        if (!ok) std::cerr << errors.str();
+    }
+    return ok;
+}
+
 // A register cycle that the target cannot swap passes through a register
 // free at the edge: one that no value live after the copies holds and that
 // the function may write.
@@ -2007,4 +2150,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && split_region_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && split_region_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && scratch_cycle_test() && call_save_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

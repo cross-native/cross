@@ -323,6 +323,7 @@ protected:
             };
         const bool size = options.optimize_for == OptimizationGoal::Size ||
                           options.optimize_for == OptimizationGoal::MinimumSize;
+        policy.fewer_saves = size;
         bool frame_recipes = false;
         if (options.rematerialize) {
             const auto load = subtarget.instruction_cost(
@@ -635,6 +636,7 @@ private:
         for (auto& function : module.functions) {
             const auto& subtarget = hir_module.function(function.source).processor(base);
             auto file = allocation_register_file(subtarget, options, *abi_model(function.abi));
+            file.home_address = access_scratch(function);
             const auto& entity = hir_module.function(function.source);
             if (entity.naked) {
                 const auto layout = classify_function(hir_module, entity, subtarget, *abi_model(entity.abi));

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/register_verifier.hpp"
 
+#include "common/control_flow.hpp"
+
 #include <algorithm>
 #include <deque>
 #include <map>
@@ -114,8 +116,21 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             groups[group(instruction.defs[0].id)] = group(instruction.uses[0].id);
         }
     }
-    // A PHI that carries one value through a loop is another name for it.
-    // Joining one such PHI can expose a self-edge in the next.
+    // A reload is another name for the value of its home.
+    struct Transfer { const machine::StackSlotOperand* place; Register reg; };
+    const auto transfer = [&](const machine::Instruction& i) -> std::optional<Transfer> {
+        if (i.kind != machine::InstructionKind::Copy || i.operands.size() != 1 || i.may_load == i.may_store) return std::nullopt;
+        const auto* place = std::get_if<machine::StackSlotOperand>(&i.operands.front());
+        const auto& regs = i.may_load ? i.defs : i.uses;
+        if (!place || regs.size() != 1) return std::nullopt;
+        return Transfer{place, regs.front()};
+    };
+    const auto home_of = [&](const machine::StackSlotOperand& place) { return function.stack_slots[place.slot.value].spill_for; };
+    for (const auto& block : function.blocks) for (const auto& i : block.instructions)
+        if (const auto load = transfer(i); load && i.may_load && load->reg.kind == RegisterKind::Virtual && home_of(*load->place))
+            groups[group(load->reg.id)] = group(home_of(*load->place)->value);
+    // PHIs that bring one value from outside to each other are names for it.
+    // Where a cycle of them reads several, a smaller one inside may not.
     std::vector<const machine::Instruction*> phis;
     // Two PHIs of a block with one register are one value when every edge
     // brings both the same one, as a value and its wider view.
@@ -158,24 +173,54 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         return equal;
     };
-    bool changed;
-    do {
-        changed = false;
+    const auto join_phis = [&] {
+        std::unordered_map<std::uint32_t, std::vector<Register>> inputs;
+        std::vector<std::vector<std::uint32_t>> work(1);
         for (const auto* phi : phis) {
-            const auto result = group(phi->defs.front().id);
-            std::optional<std::uint32_t> input;
-            for (const auto reg : phi->uses) {
-                if (reg.kind != RegisterKind::Virtual) { input.reset(); break; }
-                const auto source = group(reg.id);
-                if (source == result) continue;
-                if (input && *input != source) { input.reset(); break; }
-                input = source;
-            }
-            if (input) {
-                groups[result] = *input;
-                changed = true;
+            const auto [node, added] = inputs.try_emplace(group(phi->defs.front().id));
+            if (added) work.front().push_back(node->first);
+            node->second.insert(node->second.end(), phi->uses.begin(), phi->uses.end());
+        }
+        bool joined = false;
+        while (!work.empty()) {
+            const auto nodes = std::move(work.back());
+            work.pop_back();
+            std::unordered_map<std::uint32_t, std::uint32_t> index;
+            for (std::uint32_t n = 0; n < nodes.size(); ++n) index.emplace(nodes[n], n);
+            std::vector<std::vector<machine::VirtualRegisterId>> edges(nodes.size());
+            for (std::uint32_t n = 0; n < nodes.size(); ++n) for (auto input : inputs[nodes[n]])
+                if (input.kind == RegisterKind::Virtual)
+                    if (const auto found = index.find(group(input.id)); found != index.end()) edges[n].push_back({found->second});
+            const auto component = strongly_connected_components(nodes.size(), [&](auto n) -> const auto& { return edges[n]; });
+            std::map<std::uint32_t, std::vector<std::uint32_t>> cycles;
+            for (std::uint32_t n = 0; n < nodes.size(); ++n) cycles[component[n]].push_back(n);
+            for (const auto& [number, members] : cycles) {
+                std::set<std::uint32_t> outside;
+                std::vector<std::uint32_t> enclosed;
+                bool physical = false;
+                for (const auto n : members) {
+                    bool inside = true;
+                    for (auto input : inputs[nodes[n]]) {
+                        if (input.kind == RegisterKind::Virtual) {
+                            const auto found = index.find(group(input.id));
+                            if (found != index.end() && component[found->second] == number) continue;
+                            outside.insert(group(input.id));
+                        } else physical = true;
+                        inside = false;
+                    }
+                    if (inside) enclosed.push_back(nodes[n]);
+                }
+                if (outside.size() == 1 && !physical) {
+                    for (const auto n : members) groups[nodes[n]] = *outside.begin();
+                    joined = true;
+                } else if (!enclosed.empty() && enclosed.size() < members.size()) work.push_back(std::move(enclosed));
             }
         }
+        return joined;
+    };
+    bool changed;
+    do {
+        changed = join_phis();
         for (const auto& [a, b] : equal_views()) {
             groups[group(a->defs.front().id)] = group(b->defs.front().id);
             changed = true;
@@ -238,6 +283,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         const auto a = assigned(left), b = assigned(right);
         return a && b && file.overlaps(*a, *b);
     };
+    const auto same_name = [&](std::uint32_t a, std::uint32_t b) { return group(a) == group(b); };
     const auto virtual_id = [](Register reg) -> std::optional<std::size_t> {
         if (reg.kind == RegisterKind::Virtual) return reg.id;
         return std::nullopt;
@@ -308,6 +354,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
     }, is_phi);
     const auto paths = machine::save_paths(function);
     DenseSet written(file.units.size());
+    // The calls that each value in a volatile register crosses.
+    std::map<std::uint32_t, std::vector<const machine::Instruction*>> split;
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
         std::vector<DenseSet> physical_after(block.instructions.size(), DenseSet(file.units.size()));
@@ -396,7 +444,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                             !instruction.operands.empty() ? std::get_if<machine::StackSlotOperand>(&instruction.operands.front()) : nullptr;
                         const auto restored = home ? function.stack_slots[home->slot.value].spill_for : std::nullopt;
                         const bool split_reload = restored && (restored->value == id ||
-                            (def.mode.bits >= value.mode.bits && same_storage_value(restored->value, static_cast<std::uint32_t>(id))));
+                            (def.mode.bits >= value.mode.bits && same_name(restored->value, static_cast<std::uint32_t>(id))));
                         if (copied_source || split_reload || !overlap(def, value)) return;
                         // A saved value may use an unobserved physical call
                         // result's unit. The call-split check below verifies
@@ -435,40 +483,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                             std::find(instruction.live_across_call.begin(),
                                       instruction.live_across_call.end(), reg) == instruction.live_across_call.end()) {
                             fail(instruction.location, "call-clobbered live value is not split");
-                        } else if (!preservation.preserves(*color, reg.mode.bits) &&
-                                   std::ranges::none_of(instruction.live_across_call, [&](Register saved) {
-                            // The home of a value that shares this one's storage serves both.
-                            if (!same_storage_value(saved.id, reg.id)) return false;
-                            const auto owner = first_home[saved.id]
-                                ? function.stack_slots.begin() + static_cast<std::ptrdiff_t>(*first_home[saved.id])
-                                : function.stack_slots.end();
-                            bool stored = false, reloaded = false;
-                            if (owner != function.stack_slots.end() && !owner->elided && owner->size * 8U >= reg.mode.bits) {
-                                const auto same_home = [&](const machine::StackSlotOperand& access) {
-                                    const auto& slot = function.stack_slots[access.slot.value];
-                                    return slot.id == owner->id || (slot.frame_offset && owner->frame_offset &&
-                                        *slot.frame_offset + access.offset == *owner->frame_offset);
-                                };
-                                for (std::size_t point = index; point-- > 0;) {
-                                    const auto& code = block.instructions[point];
-                                    if (code.kind != machine::InstructionKind::Copy || !code.may_store || code.operands.size() != 1) continue;
-                                    const auto* stack = std::get_if<machine::StackSlotOperand>(&code.operands.front());
-                                    if (!stack || !same_home(*stack)) continue;
-                                    stored = stack->slot == owner->id && stack->offset == 0 && stack->mode.bits >= reg.mode.bits && code.uses.size() == 1 && code.uses[0].mode.bits >= reg.mode.bits && overlap(code.uses[0], reg);
-                                    break;
-                                }
-                                for (std::size_t point = index + 1; point < block.instructions.size(); ++point) {
-                                    const auto& code = block.instructions[point];
-                                    if (code.kind == machine::InstructionKind::Copy && code.may_load && code.operands.size() == 1) {
-                                        const auto* stack = std::get_if<machine::StackSlotOperand>(&code.operands.front());
-                                        if (stack && stack->slot == owner->id && stack->offset == 0 && stack->mode.bits >= reg.mode.bits && code.defs.size() == 1 && code.defs[0].mode.bits >= reg.mode.bits && overlap(code.defs[0], reg)) { reloaded = true; break; }
-                                    }
-                                    if (std::find(code.uses.begin(), code.uses.end(), reg) != code.uses.end() || code.kind == machine::InstructionKind::Call) break;
-                                }
-                            }
-                            return stored && reloaded;
-                        })) {
-                            fail(instruction.location, "call split has no matching store and reload");
+                        } else if (!preservation.preserves(*color, reg.mode.bits)) {
+                            split[reg.id].push_back(&instruction);
                         }
                     } else {
                         for (auto clobber : instruction.clobbers) {
@@ -528,6 +544,117 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     }
                 }
             });
+    }
+    // Follow every such value on all paths: a call needs it in a home, and a
+    // read needs it back in its register.
+    if (!split.empty()) {
+        // What a transfer moves: a physical register stands for the slot's owner.
+        const auto moves = [&](const Transfer& t, std::uint32_t id) {
+            const auto from = t.reg.kind == RegisterKind::Virtual ? std::optional{machine::VirtualRegisterId{t.reg.id}} : home_of(*t.place);
+            return from && same_name(from->value, id) && t.place->offset == 0 && t.reg.mode.bits >= function.virtual_registers[id].bits;
+        };
+        struct Place { std::uint32_t value; machine::StackSlotId slot; };
+        std::vector<Place> places;
+        std::vector<std::uint32_t> values;
+        for (const auto& [id, calls] : split) values.push_back(id);
+        for (const auto& block : function.blocks) for (const auto& i : block.instructions) if (const auto t = transfer(i))
+            for (auto id : values) if (moves(*t, id) && std::ranges::none_of(places, [&](const Place& p) { return p.value == id && p.slot == t->place->slot; }))
+                places.push_back({id, t->place->slot});
+        const auto alias = [&](const machine::StackSlotOperand& a, machine::StackSlotId b) {
+            const auto& left = function.stack_slots[a.slot.value];
+            const auto& right = function.stack_slots[b.value];
+            return left.id == right.id || (left.frame_offset && right.frame_offset &&
+                *left.frame_offset < *right.frame_offset + static_cast<std::int64_t>(right.size) &&
+                *right.frame_offset < *left.frame_offset + static_cast<std::int64_t>(left.size));
+        };
+        // The values in each unit and with each name.
+        std::vector<std::vector<std::size_t>> occupants(file.units.size());
+        std::unordered_map<std::uint32_t, std::vector<std::size_t>> named;
+        for (std::size_t v = 0; v < values.size(); ++v) {
+            file.each_unit(*assigned(Register::virtual_register({values[v]}, function.virtual_registers[values[v]])),
+                [&](unsigned unit) { occupants[unit].push_back(v); });
+            named[group(values[v])].push_back(v);
+        }
+        std::vector<std::size_t> all(values.size());
+        std::iota(all.begin(), all.end(), std::size_t{0});
+        // The values in their registers, then the places that hold theirs.
+        const auto step = [&](const machine::Instruction& i, DenseSet& state, bool check) {
+            const auto held = [&](std::uint32_t id) {
+                bool found = false;
+                for (std::size_t p = 0; p < places.size(); ++p) found |= places[p].value == id && state.contains(values.size() + p);
+                return found;
+            };
+            const auto t = transfer(i);
+            const bool call = i.kind == machine::InstructionKind::Call;
+            const auto preservation = call ? instruction_preservation(file, i) : CallPreservation{};
+            std::vector<std::size_t> touched;
+            if (!call) for (const auto* regs : {&i.defs, &i.uses, &i.clobbers}) for (auto reg : *regs) {
+                if (const auto color = assigned(reg)) file.each_unit(*color, [&](unsigned unit) {
+                    touched.insert(touched.end(), occupants[unit].begin(), occupants[unit].end());
+                });
+                if (regs == &i.defs && reg.kind == RegisterKind::Virtual)
+                    if (const auto found = named.find(group(reg.id)); found != named.end())
+                        touched.insert(touched.end(), found->second.begin(), found->second.end());
+            }
+            std::ranges::sort(touched);
+            touched.erase(std::ranges::unique(touched).begin(), touched.end());
+            for (const auto v : call ? all : touched) {
+                const auto id = values[v];
+                const auto value = Register::virtual_register({id}, function.virtual_registers[id]);
+                if (check && !is_phi(i) && !state.contains(v)) for (auto use : i.uses)
+                    if (use.kind == RegisterKind::Virtual && same_name(use.id, id) && overlap(use, value))
+                        fail(i.location, "a value is read behind a call that overwrites it");
+                if (check && call && std::ranges::find(split.at(id), &i) != split.at(id).end() && !held(id))
+                    fail(i.location, "a call overwrites a value that is not in its home");
+                if (call && !preservation.preserves(*assigned(value), value.mode.bits)) state.erase(v);
+                if (!call) for (auto clobber : i.clobbers) if (overlap(clobber, value)) state.erase(v);
+                // An argument that already is where the call wants it stays.
+                if (i.kind == machine::InstructionKind::Copy && i.uses.size() == 1 && i.defs.size() == 1 &&
+                    i.defs[0].kind == RegisterKind::Physical && assigned(i.uses[0]) == assigned(i.defs[0])) continue;
+                for (auto def : i.defs) {
+                    const bool again = def.kind == RegisterKind::Virtual && same_name(def.id, id);
+                    if (t && i.may_load && overlap(def, value)) {
+                        state.erase(v);
+                        for (std::size_t p = 0; p < places.size(); ++p)
+                            if (places[p].value == id && places[p].slot == t->place->slot && moves(*t, id) && state.contains(values.size() + p)) state.insert(v);
+                    } else if (again) {
+                        const bool copy = !i.uses.empty() && std::ranges::all_of(i.uses, [&](Register use) {
+                            return use.kind == RegisterKind::Virtual && same_name(use.id, id);
+                        });
+                        if (!copy && !(t && i.may_load))
+                            for (std::size_t p = 0; p < places.size(); ++p) if (places[p].value == id) state.erase(values.size() + p);
+                        if (overlap(def, value)) state.insert(v);
+                    } else if (overlap(def, value)) state.erase(v);
+                }
+            }
+            if (t && i.may_store) for (std::size_t p = 0; p < places.size(); ++p) if (alias(*t->place, places[p].slot)) {
+                if (places[p].slot == t->place->slot && moves(*t, places[p].value)) state.insert(values.size() + p);
+                else state.erase(values.size() + p);
+            }
+        };
+        std::vector<DenseSet> out(function.blocks.size(), DenseSet(values.size() + places.size()));
+        for (auto& set : out) for (std::size_t bit = 0; bit < values.size() + places.size(); ++bit) set.insert(bit);
+        const auto entering = [&](const machine::Block& block) {
+            DenseSet state(values.size() + places.size());
+            if (block.id == function.entry || block.predecessors.empty()) return state;
+            state = out[live.index(block.predecessors.front())];
+            for (auto pred : block.predecessors) state.intersect(out[live.index(pred)]);
+            return state;
+        };
+        for (bool again = true; again;) {
+            again = false;
+            for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+                auto state = entering(function.blocks[b]);
+                for (const auto& i : function.blocks[b].instructions) step(i, state, false);
+                if (state == out[b]) continue;
+                out[b] = std::move(state);
+                again = true;
+            }
+        }
+        for (const auto& block : function.blocks) {
+            auto state = entering(block);
+            for (const auto& i : block.instructions) step(i, state, true);
+        }
     }
     std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> color_layouts;
     for (const auto& slot : function.stack_slots) if (!slot.elided && slot.frame_color && slot.kind == machine::StackSlotKind::Spill) {

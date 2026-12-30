@@ -70,6 +70,8 @@ struct AllocationPolicy {
     bool schedule_reloads{};
     // Split a cached spill at intervening register pressure on each path.
     bool split_reload_regions{};
+    // Around calls prefer fewer saves to saves that run less often.
+    bool fewer_saves{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
     // At speed, try to keep dispatch values in registers. Price the

@@ -58,6 +58,11 @@ struct RegisterFile {
     std::vector<RegisterTransfer> transfers;
     std::vector<DenseSet> subsets;
     DenseSet reserved;
+    // Registers that only copies reach. Moving one to or from memory takes
+    // the scratch of a PHI edge.
+    DenseSet copy_only;
+    // The register that the address of a distant home takes, if any.
+    std::optional<std::uint32_t> home_address;
     // Whether a copy can move a value to a register of another class.
     bool copies_between_classes{true};
     // For overlapping scalar views, the smallest independently addressable

@@ -1359,6 +1359,7 @@ private:
         const auto& schedule = lowering.subtarget.schedule();
         policy.price_loop_spills = speed && options.register_allocation && !lowering.entity.naked &&
             !state.t16 && !schedule.empty() && schedule[1] > schedule[0];
+        policy.fewer_saves = size;
         policy.schedule_reloads = policy.price_loop_spills && options.schedule_insns2;
         policy.split_reload_regions = policy.price_loop_spills;
         policy.keep_region_reloads = speed ||
@@ -1490,6 +1491,8 @@ private:
             const auto& abi = *native::interfaces::abi_model(f.abi, cpu.target());
             auto file = register_file(cpu, options, abi);
             if (Encoding(cpu).t16) {
+                file.copy_only = native::DenseSet(file.units.size());
+                for (unsigned id = 8; id < sp; ++id) file.copy_only.insert(id);
                 const auto temp = thumb_scratch(cpu, options);
                 if (std::ranges::find(f.virtual_register_assignments, machine::PhysicalRegisterId{temp}) !=
                     f.virtual_register_assignments.end()) file.reserved.erase(temp);

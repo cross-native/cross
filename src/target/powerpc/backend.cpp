@@ -95,6 +95,7 @@ protected:
         policy.track_fixed_operands = entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
+        policy.fewer_saves = !speed;
         policy.price_loop_phi_copies = options.register_allocation && options.cprop_registers && speed && !entity.naked;
         policy.preferred_uses = [](const auto& i) -> std::vector<std::size_t> {
             if (i.opcode == Opcode::Rlwimi) return {1};
@@ -198,6 +199,7 @@ private:
             const auto* abi = native::interfaces::abi_model(function.abi, subtarget.target());
             auto file = allocation_register_file(subtarget, options, *abi);
             const auto& entity = hir_module.function(function.source);
+            file.home_address = frame_scratch(function);
             if (!finish_allocation(function, file, entity, *abi, hir_module, subtarget, options, diagnostics,
                                    frame_base(function), Opcode::Xor, [&](const auto& i) {
                                        return allocation_constraints(function, i);
