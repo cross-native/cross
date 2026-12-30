@@ -36,6 +36,11 @@ for extra, defines in variants:
             assert "rsi" in busy and "rdi" not in busy and "xmm" not in busy, busy
             leaf = next(line for line in result.stderr.splitlines() if "\tread_key\t" in line)
             assert "rsi" in leaf and "rdi" in leaf and "xmm15" in leaf, leaf
+            # Eight values live across the call. The body can keep four
+            # beside its own twelve.
+            blend = next(line for line in result.stderr.splitlines() if "\tblend\t" in line)
+            kept = blend.split("kept=")[1].split(",")
+            assert [r for r in kept if r.startswith("xmm")] == ["xmm6", "xmm7", "xmm8", "xmm9"], blend
     subprocess.run([cxx, "-no-pie", *defines, src / "private_keeps.cpp", canary,
                     output + ".o", "-o", output], check=True)
     subprocess.run([output], check=True)

@@ -65,6 +65,24 @@ static i32 across_pairs() {
     return sum + (i32)(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h);
 }
 
+// Twelve values are live after the last load.
+[[noinline, link_name("blend")]]
+static f32 blend(const volatile f32 *p) {
+    const f32 a = p[0], b = p[1], c = p[2], d = p[3], e = p[4], f = p[5];
+    const f32 g = p[6], h = p[7], i = p[0], j = p[1], k = p[2], l = p[3];
+    return l + 2 * k + 3 * j + 4 * i + 5 * h + 6 * g + 7 * f + 8 * e + 9 * d + 10 * c + 11 * b + 12 * a;
+}
+
+[[noinline]]
+static f32 accumulate(const volatile f32 *p, u32 n) {
+    f32 a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0;
+    for (u32 i = 0; i < n; ++i) {
+        a += blend(p); b += a; c += b; d += c;
+        e += d; f += e; g += f; h += g;
+    }
+    return a + b + c + d + e + f + g + h;
+}
+
 global i32 test_entry() {
     f32 *p = lane;
     for (u32 i = 0; i < 8; ++i)
@@ -74,6 +92,7 @@ global i32 test_entry() {
     if (weighted(p, p+1, p+2, p+3, p+4, p+5, p+6, p+7, p+8, p+9) != 961) return 2;
     if (walk_keys(4) != 29) return 3;
     if (across_pairs() != 246) return 4;
+    if (accumulate(singles, 4) != 140296) return 5;
     return 0;
 }
 

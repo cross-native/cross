@@ -553,6 +553,42 @@ void place_overflow(const hir::Module& module, const mir::ManagedFunction& body,
     }
 }
 
+bool simd_value(const hir::Module& module, const mir::ManagedValue& value) {
+    const auto& type = module.type(value.type);
+    return type.kind == hir::Type::Kind::Vector ||
+           (type.kind == hir::Type::Kind::Builtin &&
+            (type.builtin == BuiltinType::F32 || type.builtin == BuiltinType::F64 ||
+             type.builtin == BuiltinType::Fptr));
+}
+
+// The most XMM registers that the values of a body take at one place.
+// Instructions read its constants from memory.
+unsigned simd_peak(const hir::Module& module, const mir::ManagedFunction& body) {
+    const auto liveness = mir::block_liveness(body);
+    unsigned peak = 0;
+    for (const auto& block : body.blocks) {
+        auto live = liveness.live_out[block.id.value];
+        unsigned count = 0;
+        const auto takes = [&](std::uint32_t id) {
+            const auto& value = body.values[id];
+            return value.kind != mir::ValueKind::ConstantFloating && simd_value(module, value);
+        };
+        const auto read = [&](mir::ValueId id) {
+            if (live.insert(id.value).second && takes(id.value)) peak = std::max(peak, ++count);
+        };
+        for (const auto id : live) count += takes(id);
+        peak = std::max(peak, count);
+        if (block.terminator.value) read(*block.terminator.value);
+        for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
+            const auto& value = body.values[id->value];
+            if (live.erase(id->value) && takes(id->value)) --count;
+            if (value.kind != mir::ValueKind::Phi)
+                for (const auto operand : value.operands) read(operand);
+        }
+    }
+    return peak;
+}
+
 void weigh_private_calls(const mir::ManagedModule& managed, const hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options,
                          DynamicAbiPlans& plans) {
@@ -587,11 +623,7 @@ void weigh_private_calls(const mir::ManagedModule& managed, const hir::Module& m
         // An integer helper has no SIMD temporaries to pay for. Releasing
         // a view here can still force spills several callers away.
         if (std::ranges::none_of(managed.functions[id].values, [&](const auto& value) {
-                const auto& type = module.type(value.type);
-                return type.kind == hir::Type::Kind::Vector ||
-                       (type.kind == hir::Type::Kind::Builtin &&
-                        (type.builtin == BuiltinType::F32 || type.builtin == BuiltinType::F64 ||
-                         type.builtin == BuiltinType::Fptr));
+                return simd_value(module, value);
             })) continue;
         const auto& abi = *model_registry().find_abi(entity.abi);
         Choice::RegisterMask unavailable;
@@ -611,8 +643,12 @@ void weigh_private_calls(const mir::ManagedModule& managed, const hir::Module& m
             for (const auto& call : calls[index]) need = std::max(need, call.floating);
             return need;
         };
+        // Where the body holds the most values it needs all of them beyond
+        // the registers that every call may change.
+        const auto others = 16U - static_cast<unsigned>(names.size() - unavailable.count());
+        const auto values = simd_peak(module, managed.functions[id]);
         Choice choice;
-        choice.price(peak(id), unavailable, sites[id],
+        choice.price(std::max(peak(id), values - std::min(values, others)), unavailable, sites[id],
                      [](const auto& site) { return site.floating; });
         std::vector<Choice::FixedCharge> charges;
         std::size_t last = count;
