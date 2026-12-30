@@ -105,21 +105,26 @@ for name, body, positive in (("observe", observe, ()), ("cascade", cascade, ("b"
     assert not ({"first", "second", "third", "fourth", "f", "g", "left", "right"} & set(merged)), merged
 
 # The register class and signedness match. The width depends on the ABI.
-Path("width.x").write_text("""\
-[[noinline]] static u32 fixed_width(u32 x) { return x ^ 493; }
-[[noinline]] static uptr native_width(uptr x) { return x ^ 493; }
-[[export]] global uptr both(uptr x) { return (uptr)fixed_width((u32)x) + native_width(x); }
-""")
-width = sp.run([*flags[:-1], "width.x", "-O2", "-fwhole-program", "-v", "-c", "-o", "width.o"],
+width_source = source.with_name("merge_widths.x")
+# The emulator's processor has no doubleword instructions.
+width_flags = [*flags[:4], "-march=mips32r2", "-fno-eval-calls"] if arch == "mips" else flags[:-1]
+width = sp.run([*width_flags, str(width_source), "-O2", "-fwhole-program", "-v", "-c", "-o", "width.o"],
                check=True, text=True, capture_output=True)
-assert ("cc: merged " in width.stderr) == (arch in ("arm", "mips", "powerpc"))
+pairs = re.findall(r"cc: merged __cross_static_\d+_(\w+) into __cross_static_\d+_(\w+)", width.stderr)
+fixed = "word" if arch in ("arm", "mips", "powerpc") else "wide"
+assert len(pairs) == 1 and set(pairs[0]) == {fixed, "native_width"}, pairs
 
 qemu = shutil.which("qemu-" + emu) or shutil.which("qemu-" + emu + "-static")
 if not qemu or not shutil.which("ld.lld") or not shutil.which(clang):
     sys.exit(77)
 Path("start.s").write_text(".text\n.globl _start\n_start:\n" + entry + "\n")
-sp.run([clang, "-target", machine, *(["-march=mips3", "-mabi=32", "-mno-abicalls", "-fno-pic"] if arch == "mips" else []),
-        "-c", "start.s", "-o", "start.o"], check=True)
+for name, march in (("start.o", "mips3"), ("start-width.o", "mips32r2")):
+    sp.run([clang, "-target", machine,
+            *(["-march=" + march, "-mabi=32", "-mno-abicalls", "-fno-pic"] if arch == "mips" else []),
+            "-c", "start.s", "-o", name], check=True)
+sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start-width.o", "width.o", "-o", "width"], check=True)
+sp.run([qemu, "./width"], check=True, timeout=10)
+
 if arch == "x86_64":
     def run_size_case(name, program, *options):
         path = Path(name + ".x")
