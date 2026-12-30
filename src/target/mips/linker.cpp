@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -442,7 +443,18 @@ public:
         return output_.elf64 ? r_mips_64 : r_mips_32;
     }
 
-    std::uint32_t relative_relocation() const override { return output_.elf64 ? 0 : r_mips_rel32; }
+    // n64 objects carry explicit addends, but the loader reads REL. Its
+    // second operation stores the result of REL32 in a full pointer.
+    bool dynamic_uses_rela(bool) const override { return false; }
+    std::uint32_t relative_relocation() const override {
+        return r_mips_rel32 | (output_.elf64 ? r_mips_64 << 8 : 0);
+    }
+    std::uint64_t relocation_info(std::uint32_t symbol, std::uint32_t type, bool wide) const override {
+        if (!wide || output_.big_endian) return Target::relocation_info(symbol, type, wide);
+        // Symbol index, special symbol, type3, type2, type1 in file order.
+        return symbol | (std::uint64_t{type & 255} << 56) |
+               (std::uint64_t{(type >> 8) & 255} << 48) | (std::uint64_t{(type >> 16) & 255} << 40);
+    }
     std::size_t local_got_entries() const override { return got_.local; }
     static bool relative(const linker::SymbolValue& symbol) {
         return !symbol.undefined && !symbol.absolute && !symbol.removed;
@@ -450,14 +462,23 @@ public:
     std::size_t relative_relocations(std::span<InputSection* const> sections,
                                      const linker::ContextFactory& context) const override {
         std::size_t count = 0;
+        std::set<std::pair<const Got*, GotKey>> copies;
         for (auto* input : sections) {
             if (!input->alloc() || input->nobits() || input->relocations.empty() ||
                 (input->output && input->output->nobits())) continue;
             const auto view = context(*input);
-            for (const auto& r : input->relocations)
-                if (r.type == r_mips_32 && relative(view->symbol(r.symbol.value))) ++count;
+            const auto& got = table(*input);
+            for (std::size_t i = 0; i < input->relocations.size(); ++i) {
+                const auto& r = input->relocations[i];
+                if (r.type == absolute_relocation() && relative(view->symbol(r.symbol.value))) ++count;
+                if (&got == &got_ || !got_relocation(r.type)) continue;
+                const auto symbol = view->symbol(r.symbol.value);
+                if (!relative(symbol)) continue;
+                const auto a = input->rela ? r.addend : rel_addend(*input, i, symbol.section, symbol.local).value;
+                if (auto key = got_key(*view, r, symbol, a); key && !key->type) copies.emplace(&got, *key);
+            }
         }
-        return count;
+        return count + copies.size();
     }
 
     [[nodiscard]] std::uint64_t page_size() const override {
@@ -686,6 +707,9 @@ public:
     }
 
     void size_sections(std::span<InputSection* const> sections) override;
+    void size_runtime_sections(std::span<InputSection* const> sections, InputSection& globals,
+                               InputSection& tls, std::span<linker::RuntimeFixup> fixups,
+                               std::vector<linker::RuntimeRelocation>& relocations) override;
     // GNU ld's use of the R_MIPS_JALR hint: `jalr $t9` becomes `bal` and
     // `jr $t9` becomes `b` when the callee is defined within reach.
     void relax_call(const linker::RelocationContext& context,
@@ -1298,6 +1322,27 @@ private:
         std::uint64_t value{};
         auto operator<=>(const GotKey&) const = default;
     };
+    struct Got {
+        InputSection* section{};
+        std::size_t offset{}, size{};
+        std::size_t low{}, high{};
+        // The entries before the TLS ones: two reserved, those GNU ld
+        // estimates for addresses and pages, and of TLS entries.
+        std::size_t local{};
+        std::map<GotSymbol, std::size_t> tls_offsets;
+        std::map<GotKey, std::size_t> entries;
+    };
+    Got got_;
+
+    std::deque<Got> extra_;
+    std::map<const InputFile*, Got*> file_got_;
+    const Got& table(const InputSection& section) const {
+        auto it = file_got_.find(section.file);
+        return it == file_got_.end() ? got_ : *it->second;
+    }
+    void size_table(Got& got, std::span<InputSection* const> sections) const;
+    void partition(std::span<InputSection* const> sections, InputSection& storage,
+                   std::span<linker::RuntimeFixup> fixups, std::vector<linker::RuntimeRelocation>& relocations);
     [[nodiscard]] std::optional<GotKey> got_key(const linker::RelocationContext& context,
                                                 const assembler::Relocation& relocation,
                                                 const linker::SymbolValue& symbol,
@@ -1318,23 +1363,14 @@ private:
             return GotKey{0, value};
         case r_mips_tls_ldm: case r_mips_tls_gd: case r_mips_tls_gottprel: {
             const auto key = got_symbol(*context.section().file, relocation, type);
-            const auto it = got_.tls_offsets.find(key);
-            if (it == got_.tls_offsets.end()) return std::nullopt;
+            const auto& got = table(context.section());
+            const auto it = got.tls_offsets.find(key);
+            if (it == got.tls_offsets.end()) return std::nullopt;
             return GotKey{type, it->second};
         }
         default: return std::nullopt;
         }
     }
-
-    struct Got {
-        InputSection* section{};
-        // The entries before the TLS ones: two reserved, those GNU ld
-        // estimates for addresses and pages, and of TLS entries.
-        std::size_t local{};
-        std::map<GotSymbol, std::size_t> tls_offsets;
-        std::map<GotKey, std::size_t> entries;
-    };
-    Got got_;
 
     assembler::ObjectInfo output_;
     std::optional<std::string> first_;
@@ -1359,8 +1395,7 @@ private:
 // at most five more than the loadable size spans; then the TLS entries,
 // two for general dynamic, one for initial exec, and two shared ones for
 // local dynamic.
-void MipsLinker::size_sections(std::span<InputSection* const> sections) {
-    if (!got_.section) return;
+void MipsLinker::size_table(Got& got, std::span<InputSection* const> sections) const {
     GotSymbols symbols;
     std::map<const InputSection*, std::vector<std::pair<std::int64_t, std::int64_t>>> ranges;
     std::uint64_t pages = 0;
@@ -1449,21 +1484,130 @@ void MipsLinker::size_sections(std::span<InputSection* const> sections) {
             }
         }
     }
-    pages = std::min(pages, (loadable >> 16U) + 5U);
-    got_.local = 2 + pages;
-    got_.tls_offsets.clear();
+    if (&got == &got_) pages = std::min(pages, (loadable >> 16U) + 5U);
+    got.local = 2 + pages;
+    got.tls_offsets.clear();
     std::size_t tls = 0;
     for (const auto& entry : symbols.slots) {
         if (!entry) continue;
         if (entry->tls) {
-            got_.tls_offsets.emplace(*entry, tls);
+            got.tls_offsets.emplace(*entry, tls);
             tls += entry->tls == r_mips_tls_gottprel ? 1 : 2;
         } else {
-            ++got_.local;
+            ++got.local;
         }
     }
-    got_.section->size = (got_.local + tls) * got_entry();
-    got_.section->data.assign(got_.section->size, 0);
+    got.size = (got.local + tls) * got_entry();
+}
+
+// The ABI places gp at 0x7ff0. A signed 16-bit displacement reaches
+// the first 65520 bytes. A file establishes one gp for all of its code.
+constexpr std::size_t gp_bias = 0x7ff0;
+constexpr std::size_t got_reach = gp_bias + 0x8000;
+
+void MipsLinker::size_sections(std::span<InputSection* const> sections) {
+    if (!got_.section) return;
+    size_table(got_, sections);
+    if (got_.size > got_reach) {
+        std::vector<linker::RuntimeRelocation> none;
+        partition(sections, *got_.section, {}, none);
+    } else {
+        got_.section->size = got_.size;
+        got_.section->data.resize(got_.size);
+    }
+}
+
+void MipsLinker::size_runtime_sections(std::span<InputSection* const> sections, InputSection& globals,
+                                       InputSection& tls, std::span<linker::RuntimeFixup> fixups,
+                                       std::vector<linker::RuntimeRelocation>& relocations) {
+    if (!got_.section) return;
+    size_table(got_, sections);
+    if (got_.size + globals.size + tls.size > got_reach)
+        partition(sections, tls, fixups, relocations);
+    got_.section->size = got_.size;
+    got_.section->data.resize(got_.size);
+}
+
+void MipsLinker::partition(std::span<InputSection* const> sections, InputSection& storage,
+                           std::span<linker::RuntimeFixup> fixups,
+                           std::vector<linker::RuntimeRelocation>& relocations) {
+    const auto word = got_entry();
+    // Keep the loader's implicit global range contiguous in the primary
+    // GOT. Copies in secondary tables use explicit relocations.
+    got_.local = 2;
+    got_.size = 2 * word;
+    got_.tls_offsets.clear();
+    if (&storage == got_.section) storage.size = got_.size;
+    std::map<const InputFile*, std::vector<linker::RuntimeFixup*>> uses;
+    for (auto& fix : fixups) uses[fix.section->file].push_back(&fix);
+    std::map<std::uint64_t, linker::RuntimeRelocation> tls;
+    for (const auto& rel : relocations)
+        if (rel.section == &storage) tls.emplace(rel.offset, rel);
+
+    // Bisect at file boundaries. Sizing a group together lets its files
+    // share addresses and page entries.
+    std::vector<std::size_t> files;
+    for (std::size_t i = 0; i < sections.size(); ++i)
+        if (!i || sections[i]->file != sections[i - 1]->file) files.push_back(i);
+    files.push_back(sections.size());
+    const auto assign = [&](const auto& self, std::size_t begin, std::size_t end) -> void {
+        Got group;
+        size_table(group, sections.subspan(files[begin], files[end] - files[begin]));
+        using Slot = std::pair<const linker::Symbol*, std::uint64_t>;
+        std::map<Slot, std::size_t> slots;
+        std::vector<std::pair<Slot, std::size_t>> ordered;
+        std::vector<std::pair<linker::RuntimeFixup*, std::size_t>> copies;
+        for (auto i = begin; i < end; ++i) {
+            auto it = uses.find(sections[files[i]]->file);
+            if (it == uses.end()) continue;
+            for (auto* fix : it->second) {
+                const auto* symbol = fix->destination == &storage ? nullptr :
+                    fix->section->file->symbols[fix->relocation.symbol.value].global;
+                const auto [slot, added] = slots.try_emplace(std::pair{symbol, fix->offset}, group.size);
+                const auto type = fix->relocation.type;
+                if (added) {
+                    ordered.push_back(*slot);
+                    group.size += word * ((type == r_mips_tls_gd || type == r_mips_tls_ldm) ? 2 : 1);
+                }
+                copies.emplace_back(fix, slot->second);
+            }
+        }
+        if (group.size > got_reach && end - begin > 1) {
+            const auto mid = begin + (end - begin) / 2;
+            self(self, begin, mid);
+            self(self, mid, end);
+            return;
+        }
+        if (group.size == 2 * word) return;
+        group.section = &storage;
+        group.offset = (storage.size + 15) & ~std::size_t{15};
+        storage.size = group.offset + group.size;
+        auto& got = extra_.emplace_back(std::move(group));
+        for (auto i = begin; i < end; ++i) file_got_[sections[files[i]]->file] = &got;
+        for (const auto& [fix, offset] : copies) {
+            fix->destination = &storage;
+            fix->offset = got.offset + offset;
+            fix->base_offset = got.offset + gp_bias;
+        }
+        for (const auto& [key, offset] : ordered) {
+            const auto at = got.offset + offset;
+            if (key.first) {
+                relocations.push_back({&storage, at, relative_relocation(), key.first});
+            } else {
+                auto rel = tls.at(key.second);
+                rel.offset = at;
+                relocations.push_back(rel);
+                if (auto it = tls.find(key.second + word); it != tls.end() &&
+                    (it->second.type == r_mips_tls_dtprel32 || it->second.type == r_mips_tls_dtprel64)) {
+                    rel = it->second;
+                    rel.offset = at + word;
+                    relocations.push_back(rel);
+                }
+            }
+        }
+    };
+    assign(assign, 0, files.size() - 1);
+    storage.data.resize(storage.size);
 }
 
 // The GOT's contents: the reserved entries, GNU ld's lazy resolver slot and
@@ -1474,18 +1618,23 @@ void MipsLinker::fill_sections(
     std::span<InputSection* const> sections,
     const std::function<std::unique_ptr<linker::RelocationContext>(const InputSection&)>& make) {
     if (!got_.section) return;
-    auto& data = got_.section->data;
     const auto entry_bytes = got_entry();
-    got_.entries.clear();
-    std::size_t low = 2;
-    std::size_t high = got_.local == 0 ? 0 : got_.local - 1;
-    const auto put = [&](std::size_t index, std::uint64_t value) {
-        if ((index + 1) * entry_bytes <= data.size()) write_bytes(data, index * entry_bytes, value, entry_bytes);
+    const auto initialize = [&](Got& got) {
+        got.entries.clear();
+        got.low = 2;
+        got.high = got.local - 1;
+        write_bytes(got.section->data, got.offset + entry_bytes,
+                    std::uint64_t{1} << (entry_bytes * 8 - 1), entry_bytes);
     };
-    put(0, 0);
-    put(1, std::uint64_t{1} << (entry_bytes * 8 - 1));
+    initialize(got_);
+    for (auto& got : extra_) initialize(got);
     for (auto* section : sections) {
         if (section == got_.section) continue;
+        const auto it = file_got_.find(section->file);
+        auto& got = it == file_got_.end() ? got_ : *it->second;
+        const auto put = [&](std::size_t index, std::uint64_t value) {
+            write_bytes(got.section->data, got.offset + index * entry_bytes, value, entry_bytes);
+        };
         std::unique_ptr<linker::RelocationContext> context;
         for (std::size_t index = 0; index < section->relocations.size(); ++index) {
             const auto& relocation = section->relocations[index];
@@ -1497,15 +1646,17 @@ void MipsLinker::fill_sections(
                 ? relocation.addend
                 : rel_addend(*section, index, symbol.section, symbol.local).value;
             const auto key = got_key(*context, relocation, symbol, addend);
-            if (!key || got_.entries.contains(*key)) continue;
+            if (!key || got.entries.contains(*key)) continue;
             if (key->type == 0) {
-                if (low > high) {
+                if (got.low > got.high) {
                     context->error(relocation.offset, "internal error: not enough GOT space for local GOT entries");
                     return;
                 }
-                const auto at = high_got_relocation(type) ? high-- : low++;
-                got_.entries.emplace(*key, at);
+                const auto at = high_got_relocation(type) ? got.high-- : got.low++;
+                got.entries.emplace(*key, at);
                 put(at, key->value);
+                if (&got != &got_ && context->position_independent() && relative(symbol))
+                    make(*got.section)->relative(got.offset + at * entry_bytes, key->value, "a secondary GOT entry");
                 continue;
             }
             const auto base = context->tls_base();
@@ -1515,9 +1666,9 @@ void MipsLinker::fill_sections(
                                                       "' needs a TLS segment, which the link lacks");
                 return;
             }
-            auto tls = got_.local + key->value;
+            auto tls = got.local + key->value;
             const auto value = mask(address(*context, symbol, addend));
-            got_.entries.emplace(*key, tls);
+            got.entries.emplace(*key, tls);
             if (type == r_mips_tls_gottprel) {
                 put(tls++, value - (*base + tls_tp_offset));
             } else {
@@ -1532,6 +1683,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                           std::span<std::uint8_t> bytes) const {
     const auto& section = context.section();
     const auto& relocations = section.relocations;
+    const auto& got = table(section);
     // In-place addends come from the input contents (section.data), not
     // from fields that earlier relocations of the section already filled.
     const bool rel = !section.rela;
@@ -1683,7 +1835,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             continue;
         }
         const auto needs_gp = [&]() -> std::optional<std::uint64_t> {
-            const auto gp = context.symbol_address("_gp");
+            const auto gp = &got == &got_ ? context.symbol_address("_gp") :
+                std::optional{context.merged(*got.section, got.offset) + gp_bias};
             if (!gp) {
                 context.error(offset, relocation_name(type) + " against '" + name +
                                           "' needs _gp, which nothing defines");
@@ -1713,13 +1866,13 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
                 value = mask(value) - mask(got_page(mask(value)));
             } else {
                 const auto key = got_key(context, relocation, symbol, addend);
-                const auto found = got_.section && key ? got_.entries.find(*key) : got_.entries.end();
-                if (found == got_.entries.end() || !got_.section->output) {
+                const auto found = got.section && key ? got.entries.find(*key) : got.entries.end();
+                if (found == got.entries.end() || !got.section->output) {
                     context.error(offset, "internal error: " + relocation_name(type) + " against '" +
                                               name + "' has no GOT entry");
                     continue;
                 }
-                value = got_.section->output->address + got_.section->offset +
+                value = got.section->output->address + got.section->offset + got.offset +
                         found->second * got_entry() - *gp;
             }
         }
@@ -1756,12 +1909,8 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         case r_micromips_gprel7_s2:
         case r_mips_literal:
         case r_mips_gprel32: {
-            const auto gp = context.symbol_address("_gp");
-            if (!gp) {
-                context.error(offset, relocation_name(type) + " against '" + name +
-                                          "' needs _gp, which nothing defines");
-                continue;
-            }
+            const auto gp = needs_gp();
+            if (!gp) continue;
             const bool add_gp0 = type == r_mips_gprel32 || symbol.local;
             value = value - *gp + (add_gp0 ? static_cast<std::uint64_t>(section.file->gp0) : 0);
             break;
@@ -1802,9 +1951,9 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         }
         if (store_type != type && standard_relocation(second) == r_mips_sub) value = ~value + 1;
         if (context.position_independent() && section.alloc() && relative(symbol)) {
-            if (relocation.type == r_mips_32)
+            if (relocation.type == absolute_relocation())
                 context.relative(offset, mask(value), "a MIPS pointer");
-            if (type == r_mips_26 || type == r_mips_hi16 || type == r_mips_64) {
+            else if (type == r_mips_26 || type == r_mips_hi16 || type == r_mips_64 || type == r_mips_32) {
                 context.error(offset, "absolute MIPS relocation requires non-PIE output");
                 continue;
             }

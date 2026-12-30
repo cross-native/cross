@@ -10455,6 +10455,11 @@ if(BUILD_TESTING)
         POWERPC_LABELS endian.big
         SKIP_RETURN_CODE 77
         ARGS "${CROSS_TEST_CLANG}" $<TARGET_FILE:cross_ld>)
+    cross_target_tests(cross_mips_multi_got "${CMAKE_SOURCE_DIR}/test/linker/multi_got.py"
+        ARCHS mips
+        LABELS feature.linker feature.pic abi.o32 abi.n64 endian.big endian.little check.runtime
+        SKIP_RETURN_CODE 77
+        ARGS "${CROSS_TEST_CLANG}" $<TARGET_FILE:cross_ld>)
     cross_target_tests(cross_dynamic32 "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
         ARCHS arm powerpc mips
         LABELS feature.linker feature.pic feature.tls check.compile

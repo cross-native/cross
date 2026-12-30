@@ -397,7 +397,9 @@ image app [[format(movable)]] (.v = 0x1000) {
 """
 assemble("ptr", '.section .ptr,"aw",@progbits\n.quad launch+4\n')
 if arch == "mips":
-    link(layout, inputs=("start.o", "ptr.o"), fail="position-independent executables are not supported")
+    link(layout.replace(".rela.dyn", ".rel.dyn"), inputs=("start.o", "ptr.o"))
+    # n64 REL32 followed by R_MIPS_64 in the same record.
+    assert data() == struct.pack(">BBQQ", 64, 1, 0x1008, 0x1203)
 else:
     link(layout, inputs=("start.o", "ptr.o"))
     relocation = 1027 if arch == "aarch64" else 8

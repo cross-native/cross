@@ -1377,7 +1377,7 @@ A single top-level image can define the file format.
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
 | ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
-| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 static PIE or shared library, Z64, PS-X EXE or PBP |
+| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 and n64 PIE or shared library, Z64, PS-X EXE or PBP |
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
 Supply shared libraries explicitly. x86-64 ELF handles static address,
@@ -1424,7 +1424,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
-| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS o32 or PowerPC ELF shared library from PIC objects. |
+| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64) or PowerPC ELF shared library from PIC objects. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `nro`, `dol` or `rpx`. |
@@ -2079,7 +2079,7 @@ relative relocations may also target read-only sections and the dynamic
 table advertises text relocations. `-z text` restores the default. The
 linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
-`PT_PHDR` when a load segment maps the header table. ARM, AArch64, MIPS o32, PowerPC and x86-64 objects link this way.
+`PT_PHDR` when a load segment maps the header table. ARM, AArch64, MIPS (o32 or n64), PowerPC and x86-64 objects link this way.
 
 ### Dynamic ELF linking
 
@@ -2217,18 +2217,24 @@ unwind tables the same way, without sharing CIEs.
 
 ### MIPS
 
-For an o32 static PIE, compile with `-fPIE` and link with `-pie`.
-The startup code adds the load bias to `R_MIPS_REL32` words and to
+For an o32 or n64 static PIE, compile with `-fPIE` and link with `-pie`.
+The startup code adds the load bias to `R_MIPS_REL32` pointers and to
 the local GOT entries counted by `DT_MIPS_LOCAL_GOTNO`. The GOT base
-is in `DT_PLTGOT`. TLS slots lie beyond that range.
+is in `DT_PLTGOT`. On n64, `R_MIPS_64` follows `R_MIPS_REL32` in the
+same record. The loader takes the addend from the pointer.
 
-For dynamic executables and shared objects use o32 abicalls. The
-default interpreter is `/lib/ld.so.1`. Global GOT entries follow the
-local entries in dynamic symbol order. The loader resolves them at
-startup. Initial-exec TLS uses `R_MIPS_TLS_TPREL32`. The linker also
-handles module and offset pairs from `TLS_GD` and `TLS_LDM` inputs.
-All GOT references must fit one GOT. The linker diagnoses a signed
-16-bit offset that cannot reach its entry.
+For dynamic executables and shared objects use abicalls. The default
+interpreter is `/lib/ld.so.1` for o32 and `/lib64/ld.so.1` for n64.
+Global GOT entries follow the local entries in dynamic symbol order.
+The loader resolves them at startup. Initial-exec TLS uses
+`R_MIPS_TLS_TPREL32` or `R_MIPS_TLS_TPREL64`. The linker also handles
+module and offset pairs from `TLS_GD` and `TLS_LDM` inputs.
+
+When signed offsets cannot span the whole GOT, `ld` groups input
+objects into separate tables. Each object sets up one global pointer
+for its table. Explicit relocations tell the loader how to fill the
+extra tables. An individual object must still be able to reach its
+own entries.
 
 `ld` applies `R_MIPS_16`, `_32`, `_64`, `_26`, `_HI16`, `_LO16`,
 `_GPREL16`, `_GPREL32`, `_LITERAL`, `_PC16`, `_PC32`, the Release 6

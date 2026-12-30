@@ -241,6 +241,23 @@ struct SymbolValue {
     std::uint8_t other{};
 };
 
+struct RuntimeRelocation {
+    const InputSection* section;
+    std::uint64_t offset;
+    std::uint32_t type;
+    const Symbol* symbol{};
+    std::int64_t addend{};
+    const InputFile* tls_file{};
+    std::uint32_t tls_index{};
+};
+struct RuntimeFixup {
+    const InputSection* section;
+    assembler::Relocation relocation;
+    const InputSection* destination;
+    std::uint64_t offset;
+    std::optional<std::uint64_t> base_offset{};
+};
+
 class RelocationContext {
 public:
     virtual ~RelocationContext() = default;
@@ -373,6 +390,12 @@ public:
     virtual void relax_tls(InputSection&, Diagnostics&) const {}
     // Sizes the created sections for the sections that remain included.
     virtual void size_sections(std::span<InputSection* const> /*sections*/) {}
+    // Dynamic GOT slots may need copies in additional addressing windows.
+    virtual void size_runtime_sections(std::span<InputSection* const> sections,
+                                       InputSection&, InputSection&, std::span<RuntimeFixup>,
+                                       std::vector<RuntimeRelocation>&) {
+        size_sections(sections);
+    }
     // After each layout: adds range-extension thunks for the branches that
     // do not reach their targets, as sections placed after included code
     // sections, or resizes the ones it added; whether anything changed,
@@ -383,6 +406,10 @@ public:
     }
     // Relocatable output and dynamic relocations use the target's addend convention.
     [[nodiscard]] virtual bool uses_rela(bool elf64) const { return elf64; }
+    virtual bool dynamic_uses_rela(bool wide) const { return uses_rela(wide); }
+    virtual std::uint64_t relocation_info(std::uint32_t symbol, std::uint32_t type, bool wide) const {
+        return (std::uint64_t{symbol} << (wide ? 32 : 8)) | type;
+    }
     // The type of relative dynamic relocations, which position-independent
     // executables need; 0 when the target has none.
     // GOT words relocated implicitly by the loader (including its header).

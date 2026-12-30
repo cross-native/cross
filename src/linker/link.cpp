@@ -1569,12 +1569,14 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         diagnostics_.command_error("COFF objects require a static final link");
         return false;
     }
+    if (runtime_linkage() || options_.pie)
+        object_.rela = target_->dynamic_uses_rela(object_.elf64);
     if (runtime_linkage()) {
         if (mapped) {
             diagnostics_.command_error("cache maps require a static final link");
             return false;
         }
-        if (!supports_runtime_linking(object_.machine) || (object_.machine == 8 && object_.elf64)) {
+        if (!supports_runtime_linking(object_.machine)) {
             diagnostics_.command_error("dynamic linking is unsupported for this ELF target");
             return false;
         }
@@ -1597,7 +1599,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         const auto kind = options_.relocatable ? OutputKind::Relocatable :
                           position_independent() ? OutputKind::PositionIndependent : OutputKind::Executable;
         auto text = target_->default_script(kind);
-        if (runtime_linkage() || (options_.pie && !object_.elf64 && !object_.rela))
+        if (runtime_linkage() || (options_.pie && !object_.rela))
             text = runtime_script(std::move(text));
         const auto* source = sources_.add("<default script>", std::move(text));
         if (!script::parse(*source, script_, {}, sources_, diagnostics_)) return false;
@@ -1722,7 +1724,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     merge_sections();
     if (runtime_linkage()) {
         if (!plan_runtime_relocations() || !check_undefined()) return false;
-        target_->size_sections(included_sections());
+        target_->size_runtime_sections(included_sections(), *runtime_.gotplt, *runtime_.got,
+                                       runtime_fixups_, runtime_relocations_);
     }
     size_iplt();
     const ContextFactory factory = [this](const InputSection& section) { return context(section); };

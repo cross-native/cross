@@ -38,7 +38,7 @@ struct RuntimeTypes {
     unsigned copy, address, tp_offset, descriptor, module, dtp_offset;
 };
 
-RuntimeTypes runtime_types(unsigned machine) {
+RuntimeTypes runtime_types(unsigned machine, bool wide) {
     switch (machine) {
     case arm::em_arm:
         return {arm::Copy, arm::GlobDat, arm::TlsTpOff, arm::TlsDesc, arm::TlsModule, arm::TlsDtpOff};
@@ -47,6 +47,8 @@ RuntimeTypes runtime_types(unsigned machine) {
     case em_ppc:
         return {r_ppc_copy, r_ppc_glob_dat, r_ppc_tprel32, 0, 0, 0};
     case mips::em_mips:
+        if (wide) return {mips::r_mips_copy, 0, mips::r_mips_tls_tprel64, 0,
+                          mips::r_mips_tls_dtpmod64, mips::r_mips_tls_dtprel64};
         return {mips::r_mips_copy, 0, mips::r_mips_tls_tprel32, 0,
                 mips::r_mips_tls_dtpmod32, mips::r_mips_tls_dtprel32};
     default:
@@ -462,7 +464,7 @@ bool Link::read_version_script() {
 }
 
 std::string Link::runtime_script(std::string script) const {
-    if (!object_.elf64) {
+    if (!object_.elf64 || object_.machine == mips::em_mips) {
         const bool ppc = object_.machine == em_ppc;
         const std::string rel = object_.rela ? ".rela" : ".rel";
         std::string result = "SECTIONS {\n  . = SEGMENT_START(\"text-segment\", " +
@@ -474,6 +476,7 @@ std::string Link::runtime_script(std::string script) const {
             result += "  " + name + " : { *(" + name + ") }\n";
         if (object_.machine == mips::em_mips) result += R"(
   .MIPS.abiflags : { *(.MIPS.abiflags) }
+  .MIPS.options : { *(.MIPS.options) }
   .reginfo : { *(.reginfo) }
 )";
         for (const auto suffix : {".dyn", ".plt"})
@@ -676,7 +679,7 @@ void Link::create_runtime_sections() {
     const auto word = fmt.word;
     const bool rela = object_.rela;
     const bool ppc = object_.machine == em_ppc;
-    const bool o32 = object_.machine == mips::em_mips;
+    const bool mips_abi = object_.machine == mips::em_mips;
     if (ppc) {
         // GNU attributes have one format byte per output, followed by
         // length-delimited vendor records. Startup files and archive
@@ -700,7 +703,8 @@ void Link::create_runtime_sections() {
             section->combined = first;
         }
     }
-    const auto interp = options_.interpreter.value_or(ppc || o32 ? "/lib/ld.so.1" : object_.machine == arm::em_arm ?
+    const auto interp = options_.interpreter.value_or(mips_abi && object_.elf64 ? "/lib64/ld.so.1" :
+                                                      ppc || mips_abi ? "/lib/ld.so.1" : object_.machine == arm::em_arm ?
         (target_->output_flags() & 0x400 ? "/lib/ld-linux-armhf.so.3" : "/lib/ld-linux.so.3") :
         object_.machine == em_aarch64
         ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2");
@@ -718,8 +722,8 @@ void Link::create_runtime_sections() {
     dynamic_relocations_ = make(rela ? ".rela.dyn" : ".rel.dyn", rela ? elf::sht_rela : elf::sht_rel,
                                 0, word, fmt.reloc_size);
     runtime_.plt = make(ppc ? ".glink" : ".plt", elf::sht_progbits, elf::shf_execinstr, 16, ppc ? 0 : 16);
-    runtime_.got = make(o32 ? ".got.tls" : ".got", elf::sht_progbits, elf::shf_write, word, word);
-    runtime_.gotplt = make(o32 ? ".got.global" : ppc ? ".plt" : ".got.plt", elf::sht_progbits, elf::shf_write, word, word);
+    runtime_.got = make(mips_abi ? ".got.tls" : ".got", elf::sht_progbits, elf::shf_write, word, word);
+    runtime_.gotplt = make(mips_abi ? ".got.global" : ppc ? ".plt" : ".got.plt", elf::sht_progbits, elf::shf_write, word, word);
     runtime_.relplt = make(rela ? ".rela.plt" : ".rel.plt", rela ? elf::sht_rela : elf::sht_rel,
                            elf::shf_info_link, word, fmt.reloc_size);
     if (object_.machine == arm::em_arm)
@@ -745,9 +749,9 @@ bool Link::plan_runtime_relocations() {
     const auto regular = [](const InputSection& section, const assembler::Relocation& reloc) {
         return reloc.symbol.value ? section.file->symbols[reloc.symbol.value].global : nullptr;
     };
-    const auto types = runtime_types(object_.machine);
+    const auto types = runtime_types(object_.machine, object_.elf64);
     const bool arm32 = object_.machine == arm::em_arm;
-    const bool o32 = object_.machine == mips::em_mips;
+    const bool mips_abi = object_.machine == mips::em_mips;
     const bool ppc = object_.machine == em_ppc;
     if (ppc) {
         plt_header_size_ = 40;
@@ -760,7 +764,7 @@ bool Link::plan_runtime_relocations() {
         // canonical PLT entry, leaving writable pointers to the loader.
         if (arm32 && !position_independent() && !(section.flags & elf::shf_write) &&
             (type == arm::Abs32 || type == arm::Target1)) return true;
-        if (o32) return type == mips::r_mips_hi16 || type == mips::r_mips_lo16;
+        if (mips_abi) return type == mips::r_mips_hi16 || type == mips::r_mips_lo16;
         if (ppc) return (type >= r_ppc_addr16 && type <= r_ppc_addr16_ha) || type == r_ppc_rel32;
         if (arm32) return type == arm::Rel32 || type == arm::Movw || type == arm::Movt ||
             type == arm::ThumbMovw || type == arm::ThumbMovt || type == arm::MovwPrel ||
@@ -863,7 +867,7 @@ bool Link::plan_runtime_relocations() {
             const bool imported = symbol && !symbol->defined() &&
                                   (symbol->other & 3u) == elf::stv_default &&
                                   (found || options_.shared || symbol->weak) && !symbol->hidden;
-            if (imported && !found && !position_independent() && (arm32 || ppc || o32 ? direct(reloc.type, *section) : direct_address(arm, reloc.type)))
+            if (imported && !found && !position_independent() && (arm32 || ppc || mips_abi ? direct(reloc.type, *section) : direct_address(arm, reloc.type)))
                 continue; // The static relocation uses zero for this undefined weak symbol.
             const bool dynamic = imported || preemptible;
             const auto type = found ? found.symbol->type : symbol && symbol->defined() ? symbol->type :
@@ -896,10 +900,10 @@ bool Link::plan_runtime_relocations() {
                     continue;
                 }
             }
-            if (o32) {
+            if (mips_abi) {
                 using namespace mips;
                 const auto r = reloc.type;
-                if (r == r_mips_none || (symbol && target_->implicit_symbol(symbol->name))) continue;
+                if (r == r_mips_none || (r & 255) == r_mips_gprel16 || (symbol && target_->implicit_symbol(symbol->name))) continue;
                 const bool tls = slot_reference(r, object_.machine).has_value();
                 if (!tls) {
                     if (!dynamic) continue;
@@ -914,17 +918,21 @@ bool Link::plan_runtime_relocations() {
                         used.insert(symbol);
                         runtime_fixups_.push_back({section, original, runtime_.gotplt, 0});
                         reloc.type = r_mips_none;
-                    } else if (r == r_mips_32 || r == r_mips_rel32) {
+                    } else if (r == target_->absolute_relocation() || r == target_->relative_relocation()) {
                         if (reloc.offset > section->data.size() || section->data.size() - reloc.offset < word) {
                             error(*section, reloc, "MIPS relocation outside its input section");
                             continue;
                         }
                         const auto bytes = std::span(section->data).subspan(reloc.offset, word);
-                        std::uint32_t a = 0;
-                        for (unsigned i = 0; i < word; ++i)
-                            a = (a << 8) | bytes[fmt.big ? i : word - i - 1];
+                        auto a = reloc.addend;
+                        if (!section->rela) {
+                            std::uint64_t field = 0;
+                            for (unsigned i = 0; i < word; ++i)
+                                field = (field << 8) | bytes[fmt.big ? i : word - i - 1];
+                            a = static_cast<std::int64_t>(field);
+                        }
                         used.insert(symbol);
-                        runtime_relocations_.push_back({section, reloc.offset, r_mips_rel32, symbol, a});
+                        runtime_relocations_.push_back({section, reloc.offset, target_->relative_relocation(), symbol, a});
                         reloc.type = r_mips_none;
                     } else if (section->name != ".eh_frame")
                         error(*section, reloc, "MIPS relocation " + std::to_string(r) +
@@ -936,7 +944,7 @@ bool Link::plan_runtime_relocations() {
                 reloc.type = r_ppc_none; // Marker on the TP addition.
                 continue;
             }
-            if (arm || arm32 || ppc || o32) {
+            if (arm || arm32 || ppc || mips_abi) {
                 if (arm && reloc.type == arm_tlsdesc_call) {
                     reloc.type = r_aarch64_none;
                     continue;
@@ -987,7 +995,7 @@ bool Link::plan_runtime_relocations() {
                         const auto addend = arm::read_word(field);
                         arm::write_word(field, addend - 4 - 2 * (addend & 1));
                     }
-                    if (ppc || o32) {
+                    if (ppc || mips_abi) {
                         runtime_fixups_.push_back({section, original, runtime_.got, offset});
                         reloc.type = got->relocation;
                     } else retarget(*section->file, reloc, *runtime_.got, offset, got->relocation);
@@ -1225,11 +1233,11 @@ bool Link::plan_runtime_relocations() {
 
     // Allocate one contiguous global GOT suffix in .dynsym order. This
     // permits the normal GNU hash order without a MIPS translation table.
-    if (o32) {
+    if (mips_abi) {
         const auto* base = find("_GLOBAL_OFFSET_TABLE_");
         const auto header = base && base->section ? 0u : 2u;
         resize(*runtime_.gotplt, (count - 1 + header) * word);
-        if (header) fmt.put(runtime_.gotplt->data, word, 0x80000000U, word);
+        if (header) fmt.put(runtime_.gotplt->data, word, std::uint64_t{1} << (8 * word - 1), word);
     }
     resize(*dynamic_symbols_, count * fmt.symbol_size);
     resize(*dynamic_, (40 + needed_offsets_.size()) * dynamic_->entry_size);
@@ -1276,9 +1284,9 @@ void Link::write_runtime_sections() {
     const DynamicFormat fmt(object_);
     const auto word = fmt.word;
     const bool arm = object_.machine == em_aarch64;
-    const auto types = runtime_types(object_.machine);
+    const auto types = runtime_types(object_.machine, object_.elf64);
     const bool arm32 = object_.machine == arm::em_arm;
-    const bool o32 = object_.machine == mips::em_mips;
+    const bool mips_abi = object_.machine == mips::em_mips;
     const bool ppc = object_.machine == em_ppc;
     emitted_sections();
     const auto present = [](const InputSection* section) {
@@ -1321,14 +1329,15 @@ void Link::write_runtime_sections() {
         const auto& reloc = fix.relocation;
         const auto type = reloc.type;
         auto value = static_cast<std::uint64_t>(reloc.addend);
-        if (o32) {
+        if (mips_abi) {
             using namespace mips;
             auto addr = address_of(*fix.destination) + fix.offset;
             if (fix.destination == runtime_.gotplt) {
                 const auto* symbol = source.file->symbols[reloc.symbol.value].global;
                 addr += (runtime_symbol_indices_.at(symbol) - 1) * word;
             }
-            const auto delta = static_cast<std::int32_t>(addr - gp().value_or(0));
+            const auto base = fix.base_offset ? address_of(*fix.destination) + *fix.base_offset : gp().value_or(0);
+            const auto delta = static_cast<std::int32_t>(addr - base);
             const bool high = type == r_mips_got_hi16 || type == r_mips_call_hi16;
             if (!high && type != r_mips_got_lo16 && type != r_mips_call_lo16 &&
                 !std::in_range<std::int16_t>(delta))
@@ -1401,7 +1410,7 @@ void Link::write_runtime_sections() {
             fmt.put(dynsym, info + 2, section, 2);
             // A defined MIPS function whose GOT word differs from st_value
             // looks like a lazy stub to the runtime linker.
-            if (o32) {
+            if (mips_abi) {
                 const auto header = target_->local_got_entries() ? 0u : 2u;
                 fmt.put(view(*runtime_.gotplt), (index + header) * word, value, word);
             }
@@ -1413,7 +1422,7 @@ void Link::write_runtime_sections() {
     const auto write_relocation = [&](std::span<std::uint8_t> bytes, std::uint64_t offset, std::uint64_t place,
                                std::uint32_t type, std::uint32_t symbol, std::uint64_t addend) {
         fmt.put(bytes, offset, place, word);
-        fmt.put(bytes, offset + word, (std::uint64_t{symbol} << (word == 8 ? 32 : 8)) | type, word);
+        fmt.put(bytes, offset + word, target_->relocation_info(symbol, type, object_.elf64), word);
         if (object_.rela) fmt.put(bytes, offset + 2 * word, addend, word);
     };
     if (!plt_symbols_.empty()) {
@@ -1573,14 +1582,14 @@ void Link::write_runtime_sections() {
     tag(10, dynamic_strings_->size);                  // DT_STRSZ
     tag(11, fmt.symbol_size);                         // DT_SYMENT
     if (arm32) tag(0x70000001, dynamic_symbols_->size / fmt.symbol_size); // DT_ARM_SYMTABSZ
-    if (o32) for (const auto& [type, value] : mips_tags()) tag(type, value);
+    if (mips_abi) for (const auto& [type, value] : mips_tags()) tag(type, value);
     if (!options_.shared) tag(21, 0);                 // DT_DEBUG
     if (dynamic_relocations_->size) {
         tag(object_.rela ? 7 : 17, address_of(*dynamic_relocations_));    // DT_RELA
         tag(object_.rela ? 8 : 18, dynamic_relocations_->size);           // DT_RELASZ
         tag(object_.rela ? 9 : 19, fmt.reloc_size);                            // DT_RELAENT
         // MIPS processes R_MIPS_REL32 through the symbol-aware path.
-        if (relative_count_ && !o32) tag(object_.rela ? 0x6ffffff9 : 0x6ffffffa, relative_count_); // DT_RELACOUNT
+        if (relative_count_ && !mips_abi) tag(object_.rela ? 0x6ffffff9 : 0x6ffffffa, relative_count_); // DT_RELACOUNT
     }
     if (const auto* relplt = output_named(runtime_.relplt->name); relplt && relplt->index && relplt->size) {
         if (runtime_.gotplt->size) tag(3, address_of(*runtime_.gotplt)); // DT_PLTGOT

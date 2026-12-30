@@ -30,11 +30,11 @@ set(far "--section-start=.far=")
 set(head "\t.text\n\t.globl _start\n_start:\n")
 
 if(TEST_ARCH STREQUAL "mips")
-    # The o32 implementation does not cover ELF64.
-    file(WRITE "${OUTPUT}/mips.s" "${head}\tjr $ra\n")
+    # n64 PIE needs position-independent addresses in instructions.
+    file(WRITE "${OUTPUT}/mips.s" "${head}\tlui $2,%hi(_start)\n")
     run_checked("as for MIPS" "${AS}" -target mips64-unknown-elf "${OUTPUT}/mips.s" -o "${OUTPUT}/mips.o")
     run_failing("ld -pie for MIPS" "${LD}" -pie "${OUTPUT}/mips.o" -o "${OUTPUT}/mips.elf")
-    expect("ld -pie for MIPS" "${run_stderr}" "position-independent executables are not supported for ELF machine 8")
+    expect("ld -pie for MIPS" "${run_stderr}" "absolute MIPS relocation requires non-PIE output")
     return()
 endif()
 

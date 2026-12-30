@@ -157,7 +157,7 @@ void Link::write_dynamic_sections() {
     std::uint64_t at = 0;
     for (const auto& [place, value] : relatives_) {
         put(*dynamic_relocations_, at, place, word);
-        put(*dynamic_relocations_, at + word, type, word);
+        put(*dynamic_relocations_, at + word, target_->relocation_info(0, type, wide), word);
         if (rela) put(*dynamic_relocations_, at + 2 * word, value, word);
         at += dynamic_relocations_->entry_size;
     }

@@ -286,21 +286,6 @@ private:
         bool defined{};
         std::uint64_t plt_offset{};
     };
-    struct RuntimeRelocation {
-        const InputSection* section;
-        std::uint64_t offset;
-        std::uint32_t type;
-        const Symbol* symbol{};
-        std::int64_t addend{};
-        const InputFile* tls_file{};
-        std::uint32_t tls_index{};
-    };
-    struct RuntimeFixup {
-        const InputSection* section;
-        assembler::Relocation relocation;
-        const InputSection* destination;
-        std::uint64_t offset;
-    };
     struct VersionPattern {
         std::string text;
         bool literal;

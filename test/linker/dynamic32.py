@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Round-trip a versioned ELF32 DSO through the linker."""
+"""Round-trip a versioned DSO through the linker."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,9 +41,10 @@ if arch == "powerpc":
 if arch == "mips":
     variants = [["-target", cpu + "-unknown-linux-gnu", "-march=mips32r2", "-mabi=32"]
                 for cpu in ["mips", "mipsel"]]
+    variants += [["-target", cpu + "-unknown-linux-gnu", "-march=mips64r2", "-mabi=64"]
+                 for cpu in ["mips64", "mips64el"]]
     relative = "R_MIPS_REL32"
-    relocs = ["MIPS_LOCAL_GOTNO", "MIPS_GOTSYM", "R_MIPS_TLS_TPREL32"]
-    loader = "ld.so.1"
+
 for flags in variants:
     compile_unit("local", "-fPIE", """
 global i32 number = 42;
@@ -54,7 +55,12 @@ global i32 _start() { return *pointer; }
     image = inspect("local")
     assert "INTERP" not in image and relative in image
     if arch == "mips":
+        wide = "-mabi=64" in flags
+        loader = "/lib64/ld.so.1" if wide else "/lib/ld.so.1"
+        relocs = ["MIPS_LOCAL_GOTNO", "MIPS_GOTSYM", "R_MIPS_TLS_TPREL" + ("64" if wide else "32")]
         assert "MIPS_LOCAL_GOTNO" in image and "MIPS_GOTSYM" in image
+        if wide:
+            assert "R_MIPS_64" in image and ".rel.dyn" in image
     compile_unit("lib", "-fPIC", """
 global i32 data = 6;
 [[thread_local]] global i32 count = 2;
