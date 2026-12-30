@@ -1529,6 +1529,8 @@ private:
             hir::is_floating(lowering.module, lowering.entity.result_type) &&
             hir::type_bits(lowering.module, lowering.entity.result_type) <= 64;
         policy.fewer_saves = size;
+        if (options.register_allocation && !lowering.entity.naked)
+            policy.exchange = size ? native::AllocationPolicy::Exchange::Size : native::AllocationPolicy::Exchange::Speed;
         policy.schedule_reloads = policy.price_loop_spills && options.schedule_insns2;
         policy.split_reload_regions = policy.price_loop_spills;
         if (speed && options.register_allocation && !lowering.entity.naked) policy.lending_phi = Op::Phi;

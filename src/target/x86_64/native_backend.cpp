@@ -25029,6 +25029,7 @@ private:
             policy.priority = native::AllocationPriority::Degree;
             policy.prioritize_spill_cost = true;
             policy.frame_cost_unit = 16;
+            policy.exchange = for_size ? native::AllocationPolicy::Exchange::Size : native::AllocationPolicy::Exchange::Speed;
             const bool dispatch = std::ranges::any_of(current_.blocks, [](const auto& block) {
                 return block.successors.size() > 1 && !block.instructions.empty() &&
                     block.instructions.back().kind == machine::InstructionKind::IndirectBranch;
@@ -25266,6 +25267,8 @@ private:
                     ? integer_home_bytes[id] : 6 * (value.uses + 1);
                 else if (!integer) value.fresh_save_budget = value.spill_cost;
                 const bool literal = current_.rematerialized_immediates[id].has_value();
+                // An operand of the reading instruction.
+                if (literal) value.formation = 0;
                 if (!integer) {
                     if (literal && (!value.calls.empty() || current_.virtual_register_classes[id] ==
                                                            machine::VirtualRegisterClass::Vector)) {

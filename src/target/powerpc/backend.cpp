@@ -125,6 +125,8 @@ protected:
         }
         const bool size = options.optimize_for == OptimizationGoal::Size ||
                           options.optimize_for == OptimizationGoal::MinimumSize;
+        if (options.register_allocation && !entity.naked)
+            policy.exchange = size ? native::AllocationPolicy::Exchange::Size : native::AllocationPolicy::Exchange::Speed;
         policy.keep_region_reloads = speed ||
             (size && options.peephole2 && options.register_allocation && !entity.naked);
         if (speed && options.register_allocation && !entity.naked) {

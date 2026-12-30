@@ -1406,12 +1406,14 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
 // register: J in H = phi(initial, J), J = phi(H, H, ..., update), where nothing
 // else reads J in the loop and one home can hold both. In a register J loads H
 // on every path that leaves it alone, and the header stores it again. Maps
-// each such J with a register, also in chains, to its H.
+// each such J with a register, also in chains, to its H. With `any`, as if no
+// value had a register.
 static std::vector<std::optional<std::uint32_t>> forwarding_joins(
-    const machine::Function& function, const AllocationProblem& problem, const InstructionPredicate& is_phi) {
+    const machine::Function& function, const AllocationProblem& problem, const InstructionPredicate& is_phi,
+    bool any = false) {
     const auto count = problem.values.size();
     const auto without = [&](std::uint32_t id) {
-        return problem.values[id].active && !function.virtual_register_assignments[id];
+        return problem.values[id].active && (any || !function.virtual_register_assignments[id]);
     };
     std::vector<std::optional<std::uint32_t>> joins(count);
     const auto root = [&](std::uint32_t id) { return joins[id].value_or(id); };
@@ -1448,7 +1450,7 @@ static std::vector<std::optional<std::uint32_t>> forwarding_joins(
             const auto& feed = feeds[join.id];
             const auto target = feed.target;
             const auto& value = problem.values[join.id];
-            if (!target || feed.depth <= feed.others || feed.uses != value.uses || without(join.id) || *target == join.id ||
+            if (!target || feed.depth <= feed.others || feed.uses != value.uses || (!any && without(join.id)) || *target == join.id ||
                 joins[join.id] || !value.calls.empty() ||
                 function.virtual_registers[*target] != join.mode ||
                 function.virtual_register_classes[*target] != function.virtual_register_classes[join.id] ||
@@ -1469,6 +1471,333 @@ static void withdraw_joins(machine::Function& function, const AllocationProblem&
     const auto joins = forwarding_joins(function, problem, is_phi);
     for (std::uint32_t id = 0; id < joins.size(); ++id) if (joins[id]) function.virtual_register_assignments[id].reset();
 }
+
+namespace {
+
+// Exchanges registers between values while the accesses to memory get
+// cheaper. The colorings before take values in an order; whatever comes late
+// keeps nothing even if it costs more than all that stand in its way.
+class HomeExchange {
+public:
+    HomeExchange(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
+                 const AllocationPolicy& policy, const AllocationProblem& problem,
+                 const std::vector<std::optional<machine::PhysicalRegisterId>>& fixed)
+        : function_(function), colors_(function.virtual_register_assignments), file_(file), own_(own), policy_(policy),
+          problem_(problem), fixed_(fixed), interfere_(problem), values_(problem.values.size()), units_(file.units.size()) {
+        bool dispatch = false;
+        std::vector<Price> runs(function.blocks.size(), Price{1, 1});
+        if (policy.exchange == AllocationPolicy::Exchange::Speed) {
+            const auto flow = estimated_block_frequencies(function, 65536);
+            const auto depth = loops(function, problem.live).weights;
+            for (const auto& block : function.blocks)
+                dispatch |= multiway_dispatch(block) && depth[block.id.value] > depth[function.entry.value];
+            // The depth says nothing about the handlers of an interpreter.
+            for (std::size_t b = 0; b < runs.size(); ++b)
+                runs[b] = {static_cast<std::int64_t>(flow[b]), static_cast<std::int64_t>(dispatch ? flow[b] : depth[b])};
+        }
+        entry_ = runs[function.entry.value];
+        for (const auto& call : problem.calls) calls_.push_back(2 * access * runs[call.block]);
+        find_joins();
+        price(runs, dispatch ? access * static_cast<std::int64_t>(policy.dispatch_load_cost) : 0);
+    }
+
+    void run() {
+        for (unsigned round = 0; round < 4; ++round) {
+            const bool admitted = admit(), divided = divide();
+            if (!admitted && !divided) break;
+        }
+    }
+
+private:
+    // By the estimated flow and by loop depth alone. The first says little
+    // about loops with several exits, the second nothing about branches.
+    struct Price {
+        std::int64_t flow{}, depth{};
+        Price& operator+=(Price other) { flow += other.flow; depth += other.depth; return *this; }
+        friend Price operator+(Price a, Price b) { return a += b; }
+        friend Price operator-(Price a, Price b) { return {a.flow - b.flow, a.depth - b.depth}; }
+        friend Price operator*(std::int64_t times, Price a) { return {times * a.flow, times * a.depth}; }
+    };
+    // In units of a copy between registers.
+    static constexpr std::int64_t access = 2;
+    static constexpr std::int64_t never = INT64_MAX / 65536;
+    static constexpr std::uint32_t alone = UINT32_MAX;
+    struct Link {
+        Register other;
+        Price runs;
+    };
+    struct Value {
+        // What it costs in memory, and what it costs there in one home with
+        // the joins that would forward it.
+        Price memory, together;
+        std::vector<Link> links;
+        std::vector<std::uint32_t> joins;
+        std::uint32_t group{alone};
+        bool settled{};
+        // The saves around calls in the color `priced`.
+        Price saves;
+        std::uint32_t priced{alone};
+    };
+    struct Blocking {
+        Price loss;
+        std::uint32_t count{}, last{};
+    };
+
+    void find_joins() {
+        const auto joins = forwarding_joins(function_, problem_, policy_.is_phi, true);
+        for (std::uint32_t id = 0; id < joins.size(); ++id) {
+            if (!joins[id]) continue;
+            auto root = *joins[id];
+            for (std::size_t steps = 0; joins[root] && steps < joins.size(); ++steps) root = *joins[root];
+            if (joins[root]) continue;
+            values_[id].group = values_[root].group = root;
+            values_[root].joins.push_back(id);
+        }
+        // A value that shares its home with them stays there.
+        for (std::uint32_t id = 0; id < joins.size(); ++id)
+            if (!values_[id].joins.empty() && !colors_[id]) settle(id);
+    }
+    void price(const std::vector<Price>& runs, std::int64_t delay) {
+        const auto charge = [&](Register reg, Price cost, bool inside = false) {
+            if (!virtual_reg(reg)) return;
+            auto& value = values_[reg.id];
+            value.memory += cost;
+            if (value.group != alone && !inside) values_[value.group].together += cost;
+        };
+        const auto link = [&](Register to, Register from, Price times) {
+            if (virtual_reg(to)) values_[to.id].links.push_back({from, times});
+            if (virtual_reg(from)) values_[from.id].links.push_back({to, times});
+        };
+        for (const auto& block : function_.blocks) for (const auto& op : block.instructions) {
+            const auto times = runs[block.id.value];
+            if (policy_.is_phi(op)) {
+                const auto to = op.defs.front();
+                charge(to, access * times, true);
+                for (std::size_t i = 0; i + 1 < op.operands.size(); i += 2) {
+                    const auto use = std::get<machine::RegisterOperand>(op.operands[i + 1]).value;
+                    if (use == to) continue;
+                    const auto from = runs[std::get<machine::BlockOperand>(op.operands[i]).target.value];
+                    const Price trips{std::min(times.flow, from.flow), std::min(times.depth, from.depth)};
+                    const auto group = values_[to.id].group;
+                    const bool inside = group != alone && virtual_reg(use) && values_[use.id].group == group;
+                    const auto formation = virtual_reg(use) ? problem_.values[use.id].formation : std::nullopt;
+                    charge(use, (formation ? *formation : access) * trips, inside);
+                    if (group != alone && !inside) values_[group].together += access * trips;
+                    link(to, use, trips);
+                }
+                continue;
+            }
+            const auto formation = [&](Register reg) {
+                return virtual_reg(reg) ? problem_.values[reg.id].formation : std::nullopt;
+            };
+            for (const auto def : op.defs) if (!formation(def)) charge(def, access * times);
+            const bool waits = op.may_load || op.kind == InstructionKind::ConditionalBranch;
+            for (const auto use : op.uses)
+                charge(use, (formation(use) ? *formation(use) : access + (waits ? delay : 0)) * times);
+            if (op.kind == InstructionKind::Copy && !op.spill_value && op.defs.size() == 1 && op.uses.size() == 1)
+                link(op.defs.front(), op.uses.front(), times);
+        }
+    }
+    void settle(std::uint32_t id) {
+        values_[id].settled = true;
+        for (const auto join : values_[id].joins) values_[join].settled = true;
+    }
+
+    // An exchange must pay for the moves that it can add, and for what the
+    // estimate does not know.
+    [[nodiscard]] static bool pays(Price gain, Price loss) {
+        return gain.flow > loss.flow + loss.flow / 2 && gain.depth >= loss.depth;
+    }
+    [[nodiscard]] bool waits(std::uint32_t id) const {
+        return problem_.values[id].active && !colors_[id] && !fixed_[id] && !values_[id].settled;
+    }
+    [[nodiscard]] RegisterCandidate color(std::uint32_t id) const {
+        return candidate_for(problem_.values[id], colors_[id]->value);
+    }
+    // The saves around the calls that change a color, and the longer
+    // instructions that it needs, which count at size goals.
+    [[nodiscard]] Price saves(std::uint32_t id, RegisterCandidate color) const {
+        Price cost;
+        for (const auto index : problem_.values[id].calls)
+            if (!problem_.calls[index].preservation.preserves(color, function_.virtual_registers[id].bits)) cost += calls_[index];
+        if (policy_.exchange == AllocationPolicy::Exchange::Size && policy_.encoding_cost)
+            cost += std::int64_t{policy_.encoding_cost(id, color)} * Price{1, 1};
+        return cost;
+    }
+    // The copies that a color makes unnecessary.
+    [[nodiscard]] Price shared(std::uint32_t id, std::uint32_t color) const {
+        Price saved;
+        for (const auto& [other, runs] : values_[id].links)
+            if (virtual_reg(other) ? colors_[other.id] && colors_[other.id]->value == color : other.id == color) saved += runs;
+        return saved;
+    }
+    // What a value saves in its register, at least nothing.
+    [[nodiscard]] Price kept(std::uint32_t id) {
+        auto& value = values_[id];
+        if (fixed_[id] || problem_.values[id].unspillable) return {never, never};
+        if (value.priced != colors_[id]->value) {
+            value.saves = saves(id, color(id));
+            value.priced = colors_[id]->value;
+        }
+        auto saved = value.memory + shared(id, colors_[id]->value);
+        if (!value.joins.empty()) {
+            // The copies between the value and those joins end as well.
+            saved = value.together;
+            for (const auto& [other, runs] : value.links)
+                if (virtual_reg(other) && values_[other.id].group == id && colors_[other.id] && colors_[other.id] != colors_[id])
+                    saved = saved - runs;
+        }
+        saved = saved - value.saves;
+        return {std::max<std::int64_t>(0, saved.flow), std::max<std::int64_t>(0, saved.depth)};
+    }
+    [[nodiscard]] Price gained(std::uint32_t id, RegisterCandidate color) const {
+        const auto& value = problem_.values[id];
+        if (!file_.available(color) || file_.intersects(value.forbidden, color)) return {};
+        if (policy_.priority == AllocationPriority::Weight && !allow_call_split(policy_, value) &&
+            problem_.needs_call_split(id, color, function_.virtual_registers[id].bits)) return {};
+        auto cost = saves(id, color);
+        file_.each_unit(color, [&](unsigned unit) {
+            if (unit < own_.preserved_bits.size() && own_.preserved_bits[unit] && !taken_[unit]) cost += 2 * access * entry_;
+        });
+        return values_[id].memory - cost + shared(id, color.first);
+    }
+    // Which neighbors hold each unit, and what they save there together.
+    void look(std::uint32_t id) {
+        std::ranges::fill(units_, Blocking{});
+        for (const auto other : problem_.values[id].neighbors) {
+            if (!colors_[other]) continue;
+            const auto cost = kept(other);
+            file_.each_unit(color(other), [&](unsigned unit) {
+                auto& at = units_[unit];
+                at.loss += cost;
+                ++at.count;
+                at.last = other;
+            });
+        }
+    }
+    [[nodiscard]] std::vector<std::uint32_t> waiting() const {
+        std::vector<std::uint32_t> order;
+        for (std::uint32_t id = 0; id < colors_.size(); ++id) if (waits(id)) order.push_back(id);
+        std::ranges::stable_sort(order, std::greater{}, [&](auto id) { return values_[id].memory.flow; });
+        return order;
+    }
+    void put(std::uint32_t id, RegisterCandidate color) {
+        colors_[id] = machine::PhysicalRegisterId{color.first};
+        file_.each_unit(color, [&](unsigned unit) { taken_[unit] = true; });
+    }
+    // For good, if joins share its home then.
+    void leave(std::uint32_t id) {
+        colors_[id].reset();
+        if (values_[id].joins.empty()) return;
+        for (const auto join : values_[id].joins) colors_[join].reset();
+        settle(id);
+    }
+
+    // One value takes the register of neighbors that cost less together.
+    bool admit() {
+        taken_.assign(file_.units.size(), false);
+        for (std::uint32_t id = 0; id < colors_.size(); ++id)
+            if (colors_[id] && problem_.values[id].active) put(id, color(id));
+        bool changed = false;
+        std::size_t budget = 4 * colors_.size();
+        for (const auto first : waiting()) {
+            // Those that leave look for another place, cheaper each time.
+            std::vector<std::uint32_t> pending{first};
+            while (!pending.empty() && budget) {
+                --budget;
+                const auto id = pending.back();
+                pending.pop_back();
+                look(id);
+                std::optional<RegisterCandidate> best;
+                std::int64_t most = 0;
+                for (const auto candidate : problem_.values[id].candidates) {
+                    const auto gain = gained(id, candidate);
+                    if (gain.flow <= most) continue;
+                    Price loss;
+                    file_.each_unit(candidate, [&](unsigned unit) { loss += units_[unit].loss; });
+                    if (!pays(gain, loss) || gain.flow - loss.flow <= most) continue;
+                    most = gain.flow - loss.flow;
+                    best = candidate;
+                }
+                if (!best) continue;
+                changed = true;
+                const auto start = static_cast<std::ptrdiff_t>(pending.size());
+                for (const auto other : problem_.values[id].neighbors) {
+                    if (!colors_[other] || !file_.overlaps(color(other), *best)) continue;
+                    leave(other);
+                    if (waits(other)) pending.push_back(other);
+                }
+                std::stable_sort(pending.begin() + start, pending.end(),
+                                 [&](auto a, auto b) { return values_[a].memory.flow < values_[b].memory.flow; });
+                put(id, *best);
+            }
+        }
+        return changed;
+    }
+
+    // One value leaves its register to several that it alone keeps out and
+    // that do not meet each other.
+    bool divide() {
+        struct Offer {
+            Price gain;
+            std::uint32_t id;
+            RegisterCandidate color;
+        };
+        std::map<std::uint32_t, std::vector<Offer>> offers;
+        for (const auto id : waiting()) {
+            look(id);
+            for (const auto candidate : problem_.values[id].candidates) {
+                if (candidate.count != 1 || units_[candidate.first].count != 1) continue;
+                const auto gain = gained(id, candidate);
+                const auto holder = units_[candidate.first].last;
+                if (!pays(gain, {}) || kept(holder).flow == never || color(holder).count != 1) continue;
+                auto& list = offers[holder];
+                if (list.empty() || list.back().id != id) list.push_back({gain, id, candidate});
+                else if (list.back().gain.flow < gain.flow) list.back() = {gain, id, candidate};
+            }
+        }
+        std::vector<std::uint32_t> holders;
+        for (const auto& [holder, list] : offers) holders.push_back(holder);
+        std::ranges::stable_sort(holders, {}, [&](auto id) { return kept(id).flow; });
+        bool changed = false;
+        for (const auto holder : holders) {
+            if (!colors_[holder]) continue;
+            Price total;
+            std::vector<Offer> chosen;
+            for (const auto& offer : offers[holder]) {
+                if (!waits(offer.id) || offer.color != color(holder) ||
+                    std::ranges::any_of(chosen, [&](const auto& other) { return interfere_(offer.id, other.id); }) ||
+                    std::ranges::any_of(problem_.values[offer.id].neighbors, [&](auto other) {
+                        return other != holder && colors_[other] && file_.overlaps(color(other), offer.color);
+                    })) continue;
+                chosen.push_back(offer);
+                total += offer.gain;
+            }
+            if (chosen.empty() || !pays(total, kept(holder))) continue;
+            leave(holder);
+            for (const auto& offer : chosen) put(offer.id, offer.color);
+            changed = true;
+        }
+        return changed;
+    }
+
+    machine::Function& function_;
+    std::vector<std::optional<machine::PhysicalRegisterId>>& colors_;
+    const RegisterFile& file_;
+    const CallPreservation& own_;
+    const AllocationPolicy& policy_;
+    const AllocationProblem& problem_;
+    // The colors from before, which stay.
+    const std::vector<std::optional<machine::PhysicalRegisterId>>& fixed_;
+    Interference interfere_;
+    std::vector<Value> values_;
+    std::vector<Price> calls_;
+    std::vector<Blocking> units_;
+    std::vector<bool> taken_;
+    Price entry_;
+};
+
+} // namespace
 
 static std::size_t color_values(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
@@ -1491,6 +1820,14 @@ static std::size_t color_values(machine::Function& function, const RegisterFile&
         (void)color_trials(function, file, own, policy, *rest, nullptr);
     }
     withdraw_joins(function, problem, policy.is_phi);
+    if (policy.exchange != AllocationPolicy::Exchange::None && indexed_blocks(function)) {
+        HomeExchange(function, file, own, policy, problem, initial).run();
+        if (policy.priority == AllocationPriority::Weight) {
+            std::vector<std::uint32_t> order;
+            for (std::uint32_t id = 0; id < count; ++id) if (problem.values[id].active) order.push_back(id);
+            (void)mark_call_splits(function, problem, order);
+        }
+    }
     remaining = 0;
     for (std::uint32_t id = 0; id < count; ++id) remaining += uncolored(id);
     return remaining;
@@ -5001,7 +5338,10 @@ AllocationResult Allocator::run() {
             frequencies = estimated_block_frequencies(function_, 65536);
     }
     for (std::size_t round = 0; round <= initial + 1; ++round) {
-        const auto problem = build_allocation_problem(function_, file_, policy_, spilled_, unspillable_, frequencies);
+        auto problem = build_allocation_problem(function_, file_, policy_, spilled_, unspillable_, frequencies);
+        for (const auto& [id, recipe] : recipes_)
+            problem.values[id].formation = policy_.recipe_instructions && recipe.size() == 1
+                ? policy_.recipe_instructions(recipe.front()) : 2U;
         // Split cheap ranges before committing any neighbors to memory.
         // Rebuild interference with the short ranges at the reads.
         if (!round && policy_.enabled && policy_.rematerialize_across_calls) {

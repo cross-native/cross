@@ -378,6 +378,8 @@ protected:
                        (size ? costs.uses == 1 : costs.use_weight <= costs.call_weight);
             };
         }
+        if (options.register_allocation && !entity.naked)
+            policy.exchange = size ? native::AllocationPolicy::Exchange::Size : native::AllocationPolicy::Exchange::Speed;
         policy.keep_region_reloads = options.optimize_for == OptimizationGoal::Speed;
         if (options.register_allocation && !entity.naked && options.optimize_for == OptimizationGoal::Speed)
             policy.lending_phi = Opcode::Phi;

@@ -19110,6 +19110,14 @@ if(BUILD_TESTING)
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen backend.native feature.register-allocation
         ARGS $<TARGET_FILE:cross_cc>)
+    foreach(level O2 Os)
+        add_native_matrix_runtime(register_exchange register-exchange backend/native
+            "feature.register-allocation;feature.optimization" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_register_exchange "${CMAKE_SOURCE_DIR}/test/backend/native/register_exchange.py"
+        ARCHS x86_64 arm
+        LABELS check.codegen backend.native feature.register-allocation
+        ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(shared_registers shared-registers backend/native
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(spilled_addresses spilled-addresses backend/native

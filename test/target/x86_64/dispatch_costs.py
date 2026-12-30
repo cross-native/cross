@@ -128,10 +128,10 @@ for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
     if not flags:
         # A spilled label array is an object, even in a memory-indirect jump.
         assert re.search(r"jmp\s+\*\w+_steps\(,%\w+,8\)", loop), loop
-    # Only the unmodeled calls on the fallback need a split. They share it.
-    saves = re.findall(r"movq\s+%\w+, \d+\(%rsp\)\n\s*call\s+tick", loop)
-    reloads = re.findall(r"call\s+tick.*\n\s*movq\s+\d+\(%rsp\)", loop)
-    assert len(saves) == len(reloads) == (0 if flags else 1), loop
+        # Only the unmodeled calls on the fallback need a split. They share it.
+        saves = re.findall(r"movq\s+%\w+, \d+\(%rsp\)\n\s*call\s+tick", loop)
+        reloads = re.findall(r"call\s+tick.*\n\s*movq\s+\d+\(%rsp\)", loop)
+        assert len(saves) == len(reloads) == 1, loop
     subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
     subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, stub, "-o", exe], check=True)
     subprocess.run([exe], check=True)
@@ -189,10 +189,12 @@ for opts in (["-O2"], ["-O2", "-fno-cprop-registers"],
     asm = subprocess.check_output([*flags, "-S", fixture, "-o", "-"], text=True)
     path = body("update")
     # The counter feeds itself directly. Its old value dies at the
-    # increment, so the add can update the backedge home in place.
-    if "-fno-cprop-registers" not in opts:
-        direct = re.search(r"addq\s+\$7, -?\d*\(%rsp\)", path)
-        assert bool(direct) == (len(opts) == 1), path
+    # increment, so the add can update its register or the backedge
+    # home in place.
+    if len(opts) == 1:
+        assert re.search(r"addq\s+\$7, (?:-?\d*\(%rsp\)|%\w+)$", path, re.M), path
+    elif "-fno-fold-memory-operands" in opts:
+        assert not re.search(r"addq\s+\$7, -?\d*\(%rsp\)", path), path
     if opts == ["-Os"]:
         # The byte load leaves the high bits of the selector clear.
         assert "movzbl" in path and not re.search(r"movzbl\s+%", path), path

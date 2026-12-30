@@ -65,6 +65,10 @@ struct AllocationPolicy {
     bool leave_wanted_registers{};
     // Recolor forwarding joins when that reduces static and weighted copies.
     bool price_loop_phi_copies{};
+    // Exchange registers between values after the coloring, by executed
+    // accesses to memory at speed goals and by their number at size goals.
+    // Not for a target that needs a spare register to reach a home.
+    enum class Exchange : std::uint8_t { None, Size, Speed } exchange{};
     // Price loop state and call splits by path and retain repeated
     // reloads in colors already paid for by the function.
     bool price_loop_spills{};
@@ -150,6 +154,9 @@ struct AllocationValue {
     // How many arms of a dispatch share the length. Each pass takes one.
     std::size_t arms{1};
     bool active{}, unspillable{}, rematerializable{}, dispatch_priority{};
+    // The instructions that form the value again at a read, if it needs no
+    // home without a register.
+    std::optional<unsigned> formation;
     // Cost of going to the home, in the units save_cost uses.
     std::optional<std::uint64_t> fresh_save_budget;
 };

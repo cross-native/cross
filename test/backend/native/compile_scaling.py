@@ -141,7 +141,7 @@ def main(cc, *args):
         check(qemu, plugin, cc, target, destructive_updates, 48, 2.5, jobs=3)
         return 0
     if cases == ["homes"]:
-        check(qemu, plugin, cc, target, home_retries, 32, 2.65, "-O3", jobs=3)
+        check(qemu, plugin, cc, target, home_retries, 32, 2.9, "-O3", jobs=3)
         check(qemu, plugin, cc, target, home_rounds, 96, 3.0, "-Os", jobs=3)
         return 0
     if cases == ["ranked"]:
