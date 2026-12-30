@@ -94,6 +94,7 @@ protected:
         policy.enabled = options.register_allocation || entity.naked;
         policy.track_fixed_operands = entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
+        policy.leave_wanted_registers = options.register_allocation;
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
         policy.fewer_saves = !speed;
         policy.price_loop_phi_copies = options.register_allocation && options.cprop_registers && speed && !entity.naked;

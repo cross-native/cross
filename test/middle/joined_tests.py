@@ -26,5 +26,7 @@ for name in re.findall(r"runtime_only\]\] global \w+ (\w+)", source.read_text())
         assert not re.search(rf"^\t({extensions})", body, re.M), body
     if arch == "aarch64" and name in tests:
         assert "ccmp" in body and "cset" not in body, body
+    if arch == "arm" and name in tests:  # The parameters stay where they arrive.
+        assert not re.search(r"^\tmov r\d+,r", body, re.M), body
     if name == "impossible":
         assert not re.search(r"^\t(cmpl?|c?set|slt|subfc|and)", body, re.M), body

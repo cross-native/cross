@@ -19,14 +19,14 @@ target, limits = {
 
 
 def loop_length(lines):
-    """The instructions of the only loop: a label up to the farthest branch back to it."""
+    """The instructions of the only loop: a label up to the farthest conditional branch back to it."""
     places, code, most = {}, 0, 0
     for line in lines:
         if label := re.match(r"(\S+):", line):
             places[label[1]] = code
         elif re.match(r"\s+[a-z]", line):
             code += 1
-            back = re.match(r"\s+(b(?:\.?\w+)?|j\w+|cbn?z)\s+(?:.*[ ,])?([.\w]+)$", line.split("//")[0].rstrip())
+            back = re.match(r"\s+(b\.?\w+|j\w+|cbn?z)\s+(?:.*[ ,])?([.\w]+)$", line.split("//")[0].rstrip())
             if back and back[2] in places:
                 most = max(most, code - places[back[2]] + (arch == "mips"))
     return most

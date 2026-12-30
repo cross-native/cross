@@ -60,6 +60,9 @@ struct AllocationPolicy {
     InstructionPredicate is_phi;
     bool copy_affinities{true};
     bool coalesce_colored_copies{};
+    // Among equal registers, leave those that a neighbor reaches or leaves by
+    // a copy, such as a parameter's.
+    bool leave_wanted_registers{};
     // Recolor forwarding joins when that reduces static and weighted copies.
     bool price_loop_phi_copies{};
     // Keep a forwarding loop join in the spilled header's frame slot.

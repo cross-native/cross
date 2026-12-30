@@ -1466,6 +1466,7 @@ private:
         policy.enabled = options.register_allocation || lowering.entity.naked;
         policy.track_fixed_operands = lowering.entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
+        policy.leave_wanted_registers = options.register_allocation;
         policy.is_phi = phi;
         policy.constraints = constraints;
         if (options.rematerialize) policy.is_rematerializable = [](const auto& i) {

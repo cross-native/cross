@@ -2462,9 +2462,20 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
             if (own.preserved_bits[unit]) saves.insert(unit);
         });
     };
+    std::vector<unsigned> wanted(file.units.size());
     for (auto id : order) {
         const auto& value = problem.values[id];
         if (assigned[id]) continue;
+        // Taking a register that a neighbor still without one wants costs a copy.
+        std::ranges::fill(wanted, 0U);
+        if (policy.leave_wanted_registers) for (auto neighbor : value.neighbors) {
+            if (assigned[neighbor] || !problem.values[neighbor].active) continue;
+            for (auto unit : problem.values[neighbor].endpoints) {
+                const auto color = candidate_for(problem.values[neighbor], unit);
+                if (legal(neighbor, color) &&
+                    !problem.needs_call_split(neighbor, color, function.virtual_registers[neighbor].bits)) ++wanted[unit];
+            }
+        }
         const auto rank = [&](RegisterCandidate color) {
             const bool split = problem.needs_call_split(id, color, function.virtual_registers[id].bits);
             std::uint64_t affinity_cost = 2, backedge_cost = 0, partner_splits = 0;
@@ -2514,11 +2525,16 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
             // selected by this register in bytes. At speed the form
             // only distinguishes otherwise equivalent colors.
             const auto encoding = policy.encoding_cost ? policy.encoding_cost(id, color) : 0U;
+            // What a copy joins with this value may want the register as well.
+            auto claims = wanted[color.first];
+            for (const auto* list : {&value.affinities, &value.backedges})
+                for (auto partner : *list)
+                    if (claims && !assigned[partner] && endpoint(partner) && legal(partner, color)) --claims;
             const auto move = policy.copy_move_bytes ? policy.copy_move_bytes(id) : 0U;
-            const auto bytes = move ? (backedge_cost + !tied) * move + affinity_cost * move / 2 +
+            const auto bytes = move ? (backedge_cost + !tied + claims) * move + affinity_cost * move / 2 +
                                        save + encoding : 0;
             return std::tuple{!allowed, split, -static_cast<std::int64_t>(endpoint_rank(value, color.first)),
-                              bytes, !tied, partner_splits, affinity_cost, backedge_cost, save, encoding};
+                              bytes, !tied, partner_splits, affinity_cost, backedge_cost, save, claims, encoding};
         };
         using Rank = decltype(rank(RegisterCandidate{}));
         std::optional<std::pair<RegisterCandidate, Rank>> best;

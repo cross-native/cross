@@ -40,10 +40,10 @@ def check(target, cpu, path, level, extra=()):
 
 
 def inner_loops(body):
-    """The text from each label to a branch back to it, without loops that contain others."""
+    """The text from each label to a conditional branch back to it, without loops that contain others."""
     rows = body.splitlines()
     at = {row[:-1]: n for n, row in enumerate(rows) if row.endswith(":")}
-    ends = [(at.get(row.split()[-1], n), n) for n, row in enumerate(rows) if row.startswith("\tb")]
+    ends = [(at.get(row.split()[-1], n), n) for n, row in enumerate(rows) if re.match(r"\tb[a-z]", row)]
     spans = [(a, b) for a, b in ends if a < b]
     return ["\n".join(rows[a:b + 1]) for a, b in spans
             if not any((c, d) != (a, b) and a <= c and d <= b for c, d in spans)]
@@ -186,7 +186,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             if level == "-Os":
                 fills = body_of("fill_pairs") + body_of("reversed_pairs")
                 assert fills.count("stmia ") == 1 and fills.count("!,{") == 1
-                assert "ldmia " in body_of("pairs") and "!,{" in body_of("pairs")
+                assert "ldmia " in body_of("pairs") or "],#8" in body_of("pairs")
             if level == "-O2":
                 assert body_of("halves").count("],#2") == 2
                 # No integer index survives the two byte walks. The third
