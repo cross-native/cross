@@ -436,6 +436,119 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
 
 bool phi(const machine::Instruction& i) { return i.opcode == Op::Phi; }
 
+// An unsigned range test rejects both negative words and positive
+// overflow. If a sign test then selects the two endpoints and all
+// three paths meet in one PHI, USAT implements the entire region.
+bool saturate(machine::Function& f) {
+    using Block = machine::Block;
+    using Id = machine::BlockId;
+    const auto arm = [&](Block& b, Condition test, bool truth) -> Block* {
+        if (b.instructions.size() < 2) return nullptr;
+        const auto& jump = b.instructions.back();
+        if (jump.kind != InstructionKind::ConditionalBranch || jump.operands.size() != 3) return nullptr;
+        const auto* cc = std::get_if<machine::ImmediateOperand>(&jump.operands[0]);
+        if (!cc || (cc->value ^ test) > 1) return nullptr;
+        const auto& edge = jump.operands[(cc->value == test) == truth ? 1 : 2];
+        return &f.blocks[std::get<machine::BlockOperand>(edge).target.value];
+    };
+    const auto addressable = [&](Id id) {
+        return id == f.entry || std::ranges::any_of(f.labels, [&](const auto& label) { return label.block == id; });
+    };
+    const auto private_block = [&](const Block& b, Id from) {
+        return b.predecessors.size() == 1 && b.predecessors[0] == from && !addressable(b.id);
+    };
+    const auto leaf = [&](const Block& b, Id from) {
+        return private_block(b, from) && b.instructions.size() == 2 &&
+               b.instructions.back().kind == InstructionKind::Branch && b.successors.size() == 1;
+    };
+    const auto immediate = [](const machine::Instruction& i) -> std::optional<unsigned> {
+        if (!i.operands.empty())
+            if (const auto* n = std::get_if<machine::ImmediateOperand>(&i.operands.back()))
+                return static_cast<unsigned>(n->value);
+        return {};
+    };
+    bool changed = false;
+    for (auto& head : f.blocks) {
+        auto& code = head.instructions;
+        auto* sign = arm(head, Hi, true);
+        if (!sign || !private_block(*sign, head.id) || sign->instructions.size() != 2) continue;
+        auto& cmp = code[code.size() - 2];
+        const auto max = immediate(cmp).value_or(~0U);
+        if (cmp.opcode != Op::Cmp || cmp.uses.size() != 1 || !max || !std::has_single_bit(max + 1)) continue;
+        const auto x = cmp.uses.front();
+        const auto& test = sign->instructions.front();
+        if (x.kind != machine::RegisterKind::Virtual || x.mode.bits != 32 ||
+            test.opcode != Op::Cmp || test.uses != cmp.uses || immediate(test) != 0) continue;
+        auto* lo = arm(*sign, Lt, true);
+        auto* hi = arm(*sign, Lt, false);
+        if (!lo || lo == hi || !leaf(*lo, sign->id) || !leaf(*hi, sign->id) || lo->successors != hi->successors)
+            continue;
+        auto& join = f.blocks[lo->successors[0].value];
+        if (join.id == head.id || addressable(join.id) || join.predecessors.size() != 3 ||
+            join.instructions.empty() || !phi(join.instructions[0]) ||
+            (join.instructions.size() > 1 && phi(join.instructions[1]))) continue;
+        const auto& result = join.instructions.front();
+        if (result.uses.size() != 3 || result.operands.size() != 6 || result.defs.size() != 1) continue;
+        const auto incoming = [&](Id id, machine::Register r) {
+            for (unsigned n = 0; n < 3; ++n)
+                if (std::get<machine::BlockOperand>(result.operands[2 * n]).target == id) return result.uses[n] == r;
+            return false;
+        };
+        const auto endpoint = [&](const Block& b, unsigned value) {
+            const auto& i = b.instructions[0];
+            return (i.opcode == Op::Mov || i.opcode == Op::Literal) && i.uses.empty() && immediate(i) == value &&
+                   i.defs.size() == 1 && incoming(b.id, i.defs.front());
+        };
+        if (!endpoint(*lo, 0) || !endpoint(*hi, max)) continue;
+        auto* inside = arm(head, Hi, false);
+        if (inside == &join) {
+            if (!incoming(head.id, x)) continue;
+        } else {
+            if (!leaf(*inside, head.id) || inside->successors != lo->successors) continue;
+            const auto& copy = inside->instructions.front();
+            if (!native::plain_copy(copy) || copy.uses.front() != x || !incoming(inside->id, copy.defs.front()))
+                continue;
+        }
+        // An immediate arithmetic right shift can feed the saturator
+        // directly. Dead-value elimination drops it if no other use remains.
+        cmp.opcode = Op::Usat;
+        cmp.defs = result.defs;
+        cmp.operands = {immediate_operand(static_cast<std::uint64_t>(std::countr_one(max))), register_operand(x)};
+        for (auto n = code.size() - 2; n > 0; --n) {
+            const auto& shift = code[n - 1];
+            if (shift.defs != cmp.uses) continue;
+            const auto amount = immediate(shift).value_or(0);
+            if (shift.opcode == Op::Asr && shift.uses.size() == 1 && amount && amount < 32) {
+                cmp.uses = shift.uses;
+                cmp.operands[1] = register_operand(shift.uses[0]);
+                cmp.operands.push_back(immediate_operand(amount));
+            }
+            break;
+        }
+        join.instructions.erase(join.instructions.begin());
+        join.predecessors = {head.id};
+        head.successors = {join.id};
+        head.prediction.reset();
+        auto& jump = code.back();
+        jump.kind = InstructionKind::Branch;
+        jump.uses.clear();
+        jump.operands = {machine::BlockOperand{join.id}};
+        for (auto* b : {sign, lo, hi, inside}) {
+            if (b == &join) continue;
+            machine::Instruction dead;
+            dead.kind = InstructionKind::Unreachable;
+            dead.location = b->location;
+            b->instructions = {std::move(dead)};
+            b->predecessors.clear();
+            b->successors.clear();
+            b->prediction.reset();
+            b->reachable = false;
+        }
+        changed = true;
+    }
+    return changed;
+}
+
 bool fold_offsets(machine::Function& f, bool updates, Encoding encoding) {
     const auto delta = [](const machine::Instruction& i) -> std::optional<unsigned> {
         if (i.opcode != Op::Add && i.opcode != Op::Sub) return {};
@@ -694,7 +807,7 @@ bool fold_words(machine::Function& f, Encoding state) {
     return changed;
 }
 
-enum class Pass { Copies, Expressions, Products, Offsets, Operands, Dead, Tables, Flags, Constants };
+enum class Pass { Copies, Expressions, Products, Offsets, Operands, Dead, Saturation, Tables, Flags, Constants };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
@@ -703,6 +816,7 @@ constexpr native::MachinePassInfo passes[] = {
     {Pass::Offsets, Stage::Canonicalization, "fold-address-offsets"},
     {Pass::Operands, Stage::Canonicalization, "fold-shifter-operands"},
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
+    {Pass::Saturation, Stage::ControlFlow, "select-unsigned-saturation"},
     {Pass::Tables, Stage::ControlFlow, "form-jump-tables"},
     {Pass::Flags, Stage::ControlFlow, "reuse-branch-flags"},
     {Pass::Constants, Stage::ControlFlow, "hoist-loop-constants"},
@@ -959,6 +1073,13 @@ void optimize(native::FunctionLowering& lowering) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
     });
     manager.add(passes[6], [&](auto& f) {
+        if (!options.machine_combine || !options.register_allocation || lowering.entity.naked ||
+            options.optimize_for != OptimizationGoal::Speed || state.t16 ||
+            (!state.thumb && !lowering.subtarget.has_feature("v6")) || !saturate(f)) return false;
+        (void)native::eliminate_dead_definitions(f, {}, true);
+        return true;
+    });
+    manager.add(passes[7], [&](auto& f) {
         if (!options.jump_tables || lowering.entity.naked) return false;
         native::JumpTablePolicy policy;
         policy.goal = options.optimize_for;
@@ -991,12 +1112,12 @@ void optimize(native::FunctionLowering& lowering) {
         }
         return true;
     });
-    manager.add(passes[7], [&](auto& f) {
+    manager.add(passes[8], [&](auto& f) {
         if (!options.machine_combine || !options.compare_branch_fusion || lowering.entity.naked) return false;
         const bool branches = branch_flags(f, state, compact);
         return (!state.t16 && value_flags(f, state, compact)) || branches;
     });
-    manager.add(passes[8], [&](auto& f) {
+    manager.add(passes[9], [&](auto& f) {
         if (!options.move_loop_invariants || !options.register_allocation || lowering.entity.naked ||
             options.optimize_for != OptimizationGoal::Speed ||
             (state.t16 && lowering.subtarget.has_feature("v5t"))) return false;

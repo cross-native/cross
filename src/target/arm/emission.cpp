@@ -397,6 +397,10 @@ private:
             text += op == Op::Vsigned ? ".s32" : op == Op::Vunsigned ? ".u32" : ".f" + std::to_string(i.uses[0].mode.bits);
             break;
         case Op::MovCc: line(text + conditions[immediate_at(i, 1)] + " " + name(i.defs[0]) + "," + arg(0)); return;
+        case Op::Usat:
+            line(text + " " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) +
+                 (i.operands.size() == 3 ? ",asr " + arg(2) : ""));
+            return;
         case Op::AddLsl: line(text + " " + name(i.defs[0]) + "," + arg(0) + "," + arg(1) + ",lsl " + arg(2)); return;
         case Op::Ldm: case Op::Stm: {
             const auto& data = op == Op::Ldm ? i.defs : i.uses;

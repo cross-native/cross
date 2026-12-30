@@ -241,6 +241,17 @@ for level in ("-O1", "-O2", "-O3", "-Os"):
     for state in ((), ("-mthumb",)):
         check("armv7", "cortex-a9", source / "vfp_results.x", level, ("-mabi=aapcs_vfp", *state))
 
+# Unsigned range check followed by a signed test. Include a narrow
+# result, a different lower endpoint and a signed upper bound alone.
+for mode in ("-marm", "-mthumb"):
+    check("armv7", "cortex-a9", source / "saturate.x", "-O2", (mode,))
+    text = (work / "plain.s").read_text()
+    assert text.count("\tusat ") == 2 and re.search(r"usat .*#7,.*asr #3", text)
+    check("armv7", "cortex-a9", source / "saturate.x", "-O2", (mode, "-fno-machine-combine"))
+    assert "\tusat " not in (work / "plain.s").read_text()
+check("arm", "arm926", source / "saturate.x", "-O2")
+assert "\tusat " not in (work / "plain.s").read_text()
+
 # The Boolean in ranked feeds both arms of an IT and one more
 # addition. Keeping it low pays even if a low save is needed.
 check("armv7", "cortex-a9", source / "operands.x", "-Os", ("-mthumb",))
