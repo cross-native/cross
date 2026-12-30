@@ -1435,15 +1435,45 @@ void return_from_stack(machine::Function& f, bool t16 = false) {
 // Each use bounds the distance to the first pool word. Charge wide
 // instructions in Thumb state and allow for rounding the PC down and
 // the pool up to a word boundary. A pool must precede its next IT.
-void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding encoding, bool pic, bool compact) {
+void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding encoding, bool pic) {
     std::vector<machine::Block*> blocks(f.blocks.size());
     for (auto& block : f.blocks) blocks[block.id.value] = &block;
+    const auto width_of = [&](const Instruction& i) -> std::int64_t {
+        if (encoding.t16) return thumb1_max_bytes(i, pic);
+        if (anchored(opcode(i.opcode))) return address_bytes(opcode(i.opcode), false);
+        if (const auto index = native::jump_table_index(i)) {
+            const auto& table = f.jump_tables[*index];
+            const auto count = static_cast<std::int64_t>(table.entries.size());
+            return encoding.thumb ? 6 + 6 * count : (table.bounded ? 12 : 8) + 4 * count;
+        }
+        if (i.opcode == Op::Blx && !blx) return 8;
+        return facts().emits_word(i) ? 4 + (encoding.thumb && predicate_condition(i) ? 2 : 0) : 0;
+    };
+    // A block whose end does not go on. An island behind it needs no jump,
+    // in front of a CFG terminator without a width, as POP into PC leaves it.
+    const auto closed = [](std::span<const Instruction> code) {
+        if (code.back().kind == machine::InstructionKind::Unreachable) return true;
+        if (code.size() > 1 && code.back().opcode.empty()) code = code.first(code.size() - 1);
+        const auto& op = code.back();
+        return (op.opcode == Op::Return || op.opcode == Op::B || op.opcode == Op::Bx) && !predicate_condition(op);
+    };
+    // The bytes from the end of each block to the end of the next closed one.
+    std::vector<std::int64_t> gaps(f.blocks.size());
+    std::int64_t gap = 0;
+    for (const auto id : f.layout | std::views::reverse) {
+        const auto& block = *blocks[id.value];
+        gaps[id.value] = gap;
+        if (block.instructions.empty()) continue;
+        if (closed(block.instructions)) gap = 0;
+        for (const auto& i : block.instructions) gap += width_of(i);
+    }
     std::int64_t here = 0, deadline = INT64_MAX;
     struct Entry { machine::Operand value; unsigned id; Op form; unsigned offset; };
     unsigned pool_bytes = 0;
     std::vector<Entry> pool;
     for (auto id : f.layout) {
         auto& block = *blocks[id.value];
+        const bool shut = !block.instructions.empty() && closed(block.instructions);
         std::vector<Instruction> words;
         words.reserve(block.instructions.size());
         for (auto& i : block.instructions) {
@@ -1456,32 +1486,27 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
                 return w;
             };
             const bool call = i.opcode == Op::Blx && !blx;
-            const auto guard = encoding.thumb && predicate_condition(i) ? 2 : 0;
-            auto width = call ? 8 : facts().emits_word(i) ? 4 + guard : 0;
-            if (encoding.t16) width = static_cast<int>(thumb1_max_bytes(i, pic));
-            else if (anchored(opcode(i.opcode))) width = static_cast<int>(address_bytes(opcode(i.opcode), false));
-            else if (auto index = native::jump_table_index(i)) {
-                const auto& table = f.jump_tables[*index];
-                const auto count = static_cast<int>(table.entries.size());
+            const auto width = width_of(i);
+            if (!encoding.t16 && !anchored(opcode(i.opcode)) && native::jump_table_index(i))
                 i.opcode = encoding.thumb ? Op::Tbh : Op::PcTable;
-                width = encoding.thumb ? 6 + 6 * count : (table.bounded ? 12 : 8) + 4 * count;
-            }
-            const bool last = id == f.layout.back() && &i == &block.instructions.back();
+            const bool ends = &i == &block.instructions.back();
+            const bool last = ends && id == f.layout.back();
+            const bool free = ends && shut && here + width <= deadline;
             // A VLDR reaches at most 1020 bytes. Even a new use might
             // already be too far from the end of a pool of core words.
             const bool vfp = i.opcode == Op::Vliteral;
-            if (!pool.empty() && (here + width + 4 > deadline || last || (vfp && pool_bytes > 1008))) {
-                // Put a final island beyond the return, leaving the
-                // zero-width CFG terminator used by POP into PC.
-                const bool end = compact && last && i.kind == machine::InstructionKind::Return &&
-                    (i.opcode == Op::Return || (i.opcode.empty() && !words.empty() &&
-                                               words.back().opcode == Op::Return));
+            if (!pool.empty() && (here + width + 4 > deadline || last || (vfp && pool_bytes > 1008) ||
+                                  (free && here + width + gaps[id.value] + 8 > deadline))) {
                 const auto resume = imm(label++);
-                if (end && i.opcode == Op::Return) {
-                    insert(Op::Return, {}).uses = {hard(lr)};
+                if (free && !i.opcode.empty()) {
+                    auto& word = insert(opcode(i.opcode), {});
+                    word.operands = i.operands;
+                    word.defs = i.defs;
+                    word.uses = i.uses;
+                    word.clobbers = i.clobbers;
                     i.opcode = Op::None;
-                    i.uses.clear();
-                } else if (!end) insert(Op::B, {resume});
+                    if (i.kind == machine::InstructionKind::Return) i.uses.clear();
+                } else if (!free) insert(Op::B, {resume});
                 here += 4;
                 for (const auto& e : pool) {
                     if (e.form == Op::Vliteral) {
@@ -1495,7 +1520,7 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
                     if (anchored(e.form)) entry.operands.push_back(imm(static_cast<unsigned>(e.form)));
                     here += 4;
                 }
-                if (!end) insert(Op::Label, {resume});
+                if (!free) insert(Op::Label, {resume});
                 pool.clear();
                 pool_bytes = 0;
                 deadline = INT64_MAX;
@@ -1551,7 +1576,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     if (encoding.t16) {
         return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
-        place_literals(f, words.next_label, true, encoding, options.position_independent, compact);
+        place_literals(f, words.next_label, true, encoding, options.position_independent);
         thumb1_branches(f, temp, options.position_independent);
         return;
     }
@@ -1571,7 +1596,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     if (!naked && options.optimize_for == OptimizationGoal::Speed && options.schedule_insns2 && options.register_allocation)
         schedule_words(f, cpu);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
-    place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent, compact);
+    place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent);
     if (encoding.thumb) {
         thumb_branches(f, options);
         if (options.peephole2) narrow_words(f);
