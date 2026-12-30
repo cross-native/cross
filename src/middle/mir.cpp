@@ -31962,11 +31962,21 @@ bool reduce_affine_address_inductions(
                 const auto kind = function.values[base.value].kind;
                 return kind == ValueKind::GlobalAddress || kind == ValueKind::SlotAddress;
             };
+            // A free register index still needs an update. Try to replace
+            // the whole walk when each memory stream can advance itself.
+            // Across calls the old bases may need saved registers as well.
+            const bool streams = bounds && single_exit && !tests_update && !counted && step_elements == 1 &&
+                index_bits == hir_module.address_bits && options.optimize_for == OptimizationGoal::Speed &&
+                target.cost_model.indexed_address && target.cost_model.address_writeback && groups.size() > 1 &&
+                std::ranges::all_of(groups, [&](const Group& group) {
+                    return group.scale > 0 && std::has_single_bit(group.element_size) &&
+                        integer_type(hir_module, *hir_module.type(group.pointer_type).pointee);
+                }) && loop_call_abis(function, hir_module, target, loop.blocks).empty();
             // A unit stream indexed by i - initial starts at its base.
             // On a split entry edge use the same guarded endpoint as
             // on a plain preheader, only for bounded single-exit loops.
             const bool relative = bounds && single_exit && !tests_update && step_elements == 1 &&
-                options.optimize_for == OptimizationGoal::Speed && !target.cost_model.indexed_address &&
+                options.optimize_for == OptimizationGoal::Speed && (!target.cost_model.indexed_address || streams) &&
                 std::ranges::any_of(groups, [&](const Group& group) {
                     return group.subtract_origin && group.scale == 1;
                 });
@@ -32121,7 +32131,9 @@ bool reduce_affine_address_inductions(
                 selected[index] = weight > 100U ||
                     (weight == 100U && !target.cost_model.indexed_address);
             }
-            if (std::none_of(selected.begin(), selected.end(), [](bool take) { return take; })) continue;
+            const bool try_streams = streams && groups.size() > 1 && (!edge_entry || relative) &&
+                std::ranges::find(selected, false) != selected.end();
+            if (!try_streams && std::ranges::find(selected, true) == selected.end()) continue;
             // Price setup once per entry and savings once per pass. Bounds
             // on the distance, including a masked distance, limit how much
             // a short loop can repay.
@@ -32279,6 +32291,16 @@ bool reduce_affine_address_inductions(
                 }
                 return false;
             };
+            // Count the integer update only if all its uses disappear.
+            // Partial conversion of free indices would not pay for setup.
+            bool writeback_walk = false;
+            if (try_streams && std::ranges::all_of(groups, folds_step)) {
+                const std::vector<bool> all(groups.size(), true);
+                if (counting_bound(index_phi_id, update_id, tests_update, loop, latch, groups, all, base_endpoint)) {
+                    selected = all;
+                    writeback_walk = true;
+                }
+            }
             struct OffsetCost {
                 unsigned gain;
                 bool writeback;
@@ -32359,7 +32381,11 @@ bool reduce_affine_address_inductions(
                             return access.element_offset == 0;
                         });
                     bool writeback = false;
-                    if (explicit_shift(group)) {
+                    if (writeback_walk) {
+                        if (!bound) return false;
+                        writeback = true;
+                        extended = true;
+                    } else if (explicit_shift(group)) {
                         if (!bound) return false;
                         saving += 100;
                         extended = true;
@@ -32760,8 +32786,12 @@ bool reduce_affine_address_inductions(
                 pointer_next.kind = ValueKind::IndexedAddress;
                 pointer_next.operands = {pointer_phi_id, step_index};
                 const auto pointer_next_id = append(std::move(pointer_next));
-                function.blocks[latch.value].values.push_back(
-                    pointer_next_id);
+                // Keep a sole access and its update in the same block.
+                // folds_step proved that this block dominates the latch
+                // and is not inside a nested loop.
+                const auto advance = writeback_walk && group.accesses.size() == 1
+                    ? group.accesses.front().block : latch;
+                function.blocks[advance.value].values.push_back(pointer_next_id);
 
                 auto& completed_phi = function.values[pointer_phi_id.value];
                 completed_phi.incoming = {

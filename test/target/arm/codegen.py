@@ -175,6 +175,12 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
             if level == "-O2":
                 assert body_of("halves").count("],#2") == 2
+                # No integer index survives the two byte walks. The third
+                # stream in decode is indexed relative to the initial i.
+                for name, count in (("distance", 2), ("decode", 3)):
+                    loop = inner_loops(body_of(name))[-1]
+                    assert loop.count("],#1") == count and not re.search(r"\[r\d+,r", loop)
+                assert "],#" not in body_of("reuse") and "]!" not in body_of("reuse")
                 # Its three factors stay in registers, and a loaded byte needs no mask.
                 loop = inner_loops(body_of("shades"))[-1]
                 assert "],#1" in loop and "],#3" in loop and "\tmov " not in loop and "\tand " not in loop, loop

@@ -79,6 +79,11 @@ for level in ("-O0", "-Og", "-O1", "-O2", "-O3", "-Os", "-Oz"):
         check(source / "products.x", level, "-fno-div-by-constant")
         check(source / "machine.x", level, "-mabi=aapcs_vfp", "-g")
 
+text = check(source / "streams.x", "-O2", "-fno-unroll-loops")
+for name, count in (("distance", 2), ("decode", 3)):
+    body = text.split("\n" + name + ":")[1].split(".size")[0]
+    assert body.count("],#1") == count and not re.search(r"\[r\d+,r", body)
+
 assert "vldr d" in check(source / "vfp_constants.x", "-O2")
 text = check(source / "thumb.x", "-O2")
 for name in ("three", "seven"):
