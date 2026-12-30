@@ -104,12 +104,24 @@ KnownBits known_result(const machine::Instruction& i, const std::vector<KnownBit
     case Opcode::Or: case Opcode::Xor: return width(std::max(source(0).zero, source(1).zero));
     case Opcode::Ori: case Opcode::Xori: return width(std::max(source(0).zero, masked(imm(i, 1)).zero));
     case Opcode::Srawi: return {32, 32 - imm(i, 1)};
+    // The carry as a mask, and the mask as 0 or 1.
+    case Opcode::Subfe: return i.uses[0] == i.uses[1] ? KnownBits{32, 1} : KnownBits{};
+    case Opcode::Neg: return source(0).sign == 1 ? width(1) : KnownBits{};
     default: return {};
     }
 }
 
 bool eliminate_redundant_extensions(machine::Function& f) {
-    const auto known = native::known_bits(f, Opcode::Phi, known_result);
+    // subfe r, x - 1, x after addic of -1 is x != 0.
+    std::vector<std::optional<machine::Register>> decremented(f.virtual_registers.size());
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions)
+        if (i.opcode == Opcode::Addic && i.defs[0].kind == machine::RegisterKind::Virtual && imm(i, 1) == ~0U)
+            decremented[i.defs[0].id] = i.uses[0];
+    const auto known = native::known_bits(f, Opcode::Phi, [&](const auto& i, const auto& input) {
+        if (i.opcode == Opcode::Subfe && i.uses[0].kind == machine::RegisterKind::Virtual &&
+            decremented[i.uses[0].id] == i.uses[1]) return KnownBits{1, 2};
+        return known_result(i, input);
+    });
     bool changed = false;
     for (auto& block : f.blocks) for (auto& i : block.instructions) {
         if (i.uses.size() != 1 || i.uses[0].kind != machine::RegisterKind::Virtual ||

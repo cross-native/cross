@@ -16990,6 +16990,7 @@ std::optional<ValueId> kept_integer(const ManagedFunction& function,
 }
 
 std::optional<BinaryOperation> negated_integer_comparison(BinaryOperation operation);
+std::vector<std::optional<BlockId>> value_definition_blocks(const ManagedFunction& function);
 
 // A test of a converted integer for equality with a constant tests the
 // integer: `(i32)x == c` holds exactly when x equals c truncated to x's
@@ -17021,6 +17022,67 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
     const auto only_read = [&](ValueId id) {
         return id.value < readers.size() && readers[id.value] == 1;
     };
+    // Whether BLOCK computes ID for one reader from nothing but `bool`s of one
+    // type, by conversions and logical operations: `(i32)a & (i32)b`.
+    const auto homes = value_definition_blocks(function);
+    const auto logical = [&](auto& self, ValueId id, BlockId block, unsigned depth,
+                             std::optional<hir::TypeId>& type) -> bool {
+        for (auto at = id;; at = *kept_integer(function, hir_module, at)) {
+            const auto& value = function.values[at.value];
+            if (boolean(at)) {
+                if (!type) type = value.type;
+                return *type == value.type;
+            }
+            if (!only_read(at) || homes[at.value] != block) return false;
+            if (kept_integer(function, hir_module, at)) continue;
+            return depth != 0 && value.kind == ValueKind::Binary && !value.rare->patch_sink &&
+                (value.binary == BinaryOperation::BitAnd || value.binary == BinaryOperation::BitOr ||
+                 value.binary == BinaryOperation::BitXor) &&
+                self(self, value.operands[0], block, depth - 1U, type) &&
+                self(self, value.operands[1], block, depth - 1U, type);
+        }
+    };
+    // The same operations on the `bool`s, placed at POSITION of BLOCK.
+    const auto as_bool = [&](auto& self, ValueId id, ManagedBlock& block, std::size_t& position) -> ValueId {
+        while (const auto source = kept_integer(function, hir_module, id)) id = *source;
+        if (boolean(id)) return id;
+        auto narrow = function.values[id.value];
+        for (auto& operand : narrow.operands) operand = self(self, operand, block, position);
+        narrow.type = function.values[narrow.operands[0].value].type;
+        id = narrow.id = {static_cast<std::uint32_t>(function.values.size())};
+        function.values.push_back(std::move(narrow));
+        block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(position++), id);
+        return id;
+    };
+    // Whether the opposite of ID costs nothing: BLOCK compares integers for
+    // one reader, or joins such comparisons.
+    const auto opposable = [&](auto& self, ValueId id, BlockId block, unsigned depth) -> bool {
+        const auto& value = function.values[id.value];
+        if (value.kind != ValueKind::Binary || value.rare->patch_sink ||
+            (id.value < readers.size() && (!only_read(id) || homes[id.value] != block))) return false;
+        if (comparison(value.binary))
+            return integer_type(hir_module, function.values[value.operands[0].value].type) &&
+                negated_integer_comparison(value.binary);
+        return depth != 0 && boolean(id) &&
+            (value.binary == BinaryOperation::BitAnd || value.binary == BinaryOperation::BitOr) &&
+            self(self, value.operands[0], block, depth - 1U) && self(self, value.operands[1], block, depth - 1U);
+    };
+    const auto oppose = [&](auto& self, ValueId id, ManagedBlock& block, std::size_t& position) -> void {
+        auto& value = function.values[id.value];
+        if (comparison(value.binary)) {
+            value.binary = *negated_integer_comparison(value.binary);
+            return;
+        }
+        value.binary = value.binary == BinaryOperation::BitAnd ? BinaryOperation::BitOr : BinaryOperation::BitAnd;
+        for (unsigned side = 0; side < 2; ++side) {
+            auto operand = function.values[function.values[id.value].operands[side].value];
+            const auto opposite = operand.id = {static_cast<std::uint32_t>(function.values.size())};
+            function.values.push_back(std::move(operand));
+            self(self, opposite, block, position);
+            block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(position++), opposite);
+            function.values[id.value].operands[side] = opposite;
+        }
+    };
     for (auto& block : function.blocks) {
         for (std::size_t position = 0; position < block.values.size(); ++position) {
             const auto id = block.values[position];
@@ -17032,9 +17094,21 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
                 while (const auto source = kept_integer(function, hir_module, tested)) {
                     tested = *source;
                 }
+                std::optional<hir::TypeId> type;
+                if (!boolean(tested) && logical(logical, tested, block.id, 4U, type))
+                    tested = as_bool(as_bool, tested, block, position);
                 if (!boolean(tested)) continue;
+                function.values[id.value].operands[0] = tested;
+                if (function.values[id.value].type == function.values[tested.value].type &&
+                    !function.values[id.value].rare->patch_sink && !comparison(function.values[tested.value].binary) &&
+                    opposable(opposable, tested, block.id, 4U)) {
+                    auto opposite = function.values[tested.value];
+                    opposite.id = id;
+                    function.values[id.value] = std::move(opposite);
+                    oppose(oppose, id, block, position);
+                    continue;
+                }
                 auto& negation = function.values[id.value];
-                negation.operands[0] = tested;
                 // The negation of a comparison is the opposite one.
                 const auto& test = function.values[tested.value];
                 if (test.kind != ValueKind::Binary || !comparison(test.binary) || test.rare->patch_sink ||
@@ -17084,19 +17158,26 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
                 tested = *source;
                 narrowed = true;
             }
-            if (never) {
+            std::optional<hir::TypeId> type;
+            const bool joined = !never && single && !boolean(tested) && logical(logical, tested, block.id, 4U, type);
+            if (never || (joined && UInt128{1} < expected)) {
                 make_integer_constant(function.values[id.value],
                                       value.binary == BinaryOperation::NotEqual ? UInt128{1}
                                                                                 : UInt128{});
                 continue;
             }
+            if (joined) {
+                tested = as_bool(as_bool, tested, block, position);
+                narrowed = true;
+            }
             if (!narrowed || !single || !boolean(tested)) continue;
+            const auto& test = function.values[id.value];
             ManagedValue narrow;
             make_integer_constant(narrow, expected);
             narrow.id = {static_cast<std::uint32_t>(function.values.size())};
             narrow.type = function.values[tested.value].type;
-            narrow.location = value.location;
-            narrow.inline_site = value.inline_site;
+            narrow.location = test.location;
+            narrow.inline_site = test.inline_site;
             const auto narrow_id = narrow.id;
             function.values.push_back(std::move(narrow));
             function.values[id.value].operands = {tested, narrow_id};

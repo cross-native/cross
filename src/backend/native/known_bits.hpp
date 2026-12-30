@@ -24,7 +24,11 @@ std::vector<KnownBits> known_bits(const machine::Function& function, machine::Ta
     std::vector<const machine::Instruction*> computed;
     for (const auto& block : function.blocks) {
         for (const auto& i : block.instructions) {
-            if (i.defs.size() != 1 || i.defs[0].kind != machine::RegisterKind::Virtual ||
+            // Beside its result an instruction may define flags or a carry.
+            if (i.defs.empty() || i.defs[0].kind != machine::RegisterKind::Virtual ||
+                std::any_of(i.defs.begin() + 1, i.defs.end(), [](const auto& r) {
+                    return r.kind == machine::RegisterKind::Virtual;
+                }) ||
                 function.virtual_register_classes[i.defs[0].id] != machine::VirtualRegisterClass::Integer ||
                 (i.kind != machine::InstructionKind::Target && i.kind != machine::InstructionKind::Copy)) continue;
             known[i.defs[0].id] = {0, 1};

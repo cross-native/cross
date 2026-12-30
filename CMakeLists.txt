@@ -19452,6 +19452,13 @@ if(BUILD_TESTING)
         ARCHS aarch64 mips powerpc
         LABELS check.codegen middle feature.optimization
         ARGS $<TARGET_FILE:cross_cc>)
+    foreach(level O2 Os)
+        add_native_matrix_runtime(joined_tests joined-tests middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_joined_tests "${CMAKE_SOURCE_DIR}/test/middle/joined_tests.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle feature.optimization feature.branch
+        ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(idle_branches idle-branches middle "middle;feature.optimization;feature.branch" O2)
     cross_target_tests(cross_idle_branches "${CMAKE_SOURCE_DIR}/test/middle/idle_branches.py"
         ARCHS x86_64 aarch64 arm mips powerpc

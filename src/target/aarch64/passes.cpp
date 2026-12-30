@@ -186,6 +186,11 @@ KnownBits known_result(const Instruction& instruction, const std::vector<KnownBi
                 std::max(source(0).zero, source(1).zero)));
         }
         return word ? KnownBits{32, 64} : KnownBits{};
+    // The second operand may be shifted.
+    case Opcode::And:
+        return unsigned_value(std::min({word ? 32U : 64U, source(0).zero,
+                                        instruction.operands.size() == 2 ? source(1).zero : 64U}));
+    case Opcode::Bic: return unsigned_value(std::min(word ? 32U : 64U, source(0).zero));
     case Opcode::Mul:
         return unsigned_value(std::min(word ? 32U : 64U, source(0).zero + source(1).zero));
     case Opcode::AddImmediate:

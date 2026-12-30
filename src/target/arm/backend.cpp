@@ -633,6 +633,7 @@ bool redundant_extensions(machine::Function& f) {
                 if (const auto* imm = std::get_if<machine::ImmediateOperand>(&i.operands[0]))
                     return width(32U - static_cast<unsigned>(std::countl_zero(static_cast<unsigned>(imm->value))));
             break;
+        case Op::Boolean: return width(1);
         case Op::Uxtb: case Op::Ldrb: return width(8);
         case Op::Uxth: case Op::Ldrh: return width(16);
         case Op::Sxtb: case Op::Ldrsb: return {32, 8};
