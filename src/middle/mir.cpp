@@ -25860,8 +25860,9 @@ bool rematerializable_invariant(const ManagedFunction& function, ValueId id) {
 // comparison's stored result.
 bool branch_compares(const ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
                      const ManagedValue& value) {
-    if (value.kind != ValueKind::Binary || !is_comparison(value.binary) ||
-        !integer_type(module, function.values[value.operands[0].value].type)) return false;
+    if (value.kind != ValueKind::Binary || !is_comparison(value.binary)) return false;
+    const auto type = function.values[value.operands[0].value].type;
+    if (!integer_type(module, type) && !pointer_type(module, type)) return false;
     const bool equality = value.binary == BinaryOperation::Equal || value.binary == BinaryOperation::NotEqual;
     const bool rises = value.binary == BinaryOperation::SignedLess ||
                        value.binary == BinaryOperation::SignedGreaterEqual;
@@ -26432,7 +26433,20 @@ bool move_loop_invariants(ManagedFunction& function,
                 if (!(held < multiply(formed->second, saving))) continue;
             }
             if (loads.contains(id.value)) {
-                optional_roots.push_back(id);
+                // Where the loop forms the address as well, a pass costs no
+                // less than reading the value back from the frame.
+                const auto forms_address = [&] {
+                    if (std::ranges::any_of(value.operands, [&](ValueId operand) {
+                            return invariant.contains(operand.value) && !literal(function.values[operand.value]);
+                        })) return true;
+                    if (value.kind != ValueKind::IndexedLoad || literal(function.values[value.operands[1].value])) return false;
+                    const auto& costs = target.cost_model;
+                    const auto bytes = storage_size(hir_module, value.type, target);
+                    return !(costs.indexed_address &&
+                             costs.indexed_address(subtarget, bytes, static_cast<unsigned>(bytes)) == 0) &&
+                        !(costs.indexed_displacement && costs.indexed_displacement(bytes, 0));
+                };
+                (guards && forms_address() ? roots : optional_roots).push_back(id);
             } else if (safely_loop_invariant(value, function, hir_module, subtarget)) {
                 if (!uses) uses.emplace(function);
                 if (tested_in_place(function, hir_module, subtarget, *uses, id)) continue;
@@ -26484,7 +26498,11 @@ bool move_loop_invariants(ManagedFunction& function,
                 loop_pressure(function, *budget, *liveness, loop.blocks, block_peaks);
             // A moved value that the loop still reads is live at each of
             // its points.
-            const auto registers_added = [&](const std::unordered_set<std::uint32_t>& set) {
+            std::vector<BlockId> exits;
+            for (const auto block : loop.blocks)
+                for (const auto next : function.blocks[block].terminator.successors)
+                    if (!loop.blocks.contains(next.value)) exits.push_back(next);
+            const auto registers_added = [&](const std::unordered_set<std::uint32_t>& set, bool exchange = true) {
                 std::array<unsigned, 2> added{};
                 for (const auto id : set) {
                     const auto& reads = uses->uses(ValueId{id});
@@ -26496,6 +26514,25 @@ bool move_loop_invariants(ManagedFunction& function,
                     const auto units = budget->weight(ValueId{id});
                     for (unsigned bank = 0; bank < added.size(); ++bank) {
                         if (units[bank] == 1) ++added[bank];
+                    }
+                }
+                // A value from outside that only the moved ones read leaves
+                // the loop and gives them its register.
+                std::unordered_set<std::uint32_t> freed;
+                if (exchange) for (const auto id : set) {
+                    for (const auto operand : function.values[id].operands) {
+                        if (set.contains(operand.value) || !definition_block[operand.value] ||
+                            loop.blocks.contains(definition_block[operand.value]->value) ||
+                            !freed.insert(operand.value).second ||
+                            std::ranges::any_of(uses->uses(operand), [&](const ValueUse& use) {
+                                return loop.blocks.contains(use.block.value) &&
+                                       (!use.user || !set.contains(use.user->value));
+                            }) || std::ranges::any_of(exits, [&](BlockId exit) {
+                                return liveness->live_in[exit.value].contains(operand.value);
+                            })) continue;
+                        const auto units = budget->weight(operand);
+                        for (unsigned bank = 0; bank < added.size(); ++bank)
+                            if (units[bank] == 1 && added[bank] != 0) --added[bank];
                     }
                 }
                 return added;
@@ -26598,8 +26635,11 @@ bool move_loop_invariants(ManagedFunction& function,
             for (const auto id : optional_roots) {
                 roots.push_back(id);
                 auto trial = close(roots);
-                const auto added = registers_added(trial);
-                if (fits(id, added) || steady(id)) {
+                // A branch compares the operands of a comparison itself, so
+                // the exchange would gain nothing.
+                const bool exchange = !branch_compares(function, hir_module, subtarget, function.values[id.value]);
+                const auto added = registers_added(trial, exchange);
+                if ((exchange && added[0] <= accepted[0] && added[1] <= accepted[1]) || fits(id, added) || steady(id)) {
                     accepted = added;
                     required = std::move(trial);
                 } else {

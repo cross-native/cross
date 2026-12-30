@@ -68,7 +68,7 @@ loop("${free_body}" free_loop)
 loop("${frame_body}" frame_loop)
 set(pointer_read "\tlw\t[^\n]*,4\\([$]a0\\)")
 if(free_loop MATCHES "${pointer_read}" OR
-   NOT frame_loop MATCHES "${pointer_read}" OR
+   frame_loop MATCHES "\t[a-z]+\t[$]fp," OR
    NOT free_body MATCHES "${pointer_read}" OR
    NOT free_body MATCHES "[$]fp")
     message(FATAL_ERROR
