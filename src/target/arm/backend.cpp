@@ -1476,8 +1476,6 @@ private:
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
         const bool size = options.optimize_for == OptimizationGoal::Size ||
                           options.optimize_for == OptimizationGoal::MinimumSize;
-        policy.forward_spilled_phis = (speed || (state.t16 && size)) &&
-                                    options.register_allocation && !lowering.entity.naked;
         // Thumb-1 can keep a hot home in a high register. In the other
         // states compare the tune's load and ALU latencies.
         const auto& schedule = lowering.subtarget.schedule();

@@ -65,8 +65,6 @@ struct AllocationPolicy {
     bool leave_wanted_registers{};
     // Recolor forwarding joins when that reduces static and weighted copies.
     bool price_loop_phi_copies{};
-    // Keep a forwarding loop join in the spilled header's frame slot.
-    bool forward_spilled_phis{};
     // Price loop state and call splits by path and retain repeated
     // reloads in colors already paid for by the function.
     bool price_loop_spills{};
@@ -268,6 +266,7 @@ private:
 // register of another class that `transfer` reaches, as its home, or no
 // value when it may not live there. `taken` learns each home chosen.
 struct HomeRegisterPolicy {
+    InstructionPredicate is_phi;
     std::function<std::optional<std::uint64_t>(std::uint32_t)> frame_cost;
     std::function<std::optional<std::uint64_t>(std::uint32_t, RegisterCandidate,
                                                const RegisterTransfer&)> register_cost;
@@ -278,9 +277,10 @@ struct HomeRegisterPolicy {
 // (GCC's spill classes), where the register file declares a transfer for
 // their class and width, the register is free over their whole range (no
 // neighbor holds it as a color or a home, and the problem does not forbid
-// it), and it costs less than their frame home. The values whose frame
-// homes cost most choose first, each taking its cheapest register. Returns
-// how many took one.
+// it), and it costs less than their frame home. Values that PHI edges connect
+// take one register together where they can. The values whose frame homes
+// cost most choose first, each taking its cheapest register. Returns how
+// many took one.
 std::size_t color_home_registers(machine::Function& function, const RegisterFile& file,
     const AllocationProblem& problem, const HomeRegisterPolicy& policy);
 
@@ -291,8 +291,7 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
 // PHI of its block takes.
 void color_home_slots(machine::Function& function, const machine::Function& memory,
     const std::vector<bool>& used, const InstructionPredicate& is_phi,
-    bool phi_copies_by_value = false, const LivenessIdentity& home = {},
-    std::span<const std::optional<machine::StackSlotId>> preferred = {});
+    bool phi_copies_by_value = false, const LivenessIdentity& home = {});
 
 void add_callee_save(machine::Function& function, machine::Register saved,
     std::string name = {});

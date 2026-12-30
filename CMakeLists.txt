@@ -19096,6 +19096,14 @@ if(BUILD_TESTING)
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
         "feature.register-allocation;feature.calls" -fno-register-allocation)
+    foreach(level O2 Os)
+        add_native_matrix_runtime(loop_homes loop-homes backend/native
+            "feature.register-allocation;feature.optimization" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_loop_homes "${CMAKE_SOURCE_DIR}/test/backend/native/loop_homes.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen backend.native feature.register-allocation
+        ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(shared_registers shared-registers backend/native
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(spilled_addresses spilled-addresses backend/native

@@ -446,7 +446,6 @@ void prefer_narrow(native::AllocationPolicy& policy, const machine::Function& f,
         return cursor(i);
     };
     if (!compact) return;
-    policy.forward_spilled_phis = true;
     policy.copy_move_bytes = [&f](std::uint32_t id) {
         return id < f.virtual_register_classes.size() &&
                f.virtual_register_classes[id] == machine::VirtualRegisterClass::Integer ? 2U : 0U;

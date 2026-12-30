@@ -25549,33 +25549,6 @@ private:
                 spill_colors[input] = spill_colors[id];
             }
         }
-        // When a latch PHI only feeds a spilled header PHI, a register
-        // reloads the unchanged state on each incoming edge and stores
-        // it back on the latch. Use the header home on both sides of the
-        // join. Only edge copies change, never an instruction's scratch.
-        if (options_.cprop_registers && !current_.calls_returns_twice) {
-            for (std::uint32_t id = 0; id < count; ++id) {
-                const auto* header = defining[id];
-                if (!spill_colors[id] || current_.virtual_register_assignments[id] ||
-                    !header || header->opcode != Opcode::Phi || !general(id)) continue;
-                const auto result = header->defs.front();
-                for (auto input : header->uses) {
-                    if (input.kind != machine::RegisterKind::Virtual || input.mode != result.mode ||
-                        !current_.virtual_register_assignments[input.id]) continue;
-                    const auto& range = problem.values[input.id];
-                    const auto* latch = defining[input.id];
-                    if (range.uses != 1 || range.unspillable || !range.calls.empty() ||
-                        std::ranges::find(range.backedges, id) == range.backedges.end() ||
-                        !latch || latch->opcode != Opcode::Phi ||
-                        std::ranges::count(latch->uses, result) <= std::ssize(latch->uses) / 2 ||
-                        std::ranges::any_of(range.neighbors, [&](auto other) {
-                            return spill_colors[other] == spill_colors[id];
-                        })) continue;
-                    current_.virtual_register_assignments[input.id].reset();
-                    spill_colors[input.id] = spill_colors[id];
-                }
-            }
-        }
         for (auto& slot : current_.stack_slots) {
             if (slot.spill_for &&
                 slot.spill_for->value < spill_colors.size() &&

@@ -1118,7 +1118,6 @@ bool spilled_join_test() {
 
         native::AllocationPolicy policy;
         policy.is_phi = is_phi;
-        policy.forward_spilled_phis = true;
         std::ostringstream errors;
         Diagnostics diagnostics(errors);
         if (!native::allocate_registers(f, tiny_file(2), {{0, 0}}, policy, diagnostics).valid)

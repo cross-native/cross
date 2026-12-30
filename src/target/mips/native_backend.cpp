@@ -13128,6 +13128,7 @@ private:
                     }
                 }
                 native::HomeRegisterPolicy homes;
+                homes.is_phi = phi_instruction;
                 homes.frame_cost = [&](std::uint32_t id) -> std::optional<std::uint64_t> {
                     if (formed_values[id] || read_home[id] || capture[id] || problem.values[id].unspillable) {
                         return std::nullopt;

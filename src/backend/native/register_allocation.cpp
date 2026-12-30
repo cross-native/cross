@@ -41,6 +41,94 @@ void unique(std::vector<std::uint32_t>& items) {
     items.erase(std::unique(items.begin(), items.end()), items.end());
 }
 
+// Flow estimation indexes by block ID. During lowering the allocator
+// can see a block list with gaps or with IDs out of order.
+bool indexed_blocks(const machine::Function& function) {
+    for (std::size_t b = 0; b < function.blocks.size(); ++b)
+        if (function.blocks[b].id.value != b) return false;
+    return true;
+}
+
+// How often values move between two homes.
+using HomeCopies = std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint64_t>;
+
+// Homes in groups between whose members nothing moves.
+class HomeGroups {
+public:
+    // Joins the homes that copies connect, the most frequent copies first,
+    // unless two of a group may hold different values at once.
+    template <typename Apart>
+    HomeGroups(std::size_t count, const HomeCopies& copies, const Apart& apart) : first_(count) {
+        std::iota(first_.begin(), first_.end(), 0);
+        std::vector<std::pair<std::uint64_t, std::pair<std::uint32_t, std::uint32_t>>> order;
+        for (const auto& [ends, weight] : copies) order.emplace_back(weight, ends);
+        std::ranges::stable_sort(order, std::greater{}, [](const auto& copy) { return copy.first; });
+        for (const auto& [weight, ends] : order) {
+            const auto to = std::min(first_[ends.first], first_[ends.second]), from = std::max(first_[ends.first], first_[ends.second]);
+            if (to == from || std::ranges::any_of((*this)[from], [&](auto a) {
+                    return std::ranges::any_of((*this)[to], [&](auto b) { return apart(a, b); });
+                })) continue;
+            const auto moved = members_.extract(from);
+            const auto added = moved ? moved.mapped() : std::vector{from};
+            auto& group = members_.try_emplace(to, std::vector{to}).first->second;
+            group.insert(group.end(), added.begin(), added.end());
+            for (const auto id : added) first_[id] = to;
+        }
+    }
+    [[nodiscard]] bool leads(std::uint32_t id) const { return first_[id] == id; }
+    // The group of a home.
+    [[nodiscard]] std::span<const std::uint32_t> operator[](std::uint32_t id) const {
+        const auto found = members_.find(first_[id]);
+        return found == members_.end() ? std::span(&first_[id], 1) : std::span<const std::uint32_t>(found->second);
+    }
+
+private:
+    std::vector<std::uint32_t> first_;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> members_;
+};
+
+// Whether two values interfere. A target may list neighbors in any order.
+class Interference {
+public:
+    explicit Interference(const AllocationProblem& problem) : problem_(problem), rows_(problem.values.size()) {}
+    bool operator()(std::uint32_t a, std::uint32_t b) {
+        auto& row = rows_[a];
+        if (row.empty()) {
+            row = problem_.values[a].neighbors;
+            std::ranges::sort(row);
+        }
+        return std::ranges::binary_search(row, b);
+    }
+
+private:
+    const AllocationProblem& problem_;
+    std::vector<std::vector<std::uint32_t>> rows_;
+};
+
+// What the PHI edges move between two homes, weighted by loop depth. The
+// blocks of MEMORY are those of FUNCTION.
+HomeCopies phi_copies(const machine::Function& function, const machine::Function& memory,
+    const InstructionPredicate& is_phi, const LivenessIdentity& home) {
+    HomeCopies copies;
+    std::unordered_map<std::uint32_t, unsigned> depths;
+    for (const auto& block : memory.blocks) for (const auto& phi : block.instructions) {
+        if (!is_phi(phi) || phi.defs.empty()) continue;
+        const auto to = home(phi.defs.front());
+        if (!to) continue;
+        for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+            const auto from = home(std::get<machine::RegisterOperand>(phi.operands[i + 1]).value);
+            if (!from || from == to) continue;
+            if (depths.empty()) {
+                const auto known = indexed_blocks(function) ? loop_depths(function) : std::vector<unsigned>(function.blocks.size());
+                for (std::size_t b = 0; b < known.size(); ++b) depths.emplace(function.blocks[b].id.value, known[b]);
+            }
+            const auto depth = std::min({depths[block.id.value], depths[std::get<machine::BlockOperand>(phi.operands[i]).target.value], 10U});
+            copies[std::minmax(static_cast<std::uint32_t>(*from), static_cast<std::uint32_t>(*to))] += std::uint64_t{1} << 3 * depth;
+        }
+    }
+    return copies;
+}
+
 bool multiway_dispatch(const machine::Block& block) {
     return block.successors.size() > 1 && !block.instructions.empty() &&
         block.instructions.back().kind == InstructionKind::IndirectBranch;
@@ -112,8 +200,6 @@ DenseSet required_allocation_homes(const machine::Function& function) {
             for (const auto id : instruction.required_homes) result.insert(id.value);
     return result;
 }
-
-static bool indexed_blocks(const machine::Function& function);
 
 AllocationProblem build_allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
@@ -1316,6 +1402,105 @@ static std::size_t color_trials(machine::Function& function, const RegisterFile&
     const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
     DegreeTrials* trials);
 
+// The joins that mostly forward a value that a loop carries without a
+// register: J in H = phi(initial, J), J = phi(H, H, ..., update), where nothing
+// else reads J in the loop and one home can hold both. In a register J loads H
+// on every path that leaves it alone, and the header stores it again. Maps
+// each such J with a register, also in chains, to its H.
+static std::vector<std::optional<std::uint32_t>> forwarding_joins(
+    const machine::Function& function, const AllocationProblem& problem, const InstructionPredicate& is_phi) {
+    const auto count = problem.values.size();
+    const auto without = [&](std::uint32_t id) {
+        return problem.values[id].active && !function.virtual_register_assignments[id];
+    };
+    std::vector<std::optional<std::uint32_t>> joins(count);
+    const auto root = [&](std::uint32_t id) { return joins[id].value_or(id); };
+    std::unordered_map<std::uint32_t, std::size_t> blocks;
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) blocks.emplace(function.blocks[b].id.value, b);
+    std::vector<unsigned> depths(function.blocks.size());
+    if (indexed_blocks(function)) depths = loop_depths(function);
+    for (bool changed = true; changed;) {
+        changed = false;
+        // The deepest edge on which a join feeds a value without a register,
+        // and the deepest one to a value with a register.
+        struct Feeds {
+            std::optional<std::uint32_t> target;
+            unsigned depth{}, others{}, uses{};
+        };
+        std::vector<Feeds> feeds(count);
+        for (std::size_t b = 0; b < function.blocks.size(); ++b) for (const auto& phi : function.blocks[b].instructions) {
+            if (!is_phi(phi)) continue;
+            const auto target = phi.defs.front().id;
+            const bool home = joins[target] || without(target);
+            for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2) {
+                const auto use = std::get<machine::RegisterOperand>(phi.operands[i + 1]).value;
+                if (!virtual_reg(use)) continue;
+                auto& feed = feeds[use.id];
+                const auto depth = 1 + std::min(depths[b], depths[blocks.at(std::get<machine::BlockOperand>(phi.operands[i]).target.value)]);
+                ++feed.uses;
+                if (!home) feed.others = std::max(feed.others, depth);
+                else if (depth > feed.depth) feed.target = root(target), feed.depth = depth;
+            }
+        }
+        for (const auto& block : function.blocks) for (const auto& phi : block.instructions) {
+            if (!is_phi(phi)) continue;
+            const auto join = phi.defs.front();
+            const auto& feed = feeds[join.id];
+            const auto target = feed.target;
+            const auto& value = problem.values[join.id];
+            if (!target || feed.depth <= feed.others || feed.uses != value.uses || without(join.id) || *target == join.id ||
+                joins[join.id] || !value.calls.empty() ||
+                function.virtual_registers[*target] != join.mode ||
+                function.virtual_register_classes[*target] != function.virtual_register_classes[join.id] ||
+                std::ranges::find(value.neighbors, *target) != value.neighbors.end()) continue;
+            const auto unchanged = std::ranges::count_if(phi.uses, [&](Register use) {
+                return virtual_reg(use) && root(use.id) == *target;
+            });
+            if (static_cast<std::size_t>(unchanged) <= phi.uses.size() / 2) continue;
+            joins[join.id] = target;
+            changed = true;
+        }
+    }
+    return joins;
+}
+
+// Such a join needs no register either.
+static void withdraw_joins(machine::Function& function, const AllocationProblem& problem, const InstructionPredicate& is_phi) {
+    const auto joins = forwarding_joins(function, problem, is_phi);
+    for (std::uint32_t id = 0; id < joins.size(); ++id) if (joins[id]) function.virtual_register_assignments[id].reset();
+}
+
+static std::size_t color_values(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem,
+    DegreeTrials* trials) {
+    auto& colors = function.virtual_register_assignments;
+    const auto initial = colors;
+    const auto uncolored = [&](std::uint32_t id) { return problem.values[id].active && !colors[id]; };
+    const auto count = static_cast<std::uint32_t>(problem.values.size());
+    auto remaining = color_trials(function, file, own, policy, problem, trials);
+    if (!remaining || !policy.is_phi || function.calls_returns_twice) return remaining;
+    // The others are colored again without the joins that need no register.
+    std::optional<AllocationProblem> rest;
+    for (unsigned round = 0; round < 4; ++round) {
+        const auto joins = forwarding_joins(function, problem, policy.is_phi);
+        if (std::ranges::none_of(joins, [](const auto& join) { return join.has_value(); })) break;
+        if (!rest) rest = problem;
+        for (std::uint32_t id = 0; id < count; ++id)
+            if (joins[id]) rest->values[id].active = rest->values[*joins[id]].active = false;
+        colors = initial;
+        (void)color_trials(function, file, own, policy, *rest, nullptr);
+    }
+    withdraw_joins(function, problem, policy.is_phi);
+    remaining = 0;
+    for (std::uint32_t id = 0; id < count; ++id) remaining += uncolored(id);
+    return remaining;
+}
+
+std::size_t color_registers(machine::Function& function, const RegisterFile& file,
+    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
+    return color_values(function, file, own, policy, problem, nullptr);
+}
+
 void settle_home_register_effects(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, AllocationProblem& problem,
     std::optional<std::uint16_t> withdrawal_bank) {
@@ -1354,7 +1539,7 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
     for (unsigned round = 0; round < 4; ++round) {
         if (!scan(problem, false)) return;
         std::ranges::fill(assignments, std::nullopt);
-        (void)color_trials(function, file, own, policy, problem, &trials);
+        (void)color_values(function, file, own, policy, problem, &trials);
     }
     if (!scan(problem, true)) return;
 
@@ -1380,11 +1565,12 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
         const auto previous = assignments;
         for (std::size_t id = 0; id < assignments.size(); ++id)
             if (retry.values[id].active) assignments[id].reset();
-        (void)color_trials(function, file, own, policy, retry, &trials);
+        (void)color_values(function, file, own, policy, retry, &trials);
         if (bank) for (std::size_t id = 0; id < assignments.size(); ++id)
             if (!retry.values[id].active) assignments[id] = previous[id];
     } while (scan(retry, true) && --colorings);
     while (!colorings && scan(retry, true)) {}
+    withdraw_joins(function, problem, policy.is_phi);
     if (bank) for (std::size_t id = 0; id < assignments.size(); ++id)
         problem.values[id].forbidden = std::move(bank->values[id].forbidden);
 }
@@ -1407,6 +1593,18 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
                          function.virtual_registers[right].bits;
               });
     std::vector<std::optional<std::uint32_t>> spill_colors(function.virtual_registers.size());
+    std::vector<bool> spilled(function.virtual_registers.size());
+    for (const auto id : spill_order) spilled[id] = true;
+    HomeCopies traffic;
+    for (std::size_t edge = 0; edge < problem.copies.size(); ++edge) for (const auto& move : problem.copies[edge])
+        if (move.source.value && move.target.value && move.bits && *move.source.value != *move.target.value &&
+            spilled[*move.source.value] && spilled[*move.target.value])
+            traffic[std::minmax(*move.source.value, *move.target.value)] +=
+                weight_edge_copies ? problem.copy_edges[edge].weight : 1;
+    Interference interfere(problem);
+    const HomeGroups groups(spilled.size(), traffic, [&](std::uint32_t a, std::uint32_t b) {
+        return function.virtual_register_classes[a] != function.virtual_register_classes[b] || interfere(a, b);
+    });
     // A parallel PHI copy between two homes needs both a load and a store.
     // The benefit of a home: the traffic, or for size the number, of the
     // copies that already have their other side in it.
@@ -1429,8 +1627,10 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
         return matches;
     };
     for (const auto id : spill_order) {
+        if (spill_colors[id]) continue;
+        const auto group = groups[id];
         std::unordered_set<std::uint32_t> occupied;
-        for (const auto neighbor : problem.values[id].neighbors) {
+        for (const auto member : group) for (const auto neighbor : problem.values[member].neighbors) {
             if (spill_colors[neighbor]) {
                 occupied.insert(*spill_colors[neighbor]);
             }
@@ -1443,7 +1643,7 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
             color = home;
             best = benefit.first;
         }
-        spill_colors[id] = color;
+        for (const auto member : group) spill_colors[member] = color;
     }
     // Move to another same-width home when the interference graph permits it
     // and this removes more than it introduces.
@@ -1462,14 +1662,6 @@ std::vector<std::optional<std::uint32_t>> color_spill_homes(
         }
     }
     return spill_colors;
-}
-
-// Flow estimation indexes by block ID. During lowering the allocator
-// can see a block list with gaps or with IDs out of order.
-static bool indexed_blocks(const machine::Function& function) {
-    for (std::size_t b = 0; b < function.blocks.size(); ++b)
-        if (function.blocks[b].id.value != b) return false;
-    return true;
 }
 
 // A join may forward the previous iteration's value on most edges and
@@ -1965,11 +2157,6 @@ static void split_dispatch_path(machine::Function& function, const RegisterFile&
     }
     if (cost < benefit * frequency[function.entry.value])
         function.virtual_register_assignments = std::move(trial);
-}
-
-std::size_t color_registers(machine::Function& function, const RegisterFile& file,
-    const CallPreservation& own, const AllocationPolicy& policy, const AllocationProblem& problem) {
-    return color_trials(function, file, own, policy, problem, nullptr);
 }
 
 static std::size_t color_trials(machine::Function& function, const RegisterFile& file,
@@ -2781,13 +2968,19 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
     const auto count = static_cast<std::uint32_t>(problem.values.size());
     auto& homes = function.virtual_register_homes;
     homes.assign(function.virtual_registers.size(), std::nullopt);
-    std::vector<std::pair<std::uint64_t, std::uint32_t>> pending;
+    std::vector<std::uint64_t> frame(count);
+    std::vector<bool> eligible(count);
     for (std::uint32_t id = 0; id < count; ++id) {
-        const auto& value = problem.values[id];
-        if (!value.active || function.virtual_register_assignments[id]) continue;
-        if (const auto frame = policy.frame_cost(id)) pending.emplace_back(*frame, id);
+        if (!problem.values[id].active || function.virtual_register_assignments[id]) continue;
+        if (const auto cost = policy.frame_cost(id)) frame[id] = *cost, eligible[id] = true;
     }
-    std::stable_sort(pending.begin(), pending.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    // Values that PHI edges connect share a home where they can, or else
+    // each looks for its own.
+    Interference interfere(problem);
+    const HomeGroups joined(count, phi_copies(function, function, policy.is_phi, virtual_identity), [&](std::uint32_t a, std::uint32_t b) {
+        return !eligible[a] || !eligible[b] || function.virtual_registers[a] != function.virtual_registers[b] ||
+            function.virtual_register_classes[a] != function.virtual_register_classes[b] || interfere(a, b);
+    });
     // The register a neighbor holds as its color or its home.
     const auto held = [&](std::uint32_t other) -> std::optional<RegisterCandidate> {
         if (const auto color = function.virtual_register_assignments[other]) {
@@ -2798,49 +2991,70 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
         return std::nullopt;
     };
     std::size_t taken = 0;
-    for (const auto& [frame, id] : pending) {
-        const auto& value = problem.values[id];
-        const auto bits = function.virtual_registers[id].bits;
-        const auto cls = file.class_for(function.virtual_register_classes[id], bits);
-        if (!cls) continue;
+    const auto find_home = [&](std::span<const std::uint32_t> group) {
+        const auto bits = function.virtual_registers[group.front()].bits;
+        const auto cls = file.class_for(function.virtual_register_classes[group.front()], bits);
+        if (!cls) return false;
+        std::uint64_t in_frame = 0;
+        for (const auto id : group) in_frame += frame[id];
         std::optional<std::pair<RegisterCandidate, std::uint64_t>> best;
         for (const auto& transfer : file.transfers) {
             if (transfer.from != *cls || bits > transfer.bits || transfer.to >= file.classes.size()) continue;
             for (const auto candidate : file.classes[transfer.to].order) {
-                if (candidate.count != 1 || !file.available(candidate) ||
-                    file.intersects(value.forbidden, candidate) ||
-                    std::any_of(value.neighbors.begin(), value.neighbors.end(), [&](auto other) {
-                        const auto holds = held(other);
-                        return holds && file.overlaps(*holds, candidate);
-                    })) {
-                    continue;
+                if (candidate.count != 1 || !file.available(candidate) || std::ranges::any_of(group, [&](auto id) {
+                        const auto& value = problem.values[id];
+                        return file.intersects(value.forbidden, candidate) || std::ranges::any_of(value.neighbors, [&](auto other) {
+                            const auto holds = held(other);
+                            return holds && file.overlaps(*holds, candidate);
+                        });
+                    })) continue;
+                std::optional<std::uint64_t> cost = 0;
+                for (const auto id : group) {
+                    const auto part = policy.register_cost(id, candidate, transfer);
+                    if (!part) cost.reset();
+                    if (!cost) break;
+                    *cost += *part;
                 }
-                const auto cost = policy.register_cost(id, candidate, transfer);
-                if (cost && *cost < frame && (!best || *cost < best->second)) best.emplace(candidate, *cost);
+                if (cost && *cost < in_frame && (!best || *cost < best->second)) best.emplace(candidate, *cost);
             }
         }
-        if (!best) continue;
-        homes[id] = machine::PhysicalRegisterId{best->first.first};
-        if (policy.taken) policy.taken(id, best->first);
-        ++taken;
+        if (!best) return false;
+        for (const auto id : group) {
+            homes[id] = machine::PhysicalRegisterId{best->first.first};
+            if (policy.taken) policy.taken(id, best->first);
+            ++taken;
+        }
+        return true;
+    };
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> groups, single;
+    for (std::uint32_t id = 0; id < count; ++id) if (eligible[id] && joined.leads(id)) {
+        std::uint64_t cost = 0;
+        for (const auto member : joined[id]) cost += frame[member];
+        groups.emplace_back(cost, id);
     }
+    const auto dearest = [](auto& list) { std::ranges::stable_sort(list, std::greater{}, [](const auto& entry) { return entry.first; }); };
+    dearest(groups);
+    for (const auto& [cost, id] : groups)
+        if (!find_home(joined[id]) && joined[id].size() > 1) for (const auto member : joined[id]) single.emplace_back(frame[member], member);
+    dearest(single);
+    for (const auto& [cost, id] : single) find_home({&id, 1});
     return taken;
 }
 
 void color_home_slots(machine::Function& function, const machine::Function& memory,
     const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value,
-    const LivenessIdentity& home, std::span<const std::optional<machine::StackSlotId>> preferred) {
+    const LivenessIdentity& home) {
     for (auto& slot : function.stack_slots) {
         if (slot.kind == machine::StackSlotKind::Spill) slot.frame_color.reset();
     }
     if (function.calls_returns_twice) return;
     const LivenessIdentity slot_of = home ? home : virtual_identity;
     const auto live = compute_liveness(memory, used.size(), slot_of, is_phi);
-    // Colors are assigned in slot order. Only the later slot can see
-    // the earlier one's color, and blocking it twice has the same effect.
     std::vector<std::vector<std::uint32_t>> neighbors(used.size());
     const auto conflict = [&](std::size_t a, std::size_t b) {
-        if (a != b) neighbors[std::max(a, b)].push_back(static_cast<std::uint32_t>(std::min(a, b)));
+        if (a == b) return;
+        neighbors[a].push_back(static_cast<std::uint32_t>(b));
+        neighbors[b].push_back(static_cast<std::uint32_t>(a));
     };
     const auto together = [&](const std::vector<std::size_t>& ids) {
         for (std::size_t i = 0; i < ids.size(); ++i)
@@ -2889,28 +3103,36 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
                 together(operands);
             });
     }
+    // Few rows are asked for a member, those of the values that PHIs copy.
+    std::vector<bool> sorted(used.size());
+    const auto conflicts = [&](std::uint32_t a, std::uint32_t b) {
+        if (!sorted[a]) std::ranges::sort(neighbors[a]);
+        sorted[a] = true;
+        return std::ranges::binary_search(neighbors[a], b);
+    };
+    const auto shares = [&](const machine::StackSlot& slot) {
+        return slot.kind == machine::StackSlotKind::Spill && slot.name != "$phi.cycle" && !slot.elided && used[slot.id.value];
+    };
+    const HomeGroups groups(used.size(), phi_copies(function, memory, is_phi, slot_of), [&](std::uint32_t a, std::uint32_t b) {
+        const auto &x = function.stack_slots[a], &y = function.stack_slots[b];
+        return !shares(x) || !shares(y) || x.size != y.size || x.alignment != y.alignment || conflicts(a, b);
+    });
     std::vector<std::size_t> colors, blocked(used.size());
     // Locals keep their colors; homes take colors above them.
     const auto base = machine::next_frame_color(function);
-    for (auto& slot : function.stack_slots) {
-        if (slot.kind != machine::StackSlotKind::Spill || slot.name == "$phi.cycle") continue;
-        if (slot.elided || !used[slot.id.value]) continue;
-        for (auto other : neighbors[slot.id.value]) {
+    for (std::uint32_t id = 0; id < used.size(); ++id) {
+        const auto& slot = function.stack_slots[id];
+        if (!groups.leads(id) || !shares(slot)) continue;
+        for (const auto member : groups[id]) for (const auto other : neighbors[member]) {
             if (auto color = function.stack_slots[other].frame_color; color && *color >= base)
                 blocked[*color - base] = slot.id.value + 1U;
         }
-        const auto available = [&](std::size_t color) {
-            const auto& first = function.stack_slots[colors[color]];
-            return slot.size == first.size && slot.alignment == first.alignment && blocked[color] != slot.id.value + 1U;
-        };
         std::size_t color = 0;
-        if (slot.id.value < preferred.size() && preferred[slot.id.value]) {
-            const auto other = function.stack_slots[preferred[slot.id.value]->value].frame_color;
-            if (other && *other >= base && available(*other - base)) color = *other - base;
-        }
-        while (color < colors.size() && !available(color)) ++color;
+        while (color < colors.size() && (blocked[color] == slot.id.value + 1U ||
+                slot.size != function.stack_slots[colors[color]].size ||
+                slot.alignment != function.stack_slots[colors[color]].alignment)) ++color;
         if (color == colors.size()) colors.push_back(slot.id.value);
-        slot.frame_color = static_cast<std::uint32_t>(base + color);
+        for (const auto member : groups[id]) function.stack_slots[member].frame_color = static_cast<std::uint32_t>(base + color);
     }
 }
 
@@ -3183,8 +3405,6 @@ private:
         return true;
     }
 
-    void forward_spilled_phis(const AllocationProblem&, std::vector<bool>&);
-    std::vector<std::optional<machine::StackSlotId>> preferred_homes_;
     void rewrite_spills(const std::vector<bool>& newly_spilled);
     enum class ReloadScope { Block, Paths, Parts };
     void keep_region_reloads(ReloadScope, const AllocationProblem&);
@@ -3207,34 +3427,6 @@ private:
     // of its own, so that a debugger finds them to the end.
     std::vector<std::uint32_t> arguments_;
 };
-
-// Suppose H = phi(initial, J) spills and J = phi(H, H, ..., update)
-// only feeds H. In a register J loads H on every unchanged arm and
-// stores it back on the latch. Give J a home before scratch selection.
-// When the slots can share storage, only the updating arms write it.
-void Allocator::forward_spilled_phis(const AllocationProblem& problem, std::vector<bool>& newly_spilled) {
-    std::vector<std::optional<Register>> targets(problem.values.size());
-    for (const auto& block : function_.blocks) for (const auto& phi : block.instructions) {
-        if (!is_phi(phi) || !newly_spilled[phi.defs.front().id]) continue;
-        for (auto use : phi.uses)
-            if (virtual_reg(use) && !spilled_[use.id] && problem.values[use.id].uses == 1)
-                targets[use.id] = phi.defs.front();
-    }
-    for (const auto& block : function_.blocks) for (const auto& phi : block.instructions) {
-        if (!is_phi(phi)) continue;
-        const auto join = phi.defs.front();
-        const auto target = targets[join.id];
-        if (!target || unspillable_[join.id] || join.mode != target->mode ||
-            !problem.values[join.id].calls.empty()) continue;
-        const auto unchanged = std::ranges::count(phi.uses, *target);
-        if (static_cast<std::size_t>(unchanged) <= phi.uses.size() / 2) continue;
-        spilled_[join.id] = newly_spilled[join.id] = true;
-        const auto first = home(*target);
-        const auto second = home(join);
-        preferred_homes_.resize(function_.stack_slots.size());
-        preferred_homes_[second.value] = first;
-    }
-}
 
 void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
     // A copy may take only the low bits of a value. Its home holds all of
@@ -4604,7 +4796,7 @@ void Allocator::color_homes() {
     for (auto& slot : function_.stack_slots) {
         if (slot.kind == machine::StackSlotKind::Spill && slot.name != "$phi.cycle") slot.elided = !used[slot.id.value];
     }
-    color_home_slots(function_, memory, used, policy_.is_phi, false, {}, preferred_homes_);
+    color_home_slots(function_, memory, used, policy_.is_phi);
     for (const auto id : arguments_)
         if (id < homes_.size() && homes_[id]) function_.stack_slots[homes_[id]->value].frame_color.reset();
 }
@@ -4865,8 +5057,6 @@ AllocationResult Allocator::run() {
             progress = true;
         }
         if (!progress) break;
-        if (policy_.forward_spilled_phis && !function_.calls_returns_twice)
-            forward_spilled_phis(problem, newly_spilled);
         rewrite_spills(newly_spilled);
     }
     diagnostics_.error(function_.location, "register allocation did not converge");
