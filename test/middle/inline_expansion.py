@@ -98,6 +98,29 @@ assert dispatch()["taken"] == 100
 assert dispatch("-finline-limit=48")["expansion"] > 0
 
 
+# A loop with a separate jump after each handler dispatches to the same
+# table. Price the calls together before any splice changes their costs.
+source.write_text("""
+static inline u32 mix(u32 x) { return (x + 1u32) * 5u32 ^ (x >> 2u32); }
+global u32 dispatch(u32 *ops, u32 x) {
+    static const label routes[4] = {dispatch::a, dispatch::b, dispatch::c, dispatch::end};
+    goto routes[*ops++];
+a:  x += mix(x); goto routes[*ops++];
+b:  x ^= mix(x); goto routes[*ops++];
+c:  x -= mix(x); goto routes[*ops++];
+end: return x;
+}
+""")
+result = subprocess.run(
+    [cc, *abi, "-O2", "-finline-unit-growth=0", "-fcheck-machine-writes", "--print-inlining",
+     "-S", source, "-o", source.with_suffix(".s")],
+    check=True, capture_output=True, text=True,
+)
+benefits = [int(line.split("\t")[5]) for line in result.stderr.splitlines()
+            if line.startswith("inline-call\tdispatch\t")]
+assert len(benefits) == 3 and min(benefits) == max(benefits) > 0, benefits
+
+
 if wide:
     # A private call that more than doubles a guard would be charged
     # to every caller. Price the guard before expanding its slow arm.

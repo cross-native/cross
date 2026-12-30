@@ -1375,6 +1375,24 @@ std::vector<bool> rare_blocks(const ManagedFunction& function, const hir::Module
     return rare;
 }
 
+// Repeated computed gotos to the same handlers are one dispatch for
+// estimating flow. Otherwise reverse postorder gives earlier handlers
+// credit for visits from their peers and ignores the edges going back.
+// MIR lists the targets of a computed goto in function label order.
+static const std::vector<BlockId>* repeated_dispatch(const ManagedFunction& function) {
+    if (function.labels.empty()) return nullptr;
+    const std::vector<BlockId>* targets = nullptr;
+    bool repeated = false;
+    for (const auto& block : function.blocks) {
+        const auto& term = block.terminator;
+        if (term.kind != TerminatorKind::IndirectBranch || term.successors.empty()) continue;
+        if (term.successors.size() == 1 || (targets && *targets != term.successors)) return nullptr;
+        repeated = targets != nullptr;
+        targets = &term.successors;
+    }
+    return repeated ? targets : nullptr;
+}
+
 std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
                                              const ManagedFunction& function,
                                              const hir::Module& hir_module,
@@ -1389,21 +1407,52 @@ std::vector<std::uint64_t> block_frequencies(const ManagedModule& module,
     const auto count = function.blocks.size();
     if (function.entry.value >= count) return std::vector<std::uint64_t>(count, 1);
     const auto predictions = predict_branches(function, hir_module);
+    // Give the dispatch a common loop header in the frequency graph
+    // alone. Only predecessors of the handlers need replacement.
+    const auto* targets = repeated_dispatch(function);
+    std::vector<BlockId> to_header, dispatches;
+    std::vector<std::vector<BlockId>> incoming;
+    if (targets) {
+        const BlockId header{static_cast<std::uint32_t>(count)};
+        to_header.push_back(header);
+        incoming.resize(count);
+        for (const auto& block : function.blocks)
+            if (block.terminator.kind == TerminatorKind::IndirectBranch &&
+                !block.terminator.successors.empty())
+                dispatches.push_back(block.id);
+        for (const auto target : *targets) {
+            auto& edges = incoming[target.value];
+            for (const auto pred : function.blocks[target.value].predecessors)
+                if (function.blocks[pred.value].terminator.kind != TerminatorKind::IndirectBranch)
+                    edges.push_back(pred);
+            edges.push_back(header);
+        }
+    }
     const auto successors = [&](std::uint32_t block) -> const auto& {
-        return function.blocks[block].terminator.successors;
+        if (block == count) return *targets;
+        const auto& term = function.blocks[block].terminator;
+        if (targets && term.kind == TerminatorKind::IndirectBranch && !term.successors.empty())
+            return to_header;
+        return term.successors;
     };
     const auto predecessors = [&](std::uint32_t block) -> const auto& {
+        if (block == count) return dispatches;
+        if (targets && !incoming[block].empty()) return incoming[block];
         return function.blocks[block].predecessors;
     };
-    const Dominance dominance(count, function.entry.value, successors, predecessors);
-    const auto loops = natural_loops(count, successors, predecessors, dominance);
+    const auto nodes = count + (targets != nullptr);
+    const Dominance dominance(nodes, function.entry.value, successors, predecessors);
+    const auto loops = natural_loops(nodes, successors, predecessors, dominance);
     auto result = static_block_frequencies(
-        count, function.entry.value, successors, predecessors, dominance, loops,
+        nodes, function.entry.value, successors, predecessors, dominance, loops,
         [&](std::uint32_t from, std::uint32_t to) {
-            if (const auto& prediction = predictions[from])
-                return prediction->truth == to ? prediction->taken : branch_certain - prediction->taken;
+            if (from < count && predictions[from]) {
+                const auto& prediction = *predictions[from];
+                return prediction.truth == to ? prediction.taken : branch_certain - prediction.taken;
+            }
             return branch_certain / std::max<std::size_t>(1, successors(from).size());
         });
+    result.resize(count);
     for (auto& frequency : result)
         frequency = std::max<std::uint64_t>(1, apply_branch_probability(entry, frequency));
     return result;
