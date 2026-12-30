@@ -1316,6 +1316,84 @@ bool share_range_flags(machine::Function& fn, RangeSelect strategy) {
     return changed;
 }
 
+// Wide lowering and explicit tests both produce CSET followed by
+// arithmetic on the next word. Only bypass the boolean while its flags
+// still reach that arithmetic. Keep the CSET for any other readers.
+bool fold_carry_inputs(machine::Function& fn) {
+    std::optional<native::MachineLiveness> live;
+    bool changed = false;
+    for (auto& block : fn.blocks) {
+        auto& code = block.instructions;
+        const auto dead_after = [&](std::size_t i) {
+            for (++i; i < code.size(); ++i) {
+                if (std::ranges::find(code[i].uses, flags_register()) != code[i].uses.end()) return false;
+                if (writes_flags(code[i])) return true;
+            }
+            if (!live) live = native::unit_liveness(fn, zero_register + 1,
+                [](const Instruction& insn) { return insn.opcode == Opcode::Phi; });
+            return !live->blocks[live->index(block.id)].out.contains(flags);
+        };
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            const auto& set = code[i];
+            if (set.opcode != Opcode::Cset || set.patch || set.defs.size() != 1 ||
+                !virtual_register(set.defs[0])) continue;
+            const auto bit = set.defs[0];
+            const auto holds = condition_at(set, 0);
+            for (auto j = i + 1; j < code.size() && j <= i + 5; ++j) {
+                auto& op = code[j];
+                if (writes_flags(op) || op.kind != machine::InstructionKind::Target || op.patch) break;
+                const bool add = op.opcode == Opcode::Add;
+                if ((!add && op.opcode != Opcode::Sub) || op.uses.size() != 2 ||
+                    op.operands.size() != 2 || op.defs.size() != 1) continue;
+                const auto width = op.defs[0].mode.bits;
+                if (width != 32 && width != 64) continue;
+                const auto matches = [&](Register r) { return virtual_register(r) && r.id == bit.id; };
+                const auto other = matches(op.uses[1]) ? 0U : 1U;
+                if (other && (!add || !matches(op.uses[0]))) continue;
+                const auto base = op.uses[other];
+                if (!virtual_register(base) || base.mode.bits != width) continue;
+                // A separate addition or subtraction of the upper
+                // words can be done by the same instruction as the carry.
+                const Instruction* upper = nullptr;
+                for (auto k = j; k && j - k < 6;) {
+                    const auto& candidate = code[--k];
+                    if (candidate.defs.size() != 1 || candidate.defs[0] != base) continue;
+                    // ADC/SBC take plain registers. An ADD/SUB with
+                    // a shifted or extended operand stays separate.
+                    if (!candidate.patch &&
+                        ((candidate.opcode == op.opcode && candidate.operands.size() == 2) ||
+                         (!add && candidate.opcode == Opcode::Neg && candidate.operands.size() == 1)))
+                        upper = &candidate;
+                    break;
+                }
+                if (add && (!upper || holds != Condition::Hs || !dead_after(j))) {
+                    op.opcode = machine_opcode(Opcode::Cinc);
+                    op.operands = {machine::RegisterOperand{base}, set.operands.front()};
+                    op.uses = {base, flags_register()};
+                } else {
+                    if (!add && (holds != Condition::Lo || !dead_after(j))) continue;
+                    const auto zero = machine::RegisterOperand{gpr(zero_register, width)};
+                    op.opcode = machine_opcode(add ? Opcode::Adcs : Opcode::Sbcs);
+                    if (upper) {
+                        op.uses = upper->uses;
+                        if (upper->opcode == Opcode::Neg) op.operands = {zero, upper->operands.front()};
+                        else op.operands = upper->operands;
+                    } else {
+                        op.uses = {base};
+                        op.operands = {machine::RegisterOperand{base}, zero};
+                    }
+                    op.uses.push_back(flags_register());
+                    op.defs.push_back(flags_register());
+                }
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed) (void)eliminate_dead_definitions(fn);
+    return changed;
+}
+
 // ADDS, SUBS, ANDS, and BICS expose the result's N and Z. A signed
 // comparison of the wrapped result with zero reads its sign, irrespective
 // of V. A result that nothing else reads needs no register.
@@ -1340,6 +1418,22 @@ bool fold_arithmetic_flags(machine::Function& fn) {
                         insn.kind != machine::InstructionKind::Target) break;
                     --producer;
                 }
+            } else if (cmp.opcode == Opcode::Cmp && cmp.uses.size() == 2 &&
+                       virtual_register(cmp.uses[0]) && virtual_register(cmp.uses[1])) {
+                // A store of the low word or arithmetic on the high
+                // inputs may precede the explicit carry comparison.
+                for (auto k = at; k && at - k < 6;) {
+                    const auto& candidate = code[--k];
+                    if (candidate.kind != machine::InstructionKind::Target || candidate.patch ||
+                        writes_flags(candidate) ||
+                        std::ranges::find(candidate.uses, flags_register()) != candidate.uses.end()) break;
+                    if ((candidate.opcode == Opcode::Add && candidate.defs.size() == 1 &&
+                         candidate.defs[0] == cmp.uses[0]) ||
+                        (candidate.opcode == Opcode::Sub && candidate.uses == cmp.uses)) {
+                        producer = k;
+                        break;
+                    }
+                }
             }
             auto& op = code[producer];
             Opcode sets;
@@ -1361,9 +1455,15 @@ bool fold_arithmetic_flags(machine::Function& fn) {
                 op.operands.size() == 2 && cmp.operands.size() == 2 && cmp.uses.size() == 2 &&
                 cmp.uses == op.uses && cmp.uses[0].mode.bits == width;
             if (!identical) {
-                if (cmp.opcode != Opcode::CmpImmediate || cmp.operands.size() != 2 || cmp.uses.size() != 1 ||
-                    cmp.uses[0] != op.defs[0] ||
-                    std::get<machine::ImmediateOperand>(cmp.operands[1]).value != 0) continue;
+                // sum < either addend means ADDS set C. CMP would
+                // express the same unsigned relation with C clear.
+                const bool carry = sets == Opcode::Adds && cmp.opcode == Opcode::Cmp &&
+                    op.operands.size() == 2 && cmp.operands.size() == 2 && cmp.uses.size() == 2 &&
+                    cmp.uses[0] == op.defs[0] && cmp.uses[1].mode.bits == width &&
+                    std::ranges::find(op.uses, cmp.uses[1]) != op.uses.end();
+                if (!carry && (cmp.opcode != Opcode::CmpImmediate || cmp.operands.size() != 2 ||
+                    cmp.uses.size() != 1 || cmp.uses[0] != op.defs[0] ||
+                    std::get<machine::ImmediateOperand>(cmp.operands[1]).value != 0)) continue;
                 std::vector<std::pair<std::size_t, Condition>> readers;
                 bool safe = false;
                 for (auto j = at + 1; j < code.size(); ++j) {
@@ -1371,13 +1471,18 @@ bool fold_arithmetic_flags(machine::Function& fn) {
                         const auto c = condition_operand(code[j]);
                         if (!c) break;
                         auto condition = condition_at(code[j], *c);
-                        if (condition == Condition::Lt) condition = Condition::Mi;
-                        if (condition == Condition::Ge) condition = Condition::Pl;
-                        // Logical operations clear V as the comparison does.
-                        const bool ordered = (condition == Condition::Gt || condition == Condition::Le) &&
-                            (sets == Opcode::Ands || sets == Opcode::AndsImmediate || sets == Opcode::Bics);
-                        if (condition != Condition::Eq && condition != Condition::Ne &&
-                            condition != Condition::Mi && condition != Condition::Pl && !ordered) break;
+                        if (carry) {
+                            if (condition != Condition::Lo && condition != Condition::Hs) break;
+                            condition = invert(condition);
+                        } else {
+                            if (condition == Condition::Lt) condition = Condition::Mi;
+                            if (condition == Condition::Ge) condition = Condition::Pl;
+                            // Logical operations clear V as the comparison does.
+                            const bool ordered = (condition == Condition::Gt || condition == Condition::Le) &&
+                                (sets == Opcode::Ands || sets == Opcode::AndsImmediate || sets == Opcode::Bics);
+                            if (condition != Condition::Eq && condition != Condition::Ne &&
+                                condition != Condition::Mi && condition != Condition::Pl && !ordered) break;
+                        }
                         readers.emplace_back(j, condition);
                     }
                     if (writes_flags(code[j])) { safe = true; break; }
@@ -2875,6 +2980,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
             options.schedule_insns && options.schedule_insns2 ? range_select(subtarget) : RangeSelect::Separate;
         const bool shared = options.machine_combine && share_range_flags(target, strategy);
         const bool flags_folded = options.machine_combine && fold_arithmetic_flags(target);
+        const bool carries = options.machine_combine && fold_carry_inputs(target);
         const auto strict = resolved_bool(options, "m.strict-align");
         const bool packed = options.tree_slp_vectorize && options.machine_combine &&
             (options.optimize_for == OptimizationGoal::Speed || (size_goal && !strict)) &&
@@ -2885,7 +2991,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
             (void)eliminate_dead_definitions(target);
             return true;
         }
-        return dead || shared || flags_folded || negations || products || fields;
+        return dead || shared || flags_folded || carries || negations || products || fields;
     });
     // After dead values leave the ladder's blocks holding only their tests.
     passes.add(pass_infos[6], [&](machine::Function& target) {

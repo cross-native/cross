@@ -199,6 +199,8 @@ def main():
     variants = [(name, flags) for name in cases]
     variants.append(("middle/carry_linear.x", [*flags, "-fno-eval-calls"]))
     variants.append(("middle/wide_products.x", [*flags, "-fno-eval-calls"]))
+    variants.append(("middle/word_carries.x", [*flags, "-fno-eval-calls"]))
+    variants.append(("middle/word_halves.x", [*flags, "-fno-eval-calls"]))
     variants.append(("middle/wide_shifts.x", [*flags, "-fno-eval-calls"]))
     if args.arch in ("arm", "powerpc"):
         variants.append(("backend/native/word_copies.x", flags))

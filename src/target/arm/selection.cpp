@@ -4,6 +4,7 @@
 #include "target/operand_encoders.hpp"
 #include "middle/mir_permutation.hpp"
 #include "backend/native/symbols.hpp"
+#include "middle/mir_carry.hpp"
 #include "backend/native/tls.hpp"
 
 #include <algorithm>
@@ -80,6 +81,10 @@ private:
         arm_products = encoding.interwork_product(subtarget_) && !entity.naked &&
             !register_reserved(subtarget_.target(), options_, subtarget_.abi_info(), "r12");
         count_uses();
+        if (!entity.naked && options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed)
+            carry_steps_ = mir::recognize_carry_steps(*source_, hir_, subtarget_,
+                [](const Subtarget&, unsigned width, bool) { return width == 32; },
+                [](const auto&, const auto&, const auto&) { return false; });
         if (!vector_parts_.empty() && options_.machine_combine) {
             find_long_products();
             if (accesses_) find_structures();
@@ -1123,6 +1128,30 @@ private:
         const auto bits = compute_floating(Op::Vmov, 32, {x});
         define(sign ? Op::Vsigned : Op::Vunsigned, to, {bits});
     }
+    mir::CarrySelection carry_steps_;
+    bool lower_carry(mir::ValueId id) override {
+        if (carry_steps_.steps.empty()) return false;
+        if (carry_steps_.suppressed.contains(id.value)) return true;
+        const auto found = carry_steps_.steps.find(id.value);
+        if (found == carry_steps_.steps.end()) return false;
+        const auto& step = found->second;
+        const auto status = hard(apsr);
+        if (!step.input_in_flags) {
+            if (step.subtract) {
+                const auto zero = new_register(32);
+                constant(zero, 0);
+                define(Op::Cmp, status, {zero, reg(step.input)});
+            } else {
+                define(Op::Cmp, status, {reg(step.input)}, {1});
+            }
+        }
+        auto& op = define(step.subtract ? Op::Sbcs : Op::Adcs, reg(id), {reg(step.left), reg(step.right)});
+        op.uses.push_back(status);
+        op.defs.push_back(status);
+        if (!step.output_in_flags) boolean(reg(step.output), step.subtract ? Cc : Cs);
+        return true;
+    }
+
     bool lower_pair_arithmetic(const V& item) override {
         using C = mir::CastOperation;
         if (item.kind == mir::ValueKind::Cast &&

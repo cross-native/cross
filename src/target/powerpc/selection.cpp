@@ -5,6 +5,7 @@
 #include "backend/native/literal_pool.hpp"
 #include "backend/native/tls.hpp"
 #include "backend/native/symbols.hpp"
+#include "middle/mir_carry.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_transform.hpp"
@@ -155,6 +156,10 @@ private:
             });
         });
         count_uses();
+        if (!entity.naked && options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed)
+            carry_steps_ = mir::recognize_carry_steps(*source_, hir_, subtarget_,
+                [](const Subtarget&, unsigned width, bool) { return width == 32; },
+                [](const auto&, const auto&, const auto&) { return false; });
         find_fused_comparisons();
         find_byte_swaps();
         if (options_.machine_combine && floating_reassociation(options_) && options_.finite_math_only &&
@@ -168,6 +173,7 @@ private:
         auto remaining = uses_;
         const auto consume = [&](mir::ValueId id) {
             while (--remaining[id.value] == 0) {
+                if (carry_steps_.suppressed.contains(id.value)) break;
                 const auto& item = value(id);
                 if ((item.kind == mir::ValueKind::Intrinsic && item.intrinsic == mir::IntrinsicOperation::Expect) ||
                     (item.kind == mir::ValueKind::Cast && (item.cast == mir::CastOperation::ZeroExtend ||
@@ -1050,6 +1056,35 @@ private:
         if (input) i.uses.push_back(hard(ca));
         i.defs.push_back(hard(ca));
     }
+    mir::CarrySelection carry_steps_;
+    bool lower_carry(mir::ValueId id) override {
+        if (carry_steps_.steps.empty()) return false;
+        if (carry_steps_.suppressed.contains(id.value)) return true;
+        const auto found = carry_steps_.steps.find(id.value);
+        if (found == carry_steps_.steps.end()) return false;
+        const auto& step = found->second;
+        if (!step.input_in_flags) {
+            const auto input = reg(step.input);
+            const auto tmp = new_register(32);
+            if (step.subtract) with_carry(define(Opcode::Subfic, tmp, {input}, {0}), false);
+            else with_carry(define(Opcode::Addic, tmp, {input}, {~std::uint64_t{0}}), false);
+        }
+        const auto x = reg(step.left), y = reg(step.right);
+        if (step.subtract) with_carry(define(Opcode::Subfe, reg(id), {y, x}), true);
+        else with_carry(define(Opcode::Adde, reg(id), {x, y}), true);
+        if (!step.output_in_flags) {
+            const auto tmp = new_register(32);
+            if (step.subtract) {
+                with_carry(define(Opcode::Subfe, tmp, {x, x}), true);
+                define(Opcode::Neg, reg(step.output), {tmp});
+            } else {
+                constant(tmp, 0);
+                with_carry(define(Opcode::Addze, reg(step.output), {tmp}), true);
+            }
+        }
+        return true;
+    }
+
     bool lower_pair_arithmetic(const V& item) override {
         using C = mir::CastOperation;
         if (item.kind == mir::ValueKind::Cast &&

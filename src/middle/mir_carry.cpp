@@ -153,7 +153,7 @@ std::optional<Pair> match(const ManagedFunction& function, const hir::Module& hi
             const auto partial = second[subtract ? 0 : 1];
             const auto half = arithmetic(partial, op, replaced);
             if (!half) continue;
-            const auto [left, right] = *half;
+            auto [left, right] = *half;
             const auto bits = word_width(hir, values[partial.value].type);
             if (!profitable(subtarget, bits, subtract) || word_width(hir, values[left.value].type) != bits ||
                 word_width(hir, values[right.value].type) != bits)
@@ -200,8 +200,16 @@ std::optional<Pair> match(const ManagedFunction& function, const hir::Module& hi
                 else continue;
             }
             if (!result || word_width(hir, values[result->value].type) != bits ||
-                word_width(hir, values[incoming.value].type) != bits ||
-                !one_bit(function, incoming)) continue;
+                word_width(hir, values[incoming.value].type) != bits) continue;
+            if (!one_bit(function, incoming)) {
+                // With one bit and two full words the sum crosses the
+                // modulus at most once, in either order. The two tests can
+                // therefore be joined even when the bit was added first.
+                if (subtract) continue;
+                if (one_bit(function, right)) std::swap(incoming, right);
+                else if (one_bit(function, left)) std::swap(incoming, left);
+                else continue;
+            }
 
             replaced.push_back(partial);
             auto output = carry.id;
@@ -258,8 +266,14 @@ CarrySelection recognize_carry_steps(
     bool (*profitable)(const Subtarget&, unsigned, bool),
     bool (*preserves_flags)(const ManagedFunction&, const hir::Module&, const ManagedValue&)) {
     CarrySelection plan;
-    if (std::ranges::none_of(function.values, [](const auto& value) {
-            return binary(value, Bin::BitOr);
+    // Avoid constructing use lists for ordinary bitwise code. Both
+    // sides of a carry OR must be comparisons or their promoted views.
+    if (std::ranges::none_of(function.values, [&](const auto& value) {
+            return binary(value, Bin::BitOr) && std::ranges::all_of(value.operands, [&](ValueId id) {
+                const auto& input = function.values[id.value];
+                return input.kind == ValueKind::Cast ||
+                       (input.kind == ValueKind::Binary && is_comparison(input.binary));
+            });
         })) return plan;
 
     const UseLists uses(function);
