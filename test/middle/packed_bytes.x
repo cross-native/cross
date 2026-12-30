@@ -15,7 +15,21 @@ typedef u8 Bytes [[vector_size(16)]];
     return input / divisors;
 }
 
+typedef u8 Half [[vector_size(8)]];
+typedef u8 Quarter [[vector_size(4)]];
+
+[[noinline]] global u32 inspect_bytes(Half x, Quarter y) {
+    u32 bits = 0;
+    for (u32 i = 0; i < 8; ++i) bits |= x[i];
+    for (u32 i = 0; i < 4; ++i) bits |= y[i];
+    return bits;
+}
+
 global u32 test_main() {
+    Half x = 0;
+    Quarter y = 0;
+    if (inspect_bytes(x, y)) return 4;
+
     for (u32 start = 0; start != 256; start += 16) {
         Bytes numbers = 0;
         for (u32 lane = 0; lane != 16; ++lane) numbers[lane] = (u8)(start + lane);

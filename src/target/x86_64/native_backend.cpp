@@ -6037,7 +6037,12 @@ private:
                 store_float(output, *reg);
             } else {
                 const auto temp = color(output).value_or(xmm(0));
-                form(bits == 32 ? Op::SimdMovss : Op::SimdMovsd, {slot(input, bits)}, r(temp)).uses.push_back(input);
+                if (is_rematerialized_zero_vector(function_, input)) {
+                    vector_zero(view(temp, 128));
+                } else {
+                    form(bits == 32 ? Op::SimdMovss : Op::SimdMovsd,
+                         {slot(input, bits)}, r(temp)).uses.push_back(input);
+                }
                 store_float(output, temp);
             }
             return;
