@@ -26400,46 +26400,58 @@ LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget
                            PressureJoin* join = nullptr) {
     LoopPressure result;
     const auto used = budget.spills_around_loops() ? values_used_in(function, blocks) : std::unordered_set<std::uint32_t>{};
-    const auto count = [&](const std::unordered_set<std::uint32_t>& live,
-                           std::array<unsigned, 2>& most) {
-        std::array<unsigned, 2> pressure{};
-        for (const auto id : live) {
-            if (budget.spills_around_loops() && !used.contains(id)) continue;
-            if (count_register_units && function.values[id].kind == ValueKind::ConstantInteger) continue;
-            const auto units = budget.weight(ValueId{id});
-            for (unsigned bank = 0; bank < pressure.size(); ++bank)
-                pressure[bank] += count_register_units ? units[bank] : static_cast<unsigned>(units[bank] == 1);
-        }
-        for (unsigned bank = 0; bank < pressure.size(); ++bank) {
-            most[bank] = std::max(most[bank], pressure[bank]);
-        }
+    // Counting all live values after every instruction repeats the
+    // target's type and width queries for each pass through a long live
+    // range. Charge a value only as it enters or leaves the set.
+    using Pressure = std::array<unsigned, 2>;
+    const auto weight = [&](std::uint32_t id) -> Pressure {
+        if (budget.spills_around_loops() && !used.contains(id)) return {};
+        if (count_register_units && function.values[id].kind == ValueKind::ConstantInteger) return {};
+        auto units = budget.weight(ValueId{id});
+        if (!count_register_units) for (auto& n : units) n = n == 1;
+        return units;
     };
     for (const auto block_id : blocks) {
         const auto& block = function.blocks[block_id];
         auto live = liveness.live_out[block_id];
         if (block.terminator.value) live.insert(block.terminator.value->value);
-        std::array<unsigned, 2> peak{};
-        count(live, peak);
+        Pressure current{};
+        const auto add = [&](std::uint32_t id) {
+            const auto units = weight(id);
+            for (unsigned bank = 0; bank < current.size(); ++bank) current[bank] += units[bank];
+        };
+        for (const auto id : live) add(id);
+        const auto read = [&](ValueId id) {
+            if (live.insert(id.value).second) add(id.value);
+        };
+        const auto observe = [&](Pressure& most) {
+            for (unsigned bank = 0; bank < current.size(); ++bank)
+                most[bank] = std::max(most[bank], current[bank]);
+        };
+        auto peak = current;
         for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
             const auto& value = function.values[id->value];
             if (value.kind == ValueKind::Phi) {
-                if (!join) live.insert(id->value);
+                if (!join) read(*id);
                 continue;
             }
             if (join && std::ranges::find(join->moved, *id) != join->moved.end()) {
                 if (*id == join->first) break;
                 continue;
             }
-            live.erase(id->value);
-            if (value.kind == ValueKind::Call) count(live, result.across);
-            for (const auto operand : value.operands) live.insert(operand.value);
-            for (const auto& argument : value.call_arguments) {
-                if (argument.value) live.insert(argument.value->value);
+            if (live.erase(id->value)) {
+                const auto units = weight(id->value);
+                for (unsigned bank = 0; bank < current.size(); ++bank) current[bank] -= units[bank];
             }
-            count(live, peak);
+            if (value.kind == ValueKind::Call) observe(result.across);
+            for (const auto operand : value.operands) read(operand);
+            for (const auto& argument : value.call_arguments) {
+                if (argument.value) read(*argument.value);
+            }
+            observe(peak);
             if (join && *id == join->first) break;
         }
-        if (join) count(live, join->entry);
+        if (join) observe(join->entry);
         for (unsigned bank = 0; bank < peak.size(); ++bank) {
             result.peak[bank] = std::max(result.peak[bank], peak[bank]);
         }
@@ -26536,6 +26548,62 @@ bool tested_in_place(const ManagedFunction& function, const hir::Module& module,
                folded_integer_constant(function, module, test.operands[1]) == UInt128{} &&
                tested_in_place(function, module, subtarget, uses, test.id);
     });
+}
+
+// A field beyond displacement range needs a separate addition. Charge
+// the target's cost of forming the byte offset, including element size.
+std::optional<std::int64_t> expensive_field_offset(
+    const ManagedFunction& function, const ManagedValue& value,
+    const hir::Module& module, const Subtarget& cpu) {
+    if (value.kind != ValueKind::IndexedAddress) return std::nullopt;
+    const auto& index = function.values[value.operands[1].value];
+    const auto& target = cpu.target();
+    const auto bits = module.address_bits;
+    if (index.kind != ValueKind::ConstantInteger || !index.integer ||
+        !target.cost_model.base_displacement || (bits != 32 && bits != 64) ||
+        type_bits(module, index.type) != bits) return std::nullopt;
+    const auto& pointer = module.type(value.type);
+    if (!pointer.pointee) return std::nullopt;
+    const auto stride = storage_size(module, *pointer.pointee, target);
+    const auto bytes = stride * index.integer;
+    const auto offset = bits == 32 ? static_cast<std::int32_t>(bytes)
+                                   : static_cast<std::int64_t>(bytes);
+    if (target.cost_model.base_displacement(stride, offset) ||
+        cpu.integer_constant_materialization_cost({bits, bytes, 0, true}) <= 1)
+        return std::nullopt;
+    return offset;
+}
+
+// A conditional entry has nowhere to keep a shared base. Give the
+// invariant mover a preheader when the loop computes the same expensive
+// address more than once. Collect edges before canonicalizing the latches.
+std::vector<std::pair<BlockId, BlockId>> field_base_entries(
+    const ManagedFunction& function, const hir::Module& module,
+    const Subtarget& cpu, const LoopForest& forest, const DominatorTree& dom) {
+    std::vector<std::pair<BlockId, BlockId>> entries;
+    std::vector<std::optional<BlockId>> definitions;
+    for (const auto& loop : forest.loops()) {
+        if (loop.preheader || dom.root(loop.header)) continue;
+        const auto& preds = function.blocks[loop.header.value].predecessors;
+        const auto outside = [&](BlockId pred) { return !loop.blocks.contains(pred.value); };
+        const auto from = std::ranges::find_if(preds, outside);
+        if (from == preds.end() || std::ranges::count_if(preds, outside) != 1 ||
+            function.blocks[from->value].terminator.kind != TerminatorKind::ConditionalBranch) continue;
+        std::set<std::pair<std::uint32_t, std::int64_t>> bases;
+        const auto repeats = [&](ValueId id) {
+            const auto& value = function.values[id.value];
+            const auto offset = expensive_field_offset(function, value, module, cpu);
+            if (!offset || value.keep_in_loop) return false;
+            const auto base = value.operands.front().value;
+            if (definitions.empty()) definitions = value_definition_blocks(function);
+            if (!definitions[base] || loop.blocks.contains(definitions[base]->value)) return false;
+            return !bases.emplace(base, *offset).second;
+        };
+        if (std::ranges::any_of(loop.blocks, [&](auto b) {
+                return std::ranges::any_of(function.blocks[b].values, repeats);
+            })) entries.emplace_back(*from, loop.header);
+    }
+    return entries;
 }
 
 // Whether computing an invariant again in each pass costs more than
@@ -27117,8 +27185,9 @@ bool move_loop_invariants(ManagedFunction& function,
             } else if (safely_loop_invariant(value, hir_module, subtarget)) {
                 if (!uses) uses.emplace(function);
                 if (tested_in_place(function, hir_module, subtarget, *uses, id)) continue;
-                (costlier_than_reload(value, hir_module, subtarget) ? roots : optional_roots)
-                    .push_back(id);
+                const bool expensive = costlier_than_reload(value, hir_module, subtarget) ||
+                    (guards && expensive_field_offset(function, value, hir_module, subtarget));
+                (expensive ? roots : optional_roots).push_back(id);
             }
         }
         // Loads first, then the other values, then those as cheap to form
@@ -43584,8 +43653,17 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::LoopCanonicalization,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 const auto& cpu = function.processor(subtarget);
-                return canonicalize_loops(function, hir_module, cpu, options.floating_environment,
-                                          analyses.loops(), analyses.dominators())
+                const auto& loops = analyses.loops();
+                const auto& dom = analyses.dominators();
+                std::vector<std::pair<BlockId, BlockId>> entries;
+                if (options.move_loop_invariants && options.optimize_for == OptimizationGoal::Speed &&
+                    cpu.target().cost_model.base_displacement)
+                    entries = field_base_entries(function, hir_module, cpu, loops, dom);
+                const bool changed = canonicalize_loops(
+                    function, hir_module, cpu, options.floating_environment, loops, dom);
+                for (auto [from, to] : entries) insert_edge_block(function, from, to);
+                if (!entries.empty()) refresh_debug_bindings(function);
+                return changed || !entries.empty()
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });

@@ -70,6 +70,31 @@ global struct Entry entries[40];
     return sum;
 }
 
+// The conditional entry skips both large bases. Both recur on either
+// arm, with several accumulators live across a call.
+struct Table { u8 prefix[70000]; u16 values[256]; u32 scores[256]; };
+[[noinline, runtime_only]] global u32 adjust(u32 value) { return value * 3; }
+[[noinline, runtime_only]]
+global u32 distant(struct Table *t, const u8 *codes, u32 count, u32 sum) {
+    u32 a = 0, b = 1, c = 2, d = 3, e = 4, f = 5;
+    if (t->prefix[0]) return count;
+    while (count) {
+        u32 code = codes[--count];
+        if (code & 1) sum += t->values[code] ^ t->scores[code];
+        else t->values[code >> 1] = (u16)(sum + t->scores[code >> 1]);
+        a = a * 3 + code;
+        b = b * 5 + code;
+        c = c * 7 + code;
+        d = d * 9 + code;
+        e = e * 11 + code;
+        f = f * 13 + code;
+        if (code == 255) sum = adjust(sum);
+    }
+    return sum + a + b + c + d + e + f;
+}
+
+static struct Table pages;
+
 global i32 test_main() {
     const u8 codes[] = { 3, 9, 0, 27, 14, 14, 2, 31 };
     for (i32 i = 0; i < 80; i++) {
@@ -115,6 +140,14 @@ global i32 test_main() {
     for (i32 i = 0; i < 80; i++) check[i] = i * i - 7 * i;
     for (u32 i = 0; i < 8; i++) check[codes[i] + 25] += check[codes[i] + 24] + check[codes[i] + 26];
     for (i32 i = 0; i < 80; i++) if (data[i] != check[i]) return 9;
+    const u8 keys[3] = {255, 4, 5};
+    pages.prefix[0] = 1;
+    if (distant(&pages, keys, 3, 2) != 3) return 10;
+    pages.prefix[0] = 0;
+    pages.values[5] = 9;
+    pages.scores[5] = 7;
+    pages.scores[2] = 3;
+    if (distant(&pages, keys, 3, 2) != 23347 || pages.values[2] != 19) return 11;
     return 0;
 }
 

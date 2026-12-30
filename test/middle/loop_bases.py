@@ -13,7 +13,7 @@ target, limits = {
     "x86_64": (["x86_64-linux-gnu"], {"same": 6, "narrow": 6, "table": 6, "back": 6, "spread": 9, "records": 9}),
     "aarch64": (["aarch64-linux-gnu"], {"same": 7, "narrow": 7, "table": 6, "back": 6, "spread": 11, "records": 9}),
     "arm": (["armv7-linux-gnueabihf"], {"same": 7, "narrow": 7, "table": 7, "back": 7, "spread": 11, "records": 9}),
-    "mips": (["mips-elf", "-mprofile=vr4300-o32"], {"table": 9, "back": 9, "spread": 11, "records": 12}),
+    "mips": (["mips-elf", "-mprofile=vr4300-o32"], {"table": 9, "back": 9, "spread": 11, "records": 12, "distant": 38}),
     "powerpc": (["powerpc-linux-gnu"], {"table": 8, "back": 8, "spread": 11, "records": 9}),
 }[arch]
 
