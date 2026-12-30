@@ -13477,6 +13477,15 @@ private:
             std::ranges::any_of(problem.values, [](const auto& v) { return !v.backedges.empty(); })) {
             policy.lending_phi = Opcode::Phi;
             policy.split_reload_regions = true;
+            policy.loop_constants = options_.move_loop_invariants;
+            policy.is_rematerializable = [](const machine::Instruction& i) {
+                return i.opcode == Opcode::Constant || i.opcode == Opcode::GlobalHigh;
+            };
+            policy.recipe_instructions = [this](const machine::Instruction& i) {
+                const auto* value = std::get_if<machine::ImmediateOperand>(&i.operands.front());
+                return value ? subtarget_.integer_constant_materialization_cost(
+                    {i.defs.front().mode.bits, value->value, value->high, value->is_signed}) : 1U;
+            };
             const auto slots = function.stack_slots.size();
             const auto values = function.virtual_registers.size();
             // Include both issue and the wait for a dependent read.

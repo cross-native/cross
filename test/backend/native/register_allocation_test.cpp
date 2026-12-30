@@ -1656,6 +1656,17 @@ bool loop_constant_test() {
         const auto formed = [&](unsigned b) {
             return std::ranges::count_if(f.blocks[b].instructions, [](const auto& i) { return i.opcode.value == 2; });
         };
+        // The same after coloring. The constant may stay in its register.
+        auto colored = f;
+        for (unsigned id = 0; id < 2; ++id)
+            colored.virtual_register_assignments[id] = machine::PhysicalRegisterId{static_cast<std::uint16_t>(id)};
+        const auto problem = native::build_allocation_problem(colored, file, policy);
+        std::swap(f, colored);
+        native::lend_home_registers(f, file, {{0, 0}}, policy, problem, {1, 1, 1});
+        ok &= expect(formed(0) == (lend ? 2 : 1) && formed(1) == !lend &&
+                     native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics),
+                     "a loop forms its constant once after coloring");
+        f = std::move(colored);
         ok &= expect(native::allocate_registers(f, file, {{0, 0}}, policy, diagnostics).valid &&
                      native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics), "allocate a loop with a constant");
         ok &= expect(formed(0) == (lend ? 2 : 1) && formed(1) == !lend, "a loop forms its constant once");
