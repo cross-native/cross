@@ -564,6 +564,8 @@ void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, 
 // An edge into TO no longer runs through FROM. What FROM binds holds at the
 // start of TO if every path came from there (KNOWN), else has no value.
 void join_debug_bindings(ManagedFunction& function, BlockId from, BlockId to, bool known);
+// A bypassed block may still have source assignments.
+void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to);
 // An in-place rewrite can preserve all executable uses without preserving
 // the entire source value. Keep its assignment as an end of availability.
 void discard_debug_values(ManagedFunction& function,

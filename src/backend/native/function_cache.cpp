@@ -111,7 +111,8 @@ public:
             failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
             array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
             parameter_address, parameter_stack_address, parameter_memory, parameter_unused,
-            parameter_fields] = node;
+            parameter_fields, moved_expression] = node;
+        (void)moved_expression; // Only debug information needs the original loop boundary.
         // These markers are only read by the MIR optimizer.
         (void)bound;
         (void)keep_in_loop;

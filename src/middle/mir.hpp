@@ -472,6 +472,9 @@ struct ManagedValue {
     bool parameter_unused{};
     // The record's fields were captured, so it has no whole-record home.
     bool parameter_fields{};
+    // A hoisted or sunk computation no longer marks execution of its
+    // original statement. Keep the position for diagnostics.
+    bool moved_expression{};
 
     // Machine instructions omit inputs fixed to a zero register by the
     // selected form. Each bit names the position in the form.

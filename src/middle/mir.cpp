@@ -14845,8 +14845,11 @@ void eliminate_dead_values(ManagedFunction& function,
         for (const auto& binding : function.debug_bindings)
             if (binding.value || binding.constant) ++assignments[binding.variable.value];
         for (auto& binding : function.debug_bindings) {
+            // A literal assigned in the entry block also has a single
+            // execution. Later reassignments still terminate its range.
             if (!binding.value || live[binding.value->value] ||
-                (assignments[binding.variable.value] != 1 && !vector_body)) continue;
+                (assignments[binding.variable.value] != 1 && !vector_body &&
+                 binding.block != function.entry)) continue;
             const auto& value = function.values[binding.value->value];
             if (value.kind == ValueKind::ConstantInteger &&
                 value.type == function.debug_variables[binding.variable.value].type)
@@ -15657,6 +15660,31 @@ void eliminate_dead_stores(ManagedFunction& function) {
     visit_slot_liveness(function, [&](const ManagedBlock& block, SlotSet& live, bool final) {
         transfer_slot_liveness(function, block, live, contained, final ? &removed : nullptr);
     });
+    // Binding indirect calls can run DSE before scalar promotion. Record
+    // the assignments promotion will never see, or the previous value
+    // (often a parameter) would survive through the eliminated store.
+    if (!removed.empty() && !function.debug_variables.empty()) {
+        std::vector<std::optional<DebugVariableId>> variables(function.slots.size());
+        for (std::uint32_t i = 0; i < function.debug_variables.size(); ++i) {
+            if (const auto slot = function.debug_variables[i].slot)
+                variables[slot->value] = DebugVariableId{i};
+        }
+        for (const auto& block : function.blocks) {
+            for (const auto id : block.values) {
+                const auto& store = function.values[id.value];
+                if (store.kind != ValueKind::Store || !store.slot ||
+                    !removed.contains(id.value)) continue;
+                const auto variable = variables[store.slot->value];
+                if (!variable) continue;
+                const auto source = store.operands.front();
+                const auto& value = function.values[source.value];
+                DebugBinding binding{*variable, {}, block.id, {id}, {}};
+                if (value.type == function.debug_variables[variable->value].type)
+                    binding.value = source;
+                function.debug_bindings.push_back(std::move(binding));
+            }
+        }
+    }
     remove_effectful_values(function, removed);
 }
 
@@ -25344,6 +25372,9 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                 for (unsigned bank = 0; bank < held.size(); ++bank) held[bank] += units[bank];
             }
             const auto append = [&](ManagedValue copy) {
+                // This shared calculation precedes the branch. It no
+                // longer executes either successor's statement.
+                copy.moved_expression = true;
                 copy.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
                 const auto copied = copy.id;
                 function.values.push_back(std::move(copy));
@@ -26389,6 +26420,7 @@ void append_to_preheader(ManagedFunction& function, BlockId block_id,
     for (const auto id : moved) {
         block.values.push_back(id);
         auto& value = function.values[id.value];
+        value.moved_expression = true;
         if (!value.effect_output) continue;
         value.effect_input = effect;
         function.effects[value.effect_output->value].input = effect;
@@ -38741,6 +38773,8 @@ bool rebalance_unsigned_add_recurrences(
             return id;
         };
 
+        const auto& latch = function.blocks[candidate.backedge.value].values;
+        const auto end = latch.size();
         auto layer = std::move(candidate.terms);
         while (layer.size() > 1) {
             std::vector<ValueId> next;
@@ -38758,6 +38792,19 @@ bool rebalance_unsigned_add_recurrences(
         auto& edge = function.values[candidate.phi.value].incoming[candidate.incoming_index];
         const auto old = edge.value;
         if (old.value >= use_lists.value_count()) continue;
+        // The sum now runs at the end of the latch. Keep every
+        // assignment it passed (including the loop increment) after
+        // the sum, and name the value that the backedge carries.
+        if (!function.debug_bindings.empty()) {
+            const auto original = std::span(latch).first(end);
+            const auto tail = std::ranges::subrange(std::ranges::find(original, old), original.end());
+            for (auto& binding : function.debug_bindings) {
+                if (binding.value == old) binding.value = root;
+                if (binding.block == candidate.backedge && !binding.after.empty() &&
+                    std::ranges::find(tail, binding.after.front()) != tail.end())
+                    binding.after.front() = root;
+            }
+        }
         for (const auto& use : use_lists.uses(old))
             function.values[use.user->value].incoming[use.index].value = root;
     }

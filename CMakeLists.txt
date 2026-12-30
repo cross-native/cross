@@ -17815,7 +17815,7 @@ if(BUILD_TESTING)
              -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
              -DHOST_TARGET=${cross_default_target})
     cross_target_tests(cross_debug_value_changes "${CMAKE_SOURCE_DIR}/test/backend/native/debug_value_changes.py"
-        ARCHS mips x86_64 aarch64
+        ARCHS mips x86_64 aarch64 arm
         LABELS check.compile backend.native feature.debug opt.O2
         MIPS_LABELS endian.big opt.O3 opt.Os
         AARCH64_LABELS endian.little opt.O1

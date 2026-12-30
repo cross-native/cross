@@ -265,6 +265,7 @@ std::vector<hir::FunctionId> bind_known_calls(ManagedFunction& function, const h
 
 bool discard_unread_results(ManagedModule& module, const hir::Module& hir_module, std::vector<bool>& changed) {
     std::vector<bool> called(hir_module.functions.size());
+    std::vector<bool> discarded(hir_module.functions.size());
     std::vector<bool> read(hir_module.functions.size());
     for (const auto& caller : module.functions) {
         std::vector<bool> used(caller.values.size());
@@ -313,7 +314,19 @@ bool discard_unread_results(ManagedModule& module, const hir::Module& hir_module
                 }), *undefined);
             }
             end.value = undefined;
+            discarded[function.source.value] = true;
             changed[index] = any = true;
+        }
+    }
+    // The call and its effects remain, but the ABI result register no
+    // longer carries the source result. Keep the assignment as a kill.
+    if (any) {
+        for (auto& caller : module.functions) {
+            discard_debug_values(caller, [&](ValueId id) {
+                const auto& value = caller.values[id.value];
+                return value.kind == ValueKind::Call && value.callee &&
+                       discarded[value.callee->value];
+            });
         }
     }
     return any;

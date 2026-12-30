@@ -3312,6 +3312,7 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
                 if (!labeled[at.value] && !empty_latch(at)) best = at;
             }
             move_to_block_start(function, id, from, best);
+            function.values[id.value].moved_expression = true;
             block_of[id.value] = best;
             moved[id.value] = true;
             changed = true;

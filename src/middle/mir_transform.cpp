@@ -1734,6 +1734,7 @@ private:
         }
 
         auto& mutable_target = function.blocks[destination.value];
+        forward_debug_bindings(function, forwarding_id, destination);
         const auto predecessor_position =
             std::find(mutable_target.predecessors.begin(),
                       mutable_target.predecessors.end(), forwarding_id);

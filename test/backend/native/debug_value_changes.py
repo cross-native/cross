@@ -17,6 +17,7 @@ targets = {
     "x86_64": ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi"],
     "aarch64": ["-target", "aarch64-none-elf"],
     "mips": ["-target", "mips-unknown-elf", "-march=mips32r2", "-mabi=o32"],
+    "arm": ["-target", "armv7-linux-gnueabihf"],
     "vr4300": ["-mprofile=vr4300-o32"],
 }
 
@@ -53,6 +54,32 @@ def instruction(text, function, pattern):
     assert match, body
     return int(match[1], 16), match.groups()[1:]
 
+
+def stops(level, statement, case, target=arch):
+    line, = [n for n, s in enumerate(case.read_text().splitlines(), 1) if statement in s]
+    obj = f"{case.stem}-{target}{level}.o"
+    rows = subprocess.check_output([dump, "--debug-line", obj], text=True)
+    return [int(pc, 16) for pc in re.findall(rf"(?m)^(0x\w+)\s+{line}\s", rows)]
+
+
+assignments = source.with_name("debug_info_assignments.x")
+
+
+def first_stop(level, statement):
+    return min(stops(level, statement, assignments))
+
+
+def assigned_at(level, name, statement):
+    _, attrs = compile_case(arch, level, assignments)
+    return at(variable(attrs, name), first_stop(level, statement))
+
+
+if arch == "arm":
+    # The empty unrolled loop and the subsequent update lose their
+    # instructions together. Only the update can describe the result.
+    result = assigned_at("-O2", "collected", "value = other")
+    assert result and "DW_OP_constu 0x41" in result[0], result
+    sys.exit(0)
 
 edges = source.with_name("debug_value_edges.x")
 text, info = compile_case(arch)
@@ -99,6 +126,29 @@ else:
     assert "DW_AT_location" not in variable(info, "whole")
 
 if arch == "x86_64":
+    # DSE before promotion must end the old argument. The intervening
+    # assignment may survive as the literal 172.
+    for expr in assigned_at("-O1", "arg", "marker = 29"):
+        assert "DW_OP_constu 0xac" in expr, expr
+    # Only the loop body can stop on the addition. The address and
+    # load hoisted to the preheader still see the unmodified limit.
+    assert first_stop("-O1", "left--") < first_stop("-O1", "total += table")
+    # Conversely an initializer that sinks into the normal exit must
+    # not stop there and display the final counter as its initial value.
+    loop = first_stop("-O1", "acc = acc * 37")
+    assert all(pc < loop for pc in stops("-O1", "u32 late =", assignments))
+    # The dead literal is available up to the first reassignment.
+    initial = assigned_at("-O2", "sum", "trace = a")
+    assert initial and "DW_OP_constu 0x13" in initial[0], initial
+    assert not assigned_at("-O2", "sum", "trace = c")
+    # A private call that no longer returns a result cannot supply it.
+    assert not assigned_at("-O2", "unused", "observation = 97")
+    # The update in an empty forwarding block still reaches the exit.
+    assert assigned_at("-Og", "index", "return marker")
+    # Rebalancing the sum moves this addition beyond the increment.
+    # The register already holds the next iteration's counter.
+    assert not assigned_at("-O3", "counter", "total = (total + stride)")
+
     text, info = compile_case(arch, "-Os")
     pc, _ = instruction(text, "carried", r"xorq\s+%rdi,")
     # The initial value in RDI survives for the XOR. The loop's result
@@ -118,6 +168,10 @@ if arch == "x86_64":
     assert at(field, min(starts)) == [f"DW_OP_reg4 R{reg.upper()}"], field
 
 if arch == "aarch64":
+    # Conversion shared by the two arms happens before the branch.
+    # Its PC cannot stop in the first arm ahead of the XOR.
+    compile_case(arch, "-O2", assignments)
+    assert first_stop("-O2", "h ^= b") < first_stop("-O2", "marker = (u32)x + h")
     # With the empty block behind both arms, each arm restores for itself.
     text, info = compile_case(arch, "-O1", edges, ["-fno-tree-cfg-cleanup"])
     arg = variable(info, "arg")

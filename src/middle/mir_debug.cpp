@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <span>
 #include <tuple>
 
 namespace cross::mir {
@@ -324,8 +325,27 @@ void preserve_debug_positions(ManagedFunction& function,
     // Removing a long run of expressions can exhaust the short list of
     // anchors. Before erasing them, find the last surviving predecessor.
     // Otherwise an assignment after the run moves to the block's start.
+    // A copied or unrolled region can put an earlier assignment last
+    // in the list. Establish execution order before removing anchors:
+    // several assignments can land at the same surviving instruction.
+    auto& bindings = function.debug_bindings;
+    if (std::ranges::any_of(bindings, [&](const DebugBinding& binding) {
+            return !binding.after.empty() && removed(binding.after.front());
+        })) {
+        std::vector<std::uint32_t> positions(function.values.size());
+        for (const auto& block : function.blocks) {
+            std::uint32_t position = 0;
+            for (auto id : block.values) positions[id.value] = ++position;
+        }
+        std::stable_sort(bindings.begin(), bindings.end(), [&](const DebugBinding& a, const DebugBinding& b) {
+            const auto key = [&](const DebugBinding& d) {
+                return std::pair{d.block.value, d.after.empty() ? 0U : positions[d.after.front().value]};
+            };
+            return key(a) < key(b);
+        });
+    }
     std::vector<std::optional<ValueId>> previous;
-    for (auto& binding : function.debug_bindings) {
+    for (auto& binding : bindings) {
         if (binding.after.empty() || !std::ranges::all_of(binding.after, removed)) continue;
         if (previous.empty()) {
             previous.resize(function.values.size());
@@ -367,6 +387,65 @@ void discard_debug_values(ManagedFunction& function,
             binding.constant.reset();
         }
     }
+}
+
+// Rotation can leave an empty block repeating the incoming assignment.
+// In that case the normal merge at the new header still works, including
+// the value on the loop backedge. Look through single-entry blocks.
+static bool repeats_binding(const ManagedFunction& f, const DebugBinding& binding,
+                            BlockId predecessor, std::span<const DebugBinding> others) {
+    if (!binding.value && !binding.constant) return false;
+    for (auto left = f.blocks.size(); left; --left) {
+        const auto& block = f.blocks[predecessor.value];
+        const DebugBinding* last = nullptr;
+        auto position = block.values.begin();
+        for (const auto& other : others) {
+            if (other.block != predecessor || other.variable != binding.variable) continue;
+            auto next = block.values.begin();
+            if (!other.after.empty()) {
+                next = std::find(next, block.values.end(), other.after.front());
+                if (next == block.values.end()) return false;
+                ++next;
+            }
+            if (next < position) continue;
+            last = &other;
+            position = next;
+        }
+        if (last) return last->value == binding.value && last->constant == binding.constant;
+        if (block.predecessors.size() != 1 || predecessor == f.entry) break;
+        predecessor = block.predecessors.front();
+    }
+    return false;
+}
+
+void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to) {
+    auto& bindings = function.debug_bindings;
+    const auto moves = [&](const DebugBinding& binding) { return binding.block == from; };
+    if (std::ranges::none_of(bindings, moves)) return;
+    // Source assignments in an empty block (e.g. an increment shared
+    // with an earlier expression) precede those at its destination.
+    const auto end = std::stable_partition(bindings.begin(), bindings.end(), moves);
+    auto kept = end;
+    const bool join = function.blocks[to.value].predecessors.size() != 1;
+    if (join) {
+        const std::span<const DebugBinding> others(end, bindings.end());
+        kept = std::remove_if(bindings.begin(), end, [&](const DebugBinding& binding) {
+            return std::ranges::all_of(function.blocks[from.value].predecessors, [&](BlockId id) {
+                return repeats_binding(function, binding, id, others);
+            });
+        });
+    }
+    for (auto it = bindings.begin(); it != kept; ++it) {
+        it->block = to;
+        it->after.clear();
+        it->before.clear();
+        // A new assignment on this edge alone proves no value at a join.
+        if (join) {
+            it->value.reset();
+            it->constant.reset();
+        }
+    }
+    bindings.erase(kept, end);
 }
 
 void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, BlockId next) {
