@@ -3076,7 +3076,8 @@ protected:
     // A home operand is an uncolored SSA name. A waiting value defines
     // that name once, then copies it back on each live exit.
     const AllocationProblem* direct_{};
-    HomeLoanCosts costs_{1, 1, 1};
+    // An instruction that forms a constant costs one.
+    HomeLoanCosts costs_{2, 2, 2};
     std::map<std::uint32_t, Register> waiting_;
 
     Instruction transfer(bool load, Register value, Register owner, const Instruction& near) {
@@ -3098,8 +3099,15 @@ protected:
     }
     bool color_reload(const AllocationProblem&, unsigned, const DenseSet&, const DenseSet* occupied = nullptr);
     bool lend_registers(bool spare);
-    // Loans that found no register, by value and loop header.
+    // Loans that found no register, by value and loop header. Constants
+    // count down from the last number.
     std::set<std::pair<std::uint32_t, std::uint32_t>> refused_loans_;
+    std::vector<std::vector<Instruction>> constants_;
+    // Whether an instruction only forms a value that it can form anywhere.
+    bool repeatable(const Instruction& i) const {
+        return policy_.is_rematerializable && i.defs.size() == 1 && virtual_reg(i.defs[0]) && i.clobbers.empty() && !i.patch &&
+            !i.may_load && !i.may_store && !i.has_side_effects && policy_.is_rematerializable(i);
+    }
     void separate_definitions(std::uint32_t id, const MachineLiveness& live);
     machine::Function& function_;
     const RegisterFile& file_;
@@ -3793,11 +3801,39 @@ bool RangeSplits::lend_registers(bool spare) {
         auto& list = mentions[reg.id];
         if (list.empty() || list.back() != b) list.push_back(b);
     };
+    // Where the loops form each constant, some in two steps.
+    struct Formation { unsigned block; Register value; std::optional<Register> first; };
+    std::map<std::uint32_t, std::vector<Formation>> formations;
+    const auto same = [](const std::vector<Instruction>& a, const std::vector<Instruction>& b) {
+        return std::ranges::equal(a, b, [](const auto& x, const auto& y) {
+            return x.opcode == y.opcode && x.defs[0].mode == y.defs[0].mode &&
+                std::ranges::equal(x.operands, y.operands, [](const auto& s, const auto& t) {
+                    return s == t || (std::holds_alternative<machine::RegisterOperand>(s) && std::holds_alternative<machine::RegisterOperand>(t));
+                });
+        });
+    };
+    if (policy_.loop_constants) for (unsigned b = 0; b < count; ++b) {
+        const auto& code = function_.blocks[b].instructions;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            if (!code[n].uses.empty() || !repeatable(code[n])) continue;
+            std::vector recipe{code[n]};
+            Formation formed{b, code[n].defs[0], {}};
+            if (n + 1 < code.size() && code[n + 1].uses == code[n].defs && unspillable_[code[n].defs[0].id] && repeatable(code[n + 1])) {
+                formed.first = formed.value;
+                formed.value = code[++n].defs[0];
+                recipe.push_back(code[n]);
+            }
+            const auto known = std::ranges::find_if(constants_, [&](const auto& other) { return same(recipe, other); });
+            const auto number = static_cast<std::uint32_t>(known - constants_.begin());
+            if (known == constants_.end()) constants_.push_back(std::move(recipe));
+            formations[number].push_back(formed);
+        }
+    }
     const auto& colors = function_.virtual_register_assignments;
     const auto in_home = [&](Register r) {
         return virtual_reg(r) && !colors[r.id] && !unspillable_[r.id];
     };
-    std::vector<bool> joins(mentions.size());
+    std::vector<bool> joins(mentions.size()), joined(mentions.size());
     for (unsigned b = 0; b < count; ++b) for (const auto& i : function_.blocks[b].instructions) {
         for (auto r : i.defs) {
             mention(r, b);
@@ -3809,6 +3845,7 @@ bool RangeSplits::lend_registers(bool spare) {
                 const auto use = std::get<machine::RegisterOperand>(i.operands[n + 1]).value;
                 mention(use, static_cast<unsigned>(index_of(std::get<machine::BlockOperand>(i.operands[n]).target)));
                 mention(use, b);
+                if (virtual_reg(use)) joined[use.id] = true;
             }
             for (auto r : i.defs) if (virtual_reg(r)) joins[r.id] = true;
         } else for (auto r : i.uses) mention(r, b);
@@ -3832,7 +3869,7 @@ bool RangeSplits::lend_registers(bool spare) {
                 }
     }
     std::erase_if(spills, [](const auto& item) { return item.second.loads.empty(); });
-    if (spills.empty() && std::ranges::all_of(splits, &std::vector<unsigned>::empty)) return false;
+    if (spills.empty() && formations.empty() && std::ranges::all_of(splits, &std::vector<unsigned>::empty)) return false;
     const auto live = virtual_liveness(function_, policy_.is_phi);
     auto loops = natural_loops(count,
         [&](unsigned b) -> const auto& { return function_.blocks[b].successors; },
@@ -3842,7 +3879,17 @@ bool RangeSplits::lend_registers(bool spare) {
     std::stable_sort(loops.begin(), loops.end(), [](const auto& a, const auto& b) { return a.size > b.size; });
     const auto runs = frame_frequencies(function_, 65536).runs;
 
-    struct Loan { std::uint32_t owner; unsigned loop; bool local; std::uint32_t value; std::uint64_t gain; bool taken; };
+    struct Loan {
+        std::uint32_t owner;
+        unsigned loop;
+        bool local;
+        std::uint32_t value;
+        std::uint64_t gain;
+        bool taken;
+        // For a constant, what forms it and where the loop does.
+        std::vector<Instruction> recipe{};
+        std::vector<Formation> places{};
+    };
     // A value that returned from its home behind calls in the loop saves that too.
     struct Sleep { std::uint32_t value; unsigned loop; std::int64_t cost; bool used; };
     // A value that sleeps in a loop wakes up behind each way out, on an edge
@@ -3917,6 +3964,19 @@ bool RangeSplits::lend_registers(bool spare) {
             else cycles -= runs[*before] * costs_.load;
             wanted.push_back({owner, l, local, 0, cycles, true});
         }
+        const auto formed_here = [&](const Formation& f) { return loop.members[f.block] && !joined[f.value.id] && within(f.value.id); };
+        for (const auto& [number, places] : formations) {
+            const auto owner = UINT32_MAX - number;
+            if (placed.contains(owner) || refused_loans_.contains({owner, header.id.value})) continue;
+            std::uint64_t cycles = 0;
+            std::vector<Formation> here;
+            std::ranges::copy_if(places, std::back_inserter(here), formed_here);
+            for (const auto& place : here) cycles += runs[place.block];
+            if (cycles <= runs[*before]) continue;
+            const auto& recipe = constants_[number];
+            const auto steps = policy_.recipe_instructions ? policy_.recipe_instructions(recipe.back()) + (recipe.size() - 1) : recipe.size();
+            wanted.push_back({owner, l, false, 0, (cycles - runs[*before]) * steps, true, recipe, std::move(here)});
+        }
         std::vector<Sleep> sleeping;
         // A coalesced register can carry several live views. Splitting
         // those names independently loses the proof that they agree,
@@ -3967,8 +4027,16 @@ bool RangeSplits::lend_registers(bool spare) {
         const auto most = 4 * lent + (spare ? 8 : 0);
         if (wanted.size() > most) wanted.resize(most);
         for (auto& loan : wanted) {
-            const Register model = Register::virtual_register({loan.owner}, function_.virtual_registers[loan.owner]);
-            loan.value = direct_ || loan.local ? loan.owner : fresh(model).id;
+            // A step before the last keeps its result in the same register.
+            for (std::size_t n = 0; n < loan.recipe.size(); ++n) {
+                const auto formed = loan.recipe[n].defs[0], name = fresh(formed);
+                replace(loan.recipe[n], formed, name, true);
+                if (n + 1 < loan.recipe.size()) replace(loan.recipe[n + 1], formed, name, false);
+                loan.value = name.id;
+            }
+            if (direct_ || loan.local) loan.value = loan.owner;
+            else if (loan.recipe.empty())
+                loan.value = fresh(Register::virtual_register({loan.owner}, function_.virtual_registers[loan.owner])).id;
             placed.insert(loan.owner);
         }
         if (wanted.empty() && sleeping.empty()) continue;
@@ -3981,7 +4049,16 @@ bool RangeSplits::lend_registers(bool spare) {
 
     const auto apply = [&](machine::Function& f) {
         std::unordered_map<std::uint32_t, std::uint32_t> names;
-        for (const auto& loan : loans) if (loan.taken) {
+        std::unordered_set<std::uint32_t> formed;
+        for (const auto& loan : loans) if (loan.taken) for (const auto& place : loan.places) {
+            names[place.value.id] = loan.value;
+            formed.insert(place.value.id);
+            if (place.first) formed.insert(place.first->id);
+        }
+        if (!formed.empty()) for (auto& block : f.blocks) std::erase_if(block.instructions, [&](const Instruction& i) {
+            return i.defs.size() == 1 && virtual_reg(i.defs[0]) && formed.contains(i.defs[0].id);
+        });
+        for (const auto& loan : loans) if (loan.taken && loan.recipe.empty()) {
             const auto& loop = loops[loan.loop];
             if (direct_) {
                 if (!loan.local) for (unsigned b = 0; b < count; ++b) if (loop.members[b]) {
@@ -4029,7 +4106,13 @@ bool RangeSplits::lend_registers(bool spare) {
         }
         for (const auto& loan : loans) if (loan.taken && !loan.local) {
             auto& code = f.blocks[borders[loan.loop]->preheader()].instructions;
-            code.insert(code.end() - 1, transfer(true, whole(loan.value), whole(loan.owner), code.back()));
+            if (loan.recipe.empty()) code.insert(code.end() - 1, transfer(true, whole(loan.value), whole(loan.owner), code.back()));
+            for (auto step : loan.recipe) {
+                step.location = code.back().location;
+                step.inline_site = code.back().inline_site;
+                step.debug_state = 0;
+                code.insert(code.end() - 1, std::move(step));
+            }
         }
         for (const auto& s : sleeps) if (s.used) for (const auto& exit : borders[s.loop]->exits) {
             if (!live.blocks[live.index(function_.blocks[exit.block].id)].in.contains(s.value)) continue;
@@ -4172,7 +4255,10 @@ bool RangeSplits::lend_registers(bool spare) {
         apply(function_);
         if (std::ranges::none_of(sleeps, &Sleep::used)) return true;
     } else function_.blocks = std::move(settled);
-    for (const auto& loan : loans) if (loan.taken && loan.local) spilled_[loan.owner] = false;
+    for (const auto& loan : loans) if (loan.taken) {
+        if (loan.local) spilled_[loan.owner] = false;
+        for (const auto& step : loan.recipe) assigned[step.defs[0].id] = assigned[loan.value];
+    }
     // Between two such loops nothing may read the value.
     const auto after = virtual_liveness(function_, policy_.is_phi);
     for (auto& block : function_.blocks) {
@@ -4502,11 +4588,6 @@ AllocationResult Allocator::run() {
             unspillable_[instruction.defs.front().id] = true;
         if (is_phi(instruction)) for (auto use : instruction.uses) if (virtual_reg(use)) phi_inputs.insert(use.id);
     }
-    const auto repeatable = [&](const Instruction& instruction) {
-        return instruction.defs.size() == 1 && virtual_reg(instruction.defs[0]) &&
-            instruction.clobbers.empty() && !instruction.patch && !instruction.may_load && !instruction.may_store &&
-            !instruction.has_side_effects && policy_.is_rematerializable(instruction);
-    };
     if (policy_.is_rematerializable) machine::for_each_instruction(function_, [&](const Instruction& instruction) {
         if (std::ranges::none_of(instruction.uses, virtual_reg) && repeatable(instruction) &&
             !phi_inputs.contains(instruction.defs[0].id))

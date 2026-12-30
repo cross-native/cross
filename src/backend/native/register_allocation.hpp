@@ -76,6 +76,9 @@ struct AllocationPolicy {
     // The target's PHI, if values that sleep through a loop can lend their
     // registers to spilled values of the loop.
     machine::TargetOpcodeId lending_phi{};
+    // Whether what a loop forms again at each turn moves in front of it as
+    // well, into a register that is free all through the loop.
+    bool loop_constants{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
     // At speed, try to keep dispatch values in registers. Price the

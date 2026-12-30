@@ -128,6 +128,7 @@ protected:
             (size && options.peephole2 && options.register_allocation && !entity.naked);
         if (speed && options.register_allocation && !entity.naked) {
             policy.lending_phi = Opcode::Phi;
+            policy.loop_constants = options.move_loop_invariants;
             const auto& cpu = lowering.subtarget;
             const auto load = cpu.instruction_cost(*find_instruction_cost(cpu.target(), "lwz"));
             policy.split_reload_regions = load.latency > load.issue;

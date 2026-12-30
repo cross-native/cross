@@ -1596,6 +1596,39 @@ bool lent_register_test() {
     return ok;
 }
 
+// What a loop forms anew at each turn moves in front of it when a register
+// is free all through the loop.
+bool loop_constant_test() {
+    bool ok = true;
+    for (const bool lend : {false, true}) {
+        auto f = pressure_function(2, false);
+        const std::vector values(f.blocks[0].instructions.begin(), f.blocks[0].instructions.begin() + 2);
+        f.blocks.clear();
+        connect(f, {{1}, {1, 2}, {}});
+        const auto put = [&](unsigned b, const machine::Instruction& i) {
+            f.blocks[b].instructions.insert(f.blocks[b].instructions.end() - 1, i);
+        };
+        put(0, values[0]);
+        for (const auto& i : {values[1], reading(1), reading(0)}) put(1, i);
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        policy.is_rematerializable = [](const auto& i) { return i.opcode.value == 2; };
+        policy.lending_phi = 1;
+        policy.loop_constants = lend;
+        const auto file = tiny_file(2);
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        const auto formed = [&](unsigned b) {
+            return std::ranges::count_if(f.blocks[b].instructions, [](const auto& i) { return i.opcode.value == 2; });
+        };
+        ok &= expect(native::allocate_registers(f, file, {{0, 0}}, policy, diagnostics).valid &&
+                     native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics), "allocate a loop with a constant");
+        ok &= expect(formed(0) == (lend ? 2 : 1) && formed(1) == !lend, "a loop forms its constant once");
+        if (!ok) std::cerr << errors.str();
+    }
+    return ok;
+}
+
 // A value in a volatile register needs one store for all calls, and one
 // reload in front of a read rather than one behind each call.
 bool call_save_test() {
@@ -2267,4 +2300,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && split_region_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && scratch_cycle_test() && lent_register_test() && call_save_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && split_region_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && scratch_cycle_test() && lent_register_test() && loop_constant_test() && call_save_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
