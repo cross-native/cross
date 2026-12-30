@@ -4,6 +4,8 @@
 #include "middle/mir_carry.hpp"
 
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_share.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <array>
@@ -259,6 +261,83 @@ std::optional<Pair> match(const ManagedFunction& function, const hir::Module& hi
     return std::nullopt;
 }
 
+// A final addition may consume a carry in a word or as the low
+// operand of the pair that mir_wide joins for native addition.
+// Issue the add at the carry producer so nothing can change flags
+// in between. All other operands must already be available there.
+void finish_addition(const ManagedFunction& function, const hir::Module& hir, const UseLists& uses,
+                     const std::vector<unsigned>& order, ValueId result, CarryStep& step,
+                     CarrySelection& plan) {
+    const auto& values = function.values;
+    const auto block = uses.definition_block(result);
+    const auto next = [&](ValueId id) -> const ManagedValue* {
+        const auto& users = uses.uses(id);
+        if (users.size() != 1 || users.front().kind != UseKind::Operand || !users.front().user)
+            return nullptr;
+        const auto user = *users.front().user;
+        if (uses.definition_block(user) != block || plan.suppressed.contains(user.value) ||
+            plan.steps.contains(user.value)) return nullptr;
+        return &values[user.value];
+    };
+    const auto available = [&](ValueId id) {
+        return !plan.suppressed.contains(id.value) && word_width(hir, values[id.value].type) == 32 &&
+               (uses.definition_block(id) != block || order[id.value] < order[result.value]);
+    };
+    const auto high_word = [&](ValueId id) -> std::optional<ValueId> {
+        const auto& shift = values[id.value];
+        if (!binary(shift, Bin::ShiftLeft)) return {};
+        const auto& amount = values[shift.operands[1].value];
+        const auto& input = values[shift.operands[0].value];
+        if (amount.kind != ValueKind::ConstantInteger || amount.integer != 32 ||
+            !zero_extend(input) || !available(input.operands[0])) return {};
+        return input.operands[0];
+    };
+
+    const auto other = [](const ManagedValue& v, ValueId id) {
+        return v.operands[v.operands[0] == id ? 1 : 0];
+    };
+    const auto* extension = next(step.output);
+    if (!extension) return;
+    if (binary(*extension, Bin::Add)) {
+        const auto x = other(*extension, step.output);
+        if (!available(x)) return;
+        const auto& partial = values[x.value];
+        if (binary(partial, Bin::Add) && !plan.steps.contains(x.value) && next(x) == extension &&
+            available(partial.operands[0]) && available(partial.operands[1])) {
+            step.tail = CarryTail{extension->id, {}, partial.operands[0], partial.operands[1]};
+        } else {
+            step.tail = CarryTail{extension->id, {}, x, {}};
+        }
+        plan.suppressed.insert(extension->id.value);
+        return;
+    }
+    if (!zero_extend(*extension) || word_width(hir, extension->type) != 64) return;
+    auto* item = next(extension->id);
+    if (!item) return;
+    auto carry = extension->id;
+    std::optional<ValueId> addend;
+    if (binary(*item, Bin::BitOr)) {
+        addend = high_word(other(*item, carry));
+        if (!addend) return;
+        carry = item->id;
+        item = next(carry);
+    }
+    if (!item || !binary(*item, Bin::Add)) return;
+    const auto& pair = values[other(*item, carry).value];
+    if (!binary(pair, Bin::BitOr)) return;
+    for (unsigned i : {0U, 1U}) {
+        const auto& low = values[pair.operands[i].value];
+        if (!zero_extend(low) || !available(low.operands[0])) continue;
+        const auto high = high_word(pair.operands[1 - i]);
+        if (!high) continue;
+        step.tail = CarryTail{item->id, low.operands[0], *high, addend};
+        plan.suppressed.insert(extension->id.value);
+        plan.suppressed.insert(carry.value);
+        plan.suppressed.insert(item->id.value);
+        return;
+    }
+}
+
 } // namespace
 
 CarrySelection recognize_carry_steps(
@@ -328,6 +407,14 @@ CarrySelection recognize_carry_steps(
                 }
             }
         }
+    }
+    // Software-operation bodies keep a complete residue word for
+    // rounding. Limit the longer chain to these private functions.
+    if (subtarget.target().select_pair_arithmetic && shared_operation(hir.function(function.source))) {
+        for (auto& [id, step] : plan.steps)
+            if (!step.subtract && !step.input_in_flags && !step.output_in_flags &&
+                word_width(hir, function.values[step.output.value].type) == 32)
+                finish_addition(function, hir, uses, order, ValueId{id}, step, plan);
     }
     return plan;
 }

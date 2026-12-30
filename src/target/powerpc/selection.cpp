@@ -1072,7 +1072,18 @@ private:
         const auto x = reg(step.left), y = reg(step.right);
         if (step.subtract) with_carry(define(Opcode::Subfe, reg(id), {y, x}), true);
         else with_carry(define(Opcode::Adde, reg(id), {x, y}), true);
-        if (!step.output_in_flags) {
+        if (step.tail) {
+            const auto& tail = *step.tail;
+            const auto hi = tail.low ? wide_.at(tail.result.value).second : reg(tail.result);
+            if (tail.low) {
+                const auto lo = wide_.at(tail.result.value).first;
+                with_carry(define(Opcode::Addze, lo, {reg(*tail.low)}), true);
+            }
+            if (tail.addend)
+                with_carry(define(Opcode::Adde, hi, {reg(tail.high), reg(*tail.addend)}), true);
+            else
+                with_carry(define(Opcode::Addze, hi, {reg(tail.high)}), true);
+        } else if (!step.output_in_flags) {
             const auto tmp = new_register(32);
             if (step.subtract) {
                 with_carry(define(Opcode::Subfe, tmp, {x, x}), true);

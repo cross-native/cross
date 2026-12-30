@@ -45,7 +45,15 @@ def check(text):
 
 
 check(compile_source("-Os", "-ffunction-sections"))
-check(compile_source("-O2"))
+speed = compile_source("-O2")
+check(speed)
+if arch in ("arm", "powerpc"):
+    # The residue rounds the retained pair through two carry consumers.
+    addition = speed.split("\n__cross_add_f64:")[1].split(".size")[0]
+    if arch == "arm":
+        assert re.search(r"\bsbcs\b", addition) and re.search(r"\badcs\b", addition)
+    else:
+        assert len(re.findall(r"\baddze\b", addition)) >= 2
 assert "__cross_add_" not in compile_source("-Os", "-fno-share-operations")
 assert "__cross_add_" not in compile_source("-O0")
 section = compile_source("-Os", "-foperation-section=.fast", "-fstack-usage")

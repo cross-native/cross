@@ -122,6 +122,31 @@ int run(void) {
     if (((Double){d}).u != 0x3ff8000000000002ULL) return 50;
     d = cross_double_product(1.5, 0x1.8000000000002p0, 1.0);
     if (((Double){d}).u != 0x4002000000000002ULL) return 51;
+    // Only the least significant product bit breaks this even tie.
+    d = cross_double_product(-0x1.0000000000001p0, 0x1.8000000000001p0, 1.0);
+    if (((Double){d}).u != 0xbff8000000000003ULL) return 52;
+    // Rounding propagates through both words into the exponent.
+    d = cross_double_product(0x1.0000000000001p0, 0x1.ffffffffffffep0, 1.0);
+    if (((Double){d}).u != 0x4000000000000000ULL) return 53;
+    // At a gap of one word, a tie can carry across the low limb.
+    d = cross_sum(0x1.00000ffffffffp0, 0x1.000008p-32, 0.0);
+    if (((Double){d}).u != 0x3ff0000100100000ULL) return 54;
+    d = cross_sum(1.0, 0x1.0000080000001p-32, 0.0);
+    if (((Double){d}).u != 0x3ff0000000100001ULL) return 55;
+    // At a power of two the spacing below is half the spacing above.
+    d = cross_sum(1.0, -0x1.0000000000001p-54, 0.0);
+    if (((Double){d}).u != 0x3fefffffffffffffULL) return 56;
+    d = cross_sum(1.0, -0x1p-54, 0.0);
+    if (((Double){d}).u != 0x3ff0000000000000ULL) return 57;
+    // The same sign rule applies on either side of the joint exponent test.
+    d = cross_double_product(-0x1p-255, -0x1p256, 1.0);
+    if (((Double){d}).u != 0x4000000000000000ULL) return 58;
+    d = cross_double_product(-0x1p-256, 0x1p257, 1.0);
+    if (((Double){d}).u != 0xc000000000000000ULL) return 59;
+    s = cross_product(-0x1p-31f, -0x1p32f, 1.0f);
+    if (((Single){s}).u != 0x40000000) return 60;
+    s = cross_product(0x1p-32f, -0x1p33f, 1.0f);
+    if (((Single){s}).u != 0xc0000000) return 61;
     return cross_check();
 }
 

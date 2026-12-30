@@ -9,6 +9,15 @@
 
 namespace cross::mir {
 
+// A final one- or two-word addition with an incoming carry. With no
+// outgoing carry this needs no further wrap comparisons.
+struct CarryTail {
+    ValueId result;
+    std::optional<ValueId> low;
+    ValueId high;
+    std::optional<ValueId> addend;
+};
+
 struct CarryStep {
     ValueId left;
     ValueId right;
@@ -17,6 +26,7 @@ struct CarryStep {
     bool subtract{};
     bool input_in_flags{};
     bool output_in_flags{};
+    std::optional<CarryTail> tail{};
 };
 
 // Two wrapped arithmetic results and their unsigned wrap comparisons can

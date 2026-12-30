@@ -1136,19 +1136,51 @@ private:
         if (found == carry_steps_.steps.end()) return false;
         const auto& step = found->second;
         const auto status = hard(apsr);
+        std::optional<Register> zero_word;
+        if (step.tail && encoding.t16) {
+            zero_word = new_register(32);
+            constant(*zero_word, 0);
+        }
         if (!step.input_in_flags) {
+            const auto& bit = value(step.input);
             if (step.subtract) {
                 const auto zero = new_register(32);
                 constant(zero, 0);
                 define(Op::Cmp, status, {zero, reg(step.input)});
+            } else if (step.tail && bit.kind == mir::ValueKind::Binary && bit.binary == B::BitAnd &&
+                       constant_of(bit.operands[1]) == 1) {
+                // Shift the low bit directly into C.
+                define(Op::Lsrs, new_register(32), {reg(bit.operands[0])}, {1}).defs.push_back(status);
             } else {
                 define(Op::Cmp, status, {reg(step.input)}, {1});
             }
         }
-        auto& op = define(step.subtract ? Op::Sbcs : Op::Adcs, reg(id), {reg(step.left), reg(step.right)});
+        // ADC x, k and SBC x, ~k have the same sum and carry.
+        const auto k = step.tail ? constant_of(step.right) : std::nullopt;
+        const auto inverse = ~static_cast<std::uint32_t>(k.value_or(0));
+        auto& op = k && !step.subtract && encoding.immediate(Op::Sbc, inverse)
+            ? define(Op::Sbcs, reg(id), {reg(step.left)}, {inverse})
+            : define(step.subtract ? Op::Sbcs : Op::Adcs, reg(id), {reg(step.left), reg(step.right)});
         op.uses.push_back(status);
         op.defs.push_back(status);
-        if (!step.output_in_flags) boolean(reg(step.output), step.subtract ? Cc : Cs);
+        if (step.tail) {
+            const auto& tail = *step.tail;
+            const auto sum = [&](Op opcode, Register dest, Register x, std::optional<Register> y) {
+                auto& word = y ? define(opcode, dest, {x, *y}) : define(opcode, dest, {x}, {0});
+                word.uses.push_back(status);
+                if (opcode == Op::Adcs) word.defs.push_back(status);
+            };
+            const auto addend = tail.addend ? reg(*tail.addend) : zero_word;
+            if (tail.low) {
+                const auto [lo, hi] = wide_.at(tail.result.value);
+                sum(Op::Adcs, lo, reg(*tail.low), zero_word);
+                sum(Op::Adc, hi, reg(tail.high), addend);
+            } else {
+                sum(Op::Adc, reg(tail.result), reg(tail.high), addend);
+            }
+        } else if (!step.output_in_flags) {
+            boolean(reg(step.output), step.subtract ? Cc : Cs);
+        }
         return true;
     }
 
