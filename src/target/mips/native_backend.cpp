@@ -10684,7 +10684,10 @@ private:
                     auto mode = std::visit([](const auto& p) { return p.mode; }, held);
                     const auto* reg = std::get_if<R>(&held);
                     // A frame home takes a word of a register that other
-                    // copies read as a byte or halfword.
+                    // copies read as a byte or halfword. So does a cell: an
+                    // FPR is stored as a word, whose low half comes second
+                    // on a big-endian target.
+                    if (reg && mode.bits < 32) mode = machine::i32;
                     if (reg) for (const auto& m : moves)
                         if (const auto* home = std::get_if<Slot>(&m.to); home && same(m.from, held))
                             mode = home->mode;
