@@ -4402,6 +4402,42 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> borrowed_index_bounds(
     return std::pair{bounds->umin, bounds->umax};
 }
 
+std::unordered_map<std::uint32_t, ShiftWord> wide_shift_words(
+    const ManagedFunction& function, const hir::Module& module) {
+    using B = BinaryOperation;
+    std::unordered_map<std::uint32_t, ShiftWord> words;
+    std::optional<DominatorTree> dom;
+    DominatingEdgeIndex edges;
+    for (const auto& block : function.blocks) {
+        std::optional<RangeContext> ranges;
+        std::size_t seen = 0;
+        for (const auto id : block.values) {
+            const auto& v = function.values[id.value];
+            if (v.kind != ValueKind::Binary ||
+                (v.binary != B::ShiftLeft && v.binary != B::ShiftRightLogical &&
+                 v.binary != B::ShiftRightArithmetic) || range_integer_bits(module, v.type) != 64 ||
+                function.values[v.operands[1].value].kind == ValueKind::ConstantInteger) continue;
+            if (!dom) dom.emplace(function);
+            if (!dom->reachable(block.id)) break;
+            if (!ranges) {
+                ranges.emplace(function, module, *dom);
+                assume_dominating_edges(*ranges, function, *dom, block.id, &edges);
+            }
+            // Only earlier markers apply at this shift.
+            while (block.values[seen] != id) {
+                const auto& fact = function.values[block.values[seen++].value];
+                if (fact.kind == ValueKind::Intrinsic && fact.intrinsic == IntrinsicOperation::Assume)
+                    ranges->assume_marker(fact);
+            }
+            const auto n = ranges->bounds(v.operands[1]);
+            if (!n || ranges->infeasible() || n->umax >= 64) continue;
+            if (n->umax < 32) words.emplace(id.value, ShiftWord::First);
+            else if (n->umin >= 32) words.emplace(id.value, ShiftWord::Second);
+        }
+    }
+    return words;
+}
+
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
     const ManagedFunction& function, const hir::Module& module,
     const DominatorTree& dominators, BlockId block, ValueId value) {

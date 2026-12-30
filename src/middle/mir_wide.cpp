@@ -294,6 +294,28 @@ public:
                 }
             }
         }
+        if (half_bits_ == 32 && options_.tree_ccp)
+            shift_words_ = wide_shift_words(function_, module_);
+        if (half_bits_ == 32 && options_.tree_sink && options_.optimize_for == OptimizationGoal::Speed) {
+            std::optional<UseLists> uses;
+            for (const auto& v : function_.values) {
+                if (v.kind != ValueKind::Cast || v.cast != CastOperation::Truncate) continue;
+                const auto& shifted = function_.values[v.operands.front().value];
+                if (shifted.kind == ValueKind::Binary && shifted.binary == BinaryOperation::ShiftRightLogical &&
+                    wide(shifted.type) && !constant_of(shifted.operands[1])) {
+                    auto n = shifted.operands[1];
+                    while (function_.values[n.value].kind == ValueKind::Cast &&
+                           function_.values[n.value].cast == CastOperation::ZeroExtend)
+                        n = function_.values[n.value].operands.front();
+                    const auto& count = function_.values[n.value];
+                    if (count.kind == ValueKind::Binary && count.binary == BinaryOperation::Subtract &&
+                        is_constant(count.operands[0], UInt128{2 * half_bits_})) {
+                        if (!uses) uses.emplace(function_);
+                        if (uses->uses(shifted.id).size() == 1) narrow_.insert(shifted.id.value);
+                    }
+                }
+            }
+        }
         for (const auto block : block_order()) rebuild(block);
         for (const auto& [id, placeholder] : placeholders_) {
             const auto found = halves_.find(id);
@@ -892,6 +914,19 @@ private:
         return cost && other && *cost <= *other;
     }
 
+    // A cross product only contributes its low word. If the multiplier
+    // discards all but one byte, the top byte is enough for a byte swap.
+    ValueId cross_factor(ValueId high, ValueId low) {
+        const auto& v = function_.values[high.value];
+        if (options_.tree_bit_ccp && v.kind == ValueKind::Intrinsic &&
+            v.intrinsic == IntrinsicOperation::Bswap) {
+            const auto scale = constant_of(low);
+            if (scale && *scale != UInt128{} && mask_to(shift_left(*scale, 8), half_bits_) == UInt128{})
+                return shifted(BinaryOperation::ShiftRightLogical, v.operands[0], half_bits_ - 8);
+        }
+        return high;
+    }
+
     Pair product(Pair a, Pair b) {
         // Once split, the high product hides a shift spanning both words.
         if (const auto bit = power_of_two(b))
@@ -929,9 +964,9 @@ private:
         if (sign_extended(a) && sign_extended(b) && signed_high_product())
             return {low, binary(BinaryOperation::SignedMultiplyHigh, half_, a.low, b.low)};
         const auto carry = multiply_high(a.low, b.low);
-        const auto low_high = binary(BinaryOperation::Multiply, half_, a.low, b.high);
+        const auto low_high = binary(BinaryOperation::Multiply, half_, a.low, cross_factor(b.high, a.low));
         const auto partial = binary(BinaryOperation::Add, half_, carry, low_high);
-        const auto high_low = binary(BinaryOperation::Multiply, half_, a.high, b.low);
+        const auto high_low = binary(BinaryOperation::Multiply, half_, cross_factor(a.high, b.low), b.low);
         const auto high = binary(BinaryOperation::Add, half_, partial, high_low);
         return {low, high};
     }
@@ -995,12 +1030,20 @@ private:
     // or more moves one half into the other; within a half, the bits that
     // cross between the halves shift by one and then by the complement of
     // the count, which never reaches the half width.
-    Pair shift_variable(BinaryOperation operation, Pair x, ValueId count) {
+    Pair shift_variable(BinaryOperation operation, Pair x, ValueId count,
+                        ShiftWord word = ShiftWord::Either, bool narrow = false) {
         const auto bits = half_bits_;
         const auto masked = binary(BinaryOperation::BitAnd, half_, count,
                                    constant(half_, UInt128{2 * bits - 1}));
-        const auto within = binary(BinaryOperation::BitAnd, half_, masked,
-                                   constant(half_, UInt128{bits - 1}));
+        const auto within = word == ShiftWord::First ? count :
+            binary(BinaryOperation::BitAnd, half_, masked, constant(half_, UInt128{bits - 1}));
+        if (word == ShiftWord::Second) {
+            if (operation == BinaryOperation::ShiftLeft)
+                return {zero(), binary(operation, half_, x.low, within)};
+            const auto fill = operation == BinaryOperation::ShiftRightArithmetic
+                ? shifted(operation, x.high, bits - 1) : zero();
+            return {binary(operation, half_, x.high, within), fill};
+        }
         const auto complement = binary(BinaryOperation::BitXor, half_, within,
                                        constant(half_, UInt128{bits - 1}));
         const auto across_bit = binary(BinaryOperation::BitAnd, half_, masked,
@@ -1012,24 +1055,56 @@ private:
             const auto carry = binary(BinaryOperation::ShiftRightLogical, half_,
                 shifted(BinaryOperation::ShiftRightLogical, x.low, 1), complement);
             const auto high = binary(BinaryOperation::BitOr, half_, upper, carry);
+            if (word == ShiftWord::First) return {low, high};
             return {select(across, zero(), low), select(across, low, high)};
         }
-        const auto high = binary(operation, half_, x.high, within);
+        const auto fill = operation == BinaryOperation::ShiftRightArithmetic
+            ? shifted(BinaryOperation::ShiftRightArithmetic, x.high, bits - 1)
+            : zero();
+        // A top field narrowed to one word often fits in that word.
+        // Keep both cases, but let the common path skip the low product
+        // and the shifts that span both words.
+        BlockId after{}, large{};
+        ValueId high{};
+        if (narrow && word == ShiftWord::Either) {
+            after = continuation();
+            large = division_block();
+            const auto merge = division_block();
+            ManagedValue hint;
+            hint.kind = ValueKind::Intrinsic;
+            hint.type = bool_;
+            hint.intrinsic = IntrinsicOperation::Expect;
+            hint.integer = 1;
+            hint.operands = {across};
+            division_branch(add(std::move(hint)), {large, merge});
+            division_enter(large);
+            high = binary(operation, half_, x.high, within);
+            division_branch(std::nullopt, {after});
+            division_enter(merge);
+        }
+        const auto upper = binary(operation, half_, x.high, within);
         const auto lower = binary(BinaryOperation::ShiftRightLogical, half_, x.low, within);
         const auto carry = binary(BinaryOperation::ShiftLeft, half_,
             shifted(BinaryOperation::ShiftLeft, x.high, 1), complement);
         const auto low = binary(BinaryOperation::BitOr, half_, lower, carry);
-        const auto fill = operation == BinaryOperation::ShiftRightArithmetic
-            ? shifted(BinaryOperation::ShiftRightArithmetic, x.high, bits - 1)
-            : zero();
-        return {select(across, high, low), select(across, fill, high)};
+        if (word == ShiftWord::First) return {low, upper};
+        if (narrow) {
+            const auto merge = block_;
+            division_branch(std::nullopt, {after});
+            division_enter(after);
+            const auto result = division_phi({{large, high}, {merge, low}});
+            return {result, division_phi({{large, fill}, {merge, upper}})};
+        }
+        return {select(across, upper, low), select(across, fill, upper)};
     }
 
-    Pair shift(BinaryOperation operation, Pair x, Pair count) {
+    Pair shift(BinaryOperation operation, Pair x, Pair count, ValueId id) {
         if (const auto known = constant_of(count.low))
             return shift_constant(operation, x,
                                   static_cast<unsigned>(known->low % (2 * half_bits_)));
-        return shift_variable(operation, x, count.low);
+        const auto it = shift_words_.find(id.value);
+        const auto word = it == shift_words_.end() ? ShiftWord::Either : it->second;
+        return shift_variable(operation, x, count.low, word, narrow_.contains(id.value));
     }
 
     // A rotation by the count modulo the full width: a count of the half
@@ -1376,7 +1451,7 @@ private:
                 second.high};
     }
 
-    std::pair<Pair, Pair> divide_digits(Pair a, Pair b) {
+    BlockId continuation() {
         const auto head = block_;
         const auto entry_effect = effect_;
         const auto after = division_block();
@@ -1394,6 +1469,11 @@ private:
         replace_effect_uses(function_, entry_effect, after_effect);
         if (terminator.effect == entry_effect) terminator.effect = after_effect;
         function_.blocks[after.value].terminator = terminator;
+        return after;
+    }
+
+    std::pair<Pair, Pair> divide_digits(Pair a, Pair b) {
+        const auto after = continuation();
         std::vector<std::pair<BlockId, std::pair<Pair, Pair>>> results;
         const auto finish = [&](Pair q, Pair r) {
             results.push_back({block_, {q, r}});
@@ -2270,7 +2350,27 @@ private:
         switch (value.binary) {
         case BinaryOperation::Add: result(id, sum(a, b)); return;
         case BinaryOperation::Subtract: result(id, difference(a, b)); return;
-        case BinaryOperation::Multiply: result(id, product(a, b)); return;
+        case BinaryOperation::Multiply: {
+            // Move a constant scale into the multiplier before the
+            // cross terms separate the two halves of the shift.
+            if (options_.tree_reassoc) {
+                for (unsigned side : {0U, 1U}) {
+                    const auto& left = function_.values[value.operands[side].value];
+                    if (left.kind != ValueKind::Binary || left.binary != BinaryOperation::ShiftLeft) continue;
+                    const auto input = left.operands[0];
+                    const auto count = constant_of(halves(left.operands[1]).low);
+                    const auto factor = side ? a : b;
+                    if (count && count->low < half_bits_ && constant_of(factor.low) && constant_of(factor.high)) {
+                        const auto x = halves(input);
+                        const auto scale = shift_constant(BinaryOperation::ShiftLeft, factor,
+                                                          static_cast<unsigned>(count->low));
+                        result(id, product(x, scale));
+                        return;
+                    }
+                }
+            }
+            result(id, product(a, b)); return;
+        }
         case BinaryOperation::UnsignedMultiplyHigh:
         case BinaryOperation::SignedMultiplyHigh:
             result(id, high_product(a, b, value.binary == BinaryOperation::SignedMultiplyHigh));
@@ -2283,7 +2383,7 @@ private:
         case BinaryOperation::ShiftLeft:
         case BinaryOperation::ShiftRightLogical:
         case BinaryOperation::ShiftRightArithmetic:
-            result(id, shift(value.binary, a, b));
+            result(id, shift(value.binary, a, b, id));
             return;
         case BinaryOperation::RotateLeft:
         case BinaryOperation::RotateRight:
@@ -2430,6 +2530,8 @@ private:
         std::optional<ValueId> after;
     };
     std::unordered_map<std::uint32_t, DebugPosition> positions_;
+    std::unordered_map<std::uint32_t, ShiftWord> shift_words_;
+    std::unordered_set<std::uint32_t> narrow_;
     std::vector<ValueId> current_;
     BlockId block_;
     EffectId effect_;

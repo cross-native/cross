@@ -19391,6 +19391,11 @@ if(BUILD_TESTING)
         ARCHS mips powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.integer64 feature.inline opt.O2
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/wide_products.x")
+    add_native_matrix_runtime(wide_shifts wide-shifts middle "middle;feature.optimization;feature.integer64" O2 -fno-eval-calls)
+    cross_target_tests(cross_wide_shifts_codegen "${CMAKE_SOURCE_DIR}/test/middle/wide_shifts.py"
+        ARCHS mips powerpc arm
+        LABELS check.codegen middle backend.native feature.optimization feature.integer64 opt.O2
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/wide_shifts.x")
     cross_target_tests(cross_word_orders_codegen "${CMAKE_SOURCE_DIR}/test/middle/word_orders.py"
         ARCHS mips aarch64 x86_64 powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.integer
