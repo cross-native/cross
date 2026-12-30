@@ -4,6 +4,7 @@
 
 #include "backend/native/control_flow.hpp"
 #include "backend/native/flag_reuse.hpp"
+#include "backend/native/function_selector.hpp"
 #include "backend/native/known_bits.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_pass.hpp"
@@ -2081,6 +2082,153 @@ bool reaches(std::int64_t offset, unsigned bytes) {
            (offset >= 0 && offset % bytes == 0 && offset / static_cast<std::int64_t>(bytes) <= 4095);
 }
 
+// In a row walk the multiply selects the row and the indexed transfer
+// selects a fixed field of that row. Form the first address once, then
+// let the transfer advance it by the pitch. These are machine addresses:
+// the final update does not access the next row.
+bool walk_columns(machine::Function& fn) {
+    using Reg = machine::RegisterOperand;
+    using Imm = machine::ImmediateOperand;
+    using Block = machine::BlockOperand;
+    if (std::ranges::none_of(fn.blocks, [](const machine::Block& b) {
+            return b.predecessors.size() == 2 && b.successors.size() == 2 &&
+                   std::ranges::find(b.successors, b.id) != b.successors.end();
+        })) return false;
+    struct Definition {
+        const machine::Block* block{};
+        const Instruction* op{};
+        unsigned count{}, uses{};
+    };
+    std::vector<Definition> defs(fn.virtual_registers.size());
+    for (const auto& block : fn.blocks) for (const auto& i : block.instructions) {
+        for (auto r : i.defs) if (virtual_register(r)) {
+            auto& d = defs[r.id];
+            d.block = &block;
+            d.op = &i;
+            ++d.count;
+        }
+        for (auto r : i.uses) if (virtual_register(r)) ++defs[r.id].uses;
+        for (auto r : i.live_across_call) if (virtual_register(r)) ++defs[r.id].uses;
+    }
+    const auto unique = [&](Register r) {
+        return virtual_register(r) && r.id < defs.size() && defs[r.id].count == 1;
+    };
+    const auto constant = [&](Register r) -> std::optional<std::int64_t> {
+        if (!unique(r) || defs[r.id].op->opcode != Opcode::MovImmediate || defs[r.id].op->patch) return {};
+        return signed_immediate(defs[r.id].op->operands.front());
+    };
+    struct Walk {
+        machine::Block *entry, *loop;
+        Instruction start, phi, step;
+    };
+    std::vector<Walk> walks;
+    std::vector<bool> dropped(defs.size());
+    for (auto& loop : fn.blocks) {
+        auto& code = loop.instructions;
+        if (loop.predecessors.size() != 2 || loop.successors.size() != 2 ||
+            loop.id == fn.entry || code.size() < 4 || loop.successors[0] == loop.successors[1]) continue;
+        const auto& branch = code.back();
+        const auto& cmp = code[code.size() - 2];
+        if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+            !branch.condition_predicate.empty() || branch.operands.size() != 3 ||
+            !std::holds_alternative<Imm>(branch.operands[0]) || branch.uses.size() != 1 ||
+            branch.uses[0] != flags_register() || cmp.opcode != Opcode::CmpImmediate ||
+            cmp.defs.size() != 1 || cmp.defs[0] != flags_register() || cmp.patch ||
+            cmp.operands.size() != 2 || cmp.uses.size() != 1 || !unique(cmp.uses[0])) continue;
+        auto cond = condition_at(branch, 0);
+        if (std::get<Block>(branch.operands[1]).target != loop.id) {
+            if (std::get<Block>(branch.operands[2]).target != loop.id) continue;
+            cond = invert(cond);
+        }
+        // The latch tests the updated unit counter. A small positive
+        // limit keeps both signed and unsigned extensions exact.
+        const auto bound = signed_immediate(cmp.operands[1]);
+        if ((cond != Condition::Lt && cond != Condition::Lo && cond != Condition::Ne) ||
+            bound < 2 || bound > 4095) continue;
+        const auto& update = *defs[cmp.uses[0].id].op;
+        if (defs[cmp.uses[0].id].block != &loop || update.opcode != Opcode::AddImmediate ||
+            update.uses.size() != 1 || update.patch || signed_immediate(update.operands[1]) != 1) continue;
+        const auto index = update.uses[0];
+        if (!unique(index) || index.mode.bits < 32 || defs[index.id].block != &loop) continue;
+        const auto& phi = *defs[index.id].op;
+        if (phi.opcode != Opcode::Phi || phi.uses.size() != 2) continue;
+        const unsigned back = std::get<Block>(phi.operands[0]).target == loop.id ? 0 : 1;
+        if (phi.uses[back] != cmp.uses[0] || constant(phi.uses[1 - back]) != 0) continue;
+        const auto start = std::get<Block>(phi.operands[2 * (1 - back)]).target;
+        auto entry = std::ranges::find(fn.blocks, start, &machine::Block::id);
+        if (entry == fn.blocks.end() || entry->successors.size() != 1 || entry->successors[0] != loop.id ||
+            entry->instructions.empty() || entry->instructions.back().kind != machine::InstructionKind::Branch) continue;
+        const auto invariant = [&](Register r) { return unique(r) && defs[r.id].block != &loop; };
+        for (auto& access : code) {
+            const auto form = access_form(decode_opcode(access.opcode));
+            if (!form || form->pair || access.has_side_effects || access.patch ||
+                access.operands.size() != form->first + 4 || access.uses.size() != form->first + 2) continue;
+            const auto row = access.uses[form->first], column = access.uses.back();
+            if (!unique(row) || row.mode.bits != 64 || defs[row.id].block != &loop ||
+                defs[row.id].uses != 1 || !invariant(column)) continue;
+            const auto& product = *defs[row.id].op;
+            if ((product.opcode != Opcode::Smaddl && product.opcode != Opcode::Umaddl &&
+                 product.opcode != Opcode::Madd) || product.uses.size() != 3 || product.patch ||
+                product.defs.size() != 1 || product.has_side_effects ||
+                product.uses[0] != index || !invariant(product.uses[2])) continue;
+            const auto pitch = constant(product.uses[1]);
+            if (!pitch || *pitch <= 0 || *pitch > 255) continue;
+            dropped[row.id] = true;
+            if (defs[product.uses[1].id].uses == 1) dropped[product.uses[1].id] = true;
+            const auto first = clone_register(fn, row);
+            const auto cursor = clone_register(fn, row);
+            const auto next = clone_register(fn, row);
+            const auto base = product.uses[2];
+            const auto extend = static_cast<native::IndexExtend>(signed_immediate(access.operands.back()));
+            const auto imm = [](std::uint64_t n) { return Imm{n, 0, machine::i64, false}; };
+            auto& walk = walks.emplace_back();
+            walk.entry = &*entry;
+            walk.loop = &loop;
+            auto& setup = walk.start;
+            setup.location = access.location;
+            setup.inline_site = access.inline_site;
+            setup.opcode = machine_opcode(Opcode::AddShifted);
+            setup.defs = {first};
+            setup.uses = {base, column};
+            setup.operands = {Reg{base}, Reg{column}, access.operands[form->first + 2]};
+            if (extend != native::IndexExtend::None) {
+                setup.opcode = machine_opcode(Opcode::AddExtended);
+                const auto how = extend == native::IndexExtend::Signed ? Extend::Sxtw : Extend::Uxtw;
+                setup.operands.push_back(imm(static_cast<unsigned>(how)));
+            }
+            walk.phi.location = phi.location;
+            walk.phi.inline_site = phi.inline_site;
+            walk.phi.opcode = machine_opcode(Opcode::Phi);
+            walk.phi.defs = {cursor};
+            walk.phi.uses = {first, next};
+            walk.phi.operands = {Block{start}, Reg{first}, Block{loop.id}, Reg{next}};
+            walk.step.location = update.location;
+            walk.step.inline_site = update.inline_site;
+            walk.step.opcode = machine_opcode(Opcode::AddImmediate);
+            walk.step.defs = {next};
+            walk.step.uses = {cursor};
+            walk.step.operands = {Reg{cursor}, imm(static_cast<unsigned>(*pitch))};
+            access.uses.pop_back();
+            access.uses.back() = cursor;
+            access.operands.resize(form->first);
+            access.operands.push_back(Reg{cursor});
+            access.operands.push_back(imm(0));
+            break;
+        }
+    }
+    if (walks.empty()) return false;
+    for (auto& walk : walks) {
+        auto& entry = walk.entry->instructions;
+        auto& code = walk.loop->instructions;
+        entry.insert(entry.end() - 1, std::move(walk.start));
+        code.insert(code.begin(), std::move(walk.phi));
+        code.insert(code.end() - 2, std::move(walk.step));
+    }
+    native::discard_debug_values(fn, dropped);
+    (void)eliminate_dead_definitions(fn);
+    return true;
+}
+
 // A field-only pointer induction can start at the field itself. Translate
 // both sides of its equality test by the same displacement so the memory
 // operation at offset zero can absorb the backedge increment.
@@ -2870,6 +3018,9 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
     });
     passes.add(pass_infos[9], [&](machine::Function& target) {
         if (!options.peephole2 || !options.register_allocation) return false;
+        const bool columns = options.optimize_for == OptimizationGoal::Speed && options.ivopts &&
+            options.machine_dce && options.move_loop_invariants && prefer_address_step(subtarget) &&
+            walk_columns(target);
         const bool biased = options.optimize_for == OptimizationGoal::Speed && bias_field_cursors(target);
         const bool sunk = native::sink_steps(
             target, [](const Instruction& instruction) { return instruction.opcode == Opcode::Phi; },
@@ -2878,7 +3029,7 @@ unsigned optimize_selected(machine::Function& function, const hir::Module& modul
                 return (opcode == Opcode::AddImmediate || opcode == Opcode::SubImmediate) &&
                        instruction.defs.size() == 1 && instruction.defs.front().mode.bits == 64;
             });
-        return rebase_updates(target) || sunk || biased;
+        return rebase_updates(target) || sunk || biased || columns;
     });
     passes.add(pass_infos[10], [&](machine::Function& target) {
         return options.schedule_insns && options.peephole2 && options.register_allocation &&

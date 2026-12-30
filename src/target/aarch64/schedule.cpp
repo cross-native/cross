@@ -610,6 +610,13 @@ unsigned reload_latency(const Subtarget& subtarget, unsigned fallback) {
     return costs.empty() ? fallback : costs[Load];
 }
 
+bool prefer_address_step(const Subtarget& subtarget) {
+    const auto costs = subtarget.schedule();
+    // Even without writeback, replace a multiply on the address path
+    // with an add when both it and the initial scaled add are cheaper.
+    return !costs.empty() && costs[Multiply] > std::max(costs[Shift], costs[Alu]);
+}
+
 RangeSelect range_select(const Subtarget& subtarget) {
     const auto costs = subtarget.schedule();
     if (subtarget.issue_width() < 2 || costs.empty() || costs[Alu] != 1) return RangeSelect::Separate;
