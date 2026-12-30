@@ -2091,7 +2091,10 @@ are unsupported.
 Supply shared libraries by path, by `-l`, or
 through a GNU `INPUT` or `GROUP` script. A retained library's SONAME becomes
 its `DT_NEEDED` name when present. The linker uses the shared object's dynamic
-symbol table and records the required symbol versions. `-pie` selects a
+symbol table and records the required symbol versions. For a library
+without section headers, `ld` finds the tables through `PT_DYNAMIC` and
+`PT_LOAD`. It uses the System V or GNU hash table to count symbols.
+The same rules apply to indirect dependencies. `-pie` selects a
 position-independent dynamic executable when a shared input is retained.
 Cross adds no startup objects, runtime or libraries. Supply these inputs
 explicitly, and use the platform ABI on any Cross declaration that calls

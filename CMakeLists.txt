@@ -10460,6 +10460,16 @@ if(BUILD_TESTING)
         LABELS feature.linker feature.pic abi.o32 abi.n64 endian.big endian.little check.runtime
         SKIP_RETURN_CODE 77
         ARGS "${CROSS_TEST_CLANG}" $<TARGET_FILE:cross_ld>)
+    cross_target_tests(cross_sectionless "${CMAKE_SOURCE_DIR}/test/linker/sectionless.py"
+        ARCHS x86_64 arm aarch64 mips powerpc
+        LABELS feature.linker feature.pic check.compile
+        MIPS_LABELS endian.big endian.little abi.o32 abi.n64
+        ARM_LABELS endian.little
+        AARCH64_LABELS endian.little
+        X86_64_LABELS endian.little
+        POWERPC_LABELS endian.big
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>)
     cross_target_tests(cross_dynamic32 "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
         ARCHS arm powerpc mips
         LABELS feature.linker feature.pic feature.tls check.compile

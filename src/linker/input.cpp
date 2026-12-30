@@ -276,6 +276,121 @@ struct SectionHeader {
     std::uint64_t entry_size{};
 };
 
+constexpr auto sht_dynamic = 6u, sht_dynsym = 11u;
+constexpr auto sht_verdef = 0x6ffffffdu, sht_verneed = 0x6ffffffeu, sht_versym = 0x6fffffffu;
+
+// The last nonempty GNU hash bucket by symbol index owns the final
+// chain. Its terminating low bit supplies the missing symbol count.
+std::uint64_t gnu_symbol_count(const Reader& in, const SectionHeader& hash, unsigned word) {
+    if (hash.size < 16) return 0;
+    const auto buckets = in.u32(hash.offset);
+    const auto first = in.u32(hash.offset + 4);
+    const auto bloom = in.u32(hash.offset + 8);
+    const auto start = 16 + bloom * word;
+    const auto chains = start + buckets * 4;
+    if (!buckets || !bloom || chains > hash.size) return 0;
+    std::uint64_t last = 0;
+    for (auto i = start; i < chains; i += 4) {
+        const auto index = in.u32(hash.offset + i);
+        if (index && index < first) return 0;
+        last = std::max(last, index);
+    }
+    if (!last) return first;
+    for (auto i = chains + (last - first) * 4; i + 4 <= hash.size; i += 4, ++last)
+        if (in.u32(hash.offset + i) & 1) return last + 1;
+    return 0;
+}
+
+// Describe the same bounded tables as section headers would. All dynamic
+// strings share table zero. Dynamic pointers are virtual addresses and can
+// only name the file-backed portion of a load segment.
+std::string_view dynamic_tables(const Reader& in, bool wide, std::vector<SectionHeader>& tables) {
+    const unsigned word = wide ? 8 : 4;
+    const auto pointer = [&](std::uint64_t at) { return in.integer(at, word); };
+    const auto phoff = pointer(wide ? 32 : 28);
+    const auto size = in.u16(wide ? 54 : 42);
+    const auto count = in.u16(wide ? 56 : 44);
+    if (!phoff || size != (wide ? 56 : 32) || !in.contains(phoff, size * count))
+        return "invalid shared object program headers";
+    std::vector<SectionHeader> loads;
+    SectionHeader dynamic;
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const auto at = phoff + i * size;
+        const auto kind = in.u32(at);
+        if (kind != 1 && kind != 2) continue;
+        SectionHeader segment;
+        segment.offset = pointer(at + (wide ? 8 : 4));
+        segment.address = pointer(at + (wide ? 16 : 8));
+        segment.size = pointer(at + (wide ? 32 : 16));
+        if (!in.contains(segment.offset, segment.size) || segment.size > pointer(at + (wide ? 40 : 20)))
+            return "invalid shared object segment bounds";
+        if (kind == 1) loads.push_back(segment);
+        else {
+            if (dynamic.type) return "multiple shared object dynamic segments";
+            dynamic = segment;
+            dynamic.type = sht_dynamic;
+        }
+    }
+    if (!dynamic.size || dynamic.size % (2 * word)) return "invalid shared object dynamic segment";
+    std::map<std::uint64_t, std::uint64_t> tags;
+    for (auto at = dynamic.offset; at < dynamic.offset + dynamic.size; at += 2 * word) {
+        const auto tag = pointer(at);
+        tags.emplace(tag, pointer(at + word));
+        if (!tag) break;
+    }
+    if (!tags.contains(0)) return "unterminated shared object dynamic segment";
+    const auto table = [&](unsigned tag, unsigned type = 0) {
+        SectionHeader result;
+        result.type = type;
+        if (auto it = tags.find(tag); it != tags.end()) {
+            for (const auto& load : loads) {
+                if (it->second < load.address) continue;
+                const auto delta = it->second - load.address;
+                if (delta >= load.size) continue;
+                result.offset = load.offset + delta;
+                result.size = load.size - delta;
+                break;
+            }
+        }
+        return result;
+    };
+    auto strings = table(5, elf::sht_strtab); // DT_STRTAB
+    if (!tags[10] || tags[10] > strings.size || in.u8(strings.offset + tags[10] - 1))
+        return "invalid shared object dynamic string table";
+    strings.size = tags[10];
+    auto symbols = table(6, sht_dynsym); // DT_SYMTAB
+    symbols.entry_size = tags[11];
+    std::uint64_t entries = 0;
+    if (tags.contains(4)) { // DT_HASH
+        const auto hash = table(4);
+        if (hash.size < 8) return "invalid shared object hash";
+        entries = in.u32(hash.offset + 4);
+        if (8 + (in.u32(hash.offset) + entries) * 4 > hash.size)
+            return "invalid shared object hash bounds";
+    } else if (tags.contains(0x6ffffef5)) {
+        entries = gnu_symbol_count(in, table(0x6ffffef5), word);
+    }
+    if (!entries || symbols.entry_size != (wide ? 24 : 16) || entries > symbols.size / symbols.entry_size)
+        return "invalid shared object dynamic symbol table or hash";
+    symbols.size = entries * symbols.entry_size;
+    tables = {strings, dynamic, symbols};
+    if (tags.contains(0x6ffffff0)) {
+        auto versions = table(0x6ffffff0, sht_versym);
+        if (versions.size < 2 * entries) return "invalid shared object symbol version table";
+        versions.size = 2 * entries;
+        tables.push_back(versions);
+    }
+    for (auto tag : {0x6ffffffcu, 0x6ffffffeu}) {
+        if (!tags.contains(tag) && !tags.contains(tag + 1)) continue;
+        auto versions = table(tag, tag == 0x6ffffffc ? sht_verdef : sht_verneed);
+        const auto n = tags[tag + 1];
+        if (!n || n > versions.size / 16 || n > 0xffffffffu) return "invalid shared object version bounds";
+        versions.info = static_cast<std::uint32_t>(n);
+        tables.push_back(versions);
+    }
+    return {};
+}
+
 std::string string_at(std::span<const std::uint8_t> bytes, const SectionHeader& table,
                       std::uint64_t offset) {
     if (table.type == elf::sht_nobits || offset >= table.size ||
@@ -454,8 +569,6 @@ bool is_shared_object(std::span<const std::uint8_t> bytes) {
 
 std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> bytes, const std::string& path,
                                               std::string name, const assembler::ObjectInfo& format, Diagnostics& diagnostics) {
-    constexpr auto sht_dynamic = 6u, sht_dynsym = 11u;
-    constexpr auto sht_verdef = 0x6ffffffdu, sht_verneed = 0x6ffffffeu, sht_versym = 0x6fffffffu;
     const auto fail = [&](std::string_view message) -> std::optional<SharedObject> {
         diagnostics.command_error(path + ": " + std::string(message));
         return std::nullopt;
@@ -471,9 +584,12 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
     const auto pointer = [&](std::uint64_t at) { return wide ? in.u64(at) : in.u32(at); };
     const auto offset = pointer(wide ? 40 : 32);
     const auto count = in.u16(wide ? 60 : 48);
-    if (!offset || !count || in.u16(wide ? 58 : 46) != entry_size || !in.contains(offset, count * entry_size))
-        return fail("invalid shared object section headers");
+    const bool sectionless = !offset && !count;
     std::vector<SectionHeader> sections;
+    if (sectionless) {
+        if (auto error = dynamic_tables(in, wide, sections); !error.empty()) return fail(error);
+    } else if (!offset || !count || in.u16(wide ? 58 : 46) != entry_size || !in.contains(offset, count * entry_size))
+        return fail("invalid shared object section headers");
     const SectionHeader *symbols = nullptr, *dynamic = nullptr, *versions = nullptr;
     const SectionHeader *definitions = nullptr, *requirements = nullptr;
     sections.reserve(count);
@@ -488,6 +604,8 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
         section.entry_size = pointer(at + (wide ? 56 : 36));
         if (section.type != elf::sht_nobits && !in.contains(section.offset, section.size))
             return fail("invalid shared object section bounds");
+    }
+    for (const auto& section : sections) {
         switch (section.type) {
         case sht_dynsym: symbols = &section; break;
         case sht_dynamic: dynamic = &section; break;
@@ -527,6 +645,7 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
     std::map<unsigned, std::string> required_names;
     if (definitions) {
         if (!strings_for(*definitions)) return fail("invalid version definition string table");
+        auto remaining = definitions->info;
         for (std::uint64_t at = 0; at < definitions->size;) {
             const auto entry = definitions->offset + at;
             if (definitions->size - at < 20 || in.u16(entry) != 1)
@@ -538,6 +657,8 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
             if (v.empty()) return fail("invalid shared object version name");
             version_names.emplace(static_cast<unsigned>(in.u16(entry + 4)), std::move(v));
             const auto next = in.u32(entry + 16);
+            if (sectionless && (--remaining == 0) != (next == 0))
+                return fail("inconsistent shared object version count");
             if (!next) break;
             if (next < 20 || next >= definitions->size - at)
                 return fail("invalid shared object version definition chain");
@@ -546,6 +667,7 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
     }
     if (requirements) {
         if (!strings_for(*requirements)) return fail("invalid version requirement string table");
+        auto remaining = requirements->info;
         for (std::uint64_t at = 0; at < requirements->size;) {
             const auto entry = requirements->offset + at;
             if (requirements->size - at < 16 || in.u16(entry) != 1)
@@ -564,6 +686,8 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
                 aux += next;
             }
             const auto next = in.u32(entry + 12);
+            if (sectionless && (--remaining == 0) != (next == 0))
+                return fail("inconsistent shared object version count");
             if (!next) break;
             if (next < 16 || next >= requirements->size - at)
                 return fail("invalid version requirement chain");
@@ -593,7 +717,7 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
                                          binding == elf::stb_weak});
             continue;
         }
-        if (shndx >= sections.size() && shndx != 0xfff1) return fail("invalid dynamic symbol section");
+        if (!sectionless && shndx >= sections.size() && shndx != 0xfff1) return fail("invalid dynamic symbol section");
         if (version_index == 0) continue;
         std::string version_name;
         if (version_index > 1) {
@@ -603,7 +727,9 @@ std::optional<SharedObject> read_shared_object(std::span<const std::uint8_t> byt
             version_name = found->second;
         }
         const auto value = pointer(at + word);
-        auto alignment = shndx < sections.size() ? sections[shndx].alignment : 1;
+        // Without section alignments retain the address alignment up to a page.
+        auto alignment = sectionless ? std::uint64_t{4096} :
+                         shndx < sections.size() ? sections[shndx].alignment : 1;
         if (value) alignment = std::min(alignment, value & (0 - value));
         if (!alignment || (alignment & (alignment - 1))) alignment = 1;
         result.definitions.push_back({std::move(symbol), std::move(version_name), pointer(at + 2 * word), alignment,

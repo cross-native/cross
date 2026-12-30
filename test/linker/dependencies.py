@@ -184,6 +184,20 @@ assert run("./relative") == "42\n"
 executable("link-lib-token", main_object, outer, "-rpath-link", "$ORIGIN/chain/deps:$ORIGIN/chain/deps/${LIB}")
 assert needed("link-lib-token") == [outer, "libc.so.6"]
 
+# A sectionless chain still supplies the SONAME, search paths and version
+# requirements. Include a DSO with only a GNU hash when GNU ld is installed.
+if gnu_ld:
+    shared("chain/deps/lib64/" + leaf, leaf_object, "--version-script=" + leaf_map,
+           "--hash-style=gnu", "-Ttext-segment=0x100000", tool=gnu_ld)
+for path in (out / "chain" / outer, out / "chain/deps" / middle, out / "chain/deps/lib64" / leaf):
+    image = bytearray(path.read_bytes())
+    image[40:48] = bytes(8)
+    image[58:64] = bytes(6)
+    path.write_bytes(image)
+executable("sectionless", main_object, "chain/" + outer, "-rpath", "$ORIGIN/chain")
+assert needed("sectionless") == [outer, "libc.so.6"]
+assert run("./sectionless") == "42\n"
+
 if gnu_ld:
     executable("gnu-paths", main_object, outer, "-rpath-link", "middle:leaf", *rpath, tool=gnu_ld)
     assert needed("gnu-paths") == needed("paths")
