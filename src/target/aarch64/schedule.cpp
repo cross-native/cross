@@ -79,6 +79,7 @@ Kind classify(const Word& word) {
         return Kind::Compare;
     case Opcode::Add: case Opcode::Sub: case Opcode::And: case Opcode::Orr:
     case Opcode::Eor: case Opcode::Bic: case Opcode::Orn: case Opcode::Eon:
+    case Opcode::Ands: case Opcode::Bics:
         return word.operands.size() > 2 ? Kind::Shift : Kind::Simple;
     case Opcode::AddShifted:
         return std::get<machine::ImmediateOperand>(word.operands[2]).value ? Kind::Shift : Kind::Simple;
@@ -96,6 +97,7 @@ Kind classify(const Word& word) {
     case Opcode::AddImmediate: case Opcode::SubImmediate: case Opcode::Neg: case Opcode::Mvn:
     case Opcode::AndImmediate: case Opcode::OrrImmediate: case Opcode::EorImmediate:
     case Opcode::Adds: case Opcode::Subs: case Opcode::AddsImmediate: case Opcode::SubsImmediate:
+    case Opcode::AndsImmediate:
     case Opcode::Csel: case Opcode::Cset: case Opcode::Csetm: case Opcode::Cinc:
     case Opcode::Csinc: case Opcode::Csneg: case Opcode::Csinv:
         return Kind::Simple;

@@ -84,7 +84,33 @@ volatile u64 zero = 0u64;
     return (i64)x < 0 ? 11 : 7;
 }
 
+[[noinline, link_name("masked")]] global u32 masked(in u32 a, in u32 b, in u32 x, in u32 y) { return !(a & b) ? x : y; }
+[[noinline, link_name("masked_byte")]] global u32 masked_byte(in u8 a, in u32 x, in u32 y) { return !a ? x : y; }
+[[noinline, link_name("masked_bits")]] global u32 masked_bits(in u32 a) { return (u32)!(a & 6u32); }
+[[noinline, link_name("masked_order")]] global u32 masked_order(in u32 a, in u32 b, in u32 x, in u32 y) { return (i32)(a & b) > 0 ? x : y; }
+[[noinline, link_name("masked_twice")]] global u32 masked_twice(in u32 a, in u32 b, in u32 x, in u32 *kept) {
+    const u32 both = a & b;
+    *kept = both;
+    return both ? x : 9u32;
+}
+[[noinline, link_name("cleared_twice")]] global u32 cleared_twice(in u32 a, in u32 b, in u32 x, in u32 *kept) {
+    const u32 rest = a & ~b;
+    *kept = rest;
+    return rest ? x : 9u32;
+}
+
 global u32 test_main() {
+    u32 kept;
+    const u32 none = (u32)zero;
+    if (masked(12u32, 3u32 + none, 7u32, 8u32) != 7u32 || masked(12u32, 4u32 + none, 7u32, 8u32) != 8u32 ||
+        masked_byte((u8)none, 7u32, 8u32) != 7u32 || masked_byte((u8)(none + 128u32), 7u32, 8u32) != 8u32 ||
+        masked_bits(9u32 + none) != 1u32 || masked_bits(4u32 + none) != 0u32 ||
+        masked_order(12u32, 4u32 + none, 7u32, 8u32) != 7u32 || masked_order(12u32, 3u32 + none, 7u32, 8u32) != 8u32 ||
+        masked_order(0x80000004u32, 0x80000000u32 + none, 7u32, 8u32) != 8u32) return 34;
+    if (masked_twice(12u32, 6u32 + none, 5u32, &kept) != 5u32 || kept != 4u32 ||
+        masked_twice(12u32, 3u32 + none, 5u32, &kept) != 9u32 || kept != 0u32 ||
+        cleared_twice(12u32, 6u32 + none, 5u32, &kept) != 5u32 || kept != 8u32 ||
+        cleared_twice(12u32, 12u32 + none, 5u32, &kept) != 9u32 || kept != 0u32) return 35;
     u64 four;
     if (scale_shared(0x8000000000000005u64, &four) != 0x800000000000000fu64 || four != 20u64) return 33;
     if (times_three(0x8000000000000001u64) != 0x8000000000000003u64 ||

@@ -1316,10 +1316,15 @@ bool share_range_flags(machine::Function& fn, RangeSelect strategy) {
     return changed;
 }
 
-// ADDS and SUBS expose the result's N and Z. A signed comparison
-// of the wrapped result with zero reads its sign, irrespective of V.
+// ADDS, SUBS, ANDS, and BICS expose the result's N and Z. A signed
+// comparison of the wrapped result with zero reads its sign, irrespective
+// of V. A result that nothing else reads needs no register.
 bool fold_arithmetic_flags(machine::Function& fn) {
     std::optional<native::MachineLiveness> live;
+    std::vector<unsigned> reads(fn.virtual_registers.size());
+    for (const auto& block : fn.blocks) for (const auto& insn : block.instructions)
+        for (const auto r : insn.uses) if (virtual_register(r)) ++reads[r.id];
+    std::vector<bool> dropped(reads.size());
     bool changed = false;
     for (auto& block : fn.blocks) {
         auto& code = block.instructions;
@@ -1343,6 +1348,10 @@ bool fold_arithmetic_flags(machine::Function& fn) {
             case Opcode::Sub: sets = Opcode::Subs; break;
             case Opcode::AddImmediate: sets = Opcode::AddsImmediate; break;
             case Opcode::SubImmediate: sets = Opcode::SubsImmediate; break;
+            case Opcode::And: sets = Opcode::Ands; break;
+            case Opcode::AndImmediate: sets = Opcode::AndsImmediate; break;
+            case Opcode::Bic: sets = Opcode::Bics; break;
+            case Opcode::Uxtb: case Opcode::Uxth: sets = Opcode::AndsImmediate; break;
             default: continue;
             }
             if (op.defs.size() != 1 || cmp.defs.size() != 1 || cmp.defs[0] != flags_register()) continue;
@@ -1364,8 +1373,11 @@ bool fold_arithmetic_flags(machine::Function& fn) {
                         auto condition = condition_at(code[j], *c);
                         if (condition == Condition::Lt) condition = Condition::Mi;
                         if (condition == Condition::Ge) condition = Condition::Pl;
+                        // Logical operations clear V as the comparison does.
+                        const bool ordered = (condition == Condition::Gt || condition == Condition::Le) &&
+                            (sets == Opcode::Ands || sets == Opcode::AndsImmediate || sets == Opcode::Bics);
                         if (condition != Condition::Eq && condition != Condition::Ne &&
-                            condition != Condition::Mi && condition != Condition::Pl) break;
+                            condition != Condition::Mi && condition != Condition::Pl && !ordered) break;
                         readers.emplace_back(j, condition);
                     }
                     if (writes_flags(code[j])) { safe = true; break; }
@@ -1379,12 +1391,27 @@ bool fold_arithmetic_flags(machine::Function& fn) {
                 for (auto [j, condition] : readers)
                     set_condition(code[j], *condition_operand(code[j]), condition);
             }
+            if (op.operands.size() == 1) op.operands.push_back(native::immediate_operand(op.opcode == Opcode::Uxtb ? 0xffU : 0xffffU));
             op.opcode = machine_opcode(sets);
             op.defs.push_back(flags_register());
+            if (const auto result = op.defs[0]; !identical && virtual_register(result) && reads[result.id] == 1 &&
+                op.operands.size() == 2 && std::ranges::all_of(op.uses, [&](Register r) {
+                    return (r.mode.bits > 32) == (width > 32);
+                })) {
+                const auto test = sets == Opcode::Adds ? Opcode::Cmn : sets == Opcode::Subs ? Opcode::Cmp :
+                    sets == Opcode::AddsImmediate ? Opcode::CmnImmediate : sets == Opcode::SubsImmediate ? Opcode::CmpImmediate :
+                    sets == Opcode::Ands ? Opcode::Tst : sets == Opcode::AndsImmediate ? Opcode::TstImmediate : sets;
+                if (test != sets) {
+                    op.opcode = machine_opcode(test);
+                    op.defs = {flags_register()};
+                    dropped[result.id] = true;
+                }
+            }
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(at));
             changed = true;
         }
     }
+    if (changed) native::discard_debug_values(fn, dropped);
     return changed;
 }
 

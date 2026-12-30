@@ -147,7 +147,8 @@ private:
                    mnemonic == "ldp" || mnemonic == "ldpsw") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             if (mnemonic.starts_with("ldp")) if (auto unit = reg_at(text.find(',') + 1)) actual.insert(*unit);
-        } else if (mnemonic == "adds" || mnemonic == "subs" || mnemonic == "adcs" || mnemonic == "sbcs") {
+        } else if (mnemonic == "adds" || mnemonic == "subs" || mnemonic == "adcs" || mnemonic == "sbcs" ||
+                   mnemonic == "ands" || mnemonic == "bics") {
             if (auto unit = reg_at(end + 1)) actual.insert(*unit);
             actual.insert(flags);
         } else if (mnemonic == "cmp" || mnemonic == "cmn" || mnemonic == "tst" || mnemonic == "fcmp" ||
@@ -518,6 +519,9 @@ private:
         case Opcode::Sbcs: three("sbcs"); return;
         case Opcode::AddsImmediate: with_immediate("adds", false); return;
         case Opcode::SubsImmediate: with_immediate("subs", false); return;
+        case Opcode::Ands: three("ands"); return;
+        case Opcode::AndsImmediate: with_immediate("ands", true); return;
+        case Opcode::Bics: three("bics"); return;
         case Opcode::Add: three("add"); return;
         case Opcode::Sub: three("sub"); return;
         case Opcode::Mul: three("mul"); return;

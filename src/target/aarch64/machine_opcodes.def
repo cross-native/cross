@@ -63,6 +63,9 @@ X(Adcs, "aarch64.adcs")
 X(Sbcs, "aarch64.sbcs")
 X(AddsImmediate, "aarch64.adds.immediate")
 X(SubsImmediate, "aarch64.subs.immediate")
+X(Ands, "aarch64.ands")
+X(AndsImmediate, "aarch64.ands.immediate")
+X(Bics, "aarch64.bics")
 X(AddShifted, "aarch64.add.shifted")
 // x = x + a w register zero- or sign-extended and shifted left by 0-4: its
 // immediates are the shift and the extension (1 unsigned, 2 signed).
