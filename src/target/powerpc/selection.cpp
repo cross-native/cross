@@ -846,8 +846,16 @@ private:
         auto base = address.base;
         if (address.kind == Address::Kind::Base) delta += address.offset;
         else base = address_register(address);
-        if (fits(delta)) return Address::at(base, delta);
-        return Address::indexed(base, constant(32, static_cast<std::uint32_t>(delta)), 0);
+        return displaced(base, delta);
+    }
+    Address displaced(Register base, std::int64_t offset) {
+        if (fits(offset)) return Address::at(base, offset);
+        // A D-form access adds its signed low half to RA. Carry bit 15
+        // into addis, including when the high half wraps around.
+        const auto bits = static_cast<std::uint32_t>(offset);
+        const auto high = static_cast<std::int16_t>((bits + 0x8000u) >> 16);
+        if (high) base = compute(Opcode::Addis, 32, {base}, {static_cast<std::uint64_t>(high)});
+        return Address::at(base, static_cast<std::int16_t>(bits));
     }
     Register address_register(const Address& a) override {
         if (a.kind == Address::Kind::Slot) return slot_address(a.slot, static_cast<std::int32_t>(a.offset));
@@ -859,8 +867,7 @@ private:
         }
         if (!a.offset) return a.base;
         if (fits(a.offset)) return compute(Opcode::Addi, 32, {a.base}, {static_cast<std::uint64_t>(a.offset)});
-        const auto offset = constant(32, static_cast<std::uint32_t>(a.offset));
-        return compute(Opcode::Add, 32, {a.base, offset});
+        return address_register(displaced(a.base, a.offset));
     }
     Address address_of(mir::ValueId id, unsigned bytes) override {
         const auto& item = value(through_casts(id));
@@ -896,7 +903,7 @@ private:
             return;
         }
         if (a.kind == Address::Kind::Base && !fits(a.offset)) {
-            append_address(insn, Address::indexed(a.base, constant(32, static_cast<std::uint32_t>(a.offset)), 0));
+            append_address(insn, displaced(a.base, a.offset));
             return;
         }
         insn.uses.push_back(a.base);

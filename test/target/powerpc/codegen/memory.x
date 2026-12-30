@@ -126,6 +126,11 @@ global u32 word = 0xa1b2c3d4u32;
     return ones;
 }
 
+// Exercise the first word beyond each end of the signed displacement range.
+static u32 distant[16386];
+[[noinline]] global u32 far_read(in const u32 *p) { return p[8192]; }
+[[noinline]] global void far_write(u32 *p, u32 x) { p[-8193] = x; }
+
 global i32 test() {
     u8 bytes[16];
     for (u32 i = 0u32; i < 16u32; ++i) bytes[i] = (u8)(0xf1u32 + i);
@@ -183,5 +188,7 @@ global i32 test() {
     u8 marks[6] = {};
     if (odd_places(marks, merged, 6u32) != 13u32) return 25;
     if (marks[0] != 0u8 || marks[1] != 0u8 || marks[2] != 1u8 || marks[3] != 0u8 || marks[4] != 0u8) return 26;
+    far_write(distant + 16385, 0x1234abcdu32);
+    if (far_read(distant) != 0x1234abcdu32 || distant[8192] != 0x1234abcdu32) return 27;
     return 0;
 }

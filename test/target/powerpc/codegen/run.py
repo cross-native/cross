@@ -53,6 +53,8 @@ for name, used in {"load_word": "lwbrx", "half_at": "lhbrx", "store_at": "stwbrx
                    "length_of": "lwbrx", "set_length": "stwbrx", "store_real": "stwbrx", "ports": "lwbrx",
                    "sum_halves": "lhau", "clamp": "lwzu", "pairs": "lwzu"}.items():
     assert re.search(rf"\t{used} ", bodies[name]), (name, used, bodies[name])
+for name, op, offset in (("far_read", "lwz", -32768), ("far_write", "stw", 32764)):
+    assert "\taddis " in bodies[name] and re.search(rf"\t{op} .*?,{offset}\(", bodies[name]), bodies[name]
 # The bytes of a value with two readers are exchanged in registers.
 assert "brx" not in bodies["both"] and "cmplw" not in bodies["clamp"], (bodies["both"], bodies["clamp"])
 
