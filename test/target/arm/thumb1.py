@@ -166,7 +166,13 @@ for level in ("-O0", "-O2", "-Os"):
             assert "__cross_add_f64" in sub
             assert code_lines(floats.encode()) == code_lines(check(source / "m_float.x", level, "-g").encode())
 
-products = check(source / "long_products.x", "-O2")
+# The word trial may need a 33rd bit even when the quotient fits.
+division = source / "division.x"
+assert code_lines(check(division, "-O2").encode()) == code_lines(check(division, "-O2", "-g").encode())
+check(division, "-O2", "-ffixed-r4", "-ffixed-r8", "-ffixed-r9")
+check(division, "-O2", "-fno-wide-digit-division")
+
 # Two products for the low word including carry, one for the high word.
+products = check(source / "long_products.x", "-O2")
 for name in ("triple", "halfword"):
     assert products.split(name + ":")[1].split(".size")[0].count("muls") == 3

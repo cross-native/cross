@@ -87,5 +87,9 @@ global i32 test_main() {
     if (quotient(0xffffffffu32, 1) != 0xffffffffu32 ||
         remainder(0xffffffffu32, 0x100000000u64) != 0xffffffffu32 ||
         remainder(last, 0x100000000u64) != 0xffffffffu32) return 16;
+    // The highest word divisor requires the carry out of the trial.
+    if (check_word(0xfffffffeffffffffu64, 0xffffffffu32, 0xffffffffu64, 0xfffffffeu32)) return 17;
+    if (check_pair(last, 0x8000000000000001u64, 1, 0x7ffffffffffffffeu64)) return 18;
+    if (check_signed(-0x7fffffffffffffffi64, -0x100000000i64, 0x7fffffff, -0xffffffffi64)) return 19;
     return 0;
 }

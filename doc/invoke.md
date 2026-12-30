@@ -654,7 +654,7 @@ Zero for either prevents cloning.
 | `-ftree-slsr` | O2 O3 Os Oz | Replace multiplication by constants and index scaling with cheaper shifts, additions or subtractions. |
 | `-ftree-sra` | O2 O3 Os Oz | Replace local records and arrays by individual values. A register result passed on by value can keep its original pieces where no field access splits them. Read-only initializers can move from the frame to a constant pool. |
 | `-fshare-operations` | Og O1 O2 O3 Os Oz | Share long software operations in private routines within the object. See [shared operations](targets.md#shared-operations). |
-| `-fwide-digit-division` | O2 O3 Os Oz | Use narrower hardware division for double-width integers. Without a word divide, a native leading-zero count can limit the loop to possible quotient bits. This trades space for speed and is suppressed at `-Oz`. |
+| `-fwide-digit-division` | O2 O3 Os Oz | Use narrower hardware division for double-width integers. Without a word divide, a native leading-zero count can limit the loop to possible quotient bits except at `-Oz`. On a 32-bit target without either instruction, speed optimization computes a 64-bit quotient one word at a time. |
 
 ### Branches
 

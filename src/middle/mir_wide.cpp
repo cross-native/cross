@@ -1373,7 +1373,19 @@ private:
         }
         const bool variable_divisor = !constant_of(b.low) || !constant_of(b.high);
         const bool inverse = use_reciprocal();
-        const bool digits = inverse || (variable_divisor && digit_division_profitable());
+        // Without a word divide or a count of leading zeros the
+        // normalized algorithms cannot pay for their setup. Even then
+        // a two-word divisor needs at most one digit of quotient.
+        // The short paths still need a software word divide.
+        const bool restoring = !inverse && variable_divisor && options_.wide_digit_division &&
+            options_.optimize_for == OptimizationGoal::Speed && half_bits_ == 32 &&
+            half_bits_ == subtarget_.selected_integer_bits() &&
+            !subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, half_divide) &&
+            !subtarget_.bit_operation_cost(CostedBitOperation::CountLeadingZeros, half_bits_) &&
+            subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, {half_bits_, false}) &&
+            subtarget_.integer_operation_cost(CostedIntegerOperation::Multiply, half_divide);
+        const bool masks = inverse || restoring;
+        const bool digits = masks || (variable_divisor && digit_division_profitable());
         // Pair targets can keep the compact restoring loop at size goals
         // and still use a native divide for two word-sized magnitudes.
         const bool narrow = options_.optimize_for == OptimizationGoal::Size &&
@@ -1394,11 +1406,11 @@ private:
         // Word signs cost one arithmetic shift. Keep them as masks
         // through the digit calculation, including the quotient sign.
         const auto sign = [&](Pair x) {
-            return inverse ? shifted(BinaryOperation::ShiftRightArithmetic, x.high, half_bits_ - 1)
-                           : negative(x);
+            return masks ? shifted(BinaryOperation::ShiftRightArithmetic, x.high, half_bits_ - 1)
+                         : negative(x);
         };
         const auto apply = [&](Pair x, ValueId sign_bit) {
-            if (!inverse) return choose(sign_bit, negated(x), x);
+            if (!masks) return choose(sign_bit, negated(x), x);
             const Pair mask{sign_bit, sign_bit};
             return difference(bitwise(BinaryOperation::BitXor, x, mask), mask);
         };
@@ -1407,14 +1419,14 @@ private:
             dividend_sign = sign(a);
             divisor_sign = sign(b);
             a = apply(a, dividend_sign);
-            const bool word = inverse && sign_extended(b);
+            const bool word = masks && sign_extended(b);
             b = apply(b, divisor_sign);
             if (word) b.high = zero();
         }
         auto [quotient, rest] = digits
-            ? divide_digits(a, b, inverse) : divide_loop(a, b, narrow);
+            ? divide_digits(a, b, inverse, restoring) : divide_loop(a, b, narrow);
         if (is_signed) {
-            const auto both = binary(BinaryOperation::BitXor, inverse ? half_ : bool_,
+            const auto both = binary(BinaryOperation::BitXor, masks ? half_ : bool_,
                                      dividend_sign, divisor_sign);
             quotient = apply(quotient, both);
             rest = apply(rest, dividend_sign);
@@ -1730,7 +1742,58 @@ private:
         finish(quotient, remainder);
     }
 
-    void hardware_digits(Pair a, Pair b, const auto& finish) {
+    // One quotient digit, with a.high < b. The incoming low word
+    // supplies a dividend bit on each step and receives a quotient
+    // bit in its place. Only a word divisor can overflow the trial:
+    // for a wide divisor even the last trial cannot exceed a.
+    void restoring_digit(Pair a, Pair b, ValueId upper, bool word, const auto& finish) {
+        using Op = BinaryOperation;
+        const auto start = block_;
+        const auto loop = division_block();
+        const auto done = division_block();
+        const auto z = zero();
+        const auto steps = constant(half_, UInt128{half_bits_});
+        division_branch(std::nullopt, {loop});
+        division_enter(loop);
+        const auto count = division_phi({{start, steps}});
+        const auto q = division_phi({{start, a.low}});
+        const auto low = division_phi({{start, a.high}});
+        const auto high = word ? z : division_phi({{start, z}});
+        const auto shift = [&](ValueId x, ValueId in) {
+            const auto left = shifted(Op::ShiftLeft, x, 1);
+            const auto carry = shifted(Op::ShiftRightLogical, in, half_bits_ - 1);
+            return binary(Op::BitOr, half_, left, carry);
+        };
+        const Pair trial{shift(low, q), word ? z : shift(high, low)};
+        ValueId bit;
+        Pair rest;
+        if (word) {
+            const auto overflow = shifted(Op::ShiftRightLogical, low, half_bits_ - 1);
+            const auto fits = compare(Op::UnsignedGreaterEqual, trial.low, b.low);
+            bit = binary(Op::BitOr, half_, overflow, flag(fits));
+            const auto mask = unary(UnaryOperation::Negate, half_, bit);
+            const auto amount = binary(Op::BitAnd, half_, b.low, mask);
+            rest = {binary(Op::Subtract, half_, trial.low, amount), z};
+        } else {
+            const auto fits = compared(Op::UnsignedGreaterEqual, trial, b);
+            bit = flag(fits);
+            rest = choose(fits, difference(trial, b), trial);
+        }
+        const auto next = binary(Op::BitOr, half_, shifted(Op::ShiftLeft, q, 1), bit);
+        const auto left = binary(Op::Subtract, half_, count, constant(half_, UInt128{1}));
+        const auto carry = [&](ValueId node, ValueId value) {
+            function_.values[node.value].incoming.push_back({loop, value});
+        };
+        carry(q, next);
+        carry(count, left);
+        carry(low, rest.low);
+        if (!word) carry(high, rest.high);
+        division_branch(compare(Op::NotEqual, left, z), {loop, done});
+        division_enter(done);
+        finish({next, upper}, rest);
+    }
+
+    void word_digits(Pair a, Pair b, bool restoring, const auto& finish) {
         const auto narrow = division_block();
         const auto wide = division_block();
         division_branch(compare(BinaryOperation::Equal, b.high, zero()), {narrow, wide});
@@ -1766,6 +1829,12 @@ private:
         division_enter(low_divide);
         const auto q_high = division_phi({{high_start, z}, {high_divide, high_q}});
         const auto r_high = division_phi({{high_start, a.high}, {high_divide, high_r}});
+        if (restoring) {
+            restoring_digit({a.low, r_high}, b, q_high, true, finish);
+            division_enter(wide);
+            restoring_digit(a, b, zero(), false, finish);
+            return;
+        }
         const auto shift = half_clz(b.low);
         const auto normalized = binary(BinaryOperation::ShiftLeft, half_, b.low, shift);
         const auto n_low = binary(BinaryOperation::ShiftLeft, half_, a.low, shift);
@@ -1799,7 +1868,7 @@ private:
         finish(quotient, remainder);
     }
 
-    std::pair<Pair, Pair> divide_digits(Pair a, Pair b, bool inverse) {
+    std::pair<Pair, Pair> divide_digits(Pair a, Pair b, bool inverse, bool restoring) {
         const auto after = continuation();
         std::vector<std::pair<BlockId, std::pair<Pair, Pair>>> results;
         const auto finish = [&](Pair q, Pair r) {
@@ -1814,7 +1883,7 @@ private:
 
         division_enter(nonzero);
         if (inverse) reciprocal_digits(a, b, finish);
-        else hardware_digits(a, b, finish);
+        else word_digits(a, b, restoring, finish);
 
         division_enter(after);
         const auto result_phi = [&](bool remainder, bool high) {
