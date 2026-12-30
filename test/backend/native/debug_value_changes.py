@@ -18,6 +18,8 @@ targets = {
     "aarch64": ["-target", "aarch64-none-elf"],
     "mips": ["-target", "mips-unknown-elf", "-march=mips32r2", "-mabi=o32"],
     "arm": ["-target", "armv7-linux-gnueabihf"],
+    "thumb1": ["-target", "armv4t-linux-gnueabi", "-mthumb"],
+    "mips64": ["-target", "mips64-linux-gnuabi64"],
     "vr4300": ["-mprofile=vr4300-o32"],
 }
 
@@ -74,11 +76,32 @@ def assigned_at(level, name, statement):
     return at(variable(attrs, name), first_stop(level, statement))
 
 
+positions = source.with_name("debug_info_positions.x")
 if arch == "arm":
+    # The prologue materializes both addresses for the record choice.
+    # Later, an address common to both arms is rebuilt at the join.
+    # Neither preparation executes the statement using the address.
+    compile_case(arch, "-Og", positions)
+    for update, use in (("partial += tick", "struct Row row ="),
+                        ("progress += next", "progress += hash")):
+        assert min(stops("-Og", update, positions)) < min(stops("-Og", use, positions))
+    # The new assignment precedes both halves of a wide literal.
+    _, detail = compile_case(arch, "-O2", positions)
+    at_call = min(stops("-O2", "called = mix", positions))
+    newer = at(variable(detail, "fresh"), at_call)
+    assert newer and at(variable(detail, "first"), at_call) == newer
+    assert at(variable(detail, "old"), at_call) != newer
     # The empty unrolled loop and the subsequent update lose their
     # instructions together. Only the update can describe the result.
     result = assigned_at("-O2", "collected", "value = other")
     assert result and "DW_OP_constu 0x41" in result[0], result
+    # Rebuilding the address at its use must not bring back the
+    # earlier parameter binding carried by the original definition.
+    recipe = source.with_name("debug_info_recipe.x")
+    _, info = compile_case("thumb1", "-O2", recipe)
+    pc = min(stops("-O2", "g[(u32)((u64)", recipe, "thumb1"))
+    current = at(variable(info, "c"), pc)
+    assert current and "DW_OP_constu 0xac" in current[0], current
     sys.exit(0)
 
 edges = source.with_name("debug_value_edges.x")
@@ -210,3 +233,131 @@ if arch == "mips":
     # At the reload of a return operand, current has not been updated
     # yet. Its old value still applies at the XOR on the previous line.
     assert not at(current, load) and at(current, load + 4), current
+
+    # A temporary evicted for the last call reuses a dead operand's slot.
+    few = ["-ffixed-" + s for s in "t4 t5 t6 t7 s2 s3 s4 s5 s6 s7".split()]
+    pressure = source.with_name("debug_info_pressure.x")
+    _, info = compile_case("mips64", "-Og", pressure, few)
+    used = at(variable(info, "v2"), min(stops("-Og", "return ", pressure, "mips64")))
+    assert not any("DW_OP_fbreg" in expr for expr in used), used
+
+    # A reload moved ahead of the subtraction cannot yet display its result.
+    scheduled = source.with_name("debug_info_scheduled.x")
+    _, info = compile_case(arch, "-O2", scheduled)
+    step = at(variable(info, "remaining"), min(stops("-O2", "if (pc >=", scheduled)))
+    assert not any("DW_OP_reg" in expr for expr in step), step
+
+if arch == "aarch64":
+    _, detail = compile_case(arch, "-O2", positions)
+    # A load moved into a predecessor cannot stop at the update in
+    # the join. Its earlier statement still sees the original value.
+    change = min(stops("-O2", "before_load +=", positions))
+    assert change < min(stops("-O2", "*p ^= adjust", positions))
+    assert any("DW_OP_constu 0x7" in e for e in at(variable(detail, "before_load"), change))
+    # Promoting the load and store out of the loop must not step
+    # through the loop body before the first increment.
+    total = min(stops("-O2", "total += index", positions))
+    assert all(pc >= total for pc in stops("-O2", "counters[0] ^=", positions))
+    # Neither unconditional computation of a conditional update
+    # should step into the arm before the condition is tested.
+    choice = min(stops("-O2", "if (i & 1)", positions))
+    assert all(pc >= choice for pc in stops("-O2", "h ^= key", positions))
+    # Removing dead loads and then their lifetime markers must keep
+    # the two earlier additions after the join defining folded.
+    final = min(stops("-O2", "folded += 37", positions))
+    assert not at(variable(detail, "folded"), final)
+
+if arch == "mips":
+    # A delayed subtraction may execute after a call, when the
+    # caller's former register contents no longer describe its inputs.
+    compile_case(arch, "-Os", positions)
+    call = min(stops("-Os", "argument = convert", positions))
+    assert all(pc <= call for pc in stops("-Os", "left - right", positions))
+
+transfers = source.with_name("debug_info_transfers.x")
+if arch == "x86_64":
+    # PHI copies deliver the accumulator even on the arm that
+    # overwrites it without reading it. The call has yet to execute.
+    _, detail = compile_case(arch, "-O2", transfers)
+    before = min(stops("-O2", "accum = call", transfers))
+    assert at(variable(detail, "accum"), before)
+    # Exiting an arm cannot revisit the test with the new value of h.
+    write = min(stops("-O2", "sink = h", transfers))
+    test = stops("-O2", "if (x & 1)", transfers)
+    assert test and max(test) < write
+    # A peeled loop with a discarded result can still change a
+    # variable. A constant from before it cannot span the following call.
+    peeled = source.with_name("debug_info_peel.x")
+    limited = ["-ffixed-" + s for s in "rbx r9 r10 r11 r12 r13 r14 r15".split()]
+    _, detail = compile_case(arch, "-O2", peeled, limited)
+    before = min(stops("-O2", "Inspect hidden", peeled))
+    assert not at(variable(detail, "hidden"), before)
+
+if arch == "mips":
+    # A sign extension can start before the element has been fetched.
+    # Its preparatory shift is not a stop on the signed comparison.
+    compile_case("mips64", "-O1", transfers)
+    element = min(stops("-O1", "next = p[k]", transfers, "mips64"))
+    assert min(stops("-O1", "low = low", transfers, "mips64")) > element
+
+    # Liveness on the backedge does not extend a register through
+    # another operand's reload. A copy is made only on some paths.
+    crossing = source.with_name("debug_info_crossing.x")
+    _, detail = compile_case("mips64", "-Os", crossing, few)
+    before = min(stops("-Os", "Inspect hold", crossing, "mips64"))
+    assert not any("DW_OP_reg" in e for e in at(variable(detail, "hold"), before))
+
+    # A reload that moves from another origin must not inherit
+    # the accumulator from before the update it crossed.
+    unknown = source.with_name("debug_info_unknown.x")
+    _, detail = compile_case("mips64", "-O2", unknown, few)
+    before = min(stops("-O2", "Inspect current", unknown, "mips64"))
+    assert not any("DW_OP_reg" in e for e in at(variable(detail, "current"), before))
+
+    # The branch to the common suffix still follows the assignment.
+    tail = source.with_name("debug_info_tail.x")
+    _, detail = compile_case(arch, "-Os", tail, few)
+    before = min(stops("-Os", "Inspect updated", tail))
+    current = at(variable(detail, "updated"), before)
+    assert current and current == at(variable(detail, "acc"), before)
+
+exits = source.with_name("debug_info_exit.x")
+if arch == "x86_64":
+    # A delayed write to memory on loop exit is not another visit
+    # to the assignment in the body, with the index already advanced.
+    compile_case(arch, "-O2", exits)
+    assert not stops("-O2", "result = x", exits)
+
+if arch == "mips":
+    # Decomposing a product moved into the preheader must not step
+    # into the second statement before the loop has started.
+    compile_case("mips64", "-O2", exits)
+    first = min(stops("-O2", "value ^= amounts", exits, "mips64"))
+    assert min(stops("-O2", "value += x", exits, "mips64")) > first
+
+units = source.with_name("debug_info_units.x")
+if arch in ("x86_64", "arm", "mips", "aarch64"):
+    # The following assignment must wait for the last word of
+    # the copy. At its first load old still controls the branch.
+    _, detail = compile_case(arch, "-O2", units)
+    before = min(stops("-O2", "table[3] =", units))
+    current = at(variable(detail, "old"), before)
+    assert not current or current != at(variable(detail, "k"), before)
+    # tmp is only written on the arm calling read_word. Its address
+    # stays hidden until then, and the write cannot revisit its initializer.
+    assert not stops("-O2", "tmp = b", units)
+
+if arch == "mips":
+    # The update of running was scheduled before the previous
+    # statement. A live edge alone cannot prove the old value.
+    reuse = source.with_name("debug_info_reuse.x")
+    _, detail = compile_case("mips64", "-O2", reuse)
+    before = min(stops("-O2", "Inspect running", reuse, "mips64"))
+    assert not at(variable(detail, "running"), before)
+
+    # The high part of a global address can run before offset changes.
+    # The source row belongs on the access itself.
+    text, _ = compile_case(arch, "-O2", units)
+    high, _ = instruction(text, "fetch", r"lui\b")
+    load = stops("-O2", "word = latest", units)
+    assert load and high not in load

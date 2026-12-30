@@ -2987,7 +2987,9 @@ protected:
         edge.successors = {target_id};
         Instruction branch;
         branch.kind = machine::InstructionKind::Branch;
-        branch.location = terminator.location;
+        // This transfer and its PHI copies follow a completed test.
+        // Attributing them to the test can stop there one iteration late.
+        if (terminator.inline_site || terminator.location.inline_origin) branch.location = terminator.location;
         branch.inline_site = terminator.inline_site;
         branch.operands.emplace_back(machine::BlockOperand{target_id});
         edge.instructions.push_back(std::move(branch));
@@ -3226,6 +3228,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                 if (selected(to) && (!virtual_reg(source) || (!selected(source) && to.mode == source.mode &&
                         function_.virtual_register_classes[to.id] == function_.virtual_register_classes[source.id]))) {
                     code.push_back(access(false, whole(instruction.uses[0], instruction.defs[0]), instruction.defs[0], instruction));
+                    code.back().debug_state = instruction.debug_state;
                     continue;
                 }
                 if (selected(instruction.uses[0]) && !virtual_reg(instruction.defs[0])) {
@@ -3234,6 +3237,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                     const auto recipe = recipes_.find(use.id);
                     if (recipe == recipes_.end()) {
                         code.push_back(access(true, whole(dest, use), use, instruction));
+                        code.back().debug_state = instruction.debug_state;
                         continue;
                     }
                     // A reserved argument register is writable here, but a
@@ -3250,6 +3254,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                             replace(form, use, dest, true);
                             form.location = instruction.location;
                             form.inline_site = instruction.inline_site;
+                            form.debug_state = instruction.debug_state;
                             code.push_back(std::move(form));
                             continue;
                         }
@@ -3270,6 +3275,9 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                         for (std::size_t j = i + 1; j < steps.size(); ++j) replace(steps[j], formed, copy, false);
                         steps[i].location = instruction.location;
                         steps[i].inline_site = instruction.inline_site;
+                        // The recipe can predate assignments between
+                        // the original definition and this use.
+                        steps[i].debug_state = instruction.debug_state;
                         code.push_back(std::move(steps[i]));
                     }
                 } else code.push_back(access(true, reload, use, instruction));
@@ -3283,6 +3291,11 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                 spill_results_[temporary.id] = true;
                 replace(instruction, def, temporary, true);
                 stores.push_back(access(false, temporary, def, instruction));
+                // A spill after a definition holds the state of the
+                // following instruction. If the definition disappears,
+                // the spill must not stop on its row with the new value.
+                auto& save = stores.back();
+                if (!save.inline_site && !save.location.inline_origin) save.location = {};
             }
             code.push_back(std::move(instruction));
             code.insert(code.end(), std::make_move_iterator(stores.begin()), std::make_move_iterator(stores.end()));
@@ -3682,6 +3695,10 @@ void Allocator::hoist_reloads(const AllocationProblem& original) {
             });
         for (auto& [b, load] : staged) {
             auto& code = f.blocks[b].instructions;
+            // The reload now precedes even the first loop test.
+            load.location = {};
+            load.inline_site = code.back().inline_site;
+            load.debug_state = code.back().debug_state;
             code.insert(code.end() - 1, std::move(load));
         }
     };

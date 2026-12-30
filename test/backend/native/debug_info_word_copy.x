@@ -12,3 +12,10 @@ global u32 copy(u32 a, u32 b, struct Words *outp, struct Words *inp) {
     marker = 99;
     return outp->data[1];
 }
+
+global u32 put(u32 dead_value, u32 a, u32 b, u32 *p) {
+    *p = dead_value;
+    u32 part = (a & 0xffffff00) | (b & 255);
+    p[1] = a;
+    return part;
+}

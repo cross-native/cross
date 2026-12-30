@@ -1949,6 +1949,9 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
         auto effect = block.effect;
         for (const auto& store : sunk) {
             auto copy = function.values[store.value.value];
+            // Like a promoted store flushed at the exit, this write
+            // sees the final counter, not a value from the loop body.
+            copy.moved_expression = true;
             copy.id =
                 ValueId{static_cast<std::uint32_t>(function.values.size())};
             ManagedEffect output;
@@ -2511,6 +2514,9 @@ bool forward_memory_values(ManagedFunction& function,
                 auto copy = function.values[load.value];
                 copy.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
                 if (address) copy.operands.front() = *address;
+                // The predecessor has not executed the statements
+                // leading up to this load in the join block.
+                copy.moved_expression = true;
                 auto& predecessor = function.blocks[missing->value];
                 ManagedEffect output;
                 output.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
@@ -3061,6 +3067,7 @@ std::optional<ValueId> form_address_again(ManagedFunction& function, ValueId add
         }
         again.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
         formed.add(step, again.id);
+        again.moved_expression = true;
         values.insert(values.begin() + static_cast<std::ptrdiff_t>(position++), again.id);
         function.values.push_back(std::move(again));
     }

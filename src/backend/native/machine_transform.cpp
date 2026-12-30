@@ -1096,10 +1096,18 @@ bool crossjump_allocated_tails(machine::Function& function,
             value.constraints.empty() && value.live_across_call.empty() &&
             policy.eligible(value);
     };
-    const auto branch_to = [](machine::BlockId id) {
+    const auto branch_to = [](machine::BlockId id, std::span<const machine::Instruction> replaced) {
         machine::Instruction branch;
         branch.kind = machine::InstructionKind::Branch;
         branch.operands = {machine::BlockOperand{id}};
+        // The transfer still belongs to the original predecessor.
+        // Preserve the state that covered the start of its suffix,
+        // including on copies before the first selected instruction.
+        for (const auto& old : replaced) {
+            if (!old.debug_state) continue;
+            branch.debug_state = old.debug_state;
+            break;
+        }
         return branch;
     };
     // Index the shortest profitable suffix. Shorter tails can merge only
@@ -1369,7 +1377,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                 auto& head = function.blocks[host_index].instructions;
                 tail.instructions.assign(head.end() - static_cast<std::ptrdiff_t>(length), head.end());
                 head.resize(head.size() - length);
-                head.push_back(branch_to(host));
+                head.push_back(branch_to(host, tail.instructions));
                 function.blocks[host_index].successors = {host};
                 function.blocks[host_index].prediction.reset();
                 function.blocks.push_back(std::move(tail));
@@ -1395,7 +1403,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                         predecessor.successors[0] == predecessor.successors[1] &&
                         (branch.condition_predicate.empty() ||
                          (policy.condition_is_pure && policy.condition_is_pure(branch)))) {
-                        branch = branch_to(host);
+                        branch = branch_to(host, {&branch, 1});
                         predecessor.successors = {host};
                     }
                     update_incoming(host, pred, true);
@@ -1408,8 +1416,9 @@ bool crossjump_allocated_tails(machine::Function& function,
                 duplicate.reachable = false;
                 layout.splice(layout.end(), layout, positions[duplicate.id.value]);
             } else {
+                auto branch = branch_to(host, std::span(duplicate.instructions).last(length));
                 duplicate.instructions.resize(duplicate.instructions.size() - length);
-                duplicate.instructions.push_back(branch_to(host));
+                duplicate.instructions.push_back(std::move(branch));
                 duplicate.successors = {host};
                 update_incoming(host, duplicate.id, true);
             }
@@ -2730,6 +2739,11 @@ bool sink_past_calls(machine::Function& function,
             for (auto at = first; at < insertion; ++at) {
                 index_instruction(at, false);
                 if (moved[at]) {
+                    // A computation delayed across a call cannot claim
+                    // the pre-call statement or its register contents.
+                    // Take the state at the insertion point like a reload.
+                    code[at].location = {};
+                    code[at].debug_state = 0;
                     sunk.push_back(std::move(code[at]));
                     moved[at] = false;
                 } else {

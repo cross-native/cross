@@ -145,7 +145,8 @@ public:
     }
     void put(const mir::ManagedTerminator& node) {
         const auto& [kind, location, value, successors, effect, inline_site, in_memory,
-            memory_alignment, naked_must_tail] = node;
+            memory_alignment, naked_must_tail, implicit_join] = node;
+        (void)implicit_join; // Only debug information needs the branch position.
         fields(kind, location, value, successors, effect, inline_site, in_memory,
             memory_alignment, naked_must_tail);
     }

@@ -259,6 +259,8 @@ private:
 mir::ManagedAssembly emit_assembly(const machine::Module& module, const hir::Module& hir_module,
                                    const Subtarget& subtarget, const CompilerOptions& options,
                                    Diagnostics& diagnostics, native::DebugInfo* debug) {
+    // Even single-precision values are doubles in the FPRs.
+    if (debug) debug->widened_floats(dwarf_register(32), dwarf_register(63));
     return Emitter::run(module, subtarget, [&](const Subtarget& selected) {
         return Emitter(hir_module, selected, options, diagnostics, debug, target_facts());
     });

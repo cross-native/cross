@@ -10044,16 +10044,20 @@ private:
         lower_statement(*statement.first);
         bool then_reaches = current_block_.has_value();
         if (then_reaches) {
+            const auto arm = *current_block_;
             terminate(TerminatorKind::Branch, statement.location, std::nullopt,
                       {merge_block});
+            block(arm).terminator.implicit_join = true;
         }
 
         enter(else_block);
         if (statement.second) lower_statement(*statement.second);
         bool else_reaches = current_block_.has_value();
         if (else_reaches) {
+            const auto arm = *current_block_;
             terminate(TerminatorKind::Branch, statement.location, std::nullopt,
                       {merge_block});
+            block(arm).terminator.implicit_join = true;
         }
 
         if (then_reaches || else_reaches) {
@@ -16498,6 +16502,9 @@ bool fold_address_merges(ManagedFunction& function,
                         value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
                         value.location = source.location;
                         value.inline_site = source.inline_site;
+                        // A common address is rebuilt at the join, before
+                        // the statement that first uses it.
+                        value.moved_expression = true;
                         added.push_back(value.id);
                         definitions.push_back(block);
                         use_counts.push_back(0);
@@ -20105,6 +20112,7 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                 ManagedValue amount;
                 amount.type = source.type;
                 amount.location = source.location;
+                amount.moved_expression = source.moved_expression;
                 amount.integer = static_cast<unsigned>(std::countr_zero(multiplier));
                 const auto count = append(std::move(amount));
                 function.values[id.value].operands = {variable, count};
@@ -20120,6 +20128,9 @@ bool reduce_constant_multiplications(ManagedFunction& function,
             const auto emit = [&](ManagedValue value, bool last) {
                 value.location = source.location;
                 value.inline_site = source.inline_site;
+                // Expanding a hoisted multiplication into shifts and
+                // additions does not put them back in the loop.
+                value.moved_expression = source.moved_expression;
                 if (!last || reinterpreted) {
                     value.type = *domain;
                     return append(std::move(value));
@@ -20145,6 +20156,7 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                     ManagedValue amount;
                     amount.location = source.location;
                     amount.inline_site = source.inline_site;
+                    amount.moved_expression = source.moved_expression;
                     amount.type = *domain;
                     amount.kind = ValueKind::ConstantInteger;
                     amount.integer = shift;
@@ -23486,6 +23498,9 @@ bool if_convert_one_diamond(ManagedFunction& function,
 
     for (const auto* arm : arms) {
         const auto values = arm->values;
+        // Both arms now run speculatively. Neither executes its
+        // source assignments until the select has chosen a result.
+        for (auto id : values) function.values[id.value].moved_expression = true;
         owner.values.insert(owner.values.end(), values.begin(), values.end());
     }
     owner.terminator.effect = join_arm_effects();
@@ -23536,7 +23551,12 @@ bool if_convert_one_diamond(ManagedFunction& function,
     std::erase_if(merge.values, [&](ValueId id) {
         return selected_ids.contains(id.value);
     });
-    for (auto* arm : arms) arm->values.clear();
+    for (auto* arm : arms) {
+        // A removed arm can still carry an assignment for which no
+        // result is selected, such as an immediately overwritten sum.
+        forward_debug_bindings(function, arm->id, merge_id);
+        arm->values.clear();
+    }
 
     owner.terminator.kind = TerminatorKind::Branch;
     owner.terminator.value.reset();
@@ -24571,6 +24591,7 @@ bool replace_conditional_constants(ManagedFunction& function,
         for (const auto side : {0U, 1U}) {
             if (via[side] == owner_id) continue;
             auto& arm_block = function.blocks[via[side].value];
+            forward_debug_bindings(function, arm_block.id, merge_id);
             mutable_owner.values.insert(mutable_owner.values.end(),
                                         arm_block.values.begin(),
                                         arm_block.values.end());
@@ -25847,6 +25868,8 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
                             function.values[stores[position].value].operands.back());
             }
             move_to_block_start(function, kept, join.predecessors.front(), join.id);
+            // The first arm's row cannot describe all incoming paths.
+            function.values[kept.value].moved_expression = true;
             join.values.erase(std::find(join.values.begin(), join.values.end(), kept));
             join.values.insert(
                 join.values.begin() + static_cast<std::ptrdiff_t>(start + join.values.size() - before),
@@ -25908,6 +25931,9 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
             if (what == Fate::Moves) {
                 room.extend(from, stored);
                 move_to_block_start(function, id, from, *target);
+                // A partially dead write now occurs after the test and
+                // may cross assignments that preceded the branch.
+                function.values[id.value].moved_expression = true;
                 // A stored constant is formed again before the store, unless
                 // the block forms it already, so that it does not live from
                 // where it was formed.
@@ -25926,6 +25952,7 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
                         function.values[id.value].operands.back() = *same;
                     } else {
                         auto again = constant;
+                        again.moved_expression = true;
                         again.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
                         values.insert(at, again.id);
                         function.values[id.value].operands.back() = again.id;
@@ -27720,6 +27747,8 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 State initial;
                 const auto load_entry = [&] {
                     auto prototype = function.values[load->value];
+                    // The initial load precedes the first iteration.
+                    prototype.moved_expression = true;
                     for (auto& operand : prototype.operands) operand = form(entry, operand);
                     initial.value = append_effectful_value(function, entry, std::move(prototype));
                 };
@@ -27861,6 +27890,9 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                         }
                     }
                     auto copy = store_copy;
+                    // Flushing the final value on exit is not another
+                    // execution of the source assignment in the loop.
+                    copy.moved_expression = true;
                     if (copy.kind == ValueKind::PointerStore) copy.operands[0] = form(edge, copy.operands[0]);
                     copy.operands.back() = state.value;
                     append_effectful_value(function, edge, std::move(copy));
@@ -33153,6 +33185,8 @@ bool reduce_affine_address_inductions(
             }
             auto& preheader = function.blocks[entry.value].values;
             const auto preappend = [&](ManagedValue value) {
+                // The address and its base can come from inside the loop.
+                value.moved_expression = true;
                 const auto id = append(std::move(value));
                 preheader.push_back(id);
                 return id;
@@ -33319,6 +33353,10 @@ bool reduce_affine_address_inductions(
                 const auto step_index = preconstant(step_elements * group.scale);
                 ManagedValue pointer_next;
                 pointer_next.location = update_location;
+                // The old index update may have been commoned with
+                // a body expression. Advancing the pointer at the
+                // latch does not execute that statement again.
+                pointer_next.moved_expression = true;
                 pointer_next.type = group.pointer_type;
                 pointer_next.kind = ValueKind::IndexedAddress;
                 pointer_next.operands = {pointer_phi_id, step_index};

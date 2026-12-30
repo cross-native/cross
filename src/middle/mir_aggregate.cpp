@@ -2291,6 +2291,11 @@ private:
             function_.blocks[block_.value].values = std::move(current_);
             current_.clear();
         }
+        // A record operation may expand into many loads and stores.
+        // Recover the boundary from the following operation while
+        // the detached original is still the first anchor. Compaction
+        // would instead make an earlier address the first anchor.
+        refresh_debug_bindings(function_);
     }
 
     ManagedFunction& function_;

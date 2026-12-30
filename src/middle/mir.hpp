@@ -579,6 +579,8 @@ struct ManagedTerminator {
     // The arguments of a naked musttail are already in place. Its direct
     // transfer still has to satisfy the calling convention's stack rules.
     bool naked_must_tail{};
+    // An implicit transfer out of an if arm does not repeat the test.
+    bool implicit_join{};
 };
 
 struct ManagedBlock {

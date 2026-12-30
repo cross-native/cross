@@ -14686,8 +14686,12 @@ private:
                     machine::Instruction shift;
                     shift.kind = machine::InstructionKind::Target;
                     shift.opcode = Opcode::Shl;
-                    shift.location = block.instructions[position].location;
-                    shift.inline_site = block.instructions[position].inline_site;
+                    // A scale shared by addresses can run before the
+                    // update that precedes the first memory access.
+                    const auto& address = block.instructions[position];
+                    shift.inline_site = address.inline_site;
+                    if (shift.inline_site || address.location.inline_origin) shift.location = address.location;
+                    shift.debug_state = address.debug_state;
                     shift.operands = {
                         machine::RegisterOperand{group.index},
                         machine::ImmediateOperand{
@@ -15365,6 +15369,10 @@ private:
                 auto lui = target_instruction(Opcode::GlobalHigh,
                                               value.location);
                 lui.inline_site = value.inline_site;
+                // Address preparation can move ahead of earlier
+                // assignments, even out of the loop. Step at the access.
+                if (!lui.inline_site && !lui.location.inline_origin) lui.location = {};
+                lui.debug_state = value.debug_state;
                 lui.operands = {low};
                 lui.defs = {high};
                 rewritten.push_back(std::move(lui));
@@ -18454,6 +18462,10 @@ private:
                 auto right = shift_instruction(Opcode::ShrS, instruction.defs.front(),
                                                shifted, amount, instruction.location);
                 left.inline_site = right.inline_site = instruction.inline_site;
+                left.debug_state = right.debug_state = instruction.debug_state;
+                // The first shift is preparation. It can fill a delay
+                // before earlier statements have updated their variables.
+                if (!left.inline_site && !left.location.inline_origin) left.location = {};
                 split.push_back(std::move(left));
                 split.push_back(std::move(right));
                 changed = true;
@@ -23380,6 +23392,8 @@ private:
                 renaming->block.reset();
                 renaming->last_reads.reset();
             }
+            std::vector<std::uint32_t> held;
+            std::uint32_t unavailable = 0;
             const bool ordered_stores = !placed[block.id.value];
             const auto barrier = [&](std::size_t at) {
                 return (bound && bound->pinned[block.id.value][at]) ||
@@ -23427,6 +23441,32 @@ private:
                 if (plan && !std::is_sorted(plan->order.begin(), plan->order.end()) &&
                     (bound ? bound->cost(block, begin, plan->order) < bound->cost(block, begin, {})
                            : plan->cost < plan->kept)) {
+                    // Instructions keep their source positions. Crossing
+                    // a physical write can expose the previous iteration
+                    // at a stop that should see the updated value.
+                    if (!function.debug_states.empty()) {
+                        std::vector<std::span<machine::Instruction>> run;
+                        run.reserve(plan->order.size());
+                        if (held.empty()) held = native::held_states(function, block);
+                        for (std::size_t at = begin; at < end; ++at) {
+                            if (!code[at].debug_state) {
+                                // Zero normally inherits the next instruction's
+                                // state. If it was unknown here, moving the
+                                // reload must not make it known elsewhere.
+                                if (!held[at] && !unavailable) {
+                                    function.debug_states.emplace_back();
+                                    if (!function.debug_origins.empty())
+                                        function.debug_origins.push_back(block.origins.empty()
+                                            ? mir::BlockId{} : block.origins.front());
+                                    unavailable = static_cast<std::uint32_t>(function.debug_states.size());
+                                }
+                                code[at].debug_state = held[at] ? held[at] : unavailable;
+                            }
+                            run.emplace_back(&code[at], 1);
+                        }
+                        const std::vector<unsigned> order(plan->order.begin(), plan->order.end());
+                        native::restrict_locations(function, run, order);
+                    }
                     std::vector<machine::Instruction> scheduled;
                     scheduled.reserve(plan->order.size());
                     for (const auto node : plan->order) {

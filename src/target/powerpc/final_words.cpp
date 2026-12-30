@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/powerpc/final_words.hpp"
 
+#include "backend/native/variable_locations.hpp"
 #include "backend/native/word_selection.hpp"
 #include "backend/native/symbols.hpp"
 #include "target/powerpc/frame.hpp"
@@ -282,7 +283,17 @@ private:
             for (auto tie : i.ties) {
                 const auto to = i.defs[tie.definition];
                 auto& from = i.uses[tie.use];
-                if (to.id != from.id) word(Opcode::Mr, {to}, {from}, {register_operand(from)});
+                if (to.id != from.id) {
+                    auto& move = word(Opcode::Mr, {to}, {from}, {register_operand(from)});
+                    // The tied input replaces the old destination one
+                    // instruction before the insert or builtin writes it.
+                    if (i.debug_state) {
+                        move.debug_state = i.debug_state;
+                        move.debug_continuation = false;
+                        const std::span run(&i, 1);
+                        native::restrict_locations(function_, {&run, 1});
+                    }
+                }
                 from = to;
             }
             return;

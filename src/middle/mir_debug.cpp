@@ -134,7 +134,12 @@ void refresh_debug_bindings(ManagedFunction& function) {
                 return held(id) && blocks[id.value] == binding.block.value;
             };
             const auto next = std::find_if(binding.before.begin(), binding.before.end(), in_block);
-            if (!binding.after.empty() && in_block(binding.after.front())) {
+            // An unavailable value at entry stays unavailable from
+            // the start, even when the first operation later expands
+            // into several address calculations.
+            if (binding.after.empty() && !binding.value && !binding.constant) {
+                at_start = true;
+            } else if (!binding.after.empty() && in_block(binding.after.front())) {
                 anchor = binding.after.front();
             } else if (next != binding.before.end()) {
                 // What replaced the values before it runs before it.
@@ -339,7 +344,12 @@ void preserve_debug_positions(ManagedFunction& function,
         }
         std::stable_sort(bindings.begin(), bindings.end(), [&](const DebugBinding& a, const DebugBinding& b) {
             const auto key = [&](const DebugBinding& d) {
-                return std::pair{d.block.value, d.after.empty() ? 0U : positions[d.after.front().value]};
+                // DCE removes ordinary values and lifetime markers
+                // in two steps. A detached anchor has no position in
+                // the second step. Use its surviving predecessor.
+                for (auto id : d.after)
+                    if (positions[id.value]) return std::pair{d.block.value, positions[id.value]};
+                return std::pair{d.block.value, 0U};
             };
             return key(a) < key(b);
         });

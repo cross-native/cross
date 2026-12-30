@@ -79,6 +79,12 @@ public:
               const Program& program,
               const Subtarget& subtarget, DebugFiles& files);
 
+    // DWARF numbers of registers holding singles in double format.
+    void widened_floats(unsigned first, unsigned last) {
+        float_first_ = first;
+        float_last_ = last;
+    }
+
     // Whether -g selected an entry, and the contents it asks for.
     [[nodiscard]] bool active() const { return options_.debug_info.has_value(); }
     [[nodiscard]] bool lines() const { return active() && options_.debug_info->lines; }
@@ -270,6 +276,10 @@ private:
     const mir::ManagedModule& managed_;
     const Program& program_;
     const Subtarget& subtarget_;
+    unsigned float_first_{1}, float_last_{};
+    [[nodiscard]] bool widened(unsigned reg, std::uint64_t bytes) const {
+        return bytes == 4 && float_first_ <= reg && reg <= float_last_;
+    }
     ObjectFormat format_;
     // The compilation unit is named after its group's first input.
     std::string name_;

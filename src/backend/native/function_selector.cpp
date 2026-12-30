@@ -1686,6 +1686,9 @@ Register FunctionSelector::entry_address(machine::StackSlotId slot) {
     auto instruction = target(facts_.stack_address);
     instruction.operands.push_back(machine::StackSlotOperand{slot, 0, machine::IntegerMode{word_bits_}});
     instruction.defs.push_back(address);
+    // This address is formed in the prologue, before the choice of
+    // record that needs it. It does not execute that source statement.
+    instruction.location = source_->location;
     entry_code_.push_back(std::move(instruction));
     entry_addresses_.emplace(slot.value, address);
     return address;

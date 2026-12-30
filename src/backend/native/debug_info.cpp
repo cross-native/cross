@@ -117,6 +117,14 @@ constexpr unsigned op_mul = 0x1e;
 constexpr unsigned op_or = 0x21;
 constexpr unsigned op_plus = 0x22;
 constexpr unsigned op_xor = 0x27;
+constexpr unsigned op_shl = 0x24;
+constexpr unsigned op_bra = 0x28;
+constexpr unsigned op_eq = 0x29;
+constexpr unsigned op_skip = 0x2f;
+constexpr unsigned op_lit1 = 0x31;
+constexpr unsigned op_lit31 = 0x4f;
+constexpr unsigned op_regval_type = 0xa5;
+constexpr unsigned op_convert = 0xa8;
 constexpr unsigned op_reg0 = 0x50;
 constexpr unsigned op_breg0 = 0x70;
 constexpr unsigned op_deref_size = 0x94;
@@ -900,8 +908,12 @@ void DebugInfo::parameter_layouts(
                 const auto& piece = arg.pieces[part];
                 if (piece.location.kind != LocationKind::Register || piece.indirect_value_bits ||
                     piece.value_bit_offset % 8 || piece.value_bits % 8) continue;
-                if (const auto reg = dwarf_reg(piece.location.reg))
+                if (const auto reg = dwarf_reg(piece.location.reg)) {
+                    // The same representation is needed to describe
+                    // the incoming value and to forward it to a callee.
+                    if (widened(*reg, piece.value_bits / 8)) continue;
                     parameters[index].push_back({piece.value_bit_offset / 8, piece.value_bits / 8, *reg, part});
+                }
             }
         }
     };
@@ -1491,6 +1503,50 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto bytes = home_bytes(function, home, rounded);
         if (!bytes.empty()) die.attributes.push_back({dw::at_location, dw::form_exprloc, expression(bytes)});
     };
+    // DW_OP_regval_type and DW_OP_convert refer to base types by
+    // unit offset, encoded as a ULEB. Make these the first children
+    // so the offsets fit in a byte, independent of strings and scopes.
+    std::uint8_t wide_float{}, wide_bits{}, single{};
+    const auto narrow_float = [&](unsigned reg) -> std::vector<std::uint8_t> {
+        if (reg >= 128) return {};
+        if (!wide_float) {
+            // DWARF32 v5 header and the root abbreviation number.
+            unsigned offset = 12 + 1;
+            for (const auto& attr : unit.attributes) {
+                switch (attr.form) {
+                case dw::form_strp: case dw::form_sec_offset: offset += 4; break;
+                case dw::form_data2: offset += 2; break;
+                case dw::form_addr: offset += writer.address_bytes(); break;
+                default: return {};
+                }
+            }
+            if (offset + 6 >= 128) return {};
+            const auto base = [&](unsigned encoding, unsigned size) {
+                unit.children.push_back({dw::tag_base_type, {
+                    {dw::at_encoding, dw::form_data1, "\t.byte " + std::to_string(encoding) + '\n'},
+                    {dw::at_byte_size, dw::form_data1, "\t.byte " + std::to_string(size) + '\n'}}, {}});
+                const auto at = offset;
+                offset += 3; // Abbreviation, encoding and byte size.
+                return static_cast<std::uint8_t>(at);
+            };
+            wide_float = base(dw::ate_float, 8);
+            wide_bits = base(dw::ate_unsigned, 8);
+            single = base(dw::ate_float, 4);
+        }
+        // GDB's floating conversion loses the sign of zero. Compare
+        // the register bits with 1 << 63 and produce 1 << 31 directly
+        // in that case. The branch skips a conversion and a jump, the
+        // jump skips the three operations producing negative zero.
+        const auto r = static_cast<std::uint8_t>(reg);
+        const bool big = subtarget_.target().data_layout.byte_order == ByteOrder::Big;
+        const std::uint8_t branch = big ? 8 : 0, skip = big ? 3 : 0;
+        return {dw::op_regval_type, r, wide_bits, dw::op_lit1, dw::op_convert, wide_bits,
+                dw::op_constu, 63, dw::op_convert, wide_bits, dw::op_shl, dw::op_eq,
+                dw::op_bra, static_cast<std::uint8_t>(8 - branch), branch,
+                dw::op_regval_type, r, wide_float, dw::op_convert, single,
+                dw::op_skip, static_cast<std::uint8_t>(3 - skip), skip,
+                dw::op_lit1, dw::op_lit31, dw::op_shl, dw::op_stack_value};
+    };
     const auto location_bytes = [&](auto&& self, const Function& function, const DebugLocation& location,
                                     std::uint64_t value_size)
         -> std::vector<std::uint8_t> {
@@ -1514,6 +1570,7 @@ std::string DebugInfo::finish(std::string assembly) {
             break;
         }
         case DebugLocation::Kind::Register:
+            if (widened(location.reg, value_size)) return narrow_float(location.reg);
             return register_bytes(location.reg);
         case DebugLocation::Kind::Argument:
             // The frame base is the CFA.
@@ -2163,6 +2220,10 @@ std::string DebugInfo::finish(std::string assembly) {
                         append_sleb(bytes, 0);
                     } else {
                         auto leaf = location_bytes(location_bytes, function, value, value.bytes);
+                        if (leaf.empty()) {
+                            bytes.clear();
+                            break;
+                        }
                         if (value.kind == DebugLocation::Kind::Memory) {
                             leaf.push_back(dw::op_deref_size);
                             leaf.push_back(static_cast<std::uint8_t>(value.bytes));
@@ -2173,6 +2234,7 @@ std::string DebugInfo::finish(std::string assembly) {
                         bytes.insert(bytes.end(), leaf.begin(), leaf.end());
                     }
                 }
+                if (bytes.empty()) continue;
                 arg.attributes.push_back({dw::at_call_value, dw::form_exprloc, expression(bytes)});
                 call.children.push_back(std::move(arg));
             }

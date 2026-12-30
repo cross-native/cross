@@ -2436,6 +2436,10 @@ private:
         for (auto binding : bindings) {
             // Preserve the assignment boundary even if the original
             // instruction expanded into several operations or blocks.
+            // At block entry there is no predecessor to remap. The old
+            // first operation can now follow the low half of a constant
+            // or disappear entirely. Stay ahead of both halves.
+            if (binding.after.empty()) binding.before.clear();
             for (const auto id : binding.after) {
                 const auto position = positions_.find(id.value);
                 if (position == positions_.end()) continue;

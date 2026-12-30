@@ -180,8 +180,16 @@ void DebugBindingSelection::mark(std::vector<machine::Instruction>& instructions
     // A preheader calculation can run before the first loop test,
     // a sunk initializer after the last. Neither stops at the original
     // statement with the variable values at that point.
-    if (value && source_.values[value->value].moved_expression) {
-        for (auto index = first; index < instructions.size(); ++index) instructions[index].location = {};
+    const auto& end = source_.blocks[block_.value].terminator;
+    const bool moved = value ? source_.values[value->value].moved_expression : end.implicit_join;
+    // A synthesized operation such as a join address can carry its
+    // inline chain in the position alone. Keep such a position so the
+    // instruction stays in the body of its inline frame.
+    if (moved) {
+        for (auto index = first; index < instructions.size(); ++index) {
+            auto& instruction = instructions[index];
+            if (!instruction.location.inline_origin && !instruction.inline_site) instruction.location = {};
+        }
     }
     // A constant can move behind the assignment that first named it. A stop
     // on the line of that assignment would then show it done.
@@ -572,6 +580,12 @@ public:
             homes_[slot.spill_for->value] = offsets.try_emplace(
                 *slot.frame_offset, units_.size() + offsets.size()).first->second;
         }
+        for (const auto& slot : function.stack_slots) {
+            if (slot.kind != machine::StackSlotKind::Spill || slot.spill_for ||
+                !slot.frame_offset || slot.elided) continue;
+            if (const auto at = offsets.find(*slot.frame_offset); at != offsets.end())
+                scratch_.emplace(slot.id.value, at->second);
+        }
         for (std::uint32_t id = 0; id < homes_.size(); ++id) homes_[id] = homes_[owners_[id]];
         Contents initial(units_.size() + offsets.size(), empty_cell);
         for (const auto& slot : function.stack_slots)
@@ -587,6 +601,25 @@ public:
         const auto cells = std::span(state).subspan(registers_[id].first, registers_[id].count);
         return !cells.empty() && std::ranges::count(cells, static_cast<int>(id)) == std::ssize(cells);
     }
+    // A coalesced PHI input can keep a name live on the outgoing
+    // edge after a different value has occupied its register. Do not
+    // propagate that demand backwards through an intervening write.
+    void observe_writes(std::vector<std::size_t>& writes, const machine::Instruction& instruction,
+                        std::size_t index) const {
+        for (const auto* list : {&instruction.defs, &instruction.clobbers})
+            for (const auto def : *list)
+                each_number(function_, target_, def, [&](unsigned number) {
+                    const auto at = units_.find(number);
+                    if (at != units_.end()) writes[at->second] = index;
+                });
+    }
+    bool reaches(std::span<const std::size_t> writes, std::size_t id, std::size_t use) const {
+        const auto cells = registers_[id];
+        for (auto next : writes.subspan(cells.first, cells.count))
+            if (next < use) return false;
+        return true;
+    }
+    std::size_t register_count() const { return units_.size(); }
     bool in_home(const Contents& state, std::uint32_t id) const {
         return homes_[id] && state[*homes_[id]] == static_cast<int>(owners_[id]);
     }
@@ -610,7 +643,10 @@ public:
                 if (at != units_.end()) state[at->second] = empty_cell;
             });
         }
-        if (target_.resolved) for (const auto def : inst.defs) {
+        // Incoming copies establish the PHI on every edge. A branch
+        // may have no further reads of the current accumulator, but
+        // the register still holds it until that arm overwrites it.
+        if (target_.resolved || target_.is_phi(inst)) for (const auto def : inst.defs) {
             if (def.kind == machine::RegisterKind::Virtual) occupy(state, def.id);
         }
         if (inst.debug_definition) occupy(state, inst.debug_definition->value);
@@ -635,6 +671,10 @@ public:
                 if (!stack->offset && stack->mode.bits >= function_.virtual_registers[id].bits)
                     cell = static_cast<int>(id);
                 else cell = empty_cell;
+            } else if (const auto cell = scratch_.find(slot.id.value); cell != scratch_.end()) {
+                // A cycle break or a temporary eviction has no value of
+                // its own to track, but can reuse a dead spill's bytes.
+                state[cell->second] = empty_cell;
             }
         }
     }
@@ -650,6 +690,7 @@ private:
     std::map<unsigned, std::size_t> units_;
     std::vector<Cells> registers_;
     std::vector<std::optional<std::size_t>> homes_;
+    std::unordered_map<std::uint32_t, std::size_t> scratch_;
     std::vector<std::uint32_t> owners_;
     std::unordered_map<std::uint32_t, Contents> entries_;
 };
@@ -823,7 +864,9 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         if (!reg || overwritten(virtual_register(value), writes)) return std::nullopt;
         return DebugLocation{DebugLocation::Kind::Register, *reg, 0, false};
     };
-    const auto locate = [&](const std::vector<machine::DebugValue>& values,
+    std::vector<std::size_t> last_read, first_writes;
+    constexpr auto no_read = std::numeric_limits<std::size_t>::max();
+    const auto locate = [&](std::size_t at, const std::vector<machine::DebugValue>& values,
                             const std::vector<bool>& live, const Contents& occupants, const Contents& after,
                             const std::vector<DebugLocation>& writes) {
         State state;
@@ -842,7 +885,14 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                         [&](std::uint32_t other) { return live[other]; }))
                     continue;
                 const bool homed = available.in_home(occupants, id) && available.in_home(after, id);
-                location = place(id, homed, live[*index] || available.in_register(occupants, id), writes);
+                // After a local read the forward contents already
+                // witness the value up to its next clobber. An edge
+                // use of a coalesced PHI cannot extend it past that.
+                // With no local read, liveness can witness an
+                // incoming register only up to its first write.
+                const bool needed = live[*index] && at <= last_read[*index] &&
+                    (last_read[*index] != no_read || available.reaches(first_writes, id, at));
+                location = place(id, homed, needed || available.in_register(occupants, id), writes);
             }
             if (!location) location = entry_location(value);
             if (location) state.emplace_back(value.variable, *location);
@@ -865,15 +915,27 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
     for (std::size_t block = 0; block < block_count; ++block) {
         const auto& source = function.blocks[block];
         const auto count = source.instructions.size();
-        // The bound values live before each instruction.
+        // A local read still witnesses the value up to and including
+        // the word that reads and replaces it. PHI operands are edge uses.
+        last_read.assign(tracked_count, no_read);
+        std::vector<std::size_t> reads(tracked_count, count), next_writes(available.register_count(), count);
         std::vector<std::vector<bool>> live(count, std::vector<bool>(tracked_count));
         walk_liveness(flow.blocks[block], liveness.blocks[liveness.index(source.id)], identity, target.is_phi,
                       [&](std::size_t index, const LiveSet& before, const LiveSet&) {
+                          const auto& instruction = source.instructions[index];
+                          available.observe_writes(next_writes, instruction, index);
+                          if (!target.is_phi(instruction))
+                              for (auto use : instruction.uses)
+                                  if (const auto at = dense(use)) {
+                                      if (reads[*at] == count) last_read[*at] = index;
+                                      reads[*at] = index;
+                                  }
                           before.each([&](std::size_t id) {
                               if (id < value_count && tracked[id] != untracked)
-                                  live[index][tracked[id]] = true;
+                                  live[index][tracked[id]] = available.reaches(next_writes, id, reads[tracked[id]]);
                           });
                       });
+        first_writes = std::move(next_writes);
         const auto held = held_states(source);
         held_[block] = held;
         auto occupants = available.entry(source.id);
@@ -890,10 +952,10 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
             // A live value occupies its assigned register. The value stays
             // available after its last use until an instruction writes that
             // storage, including call clobbers.
-            states[index] = locate(values, live[index], occupants, occupants, {});
+            states[index] = locate(index, values, live[index], occupants, occupants, {});
             auto after = occupants;
             available.advance(after, instruction);
-            auto reduced = locate(values, live[index], occupants, after, writes);
+            auto reduced = locate(index, values, live[index], occupants, after, writes);
             if (instruction.frame_effect && function.frame.ends_at(source.id) &&
                 instruction.frame_effect->region == machine::FrameRegion::BodyRestore) outside = true;
             if (outside) {
@@ -906,7 +968,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
             if (instruction.kind == machine::InstructionKind::Call && target.splits) {
                 const auto split = target.splits(instruction);
                 if (!split.empty()) {
-                    auto during = locate(values, live[index], occupants, after, writes);
+                    auto during = locate(index, values, live[index], occupants, after, writes);
                     for (const auto& value : values) {
                         if (!value.value || std::find(split.begin(), split.end(), *value.value) == split.end())
                             continue;
@@ -1202,7 +1264,9 @@ void restrict_locations(machine::Function& function, std::span<const std::span<m
             const auto writer = last(found->second.after, to);
             if (last(found->second.before, from) != (writer == live_in ? live_in : order[writer])) return true;
         }
-        return !units.count;
+        // Before resolution an uncolored value can still have a home.
+        // Its validity follows stores, independent of register writes.
+        return !units.count && function.debug_origins.empty();
     };
     const auto restrict = [&](unsigned from, unsigned to) {
         run[from].front().debug_continuation = false;
@@ -1210,6 +1274,8 @@ void restrict_locations(machine::Function& function, std::span<const std::span<m
             if (!word.debug_state) continue;
             auto values = function.debug_states[word.debug_state - 1];
             if (!std::erase_if(values, [&](const auto& value) { return lost(value, from, to); })) continue;
+            if (!function.debug_origins.empty())
+                function.debug_origins.push_back(function.debug_origins[word.debug_state - 1]);
             function.debug_states.push_back(std::move(values));
             word.debug_state = static_cast<std::uint32_t>(function.debug_states.size());
         }

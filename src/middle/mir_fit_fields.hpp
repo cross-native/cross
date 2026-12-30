@@ -72,7 +72,8 @@ void mir_fields(Archive& archive, T&& node) {
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedTerminator>
 void mir_fields(Archive& archive, T&& node) {
     auto&& [kind, location, value, successors, effect, inline_site, in_memory,
-        memory_alignment, naked_must_tail] = node;
+        memory_alignment, naked_must_tail, implicit_join] = node;
+    (void)implicit_join; // Debug positions are not cached.
     archive(kind, location, value, successors, effect, inline_site, in_memory,
         memory_alignment, naked_must_tail);
 }
