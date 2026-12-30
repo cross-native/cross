@@ -25261,6 +25261,13 @@ private:
         std::vector<unsigned> uses(function.virtual_registers.size());
         for (const auto& block : function.blocks) {
             for (const auto& instruction : block.instructions) {
+                if (instruction.opcode == Opcode::Phi) {
+                    for (const auto& operand : instruction.operands) {
+                        const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
+                        if (reg && reg->value.kind == machine::RegisterKind::Virtual &&
+                            reg->value.id < uses.size()) ++uses[reg->value.id];
+                    }
+                }
                 for (const auto use : instruction.uses) {
                     if (use.kind == machine::RegisterKind::Virtual &&
                         use.id < uses.size()) {
@@ -25306,6 +25313,56 @@ private:
                 return false;
             }
             auto opcode = decode_opcode(found->opcode);
+            // Branch on the OR of the differences. Materializing both
+            // tests separately costs two set-less-than instructions.
+            if (!naked_ && options_.machine_combine && options_.machine_dce &&
+                subtarget_.selected_integer_bits() == 32 &&
+                (opcode == Opcode::And || opcode == Opcode::Or) &&
+                found->uses.size() == 2 && !found->has_side_effects) {
+                const bool equal = opcode == Opcode::And;
+                const auto comparison = [&](machine::Register value) -> machine::Instruction* {
+                    if (value.kind != machine::RegisterKind::Virtual || value.id >= uses.size() ||
+                        uses[value.id] != 1) return nullptr;
+                    const auto at = std::find_if(block.instructions.begin(), found, [&](const auto& insn) {
+                        return insn.defs.size() == 1 && insn.defs.front() == value;
+                    });
+                    if (at == found || at->kind != machine::InstructionKind::Target || at->patch ||
+                        at->has_side_effects || at->may_load || at->may_store || at->uses.empty() ||
+                        at->uses.front().mode.bits != 32) return nullptr;
+                    // A comparison with zero forwards the input itself
+                    // to the OR, extending its live range.
+                    if (at->uses.size() == 1 && at->uses.front().kind != machine::RegisterKind::Virtual)
+                        return nullptr;
+                    if (equal && at->opcode == Opcode::Iszero) return &*at;
+                    if (at->opcode != (equal ? Opcode::CmpEq : Opcode::CmpNe)) return nullptr;
+                    if (at->uses.size() == 2) return &*at;
+                    const auto* imm = at->operands.size() == 2
+                        ? std::get_if<machine::ImmediateOperand>(&at->operands[1]) : nullptr;
+                    return imm && !imm->value && !imm->high ? &*at : nullptr;
+                };
+                auto* left = comparison(found->uses[0]);
+                auto* right = comparison(found->uses[1]);
+                if (!left || !right) return false;
+                const auto difference = [&](machine::Instruction& insn) {
+                    if (insn.uses.size() == 1) return insn.uses.front();
+                    const auto word = create_integer_temporary(function, machine::i32, insn.location, "difference");
+                    insn.opcode = Opcode::Xor;
+                    insn.defs = {word};
+                    return word;
+                };
+                const auto a = difference(*left);
+                const auto b = difference(*right);
+                const auto either = create_integer_temporary(function, machine::i32, found->location, "difference");
+                found->opcode = Opcode::Or;
+                found->uses = {a, b};
+                found->operands = {register_operand(a), register_operand(b)};
+                found->defs = {either};
+                terminator.uses = {either};
+                terminator.operands[0] = register_operand(either);
+                terminator.condition_predicate = equal != negated
+                    ? machine::TargetOpcodeId{Opcode::Iszero} : machine::TargetOpcodeId{};
+                return true;
+            }
             if (negated) {
                 if (opcode < Opcode::CmpEq || opcode > Opcode::CmpUge) {
                     return false;

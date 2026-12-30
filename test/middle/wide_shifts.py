@@ -24,3 +24,8 @@ for name, limit in (("first_word", 9), ("second_word", 6), ("masked_word", 6), (
 # The upper word contributes just one byte to the shifted product.
 swap, limit = {"arm": ("rev", 1), "mips": ("wsbh", 1), "powerpc": ("rlwimi", 2)}[arch]
 assert len(re.findall(r"^\t" + swap + r"\b", bodies["swapped_scale"], re.M)) <= limit
+
+# A MIPS branch can test the differences without setting two booleans.
+if arch == "mips":
+    for name in ("equal_fields", "different_fields"):
+        assert not re.search(r"^\tslti?u\b", bodies[name], re.M), name

@@ -33,6 +33,16 @@
     return value == 0 ? 1 : value;
 }
 
+[[noinline]] global u32 equal_fields(u64 x, u64 y, u32 a, u32 b, u32 *dst) {
+    if ((x >> 1) == (y >> 1) && a == b) *dst = a;
+    return *dst;
+}
+
+[[noinline]] global u32 different_fields(u64 x, u64 y, u32 a, u32 b, u32 *dst) {
+    if ((x >> 1) != (y >> 1) || a != b) *dst = a;
+    return *dst;
+}
+
 global i32 test_entry() {
     const u64 x = 0xfedcba9876543210u64;
     const u64 product = x * 0x3456789abcdef100u64;
@@ -47,6 +57,16 @@ global i32 test_entry() {
         const u32 word = (u32)(x >> i);
         if (merge(x, 64 - i, &sum) != (word ? word : 1)) return 6;
         if (sum != (u32)x + word) return 7;
+    }
+    for (u32 i = 0; i < 8; i++) {
+        u64 y = x ^ 1;
+        if (i & 1) y ^= 2;
+        if (i & 2) y ^= 1u64 << 48;
+        const u32 b = (i & 4) ? 2 : 3;
+        sum = 0;
+        if (equal_fields(x, y, 3, b, &sum) != (i ? 0 : 3)) return 9;
+        sum = 0;
+        if (different_fields(x, y, 3, b, &sum) != (i ? 3 : 0)) return 10;
     }
     return 0;
 }
