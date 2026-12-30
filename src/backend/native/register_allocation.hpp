@@ -197,6 +197,15 @@ struct AllocationResult {
     const machine::Function& function, const AllocationProblem& problem,
     std::vector<std::uint32_t> spill_order, std::uint32_t base, bool weight_edge_copies);
 
+// With home operands a read can cost less than a separate load. The
+// target prices all three in the same units and supplies the legal
+// register classes and constraints through the allocation policy.
+struct HomeLoanCosts {
+    unsigned read, load, store;
+};
+void lend_home_registers(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
+    const AllocationPolicy& policy, const AllocationProblem& colored, HomeLoanCosts costs);
+
 // Gives the two sides of PHI and ordinary copies, and a result and the input
 // it overwrites, one register where the colors of the others allow it, those
 // of the block with the greatest weight first.

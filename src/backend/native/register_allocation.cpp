@@ -2785,13 +2785,41 @@ void add_callee_save(machine::Function& function, Register saved, std::string na
 }
 
 namespace {
-class Allocator {
+// Both allocators split live ranges after coloring. The spill-rewriting
+// allocator also uses these operations to introduce its short reloads.
+class RangeSplits {
 public:
-    Allocator(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
-              const AllocationPolicy& policy, Diagnostics& diagnostics)
-        : function_(function), file_(file), own_(own), policy_(policy), diagnostics_(diagnostics) {}
-    AllocationResult run();
-private:
+    RangeSplits(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
+                const AllocationPolicy& policy)
+        : function_(function), file_(file), own_(own), policy_(policy) {}
+
+    void split_homes(const AllocationProblem& colored, HomeLoanCosts costs) {
+        direct_ = &colored;
+        costs_ = costs;
+        next_block_ = static_cast<std::uint32_t>(function_.blocks.size());
+        const auto count = function_.virtual_registers.size();
+        spilled_.resize(count);
+        unspillable_.resize(count);
+        const auto required = required_allocation_homes(function_);
+        for (std::uint32_t id = 0; id < count; ++id) {
+            const auto& value = colored.values[id];
+            unspillable_[id] = !value.active || value.unspillable || value.candidates.empty() ||
+                required.contains(id) || machine::home_register(function_, id) ||
+                function_.virtual_register_classes[id] != machine::VirtualRegisterClass::Integer ||
+                function_.rematerialized_immediates[id] ||
+                (id < function_.rematerialized_definitions.size() && function_.rematerialized_definitions[id]);
+        }
+        split_loops();
+    }
+
+    void split_loops() {
+        if (!policy_.lending_phi.empty() && !function_.calls_returns_twice &&
+            function_.labels.empty() && indexed_blocks(function_))
+            // Registers that are free without a sleeping value come last.
+            for (const bool spare : {false, true}) for (unsigned n = 0; n < 4 && lend_registers(spare); ++n) {}
+    }
+    void materialize_splits();
+protected:
     bool is_phi(const Instruction& instruction) const { return policy_.is_phi(instruction); }
     std::size_t index_of(machine::BlockId id) const {
         for (std::size_t index = 0; index < function_.blocks.size(); ++index) {
@@ -2878,28 +2906,7 @@ private:
         return function_.blocks.size() - 1;
     }
 
-    // A conditional edge into a block with PHIs gets a block of its own,
-    // where the edge's copies go.
     std::uint32_t next_block_{};
-    bool split_critical_edges() {
-        for (const auto& block : function_.blocks) next_block_ = std::max(next_block_, block.id.value + 1U);
-        for (std::size_t target = 0; target < function_.blocks.size(); ++target) {
-            if (!has_phi(function_.blocks[target])) continue;
-            for (std::size_t slot = 0; slot < function_.blocks[target].predecessors.size(); ++slot) {
-                const auto predecessor = index_of(function_.blocks[target].predecessors[slot]);
-                const auto& terminator = function_.blocks[predecessor].instructions.back();
-                if (terminator.kind == machine::InstructionKind::IndirectBranch) {
-                    diagnostics_.error(terminator.location,
-                                       "register allocation does not support a "
-                                       "computed goto to a block that merges values");
-                    return false;
-                }
-                if (terminator.kind == machine::InstructionKind::ConditionalBranch) split_edge(target, slot);
-            }
-        }
-        return true;
-    }
-
     machine::StackSlotId home(Register value) {
         if (value.id >= homes_.size()) homes_.resize(value.id + 1);
         if (homes_[value.id]) return *homes_[value.id];
@@ -2945,37 +2952,91 @@ private:
         std::replace(registers.begin(), registers.end(), from, to);
         for (auto& operand : instruction.operands) {
             if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == from) reg->value = to;
+            if (auto* address = std::get_if<machine::FrameAddressOperand>(&operand); address && address->base == from)
+                address->base = to;
         }
     }
-    void forward_spilled_phis(const AllocationProblem&, std::vector<bool>&);
-    std::vector<std::optional<machine::StackSlotId>> preferred_homes_;
-    void rewrite_spills(const std::vector<bool>& newly_spilled);
-    bool color_reload(const AllocationProblem&, unsigned, const DenseSet&);
-    enum class ReloadScope { Block, Paths, Parts };
-    void keep_region_reloads(ReloadScope, const AllocationProblem&);
-    void advance_reloads();
-    void hoist_reloads(const AllocationProblem& original);
+    // A home operand is an uncolored SSA name. A waiting value defines
+    // that name once, then copies it back on each live exit.
+    const AllocationProblem* direct_{};
+    HomeLoanCosts costs_{1, 1, 1};
+    std::map<std::uint32_t, Register> waiting_;
+
+    Instruction transfer(bool load, Register value, Register owner, const Instruction& near) {
+        if (!direct_) return access(load, value, owner, near);
+        const auto other = value == owner ? waiting_.at(owner.id) : owner;
+        Instruction copy;
+        copy.kind = InstructionKind::Copy;
+        copy.location = near.location;
+        copy.inline_site = near.inline_site;
+        copy.defs = {load ? value : other};
+        copy.uses = {load ? other : value};
+        return copy;
+    }
+    bool restores(const Instruction& i, Register reg) const {
+        if (i.kind != InstructionKind::Copy) return false;
+        if (!direct_) return i.may_load && i.spill_value == machine::VirtualRegisterId{reg.id};
+        auto found = waiting_.find(reg.id);
+        return found != waiting_.end() && i.uses.size() == 1 && i.uses.front() == found->second;
+    }
+    bool color_reload(const AllocationProblem&, unsigned, const DenseSet&, const AllocationValue* source = nullptr);
     bool lend_registers(bool spare);
     // Loans that found no register, by value and loop header.
     std::set<std::pair<std::uint32_t, std::uint32_t>> refused_loans_;
     void separate_definitions(std::uint32_t id, const MachineLiveness& live);
-    std::unordered_set<std::uint32_t> reusable_spills_;
-    void add_phi_scratches();
-    void materialize_splits();
-    void finish();
-    void color_homes();
-    void find_arguments();
     machine::Function& function_;
     const RegisterFile& file_;
     const CallPreservation& own_;
     const AllocationPolicy& policy_;
-    Diagnostics& diagnostics_;
     std::vector<bool> spilled_, unspillable_;
+    std::vector<std::optional<machine::StackSlotId>> homes_;
+};
+
+class Allocator : private RangeSplits {
+public:
+    Allocator(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
+              const AllocationPolicy& policy, Diagnostics& diagnostics)
+        : RangeSplits(function, file, own, policy), diagnostics_(diagnostics) {}
+    AllocationResult run();
+private:
+    // A conditional edge into a block with PHIs gets a block of its own,
+    // where the edge's copies go.
+    bool split_critical_edges() {
+        for (const auto& block : function_.blocks) next_block_ = std::max(next_block_, block.id.value + 1U);
+        for (std::size_t target = 0; target < function_.blocks.size(); ++target) {
+            if (!has_phi(function_.blocks[target])) continue;
+            for (std::size_t slot = 0; slot < function_.blocks[target].predecessors.size(); ++slot) {
+                const auto predecessor = index_of(function_.blocks[target].predecessors[slot]);
+                const auto& terminator = function_.blocks[predecessor].instructions.back();
+                if (terminator.kind == machine::InstructionKind::IndirectBranch) {
+                    diagnostics_.error(terminator.location,
+                                       "register allocation does not support a "
+                                       "computed goto to a block that merges values");
+                    return false;
+                }
+                if (terminator.kind == machine::InstructionKind::ConditionalBranch) split_edge(target, slot);
+            }
+        }
+        return true;
+    }
+
+    void forward_spilled_phis(const AllocationProblem&, std::vector<bool>&);
+    std::vector<std::optional<machine::StackSlotId>> preferred_homes_;
+    void rewrite_spills(const std::vector<bool>& newly_spilled);
+    enum class ReloadScope { Block, Paths, Parts };
+    void keep_region_reloads(ReloadScope, const AllocationProblem&);
+    void advance_reloads();
+    void hoist_reloads(const AllocationProblem& original);
+    std::unordered_set<std::uint32_t> reusable_spills_;
+    void add_phi_scratches();
+    void finish();
+    void color_homes();
+    void find_arguments();
+    Diagnostics& diagnostics_;
     // The instructions that form a value, the inputs of the last one first.
     std::unordered_map<std::uint32_t, std::vector<Instruction>> recipes_;
     std::unordered_set<std::uint32_t> phi_scratch_blocks_;
     AllocationResult result_;
-    std::vector<std::optional<machine::StackSlotId>> homes_;
     // The values the function receives. Unoptimized code gives each a home
     // of its own, so that a debugger finds them to the end.
     std::vector<std::uint32_t> arguments_;
@@ -3105,17 +3166,27 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
 
 // A longer reload range must fit alongside every existing assignment.
 // Avoid opening a new preserved register for the sake of one load.
-bool Allocator::color_reload(const AllocationProblem& problem, unsigned id, const DenseSet& opened) {
+bool RangeSplits::color_reload(const AllocationProblem& problem, unsigned id, const DenseSet& opened,
+                               const AllocationValue* source) {
     const auto& range = problem.values[id];
     if (!range.calls.empty() && !policy_.split_reload_regions) return false;
     auto& colors = function_.virtual_register_assignments;
     auto busy = range.forbidden;
     for (const auto other : range.neighbors) {
+        if (source) {
+            if (const auto storage = machine::storage_register(function_, other))
+                file_.insert_units(busy, file_.view(storage->value, function_.virtual_registers[other].bits));
+            continue;
+        }
         if (!colors[other]) continue;
         for (const auto candidate : problem.values[other].candidates)
             if (candidate.first == colors[other]->value) file_.insert_units(busy, candidate);
     }
     for (const auto color : range.candidates) {
+        // Retain restrictions imposed by the target after the original
+        // interference build, including staging and reserved registers.
+        if (source && (file_.intersects(source->forbidden, color) ||
+            std::ranges::find(source->candidates, color) == source->candidates.end())) continue;
         if (color.count != 1 || !file_.available(color) || file_.intersects(busy, color) ||
             problem.needs_call_split(id, color, function_.virtual_registers[id].bits) ||
             (own_.preserved_bits[color.first] && !opened.contains(color.first))) continue;
@@ -3494,7 +3565,7 @@ void Allocator::hoist_reloads(const AllocationProblem& original) {
 
 // Names the reloads of a value apart, with PHIs where they meet the
 // original or one another. All of them keep its register.
-void Allocator::separate_definitions(std::uint32_t id, const MachineLiveness& live) {
+void RangeSplits::separate_definitions(std::uint32_t id, const MachineLiveness& live) {
     const auto original = Register::virtual_register({id}, function_.virtual_registers[id]);
     const auto count = function_.blocks.size();
     const auto name = [&] {
@@ -3507,11 +3578,13 @@ void Allocator::separate_definitions(std::uint32_t id, const MachineLiveness& li
     for (std::size_t b = 0; b < count; ++b) for (auto& i : function_.blocks[b].instructions) {
         if (std::ranges::find(i.defs, original) == i.defs.end()) continue;
         last[b] = original;
-        if (i.kind != InstructionKind::Copy || !i.may_load || i.spill_value != machine::VirtualRegisterId{id}) continue;
+        if (!restores(i, original)) continue;
         last[b] = name();
         names.insert(last[b]->id);
-        homes_.resize(std::max<std::size_t>(homes_.size(), last[b]->id + 1));
-        homes_[last[b]->id] = homes_[id];
+        if (!direct_) {
+            homes_.resize(std::max<std::size_t>(homes_.size(), last[b]->id + 1));
+            homes_[last[b]->id] = homes_[id];
+        }
         replace(i, original, *last[b], true);
     }
     std::vector<bool> joined(count);
@@ -3599,7 +3672,7 @@ void Allocator::separate_definitions(std::uint32_t id, const MachineLiveness& li
 // uses up needs no memory. Other values keep their registers, and what finds
 // none stays where it was. Lineage: LLVM's region splitting, GCC's
 // -fira-region.
-bool Allocator::lend_registers(bool spare) {
+bool RangeSplits::lend_registers(bool spare) {
     const auto count = function_.blocks.size();
     // The transfers of each spilled value, and where every value is named.
     struct Traffic { std::vector<std::pair<unsigned, Register>> loads, stores; bool other{}; };
@@ -3610,6 +3683,10 @@ bool Allocator::lend_registers(bool spare) {
         if (!virtual_reg(reg)) return;
         auto& list = mentions[reg.id];
         if (list.empty() || list.back() != b) list.push_back(b);
+    };
+    const auto& colors = function_.virtual_register_assignments;
+    const auto in_home = [&](Register r) {
+        return virtual_reg(r) && !colors[r.id] && !unspillable_[r.id];
     };
     std::vector<bool> joins(mentions.size());
     for (unsigned b = 0; b < count; ++b) for (const auto& i : function_.blocks[b].instructions) {
@@ -3626,6 +3703,14 @@ bool Allocator::lend_registers(bool spare) {
             }
             for (auto r : i.defs) if (virtual_reg(r)) joins[r.id] = true;
         } else for (auto r : i.uses) mention(r, b);
+        if (direct_) {
+            for (auto r : i.defs) if (in_home(r)) spills[r.id].stores.emplace_back(b, r);
+            // A PHI reads its operands on the incoming edges. Leave the
+            // copies at those edges alone when renaming a loop's reads.
+            if (!is_phi(i)) for (auto r : i.uses)
+                if (in_home(r)) spills[r.id].loads.emplace_back(b, r);
+            continue;
+        }
         const auto& regs = i.may_load ? i.defs : i.uses;
         const bool transfer = i.kind == InstructionKind::Copy && i.spill_value && i.may_load != i.may_store &&
             regs.size() == 1 && virtual_reg(regs.front());
@@ -3663,7 +3748,6 @@ bool Allocator::lend_registers(bool spare) {
                                 [&](const auto& i) { return is_phi(i); }) - block.instructions.begin();
     };
     std::unordered_set<std::uint32_t> placed;
-    const auto& colors = function_.virtual_register_assignments;
     for (unsigned l = 0; l < loops.size(); ++l) {
         const auto& loop = loops[l];
         const auto& header = function_.blocks[loop.header];
@@ -3703,22 +3787,26 @@ bool Allocator::lend_registers(bool spare) {
             std::uint64_t cycles = 0;
             bool whole = true;
             for (const auto& access : traffic.loads) if (inside(access)) {
-                cycles += runs[access.first];
-                whole &= within(access.second.id);
+                cycles += runs[access.first] * costs_.read;
+                if (!direct_) whole &= within(access.second.id);
             }
             if (!whole) continue;
             const bool written = joins[owner] ? loop.members[*definition[owner]] : std::ranges::any_of(traffic.stores, inside);
             const bool local = written && !joins[owner] && !traffic.other && traffic.stores.size() == 1 && within(owner) &&
                 within(traffic.stores.front().second.id) && std::ranges::all_of(traffic.loads, inside);
             if (written && !local) continue;
-            if (local) cycles += runs[traffic.stores.front().first];
-            else if (cycles <= runs[*before]) continue;
-            else cycles -= runs[*before];
+            if (local) cycles += runs[traffic.stores.front().first] * costs_.store;
+            else if (cycles <= runs[*before] * costs_.load) continue;
+            else cycles -= runs[*before] * costs_.load;
             wanted.push_back({owner, l, local, 0, cycles, true});
         }
         std::vector<Sleep> sleeping;
         live.blocks[live.index(header.id)].in.each([&](std::size_t index) {
             const auto id = static_cast<std::uint32_t>(index);
+            // A call split has its own home. Do not separate it from
+            // the name the target uses to materialize the call.
+            if (direct_ && (!splits[id].empty() || waiting_.contains(id) ||
+                std::ranges::any_of(sleeps, [&](const auto& s) { return s.value == id; }))) return;
             if (!colors[id] || unspillable_[id] || !definition[id] ||
                 file_.view(colors[id]->value, function_.virtual_registers[id].bits).count != 1 ||
                 std::ranges::any_of(mentions[id], [&](unsigned b) { return loop.members[b]; }) ||
@@ -3727,7 +3815,8 @@ bool Allocator::lend_registers(bool spare) {
             std::uint64_t reloads = 0;
             for (const auto& exit : border.exits)
                 if (live.blocks[live.index(function_.blocks[exit.block].id)].in.contains(id)) reloads += exit.runs;
-            auto cost = static_cast<std::int64_t>(std::min(runs[*definition[id]], runs[*before]) + std::min(reloads, runs[*before]));
+            auto cost = static_cast<std::int64_t>(std::min(runs[*definition[id]], runs[*before]) * costs_.store +
+                                                  std::min(reloads, runs[*before]) * costs_.load);
             for (auto b : splits[id]) if (loop.members[b]) cost -= static_cast<std::int64_t>(runs[b]);
             sleeping.push_back({id, l, cost, true});
         });
@@ -3756,6 +3845,15 @@ bool Allocator::lend_registers(bool spare) {
         std::unordered_map<std::uint32_t, std::uint32_t> names;
         for (const auto& loan : loans) if (loan.taken) {
             const auto& loop = loops[loan.loop];
+            if (direct_) {
+                if (!loan.local) for (unsigned b = 0; b < count; ++b) if (loop.members[b]) {
+                    const auto mode = f.virtual_registers[loan.owner];
+                    for (auto& i : f.blocks[b].instructions) if (!is_phi(i))
+                        replace(i, Register::virtual_register({loan.owner}, mode),
+                                Register::virtual_register({loan.value}, mode), false);
+                }
+                continue;
+            }
             for (unsigned b = 0; b < count; ++b) if (loop.members[b])
                 std::erase_if(f.blocks[b].instructions, [&](const Instruction& i) {
                     if (i.kind != InstructionKind::Copy || !i.spill_value || i.spill_value->value != loan.owner) return false;
@@ -3779,7 +3877,7 @@ bool Allocator::lend_registers(bool spare) {
         for (const auto& s : sleeps) if (s.used) stores[s.value] += runs[borders[s.loop]->before];
         for (const auto& s : sleeps) if (s.used && stores[s.value] < runs[*definition[s.value]]) {
             auto& code = f.blocks[borders[s.loop]->before].instructions;
-            code.insert(code.end() - 1, access(false, whole(s.value), whole(s.value), code.back()));
+            code.insert(code.end() - 1, transfer(false, whole(s.value), whole(s.value), code.back()));
         }
         for (const auto& [id, total] : stores) if (total >= runs[*definition[id]]) {
             auto& block = f.blocks[*definition[id]];
@@ -3789,16 +3887,16 @@ bool Allocator::lend_registers(bool spare) {
             const auto near = *at;
             if (is_phi(near)) at = block.instructions.begin() + first_code(block);
             else ++at;
-            block.instructions.insert(at, access(false, whole(id), whole(id), near));
+            block.instructions.insert(at, transfer(false, whole(id), whole(id), near));
         }
         for (const auto& loan : loans) if (loan.taken && !loan.local) {
             auto& code = f.blocks[borders[loan.loop]->before].instructions;
-            code.insert(code.end() - 1, access(true, whole(loan.value), whole(loan.owner), code.back()));
+            code.insert(code.end() - 1, transfer(true, whole(loan.value), whole(loan.owner), code.back()));
         }
         for (const auto& s : sleeps) if (s.used) for (const auto& exit : borders[s.loop]->exits) {
             if (!live.blocks[live.index(function_.blocks[exit.block].id)].in.contains(s.value)) continue;
             auto& code = f.blocks[exit.edge.value_or(exit.block)].instructions;
-            code.insert(code.begin(), access(true, whole(s.value), whole(s.value), code.front()));
+            code.insert(code.begin(), transfer(true, whole(s.value), whole(s.value), code.front()));
         }
     };
     std::optional<std::tuple<std::vector<machine::Block>, std::vector<machine::BlockId>, std::uint32_t>> before;
@@ -3807,8 +3905,11 @@ bool Allocator::lend_registers(bool spare) {
         exit.edge = split_edge(exit.block, *exit.slot);
     }
     // Homes for the sleeping values come first: every trial sees them.
-    for (const auto& s : sleeps)
-        (void)home(Register::virtual_register({s.value}, function_.virtual_registers[s.value]));
+    for (const auto& s : sleeps) {
+        const auto reg = Register::virtual_register({s.value}, function_.virtual_registers[s.value]);
+        if (direct_) waiting_.emplace(s.value, fresh(reg));
+        else (void)home(reg);
+    }
     auto& assigned = function_.virtual_register_assignments;
     DenseSet opened(file_.units.size());
     for (const auto color : colors) if (color) opened.insert(color->value);
@@ -3825,7 +3926,8 @@ bool Allocator::lend_registers(bool spare) {
             assigned[loan.value].reset();
         }
         const auto problem = build_allocation_problem(trial, file_, policy_, spilled, unspillable_);
-        for (auto& loan : loans) if (loan.taken && !color_reload(problem, loan.value, opened)) {
+        for (auto& loan : loans) if (loan.taken && !color_reload(problem, loan.value, opened,
+                direct_ ? &direct_->values[loan.owner] : nullptr)) {
             loan.taken = false;
             again = true;
         }
@@ -3849,6 +3951,10 @@ bool Allocator::lend_registers(bool spare) {
         if (std::ranges::none_of(sleeps, &Sleep::used) && std::ranges::none_of(loans, &Loan::taken)) break;
         settled = std::move(trial.blocks);
     }
+    if (direct_) for (const auto& s : sleeps) {
+        if (s.used) (void)home(waiting_.at(s.value));
+        else waiting_.erase(s.value);
+    }
     // An inner loop may have what an outer one lacks.
     for (const auto& loan : loans) if (!loan.taken)
         refused_loans_.emplace(loan.owner, function_.blocks[loops[loan.loop].header].id.value);
@@ -3865,8 +3971,8 @@ bool Allocator::lend_registers(bool spare) {
         walk_liveness(block, after.blocks[after.index(block.id)], virtual_identity, policy_.is_phi,
             [&](std::size_t i, const LiveSet&, const LiveSet& out) {
                 const auto& load = block.instructions[i];
-                dead[i] = load.kind == InstructionKind::Copy && load.spill_value && load.may_load && load.defs.size() == 1 &&
-                    virtual_reg(load.defs.front()) && load.defs.front().id == load.spill_value->value && !out.contains(load.defs.front().id);
+                dead[i] = load.defs.size() == 1 && virtual_reg(load.defs.front()) &&
+                    restores(load, load.defs.front()) && !out.contains(load.defs.front().id);
             });
         std::size_t index = 0;
         std::erase_if(block.instructions, [&](const auto&) { return dead[index++]; });
@@ -3920,7 +4026,7 @@ void Allocator::add_phi_scratches() {
 // A value in a volatile register returns from its home behind each call.
 // The first calls on each path store it there, or one store in front of
 // them all, as outside a loop, where that runs clearly less often.
-void Allocator::materialize_splits() {
+void RangeSplits::materialize_splits() {
     const auto& colors = function_.virtual_register_assignments;
     // Values that share a register hold the same bits. The widest one is
     // saved and reloaded for all of them.
@@ -4315,10 +4421,7 @@ AllocationResult Allocator::run() {
             if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
                 function_.labels.empty() && indexed_blocks(function_))
                 hoist_reloads(problem);
-            if (!policy_.lending_phi.empty() && !function_.calls_returns_twice &&
-                function_.labels.empty() && indexed_blocks(function_))
-                // Registers that are free without a sleeping value come last.
-                for (const bool spare : {false, true}) for (unsigned n = 0; n < 4 && lend_registers(spare); ++n) {}
+            split_loops();
             if (schedule_reloads && !homes_.empty()) advance_reloads();
             materialize_splits();
             finish();
@@ -4351,6 +4454,11 @@ AllocationResult Allocator::run() {
     return result_;
 }
 } // namespace
+
+void lend_home_registers(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
+    const AllocationPolicy& policy, const AllocationProblem& colored, HomeLoanCosts costs) {
+    RangeSplits(function, file, own, policy).split_homes(colored, costs);
+}
 
 AllocationResult allocate_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, Diagnostics& diagnostics) {

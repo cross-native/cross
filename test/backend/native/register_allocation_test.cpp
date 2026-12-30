@@ -1520,6 +1520,37 @@ bool lent_register_test() {
         const auto file = tiny_file(2);
         std::ostringstream errors;
         Diagnostics diagnostics(errors);
+        if (lend) {
+            // With direct home operands the first loop reads v1 from
+            // memory. Its copy at entry and the restored v0 are SSA names.
+            auto direct = f;
+            direct.virtual_register_assignments[0] = machine::PhysicalRegisterId{0};
+            direct.virtual_register_assignments[2] = machine::PhysicalRegisterId{1};
+            machine::StackSlot slot;
+            slot.id = {0};
+            slot.kind = machine::StackSlotKind::Spill;
+            slot.size = slot.alignment = 8;
+            slot.spill_for = machine::VirtualRegisterId{1};
+            direct.stack_slots.push_back(slot);
+            const auto problem = native::build_allocation_problem(direct, file, policy);
+            auto costly = direct;
+            native::lend_home_registers(costly, file, {{0, 0}}, policy, problem, {1, 1000, 1000});
+            ok &= expect(costly.blocks[2].instructions.front().uses.front() == reg(1),
+                         "a folded home read can cost less than the transfer");
+            native::lend_home_registers(direct, file, {{0, 0}}, policy, problem, {1, 1, 1});
+            const auto loop = direct.blocks[2].instructions.front().uses.front();
+            ok &= expect(loop != reg(1) && direct.virtual_register_assignments[loop.id] ==
+                         direct.virtual_register_assignments[0], "the first loop uses the sleeping register");
+            if (skipped) ok &= expect(is_phi(direct.blocks[3].instructions.front()), "join the restored home");
+            native::AllocationVerification check;
+            check.registerless = [&](machine::Register r) {
+                return std::ranges::any_of(direct.stack_slots, [&](const auto& home) {
+                    return home.spill_for == machine::VirtualRegisterId{r.id} && !home.elided;
+                });
+            };
+            ok &= expect(native::verify_allocation(direct, file, {{0, 0}}, is_phi, diagnostics, check),
+                         "verify register loans with home operands");
+        }
         if (!native::allocate_registers(f, file, {{0, 0}}, policy, diagnostics).valid)
             return expect(false, "allocate two loops that take turns");
         const auto transfers = [&](unsigned b, bool load) {
