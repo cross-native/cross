@@ -2104,10 +2104,24 @@ public:
         } else if (value_.opcode == Op::PairShl || value_.opcode == Op::PairShrS ||
                    value_.opcode == Op::PairShrU) {
             shift_words(value_.opcode == Op::PairShl, value_.opcode == Op::PairShrS);
-        } else if (value_.opcode == Op::PairAdd || value_.opcode == Op::PairSub) {
+        } else if (value_.opcode == Op::PairNeg) {
+            wide_form(Op::SimdNegq, {}, r(value_.defs[0]), true);
+            wide_form(Op::SimdAdcq, {imm(0)}, r(value_.defs[1]), true);
+            wide_form(Op::SimdNegq, {}, r(value_.defs[1]), true);
+        } else if (value_.opcode == Op::PairAdd || value_.opcode == Op::PairSub ||
+                   value_.opcode == Op::PairSubBorrow) {
             const bool add = value_.opcode == Op::PairAdd;
-            wide_form(add ? Op::SimdAddq : Op::SimdSubq, {r(value_.uses[2])}, r(value_.defs[0]), true);
-            wide_form(add ? Op::SimdAdcq : Op::SimdSbbq, {r(value_.uses[3])}, r(value_.defs[1]), true);
+            const auto source = [&](const Operand& operand) -> Operand {
+                const auto* input = std::get_if<machine::RegisterOperand>(&operand);
+                if (!input) return operand;
+                if (const auto reg = color(input->value)) return r(*reg);
+                return slot(input->value, 64);
+            };
+            wide_form(add ? Op::SimdAddq : Op::SimdSubq, {source(value_.operands[2])}, r(value_.defs[0]), true);
+            if (value_.opcode == Op::PairSubBorrow)
+                wide_form(Op::SimdAdcq, {imm(0)}, r(value_.defs[1]), true);
+            else
+                wide_form(add ? Op::SimdAdcq : Op::SimdSbbq, {source(value_.operands[3])}, r(value_.defs[1]), true);
         } else if (value_.opcode == Op::PairDivSign) {
             const auto source = [&](Reg value) -> Operand {
                 if (const auto reg = color(value)) return r(*reg);
@@ -21282,7 +21296,7 @@ private:
             case Opcode::Constant:
             case Opcode::Phi:
             case Opcode::And: case Opcode::Or: case Opcode::Xor:
-            case Opcode::Not:
+            case Opcode::Not: case Opcode::Neg:
             case Opcode::ShlImm: case Opcode::ShrSImm: case Opcode::ShrUImm:
                 return is_wide(op.defs.front());
             default:
@@ -21304,12 +21318,25 @@ private:
         };
         // Widening multiply reads its original operands. An extension that
         // has no other reader needs neither a low-word copy nor a high word.
-        std::vector<bool> read(count);
+        std::vector<bool> read(count), high_read(count), omitted_high(count);
+        using Literals = std::array<std::optional<std::uint64_t>, 2>;
+        std::unordered_map<unsigned, Literals> literals;
         machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
-            for (const auto reg : op.uses) if (is_wide(reg)) read[reg.id] = true;
+            if (!op.patch && op.defs.size() == 1 && is_wide(op.defs.front())) {
+                if (op.opcode == Opcode::Zext) literals[op.defs.front().id][1] = 0;
+                if (op.opcode == Opcode::Constant) {
+                    const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
+                    literals[op.defs.front().id] = {value.value, value.high};
+                }
+            }
+            const auto observe = [&](Reg reg) {
+                if (!is_wide(reg)) return;
+                read[reg.id] = true;
+                if (op.opcode != Opcode::Trunc) high_read[reg.id] = true;
+            };
+            for (const auto reg : op.uses) observe(reg);
             for (const auto& operand : op.operands)
-                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand);
-                    reg && is_wide(reg->value)) read[reg->value.id] = true;
+                if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand)) observe(reg->value);
         });
         for (bool changed = true; changed;) {
             changed = false;
@@ -21397,12 +21424,23 @@ private:
                 }
                 const auto opcode = decode_opcode(op.opcode);
                 if (opcode == Opcode::Trunc) {
-                    emit(opcode, op.defs.front(), {pair(op.uses.front())[0]});
+                    const auto word = pair(op.uses.front())[0];
+                    if (op.defs.front().mode == word.mode) copy(op.defs.front(), word);
+                    else emit(opcode, op.defs.front(), {word});
                     continue;
                 }
                 if ((opcode == Opcode::Zext || opcode == Opcode::Sext) &&
                     options_.machine_dce && !read[op.defs.front().id]) continue;
+                const bool fresh = !words[op.defs.front().id];
                 const auto dst = pair(op.defs.front());
+                // Reuse the existing word unless an earlier block has
+                // already named the destination (e.g. a loop back edge).
+                const auto forward = [&](unsigned index, Reg from) {
+                    if (fresh && from.kind == machine::RegisterKind::Virtual &&
+                        from.mode == dst[index].mode)
+                        (*words[op.defs.front().id])[index] = from;
+                    else copy(dst[index], from);
+                };
                 if (opcode == Opcode::Constant) {
                     const auto& value = std::get<machine::ImmediateOperand>(op.operands.front());
                     emit(Opcode::Constant, dst[0], {}, value.value);
@@ -21447,15 +21485,29 @@ private:
                     emit(Opcode::WideningMultiply, dst[0], {left[0], right[0]});
                     code.back().defs.push_back(high);
                     emit(Opcode::Add, dst[1], {high, cross});
+                } else if (opcode == Opcode::Neg) {
+                    const auto input = pair(op.uses.front());
+                    // Truncation commutes with negation. In particular,
+                    // a negated extracted high word needs no upper copy.
+                    if (!high_read[op.defs.front().id]) {
+                        emit(Opcode::Neg, dst[0], {input[0]});
+                        omitted_high[op.defs.front().id] = true;
+                    } else {
+                        emit(Opcode::PairNeg, dst[0], {input[0], input[1]});
+                        code.back().defs.push_back(dst[1]);
+                    }
                 } else if (opcode == Opcode::Zext || opcode == Opcode::Sext) {
                     const auto input = op.uses.front();
-                    if (input.mode.bits == 64) copy(dst[0], input);
+                    if (input.mode.bits == 64) forward(0, input);
                     else emit(opcode, dst[0], {input});
-                    if (opcode == Opcode::Sext) emit(Opcode::ShrSImm, dst[1], {dst[0]}, 63);
+                    if (opcode == Opcode::Sext) emit(Opcode::ShrSImm, dst[1], {pair(op.defs.front())[0]}, 63);
                     else emit(Opcode::Constant, dst[1], {}, 0);
                 } else if (opcode == Opcode::Shl || opcode == Opcode::ShrS || opcode == Opcode::ShrU ||
                            opcode == Opcode::Add || opcode == Opcode::Sub) {
                     const bool shift = opcode == Opcode::Shl || opcode == Opcode::ShrS || opcode == Opcode::ShrU;
+                    if (opcode == Opcode::Add && literals.contains(op.uses[0].id) &&
+                        !literals.contains(op.uses[1].id))
+                        std::swap(op.uses[0], op.uses[1]);
                     const auto left = pair(op.uses[0]);
                     const auto right = op.uses[1];
                     auto step = target_instruction(opcode == Opcode::Shl ? Opcode::PairShl :
@@ -21464,9 +21516,21 @@ private:
                     step.inline_site = op.inline_site;
                     step.debug_state = op.debug_state;
                     step.defs = {dst[0], dst[1]};
-                    step.uses = {left[0], left[1], is_wide(right) ? pair(right)[0] : right};
-                    if (!shift) step.uses.push_back(pair(right)[1]);
-                    for (const auto use : step.uses) step.operands.push_back(register_operand(use));
+                    step.uses = {left[0], left[1]};
+                    step.operands = {register_operand(left[0]), register_operand(left[1])};
+                    const auto known = literals.find(right.id);
+                    for (unsigned i = 0; i < (shift ? 1U : 2U); ++i) {
+                        if (!shift && known != literals.end()) {
+                            const auto word = known->second[i];
+                            if (word && std::in_range<std::int32_t>(static_cast<std::int64_t>(*word))) {
+                                step.operands.push_back(immediate_operand(*word, 0, machine::i64));
+                                continue;
+                            }
+                        }
+                        const auto reg = is_wide(right) ? pair(right)[i] : right;
+                        step.uses.push_back(reg);
+                        step.operands.push_back(register_operand(reg));
+                    }
                     code.push_back(std::move(step));
                 } else if (opcode == Opcode::Phi) {
                     for (unsigned i = 0; i < 2; ++i) {
@@ -21493,7 +21557,7 @@ private:
                              {src[across], src[single]}, amount);
                         emit(opcode, dst[single], {src[single]}, amount);
                     } else {
-                        if (amount == 64) copy(dst[across], src[single]);
+                        if (amount == 64) forward(across, src[single]);
                         else emit(opcode, dst[across], {src[single]}, amount - 64);
                         if (opcode == Opcode::ShrSImm)
                             emit(opcode, dst[single], {src[single]}, 63);
@@ -21518,6 +21582,7 @@ private:
             for (auto& binding : state) {
                 if (!binding.value || !is_wide(*binding.value) || !eligible[binding.value->id]) continue;
                 const auto& pair = words[binding.value->id];
+                const bool low_only = omitted_high[binding.value->id];
                 binding.value.reset();
                 if (!pair) continue;
                 const auto first = static_cast<std::uint32_t>(
@@ -21532,7 +21597,7 @@ private:
                 for (unsigned i = 0; i < 2; ++i) {
                     machine::DebugValue piece;
                     piece.variable = it->second + i;
-                    piece.value = (*pair)[i];
+                    if (!i || !low_only) piece.value = (*pair)[i];
                     pieces.push_back(piece);
                 }
             }
@@ -21747,8 +21812,98 @@ private:
         }
     }
 
+    // In a subtraction from a zero-extended word the negative of
+    // the upper result is the subtrahend's high word plus the borrow.
+    // Keep that representation across further word subtractions if
+    // only the final negation observes it.
+    void combine_word_borrows() {
+        auto reads = allocated_value_reads(current_);
+        std::vector<bool> zero(reads.size()), inverted(reads.size());
+        machine::for_each_instruction(current_, [&](const auto& op) {
+            for (const auto r : op.live_across_call)
+                if (r.kind == machine::RegisterKind::Virtual) ++reads[r.id];
+            if (op.opcode == Opcode::Constant && !op.patch && op.defs.size() == 1 &&
+                op.defs[0].kind == machine::RegisterKind::Virtual && op.defs[0].mode == machine::i64 &&
+                std::get<machine::ImmediateOperand>(op.operands.front()).value == 0)
+                zero[op.defs[0].id] = true;
+        });
+        for (auto& block : current_.blocks) {
+            auto& code = block.instructions;
+            for (std::size_t i = 0; i < code.size(); ++i) {
+                auto& first = code[i];
+                if (first.opcode != Opcode::PairSub || first.patch || first.uses.size() != 4 ||
+                    first.uses[1].kind != machine::RegisterKind::Virtual || !zero[first.uses[1].id]) continue;
+                std::vector<std::size_t> chain{i};
+                auto high = first.defs[1];
+                for (auto j = i + 1; j < code.size() && j - i <= 12; ++j) {
+                    if (high.kind != machine::RegisterKind::Virtual || reads[high.id] != 1) break;
+                    auto& next = code[j];
+                    if (std::ranges::find(next.uses, high) == next.uses.end()) continue;
+                    if (next.patch) break;
+                    if (next.kind == machine::InstructionKind::Copy && next.defs.size() == 1 &&
+                        next.uses.size() == 1 && next.defs[0].mode == machine::i64 &&
+                        next.abi_copy_endpoints.empty()) {
+                        chain.push_back(j);
+                        high = next.defs[0];
+                        continue;
+                    }
+                    if (next.opcode == Opcode::PairSub && next.uses.size() == 3 && next.uses[1] == high &&
+                        std::holds_alternative<machine::ImmediateOperand>(next.operands[3]) &&
+                        std::get<machine::ImmediateOperand>(next.operands[3]).value == 0) {
+                        chain.push_back(j);
+                        high = next.defs[1];
+                        continue;
+                    }
+                    if (next.opcode != Opcode::Neg || next.defs.size() != 1 || next.defs[0].mode != machine::i64)
+                        break;
+                    first.uses[1] = first.uses[3];
+                    first.operands[1] = first.operands[3];
+                    first.uses.pop_back();
+                    for (auto k : chain) {
+                        auto& step = code[k];
+                        if (step.kind == machine::InstructionKind::Copy) {
+                            inverted[step.defs[0].id] = true;
+                            continue;
+                        }
+                        step.opcode = Opcode::PairSubBorrow;
+                        step.operands.pop_back();
+                        inverted[step.defs[1].id] = true;
+                    }
+                    // a - b - c = a - (b + c). With no other use of
+                    // the intermediate low word, accumulate into b first
+                    // and leave a as the destination of the subtraction.
+                    if (chain.size() >= 2 && chain[1] == i + 1 &&
+                        code[i + 1].opcode == Opcode::PairSubBorrow &&
+                        code[i + 1].uses[0] == first.defs[0] && reads[first.defs[0].id] == 1) {
+                        auto& sub = code[i + 1];
+                        const auto a = first.uses[0];
+                        inverted[first.defs[0].id] = true;
+                        first.opcode = Opcode::PairAdd;
+                        first.uses[0] = first.uses[2];
+                        first.operands[0] = first.operands[2];
+                        first.uses[2] = sub.uses[2];
+                        first.operands[2] = sub.operands[2];
+                        first.operands.push_back(immediate_operand(0, 0, machine::i64));
+                        sub.uses[0] = a;
+                        sub.operands[0] = register_operand(a);
+                        sub.uses[2] = first.defs[0];
+                        sub.operands[2] = register_operand(first.defs[0]);
+                    }
+                    next = integer_copy(next, next.defs[0], high, true);
+                    break;
+                }
+            }
+        }
+        native::discard_debug_values(current_, inverted);
+    }
+
     void reuse_arithmetic_flags() {
         if (!options_.machine_combine) return;
+        if (std::ranges::any_of(current_.blocks, [](const auto& block) {
+            return std::ranges::any_of(block.instructions, [](const auto& op) {
+                return op.opcode == Opcode::PairSub;
+            });
+        })) combine_word_borrows();
         const auto flag = machine::Register::physical_register(flags_storage,
                                                                 machine::i64);
         const auto preserves = [](const machine::Instruction& value) {
@@ -21773,6 +21928,39 @@ private:
                     const bool fused = !comparison.condition_predicate.empty();
                     const auto predicate = fused ? comparison.condition_predicate
                                                  : comparison.opcode;
+                    if (!fused && !comparison.patch && comparison.uses.size() == 2 &&
+                        (predicate == Opcode::CmpUlt || predicate == Opcode::CmpUgt)) {
+                        const auto smaller = comparison.uses[predicate == Opcode::CmpUlt ? 0 : 1];
+                        const auto larger = comparison.uses[predicate == Opcode::CmpUlt ? 1 : 0];
+                        if (smaller.kind != machine::RegisterKind::Virtual ||
+                            larger.kind != machine::RegisterKind::Virtual ||
+                            (smaller.mode.bits != 32 && smaller.mode.bits != 64) ||
+                            larger.mode != smaller.mode) continue;
+                        for (auto p = c; p && c - p < 8;) {
+                            auto& op = code[--p];
+                            if (op.kind != machine::InstructionKind::Target || op.patch ||
+                                (op.has_side_effects && !op.may_store) || defines_arithmetic_flags(op)) break;
+                            if (op.defs.size() != 1 || op.uses.size() < 2 ||
+                                op.defs.front().mode != smaller.mode) continue;
+                            // Both sum < addend and minuend < subtrahend
+                            // are the unsigned carry flag of the word op.
+                            const bool sum = op.defs[0] == smaller &&
+                                ((op.opcode == Opcode::Add && (op.uses[0] == larger || op.uses[1] == larger)) ||
+                                 (op.opcode == Opcode::AddMem && op.uses[0] == larger));
+                            const bool diff = op.opcode == Opcode::Sub &&
+                                op.uses[0] == smaller && op.uses[1] == larger;
+                            if (!sum && !diff) continue;
+                            std::rotate(at(p + 1), at(c), at(c + 1));
+                            auto& test = code[p + 1];
+                            test.opcode = Opcode::FlagsUlt;
+                            test.uses = {flag};
+                            test.operands = {register_operand(flag)};
+                            op.clobbers.push_back(flag);
+                            changed = true;
+                            break;
+                        }
+                        continue;
+                    }
                     if (!has_property(predicate, OpcodeProperty::Comparison) ||
                         !has_property(predicate, OpcodeProperty::Immediate) ||
                         has_property(predicate, OpcodeProperty::Floating) ||
@@ -22265,16 +22453,26 @@ private:
                 }
                 const bool pair_shift = pair_op == Opcode::PairShl || pair_op == Opcode::PairShrS ||
                                         pair_op == Opcode::PairShrU;
-                if (pair_shift || pair_op == Opcode::PairAdd || pair_op == Opcode::PairSub) {
+                const bool borrow = pair_op == Opcode::PairSubBorrow;
+                if (pair_shift || pair_op == Opcode::PairNeg || pair_op == Opcode::PairAdd ||
+                    pair_op == Opcode::PairSub || borrow) {
                     const auto results = operation.defs;
-                    const std::array inputs{"rax", "rdx", "rcx", "r11"};
-                    for (std::size_t i = 0; i < operation.uses.size(); ++i) {
-                        const auto from = operation.uses[i];
-                        const auto fixed = temps_(fixed_gpr(inputs[i], from.mode));
-                        selected.push_back(integer_copy(operation, fixed, from, true));
-                        operation.uses[i] = fixed;
+                    const std::array inputs{borrow ? "rcx" : "rax", "rdx", borrow ? "rax" : "rcx", "r11"};
+                    // ADD/ADC and SUB/SBB each accept a register, a stack
+                    // slot or a signed immediate as their second operand.
+                    std::size_t use = 0;
+                    for (std::size_t i = 0; i < operation.operands.size(); ++i) {
+                        auto* reg = std::get_if<machine::RegisterOperand>(&operation.operands[i]);
+                        if (!reg) continue;
+                        const auto from = operation.uses[use];
+                        if (i < 2 || pair_shift || rematerialized_immediate(current_, from)) {
+                            const auto fixed = temps_(fixed_gpr(inputs[i], from.mode));
+                            selected.push_back(integer_copy(operation, fixed, from, true));
+                            reg->value = operation.uses[use] = fixed;
+                        }
+                        ++use;
                     }
-                    operation.operands.clear();
+                    if (pair_shift) operation.operands.clear();
                     operation.defs = {operation.uses[0], operation.uses[1]};
                     operation.ties = {{0, 0}, {1, 1}};
                     operation.clobbers = {flags};
@@ -22383,7 +22581,7 @@ private:
                 const auto instruction = product ? (signed_form ? "imul" : "mul") : (signed_form ? "idiv" : "div");
                 require(operation, "rax", instruction);
                 require(operation, "rdx", instruction);
-                copy(low, dividend);
+                copy(low, dividend, widening);
                 if (!product) {
                     auto extend = prepare(signed_form ? Opcode::DividendSign : Opcode::DividendZero);
                     extend.defs = {high};
@@ -32356,8 +32554,22 @@ private:
     static bool forward_low_copy(const machine::Function& function, machine::Instruction& op,
                                  machine::Register from, machine::Register to, const native::LiveSet& after) {
         const auto same = [&](auto reg) { return register_unit(function, reg) == to.id; };
-        if (op.patch || op.frame_effect || op.has_side_effects || op.may_store || !op.ties.empty() ||
+        if (op.patch || op.frame_effect || !op.ties.empty() ||
             (after.contains(to.id) && !std::ranges::any_of(op.defs, same))) return false;
+        // A folded memory update reads its register operand once.
+        // Forward a full-width copy only when no address uses it.
+        if (op.may_store) {
+            if (!op.may_load || op.is_volatile_access ||
+                (op.opcode != Opcode::SimdAddq && op.opcode != Opcode::SimdSubq) ||
+                from.mode != machine::i64 || to.mode != machine::i64 ||
+                op.uses.empty() || op.uses.front() != to || op.operands.empty() ||
+                op.operands.front() != register_operand(to) ||
+                std::ranges::count_if(op.uses, same) != 1) return false;
+            op.uses.front() = from;
+            op.operands.front() = register_operand(from);
+            return true;
+        }
+        if (op.has_side_effects) return false;
         const bool extend = extension_form(op.opcode);
         const auto bits = to.mode.bits;
         const auto compare = [&](unsigned width) {
@@ -32593,6 +32805,27 @@ private:
                     };
                     while (j && !removed[j] && low_bits(code[j])) --j;
                     if (removed[j]) continue;
+                    // A word update may also feed a carry into a different
+                    // register. Keep the update at the low arithmetic, so
+                    // the high word still consumes exactly those flags.
+                    auto carry = j;
+                    while (carry && !removed[carry] && code[carry].opcode == Opcode::IntrinsicNoop &&
+                           code[carry].uses.size() == 1 && code[carry].defs.size() == 1 &&
+                           !code[carry].patch && code[carry].clobbers.empty() &&
+                           same_storage(function, code[carry].uses[0], code[carry].defs[0]))
+                        --carry;
+                    const auto& high = code[carry];
+                    const bool chain = carry && !removed[carry] && !removed[carry - 1] &&
+                        op.uses.back().mode.bits == 64 &&
+                        !high.patch && !high.has_side_effects &&
+                        !high.may_load && !high.may_store && !high.may_trap &&
+                        (high.opcode == Opcode::SimdAdcq || high.opcode == Opcode::SimdSbbq) &&
+                        (code[carry - 1].opcode == Opcode::SimdAddq || code[carry - 1].opcode == Opcode::SimdSubq) &&
+                        high.clobbers.empty() && std::ranges::none_of(high.uses, same) &&
+                        std::ranges::none_of(high.defs, [&](auto written) {
+                            return std::ranges::any_of(op.uses, [&](auto input) { return unit(input) == unit(written); });
+                        });
+                    if (chain) j = carry - 1;
                     std::optional<std::size_t> at;
                     if (!code[j].may_load) {
                         at = preceding_load(function, code, removed, j, *result);
@@ -32602,13 +32835,41 @@ private:
                                 at = preceding_load(function, code, removed, j, *src);
                         }
                     }
-                    const auto input = at ? integer_load(function, code[*at]) : std::nullopt;
-                    if (memory_update(function, op, code[j], input, flags_live, after[i])) {
+                    auto input = at ? integer_load(function, code[*at]) : std::nullopt;
+                    bool copied = false;
+                    if (chain && !input && j && !removed[j - 1]) {
+                        // A fixed destination may have captured the loaded
+                        // word. Both that copy and its input must die here.
+                        const auto& copy = code[j - 1];
+                        if (integer_move_form(copy.opcode) && copy.uses.size() == 1 && copy.defs.size() == 1 &&
+                            same(copy.defs[0]) && copy.uses[0].mode == machine::i64 &&
+                            copy.defs[0].mode == machine::i64 && copy.clobbers.empty() &&
+                            !copy.patch && !copy.frame_effect && !copy.has_side_effects &&
+                            !copy.may_load && !copy.may_store && !copy.may_trap) {
+                            if (const auto src = unit(copy.uses[0]); src && !after[j - 1].contains(*src)) {
+                                at = preceding_load(function, code, removed, j - 1, *src);
+                                if (at) {
+                                    input = integer_load(function, code[*at]);
+                                    input->result = *result;
+                                    copied = true;
+                                }
+                            }
+                        }
+                    }
+                    if (memory_update(function, op, code[j], input, flags_live || chain, after[chain ? j : i])) {
                         if (at) {
                             op.may_trap |= code[*at].may_trap;
                             discard(*at);
                         }
-                        for (; j < i; ++j) discard(j);
+                        if (chain) {
+                            if (copied) discard(j - 1);
+                            std::swap(code[j], op);
+                            discard(i);
+                            for (auto mark = carry + 1; mark < i; ++mark)
+                                if (low_bits(code[mark])) discard(mark);
+                        } else {
+                            for (; j < i; ++j) discard(j);
+                        }
                     } else if (options_.peephole2 && !op.patch &&
                                (op.uses.back().mode.bits == 8 || op.uses.back().mode.bits == 16) &&
                                std::ranges::none_of(std::span(op.uses).first(op.uses.size() - 1), same)) {

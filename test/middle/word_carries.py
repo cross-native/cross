@@ -26,6 +26,14 @@ if arch == "aarch64":
     assert re.search(r"\badcs\b", code["two_words"]), arch
     assert re.search(r"\bsbcs\b", code["difference"]), arch
     assert re.search(r"\bcinc\b", code["plus_word"]), arch
+if arch == "x86_64":
+    assert re.search(r"\badcq\s+\$0,", code["plus_word"]), arch
+    assert re.search(r"\bsbbq\s+\$0,", code["minus_word"]), arch
+    for name, op in (("accumulate", "addq"), ("deduct", "subq")):
+        assert re.search(rf"\b{op}\s+%\w+,\s*\(", code[name]), name
+    for name in ("debt", "upper_debt"):
+        assert len(re.findall(r"\badcq\b", code[name])) == 2, name
+        assert not re.search(r"\bnegq\b", code[name]), name
 if arch == "arm":
     # Thumb-1 requires a two-address ADCS. Exercise the assembler too.
     subprocess.run([cc, "-target", "thumbv6m-none-eabi", "-mabi=aapcs", "-O2",
