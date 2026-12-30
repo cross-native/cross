@@ -22,11 +22,21 @@
     return (a + b * z) >> 9;
 }
 
+[[noinline]] global i32 direct(u8 *p, u8 *q, u8 *r) {
+    i32 x = (i32)p[0] << 18;
+    i32 y = (i32)q[0] - 90;
+    i32 z = (i32)r[0] - 170;
+    i32 a = x + y * 293857;
+    i32 b = x - y * 123011;
+    return (a + b * z) >> 9;
+}
+
 global i32 test_main() {
     u8 p[3] = {1, 2, 3};
     if (chains(1, 2, 3, 4, 5, 6) != 109) return 1;
     if (sums(1, 2, 3, 4, 5, 6) != 12) return 2;
     u8 data[3] = {4, 92, 171};
     if (streams(data, data + 1, data + 2, 0) != 4763) return 3;
+    if (direct(data, data + 1, data + 2) != 4763) return 4;
     return bytes(p, p, p, 4) != 63;
 }

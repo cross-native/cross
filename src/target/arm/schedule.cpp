@@ -211,8 +211,8 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
     if (!model.enabled() || file.classes.size() < 2) return;
     // Destructive arithmetic and reusing a load destination can
     // serialize independent chains once the registers are assigned.
-    const auto indexed_byte = [](const Word& i) {
-        return (i.opcode == Op::Ldrb || i.opcode == Op::Ldrsb) && i.uses.size() == 2;
+    const auto byte_load = [](const Word& i) {
+        return (i.opcode == Op::Ldrb || i.opcode == Op::Ldrsb) && !i.uses.empty();
     };
     bool useful = false;
     for (const auto& block : f.blocks) {
@@ -222,7 +222,7 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
             const auto op = opcode(i.opcode);
             if ((op >= Op::Vadd && op <= Op::Vnmls) || op == Op::Nmul || op == Op::Nfmul)
                 useful |= ++count >= 3;
-            loads += indexed_byte(i);
+            loads += byte_load(i);
             products += op == Op::Mul || op == Op::Mla || op == Op::Mls;
             useful |= loads >= 2 && products >= 2;
         }
@@ -241,16 +241,17 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
             !model.describe(word, e) || e.pipe == Pipe::Transfer ||
             (!word.ties.empty() && e.pipe != Pipe::Float)) return sched::Member{};
         const bool arithmetic = e.pipe == Pipe::Float || e.pipe == Pipe::Vector;
-        return sched::Member{true, arithmetic || indexed_byte(word), arithmetic, false};
+        return sched::Member{true, arithmetic || byte_load(word), arithmetic, false};
     };
     const auto schedule = [&](Bundle code, std::span<Effect> ops, const native::LiveSet& out,
                               const Word*, bool arithmetic, sched::Counts limit, sched::Sequence& order) {
         const auto count = static_cast<unsigned>(code.size());
         if (!arithmetic) {
-            // Byte streams can share a subscript but need distinct
-            // destinations. Leave word loads for physical scheduling
-            // to avoid extending full-width products across their inputs.
-            if (std::ranges::count_if(code, indexed_byte) < 2) return false;
+            // Byte streams need distinct destinations even when pointer
+            // recurrences have replaced their shared register index.
+            // Leave word loads for physical scheduling to avoid extending
+            // full-width products across their inputs.
+            if (std::ranges::count_if(code, byte_load) < 2) return false;
         }
         sched::Pressure pressure;
         const auto bank = [&](std::size_t id) { return sched::bank(f, id); };
