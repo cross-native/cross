@@ -1482,7 +1482,71 @@ static i32 check_wide_products() {
     return 0;
 }
 
+static i16 words_in[256];
+static u8 rising[256], falling[256];
+
+static u8 bounded_byte(i16 x) {
+    return (u8)((u16)x > 255u32 ? (x < 0 ? 0 : 255) : x);
+}
+
+[[noinline]] global void update_planes(u8 n) {
+    i16 *p = words_in;
+    u8 *a = rising, *b = falling;
+    for (; n > 0; --n) {
+        u8 t = (u8)*p++;
+        i16 v = (i16)((t * 219u32) >> 8);
+        *a = bounded_byte((i16)(*a + v));
+        ++a;
+        *b = bounded_byte((i16)(*b - v));
+        ++b;
+    }
+}
+
+[[noinline]] global void aliased_update(u8 *a, u8 *b, u8 n) {
+    for (; n; --n) {
+        *a = (u8)(*a + 1);
+        *b = (u8)(*b + 2);
+        ++a;
+        ++b;
+    }
+}
+
+[[noinline]] global void wrong_sign(u8 *d, const i16 *p, u8 n) {
+    for (; n; --n) {
+        i16 x = *p++;
+        *d++ = (u16)x > 255u32 ? (x < 0 ? 255 : 0) : (u8)x;
+    }
+}
+
+static i32 check_planes() {
+    for (i32 n = 0; n < 256; n += 17) {
+        for (i32 i = 0; i < 256; ++i) {
+            words_in[i] = (i16)(i * 257 - 32000);
+            rising[i] = (u8)i;
+            falling[i] = (u8)(255 - i);
+        }
+        update_planes((u8)n);
+        for (i32 i = 0; i < 256; ++i) {
+            i32 v = i < n ? ((i32)(u8)words_in[i] * 219) / 256 : 0;
+            if (rising[i] != (i + v > 255 ? 255 : i + v)) return 214;
+            if (falling[i] != (i + v > 255 ? 0 : 255 - i - v)) return 215;
+        }
+        for (i32 i = 0; i < 256; ++i) rising[i] = (u8)i;
+        aliased_update(rising, rising, (u8)n);
+        for (i32 i = 0; i < 256; ++i)
+            if (rising[i] != (u8)(i + (i < n ? 3 : 0))) return 216;
+        wrong_sign(falling, words_in, (u8)n);
+        for (i32 i = 0; i < n; ++i) {
+            i32 x = words_in[i];
+            if (falling[i] != (x < 0 ? 255 : x > 255 ? 0 : x)) return 217;
+        }
+    }
+    return 0;
+}
+
 global i32 test_main() {
+    i32 planes = check_planes();
+    if (planes) return planes;
     i32 wide_products = check_wide_products();
     if (wide_products) return wide_products;
     i32 joined = check_words();

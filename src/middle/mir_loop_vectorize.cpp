@@ -83,6 +83,7 @@ struct Stream {
     std::vector<std::optional<ValueId>> fields{};
     bool reverse{};
     std::optional<ValueId> subscript{};
+    unsigned prior_writes{};
 
     unsigned stride() const { return fields.empty() ? 1U : static_cast<unsigned>(fields.size()); }
     unsigned step() const { return bytes * stride(); }
@@ -120,7 +121,7 @@ struct Pair {
     std::optional<ValueId> right;
 };
 
-enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Convert, Quotient, Bits, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect, Previous };
+enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Convert, Quotient, Bits, Mask, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect, Previous };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -192,6 +193,7 @@ struct Map {
         return indices;
     }
     unsigned outputs{};
+    bool updating{};
     std::vector<unsigned> order{};
     B test{};
     unsigned bits{}, index_bits{};
@@ -458,6 +460,24 @@ struct Map {
         return v.kind == K::PointerLoad || v.kind == K::IndexedLoad;
     }
 
+    // A read of *p and one of p[0] have the same cursor. Match
+    // addresses here, leaving all ordering and alias tests to analyze.
+    bool updates_in_place() const {
+        if (writes.size() < 2 || store_arm) return false;
+        return std::ranges::all_of(writes, [&](ValueId write) {
+            const auto addr = get(write).operands[0];
+            const auto zero = [&](ValueId id) { return constant(id) && !get(id).integer; };
+            return std::ranges::any_of(f.blocks[body.value].values, [&](ValueId id) {
+                const auto& read = get(id);
+                if (read.kind == K::IndexedLoad) return read.operands[0] == addr && zero(read.operands[1]);
+                if (read.kind != K::PointerLoad) return false;
+                const auto& base = get(read.operands[0]);
+                return base.id == addr || (base.kind == K::IndexedAddress && base.operands[0] == addr &&
+                                           zero(base.operands[1]));
+            });
+        });
+    }
+
     bool shape() {
         const auto& h = f.blocks[loop.header.value];
         if (f.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch) return false;
@@ -511,6 +531,16 @@ struct Map {
         index = cond.operands[0];
         bound = cond.operands[1];
         test = cond.binary;
+        // A promoted unsigned counter is nonnegative. Both > 0 and
+        // != 0 test the narrow value, including after the last decrement.
+        const auto& tested = get(index);
+        const bool promoted = !sentinel && constant(bound) && !get(bound).integer &&
+            tested.kind == K::Cast && tested.cast == C::ZeroExtend && get(tested.operands[0]).kind == K::Phi &&
+            (test == B::NotEqual || test == B::UnsignedGreater || test == B::SignedGreater);
+        if (promoted) {
+            index = tested.operands[0];
+            test = B::NotEqual;
+        }
         // The test can look ahead, as in i + 1 < n. From a constant start
         // the sum reaches the bound before it could wrap.
         const auto counts = [&](ValueId id) {
@@ -561,6 +591,24 @@ struct Map {
                  (update.kind == K::Cast && update.cast == C::Reinterpret) ||
                  (update.kind == K::Binary && update.operands[0] != id && update.operands[1] != id))) {
                 previous = Previous{id, *start, *next};
+                continue;
+            }
+            // A decrement performed in the promoted type has a trailing
+            // truncation. Check the step modulo the counter width.
+            if (id == index && !sentinel && !lead && test == B::NotEqual &&
+                constant(bound) && !get(bound).integer && update.kind == K::Cast &&
+                update.cast == C::Truncate) {
+                const auto& decrement = get(update.operands[0]);
+                index_bits = integer_bits(m, phi.type);
+                if (!index_bits || index_bits > m.address_bits || decrement.kind != K::Binary ||
+                    low_bits(decrement.operands[0], index_bits) != id || !constant(decrement.operands[1]))
+                    return false;
+                const auto delta = get(decrement.operands[1]).integer & mask(index_bits);
+                if (!((decrement.binary == B::Subtract && delta == 1) ||
+                      (decrement.binary == B::Add && delta == mask(index_bits)))) return false;
+                initial = *start;
+                countdown = true;
+                inductions.push_back({id, *start, false});
                 continue;
             }
             if (id != index && update.kind == K::Cast && update.cast == C::Truncate) {
@@ -615,7 +663,7 @@ struct Map {
                 pointer_end = pointer;
             }
         }
-        if (through_zero && !countdown) return false;
+        if ((through_zero || promoted) && !countdown) return false;
         if (sentinel) {
             if (!pointer_end && (!index_bits || !constant(initial) || get(initial).integer)) return false;
             if (!pointer_end) upper = mask(index_bits - hir::is_signed_integer(m, get(index).type));
@@ -672,6 +720,7 @@ struct Map {
             if (!write) write = id;
         }
         if (!write && (store_arm || (folds.empty() && !search()))) return false;
+        updating = updates_in_place();
         store = write;
         if (write) result = get(*store).operands[1];
         else if (!folds.empty()) result = folds.front().phi;
@@ -694,7 +743,12 @@ struct Map {
             if (!iv.pointer) continue;
             const auto& ptr = m.type(get(iv.phi).type);
             const auto bytes = hir::layout_size(m, *ptr.pointee, target.target());
-            if (!bytes || (*bytes != bits / 8 && (*bytes != bits / 16 || !join(iv)))) return false;
+            if (!bytes) return false;
+            // stream() checks every access against its own element
+            // type. Only a pointer end test counts in output elements.
+            if (*bytes > bits / 8 && iv.phi != index && !iv.stride && native() && !search() && updating &&
+                options.optimize_for == OptimizationGoal::Speed) continue;
+            if (*bytes != bits / 8 && (*bytes != bits / 16 || !join(iv))) return false;
         }
         // One lane domain for the shared graph. Signedness belongs to
         // each operation, so an integer count may accompany a signed sum.
@@ -1304,6 +1358,39 @@ struct Map {
     // The clamped arm and the comparison must refer to exactly the
     // same value. Match either order of the two bounds.
     struct Clamp { ValueId input; LaneOp op; };
+    // In range, keep the low bits. Out of range, use the sign
+    // to choose an endpoint. The unsigned test can be promoted,
+    // but it must cover exactly the signed operand of the sign test.
+    std::optional<ValueId> guarded_clamp(const ManagedValue& select, unsigned to) const {
+        const auto& range = get(select.operands[0]);
+        if (range.kind != K::Binary || !constant(range.operands[1]) ||
+            get(range.operands[1]).integer != mask(to)) return {};
+        const bool high = range.binary == B::UnsignedGreater || range.binary == B::SignedGreater;
+        if (!high && range.binary != B::UnsignedLessEqual && range.binary != B::SignedLessEqual) return {};
+        auto x = range.operands[0];
+        const auto& promoted = get(x);
+        if (promoted.kind == K::Cast && promoted.cast == C::ZeroExtend) x = promoted.operands[0];
+        else if (range.binary == B::SignedGreater || range.binary == B::SignedLessEqual) return {};
+        const auto width = integer_bits(m, get(x).type);
+        if (width <= to) return {};
+        x = view(x, width);
+        auto pass = select.operands[high ? 2 : 1];
+        if (get(pass).kind == K::Cast && get(pass).cast == C::Truncate) pass = get(pass).operands[0];
+        const auto& limits = get(select.operands[high ? 1 : 2]);
+        if (low_bits(pass, width) != x || limits.kind != K::Select) return {};
+        const auto& sign = get(limits.operands[0]);
+        if (sign.kind != K::Binary || !constant(sign.operands[1]) || get(sign.operands[1]).integer ||
+            (sign.binary != B::SignedLess && sign.binary != B::SignedGreaterEqual)) return {};
+        auto y = sign.operands[0];
+        if (get(y).kind == K::Cast && get(y).cast == C::SignExtend) y = get(y).operands[0];
+        if (view(y, width) != x) return {};
+        const auto negative = sign.binary == B::SignedLess ? 1U : 2U;
+        const auto lo = limits.operands[negative], hi = limits.operands[3 - negative];
+        if (!constant(lo) || !constant(hi) || (get(lo).integer & mask(to)) ||
+            (get(hi).integer & mask(to)) != mask(to)) return {};
+        return x;
+    }
+
     std::optional<Clamp> clamp(ValueId id, unsigned to) const {
         const auto width = width_of(get(id).type);
         if (width <= to || get(id).kind != K::Select) return {};
@@ -1544,6 +1631,20 @@ struct Map {
             const auto from = integer_bits(m, get(input).type);
             if (!from) return false;
             if (from < need) {
+                // Keep low bytes in their original lanes when the next
+                // operation immediately needs a wider unsigned value.
+                const auto& narrowed = get(input);
+                if (need > bits && v.cast == C::ZeroExtend && narrowed.kind == K::Cast &&
+                    narrowed.cast == C::Truncate && inside(input) &&
+                    integer_bits(m, get(narrowed.operands[0]).type) == need &&
+                    std::ranges::all_of(uses.uses(input), [&](const ValueUse& use) {
+                        return use.user && get(*use.user).kind == K::Cast && get(*use.user).cast == C::ZeroExtend;
+                    })) {
+                    const auto source = narrowed.operands[0];
+                    if (!value(source, need)) return false;
+                    recipes.push_back({RecipeKind::Mask, id, O::BitAnd, false, {}, {}, source, need, from});
+                    return true;
+                }
                 if (count_bits(get(input)) && inside(input)) {
                     if (!value(input, need)) return false;
                     recipes.push_back({RecipeKind::View, id});
@@ -1616,6 +1717,10 @@ struct Map {
                 recipes.push_back({RecipeKind::Select, id, O::Select});
                 return true;
             }
+            if (!fp && need <= 32 && native()) {
+                if (const auto x = guarded_clamp(v, need))
+                    return resize(*x, width_of(get(*x).type), LaneOp::SaturateSignedToUnsigned);
+            }
             if (!fp && width > need) {
                 if (const auto clipped = clamp(id, need))
                     return resize(clipped->input, width_of(get(clipped->input).type), clipped->op);
@@ -1674,6 +1779,22 @@ struct Map {
         // Bits discarded at the top of a promoted left shift never
         // flow back into the stored lane. Right shifts can read them.
         if (shift) {
+            // A product of narrow unsigned inputs can fit entirely in
+            // the demanded lane. Its right shift then needs no wider
+            // temporary, even when the source language promotes it.
+            const auto fits = [&](const ManagedValue& product) {
+                if (product.kind != K::Binary || product.binary != B::Multiply) return false;
+                const auto significant = [&](ValueId x) {
+                    return width - known_leading_zeros(f, m, x);
+                };
+                return significant(product.operands[0]) + significant(product.operands[1]) <= need;
+            };
+            if (width > need && !fp && need > bits && v.binary == B::ShiftRightLogical && constant(rhs) &&
+                get(rhs).integer < need && fits(get(v.operands[0]))) {
+                if (!value(v.operands[0], need) || !value(rhs, need)) return false;
+                recipes.push_back({RecipeKind::Binary, id, op, true});
+                return true;
+            }
             if (width > need && v.binary != B::ShiftLeft && constant(rhs) && get(rhs).integer &&
                 get(rhs).integer <= need && !fp) {
                 // Only bits [count, count + need) survive. A carry
@@ -1701,8 +1822,15 @@ struct Map {
             const auto& x = get(v.operands[0]);
             const auto& y = get(rhs);
             const auto extends = [&](const ManagedValue& term) {
-                return term.kind == K::Cast && (term.cast == C::SignExtend || term.cast == C::ZeroExtend) &&
-                    integer_bits(m, get(term.operands[0]).type) * 2 == need && uses.uses(term.id).size() == 1;
+                if (term.kind != K::Cast || (term.cast != C::SignExtend && term.cast != C::ZeroExtend) ||
+                    integer_bits(m, get(term.operands[0]).type) * 2 != need || uses.uses(term.id).size() != 1)
+                    return false;
+                // A scalar extension can become a mask or a view.
+                // Only a packed extension supplies the two halves.
+                return std::ranges::any_of(recipes, [&](const Recipe& r) {
+                    return r.source == term.id && lane_bits(r) == need && r.kind == RecipeKind::Resize &&
+                        (r.lane_op == LaneOp::SignExtendLow || r.lane_op == LaneOp::ZeroExtendLow);
+                });
             };
             if (extends(x) && extends(y) && x.cast == y.cast) {
                 product_inputs.insert(key(x.id, need));
@@ -1737,6 +1865,29 @@ struct Map {
             id = v.operands[0];
         }
     }
+
+    // Only split a load if both halves feed the same extension
+    // and nothing else needs the original full-width vector.
+    const Recipe* half_read(ValueId id) const {
+        if (group_bits != bits || uses.uses(id).size() != 1) return nullptr;
+        const auto it = std::ranges::find(streams, id, &Stream::access);
+        if (it == streams.end() || it->bytes * 8 != bits || it->reverse || it->subscript ||
+            !it->fields.empty() || it->conversion) return nullptr;
+        const Recipe* found = nullptr;
+        for (const auto& r : recipes) {
+            if (r.input != id || r.kind != RecipeKind::Resize) continue;
+            if (found || r.from != bits || lane_bits(r) != 2 * bits ||
+                (r.lane_op != LaneOp::SignExtendLow && r.lane_op != LaneOp::ZeroExtendLow) ||
+                product_inputs.contains(key(r.source, lane_bits(r)))) return nullptr;
+            found = &r;
+        }
+        return found;
+    }
+
+    // Each updated stream and each half of the widened computation
+    // already supply independent work. Avoid copying all those live
+    // values again in the interleaver or the fixed-trip peeler.
+    bool split_outputs() const { return widths && !records && updating; }
 
     bool replaces_body(unsigned step) const {
         return !subscripts.empty() && checks.empty() && wraps.empty() && trips && *trips % step == 0;
@@ -2136,7 +2287,7 @@ struct Map {
                 if (fold.condition && !condition(*fold.condition)) return false;
             }
         }
-        bool written = false;
+        unsigned written = 0;
         // Only unconditional loads may be widened. Check the guarded
         // arm too, including all effects and values that could trap.
         const auto check = [&](BlockId block) {
@@ -2150,13 +2301,17 @@ struct Map {
                 }
                 if (v.kind == K::PointerStore) {
                     if (std::ranges::find(writes, id) == writes.end()) return false;
-                    written = true;
+                    ++written;
                 } else if (v.kind == K::PointerLoad || v.kind == K::IndexedLoad) {
                     const auto read_bits = partial || conversions.contains(id.value) ? bits :
                         real_width(id) ? real_width(id) : integer_bits(m, v.type);
-                    if ((!search() && block != body) || (written && !records) ||
+                    if ((!search() && block != body) || (written && !records && writes.size() < 2) ||
                         !seen.contains(key(id, read_bits)) || !stream(id))
                         return false;
+                    if (written && !records) {
+                        if (streams.back().access != id || !updating) return false;
+                        streams.back().prior_writes = written;
+                    }
                 } else if (v.effect_input || v.effect_output ||
                            !(invariant(id) || v.kind == K::Unary || v.kind == K::Binary ||
                              (v.kind == K::Intrinsic && bit_intrinsic_operation(v.intrinsic)) ||
@@ -2254,6 +2409,13 @@ struct Map {
                 }
                 const auto src = memory(read);
                 if (!src) return false;
+                // Bringing a later load ahead of this write also
+                // reverses the order within one iteration. Require
+                // disjoint storage, not just a safe forward distance.
+                if (w < read.prior_writes) {
+                    if ((to.base == from.base && to.id == from.id) || access.may_alias(*dst, *src)) return false;
+                    continue;
+                }
                 // Neither a gather nor two writes can use the
                 // forward-distance test for a unit-stride read.
                 if (read.subscript || (i < outputs && !records)) {
@@ -2309,6 +2471,7 @@ struct Shape {
     unsigned inputs_per_lane{1};
     std::vector<detail::Transpose> layouts{};
     std::shared_ptr<const RowProducts> products{};
+    bool halves{};
     unsigned issued{};
     unsigned team{1}; // Copies whose arithmetic is interleaved.
     unsigned lanes() const { return vf * inputs_per_lane; }
@@ -2422,7 +2585,7 @@ struct Prices {
             if (r.kind == RecipeKind::Previous) {
                 visit(map.previous->update.value);
             } else if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
-                r.kind == RecipeKind::Bits || r.kind == RecipeKind::Quotient) {
+                r.kind == RecipeKind::Bits || r.kind == RecipeKind::Mask || r.kind == RecipeKind::Quotient) {
                 visit(map.key(r.input, r.from));
             } else if (r.pair) {
                 visit(r.pair->left.value);
@@ -2442,7 +2605,19 @@ struct Prices {
         for (const auto& r : map.recipes)
             inputs(r, [&](auto key) { ++usage[key].left; });
         unsigned most = 0, live_now = 0;
+        // These inputs are read before computing any output. Count
+        // the later streams while forming the first widened result.
+        if (map.split_outputs()) {
+            for (const auto& r : map.recipes) {
+                if (r.kind != RecipeKind::Read) continue;
+                auto& use = usage[map.key(r.source, r.width)];
+                use.held = map.registers(r);
+                live_now += use.held;
+            }
+            most = live_now;
+        }
         for (const auto& r : map.recipes) {
+            if (r.kind == RecipeKind::Read && map.split_outputs()) continue;
             inputs(r, [&](auto key) {
                 auto& use = usage.at(key);
                 if (!--use.left) live_now -= use.held;
@@ -2531,8 +2706,8 @@ struct Prices {
     // Cost the recipe graph once per register width. Only setup is
     // shared across interleaved copies. Memory forms, shuffles, pressure
     // and fold chains can depend on the number of copies.
-    struct BodyCost { unsigned setup{}, work{}, size{}; };
-    std::optional<BodyCost> price_body(unsigned width) const {
+    struct BodyCost { unsigned setup{}, work{}, size{}; bool halves{}; };
+    std::optional<BodyCost> price_body(unsigned width, bool halves) const {
         BodyCost s;
         for (auto seq : map.sequences)
             s.setup += map.starts(seq, width / map.bits).instructions;
@@ -2591,6 +2766,18 @@ struct Prices {
                         s.work += map.parts(lane) * std::max(1U, target.instruction_cost(id).issue);
                         s.size += map.parts(lane);
                     }
+                }
+                if (halves && r.kind == RecipeKind::Resize && r.from < bits) {
+                    if (map.half_read(r.input) != &r) return {};
+                    const auto op = r.lane_op == LaneOp::SignExtendLow
+                        ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth;
+                    if (!charge_lanes(op, bits, 2)) return {};
+                    const auto extra = memory(width / 16, 1, true);
+                    if (!extra) return {};
+                    s.work += extra;
+                    s.size += extra;
+                    s.halves = true;
+                    continue;
                 }
                 if (fused && map.product_inputs.contains(map.key(r.source, bits))) continue;
                 if (!map.resize_steps(r, width, [&](Map::Resize step) {
@@ -2771,6 +2958,7 @@ struct Prices {
             s = std::move(*linear);
         }
         if (!body) return {};
+        s.halves = body->halves;
         s.setup += body->setup;
         s.work += ic * body->work;
         s.size += ic * body->size;
@@ -3196,7 +3384,7 @@ struct Prices {
                     arithmetic += std::max(1U, target.instruction_cost(divide).issue) - 1;
                 }
             }
-            arithmetic += r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
+            arithmetic += r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert || r.kind == RecipeKind::Mask ||
                           r.kind == RecipeKind::Quotient ||
                           r.kind == RecipeKind::Binary || r.kind == RecipeKind::Unary ||
                           r.kind == RecipeKind::Select || r.kind == RecipeKind::Compare ||
@@ -3204,7 +3392,16 @@ struct Prices {
                           r.kind == RecipeKind::SignSelect || r.kind == RecipeKind::Flag;
             if (r.pair) arithmetic += r.operation == O::ByteSum || r.operation == O::SignedPairSum ||
                                       r.operation == O::UnsignedPairSum ? 1 : 3; // two extensions and the combining operation
-            uniforms += r.kind == RecipeKind::Uniform || r.kind == RecipeKind::IndexTest || r.kind == RecipeKind::Quotient;
+            // A constant consumed only as a shift immediate does not
+            // occupy a broadcast register.
+            if (r.kind == RecipeKind::Uniform && map.constant(r.source) && map.widths &&
+                std::ranges::all_of(map.uses.uses(r.source), [&](const ValueUse& use) {
+                    if (!use.user || use.index != 1) return false;
+                    const auto& op = map.get(*use.user);
+                    return op.kind == K::Binary && op.binary >= B::ShiftLeft && op.binary <= B::ShiftRightLogical;
+                })) continue;
+            uniforms += r.kind == RecipeKind::Uniform || r.kind == RecipeKind::IndexTest ||
+                        r.kind == RecipeKind::Quotient || r.kind == RecipeKind::Mask;
         }
         arithmetic += static_cast<unsigned>(map.sequences.size());
         for (const auto& fold : map.folds)
@@ -3345,13 +3542,17 @@ struct Prices {
             // cleanup. Bound both before querying registers and costs.
             if (vf > maximum - map.reserved_tail()) continue;
             registers = packed_output_registers(map.f, map.m, target, options, w.bits);
+            // At capacity there is no spare register to keep an
+            // input until the second unpack. Extend short loads
+            // separately when the target has that form.
+            const bool halves = map.split_outputs() && first == registers;
             const auto reloads = first > registers ? static_cast<unsigned>(first - registers) : 0U;
             if (reloads && reloads >= literals) continue;
-            auto body = price_body(w.bits);
+            auto body = price_body(w.bits, halves);
             if (body) body->work += reloads;
             if (!body && !map.records) continue;
             for (unsigned ic = 1; ic <= options.vector_interleave && ic <= (maximum - map.reserved_tail()) / vf; ++ic) {
-                if ((!map.subscripts.empty() || map.previous) && ic > 1) break;
+                if ((!map.subscripts.empty() || map.previous || map.split_outputs()) && ic > 1) break;
                 if (map.search() && ic > 1 && (map.replay() || ic > 4)) break;
                 const auto peak = first - reloads + (ic - 1) * (extra + map.search());
                 if (peak > registers) break;
@@ -4242,6 +4443,53 @@ struct Emit {
         }
     }
 
+    // A promoted counter and the scalar cursors are still at their
+    // initial values during loop setup. At a packed header only the
+    // advancing pointers name the first scalar iteration. End their
+    // ranges at each cursor's first load, before advancing it.
+    void bind_cursors(BlockId block, std::span<const ValueId> pointers = {}) {
+        if (f.debug_bindings.empty() || !map.trips || !map.countdown || !map.split_outputs()) return;
+        const auto& ids = f.blocks[block.value].values;
+        std::vector<DebugBinding> copies;
+        for (const auto& binding : f.debug_bindings) {
+            if (binding.block != header || !binding.value) continue;
+            const auto it = std::ranges::find(map.inductions, *binding.value, &Induction::phi);
+            if (it == map.inductions.end()) continue;
+            // Only move a binding already established on entry.
+            // A local may first acquire the same value in the body.
+            const auto start_binding = std::ranges::find_if(f.debug_bindings.rbegin(), f.debug_bindings.rend(),
+                [&](const DebugBinding& prior) { return prior.block == pre && prior.variable == binding.variable; });
+            if (start_binding == f.debug_bindings.rend() || start_binding->value != it->start) continue;
+            if (block == pre) {
+                DebugBinding start{binding.variable, it->start, pre, {}, {}};
+                for (auto a = ids.rbegin(); a != ids.rend() && start.after.size() < 4; ++a)
+                    start.after.push_back(*a);
+                if (map.constant(it->start)) {
+                    start.value.reset();
+                    start.constant = map.get(it->start).integer;
+                }
+                copies.push_back(std::move(start));
+            } else if (it->pointer && !it->stride) {
+                for (unsigned j = map.outputs; j < pointers.size(); ++j) {
+                    const auto& x = map.streams[j];
+                    if (it->start != x.base || x.reverse || x.offset || x.first || !x.fields.empty() ||
+                        x.subscript || x.conversion) continue;
+                    const auto first = std::ranges::find_if(ids, [&](ValueId id) {
+                        const auto& load = map.get(id);
+                        if (load.kind != K::PointerLoad) return false;
+                        const auto& addr = map.get(load.operands[0]);
+                        return addr.id == pointers[j] || (addr.kind == K::Cast && addr.operands[0] == pointers[j]);
+                    });
+                    if (first == ids.end()) continue;
+                    copies.push_back({binding.variable, pointers[j], block, {}, {}});
+                    copies.push_back({binding.variable, {}, block, {*first}, {}});
+                    break;
+                }
+            }
+        }
+        for (auto& copy : copies) f.debug_bindings.push_back(std::move(copy));
+    }
+
     enum class Stage { Main, Cleanup, Prefix, Sentinel };
     void stage(const Shape& s, Stage mode) {
         const bool cleanup = mode == Stage::Cleanup;
@@ -4285,10 +4533,10 @@ struct Emit {
         // the target can form pairs with writeback. The counter then only
         // ends the loop, and counts down to zero.
         const auto indexed_cost = map.target.target().cost_model.indexed_address;
-        const bool advance = map.subscripts.empty() && !map.search() && !once &&
-            map.options.ivopts && indexed_cost && (s.ic > 1 ||
-            indexed_cost(map.target, map.bits / 8, s.vf * map.bits / 8) ||
-            std::ranges::any_of(s.layouts, &detail::Transpose::structure));
+        const bool advance = map.subscripts.empty() && !map.search() && !once && map.options.ivopts &&
+            ((map.split_outputs() && map.countdown) || (indexed_cost && (s.ic > 1 ||
+             indexed_cost(map.target, map.bits / 8, s.vf * map.bits / 8) ||
+             std::ranges::any_of(s.layouts, &detail::Transpose::structure))));
         // With one word stream use the address itself as the loop
         // counter. Only a hit needs the distance from the first lane.
         const bool word_cursor = plan.words && !once && bases.size() == 1 && map.options.ivopts;
@@ -4302,6 +4550,7 @@ struct Emit {
             prefix_mask = b.phi(body, type, {{entry, *prefix_mask}, {body, all}});
             keep = all;
         }
+        std::vector<ValueId> pointers;
         const auto finish = [&](BlockId last_block, EffectId effect) {
             if (once) {
                 b.branch(last_block, {done}, effect);
@@ -4317,8 +4566,9 @@ struct Emit {
                 b.branch(last_block, {first_block, done}, effect, again);
             }
             // The complete peel may still expand a few known passes.
-            f.blocks[first_block.value].copies_priced = !map.trips || map.search();
+            f.blocks[first_block.value].copies_priced = !map.trips || map.search() || map.split_outputs();
             kill_packed_debug_bindings(f, map.loop, first_block);
+            if (advance) bind_cursors(first_block, pointers);
             if (!hit) consumed = end;
             entry = done;
         };
@@ -4378,7 +4628,6 @@ struct Emit {
                        map.operation_size(r.operation, s.vf * map.bits, false) > 1;
             });
         std::vector<ManagedValue> deferred;
-        std::vector<ValueId> pointers;
         const auto memory_type = [&](const Stream& stream) {
             // A load and its truncation can share a scalar ID. The
             // element type of the read still belongs to the stream.
@@ -4489,6 +4738,20 @@ struct Emit {
                     continue;
                 }
                 v.operands = {address(j, i)};
+                if (const auto* r = s.halves ? map.half_read(stream.access) : nullptr) {
+                    const auto wide = m.vector_of(integer_lane(map.lane_bits(*r)), s.vf / 2);
+                    const auto cast = r->lane_op == LaneOp::SignExtendLow ? C::SignExtend : C::ZeroExtend;
+                    v.type = m.vector_of(integer_lane(map.bits), s.vf / 2);
+                    // The high half starts half a register later.
+                    v.memory_alignment = std::min(v.memory_alignment, s.vf * map.bits / 16);
+                    const auto base = b.cast(body, m.pointer_to(v.type), C::Reinterpret, v.operands[0]);
+                    for (unsigned k = 0; k < 2; ++k) {
+                        v.operands = {k ? indexed(body, base, b.constant(pre, word, 1)) : base};
+                        const auto x = b.operation(body, v, effect);
+                        groups[i].emplace(part(r->source, k, r->width), b.cast(body, wide, cast, x));
+                    }
+                    continue;
+                }
                 if (stream.conversion) {
                     // Keep memory in its scalar type. No integer vector
                     // register or in-register endian reinterpretation is needed.
@@ -4573,6 +4836,7 @@ struct Emit {
                     continue;
                 }
                 if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert) {
+                    if (s.halves && r.kind == RecipeKind::Resize && r.from < map.lane_bits(r)) continue;
                     resize(body, s, values, r);
                     continue;
                 }
@@ -4648,9 +4912,13 @@ struct Emit {
                 }
                 for (unsigned j = 0; j < pieces; ++j) {
                     const auto& scalar = map.get(r.source);
-                    const auto source_id = r.kind == RecipeKind::Bits ? r.input : scalar.operands[0];
+                    const auto source_id = r.kind == RecipeKind::Bits || r.kind == RecipeKind::Mask
+                        ? r.input : scalar.operands[0];
                     auto x = values.at(part(source_id, j, r.width));
-                    if (r.kind == RecipeKind::Bits) {
+                    if (r.kind == RecipeKind::Mask) {
+                        const auto low = b.constant(entry, element(r), mask(r.shift));
+                        x = b.binary(body, result_type, B::BitAnd, x, splat(result_type, low));
+                    } else if (r.kind == RecipeKind::Bits) {
                         x = packed_op(body, result_type, r.lane_op, x, {}, r.shift);
                     } else if (r.kind == RecipeKind::Binary || r.kind == RecipeKind::Logic) {
                         const auto op = scalar.binary;
@@ -5178,6 +5446,7 @@ struct Emit {
     }
 
     void run() {
+        bind_cursors(pre);
         const bool complete = finish_at_exit();
         auto& old = f.blocks[header.value];
         std::erase(old.predecessors, pre);
