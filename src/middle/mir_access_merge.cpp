@@ -6,6 +6,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <limits>
 #include <set>
@@ -86,10 +87,23 @@ public:
     bool merge_stores() {
         for (const auto& block : function_.blocks) {
             runs_.clear();
+            // A field update is a read and a write. Require four
+            // consecutive effects, so no other access observes the first.
+            std::array<ValueId, 3> previous{};
+            unsigned seen = 0;
             for (std::size_t i = 0; i < block.values.size(); ++i) {
                 const auto id = block.values[i];
                 const auto& value = function_.values[id.value];
                 if (!effectful(value)) continue;
+                if (value.bit_field_region && value.kind == K::PointerStore && seen >= 3 && options_.tree_dce &&
+                    combine_fields(previous[0], previous[1], previous[2], id)) {
+                    seen = 0;
+                    continue;
+                }
+                previous[0] = previous[1];
+                previous[1] = previous[2];
+                previous[2] = id;
+                ++seen;
                 const auto stored = stored_piece(id, i);
                 if (!stored && runs_.empty()) continue;
                 const auto access = plain(value) ? analysis().access(value) : std::nullopt;
@@ -145,6 +159,119 @@ private:
         std::vector<Piece> pieces;
     };
 
+    // A partial store followed by a read of the containing word serializes
+    // the updates on machines that cannot forward part of a load. Recognize
+    // the two read/modify/write pairs by the exact masks in their expressions.
+    struct Update {
+        MemoryAccess memory;
+        std::uint64_t keep{};
+        std::optional<ValueId> bits;
+    };
+
+    std::optional<Update> update(ValueId read, ValueId write) {
+        const auto& load = function_.values[read.value];
+        const auto& store = function_.values[write.value];
+        if (load.kind != K::PointerLoad || !load.partial_update_read || store.kind != K::PointerStore ||
+            !store.bit_field_region || load.rare->patch_sink || store.rare->patch_sink ||
+            load.operands.front() != store.operands.front() || load.is_volatile_access ||
+            store.is_volatile_access || module_.type(function_.values[load.operands.front().value].type).address_space)
+            return std::nullopt;
+        const auto access = analysis().access(store);
+        const auto width = integer_bits(module_, load.type);
+        if (!access || !width || width > 32 || access->size * 8 != width ||
+            load.type != unsigned_type(width) ||
+            load.type != function_.values[store.operands[1].value].type) return std::nullopt;
+
+        // Removing the narrow store also changes the value read by the
+        // enclosing load. Its entire path to the second store must die.
+        const auto single = [&](ValueId id) { return uses().uses(id).size() == 1; };
+        auto id = store.operands[1];
+        if (!single(id) || !single(read)) return std::nullopt;
+        if (const auto& cast = function_.values[id.value]; cast.kind == K::Cast && cast.cast == C::Truncate)
+            id = cast.operands.front();
+        const auto& root = function_.values[id.value];
+        if (!single(id) || root.rare->patch_sink) return std::nullopt;
+        const bool join = root.kind == K::Binary && root.binary == B::BitOr;
+        if (join && root.type != unsigned_type(32)) return std::nullopt;
+        for (unsigned i = 0; i < (join ? 2U : 1U); ++i) {
+            const auto& clear = join ? function_.values[root.operands[i].value] : root;
+            if (clear.kind != K::Binary || clear.binary != B::BitAnd ||
+                clear.rare->patch_sink || !single(clear.id)) continue;
+            const unsigned side = constant(clear.operands[1]) ? 1 : 0;
+            const auto mask = constant(clear.operands[side]);
+            if (!mask) continue;
+            auto old = clear.operands[1 - side];
+            if (!single(old)) continue;
+            if (const auto& cast = function_.values[old.value]; cast.kind == K::Cast && cast.cast == C::ZeroExtend)
+                old = cast.operands.front();
+            if (old == read) {
+                Update result{*access, *mask & ones(width), {}};
+                if (join) result.bits = root.operands[1 - i];
+                return result;
+            }
+        }
+        return std::nullopt;
+    }
+
+    bool combine_fields(ValueId a, ValueId b, ValueId c, ValueId d) {
+        const auto left = update(a, b);
+        if (!left || left->memory.size >= 4) return false;
+        const auto right = update(c, d);
+        if (!right || right->memory.size != 4 ||
+            !same_storage(left->memory.address, right->memory.address)) return false;
+        const auto delta = static_cast<std::uint64_t>(left->memory.address.offset) -
+                           static_cast<std::uint64_t>(right->memory.address.offset);
+        if (delta > 4 - left->memory.size) return false;
+        const auto bytes = static_cast<unsigned>(left->memory.size);
+        const auto shift = static_cast<unsigned>(8 * (little_ ? delta : 4 - bytes - delta));
+        // The second update must keep exactly the bits written by the first.
+        const auto field = ones(8 * bytes) ^ left->keep;
+        if ((field << shift) != right->keep) return false;
+        const auto cost = [&](ValueId access, unsigned size, bool store) {
+            const auto align = function_.values[access.value].memory_alignment;
+            return subtarget_.memory_access_instructions(options_, {size, align ? align : size, store, false});
+        };
+        // At most an extra shift. The OR and the second mask replace
+        // those already in the word update.
+        const auto store_cost = cost(b, bytes, true);
+        const auto load_cost = cost(c, 4, false);
+        const auto extra = left->bits && shift ? subtarget_.integer_operation_instructions(
+            CostedIntegerOperation::ShiftLeft, {32, false, shift}).value_or(1) : 0;
+        if (!store_cost || !load_cost || store_cost + load_cost <= extra) return false;
+
+        const auto at = function_.values[d.value];
+        auto& before = before_[d.value];
+        const auto type = unsigned_type(32);
+        auto value = right->bits;
+        if (left->bits) {
+            auto first = *left->bits;
+            // Move an existing shift straight to the top of the word.
+            const auto& source = function_.values[first.value];
+            const auto high = static_cast<unsigned>(std::countr_zero(right->keep));
+            if (high >= shift && right->keep == (ones(32) ^ ones(high)) &&
+                source.kind == K::Binary && source.binary == B::ShiftLeft &&
+                constant(source.operands[1]) == high - shift && !source.rare->patch_sink) {
+                const auto input = source.operands[0];
+                const auto count = append(before, integer(type, high), at);
+                first = append(before, binary(type, B::ShiftLeft, input, count), at);
+            } else {
+                if (shift) {
+                    const auto count = append(before, integer(type, shift), at);
+                    first = append(before, binary(type, B::ShiftLeft, first, count), at);
+                }
+                const auto mask = append(before, integer(type, right->keep), at);
+                first = append(before, binary(type, B::BitAnd, first, mask), at);
+            }
+            value = value ? append(before, binary(type, B::BitOr, first, *value), at) : first;
+        }
+        if (!value) value = append(before, integer(type, 0), at);
+        auto& store = function_.values[d.value];
+        store.operands[1] = *value;
+        store.bit_field_region.reset();
+        removed_.insert(b.value);
+        return true;
+    }
+
     static bool joins(B operation) {
         return operation == B::BitOr || operation == B::BitXor || operation == B::Add;
     }
@@ -188,6 +315,7 @@ private:
     }
 
     hir::TypeId unsigned_type(unsigned bits) const {
+        if (bits == 8) return *module_.builtin(BuiltinType::U8);
         return *module_.builtin(bits == 16 ? BuiltinType::U16 : bits == 32 ? BuiltinType::U32 : BuiltinType::U64);
     }
 

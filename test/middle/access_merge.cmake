@@ -44,6 +44,12 @@ function(check flags)
 endfunction()
 
 set(kept read_volatile 4 0 read_low_signed 2 0 read_high 2 0 write_volatile 0 2 write_halves 0 2)
+list(APPEND kept volatile_fields 2 2)
+if(ARCH STREQUAL "aarch64")
+    check("" set_fields 0 1) # A pair of words.
+else()
+    check("" set_fields 0 2)
+endif()
 if(ARCH STREQUAL "mips")
     # A big-endian CPU without a byte swap, whose unaligned word takes two
     # instructions.

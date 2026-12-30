@@ -115,6 +115,31 @@
     p[3] = (u8)(second >> 8);
 }
 
+// Two read-modify-writes cover one word. The first one touches only
+// its last byte. A reader in between must see the updated field.
+struct Fields {
+    u32 length : 29;
+    u8 kind : 3;
+    u32 code : 30;
+    u8 flags : 2;
+};
+[[noinline]] global void set_fields(struct Fields *p, u32 length, u32 kind) {
+    p->kind = (u8)kind;
+    p->length = length;
+    p->flags = 0;
+    p->code = 0;
+}
+[[noinline]] global u32 observe_fields(struct Fields *p, const struct Fields *q, u32 n) {
+    p->kind = (u8)n;
+    const u32 seen = q->kind + q->length;
+    p->length = n;
+    return seen;
+}
+[[noinline]] global void volatile_fields(volatile struct Fields *p, u32 n) {
+    p->kind = (u8)n;
+    p->length = n;
+}
+
 struct Header {
     u8 tag[4];
     u32 size;
@@ -226,6 +251,15 @@ global u32 test_main() {
     u8 bytes[32];
     volatile u8 model[32];
     for (u32 seed = 1; seed < 200; ++seed) {
+        struct Fields fields = { 1, 2, 3, 1 };
+        const u32 n = seed * 0x9e3779b9u32;
+        set_fields(&fields, n, seed);
+        expect(fields.length == (n & 0x1fffffffu32) && fields.kind == (seed & 7u32));
+        expect(!fields.code && !fields.flags);
+        expect(observe_fields(&fields, &fields, seed + 1) == (n & 0x1fffffffu32) + ((seed + 1) & 7u32));
+        expect(fields.length == seed + 1);
+        volatile_fields(&fields, n);
+        expect(fields.kind == (n & 7u32) && fields.length == (n & 0x1fffffffu32));
         const u32 at = seed & 7u32;
         for (u32 i = 0; i < 32; ++i) bytes[i] = model[i] = (u8)(seed * (i + 3u32) * 37u32 + (seed >> 3));
         const u8 *p = bytes + at;
