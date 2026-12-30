@@ -99,6 +99,27 @@ static void double_value(u32 *x) { *x += *x; }
     return base + (u64)x;
 }
 
+// Both arms return void. The registered call produces an unused
+// result and may clobber the high halves of saved registers.
+[[noinline]] static void drop_result(u32 step) {
+    if (step != 0u32) partner_tls_bump(step);
+}
+
+[[noinline]] global u64 keep_across(u64 base, u32 step) {
+    drop_result(step);
+    return base + (u64)partner_tls;
+}
+
+// The low word of a doubleword argument has an unrelated upper
+// half. Its signed and unsigned views must arrive sign-extended.
+[[noinline]] static u32 private_words(const u32 *src, i32 a, u32 b, u64 pair) {
+    return *src + (u32)(a < 0) + (u32)(b == 0x80000001u32) + (u32)(pair >> 32);
+}
+
+[[noinline]] global u32 check_words(const u32 *src, u64 pair) {
+    return private_words(src, (i32)pair, (u32)pair, pair) + 1u32;
+}
+
 [[noinline]] global u32 pic_call_twice(u32 x) {
     const u32 first = scramble_gp(x);
     return first + scramble_gp(x + 1u32);
@@ -167,6 +188,14 @@ global u32 runtime_check(u32 round) {
     if (pic_loop(round + 1u32) != 38u32 * (round + 1u32)) ok = 0u32;
     if (pic_tls_pair(round) != 54u32) ok = 0u32;
     if (pic_indirect(square, round) != (19u32 + round) * (19u32 + round)) ok = 0u32;
+    const u32 saved_tls = partner_tls;
+    const u32 saved_counter = tls_counter;
+    if (keep_across(wide, round) != wide + (u64)(saved_tls + round)) ok = 0u32;
+    if (partner_tls != saved_tls + round || tls_counter != saved_counter + round) ok = 0u32;
+    partner_tls = saved_tls;
+    tls_counter = saved_counter;
+    if (check_words(&round, 0x1122334480000001u64) != round + 0x11223347u32 ||
+        check_words(&round, 0x8000000100000001u64) != round + 0x80000002u32) ok = 0u32;
     if (add_result(wide, double_value, round) != wide + (u64)round * 2u64) ok = 0u32;
     if (pic_call_twice(round) != 2u32 * round + 1u32) ok = 0u32;
     return ok;

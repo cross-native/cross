@@ -183,6 +183,17 @@ body("${wrapper}" callback)
 expect(o32-wrapper "${callback}" "\tjalr\t")
 reject(o32-wrapper "${callback}" "\t(sd|ld)\t")
 
+string(REGEX MATCH "${static}drop_result" dropped "${assembly}")
+body("${dropped}" direct)
+expect(o32-drop-result "${direct}" "partner_tls_bump")
+reject(o32-drop-result "${direct}" "\t(sd|ld)\t")
+
+# Private word arguments arrive in their canonical form even when
+# position-independent calls keep the ABI's register order.
+string(REGEX MATCH "${static}private_words" words "${assembly}")
+body("${words}" inputs)
+reject(o32-private-words "${inputs}" "\tsll\t[^\n]*,0\n")
+
 variant(o32-no-shared "-EL -32 -march=r3000" -target mipsel-unknown-elf -march=r3000 -mabicalls
         -mno-shared)
 expect(o32-no-shared "${assembly}"

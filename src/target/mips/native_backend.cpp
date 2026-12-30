@@ -1515,7 +1515,7 @@ bool returns_cells(const hir::Function& entity) {
 // direct call apply the same plan.
 void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
                         SignatureLayout& layout) {
-    if (!entity.dynamic_registers) return;
+    if (!entity.dynamic_registers && entity.dynamic_promoted.empty()) return;
     const auto canonical = [&](ValuePiece& piece, std::optional<hir::TypeId> type) {
         const auto kind = type ? module.type(*type).kind : hir::Type::Kind::Pointer;
         if ((kind == hir::Type::Kind::Pointer ||
@@ -1528,7 +1528,6 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
             piece.extension = AbiExtensionKind::Sign;
         }
     };
-    const auto& planned = *entity.dynamic_registers;
     for (std::size_t index = 0;
          index < layout.call.arguments.size() && index < entity.parameters.size(); ++index) {
         auto& assignment = layout.call.arguments[index];
@@ -1546,11 +1545,17 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
             continue;
         }
         auto& piece = assignment.pieces.front();
+        const bool promoted = index < entity.dynamic_promoted.size() && entity.dynamic_promoted[index];
+        if (!entity.dynamic_registers) {
+            if (promoted)
+                canonical(piece, entity.parameters[index].type);
+            continue;
+        }
+        const auto& planned = *entity.dynamic_registers;
         if (index < planned.size() && !planned[index].empty()) {
             piece.location.reg = planned[index];
         }
-        if (index < entity.dynamic_promoted.size() && entity.dynamic_promoted[index] &&
-            piece.promotion == AbiExtensionKind::None && piece.carrier_bits == 64 &&
+        if (promoted && piece.promotion == AbiExtensionKind::None && piece.carrier_bits == 64 &&
             piece.value_bit_offset == 0 && piece.value_bits < 32) {
             piece.promotion = is_signed_integer(module, entity.parameters[index].type)
                 ? AbiExtensionKind::Sign : AbiExtensionKind::Zero;
@@ -1562,6 +1567,7 @@ void apply_dynamic_plan(const hir::Module& module, const hir::Function& entity,
                              ? std::optional{entity.parameters[index].type}
                              : std::nullopt);
     }
+    if (!entity.dynamic_registers) return;
     for (auto& result : layout.results) {
         if (!result.indirect && result.pieces.size() == 1) {
             canonical(result.pieces.front(), entity.result_type);
@@ -29418,15 +29424,16 @@ std::vector<bool> pic_back_edges(const mir::ManagedModule& managed) {
     return back_edge;
 }
 
-bool forwards_void_callback(const mir::ManagedFunction& body, const hir::Module& module) {
+bool single_call_before_void_return(const mir::ManagedFunction& body, const hir::Module& module) {
     bool found = false;
     for (const auto& block : body.blocks) {
         for (auto id : block.values) {
             const auto& value = body.values[id.value];
             if (value.kind != mir::ValueKind::Call) continue;
-            if (found || value.callee || value.must_tail || !is_void(module, value.type) ||
-                !forwards_call_result(body, block, id, true)) return false;
-            const auto signature = hir::call_signature(module, std::nullopt, value.call_signature);
+            if (found || value.must_tail || !forwards_call_result(body, block, id, true)) return false;
+            if (value.callee && module.function(*value.callee).abi_contract != hir::AbiContract::Registered)
+                return false;
+            const auto signature = hir::call_signature(module, value.callee, value.call_signature);
             if (!signature || signature->abi != module.function(body.source).abi) return false;
             found = true;
         }
@@ -29455,12 +29462,24 @@ void choose_pic_interfaces(const mir::ManagedModule& managed, hir::Module& modul
         auto& e = module.function(body.source);
         if (!mir::private_direct_entry(e, aliases) || e.target_override || e.naked || hir::manual_interface(e))
             continue;
+        if (speed) {
+            // PIC keeps the private register order. Its callers still pass
+            // canonical words, just as under a planned register assignment.
+            for (std::size_t p = 0; p < e.parameters.size(); ++p) {
+                const auto& param = e.parameters[p];
+                if (param.mode != ParameterMode::In || type_bits(module, param.type) != 32 ||
+                    is_floating(module, param.type) || is_aggregate(module, param.type) ||
+                    is_vector(module, param.type)) continue;
+                if (e.dynamic_promoted.empty()) e.dynamic_promoted.resize(e.parameters.size());
+                e.dynamic_promoted[p] = true;
+            }
+        }
         // With abicalls the planner cannot pass a partial preservation
-        // contract through a wrapper. Keep only the width the callback
-        // keeps when the arguments use the same registers. Leave result
-        // carriers alone, since changing their extension can require new
-        // live ranges at the call sites.
-        if (speed && !forwards_void_callback(body, module)) continue;
+        // contract through a wrapper. A registered call on the way to a
+        // void return can use its narrower preservation width, even if the
+        // wrapper discards a result. Keep the same argument registers.
+        // Changing result carriers can create new live ranges in callers.
+        if (speed && !single_call_before_void_return(body, module)) continue;
         const auto* abi = abi_model(e.abi);
         const auto* candidate = managed_abi_model(module, e, cpu, options);
         if (!abi || !candidate || abi == candidate) continue;
