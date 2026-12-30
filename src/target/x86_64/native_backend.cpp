@@ -27450,6 +27450,67 @@ private:
         return machine::place_frame_slots(current_, order, begin);
     }
 
+    // A spilled argument stays where the caller stored it, unless something
+    // else in the function touches the argument area. Values that share its
+    // home share that slot, which the callee owns. Until the frame is laid
+    // out, such a home counts its offset from the start of the area.
+    void keep_argument_homes() {
+        const auto& entity = hir_.function(current_.source);
+        if (!options_.register_allocation || current_.calls_returns_twice || entity.naked || entity.variadic ||
+            manual_plans_.find(current_.source)) return;
+        // A realigned frame has no fixed distance to that area.
+        if (has_over_aligned_slot(current_) || outgoing_area_realigned() ||
+            std::ranges::any_of(current_.virtual_registers, [](auto mode) { return mode.bits > 128; })) return;
+        std::vector<unsigned> definitions(current_.virtual_registers.size());
+        for (const auto& block : current_.blocks) for (const auto& instruction : block.instructions) {
+            for (const auto def : instruction.defs)
+                if (def.kind == machine::RegisterKind::Virtual) ++definitions[def.id];
+            if (instruction.opcode == Opcode::IncomingStore) return;
+            // A record's bytes may be read, and only from here copied.
+            const bool reads = instruction.opcode == Opcode::AbiLoad || instruction.opcode == Opcode::AbiMemoryCopy;
+            for (std::size_t at = 0; at < instruction.operands.size(); ++at) {
+                const auto* area = std::get_if<machine::AbiStackOperand>(&instruction.operands[at]);
+                if (area && area->area == machine::AbiStackArea::Incoming && !(reads && at == 0)) return;
+            }
+        }
+        const auto homes = spill_homes();
+        std::unordered_map<std::uint32_t, std::vector<machine::StackSlot*>> sharing;
+        for (auto& slot : current_.stack_slots)
+            if (slot.frame_color && !slot.elided) sharing[*slot.frame_color].push_back(&slot);
+        // The caller's slot holds the argument from the start. A home that
+        // something else, such as an unused parameter, fills before the load
+        // stays in the frame.
+        std::vector<bool> filled(current_.stack_slots.size());
+        const auto arrives = [&](const machine::Instruction& load) {
+            if (load.opcode != Opcode::IncomingLoad || load.defs.size() != 1 || !load.uses.empty() ||
+                load.operands.size() != 1) return false;
+            const auto value = load.defs.front();
+            const auto* from = std::get_if<machine::ImmediateOperand>(&load.operands.front());
+            if (!from || value.kind != machine::RegisterKind::Virtual || definitions[value.id] != 1 ||
+                machine::storage_register(current_, value.id) || !homes[value.id]) return false;
+            auto& home = current_.stack_slots[homes[value.id]->value];
+            if (home.elided || home.kind != machine::StackSlotKind::Spill || value.mode.bits > 64 ||
+                value.mode != current_.virtual_registers[value.id]) return false;
+            const auto together = home.frame_color ? sharing.at(*home.frame_color) : std::vector{&home};
+            if (std::ranges::any_of(together, [&](const auto* slot) {
+                    return slot->kind != machine::StackSlotKind::Spill || filled[slot->id.value];
+                })) return false;
+            for (auto* slot : together) {
+                slot->kind = machine::StackSlotKind::IncomingArgument;
+                slot->frame_offset = static_cast<std::int32_t>(from->value);
+            }
+            home.arrives = true;
+            return true;
+        };
+        std::erase_if(current_.blocks[current_.entry.value].instructions, [&](const machine::Instruction& instruction) {
+            if (arrives(instruction)) return true;
+            for (const auto def : instruction.defs)
+                if (def.kind == machine::RegisterKind::Virtual && homes[def.id] &&
+                    !machine::storage_register(current_, def.id)) filled[homes[def.id]->value] = true;
+            return false;
+        });
+    }
+
     void finalize_frame() {
         const bool dynamic_stack = has_dynamic_stack(current_);
         if (options_.optimize_sibling_calls) {
@@ -27462,6 +27523,7 @@ private:
                 });
         }
         select_sibling_calls(dynamic_stack);
+        keep_argument_homes();
         prepare_edge_programs();
         if (options_.reorder_blocks && options_.optimize_for == OptimizationGoal::Speed &&
             std::ranges::find(current_.virtual_register_classes, machine::VirtualRegisterClass::Vector) ==
@@ -27626,7 +27688,8 @@ private:
             }
             std::vector<machine::StackSlotId> order;
             for (const auto& slot : current_.stack_slots) {
-                if (slot.elided || slot.name.starts_with("$callee.save.")) continue;
+                if (slot.elided || slot.kind == machine::StackSlotKind::IncomingArgument ||
+                    slot.name.starts_with("$callee.save.")) continue;
                 static_alignment = std::max(static_alignment, slot.alignment);
                 order.push_back(slot.id);
             }
@@ -30050,6 +30113,8 @@ private:
         }
         if (frame.elide_incoming_saves) program.epilogue.clear();
         if (cfi) plan_unsaved_registers(function, program, fp_save);
+        for (auto& slot : function.stack_slots)
+            if (slot.kind == StackSlotKind::IncomingArgument) *slot.frame_offset += static_cast<std::int32_t>(program.addresses->stack_usage);
         function.frame.program = std::move(program);
     }
 

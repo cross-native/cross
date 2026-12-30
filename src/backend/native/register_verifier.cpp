@@ -627,8 +627,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         const bool copy = !i.uses.empty() && std::ranges::all_of(i.uses, [&](Register use) {
                             return use.kind == RegisterKind::Virtual && same_name(use.id, id);
                         });
+                        // The load of an argument defines what its slot holds.
                         if (!copy && !(t && i.may_load))
-                            for (std::size_t p = 0; p < places.size(); ++p) if (places[p].value == id) state.erase(values.size() + p);
+                            for (std::size_t p = 0; p < places.size(); ++p) if (places[p].value == id) {
+                                if (function.stack_slots[places[p].slot.value].arrives) state.insert(values.size() + p);
+                                else state.erase(values.size() + p);
+                            }
                         if (overlap(def, value)) state.insert(v);
                     } else if (overlap(def, value)) state.erase(v);
                 }

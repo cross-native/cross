@@ -772,7 +772,7 @@ bool verify_structure(const Function& function, Diagnostics& diagnostics) {
                       "machine stack slot IDs must be dense with nonzero size and power-of-two alignment");
         }
         if (slot.spill_for &&
-            (slot.kind != StackSlotKind::Spill ||
+            ((slot.kind != StackSlotKind::Spill && slot.kind != StackSlotKind::IncomingArgument) ||
              slot.spill_for->value >= function.virtual_registers.size() ||
              !spill_homes.insert(slot.spill_for->value).second)) {
             ok = fail(diagnostics, slot.location,

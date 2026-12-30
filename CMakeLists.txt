@@ -19374,6 +19374,25 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/${fixture}.x")
     endfunction()
     native_choice_tests(record_joins record-joins -fno-tree-sra feature.sra feature.records)
+    foreach(level O0 O2 Os)
+        add_native_matrix_runtime(argument_slots argument-slots backend/native "feature.calls;feature.register_allocation" ${level})
+        # With few registers, values share their homes with arguments.
+        add_test(NAME cross_x86_64_argument_slots_reserved_${level} COMMAND "${CMAKE_COMMAND}"
+            -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
+            -DSOURCE=${CMAKE_SOURCE_DIR}/test/backend/native/argument_slots.x
+            -DRUNNER=${CMAKE_SOURCE_DIR}/test/support/native_entry.cpp
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/argument-slots-reserved-${level}
+            -DENTRY=test_entry -DEXPECTED=0
+            "-DCC_FLAGS=-${level};-ffixed-rbx;-ffixed-r9;-ffixed-r10;-ffixed-r11;-ffixed-r12;-ffixed-r13;-ffixed-r14;-ffixed-r15"
+            -P "${CMAKE_SOURCE_DIR}/test/support/run_native.cmake")
+        set_tests_properties(cross_x86_64_argument_slots_reserved_${level} PROPERTIES
+            LABELS "check.runtime;backend.native;feature.calls;feature.register_allocation;arch.x86_64;opt.${level}")
+    endforeach()
+    cross_target_tests(cross_argument_slots "${CMAKE_SOURCE_DIR}/test/backend/native/argument_slots.py"
+        ARCHS x86_64 aarch64 arm powerpc
+        LABELS check.codegen backend.native feature.calls feature.register_allocation feature.debug
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_record_memory "${CMAKE_SOURCE_DIR}/test/backend/native/record_memory.py"
         ARCHS aarch64 arm powerpc
         LABELS check.codegen check.runtime backend.native feature.records feature.calls feature.abi

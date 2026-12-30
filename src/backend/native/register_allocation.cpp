@@ -170,7 +170,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
     const bool price_phi_splits = !frequencies.empty() || hinted ||
         (weighted && policy.call_split && policy.dispatch_load_cost &&
          std::ranges::any_of(function.blocks, multiway_dispatch));
-    std::vector<bool> uses_register(count);
+    std::vector<bool> uses_register(count), arrived(count);
+    for (const auto& slot : function.stack_slots) if (slot.arrives && slot.spill_for) arrived[slot.spill_for->value] = true;
     result.values.resize(count);
     result.copies_of.resize(count);
     for (std::uint32_t id = 0; id < count; ++id) {
@@ -349,7 +350,10 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         }
                     }
                 };
-                for (auto reg : instruction.defs) charge(reg, false, weights[b]);
+                // An argument that stays in its stack slot costs its reads.
+                for (auto reg : instruction.defs)
+                    if (!virtual_reg(reg) || !arrived[reg.id]) charge(reg, false, weights[b]);
+                    else result.values[reg.id].active = true;
                 if (!phi || !price_phi_splits)
                     for (auto reg : instruction.uses) charge(reg, true, weights[b]);
                 if (weighted || policy.prioritize_spill_cost)
@@ -3026,6 +3030,7 @@ protected:
     machine::StackSlotId home(Register value) {
         if (value.id >= homes_.size()) homes_.resize(value.id + 1);
         if (homes_[value.id]) return *homes_[value.id];
+        if (const auto found = arrivals_.find(value.id); found != arrivals_.end()) return *(homes_[value.id] = found->second);
         machine::StackSlot slot;
         slot.id = {static_cast<std::uint32_t>(function_.stack_slots.size())};
         slot.kind = machine::StackSlotKind::Spill;
@@ -3116,6 +3121,8 @@ protected:
     const AllocationPolicy& policy_;
     std::vector<bool> spilled_, unspillable_;
     std::vector<std::optional<machine::StackSlotId>> homes_;
+    // The incoming argument slots that are homes from the start.
+    std::unordered_map<std::uint32_t, machine::StackSlotId> arrivals_;
 };
 
 class Allocator : private RangeSplits {
@@ -3158,6 +3165,7 @@ private:
     void finish();
     void color_homes();
     void find_arguments();
+    void find_arrivals();
     Diagnostics& diagnostics_;
     // Names that a rewritten definition writes in front of its store.
     std::vector<bool> spill_results_;
@@ -3212,7 +3220,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
         for (auto instruction : block.instructions) {
             if (is_phi(instruction)) { code.push_back(std::move(instruction)); continue; }
             if (instruction.defs.size() == 1 && selected(instruction.defs.front()) &&
-                recipes_.contains(instruction.defs.front().id)) continue;
+                (recipes_.contains(instruction.defs.front().id) || arrivals_.contains(instruction.defs.front().id))) continue;
             if (instruction.kind == InstructionKind::Copy && instruction.defs.size() == 1 && instruction.uses.size() == 1) {
                 const auto to = instruction.defs[0], source = instruction.uses[0];
                 if (selected(to) && (!virtual_reg(source) || (!selected(source) && to.mode == source.mode &&
@@ -4413,6 +4421,7 @@ void RangeSplits::materialize_splits() {
             if (virtual_reg(def) && def.id < homes_.size() && homes_[def.id]) valid.erase(homes_[def.id]->value);
         if (i.kind == InstructionKind::Copy && i.spill_value && !i.operands.empty())
             if (const auto* slot = std::get_if<machine::StackSlotOperand>(&i.operands.front())) valid.insert(slot->slot.value);
+        for (auto def : i.defs) if (virtual_reg(def) && arrivals_.contains(def.id)) valid.insert(home(def).value);
         if (i.kind == InstructionKind::Call) for (auto value : saved(i)) valid.insert(home(value).value);
     };
     const auto count = function_.blocks.size();
@@ -4573,6 +4582,25 @@ void Allocator::find_arguments() {
     }
 }
 
+// A value that one load brings from its argument slot has a home there.
+void Allocator::find_arrivals() {
+    std::vector<unsigned> definitions(function_.virtual_registers.size());
+    machine::for_each_instruction(function_, [&](const Instruction& i) {
+        for (const auto def : i.defs) if (virtual_reg(def)) ++definitions[def.id];
+    });
+    machine::for_each_instruction(function_, [&](const Instruction& i) {
+        if (!i.may_load || i.defs.size() != 1 || !i.uses.empty() || i.operands.size() != 1 || !virtual_reg(i.defs[0])) return;
+        const auto* from = std::get_if<machine::StackSlotOperand>(&i.operands[0]);
+        if (!from || from->offset) return;
+        const auto value = i.defs[0];
+        auto& slot = function_.stack_slots[from->slot.value];
+        if (!slot.arrives || slot.spill_for || definitions[value.id] != 1 || value.mode != from->mode ||
+            value.mode != function_.virtual_registers[value.id] || value.mode.bits != slot.size * 8) return;
+        slot.spill_for = machine::VirtualRegisterId{value.id};
+        arrivals_.emplace(value.id, slot.id);
+    });
+}
+
 void Allocator::finish() {
     auto kept = own_;
     for (std::size_t unit = 0; unit < file_.units.size(); ++unit) kept.preserved_bits[unit] = file_.units[unit].bits;
@@ -4639,6 +4667,7 @@ static bool competing_paths(const machine::Function& function) {
 
 AllocationResult Allocator::run() {
     if (!split_critical_edges()) { result_.valid = false; return result_; }
+    find_arrivals();
     const auto initial = function_.virtual_registers.size();
     spilled_.assign(initial, false); unspillable_.assign(initial, false);
     std::unordered_set<std::uint32_t> phi_inputs;

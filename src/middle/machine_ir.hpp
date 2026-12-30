@@ -267,6 +267,9 @@ struct StackSlot {
     // it as optional layout metadata.
     std::optional<std::uint32_t> frame_color;
     bool elided{};
+    // An incoming argument's slot that can be the home of the value that a
+    // load of it defines: `spill_for` is in it from the entry on.
+    bool arrives{};
     // The object is the memory whose address slot `address_home` holds, as a
     // function's result object in its caller's memory is; this slot itself
     // stores nothing.

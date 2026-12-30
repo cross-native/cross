@@ -136,8 +136,29 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
     }
     if (large_copies_) expand_record_copy_loops();
     drop_unused_records();
+    find_argument_homes();
     if (diagnostics_.errors() != errors) return std::nullopt;
     return std::move(result_);
+}
+
+// A tail call writes its arguments over the function's own, and a record
+// whose address the function takes can change through it.
+void FunctionSelector::find_argument_homes() {
+    auto& slots = result_.function.stack_slots;
+    const auto& arguments = result_.incoming_arguments;
+    if (arguments.empty()) return;
+    std::vector<bool> exposed(slots.size());
+    machine::for_each_instruction(result_.function, [&](const machine::Instruction& instruction) {
+        if (instruction.may_load && !instruction.may_store) return;
+        for (const auto& operand : instruction.operands)
+            if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand)) exposed[slot->slot.value] = true;
+    });
+    for (const auto& [id, offset] : arguments) {
+        slots[id.value].arrives = std::ranges::none_of(arguments, [&](const auto& other) {
+            return exposed[other.first.value] && other.second < offset + slots[id.value].size &&
+                offset < other.second + slots[other.first.value].size;
+        });
+    }
 }
 
 // A call in tail position leaves its record to the caller, and other calls

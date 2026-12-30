@@ -492,7 +492,8 @@ constexpr int empty_cell = -1, unseen_cell = -2;
 // Unvisited backedges impose no constraint until reached.
 template<class Transfer>
 std::unordered_map<std::uint32_t, Contents> reaching_contents(
-    const machine::Function& function, std::size_t cells, Transfer transfer) {
+    const machine::Function& function, const Contents& initial, Transfer transfer) {
+    const auto cells = initial.size();
     const Contents unknown(cells, unseen_cell);
     std::unordered_map<std::uint32_t, Contents> entries, exits, writes;
     for (const auto& block : function.blocks) {
@@ -506,8 +507,7 @@ std::unordered_map<std::uint32_t, Contents> reaching_contents(
         changed = false;
         for (const auto& block : function.blocks) {
             auto& entry = entries.at(block.id.value);
-            if (block.id == function.entry || block.predecessors.empty())
-                std::fill(entry.begin(), entry.end(), empty_cell);
+            if (block.id == function.entry || block.predecessors.empty()) entry = initial;
             for (const auto pred : block.predecessors) {
                 const auto& from = exits.at(pred.value);
                 for (std::size_t c = 0; c < cells; ++c) {
@@ -567,7 +567,11 @@ public:
                 *slot.frame_offset, units_.size() + offsets.size()).first->second;
         }
         for (std::uint32_t id = 0; id < homes_.size(); ++id) homes_[id] = homes_[owners_[id]];
-        entries_ = reaching_contents(function, units_.size() + offsets.size(),
+        Contents initial(units_.size() + offsets.size(), empty_cell);
+        for (const auto& slot : function.stack_slots)
+            if (slot.arrives && slot.spill_for && homes_[slot.spill_for->value])
+                initial[*homes_[slot.spill_for->value]] = static_cast<int>(slot.spill_for->value);
+        entries_ = reaching_contents(function, initial,
             [&](const machine::Block& block, Contents& state) {
                 for (const auto& inst : block.instructions) advance(state, inst);
             });
@@ -651,10 +655,13 @@ public:
     explicit SpillContents(const machine::Function& function) : cells_(function.stack_slots.size(), -1) {
         std::unordered_map<std::int32_t, int> offsets;
         for (const auto& slot : function.stack_slots) {
-            if (slot.kind == machine::StackSlotKind::Spill && !slot.elided && slot.frame_offset)
+            if ((slot.kind == machine::StackSlotKind::Spill || (slot.kind == machine::StackSlotKind::IncomingArgument && slot.spill_for)) &&
+                !slot.elided && slot.frame_offset)
                 cells_[slot.id.value] = offsets.try_emplace(*slot.frame_offset, offsets.size()).first->second;
         }
-        entries_ = reaching_contents(function, offsets.size(),
+        Contents initial(offsets.size(), empty_cell);
+        for (const auto& slot : function.stack_slots) if (slot.arrives && slot.spill_for) set(initial, slot.id);
+        entries_ = reaching_contents(function, initial,
             [&](const machine::Block& block, Contents& state) {
                 for (const auto slot : block.debug_phi_homes) set(state, slot);
                 for (const auto& instruction : block.instructions) store(state, instruction);
