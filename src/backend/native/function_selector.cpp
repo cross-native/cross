@@ -141,6 +141,43 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
     return std::move(result_);
 }
 
+Address FunctionSelector::field_address(mir::ValueId base, std::int64_t offset, unsigned bytes, std::int64_t reach) {
+    const auto& origin = value(through_casts(base));
+    if (options_.combine_addresses && frame_address(origin) && offset >= 0 && holds_only_fields(*origin.slot)) {
+        std::int64_t locals = 0;
+        for (const auto& slot : result_.function.stack_slots) if (!slot.elided) locals += slot.size;
+        if (locals <= reach) return advanced(Address::in_slot({origin.slot->value}), offset, bytes);
+    }
+    return advanced(Address::at(reg(base)), offset, bytes);
+}
+
+// Whether the address of a local serves nothing but accesses at constant
+// offsets. Otherwise a register has it, and its fields are best reached from
+// there as well: with some of its reads gone it would be the first to spill.
+bool FunctionSelector::holds_only_fields(mir::SlotId slot) {
+    using K = mir::ValueKind;
+    if (field_slots_.empty()) {
+        field_slots_.assign(source_->slots.size(), true);
+        const auto held = [&](mir::ValueId id) {
+            const auto& from = value(through_casts(id));
+            if (frame_address(from)) field_slots_[from.slot->value] = false;
+        };
+        for (const auto& block : source_->blocks) {
+            for (const auto id : block.values) {
+                const auto& item = value(id);
+                if (item.kind == K::Cast && through_casts(id) != id) continue;
+                const bool field = item.kind == K::PointerLoad || item.kind == K::PointerStore ||
+                    ((item.kind == K::IndexedLoad || item.kind == K::IndexedAddress) && constant_of(item.operands[1]));
+                for (std::size_t index = field; index < item.operands.size(); ++index) held(item.operands[index]);
+                for (const auto& argument : item.call_arguments) if (argument.value) held(*argument.value);
+                for (const auto& edge : item.incoming) held(edge.value);
+            }
+            if (block.terminator.value) held(*block.terminator.value);
+        }
+    }
+    return field_slots_[slot.value];
+}
+
 // A tail call writes its arguments over the function's own, and a record
 // whose address the function takes can change through it.
 void FunctionSelector::find_argument_homes() {

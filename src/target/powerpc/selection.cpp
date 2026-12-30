@@ -882,7 +882,7 @@ private:
     }
     Address indexed_address(mir::ValueId base, mir::ValueId index, std::uint64_t size, unsigned bytes) override {
         if (const auto n = constant_of(index))
-            return advanced(Address::at(reg(base)), static_cast<std::int32_t>(*n * size), bytes);
+            return field_address(base, static_cast<std::int32_t>(*n * size), bytes, 30000);
         auto offset = promoted(index, is_signed_integer(hir_, value(index).type));
         if (size != 1) {
             if (std::has_single_bit(size))

@@ -247,6 +247,11 @@ protected:
     bool frame_address(const mir::ManagedValue& item) const {
         return item.kind == mir::ValueKind::SlotAddress && !source_->slots[item.slot->value].result;
     }
+    // The address `offset` bytes behind `base`. A local that only its fields
+    // use is named by its place in the frame, which needs no register, if
+    // all locals lie within the `reach` of the access.
+    Address field_address(mir::ValueId base, std::int64_t offset, unsigned bytes, std::int64_t reach);
+    bool holds_only_fields(mir::SlotId slot);
     virtual Address address_of(mir::ValueId pointer, unsigned bytes) = 0;
     virtual Address indexed_address(mir::ValueId base, mir::ValueId index, std::uint64_t size,
                                     unsigned bytes) = 0;
@@ -569,6 +574,8 @@ protected:
     std::unordered_map<std::uint32_t, machine::StackSlotId> aggregates_;
     // Incoming objects that call and return copies can read by SP offset.
     std::unordered_map<std::uint32_t, machine::StackSlotId> incoming_records_;
+    // Of each local, whether only accesses at constant offsets use its address.
+    std::vector<bool> field_slots_;
     std::unordered_map<std::uint32_t, Register> hard_slots_;
     // Captures of incoming registers, which start the entry block, and slot
     // addresses that the entry computes after them.

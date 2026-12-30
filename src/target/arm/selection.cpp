@@ -891,8 +891,12 @@ private:
         return Address::at(reg(id));
     }
     Address indexed_address(mir::ValueId base, mir::ValueId index, std::uint64_t size, unsigned bytes) override {
-        if (const auto n = constant_of(index))
-            return advanced(Address::at(reg(base)), static_cast<std::int32_t>(*n * size), bytes);
+        if (const auto n = constant_of(index)) {
+            // Half words and pairs reach less far than words and bytes.
+            const auto reach = encoding.t16 ? (bytes == 4 ? 1020 : 0) : encoding.thumb && bytes == 8 ? 1020
+                : encoding.thumb || bytes == 1 || bytes == 4 ? 4095 : 255;
+            return field_address(base, static_cast<std::int32_t>(*n * size), bytes, reach);
+        }
         auto offset = promoted(index, is_signed_integer(hir_, value(index).type));
         if (std::has_single_bit(size))
             return Address::indexed(reg(base), offset, static_cast<unsigned>(std::countr_zero(size)));
