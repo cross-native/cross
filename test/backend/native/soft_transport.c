@@ -147,6 +147,14 @@ int run(void) {
     if (((Single){s}).u != 0x40000000) return 60;
     s = cross_product(0x1p-32f, -0x1p33f, 1.0f);
     if (((Single){s}).u != 0xc0000000) return 61;
+    // A zero on either side preserves the product sign. Infinity
+    // still gives a NaN, even when the other factor is negative zero.
+    d = cross_double_product(-0.0, -0x1p-1022, 1.0);
+    if (((Double){d}).u != 0) return 62;
+    d = cross_double_product(0x1p-1022, -0.0, 1.0);
+    if (((Double){d}).u != 0x8000000000000000ULL) return 63;
+    s = cross_product(((Single){.u = 0x7f800000}).f, -0.0f, 1.0f);
+    if ((((Single){s}).u & 0x7fffffff) <= 0x7f800000) return 64;
     return cross_check();
 }
 

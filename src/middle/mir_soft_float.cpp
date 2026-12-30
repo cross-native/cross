@@ -1855,8 +1855,8 @@ private:
         return resize(bool_, result);
     }
 
-    // An exact zero is common in sparse products. Once an exponent
-    // check has failed, only the other exponent can invalidate it.
+    // An exact zero is common in sparse products. Only the other
+    // exponent can invalidate it.
     ValueId shared_product(ValueId x, ValueId y, Format f, BlockId slow) {
         const auto first = new_block();
         const auto second = new_block();
@@ -1870,7 +1870,8 @@ private:
             return shr(mag, n(shift));
         };
         ValueId value;
-        if (f.bits <= 64 && subtarget_.target().select_pair_arithmetic && !halfwords_) {
+        const bool words = f.bits <= 64 && subtarget_.target().select_pair_arithmetic && !halfwords_;
+        if (words) {
             // The middle quarter of the exponent range leaves room for
             // both normalization and rounding. Check both factors with
             // one test. Other normal exponents rejoin the same product.
@@ -1883,8 +1884,17 @@ private:
             const auto outside = band(combined, n(0x60000000));
             branch(unlikely(ne(outside, n(0))), {check, common});
             enter(check);
-            const auto ex = checked(x, first);
-            const auto ey = checked(y, second);
+            // A zero in either factor makes the XOR supply both
+            // the sign and the full magnitude of the other operand.
+            const auto other = new_block();
+            const auto left = shl(x, n(1));
+            branch(unlikely(ne(left, c(0))), {other, first});
+            enter(other);
+            const auto right = shl(y, n(1));
+            branch(unlikely(ne(right, c(0))), {second, first});
+            enter(second);
+            const auto ex = checked(x, slow);
+            const auto ey = checked(y, slow);
             const auto total = add(ex, ey);
             const auto base = sub(total, n(f.bias + 1));
             divert(op(Binary::UnsignedGreaterEqual, base, n(2 * f.bias - 1)), slow);
@@ -1907,24 +1917,32 @@ private:
         branch({}, {done});
 
         enter(first);
-        const auto left = fraction(x, f.logical_bits() - 1);
-        divert(ne(left, c(0)), slow);
+        ValueId signs;
+        if (words) {
+            signs = op(Binary::BitXor, x, y);
+        } else {
+            const auto left = fraction(x, f.logical_bits() - 1);
+            divert(ne(left, c(0)), slow);
+        }
         if (!options_.finite_math_only) {
-            const auto high = top_word(y, f);
+            const auto high = top_word(words ? signs : y, f);
             const auto limit = n(unsigned(2 * f.bias + 1) << (f.fraction + 33 - f.width()));
             divert(op(Binary::UnsignedGreaterEqual, shl(high, n(1)), limit), slow);
         }
-        const auto zero = new_block();
-        branch({}, {zero});
-        enter(second);
-        const auto right = fraction(y, f.logical_bits() - 1);
-        branch(unlikely(ne(right, c(0))), {slow, zero});
-        enter(zero);
-        const auto signs = op(Binary::BitXor, x, y);
+        if (!words) {
+            const auto zero = new_block();
+            branch({}, {zero});
+            enter(second);
+            const auto right = fraction(y, f.logical_bits() - 1);
+            branch(unlikely(ne(right, c(0))), {slow, zero});
+            enter(zero);
+            signs = op(Binary::BitXor, x, y);
+        }
+        const auto from_zero = block_;
         const auto sign = band(signs, c(f.sign()));
         branch({}, {done});
         enter(done);
-        return phi(work_, {{normal, value}, {zero, sign}});
+        return phi(work_, {{normal, value}, {from_zero, sign}});
     }
 
     ValueId shared_binary(const ManagedValue& v, Format f) {
