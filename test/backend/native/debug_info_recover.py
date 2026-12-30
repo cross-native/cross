@@ -30,6 +30,18 @@ assert param and f"DW_OP_entry_value(DW_OP_reg{incoming} " in param[1], arch
 ignored = re.search(r'DW_AT_name\s+\("ignored"\)(.*?)(?=\n0x|\Z)', info, re.S)
 assert ignored and f"DW_OP_entry_value(DW_OP_reg{incoming} " in ignored[1], arch
 
+def places(name):
+    die = re.search(r'DW_AT_name\s+\("' + name + r'"\)(.*?)(?=\n0x|\Z)', info, re.S)[1]
+    return [(int(a, 16), int(b, 16), what) for a, b, what in
+            re.findall(r"\[(0x[\da-f]+), (0x[\da-f]+)\): (.*?)\)?$", die, re.M)]
+
+
+# A call delivers the new value of the parameter and its last read follows
+# at once. The incoming value does not come back behind it.
+given = places("given")
+assert "entry_value" not in given[-1][2] and any("entry_value" in place[2] for place in given), (arch, given)
+assert all(a >= y or b <= x or p != q for a, b, p in places("early") for x, y, q in places("later")), arch
+
 if arch == "aarch64":
     # At -O0 the allocator recycles these two homes for arithmetic results.
     source = source.with_name("debug_info_spill.x")

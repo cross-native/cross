@@ -2103,7 +2103,13 @@ std::string DebugInfo::finish(std::string assembly) {
                     add_location(item, function, found->second);
                 } else if (var) {
                     // A scalarized record only has reads of its original value.
-                    const auto fallback = captured || !var->slot
+                    // A cell that is gone tells nothing about assignments.
+                    const bool assigned = std::ranges::any_of(body->debug_bindings, [&](const mir::DebugBinding& binding) {
+                        if (binding.variable.value != *variable) return false;
+                        const auto* value = binding.value ? &body->values[binding.value->value] : nullptr;
+                        return !value || value->kind != mir::ValueKind::Parameter || value->parameter_index != index;
+                    });
+                    const auto fallback = captured || (!var->slot && !assigned)
                         ? parameter_entry(function, static_cast<unsigned>(index)) : std::nullopt;
                     auto ranges = code_ranges(function);
                     const bool physical_entry = fallback && !function.entry_end.label.empty();

@@ -441,6 +441,50 @@ void each_number(const machine::Function& function, const VariableLocations::Tar
     }
 }
 
+// The copy that takes a call's result from its register can be gone. Such
+// a value begins at the write of the register that it has. Without that,
+// a loop would keep it alive from its last read around to the next call.
+std::optional<machine::Function> delivered_values(const machine::Function& function,
+                                                  const VariableLocations::Target& target) {
+    std::vector<bool> defined(function.virtual_registers.size()), read(defined.size());
+    machine::for_each_instruction(function, [&](const machine::Instruction& instruction) {
+        for (const auto def : instruction.defs) if (def.kind == machine::RegisterKind::Virtual) defined[def.id] = true;
+        for (const auto use : instruction.uses) if (use.kind == machine::RegisterKind::Virtual) read[use.id] = true;
+    });
+    std::unordered_map<unsigned, std::vector<machine::Register>> delivered;
+    for (std::uint32_t id = 0; id < defined.size(); ++id) {
+        const auto value = machine::Register::virtual_register({id}, function.virtual_registers[id]);
+        if (read[id] && !defined[id])
+            each_number(function, target, value, [&](unsigned number) { delivered[number].push_back(value); });
+    }
+    if (delivered.empty()) return std::nullopt;
+    machine::Function flow;
+    flow.entry = function.entry;
+    flow.virtual_registers = function.virtual_registers;
+    for (const auto& source : function.blocks) {
+        machine::Block block;
+        block.id = source.id;
+        block.predecessors = source.predecessors;
+        block.successors = source.successors;
+        block.debug_phi_copies = source.debug_phi_copies;
+        for (const auto& instruction : source.instructions) {
+            machine::Instruction step;
+            step.opcode = instruction.opcode;
+            step.defs = instruction.defs;
+            step.uses = instruction.uses;
+            if (target.is_phi(instruction)) step.operands = instruction.operands;
+            for (const auto* written : {&instruction.defs, &instruction.clobbers}) for (const auto reg : *written)
+                each_number(function, target, reg, [&](unsigned number) {
+                    if (const auto found = delivered.find(number); found != delivered.end())
+                        step.defs.insert(step.defs.end(), found->second.begin(), found->second.end());
+                });
+            block.instructions.push_back(std::move(step));
+        }
+        flow.blocks.push_back(std::move(block));
+    }
+    return flow;
+}
+
 using Contents = std::vector<int>;
 constexpr int empty_cell = -1, unseen_cell = -2;
 
@@ -793,7 +837,9 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         return state;
     };
 
-    const auto liveness = virtual_liveness(function, target.is_phi, true);
+    const auto delivered = delivered_values(function, target);
+    const auto& flow = delivered ? *delivered : function;
+    const auto liveness = virtual_liveness(flow, target.is_phi, true);
     const LivenessIdentity identity = [](machine::Register reg) -> std::optional<std::size_t> {
         if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
         return std::nullopt;
@@ -808,7 +854,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         const auto count = source.instructions.size();
         // The bound values live before each instruction.
         std::vector<std::vector<bool>> live(count, std::vector<bool>(tracked_count));
-        walk_liveness(source, liveness.blocks[liveness.index(source.id)], identity, target.is_phi,
+        walk_liveness(flow.blocks[block], liveness.blocks[liveness.index(source.id)], identity, target.is_phi,
                       [&](std::size_t index, const LiveSet& before, const LiveSet&) {
                           before.each([&](std::size_t id) {
                               if (id < value_count && tracked[id] != untracked)
@@ -1056,19 +1102,22 @@ void settle_resolved_locations(machine::Function& function) {
     target.homes_at_definition = false;
     target.is_phi = [](const machine::Instruction&) { return false; };
     const ValueContents registers(function, target);
-    const auto liveness = virtual_liveness(function, target.is_phi);
+    const auto delivered = delivered_values(function, target);
+    const auto& flow = delivered ? *delivered : function;
+    const auto liveness = virtual_liveness(flow, target.is_phi);
     const LivenessIdentity identity = [](machine::Register reg) -> std::optional<std::size_t> {
         if (reg.kind == machine::RegisterKind::Virtual) return reg.id;
         return {};
     };
     const SpillContents spills(function);
     auto states = function.debug_states;
-    for (auto& block : function.blocks) {
+    for (std::size_t at = 0; at < function.blocks.size(); ++at) {
+        auto& block = function.blocks[at];
         auto& instructions = block.instructions;
         const auto count = instructions.size();
         const auto held = held_states(function, block);
         std::vector<LiveSet> live(count);
-        walk_liveness(block, liveness.blocks[liveness.index(block.id)], identity, target.is_phi,
+        walk_liveness(flow.blocks[at], liveness.blocks[liveness.index(block.id)], identity, target.is_phi,
             [&](std::size_t index, const LiveSet& before, const LiveSet&) { live[index] = before; });
         auto occupants = registers.entry(block.id);
         auto contents = spills.entry(block);
