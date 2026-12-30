@@ -161,10 +161,12 @@ for bits in float_widths:
     sink = (u64){name}_to_f{bits}(({name})0x{value % (1 << 64):x}u64);
     if (flags() != {flags}u32) return 23u32;""")
     for size in word_bits:
+        # A doubleword made of words may start with a word conversion.
+        inexact = "flags() != 4u32" if size == 32 or wide_native else "(flags() & ~4u32) != 0u32"
         body.append(f"""
     clear_fcsr(0u32);
     sink = (u64)f{bits}_to_i{size}(0x{image(1.75, bits):x}u{bits});
-    if (flags() != {4 if size == 32 or wide_native else 0}u32) return 21u32;
+    if ({inexact}) return 21u32;
     clear_fcsr(0u32);
     sink = (u64)f{bits}_to_i{size}(0x{image(-1.0, bits):x}u{bits});
     if (flags() != 0u32) return 22u32;""")

@@ -69,6 +69,10 @@ static struct Far far;
 [[noinline, runtime_only]] global u32 next(in u32 x) { return x + 1u32; }
 [[noinline]] global u32 padded(in u32 a) { return next(a) * 3u32; }
 
+[[noinline, runtime_only]] global i64 signed_value(in f64 x) { return (i64)x; }
+[[noinline, runtime_only]] global u64 unsigned_value(in f64 x) { return (u64)x; }
+[[noinline, runtime_only]] global f64 rounded_value(in i64 x) { return (f64)x; }
+
 global i32 test_main() {
     f64 a = 6.0f64;
     f64 b = 7.0f64;
@@ -106,5 +110,19 @@ global i32 test_main() {
     far.d = 10.0f64;
     if (far_values(&far) != 4.5f64 || far_words(&far) != 82u32) return 11;
     if (padded(4u32) != 15u32) return 12;
+    if (signed_value(-0.0f64) || signed_value(-0.9999999999999999f64) ||
+        signed_value(1.0e-300f64) || signed_value(-1.5f64) != -1i64) return 13;
+    if (signed_value(4294967295.75f64) != 4294967295i64 ||
+        signed_value(-4294967296.5f64) != -4294967296i64 ||
+        signed_value(-4294967297.75f64) != -4294967297i64) return 14;
+    if (signed_value(-9223372036854775808.0f64) != (-9223372036854775807i64 - 1i64) ||
+        signed_value(9223372036854774784.0f64) != 9223372036854774784i64 ||
+        unsigned_value(18446744073709549568.0f64) != 18446744073709549568u64) return 15;
+    if (rounded_value(9007199254740993i64) != 9007199254740992.0f64 ||
+        rounded_value(-9007199254740995i64) != -9007199254740996.0f64) return 16;
+    if (signed_value(2147483647.75f64) != 2147483647i64 ||
+        signed_value(2147483648.5f64) != 2147483648i64 ||
+        signed_value(-2147483648.5f64) != -2147483648i64 ||
+        unsigned_value(2147483648.5f64) != 2147483648u64) return 17;
     return 0;
 }

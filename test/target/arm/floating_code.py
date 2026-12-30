@@ -49,6 +49,7 @@ for target, cpu, options in (
 hard = ("-target", "armv7-none-eabi", "-mabi=aapcs_vfp")
 for state in ((), ("-mthumb",)):
     code = text((*hard, *state))
+    expect(code["signed_value"], r"vcvt\.s32\.f64")
     # A double moves whole, if at all. Reading it after its halves were
     # written apart stalls some cores.
     for name in ("joined", "exchanged"):

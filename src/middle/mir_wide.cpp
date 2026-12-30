@@ -2130,6 +2130,33 @@ private:
         return compare(BinaryOperation::SignedLess, rounded, zero_float);
     }
 
+    Pair truncate_double(ValueId value, Pair raw, ValueId exponent, bool known_large) {
+        // Put the implicit one at bit 63. Every representable
+        // magnitude >= 1 then needs only a right shift, including
+        // integers with more than 53 significant positions.
+        const auto aligned = shift_constant(BinaryOperation::ShiftLeft, raw, 11);
+        const auto leading = constant(half_, UInt128{0x80000000});
+        const Pair significand{aligned.low, binary(BinaryOperation::BitOr, half_, aligned.high, leading)};
+        const auto count = binary(BinaryOperation::Subtract, half_,
+                                  constant(half_, UInt128{1023 + 63}), exponent);
+        const auto scaled = shift_variable(BinaryOperation::ShiftRightLogical, significand, count);
+        auto magnitude = scaled;
+        if (!known_large) {
+            const auto small = compare(BinaryOperation::UnsignedLess, exponent,
+                                       constant(half_, UInt128{1023}));
+            magnitude = choose(small, {zero(), zero()}, scaled);
+        }
+        const auto sign = shifted(BinaryOperation::ShiftRightArithmetic, raw.high, 31);
+        if (observe_conversion_exceptions()) {
+            const auto integral = compare(BinaryOperation::UnsignedGreaterEqual, exponent,
+                                          constant(half_, UInt128{1023 + 52}));
+            const auto negative = compare(BinaryOperation::NotEqual, sign, zero());
+            return choose(conversion_sign(value, 64, negative, integral), negated(magnitude), magnitude);
+        }
+        const Pair mask{sign, sign};
+        return difference(bitwise(BinaryOperation::BitXor, magnitude, mask), mask);
+    }
+
     // An f32 or f64 to an integer, truncated toward zero from its fields:
     // the significand with its leading one shifts left or right by its
     // exponent. Values of magnitude below one give zero; a value out of
@@ -2143,25 +2170,35 @@ private:
             const auto exponent_bits = shifted(BinaryOperation::ShiftRightLogical, raw.high, 20);
             const auto exponent_mask = constant(half_, UInt128{0x7ff});
             const auto exponent = binary(BinaryOperation::BitAnd, half_, exponent_bits, exponent_mask);
-            const auto fraction = binary(BinaryOperation::BitAnd, half_, raw.high,
-                                         constant(half_, UInt128{0xfffff}));
-            const auto leading = constant(half_, UInt128{0x100000});
-            const Pair significand{raw.low, binary(BinaryOperation::BitOr, half_, fraction, leading)};
-            const auto point = constant(half_, UInt128{1023 + 52});
-            const auto left = compare(BinaryOperation::UnsignedGreaterEqual, exponent, point);
-            const auto small = compare(BinaryOperation::UnsignedLess, exponent,
-                                       constant(half_, UInt128{1023}));
-            const auto raised = shift_variable(BinaryOperation::ShiftLeft, significand,
-                binary(BinaryOperation::Subtract, half_, exponent, point));
-            const auto lowered = shift_variable(BinaryOperation::ShiftRightLogical, significand,
-                binary(BinaryOperation::Subtract, half_, point, exponent));
-            const Pair empty{zero(), zero()};
-            const auto scaled = choose(left, raised, lowered);
-            const auto magnitude = choose(small, empty, scaled);
-            const auto sign_bit = shifted(BinaryOperation::ShiftRightLogical, raw.high, 31);
-            const auto sign = compare(BinaryOperation::NotEqual, sign_bit, zero());
-            const auto negative = conversion_sign(value, bits, sign, left);
-            return choose(negative, negated(magnitude), magnitude);
+            // With hardware double precision, magnitudes below 2^31
+            // can truncate directly to a signed word. Check the exponent
+            // before converting so no valid input can overflow the word.
+            const auto software = subtarget_.target().software_float_expansion;
+            if (options_.optimize_for != OptimizationGoal::Speed || split_floating_ ||
+                subtarget_.selected_integer_bits() != 32 ||
+                (software && software_float_width(software(subtarget_, true), 64)) ||
+                exception_behavior(function_, module_, options_.floating_environment) !=
+                    floating::ExceptionBehavior::Ignore)
+                return truncate_double(value, raw, exponent, false);
+
+            const auto after = continuation();
+            const auto narrow = division_block();
+            const auto wide = division_block();
+            const auto fits = compare(BinaryOperation::UnsignedLess, exponent,
+                                      constant(half_, UInt128{1023 + 31}));
+            division_branch(fits, {narrow, wide});
+            division_enter(narrow);
+            const auto i32 = *module_.builtin(BuiltinType::I32);
+            const auto low = cast(CastOperation::Reinterpret, half_,
+                                  cast(CastOperation::FloatToSignedInteger, i32, value));
+            const auto high = shifted(BinaryOperation::ShiftRightArithmetic, low, 31);
+            division_branch(std::nullopt, {after});
+            division_enter(wide);
+            const auto pair = truncate_double(value, raw, exponent, true);
+            division_branch(std::nullopt, {after});
+            division_enter(after);
+            return {division_phi({{narrow, low}, {wide, pair.low}}),
+                    division_phi({{narrow, high}, {wide, pair.high}})};
         }
         const auto word = bits == 32 ? *module_.builtin(BuiltinType::U32) : half_;
         ManagedValue reinterpret;
