@@ -615,6 +615,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                     const bool again = def.kind == RegisterKind::Virtual && same_name(def.id, id);
                     if (t && i.may_load && overlap(def, value)) {
                         state.erase(v);
+                        // A fresh reload can share a name and a color with a
+                        // split value. A wholly spilled source is defined by
+                        // its stores or PHIs, checked by memory liveness below.
+                        const auto owner = home_of(*t->place);
+                        if (again && owner && !virtual_colors[owner->value] && !home_colors[owner->value] && moves(*t, id))
+                            state.insert(v);
                         for (std::size_t p = 0; p < places.size(); ++p)
                             if (places[p].value == id && places[p].slot == t->place->slot && moves(*t, id) && state.contains(values.size() + p)) state.insert(v);
                     } else if (again) {

@@ -1908,6 +1908,27 @@ bool spill_contract_test() {
     };
     f.blocks[0].instructions = {def, transfer(0, reg(0), false), call, transfer(0, phys(0), true), use};
     ok &= expect(verify(), "full-width transfers preserve a live register across the call");
+    // The first load defines a value from a wholly spilled source.
+    // Only the second one restores the register saved around the call.
+    auto saved = f;
+    cell.id = {1};
+    cell.spill_for = machine::VirtualRegisterId{1};
+    f.stack_slots.push_back(cell);
+    f.virtual_registers.push_back(machine::i64);
+    f.virtual_register_classes.push_back(machine::VirtualRegisterClass::Integer);
+    f.virtual_register_assignments.push_back(machine::PhysicalRegisterId{1});
+    auto input = def;
+    input.defs = {reg(2)};
+    f.blocks[0].instructions = {input, transfer(1, reg(2), false), transfer(1, reg(0), true), use,
+                                transfer(0, reg(0), false), call, transfer(0, phys(0), true), use};
+    ok &= expect(verify(), "a reload may define the input of a later split");
+    auto& code = f.blocks[0].instructions;
+    code.erase(code.begin() + 1);
+    ok &= expect(!verify(), "the source of that reload needs a reaching store");
+    code.insert(code.begin() + 1, transfer(1, reg(2), false));
+    code.erase(code.end() - 2);
+    ok &= expect(!verify(), "a valid initial load does not restore a call-clobbered register");
+    f = std::move(saved);
     f.stack_slots[0].size = 4;
     ok &= expect(!verify(), "a narrow cell cannot preserve a full-width register");
     f = {}; f.blocks.resize(1); f.blocks[0].instructions = {call};
