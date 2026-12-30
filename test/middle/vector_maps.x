@@ -1364,6 +1364,19 @@ static i32 check_rows() {
     return pos;
 }
 
+// The operands share a clamped subscript, but need different numbers
+// of low extensions. Neither reading a full vector nor widening the
+// unused high lanes is necessary.
+[[noinline]] global void tile_mixed(f32 *restrict a, f32 *restrict b, const i16 *x, const u8 *y,
+                                   i32 end, i32 stride) {
+    for (i32 i = 0; i < 16; ++i) {
+        iptr at = (i < end ? i : end - 1) * stride;
+        f32 p = x[at], q = y[at];
+        a[i] = p * 5 + q * 3;
+        b[i] = p * 2 - q * 7;
+    }
+}
+
 // Nested subscripts into incoming channels, with local output planes
 // previously passed to a helper in another row.
 [[noinline]] global f32 tile_total(const f32 *a, const f32 *b, i32 n) {
@@ -1393,10 +1406,12 @@ static i32 check_rows() {
 
 static i32 check_tiles() {
     u8 x[128], y[128];
+    i16 words[128];
     f32 a[32], b[32];
     for (i32 i = 0; i < 128; ++i) {
         x[i] = (u8)(i * 9);
         y[i] = (u8)(i * 5);
+        words[i] = (i16)(i * 503 - 32000);
     }
     for (i32 end = -3; end <= 13; ++end)
         for (i32 step = -3; step <= 3; ++step) {
@@ -1405,6 +1420,12 @@ static i32 check_tiles() {
                 i32 at = 64 + (i-4 < end ? i-4 : end-1) * step;
                 if (a[i+2] != x[at] * 2.5f32 + y[at] * 3.5f32 ||
                     b[i+2] != x[at] * 4.5f32 - y[at] * 5.5f32) return 212;
+            }
+            tile_mixed(a, b, words+64, y+64, end, step);
+            for (i32 i = 0; i < 16; ++i) {
+                i32 at = 64 + (i < end ? i : end-1) * step;
+                if (a[i] != words[at] * 5 + y[at] * 3 ||
+                    b[i] != words[at] * 2 - y[at] * 7) return 215;
             }
         }
     for (i32 c = 0; c < 3; ++c) {

@@ -1432,7 +1432,6 @@ struct Map {
             // value, including the entire range of unsigned bytes.
             op = sign || from < need ? O::SignedLanesToFloat : O::UnsignedLanesToFloat;
             resize = sign ? LaneOp::SignExtendLow : LaneOp::ZeroExtendLow;
-            if (!quarter_input(from, need, sign)) group_bits = std::min(group_bits, from);
         } else {
             const bool sign = cast.cast == C::FloatToSignedInteger;
             const auto bounds = float_bounds(input, need, sign);
@@ -2105,21 +2104,6 @@ struct Map {
                 if (fold.condition && !condition(*fold.condition)) return false;
             }
         }
-        // A single extension can read a half register. Arithmetic and
-        // splats below the output width need a complete register group.
-        if (!partial && widths)
-            for (const auto& r : recipes)
-                if (r.kind != RecipeKind::Read && r.kind != RecipeKind::View)
-                    group_bits = std::min(group_bits, lane_bits(r));
-        if (group_bits != bits) {
-            if (partial || !sequences.empty() || store_condition || writes.size() > 1 ||
-                std::ranges::any_of(recipes, [](const Recipe& r) {
-                    return r.pair || r.kind >= RecipeKind::Compare;
-                }) ||
-                std::ranges::any_of(folds, [](const Fold& fold) { return fold.condition || fold.ordered; }))
-                return false;
-            inputs_per_lane = bits / group_bits;
-        }
         bool written = false;
         // Only unconditional loads may be widened. Check the guarded
         // arm too, including all effects and values that could trap.
@@ -2161,6 +2145,29 @@ struct Map {
             if (!check(body) || (store_arm && !check(*store_arm)) || (latch != body && !check(latch))) return false;
         }
 
+        // A gather already fills the low lanes of a full register.
+        // Its successive low extensions need no short memory form.
+        // Decide this only after stream() has classified each read.
+        if (widths)
+            for (const auto& r : recipes)
+                if (r.kind == RecipeKind::Convert && r.from < lane_bits(r) && real_width(r.source) &&
+                    !gathered(r.input) && !quarter_input(r.from, lane_bits(r), r.lane_op == LaneOp::SignExtendLow))
+                    group_bits = std::min(group_bits, r.from);
+        // A single extension can read a half register. Arithmetic and
+        // splats below the output width need a complete register group.
+        if (!partial && widths)
+            for (const auto& r : recipes)
+                if (r.kind != RecipeKind::Read && r.kind != RecipeKind::View)
+                    group_bits = std::min(group_bits, lane_bits(r));
+        if (group_bits != bits) {
+            if (partial || !sequences.empty() || store_condition || writes.size() > 1 ||
+                std::ranges::any_of(recipes, [](const Recipe& r) {
+                    return r.pair || r.kind >= RecipeKind::Compare;
+                }) ||
+                std::ranges::any_of(folds, [](const Fold& fold) { return fold.condition || fold.ordered; }))
+                return false;
+            inputs_per_lane = bits / group_bits;
+        }
         if (records && std::ranges::any_of(streams, [&](const Stream& s) {
                 return s.bytes * 8 != bits && (s.reverse || !s.fields.empty());
             })) return false;
