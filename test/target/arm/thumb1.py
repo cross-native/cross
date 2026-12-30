@@ -88,6 +88,8 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
         for name in ("thumb1", "integer", "division", "products", "thumb_narrow"):
             check(source / (name + ".x"), level, "-ffunction-sections")
     check(source.parents[1] / "backend/native/word_copies.x", "-Os", "-g")
+    check(source / "unreached_blocks.x", "-O2", "-fno-inline-functions", "-fno-tree-ccp", "-fno-thread-jumps",
+          "-fno-tree-cfg-cleanup")
     indexed()
     streams()
     hot = source / "hot_homes.x"

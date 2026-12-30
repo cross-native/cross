@@ -44568,6 +44568,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     (void)pipeline.run(module, checked, options.jobs, reuse ? &*reuse : nullptr);
     if (options.ipa_vrp)
         for (auto& function : module.functions) function.private_call_ranges.reset();
+    // Register allocation needs a path from the entry to every block.
+    if (native && !options.tree_cfg_cleanup)
+        for (auto& function : module.functions)
+            if (!module.settled(function)) eliminate_unreachable_blocks(function);
 
     if (native && options.store_merging) {
         for (auto& function : module.functions) {
