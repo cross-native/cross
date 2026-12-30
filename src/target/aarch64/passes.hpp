@@ -53,7 +53,7 @@ void prefer_call_recurrences(machine::Function& function,
 // Control flow after PHI copies: blocks that only jump are bypassed, the
 // blocks are laid out, and loops that test at the top rotate.
 void optimize_allocated(machine::Function& function, const CompilerOptions& options,
-                        const Subtarget& subtarget);
+                        const Subtarget& subtarget, bool naked);
 
 // Reuse the flags of a condition the branch alone reads after PHI copies.
 void fold_condition_branches(machine::Function& function);

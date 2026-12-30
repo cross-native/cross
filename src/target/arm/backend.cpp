@@ -1654,7 +1654,8 @@ private:
             if (!scratch.empty()) thumb_transfers(f, scratch);
             if (options.register_allocation && options.reorder_blocks) {
                 (void)native::thread_jumps(f);
-                (void)native::schedule_block_layout(f, options.optimize_for);
+                const native::DispatchPaths dispatches(f, native::dispatch_budget(f, cpu, options));
+                (void)native::schedule_block_layout(f, options.optimize_for, {.dispatches = &dispatches});
                 constexpr native::BranchTests tests{[](const machine::Instruction& i) {
                     return i.opcode == Op::Cmp || i.opcode == Op::Tst || i.opcode == Op::Cmn || i.opcode == Op::Teq;
                 }, [](machine::Instruction& i) { std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 1; }};

@@ -19025,9 +19025,10 @@ private:
             if (cache.level == 1 && cache.kind == CacheKind::Instruction)
                 skipped.line = static_cast<std::size_t>(cache.line / 4);
         }
+        const bool naked = hir_.function(function.source).naked;
         return native::schedule_block_layout(function, options_.optimize_for, {
             .keeps_place = [&](machine::BlockId block) {
-                return std::any_of(
+                return naked && std::any_of(
                     function.labels.begin(), function.labels.end(),
                     [&](const machine::Function::LocalLabel& label) {
                         return label.block == block;

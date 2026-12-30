@@ -3066,6 +3066,63 @@ unsigned dispatch_budget(
     return std::min(limit, subtarget.indirect_miss_cost().value_or(limit));
 }
 
+// Whether a copy of a dispatch can hold `op`.
+static bool repeatable(const machine::Instruction& op) {
+    return op.kind == machine::InstructionKind::Target && !op.patch && !op.has_side_effects && !op.may_trap &&
+           !op.frame_effect && op.frame_unwind.empty() && !op.local_program && !op.call_probe && !op.delay_slot;
+}
+
+// Loops with several entries count too.
+static std::vector<bool> blocks_on_cycles(const machine::Function& function) {
+    const auto component = strongly_connected_components(function.blocks.size(),
+        [&](std::uint32_t block) -> const auto& { return function.blocks[block].successors; });
+    std::vector<unsigned> members(component.size());
+    for (const auto id : component) ++members[id];
+    std::vector<bool> cyclic(component.size());
+    for (const auto& block : function.blocks)
+        cyclic[block.id.value] = members[component[block.id.value]] > 1 ||
+            std::ranges::find(block.successors, block.id) != block.successors.end();
+    return cyclic;
+}
+
+DispatchPaths::DispatchPaths(const machine::Function& function, unsigned budget,
+                             const MachineInstructionPredicate& is_phi) : function_(function) {
+    if (!budget) return;
+    using Kind = machine::InstructionKind;
+    const auto count = function.blocks.size();
+    for (std::size_t id = 0; id < count; ++id) if (function.blocks[id].id.value != id) return;
+    repeated_.resize(count);
+    for (const auto& tail : function.blocks) {
+        std::size_t operations = 0;
+        for (const auto* part = &tail; tail.predecessors.size() > 1;) {
+            const auto& code = part->instructions;
+            if (code.empty() || !std::all_of(code.begin(), code.end() - 1, repeatable)) break;
+            operations += static_cast<std::size_t>(std::ranges::count_if(code, [&](const auto& op) {
+                return !is_phi || !is_phi(op);
+            }));
+            if (operations > 2ULL * budget) break;
+            if (code.back().kind == Kind::IndirectBranch) {
+                repeated_[tail.id.value] = part->successors.size() > 1;
+                break;
+            }
+            if (code.back().kind != Kind::Branch || part->successors.size() != 1) break;
+            part = &function.blocks[part->successors.front().value];
+        }
+    }
+    if (std::ranges::find(repeated_, true) == repeated_.end()) return;
+    cyclic_ = blocks_on_cycles(function);
+    odds_ = estimated_edge_probabilities(function);
+}
+
+bool DispatchPaths::copied(machine::BlockId from, machine::BlockId to) const {
+    return !cyclic_.empty() && repeated_[to.value] && cyclic_[from.value] &&
+           edge_probability(odds_, from.value, to.value) >= branch_certain / 2;
+}
+
+bool DispatchPaths::ends(machine::BlockId from) const {
+    return !cyclic_.empty() && std::ranges::any_of(function_.blocks[from.value].successors, [&](auto to) { return copied(from, to); });
+}
+
 std::vector<DispatchCopy> dispatch_copies(
     const machine::Function& function, const Subtarget& subtarget,
     const CompilerOptions& options, const DispatchPolicy& policy) {
@@ -3089,12 +3146,16 @@ std::vector<DispatchCopy> dispatch_copies(
             const auto& code = part->instructions;
             if (part->cold || part->id == function.entry || function.frame.begins_at(part->id) ||
                 function.frame.ends_at(part->id) || !part->probes.empty() || !part->edge_programs.empty() ||
-                code.size() <= policy.trailing || code.back().patch || code.back().delay_slot) return false;
-            const auto jump = code.size() - 1 - policy.trailing;
+                code.empty() || code.back().patch || code.back().delay_slot) return false;
+            // A block that falls through has no jump in front of its marker,
+            // or one without an opcode.
+            const bool ends = code.back().kind == Kind::IndirectBranch;
+            if (ends && code.size() <= policy.trailing) return false;
+            const bool jumps = ends || !policy.trailing ||
+                (code.size() > policy.trailing && code[code.size() - 1 - policy.trailing].opcode == policy.direct);
+            const auto jump = code.size() - (jumps ? 1 + policy.trailing : policy.trailing);
             for (const auto& op : std::span(code).first(jump)) {
-                if (op.kind != Kind::Target || op.patch || op.has_side_effects || op.may_store ||
-                    op.may_trap || op.frame_effect || !op.frame_unwind.empty() || op.local_program ||
-                    op.call_probe || op.delay_slot) return false;
+                if (!repeatable(op)) return false;
                 const auto price = policy.prefix_cost(op);
                 if (!price) return false;
                 if (*price) ++words;
@@ -3102,11 +3163,9 @@ std::vector<DispatchCopy> dispatch_copies(
                 cost += *price;
             }
             if (cost > 2ULL * allowance) return false;
-            if (code.back().kind == Kind::IndirectBranch)
-                return part->successors.size() > 1 && !code.back().exhaustive_targets &&
-                       code[jump].opcode == policy.indirect;
-            if (!policy.follow_direct || policy.trailing || part->successors.size() != 1 ||
-                code.back().kind != Kind::Branch || code.back().opcode != policy.direct ||
+            if (ends) return part->successors.size() > 1 && !code.back().exhaustive_targets && code[jump].opcode == policy.indirect;
+            if (part->successors.size() != 1 || code.back().kind != Kind::Branch ||
+                (!policy.trailing && code.back().opcode.value != 0 && code.back().opcode != policy.direct) ||
                 code.back().frame_effect || !code.back().frame_unwind.empty() || code.back().local_program ||
                 code.back().call_probe) return false;
             const auto next = part->successors.front();
@@ -3117,7 +3176,7 @@ std::vector<DispatchCopy> dispatch_copies(
     };
 
     std::optional<EdgeCounts> odds;
-    std::vector<unsigned> depth;
+    std::vector<bool> cyclic;
     for (const auto& tail : function.blocks) {
         if (!remaining) break;
         unsigned words = 1;
@@ -3128,11 +3187,12 @@ std::vector<DispatchCopy> dispatch_copies(
             for (std::size_t i = 0; i < function.blocks.size(); ++i)
                 if (function.blocks[i].id.value != i) return {};
             odds = estimated_edge_probabilities(function);
-            depth = loop_depths(function);
+            cyclic = blocks_on_cycles(function);
         }
         for (const auto pred : tail.predecessors) {
             const auto& from = function.blocks[pred.value];
-            if (from.cold || !depth[pred.value] || from.instructions.size() <= policy.trailing ||
+            // Code that runs once takes a copy only in place of its own jump.
+            if (from.cold || (!cyclic[pred.value] && words > 1) || from.instructions.size() <= policy.trailing ||
                 edge_probability(*odds, pred.value, tail.id.value) < branch_certain / 2) continue;
             const auto& jump = from.instructions[from.instructions.size() - 1 - policy.trailing];
             if (jump.opcode != policy.direct || jump.patch || jump.delay_slot) continue;
@@ -3333,10 +3393,12 @@ bool schedule_block_layout(
                 }
             }
         }
+        const bool ends = policy.dispatches && policy.dispatches->ends({source});
         for (std::size_t index = 0; index < successors[source].size();
              ++index) {
             const auto target = successors[source][index];
-            if (target == source || target == entry || !placeable[target]) continue;
+            if (target == source || target == entry || !placeable[target] ||
+                (ends && !policy.dispatches->copied({source}, {target}))) continue;
             const auto direct = apply_branch_probability(frequency[source], odds(source, target));
             auto weight = direct;
             const bool sampled = function.blocks[source].sampled_executions().value_or(0) != 0;
@@ -3425,9 +3487,8 @@ bool schedule_block_layout(
         chain_of[block] = block;
         if (placeable[block]) chains[block] = {block};
     }
-    // A block with a source-visible label keeps its original neighbors: it
-    // falls through only to the block after it and is reached only from the
-    // block before it.
+    // A block that must keep its place falls through only to the block after
+    // it and is reached only from the block before it.
     const auto original_neighbors = [&](const Edge& edge) {
         return position[edge.source] + 1 == position[edge.target];
     };

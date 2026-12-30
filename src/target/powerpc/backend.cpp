@@ -3,6 +3,7 @@
 #include "target/powerpc/backend.hpp"
 
 #include "backend/native/call_interfaces.hpp"
+#include "backend/native/control_flow.hpp"
 #include "backend/native/function_backend.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/preservation.hpp"
@@ -210,8 +211,11 @@ private:
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
             if (options.cprop_registers && options.register_allocation) elide_copies(function);
-            if (options.crossjumping && options.register_allocation && !entity.naked)
-                share_tails(function, options.optimize_for == OptimizationGoal::Speed);
+            const bool speed = options.optimize_for == OptimizationGoal::Speed;
+            if (options.crossjumping && options.register_allocation && !entity.naked) {
+                share_tails(function, speed);
+                if (speed && options.reorder_blocks) native::gain_fallthroughs(function);
+            }
             assign_copy_registers(function, file, hir_module, subtarget, options, Opcode::WordCopy, 14, 32);
             select_final_words(function, subtarget, options.debug_info.has_value(), diagnostics, *abi);
             if (diagnostics.errors()) return false;

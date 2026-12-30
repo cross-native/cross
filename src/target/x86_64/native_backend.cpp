@@ -20834,9 +20834,11 @@ private:
             }
             return std::nullopt;
         };
+        const bool naked = hir_.function(current_.source).naked;
+        const native::DispatchPaths dispatches(current_, native::dispatch_budget(current_, subtarget_, options_), phi_instruction);
         (void)native::schedule_block_layout(current_, options_.optimize_for, {
             .keeps_place = [&](machine::BlockId block) {
-                return std::any_of(
+                return naked && std::any_of(
                     current_.labels.begin(), current_.labels.end(),
                     [&](const machine::Function::LocalLabel& label) {
                         return label.block == block;
@@ -20844,6 +20846,7 @@ private:
             },
             .preferred_fallthrough = continue_guards,
             .price_guarded_arms = price_guarded_arms,
+            .dispatches = &dispatches,
         });
         rotate_guarded_loop_paths();
     }
@@ -29541,15 +29544,20 @@ public:
         const auto price = [](const machine::Instruction& op) -> std::optional<unsigned> {
             if (phi_instruction(op) || op.opcode == Opcode::LayoutAlign ||
                 op.opcode == Opcode::IntrinsicNoop) return 0;
-            if (integer_move_form(op.opcode)) return 1;
+            if (integer_move_form(op.opcode) || op.opcode == Opcode::PhiMove) return 1;
             // An immediate symbol and its RIP-relative LEA both form
             // one address. A TLS relocation that reads memory does not.
-            if (lea_form(op.opcode) || op.opcode == Opcode::RelocLeaq ||
-                (op.opcode == Opcode::RelocMovl && !op.may_load) ||
-                op.opcode == Opcode::ScalarPointerLoad || op.opcode == Opcode::ScalarIndexedLoad ||
-                op.opcode == Opcode::SimdAndl || op.opcode == Opcode::SimdAndq ||
-                op.opcode == Opcode::SimdAddq) return 2;
-            return std::nullopt;
+            if (lea_form(op.opcode) || extension_form(op.opcode) || op.opcode == Opcode::RelocLeaq ||
+                (op.opcode == Opcode::RelocMovl && !op.may_load)) return 2;
+            switch (decode_opcode(op.opcode)) {
+            case Opcode::ScalarPointerLoad: case Opcode::ScalarIndexedLoad:
+            case Opcode::SpillSave: case Opcode::SpillRestore:
+            case Opcode::SimdAddl: case Opcode::SimdAddq: case Opcode::SimdSubl: case Opcode::SimdSubq:
+            case Opcode::SimdAndl: case Opcode::SimdAndq: case Opcode::SimdOrl: case Opcode::SimdOrq:
+            case Opcode::SimdXorl: case Opcode::SimdXorq: case Opcode::ScalarShll: case Opcode::SimdShlq:
+            case Opcode::SimdShrl: case Opcode::SimdShrq: return 2;
+            default: return std::nullopt;
+            }
         };
         const native::DispatchPolicy policy{Opcode::LayoutJump, Opcode::LayoutJumpIndirect, 1, price};
         for (const auto site : native::dispatch_copies(function, processor(), options_, policy)) {
@@ -29572,6 +29580,7 @@ public:
             const auto depths = options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed
                 ? native::loop_depths(function) : std::vector<unsigned>{};
             const auto homes = spill_slots(function);
+            const native::DispatchPaths dispatches(function, native::dispatch_budget(function, processor(), options_), phi_instruction);
             std::vector<DeferredEdgeStub> stubs;
             unsigned next_label = 0;
             for (std::size_t index = 0; index < function.layout.size(); ++index) {
@@ -29606,7 +29615,7 @@ public:
                         }
                     } else if (offset + 1 == owner.instructions.size() &&
                                value.kind != machine::InstructionKind::Target) {
-                        select_block_transfer(function, owner, value, next, homes, depths, code,
+                        select_block_transfer(function, owner, value, next, homes, depths, dispatches, code,
                                               stubs, next_label, framed[owner.id.value], wide);
                         code.push_back(std::move(value));
                     } else {
@@ -35595,7 +35604,8 @@ private:
     void select_block_transfer(machine::Function& function, const machine::Block& owner,
                                const machine::Instruction& transfer, std::optional<machine::BlockId> next,
                                const std::vector<std::optional<machine::StackSlotId>>& homes,
-                               std::span<const unsigned> depths, std::vector<machine::Instruction>& code,
+                               std::span<const unsigned> depths, const native::DispatchPaths& dispatches,
+                               std::vector<machine::Instruction>& code,
                                std::vector<DeferredEdgeStub>& stubs, unsigned& next_label,
                                bool in_frame, bool wide) {
         const auto copy_edge = [&](std::optional<machine::BlockId> target) {
@@ -35692,10 +35702,12 @@ private:
         const bool falsity_copies = edge_requires_copies(function, owner.id, falsity);
         if (truth != falsity) {
             if (!truth_copies && !falsity_copies) {
-                // If neither arm falls through, let the cold path pay
-                // for the second jump introduced by static partitioning.
-                if (next == truth || (next != falsity && !hir_.has_sample_profile &&
-                                      block(function, truth).cold && !block(function, falsity).cold)) {
+                // If neither arm falls through, a copy of a dispatch can take
+                // the place of the second jump. Else let the cold path pay
+                // for that jump, which static partitioning introduced.
+                const bool truth_last = dispatches.ends(owner.id) ? !dispatches.copied(owner.id, falsity)
+                    : !hir_.has_sample_profile && block(function, truth).cold && !block(function, falsity).cold;
+                if (next == truth || (next != falsity && truth_last)) {
                     branch(falsity, false_pred);
                     fallthrough_or_jump(truth);
                 } else {
@@ -35871,13 +35883,18 @@ private:
             break;
         }
         case Opcode::LayoutDispatch: {
-            const auto target = std::get<machine::BlockOperand>(value.operands.front()).target;
-            for (const auto& op : block(function, target).instructions) {
-                if (op.kind != machine::InstructionKind::Target || phi_instruction(op) ||
-                    op.opcode == Opcode::LayoutAlign) continue;
-                pending_location_ = op.location;
-                pending_site_ = op.inline_site;
-                emit_target(function, op);
+            auto target = std::get<machine::BlockOperand>(value.operands.front()).target;
+            for (bool more = true; more;) {
+                const auto& part = block(function, target);
+                for (const auto& op : part.instructions) {
+                    if (op.kind != machine::InstructionKind::Target || phi_instruction(op) ||
+                        op.opcode == Opcode::LayoutAlign || op.opcode == Opcode::LayoutJump) continue;
+                    pending_location_ = op.location;
+                    pending_site_ = op.inline_site;
+                    emit_target(function, op);
+                }
+                more = part.instructions.back().kind == machine::InstructionKind::Branch;
+                if (more) target = part.successors.front();
             }
             break;
         }

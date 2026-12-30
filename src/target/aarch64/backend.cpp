@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/aarch64/backend.hpp"
 
+#include "backend/native/control_flow.hpp"
 #include "backend/native/function_backend.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/preservation.hpp"
@@ -49,9 +50,11 @@ void duplicate_dispatch(machine::Function& function, const Subtarget& subtarget,
         switch (decode_opcode(op.opcode)) {
         case Opcode::DebugAnchor: return 0;
         case Opcode::Mov: return cost(I::Mov);
+        case Opcode::Movz: case Opcode::Movn: case Opcode::Movk: return cost(I::Movz);
         case Opcode::And: case Opcode::AndImmediate: return cost(I::And);
         case Opcode::Add: case Opcode::AddImmediate: case Opcode::AddShifted:
         case Opcode::AddExtended: case Opcode::AddLow: return cost(I::Add);
+        case Opcode::Sub: case Opcode::SubImmediate: return cost(I::Sub);
         case Opcode::Adrp: return cost(I::Adrp);
         case Opcode::Adr: return cost(I::Adr);
         case Opcode::Ubfx: return cost(I::Ubfx);
@@ -63,10 +66,14 @@ void duplicate_dispatch(machine::Function& function, const Subtarget& subtarget,
             // Scalar, floating and vector loads share a mnemonic price.
             return cost(find_instruction_cost(subtarget.target(), "ldr").value_or(I::Ldr));
         case Opcode::LoadS32: return cost(I::Ldrsw);
+        case Opcode::LoadPair32: case Opcode::LoadPair64: return cost(I::Ldp);
+        case Opcode::Store8: case Opcode::Store16: case Opcode::Store32: case Opcode::Store64:
+            return cost(find_instruction_cost(subtarget.target(), "str").value_or(I::Str));
+        case Opcode::StorePair32: case Opcode::StorePair64: return cost(I::Stp);
         default: return std::nullopt;
         }
     };
-    const native::DispatchPolicy policy{Opcode::B, Opcode::Br, 0, price, true};
+    const native::DispatchPolicy policy{Opcode::B, Opcode::Br, 0, price};
     native::duplicate_dispatch_paths(function, native::dispatch_copies(function, subtarget, options, policy));
 }
 
@@ -714,7 +721,7 @@ private:
                     }, diagnostics)) return false;
             if (!simd) lower_quad_copies(function);
             (void)mark_frame_accesses(function, *abi_model(function.abi), options, diagnostics);
-            optimize_allocated(function, options, subtarget);
+            optimize_allocated(function, options, subtarget, entity.naked);
             native::settle_resolved_locations(function);
             native::physicalize_registers(function);
             shrink_wrap_frame(function, hir_module.function(function.source),
@@ -726,8 +733,11 @@ private:
             if (options.crossjumping && options.register_allocation && !entity.naked)
                 share_tails(function, options.optimize_for == OptimizationGoal::Speed, size,
                             native::dispatch_budget(function, subtarget, options));
-            if (size && options.reorder_blocks && !entity.naked)
-                (void)native::compact_fallthroughs(function);
+            if (options.reorder_blocks && !entity.naked) {
+                const native::DispatchPaths dispatches(function, native::dispatch_budget(function, subtarget, options));
+                if (size) (void)native::compact_fallthroughs(function);
+                else native::gain_fallthroughs(function, &dispatches);
+            }
             // -freorder-blocks-and-partition: B reaches the other part, so a
             // conditional branch goes there through one.
             if (options.reorder_blocks_and_partition &&

@@ -109,6 +109,25 @@ struct SkippedCode {
     std::size_t line{};
 };
 
+// Where dispatch_copies will put its copies, before the instructions are
+// final. A block in a loop that mostly goes on to a computed jump, or to a
+// short path of plain jumps to one, that others share takes a copy in place
+// of its own last jump. Nothing else needs to follow such a block, and its
+// other way out should take the conditional branch.
+class DispatchPaths {
+public:
+    // BUDGET is that of dispatch_copies. PHIs cost nothing.
+    DispatchPaths(const machine::Function& function, unsigned budget,
+                  const MachineInstructionPredicate& is_phi = {});
+    [[nodiscard]] bool copied(machine::BlockId from, machine::BlockId to) const;
+    // Whether FROM ends in a copy.
+    [[nodiscard]] bool ends(machine::BlockId from) const;
+private:
+    const machine::Function& function_;
+    std::vector<bool> repeated_, cyclic_;
+    EdgeCounts odds_;
+};
+
 struct LayoutPolicy {
     // Which blocks keep their place.
     MachineBlockPredicate keeps_place{};
@@ -123,6 +142,8 @@ struct LayoutPolicy {
     bool price_guarded_arms{true};
     PriceGuardedFallthroughs price_fallthroughs{};
     SkippedCode skipped{};
+    // On a target that calls dispatch_copies.
+    const DispatchPaths* dispatches{};
 };
 
 // Forms hot fallthrough traces and rotates canonical test-first loops in
@@ -156,7 +177,6 @@ struct DispatchPolicy {
     machine::TargetOpcodeId indirect;
     unsigned trailing;
     std::function<std::optional<unsigned>(const machine::Instruction&)> prefix_cost;
-    bool follow_direct{};
 };
 
 struct DispatchCopy {

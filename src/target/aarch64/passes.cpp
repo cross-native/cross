@@ -3470,7 +3470,7 @@ constexpr native::BranchTests branch_tests{flag_comparison, [](Instruction& bran
 }};
 
 void optimize_allocated(machine::Function& function, const CompilerOptions& options,
-                        const Subtarget& subtarget) {
+                        const Subtarget& subtarget, bool naked) {
     if (options.peephole2 && options.register_allocation) {
         select_lane_writeback(function);
         (void)pair_accesses(function);
@@ -3484,10 +3484,11 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     }
     if (!options.reorder_blocks || !options.register_allocation) return;
     (void)native::thread_jumps(function);
+    const native::DispatchPaths dispatches(function, native::dispatch_budget(function, subtarget, options));
     (void)native::schedule_block_layout(function, options.optimize_for, {.keeps_place = [&](machine::BlockId block) {
-        return std::any_of(function.labels.begin(), function.labels.end(),
-                           [&](const machine::Function::LocalLabel& label) { return label.block == block; });
-    }});
+        return naked && std::any_of(function.labels.begin(), function.labels.end(),
+                                    [&](const machine::Function::LocalLabel& label) { return label.block == block; });
+    }, .dispatches = &dispatches});
     const bool speed = options.optimize_for == OptimizationGoal::Speed;
     if (speed) (void)native::duplicate_tests(function, native::TestPlacement::Fallthrough, branch_tests);
     native::improve_fallthroughs(function, speed, branch_tests);

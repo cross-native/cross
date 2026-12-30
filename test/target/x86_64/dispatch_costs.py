@@ -68,8 +68,9 @@ for flags in (["-O2"], ["-O3"], ["-O3", "-fno-schedule-insns2"],
             first_mask = body("move_pair").split("andl", 1)[1].splitlines()
             assert first_mask[1].strip().startswith("movl") == (len(flags) > 1), body("move_pair")
         if "-fno-move-loop-invariants" in flags:
-            # Keep the table address inside the repeated dispatch.
-            expected = 1 if "-fthread-jumps-limit=0" in flags else 3
+            # Keep the table address inside the repeated dispatch. The entry
+            # runs once and jumps to the first one.
+            expected = 1 if "-fthread-jumps-limit=0" in flags else 2
             assert len(re.findall(r"jmp\s+\*", body("walk"))) == expected, body("walk")
             assert len(re.findall(r"jmp\s+\*\w+_steps\(", body("walk"))) == expected, body("walk")
         if len(flags) == 1 or "-fno-optimize-sibling-calls" in flags:

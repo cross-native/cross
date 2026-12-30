@@ -1292,11 +1292,11 @@ void duplicate_dispatch(machine::Function& f, const Subtarget& cpu, const Compil
         case Op::DebugAnchor: return 0;
         case Op::Ldrb: case Op::Ldrh: case Op::Ldr: case Op::Mov: case Op::And:
         case Op::Movw: case Op::Movt: case Op::Lsl: case Op::Add: case Op::AddLsl:
-        case Op::Uxtb: case Op::Uxth: case Op::Ubfx: return 2;
+        case Op::Uxtb: case Op::Uxth: case Op::Ubfx: case Op::Sub: case Op::Str: case Op::Strb: case Op::Strh: return 2;
         default: return {};
         }
     };
-    const native::DispatchPolicy policy{Op::B, Op::Bx, 0, price, true};
+    const native::DispatchPolicy policy{Op::B, Op::Bx, 0, price};
     native::duplicate_dispatch_paths(f, native::dispatch_copies(f, cpu, options, policy));
 }
 

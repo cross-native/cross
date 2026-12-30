@@ -40,4 +40,11 @@ bool duplicate_tests(machine::Function& function, TestPlacement placement, const
 // loops so that their tests come last.
 void improve_fallthroughs(machine::Function& function, bool speed, const BranchTests& tests);
 
+class DispatchPaths;
+
+// Moves blocks that nothing falls into behind one that jumps to the first of
+// them, as after the merge of a block that stood between. No block loses a
+// fallthrough. Those that end in a copy of a dispatch need none.
+void gain_fallthroughs(machine::Function& function, const DispatchPaths* dispatches = nullptr);
+
 } // namespace cross::native

@@ -180,6 +180,46 @@ bool duplicate_tests(machine::Function& function, TestPlacement placement, const
     return changed;
 }
 
+void gain_fallthroughs(machine::Function& function, const DispatchPaths* dispatches) {
+    using Kind = machine::InstructionKind;
+    using Order = std::list<machine::BlockId>;
+    Order order(function.layout.begin(), function.layout.end());
+    std::vector<Order::iterator> positions(function.blocks.size(), order.end());
+    for (auto it = order.begin(); it != order.end(); ++it) positions[it->value] = it;
+    const auto jumps = [&](machine::BlockId id) {
+        const auto& code = function.blocks[id.value].instructions;
+        return !code.empty() && (code.back().kind == Kind::Branch || code.back().kind == Kind::ConditionalBranch);
+    };
+    const auto falls = [&](Order::iterator from) {
+        const auto to = std::next(from);
+        return to != order.end() && jumps(*from) &&
+            std::ranges::find(function.blocks[from->value].successors, *to) != function.blocks[from->value].successors.end();
+    };
+    std::optional<EdgeCounts> odds;
+    for (const auto id : function.layout) {
+        const auto at = positions[id.value];
+        const auto& block = function.blocks[id.value];
+        if (!jumps(id) || falls(at) || (dispatches && dispatches->ends(id))) continue;
+        std::optional<std::pair<Order::iterator, Order::iterator>> run;
+        std::uint64_t likely = 0;
+        for (const auto next : block.successors) {
+            const auto first = positions[next.value];
+            if (first == order.end() || first == order.begin() || falls(std::prev(first)) ||
+                function.blocks[next.value].cold != block.cold) continue;
+            auto last = first;
+            while (last != at && falls(last)) ++last;
+            if (last == at) continue;
+            if (block.successors.size() > 1 && !odds) odds = estimated_edge_probabilities(function);
+            const auto weight = block.successors.size() > 1 ? edge_probability(*odds, id.value, next.value) : 1;
+            if (run && weight <= likely) continue;
+            run.emplace(first, std::next(last));
+            likely = weight;
+        }
+        if (run) order.splice(std::next(at), order, run->first, run->second);
+    }
+    function.layout.assign(order.begin(), order.end());
+}
+
 // A conditional transfer needs one word if either edge falls through, and
 // two otherwise. Moving a block changes three adjacencies. Preserve every
 // existing fallthrough (a conditional may use its other arm) and gain one.
