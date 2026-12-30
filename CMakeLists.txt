@@ -6733,6 +6733,17 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;feature.division;feature.delay_slots;profile.o32;isa.${result_cpu};endian.big;endian.little;opt.Oz"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endforeach()
+    add_test(NAME cross_mips_word_stores_vr4300 COMMAND "${CMAKE_COMMAND}"
+        -DCC=$<TARGET_FILE:cross_cc>
+        -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.x
+        -DSTARTUP=${CMAKE_SOURCE_DIR}/test/support/mips_entry_start.s
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/mips-word-stores-vr4300
+        -DEXPECTED=P "-DCC_FLAGS=-O2;-fno-eval-calls;-fcheck-machine-writes"
+        -DMIPS_CPUS=vr4300 -DQEMU_CPU=R4000
+        -P "${CMAKE_SOURCE_DIR}/test/language/semantics/mips.cmake")
+    set_tests_properties(cross_mips_word_stores_vr4300 PROPERTIES
+        LABELS "check.runtime;arch.mips;backend.native;feature.optimization;feature.abi;profile.o32;isa.vr4300;endian.big;endian.little;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping MIPS")
     add_test(NAME cross_mips_narrow_results_allegrex COMMAND "${CMAKE_COMMAND}"
         -DCC=$<TARGET_FILE:cross_cc> -DLD=$<TARGET_FILE:cross_ld>
         -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/mips/narrow_results.x

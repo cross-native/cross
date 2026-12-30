@@ -67,11 +67,28 @@ check_target(no-delay 0 1 1 0 -mprofile=vr4300-o32 -fno-delayed-branch)
 # The join still describes the source value as two words in memory order.
 find_program(LLVM_DWARFDUMP NAMES llvm-dwarfdump REQUIRED)
 foreach(target mips mipsel)
+    foreach(combine -fmachine-combine -fno-machine-combine)
+        set(output_file "${OUTPUT}-${target}${combine}.s")
+        execute_process(COMMAND "${CC}" -O2 -fcheck-machine-writes ${combine} -S
+                                -target ${target}-unknown-elf -march=vr4300 -mabi=o32
+                                "${SOURCE}" -o "${output_file}" COMMAND_ERROR_IS_FATAL ANY)
+        file(READ "${output_file}" assembly)
+        count_matches("${assembly}" store_volatile "\tsd\t" 1)
+        count_matches("${assembly}" store_twice "\tsd\t" 2)
+        foreach(fn store_words store_result store_unsigned store_parameter)
+            if(combine STREQUAL "-fmachine-combine")
+                count_matches("${assembly}" ${fn} "\tds(ll|rl|ra)32\t" 0)
+                count_matches("${assembly}" ${fn} "\tsd\t" 0)
+            else()
+                count_matches("${assembly}" ${fn} "\tsd\t" 1)
+            endif()
+        endforeach()
+    endforeach()
     set(object "${OUTPUT}-${target}-words.o")
     execute_process(COMMAND "${CC}" -O2 -g -c -target ${target}-unknown-elf
                             -march=vr4300 -mabi=o32 "${SOURCE}" -o "${object}"
                     COMMAND_ERROR_IS_FATAL ANY)
-    foreach(variable pair replacement)
+    foreach(variable pair replacement assembled)
         execute_process(COMMAND "${LLVM_DWARFDUMP}" --name=${variable} "${object}"
                         OUTPUT_VARIABLE info COMMAND_ERROR_IS_FATAL ANY)
         if(NOT info MATCHES "DW_OP_piece 0x4[^\n]*DW_OP_piece 0x4")

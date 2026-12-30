@@ -73,6 +73,41 @@ global u64 chosen_pair(in u32 x) {
     return result;
 }
 
+// Native doubleword stores can use a pair of word stores for plain
+// memory when the two words are already available.
+[[runtime_only, noinline]]
+global void store_words(u64 *p, u32 hi, u32 lo) {
+    const u64 assembled = ((u64)hi << 32) | lo;
+    p[1] = assembled;
+}
+
+[[runtime_only, noinline]]
+global void store_result(u64 *p, u32 x) {
+    p[0] = first_pair(x);
+}
+
+[[runtime_only, noinline]]
+global void store_volatile(volatile u64 *p, u32 hi, u32 lo) {
+    p[0] = ((u64)hi << 32) | lo;
+}
+
+[[runtime_only, noinline]]
+global void store_unsigned(u64 *p, u32 x) {
+    p[-1] = x;
+}
+
+[[runtime_only, noinline]]
+global void store_parameter(u64 *p, u64 x) {
+    *p = x;
+}
+
+[[runtime_only, noinline]]
+global void store_twice(u64 *p, u32 hi, u32 lo) {
+    const u64 both = ((u64)hi << 32) | lo;
+    p[0] = both;
+    p[1] = both;
+}
+
 global u32 test_entry() {
     if (read_half(0xffff8276u32) != 65536u32) return 1u32;
     if (read_half(0x1234fedcu32) != 4661u32) return 2u32;
@@ -89,5 +124,18 @@ global u32 test_entry() {
     if (joined_words(8u32) != 0x91a2b3c8u32) return 13u32;
     if (chosen_pair(3u32) != 0x1234567800000003u64) return 14u32;
     if (chosen_pair(10u32) != 0xa87654321u64) return 15u32;
+    u64 data[2];
+    store_words(data, 0x12345678u32, 0xfedcba98u32);
+    store_result(data, 0x98765432u32);
+    if (data[0] != 0x9876543287654321u64) return 16u32;
+    if (data[1] != 0x12345678fedcba98u64) return 17u32;
+    store_unsigned(data + 1, 0x8000abcdu32);
+    store_volatile(data + 1, 0xfedcba98u32, 0x98765432u32);
+    if (data[0] != 0x8000abcdu64) return 18u32;
+    if (data[1] != 0xfedcba9898765432u64) return 19u32;
+    store_parameter(data, 0x89abcdefcafebabeu64);
+    if (data[0] != 0x89abcdefcafebabeu64) return 20u32;
+    store_twice(data, 0x87654321u32, 0x12345678u32);
+    if (data[0] != 0x8765432112345678u64 || data[0] != data[1]) return 21u32;
     return 0u32;
 }

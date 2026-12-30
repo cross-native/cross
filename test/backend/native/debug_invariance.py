@@ -233,6 +233,7 @@ def main():
         variants.append(("middle/wide_shifts.x", [*MIPS32R2, "-fno-eval-calls"]))
         variants.append(("target/mips/abicalls_runtime.x", [*MIPS32R2, "-mabicalls"]))
         variants.append(("target/mips/atomic_doubleword.x", flags))
+        variants.append(("target/mips/narrow_results.x", [*flags, "-fno-eval-calls"]))
         variants.append(("target/mips/vla.x", [*flags, "-fno-eval-calls", "-funwind-tables"]))
         variants.append(("target/mips/wide_induction.x", [*flags, "-fno-eval-calls"]))
         variants.append(("target/mips/explicit_spills.x", [*flags, "-fno-register-allocation", "-fno-eval-calls"]))

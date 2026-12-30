@@ -17157,8 +17157,8 @@ private:
         // word projections need not pack each incoming pair. The ABI
         // pieces are visible here, after boundary lowering.
         std::unordered_map<std::size_t, std::vector<machine::Instruction>> at_exit;
+        std::unordered_map<std::uint32_t, std::array<machine::Register, 2>> split;
         if (mips3) {
-            std::unordered_map<std::uint32_t, std::array<machine::Register, 2>> split;
             const auto pure = [&](const machine::Instruction& op, machine::Register from) {
                 return op.defs.size() == 1 && integer(op.defs.front()) &&
                     op.uses.size() == 1 && op.uses.front() == from && !op.patch &&
@@ -17263,7 +17263,6 @@ private:
                     changed = true;
                 }
             }
-            if (!split.empty()) describe_word_joins(function, split);
         }
         // A rewrite may leave a truncation the only reader of a value,
         // so truncations are visited again until nothing changes.
@@ -17470,6 +17469,57 @@ private:
                 }
             }
         }
+
+        // Both words may already be available, for example after an
+        // o32 call. If only a store reads the pack, one more store saves
+        // the shifts and OR. Recheck uses after folding word projections.
+        // AccessAnalysis withholds memory facts for volatile accesses.
+        if (mips3 && options_.optimize_for == OptimizationGoal::Speed) {
+            for (const auto& block : function.blocks) {
+                for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                    const auto& store = block.instructions[index];
+                    if (store.opcode != Opcode::PointerStore || store.patch || !store.memory ||
+                        store.memory->size != 8 || store.uses.size() != 2 ||
+                        store.memory->address.offset > std::numeric_limits<std::int64_t>::max() - 4 ||
+                        store.operands.size() < 2 || store.operands.size() > 3) continue;
+                    const auto packed = store.uses[1];
+                    if (!integer(packed) || packed.mode != machine::i64 ||
+                        uses[packed.id] != 1 || !definition_of(packed)) continue;
+                    const auto* field = store.operands.size() == 3
+                        ? std::get_if<machine::ImmediateOperand>(&store.operands.back()) : nullptr;
+                    if (!field && store.operands.size() != 2) continue;
+                    const auto offset = field ? static_cast<std::int64_t>(field->value) : 0;
+                    if (!std::in_range<std::int16_t>(offset) ||
+                        !std::in_range<std::int16_t>(offset + 4)) continue;
+                    const auto low = resolve(packed, 0, 32, 0);
+                    const auto high = resolve(packed, 32, 32, 0);
+                    if (!exact(low, 32) || (!exact(high, 32) &&
+                        (high.constant != 0 || selects_bit_fields(subtarget_, 64)))) continue;
+                    auto& rewrite = rewrites[block.id.value][index];
+                    const auto lo = materialize(low, 32, store, rewrite.before);
+                    const auto hi = materialize(high, 32, store, rewrite.before);
+                    std::array parts{lo, hi};
+                    if (order == ByteOrder::Big) std::swap(parts[0], parts[1]);
+                    if (!function.debug_states.empty()) split[packed.id] = parts;
+                    auto word = store;
+                    word.memory->size = 4;
+                    word.uses[1] = parts[0];
+                    word.operands[1] = register_operand(parts[0]);
+                    rewrite.before.push_back(word);
+                    word.uses[1] = parts[1];
+                    word.operands[1] = register_operand(parts[1]);
+                    if (field) word.operands.pop_back();
+                    word.operands.push_back(immediate_operand(
+                        static_cast<std::uint64_t>(offset + 4), 0, machine::i32, offset + 4 < 0));
+                    word.memory->address.offset += 4;
+                    if (word.memory->record_offset) *word.memory->record_offset += 4;
+                    rewrite.replacement = std::move(word);
+                    release(packed);
+                    changed = true;
+                }
+            }
+        }
+        if (!split.empty()) describe_word_joins(function, split);
         if (!changed) return false;
 
         // Resolution may have named piece captures that no rewrite kept.
