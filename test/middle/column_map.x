@@ -180,7 +180,78 @@ static f64 ratio(f64 a, f64 b, u32 *state) {
     return x - y;
 }
 
+[[noinline]] global void tile(f32 *p, i32 pitch) {
+    for (i32 i = 0; i < pitch*9; i += pitch) {
+        f32 a = p[i], b = p[i+1], c = p[i+2], d = p[i+3];
+        f32 e = p[i+4], f = p[i+5], g = p[i+6], h = p[i+7];
+        f32 x = (a+h) + (b+g), y = (c+f) + (d+e);
+        f32 z = (a-h) - (b-g), w = (c-f) - (d-e);
+        p[i+3] = x + y;
+        p[i+4] = x - y;
+        p[i+1] = a - w;
+        p[i+2] = b + w;
+        p[i+5] = c - z;
+        p[i+6] = d + z;
+        p[i] = x + w*2;
+        p[i+7] = y - z*2;
+    }
+}
+
+[[noinline]] global void tile_fixed(u32 *p) {
+    for (u32 i = 0; i < 64; i += 8) {
+        u32 a = p[i], b = p[i+1], c = p[i+2], d = p[i+3];
+        p[i+1] = (a+b) * 5 + (c-d);
+        p[i+2] = (a-b) - (c+d);
+        p[i] = (b+d) + (a+c)*3;
+        p[i+3] = (a-d) - (b+c);
+    }
+}
+
+// Repeated destinations do not cover the last field.
+[[noinline]] global void tile_sparse(f32 *p, i32 pitch) {
+    for (i32 i = 0; i < pitch*8; i += pitch) {
+        f32 a = p[i], b = p[i+1], c = p[i+2], d = p[i+3];
+        p[i] = a + b;
+        p[i+1] = a + c;
+        p[i+2] = b + c;
+        p[i+1] = d + c;
+    }
+}
+
+static i32 check_tiles() {
+    f32 a[161];
+    volatile f32 b[161];
+    for (i32 pitch = -2; pitch <= 18; ++pitch) {
+        for (i32 i = 0; i < 161; ++i) a[i] = b[i] = (f32)(i*3 - 53);
+        tile(a, pitch);
+        for (i32 i = 0; i < pitch*9; i += pitch) {
+            f32 x = (b[i]+b[i+7]) + (b[i+1]+b[i+6]);
+            f32 y = (b[i+2]+b[i+5]) + (b[i+3]+b[i+4]);
+            f32 z = (b[i]-b[i+7]) - (b[i+1]-b[i+6]);
+            f32 w = (b[i+2]-b[i+5]) - (b[i+3]-b[i+4]);
+            b[i+5] = b[i+2] - z;
+            b[i+6] = b[i+3] + z;
+            b[i+2] = b[i+1] + w;
+            b[i+1] = b[i] - w;
+            b[i+3] = x + y;
+            b[i+4] = x - y;
+            b[i] = x + w*2;
+            b[i+7] = y - z*2;
+        }
+        for (i32 i = 0; i < 161; ++i) if (a[i] != b[i]) return 1;
+    }
+    u32 p[64];
+    for (u32 i = 0; i < 64; ++i) p[i] = i;
+    tile_fixed(p);
+    for (u32 i = 0; i < 64; i += 8) {
+        if (p[i] != 8*i+10 || p[i+1] != 10*i+4 || p[i+2] != 0u32-2*i-6 ||
+            p[i+3] != 0u32-2*i-6 || p[i+4] != i+4) return 2;
+    }
+    return 0;
+}
+
 global i32 test_main() {
+    if (check_tiles()) return 43;
     u32 state = 43, expected_state = state;
     if (pair_sum(8.0, 2.0, 4.0, &state) != 5.0) return 8;
     if (pair_diff(8.0, 2.0, 4.0, &state) != 3.0) return 9;

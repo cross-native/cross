@@ -25,13 +25,16 @@ struct MapLoop {
     unsigned trips{};
     bool relative{};
     std::vector<ValueId> counters, loads, stores;
+    std::optional<ValueId> pitch{};
 };
 
 bool literal(const ManagedValue& v, unsigned n) {
     return v.kind == K::ConstantInteger && !v.integer_high && v.integer == n;
 }
 
-// One linear body, with only unit inductions carried around the loop.
+// Unit steps or a single induction visiting a fixed number of rows.
+// The pitch and the product are checked for overlap and wrap before
+// a non-unit step can be used.
 // An end of start + N gives either N trips or none (if the end wrapped).
 std::optional<MapLoop> map_loop(const ManagedFunction& f, const hir::Module& module,
                                 const CanonicalLoop& loop, const UseLists& uses) {
@@ -52,10 +55,32 @@ std::optional<MapLoop> map_loop(const ManagedFunction& f, const hir::Module& mod
     const bool relative = bound.kind == K::Binary && bound.binary == B::Add && bound.operands[0] == *start;
     if (!relative && !literal(f.values[start->value], 0)) return {};
     const auto& count = relative ? f.values[bound.operands[1].value] : bound;
-    if (count.kind != K::ConstantInteger || count.integer_high || count.integer < 2 ||
-        count.integer > INT32_MAX) return {};
-    MapLoop plan{term.successors[0], index, static_cast<unsigned>(count.integer), relative, {}, {}, {}};
     const auto latch = header.predecessors[0] == loop.preheader ? header.predecessors[1] : header.predecessors[0];
+    const auto next = incoming_from(phi, latch);
+    if (!next) return {};
+    const auto& increment = f.values[next->value];
+    if (increment.kind != K::Binary || increment.binary != B::Add || increment.operands[0] != index) return {};
+    const auto& step = f.values[increment.operands[1].value];
+    MapLoop plan{term.successors[0], index, 0, relative, {}, {}, {}};
+    const auto trips = [&](const auto& v) {
+        return v.kind == K::ConstantInteger && !v.integer_high && v.integer >= 2 && v.integer <= INT32_MAX;
+    };
+    if (literal(step, 1)) {
+        if (!trips(count)) return {};
+        plan.trips = static_cast<unsigned>(count.integer);
+    } else {
+        const auto def = uses.definition_block(step.id);
+        if (relative || integer_bits(module, phi.type) != 32 ||
+            (def && loop.blocks.contains(def->value) && !trips(step)))
+            return {};
+        if (trips(step) && trips(count) && count.integer % step.integer == 0) {
+            plan.trips = static_cast<unsigned>(count.integer / step.integer);
+        } else if (count.kind == K::Binary && count.binary == B::Multiply &&
+                   count.operands[0] == step.id && trips(f.values[count.operands[1].value])) {
+            plan.trips = static_cast<unsigned>(f.values[count.operands[1].value].integer);
+        } else return {};
+        plan.pitch = step.id;
+    }
     for (const auto& label : f.labels) if (loop.blocks.contains(label.block.value)) return {};
     for (auto block : {loop.header, plan.body, latch}) {
         const auto& bb = f.blocks[block.value];
@@ -71,7 +96,7 @@ std::optional<MapLoop> map_loop(const ManagedFunction& f, const hir::Module& mod
                     integer_bits(module, v.type) < 32) return {};
                 const auto& update = f.values[back->value];
                 if (update.kind != K::Binary || update.binary != B::Add || update.operands[0] != id ||
-                    !literal(f.values[update.operands[1].value], 1)) return {};
+                    (id != index && (plan.pitch || !literal(f.values[update.operands[1].value], 1)))) return {};
                 plan.counters.push_back(id);
                 continue;
             }
@@ -142,15 +167,23 @@ struct Rows {
     unsigned last;
 };
 
-std::optional<Rows> column_map(const ManagedFunction& f, hir::Module& module,
-                               const TargetInfo& target, hir::TypeId element, const MapLoop& plan,
-                               const CanonicalLoop& loop, const UseLists& uses) {
-    if (plan.relative || plan.counters.size() != 1 || module.address_bits != 64 ||
+std::optional<Rows> in_place_map(const ManagedFunction& f, hir::Module& module,
+                                 const TargetInfo& target, hir::TypeId element, MapLoop& plan,
+                                 const CanonicalLoop& loop, const UseLists& uses) {
+    if (plan.relative || plan.counters.size() != 1 ||
+        (module.address_bits != 64 && (!plan.pitch || module.address_bits != 32)) ||
         integer_bits(module, f.values[plan.index.value].type) != 32) return {};
     const auto inside = [&](ValueId id) {
         const auto block = uses.definition_block(id);
         return block && loop.blocks.contains(block->value);
     };
+    const auto fields = plan.loads.size();
+    if (plan.pitch && fields != plan.stores.size()) return {};
+    std::vector<bool> read, written;
+    if (plan.pitch) {
+        read.resize(fields);
+        written.resize(fields);
+    }
     std::optional<ValueId> base, pitch;
     unsigned last = 0;
     bool writing = false;
@@ -171,9 +204,27 @@ std::optional<Rows> column_map(const ManagedFunction& f, hir::Module& module,
             hir::layout_size(module, element, target) != 4) return {};
         if (access.kind == K::PointerLoad && module.unqualified(access.type) != element) return {};
         const auto& ext = f.values[addr.operands[1].value];
-        if (ext.kind != K::Cast || (ext.cast != CastOperation::SignExtend &&
-                                   ext.cast != CastOperation::ZeroExtend)) return {};
-        const auto& index = f.values[ext.operands[0].value];
+        if (module.address_bits == 64 && (ext.kind != K::Cast ||
+            (ext.cast != CastOperation::SignExtend && ext.cast != CastOperation::ZeroExtend))) return {};
+        const auto& index = module.address_bits == 64 ? f.values[ext.operands[0].value] : ext;
+        if (plan.pitch) {
+            // Dense rows with addresses base[i + field]. Every field
+            // must appear once on each side, in any order. Keep the
+            // accesses in field order for both transposes.
+            unsigned field = 0;
+            if (index.id != plan.index) {
+                if (index.kind != K::Binary || index.binary != B::Add || index.operands[0] != plan.index ||
+                    integer_bits(module, index.type) != 32) return {};
+                const auto& n = f.values[index.operands[1].value];
+                if (n.kind != K::ConstantInteger || n.integer_high || n.integer >= fields) return {};
+                field = static_cast<unsigned>(n.integer);
+            }
+            auto& seen = writing ? written : read;
+            if (seen[field]) return {};
+            seen[field] = true;
+            (writing ? plan.stores : plan.loads)[field] = id;
+            continue;
+        }
         if (index.id == plan.index) continue;
         if (index.kind != K::Binary || index.binary != B::Add ||
             integer_bits(module, index.type) != 32) return {};
@@ -193,6 +244,7 @@ std::optional<Rows> column_map(const ManagedFunction& f, hir::Module& module,
         pitch = delta;
         last = std::max(last, row);
     }
+    if (plan.pitch) return Rows{*plan.pitch, plan.trips - 1};
     if (!pitch || !last) return {};
     return Rows{*pitch, last};
 }
@@ -451,6 +503,67 @@ struct MapGroup {
         return result;
     }
 
+    // A square tile is its own transpose. Use the cheaper direction
+    // on this target for both sides of the arithmetic graph.
+    bool tiles(bool fp, ValueId pitch, const auto& compute) {
+        detail::Transpose layout, other;
+        const bool first = layout.plan(target, 32, fp, lanes, lanes, true, {});
+        if (other.plan(target, 32, fp, lanes, lanes, false, {}) && (!first || other.issue < layout.issue))
+            layout = std::move(other);
+        else if (!first) return false;
+        const auto type = f.values[plan.index.value].type;
+        for (unsigned i = 1; i < lanes; ++i) {
+            const auto prior = copies[i - 1].at(plan.index.value);
+            copies[i].emplace(plan.index.value, b.binary(at, type, B::Add, prior, pitch));
+        }
+        setup += 5;
+        // Two shuffled temporaries can overlap the live input columns.
+        // Charge a spill and a reload for each excess vector.
+        const auto capacity = packed_output_registers(f, module, target, options, lanes * 32);
+        const auto held = static_cast<unsigned>(plan.loads.size()) + 2;
+        if (held > capacity) work += 2 * (held - capacity);
+        work += lanes; // Advance the row pointers.
+        for (bool store : {false, true}) {
+            const auto& ops = store ? plan.stores : plan.loads;
+            for (unsigned base = 0; base < ops.size(); base += lanes) {
+                std::vector<ValueId> data(lanes);
+                if (store) {
+                    for (unsigned i = 0; i < lanes; ++i) {
+                        const auto x = compute(f.values[ops[base + i].value].operands[1]);
+                        if (!x) return false;
+                        data[i] = *x;
+                    }
+                    data = columns(layout, std::move(data), fp);
+                }
+                work += layout.issue;
+                auto op = f.values[ops[base].value];
+                const auto addr = op.operands[0];
+                const auto align = op.memory_alignment ? op.memory_alignment : 4;
+                const auto cost = memory(lanes * 4, align, store, true);
+                if (!cost) return false;
+                work += lanes * cost;
+                scalar += lanes * memory(4, align, store, false);
+                if (!store) op.type = packed;
+                op.memory_alignment = align;
+                op.type_classes = 0;
+                op.access_offset.reset();
+                op.access_record.reset();
+                for (unsigned i = 0; i < lanes; ++i) {
+                    const auto address = copy(addr, i);
+                    if (!address) return false;
+                    op.operands[0] = b.cast(at, module.pointer_to(packed), CastOperation::Reinterpret, *address);
+                    if (store) op.operands[1] = data[i];
+                    data[i] = b.operation(at, op, effect);
+                }
+                if (!store) {
+                    data = columns(layout, std::move(data), fp);
+                    for (unsigned i = 0; i < lanes; ++i) vectors.emplace(ops[base + i].value, data[i]);
+                }
+            }
+        }
+        return profitable();
+    }
+
     bool emit(bool rows, const auto& compute) {
         // In-place maps read the entire group before writing any row.
         if (rows) {
@@ -500,8 +613,12 @@ struct MapGroup {
         }
         // The scalar gathers and their address graphs cost the same on
         // both sides. Charge lane offsets, splats and the extra exit test.
+        return reads.size() == plan.loads.size() && profitable();
+    }
+
+    bool profitable() const {
         const auto groups = plan.trips / lanes;
-        return reads.size() == plan.loads.size() && (work + 2) * std::uint64_t{groups} + setup + 2 <
+        return (work + 2) * std::uint64_t{groups} + setup + 2 <
             (scalar + 2) * std::uint64_t{groups} * lanes;
     }
 };
@@ -997,19 +1114,33 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
         g.copies[0].emplace(id.value, group);
     }
     const auto compute = [&](ValueId id) { return floating ? g.vector(id) : g.words(id); };
-    if (!g.emit(rows.has_value(), compute)) return false;
+    auto pitch = plan.pitch;
+    if (pitch) {
+        const auto& step = f.values[pitch->value];
+        if (step.kind == K::ConstantInteger) pitch = b.constant(pre, step.type, step.integer);
+        if (!g.tiles(floating, *pitch, compute)) return false;
+    } else if (!g.emit(rows.has_value(), compute)) return false;
     const auto& index = f.values[plan.index.value];
     const auto count = b.constant(pre, index.type, plan.trips - plan.trips % lanes);
     auto limit = plan.relative
         ? b.binary(pre, index.type, B::Add, *incoming_from(index, pre), count) : count;
     const auto& test = f.values[f.blocks[loop.header.value].terminator.value->value];
     if (rows) {
-        const auto max_pitch = (INT32_MAX - (plan.trips - 1)) / rows->last;
-        if (max_pitch < plan.trips) return false;
+        const unsigned min_pitch = plan.pitch ? static_cast<unsigned>(plan.loads.size()) : plan.trips;
+        const auto max_pitch = plan.pitch
+            ? (module.address_bits == 32 ? UINT32_MAX / 4 : INT32_MAX) / plan.trips
+            : (INT32_MAX - (plan.trips - 1)) / rows->last;
+        if (max_pitch < min_pitch) return false;
+        const auto& stride = f.values[rows->pitch.value];
+        if (pitch && stride.kind == K::ConstantInteger &&
+            (stride.integer < min_pitch || stride.integer > max_pitch)) return false;
+        // At the first unprocessed row the induction must agree with
+        // the scalar loop. An unsafe pitch runs zero vector groups.
+        if (pitch) limit = b.binary(pre, index.type, B::Multiply, *pitch, limit);
         const auto type = f.values[rows->pitch.value].type;
-        const auto low = b.constant(pre, type, plan.trips);
-        const auto range = b.constant(pre, type, max_pitch - plan.trips);
-        const auto delta = b.binary(pre, type, B::Subtract, rows->pitch, low);
+        const auto low = b.constant(pre, type, min_pitch);
+        const auto range = b.constant(pre, type, max_pitch - min_pitch);
+        const auto delta = b.binary(pre, type, B::Subtract, pitch.value_or(rows->pitch), low);
         const auto safe = b.binary(pre, test.type, B::UnsignedLessEqual, delta, range);
         const auto zero = b.constant(pre, index.type, 0);
         ManagedValue select;
@@ -1025,12 +1156,14 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
     for (auto id : plan.counters) {
         const auto group = g.copies[0].at(id.value);
         const auto type = f.values[id.value].type;
-        const auto step = b.constant(body, type, lanes);
+        auto step = b.constant(body, type, lanes);
+        if (pitch) step = b.binary(body, type, B::Multiply, *pitch, step);
         const auto next = b.binary(body, type, B::Add, group, step);
         trial.values[group.value].incoming[1].value = next;
         for (auto& edge : trial.values[id.value].incoming)
             if (edge.predecessor == pre) edge = {head, group};
     }
+    if (pitch) header.copies_priced = true;
     if (!rows && plan.trips % lanes == 0) header.terminator.value = b.constant(loop.header, test.type, 0);
     trial.blocks[head.value].copies_priced = true;
     b.branch(pre, {head}, f.blocks[pre.value].terminator.effect);
@@ -1058,7 +1191,7 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
             return true;
         if (integer >= 64 && vectorize_records(function, module, target, options, loop, uses, integer))
             return true;
-        const auto plan = map_loop(function, module, loop, uses);
+        auto plan = map_loop(function, module, loop, uses);
         if (!plan) continue;
         const auto stored = [&](ValueId id) {
             const auto data = function.values[id.value].operands[1];
@@ -1071,12 +1204,16 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
         const auto width = floating ? bits : integer;
         if (width < 64 || std::ranges::any_of(plan->stores, [&](auto id) { return stored(id) != element; }))
             continue;
-        const auto rows = column_map(function, module, target.target(), element, *plan, loop, uses);
+        if (plan->pitch && (plan->trips < 2 || plan->loads.size() < 2 ||
+            plan->loads.size() > packed_output_registers(function, module, target, options, width))) continue;
+        const auto rows = in_place_map(function, module, target.target(), element, *plan, loop, uses);
+        if (plan->pitch && !rows) continue;
         if (!rows && (!floating ||
             !independent(function, module, *plan, AccessAnalysis(function, module, target.target()))))
             continue;
         for (const auto lanes : {16U, 8U, 4U, 2U}) {
-            if (!rows && lanes > 4) continue;
+            if ((!rows || plan->pitch) && lanes > 4) continue;
+            if (plan->pitch && plan->loads.size() % lanes) continue;
             if (lanes == 2 && !options.tree_slp_vectorize) continue;
             if (lanes * 32 > width || plan->trips < lanes || (plan->relative && plan->trips % lanes)) continue;
             auto trial = function;
