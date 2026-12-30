@@ -3038,6 +3038,124 @@ bool merge_block_chains(ManagedFunction& function, ChainMerge merge,
     return true;
 }
 
+bool split_joined_tests(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                        const floating::Environment& environment, FunctionAnalysisManager& analyses) {
+    const auto boolean = module.builtin(BuiltinType::Bool);
+    const auto joins = [&](ValueId id) {
+        const auto& value = function.values[id.value];
+        return value.kind == ValueKind::Binary && value.type == boolean &&
+               (value.binary == BinaryOperation::BitAnd || value.binary == BinaryOperation::BitOr);
+    };
+    if (std::ranges::none_of(function.blocks, [&](const ManagedBlock& block) {
+            return block.terminator.kind == TerminatorKind::ConditionalBranch && block.terminator.value &&
+                   joins(*block.terminator.value);
+        })) return false;
+    const bool branches = !subtarget.select_cost({32, false, false});
+    const auto& uses = analyses.uses();
+    const auto& forest = analyses.loops();
+    const auto count = function.blocks.size();
+    std::vector<BlockId> origins; // Of the new blocks.
+    // How much of ID its loop does not change: nothing, one test, or all.
+    enum Fixed { None, Part, All };
+    const auto fixed = [&](const auto& self, const NaturalLoop& loop, ValueId id, unsigned depth) -> Fixed {
+        const auto& value = function.values[id.value];
+        const auto home = uses.definition_block(id);
+        if (value.kind == ValueKind::ConstantInteger || (home && !loop.blocks.contains(home->value))) return All;
+        if (!depth || value.kind != ValueKind::Binary || value.type != boolean) return None;
+        const auto left = self(self, loop, value.operands[0], depth - 1);
+        const auto right = self(self, loop, value.operands[1], depth - 1);
+        if (left == All && right == All) return All;
+        return joins(id) && (left != None || right != None) ? Part : None;
+    };
+    const auto test = [&](ValueId id) {
+        const auto& value = function.values[id.value];
+        return value.kind == ValueKind::Binary && is_comparison(value.binary);
+    };
+    // Whether a block that tests ID computes it, if nothing else reads it. A
+    // comparison from outside the loop comes along unless that would keep two
+    // registers instead of one.
+    const auto moves = [&](ValueId id, bool local) {
+        return uses.uses(id).size() == 1 && (test(id) || joins(id)) &&
+            (local || (test(id) && std::ranges::any_of(function.values[id.value].operands, [&](ValueId operand) {
+                return function.values[operand.value].kind == ValueKind::ConstantInteger;
+            })));
+    };
+    bool changed = false;
+    for (std::uint32_t index = 0; index < function.blocks.size(); ++index) {
+        for (;;) {
+            const auto& block = function.blocks[index];
+            const auto& end = block.terminator;
+            const auto local = [&](ValueId id) {
+                return std::ranges::find(function.blocks[index].values, id) != function.blocks[index].values.end();
+            };
+            if (end.kind != TerminatorKind::ConditionalBranch || !end.value || !joins(*end.value) ||
+                end.successors[0] == end.successors[1] || uses.uses(*end.value).size() != 1 || !local(*end.value)) break;
+            const auto joined = *end.value;
+            const auto operation = function.values[joined.value].binary;
+            auto first = function.values[joined.value].operands[0];
+            auto second = function.values[joined.value].operands[1];
+            const auto loop = forest.innermost_loop(index < count ? BlockId{index} : origins[index - count]);
+            const auto left = loop ? fixed(fixed, forest.loops()[*loop], first, 3U) : None;
+            const auto right = loop ? fixed(fixed, forest.loops()[*loop], second, 3U) : None;
+            if (!branches && (left == right && left != Part)) break;
+            // What is fixed comes first unless the other test usually decides,
+            // as one for equality does.
+            const auto decides = [&](ValueId id) {
+                return test(id) && function.values[id.value].binary ==
+                    (operation == BinaryOperation::BitAnd ? BinaryOperation::Equal : BinaryOperation::NotEqual);
+            };
+            if (left == All && right != All ? decides(second)
+                                            : right == All && left != All ? !decides(first) : left > right)
+                std::swap(first, second);
+            const bool here = local(second), follows = moves(second, here);
+            // The tests that only the second part reads, before what reads them.
+            std::vector<ValueId> tree;
+            const auto gather = [&](const auto& self, ValueId id) -> bool {
+                if (test(id) && traps_in_place(function.values[id.value], function, module, environment)) return false;
+                if (joins(id))
+                    for (const auto operand : function.values[id.value].operands)
+                        if (moves(operand, local(operand)) && !self(self, operand)) return false;
+                tree.push_back(id);
+                return true;
+            };
+            if ((here && !follows && function.values[second.value].kind != ValueKind::Phi) ||
+                (follows && !gather(gather, second))) break;
+            const unsigned side = operation == BinaryOperation::BitAnd ? 0U : 1U;
+            const auto open = end.successors[side], common = end.successors[1U - side];
+            const auto next = insert_edge_block(function, block.id, open);
+            origins.push_back(index < count ? BlockId{index} : origins[index - count]);
+            auto& follow = function.blocks[next.value];
+            follow.terminator.kind = TerminatorKind::ConditionalBranch;
+            follow.terminator.value = second;
+            follow.terminator.successors = side == 0U ? std::vector{open, common} : std::vector{common, open};
+            auto& lead = function.blocks[index];
+            lead.terminator.value = first;
+            std::erase(lead.values, joined);
+            const auto move = [&](ValueId id, ManagedBlock& to) {
+                std::erase(function.blocks[uses.definition_block(id)->value].values, id);
+                std::erase(function.blocks[index].values, id);
+                to.values.push_back(id);
+            };
+            for (const auto id : tree) move(id, follow);
+            if (!local(first) && moves(first, false)) move(first, lead);
+            // Both blocks reach the common end with the same values.
+            auto& join = function.blocks[common.value];
+            join.predecessors.push_back(next);
+            function.effects[join.effect.value].incoming.push_back({next, follow.terminator.effect});
+            for (const auto id : join.values) {
+                auto& phi = function.values[id.value];
+                if (phi.kind != ValueKind::Phi) continue;
+                auto incoming = *std::ranges::find(phi.incoming, lead.id, &PhiIncoming::predecessor);
+                incoming.predecessor = next;
+                phi.incoming.push_back(incoming);
+            }
+            changed = true;
+        }
+    }
+    if (changed) compact_managed_values(function);
+    return changed;
+}
+
 bool repeat_comparisons(ManagedFunction& function, const hir::Module& module, const TargetInfo& target,
                         const floating::Environment& environment, FunctionAnalysisManager& analyses) {
     const bool flags = !target.cost_model.equality_branch;

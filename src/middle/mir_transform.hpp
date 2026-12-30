@@ -104,6 +104,13 @@ enum class ChainMerge { All, Tests, Returns, KeepLatches };
 [[nodiscard]] bool repeat_comparisons(ManagedFunction& function, const hir::Module& module,
                                       const TargetInfo& target, const floating::Environment& environment,
                                       FunctionAnalysisManager& analyses);
+// Gives the parts of `if (a & b)` and `if (a | b)` branches of their own where
+// a loop does not change one of them: a processor predicts that branch, and
+// what it decides needs no other test. A target that selects by branches gains
+// from every such test.
+[[nodiscard]] bool split_joined_tests(ManagedFunction& function, const hir::Module& module,
+                                      const Subtarget& subtarget, const floating::Environment& environment,
+                                      FunctionAnalysisManager& analyses);
 // Joins the members, predecessors of a block, in a block of their own that
 // branches to it. Values that differ between them meet in its phis.
 BlockId join_predecessors(ManagedFunction& function, BlockId header, std::span<const BlockId> members);

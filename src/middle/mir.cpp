@@ -44283,6 +44283,17 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(PassId::BranchFolding,
             [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 const auto& cpu = function.processor(subtarget);
+                if (!split_joined_tests(function, hir_module, cpu, options.floating_environment, analyses))
+                    return PassResult::unchanged();
+                // Work for the second test alone can follow it.
+                if (options.tree_sink && sink_code(function, hir_module, cpu.target(), options.floating_environment,
+                                                   group_effects) && options.tree_dce)
+                    eliminate_dead_values(function, hir_module, options.floating_environment);
+                return PassResult::changed_cfg();
+            });
+        pipeline.add(PassId::BranchFolding,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
                 const bool repeated = repeat_comparisons(function, hir_module, cpu.target(),
                                                          options.floating_environment, analyses);
                 if (repeated) {
