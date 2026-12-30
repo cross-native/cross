@@ -21452,7 +21452,7 @@ bool fold_idle_branches(ManagedFunction& function, const hir::Module& module,
                 })) continue;
             if (!function.debug_bindings.empty())
                 for (const auto& blocks : passed)
-                    for (const auto id : blocks) join_debug_bindings(function, id, to[0], false);
+                    for (const auto id : blocks) forward_debug_bindings(function, id, to[0], true);
             keep_successor(function, block, ends[1] == to[0]);
             again = changed = true;
         }
@@ -30449,6 +30449,7 @@ bool rebase_fixed_columns(ManagedFunction& function, const hir::Module& module, 
         auto& before = function.blocks[loop.preheader->value].values;
         const auto append = [&](ManagedValue value) {
             value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            value.moved_expression = true;
             before.push_back(value.id);
             function.values.push_back(std::move(value));
             return before.back();
@@ -31780,6 +31781,7 @@ bool reduce_affine_address_inductions(
 
         auto& header = function.blocks[loop.header.value].values;
         const auto emit = [&](ManagedValue value, BlockId block, std::optional<ValueId> before = {}) {
+            value.moved_expression = block == loop.preheader;
             const auto result = append(std::move(value));
             auto& values = function.blocks[block.value].values;
             values.insert(before ? std::ranges::find(values, *before) : values.end(), result);
@@ -38064,6 +38066,7 @@ bool bias_loop_bases(ManagedFunction& function, const ManagedModule& managed, co
                     value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
                     value.location = like.location;
                     value.inline_site = like.inline_site;
+                    value.moved_expression = true;
                     function.blocks[loop.preheader->value].values.push_back(value.id);
                     function.values.push_back(std::move(value));
                     return function.values.back().id;

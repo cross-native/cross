@@ -561,11 +561,10 @@ void remap_debug_values(ManagedFunction& function,
 void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to);
 // Move the bindings of a single-predecessor successor along with its code.
 void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, BlockId next);
-// An edge into TO no longer runs through FROM. What FROM binds holds at the
-// start of TO if every path came from there (KNOWN), else has no value.
-void join_debug_bindings(ManagedFunction& function, BlockId from, BlockId to, bool known);
-// A bypassed block may still have source assignments.
-void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to);
+// A bypassed block may still have source assignments. Their values hold in TO
+// if every path into it ran FROM; PARTIAL says that one before TO's own
+// predecessors did not.
+void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to, bool partial = false);
 // An in-place rewrite can preserve all executable uses without preserving
 // the entire source value. Keep its assignment as an end of availability.
 void discard_debug_values(ManagedFunction& function,

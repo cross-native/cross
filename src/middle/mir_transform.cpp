@@ -2620,6 +2620,7 @@ bool sink_header_values(ManagedFunction& function, const hir::Module& module,
                         if (!copy) {
                             auto low = function.values[id.value];
                             copy = low.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                            low.moved_expression = true;
                             function.values.push_back(std::move(low));
                             auto& into = function.blocks[successor.value].values;
                             into.insert(std::ranges::find_if(into, [&](ValueId other) {
@@ -2646,6 +2647,7 @@ bool sink_header_values(ManagedFunction& function, const hir::Module& module,
                 return function.values[other.value].kind != ValueKind::Phi;
             }), id);
             moved[id.value] = *next;
+            function.values[id.value].moved_expression = true;
             changed = true;
         }
     }

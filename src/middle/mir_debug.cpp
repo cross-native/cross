@@ -428,7 +428,7 @@ static bool repeats_binding(const ManagedFunction& f, const DebugBinding& bindin
     return false;
 }
 
-void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to) {
+void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to, bool partial) {
     auto& bindings = function.debug_bindings;
     const auto moves = [&](const DebugBinding& binding) { return binding.block == from; };
     if (std::ranges::none_of(bindings, moves)) return;
@@ -436,7 +436,7 @@ void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to)
     // with an earlier expression) precede those at its destination.
     const auto end = std::stable_partition(bindings.begin(), bindings.end(), moves);
     auto kept = end;
-    const bool join = function.blocks[to.value].predecessors.size() != 1;
+    const bool join = partial || function.blocks[to.value].predecessors.size() != 1;
     if (join) {
         const std::span<const DebugBinding> others(end, bindings.end());
         kept = std::remove_if(bindings.begin(), end, [&](const DebugBinding& binding) {
@@ -465,24 +465,6 @@ void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, 
         if (binding.after.empty() && !head.values.empty())
             binding.after.push_back(head.values.back());
     }
-}
-
-void join_debug_bindings(ManagedFunction& function, BlockId from, BlockId to, bool known) {
-    std::vector<DebugBinding> moved;
-    const auto& values = function.blocks[to.value].values;
-    const auto first = std::ranges::find_if(values, [&](ValueId id) {
-        return function.values[id.value].kind != ValueKind::Phi;
-    });
-    for (const auto& binding : function.debug_bindings) {
-        if (binding.block != from) continue;
-        moved.push_back({binding.variable, {}, to, {}, {}});
-        for (auto next = first; next != values.end() && moved.back().before.size() < anchor_count; ++next)
-            moved.back().before.push_back(*next);
-        if (!known) continue;
-        moved.back().value = binding.value;
-        moved.back().constant = binding.constant;
-    }
-    function.debug_bindings.insert(function.debug_bindings.begin(), moved.begin(), moved.end());
 }
 
 void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to) {
