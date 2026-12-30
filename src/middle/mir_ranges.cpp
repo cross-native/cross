@@ -2455,7 +2455,7 @@ public:
             const DominatorTree dominators(function_);
             EntryRanges ranges(function_, module_, dominators);
             if (fold_decided_branches(dominators, ranges)) changed = true;
-            if (threads == 32 || !reducible_control_flow(function_, dominators)) break;
+            if (threads == 32) break;
             const LoopForest loops(function_, dominators);
             const UseLists uses(function_);
             costs.frequency.clear();
@@ -3272,7 +3272,7 @@ private:
         return changed;
     }
 
-    bool affordable(const ThreadPath& path, const UseLists& uses, Costs& costs, bool exit) const {
+    bool affordable(const ThreadPath& path, const UseLists& uses, Costs& costs, bool exit, bool reducible) const {
         const auto kept = kept_values(path, uses, costs.options.floating_environment);
         std::vector<ValueId> copied;
         for (const auto block : path.blocks) {
@@ -3289,6 +3289,12 @@ private:
         // Across a loop exit even an empty copy adds an incoming edge. The
         // exit can then need its phi moves or a jump on two separate arms.
         if (size && exit) return false;
+        const bool passes = std::ranges::any_of(kept.values, [&](std::uint32_t id) {
+            return function_.values[id].kind == ValueKind::Phi;
+        });
+        // The block frequencies know nothing of a loop with several entries.
+        // A phi read beyond the path can cost moves on every way round it.
+        if (!reducible) return copied.empty() && !kept.merged && !passes;
         if (copied.empty() && kept.merged == 0) return true;
         if (size) return false;
 
@@ -3304,7 +3310,7 @@ private:
                                       const DominatorTree& dominators,
                                       const LoopForest& loops,
                                       const UseLists& uses, Costs& costs,
-                                      EntryRanges& ranges) const {
+                                      EntryRanges& ranges, bool reducible) const {
         const auto first = function_.blocks[source.value].terminator.successors[successor];
         RangeContext* context = nullptr;
         std::vector<std::pair<ValueId, ValueId>> choices;
@@ -3317,9 +3323,11 @@ private:
         auto current = first;
         for (unsigned steps = 0; steps < 8; ++steps) {
             const auto& block = function_.blocks[current.value];
-            if (current == function_.entry || current == source ||
-                visited(current) || labeled(current) ||
-                dominators.dominates(current, previous) || !duplicable(block)) {
+            // The facts at the source would tell of the last visit to a
+            // block that dominates it, not of the one on the path.
+            if (current == function_.entry || visited(current) || labeled(current) ||
+                dominators.dominates(current, previous) || dominators.dominates(current, source) ||
+                !duplicable(block)) {
                 break;
             }
             bool entered = true;
@@ -3374,7 +3382,7 @@ private:
                 !header(loops, *next) && !enters_loop(loops, source, *next)) {
                 path.target = *next;
                 const bool exit = loops.innermost_loop(source) != loops.innermost_loop(*next);
-                if (affordable(path, uses, costs, exit)) best = path;
+                if (affordable(path, uses, costs, exit, reducible)) best = path;
             }
             previous = current;
             current = *next;
@@ -3382,9 +3390,32 @@ private:
         return best;
     }
 
+    // Whether the target leads back to a block of the path without passing the
+    // block that dominates the first of them, as only a loop with several
+    // entries allows. A block of the path may read what an earlier one
+    // computed, which the threaded edge skips.
+    bool reenters(const ThreadPath& path, const DominatorTree& dominators) const {
+        const auto gate = dominators.immediate_dominator(path.blocks.front());
+        if (!gate) return true;
+        std::vector<bool> seen(function_.blocks.size());
+        seen[gate->value] = true;
+        std::vector<BlockId> pending{path.target};
+        while (!pending.empty()) {
+            const auto at = pending.back();
+            pending.pop_back();
+            if (seen[at.value]) continue;
+            seen[at.value] = true;
+            if (std::ranges::find(path.blocks, at) != path.blocks.end()) return true;
+            const auto& next = function_.blocks[at.value].terminator.successors;
+            pending.insert(pending.end(), next.begin(), next.end());
+        }
+        return false;
+    }
+
     std::optional<ThreadPath> find(const DominatorTree& dominators,
                                    const LoopForest& loops,
                                    const UseLists& uses, Costs& costs, EntryRanges& ranges) const {
+        const bool reducible = reducible_control_flow(function_, dominators);
         for (std::size_t index = 0; index < function_.blocks.size(); ++index) {
             const BlockId source{static_cast<std::uint32_t>(index)};
             const auto& terminator = function_.blocks[index].terminator;
@@ -3403,7 +3434,8 @@ private:
                     continue;
                 }
                 if (auto path =
-                        explore(source, successor, dominators, loops, uses, costs, ranges)) {
+                        explore(source, successor, dominators, loops, uses, costs, ranges, reducible);
+                    path && (reducible || !reenters(*path, dominators))) {
                     return path;
                 }
             }

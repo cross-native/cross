@@ -19496,9 +19496,14 @@ if(BUILD_TESTING)
         ARGS $<TARGET_FILE:cross_cc>)
     foreach(level O2 Os)
         add_native_matrix_runtime(reread_choices reread-choices middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
+        add_native_matrix_runtime(goto_threads goto-threads middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
     endforeach()
     cross_target_tests(cross_reread_choices "${CMAKE_SOURCE_DIR}/test/middle/reread_choices.py"
         ARCHS x86_64 aarch64 arm
+        LABELS check.codegen middle feature.optimization feature.branch
+        ARGS $<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_goto_threads "${CMAKE_SOURCE_DIR}/test/middle/goto_threads.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen middle feature.optimization feature.branch
         ARGS $<TARGET_FILE:cross_cc>)
     foreach(level O2 Os)
