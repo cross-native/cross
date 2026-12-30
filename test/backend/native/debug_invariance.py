@@ -234,6 +234,9 @@ def main():
     if args.arch == "mips":
         variants.append(("middle/wide_shifts.x", [*MIPS32R2, "-fno-eval-calls"]))
         variants.append(("target/mips/abicalls_runtime.x", [*MIPS32R2, "-mabicalls"]))
+        variants.append(("target/mips/abicalls_runtime.x",
+                         ["-target", "mips-unknown-elf", "-march=vr4300", "-mabi=o32",
+                          "-mabicalls", "-mno-shared"]))
         variants.append(("target/mips/atomic_doubleword.x", flags))
         variants.append(("target/mips/narrow_results.x", [*flags, "-fno-eval-calls"]))
         variants.append(("target/mips/successor_load_gap.x", [*flags, "-fno-eval-calls"]))

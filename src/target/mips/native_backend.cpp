@@ -29338,13 +29338,7 @@ bool word_interface(const SignatureLayout& normal, const SignatureLayout& candid
 // A call back to a function still being allocated has no summary.
 // Narrow its clobber contract at the definition so callers need not
 // save a whole floating bank across a recursive component.
-void choose_pic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
-                           const Subtarget& cpu, const CompilerOptions& options) {
-    if (!options.private_abi || !options.ipa_ra || !options.register_allocation ||
-        module.address_bits != 32 || pic_model(cpu, options) != PicModel::Pic ||
-        (options.optimize_for != OptimizationGoal::Size && options.optimize_for != OptimizationGoal::MinimumSize))
-        return;
-
+std::vector<bool> pic_back_edges(const mir::ManagedModule& managed) {
     const auto count = managed.functions.size();
     native::DirectCalls graph(count);
     for (std::size_t i = 0; i < count; ++i) graph.define(managed.functions[i].source.value, i);
@@ -29360,18 +29354,60 @@ void choose_pic_interfaces(const mir::ManagedModule& managed, hir::Module& modul
             if (j != graph.indices.end() && !order.precedes(j->second, i)) back_edge[j->second] = true;
         }
     }
+    return back_edge;
+}
+
+bool forwards_void_callback(const mir::ManagedFunction& body, const hir::Module& module) {
+    bool found = false;
+    for (const auto& block : body.blocks) {
+        for (auto id : block.values) {
+            const auto& value = body.values[id.value];
+            if (value.kind != mir::ValueKind::Call) continue;
+            if (found || value.callee || value.must_tail || !is_void(module, value.type) ||
+                !forwards_call_result(body, block, id, true)) return false;
+            const auto signature = hir::call_signature(module, std::nullopt, value.call_signature);
+            if (!signature || signature->abi != module.function(body.source).abi) return false;
+            found = true;
+        }
+    }
+    return found;
+}
+
+void choose_pic_interfaces(const mir::ManagedModule& managed, hir::Module& module,
+                           const Subtarget& cpu, const CompilerOptions& options) {
+    if (!options.private_abi || !options.ipa_ra || !options.register_allocation ||
+        module.address_bits != 32) return;
+    const auto pic = pic_model(cpu, options);
+    const auto bits = cpu.integer_register_bits();
+    const bool speed = options.optimize_for == OptimizationGoal::Speed &&
+                       pic != PicModel::None && bits == 64;
+    const bool size = pic == PicModel::Pic &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
+    if (!speed && !size) return;
+
+    const auto back_edge = size ? pic_back_edges(managed) : std::vector<bool>{};
     const auto aliases = mir::alias_targets(module);
-    for (std::size_t i = 0; i < count; ++i) {
-        if (!back_edge[i] && !cpu.has_feature(Feature::Mips3)) continue;
-        auto& e = module.function(managed.functions[i].source);
+    for (std::size_t i = 0; i < managed.functions.size(); ++i) {
+        const auto& body = managed.functions[i];
+        const bool recursive = size && back_edge[i];
+        if (!recursive && !cpu.has_feature(Feature::Mips3)) continue;
+        auto& e = module.function(body.source);
         if (!mir::private_direct_entry(e, aliases) || e.target_override || e.naked || hir::manual_interface(e))
             continue;
+        // With abicalls the planner cannot pass a partial preservation
+        // contract through a wrapper. Keep only the width the callback
+        // keeps when the arguments use the same registers. Leave result
+        // carriers alone, since changing their extension can require new
+        // live ranges at the call sites.
+        if (speed && !forwards_void_callback(body, module)) continue;
         const auto* abi = abi_model(e.abi);
         const auto* candidate = managed_abi_model(module, e, cpu, options);
         if (!abi || !candidate || abi == candidate) continue;
+        if (speed && preserved_integer_bits(*abi, bits) >= preserved_integer_bits(*candidate, bits))
+            continue;
         const auto normal = base_interface(module, e, cpu, *abi);
         if (!normal) continue;
-        const bool saves_bank = back_edge[i] && std::ranges::any_of(candidate->call_clobbers, [&](const auto& name) {
+        const bool saves_bank = recursive && std::ranges::any_of(candidate->call_clobbers, [&](const auto& name) {
             return fpr_id(name) && abi_clobbers(*candidate, name, true) && !abi_clobbers(*abi, name, true);
         });
         const auto wide = base_interface(module, e, cpu, *candidate);

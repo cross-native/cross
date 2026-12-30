@@ -173,6 +173,16 @@ reject(o32-pic "${assembly}" "\\.option pic0" "\tjal\t" "%hi\\(exported\\)")
 
 check_reuse(o32)
 
+# The caller can keep the high half of its value across the callback
+# without making the wrapper save every callee-saved GPR at full width.
+run_cc(callback -S -O2 -target mips-unknown-elf -march=vr4300 -mabi=o32
+       -mabicalls -mno-shared -fcheck-machine-writes "${SOURCE}" -o "${OUTPUT}/callback.s")
+file(READ "${OUTPUT}/callback.s" assembly)
+string(REGEX MATCH "${static}invoke" wrapper "${assembly}")
+body("${wrapper}" callback)
+expect(o32-wrapper "${callback}" "\tjalr\t")
+reject(o32-wrapper "${callback}" "\t(sd|ld)\t")
+
 variant(o32-no-shared "-EL -32 -march=r3000" -target mipsel-unknown-elf -march=r3000 -mabicalls
         -mno-shared)
 expect(o32-no-shared "${assembly}"

@@ -86,6 +86,19 @@ global volatile u32 pic_loop_cell = 19u32;
     return callee(pic_loop_cell + x);
 }
 
+// The private wrapper and its callback can both keep only the low
+// words of saved registers. The caller keeps a full value across them.
+[[noinline]] static void invoke(void (*fn)(u32 *), u32 *x) {
+    if (*x != 0u32) fn(x);
+}
+
+static void double_value(u32 *x) { *x += *x; }
+
+[[noinline]] global u64 add_result(u64 base, void (*fn)(u32 *), u32 x) {
+    invoke(fn, &x);
+    return base + (u64)x;
+}
+
 [[noinline]] global u32 pic_call_twice(u32 x) {
     const u32 first = scramble_gp(x);
     return first + scramble_gp(x + 1u32);
@@ -154,6 +167,7 @@ global u32 runtime_check(u32 round) {
     if (pic_loop(round + 1u32) != 38u32 * (round + 1u32)) ok = 0u32;
     if (pic_tls_pair(round) != 54u32) ok = 0u32;
     if (pic_indirect(square, round) != (19u32 + round) * (19u32 + round)) ok = 0u32;
+    if (add_result(wide, double_value, round) != wide + (u64)round * 2u64) ok = 0u32;
     if (pic_call_twice(round) != 2u32 * round + 1u32) ok = 0u32;
     return ok;
 }
