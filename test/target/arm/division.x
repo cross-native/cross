@@ -5,6 +5,15 @@
     return a / b != q || a % b != r;
 }
 
+// Independent uses let the two helpers share the quotient.
+[[noinline, runtime_only]] global u64 quotient(u64 a, u64 b) {
+    return a / b;
+}
+
+[[noinline, runtime_only]] global u64 remainder(u64 a, u64 b) {
+    return a % b;
+}
+
 [[noinline]] global i32 check_signed(i64 a, i64 b, i64 q, i64 r) {
     return a / b != q || a % b != r;
 }
@@ -73,5 +82,10 @@ global i32 test_main() {
     if (word_pair(0xffffffffu32, 1) != 0xffffffffu32 ||
         word_pair(0xffffffffu32, 0x80000000u32) != 0x7ffffffeu32 ||
         word_pair(311, 3) != (103 ^ 2) || word_pair(2, 3) != 2) return 13;
+    if (quotient(15, 3) != 5 || remainder(15, 3) || remainder(16, 3) != 1) return 14;
+    if (quotient(7, 7) != 1 || remainder(7, 7) || remainder(7, 8) != 7) return 15;
+    if (quotient(0xffffffffu32, 1) != 0xffffffffu32 ||
+        remainder(0xffffffffu32, 0x100000000u64) != 0xffffffffu32 ||
+        remainder(last, 0x100000000u64) != 0xffffffffu32) return 16;
     return 0;
 }

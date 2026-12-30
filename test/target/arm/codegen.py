@@ -156,7 +156,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             # At size the unsigned operations can share private routines.
             assert ("\tclz " in body_of("check_signed")) == (target != "arm")
             inverse = level == "-O2" and target != "arm"
-            assert ("\tumull " in body_of("check_pair")) == inverse
+            assert ("\tumull " in body_of("check_word")) == inverse
             assert ("\tumull " in body_of("divide_each")) == inverse
             if inverse:
                 assert body_of("word_pair").count("\tclz ") == 2

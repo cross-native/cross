@@ -1518,8 +1518,9 @@ private:
     // down by less than four units. After three, 0 < B^2/(2d) - x < 5.
     ValueId reciprocal(ValueId d, bool exact = true) {
         using Op = BinaryOperation;
-        auto x = binary(Op::Subtract, half_, constant(half_, UInt128{0x69696969}),
-                        multiply_high(d, constant(half_, UInt128{0xf0f0f0f0})));
+        const auto intercept = constant(half_, UInt128{0x69696969});
+        const auto slope = constant(half_, UInt128{0xf0f0f0f0});
+        auto x = binary(Op::Subtract, half_, intercept, multiply_high(d, slope));
         for (unsigned i = 0; i < 3; ++i) {
             const auto factor = unary(UnaryOperation::BitNot, half_, multiply_high(x, d));
             x = shifted(Op::ShiftLeft, multiply_high(x, factor), 1);
@@ -1529,8 +1530,8 @@ private:
         // before scaling, so the estimate is high by less than one.
         const auto low = unary(UnaryOperation::BitNot, half_, binary(Op::Multiply, half_, x, d));
         const auto high = unary(UnaryOperation::BitNot, half_, multiply_high(x, d));
-        const auto residual = binary(Op::BitOr, half_, shifted(Op::ShiftLeft, high, 28),
-                                     shifted(Op::ShiftRightLogical, low, 4));
+        const auto upper = shifted(Op::ShiftLeft, high, 28);
+        const auto residual = binary(Op::BitOr, half_, upper, shifted(Op::ShiftRightLogical, low, 4));
         const auto rounded = binary(Op::Add, half_, residual, constant(half_, UInt128{8}));
         const auto extra = shifted(Op::ShiftRightLogical, multiply_high(x, rounded), 26);
         const auto v = binary(Op::Add, half_, shifted(Op::ShiftLeft, x, 1), extra);
@@ -1540,8 +1541,8 @@ private:
         if (!exact) return binary(Op::Subtract, half_, v, constant(half_, UInt128{1}));
         // v == 0 encodes 2B, possible only at the lower endpoint.
         const auto wrap = compare(Op::Equal, v, zero());
-        const auto over = compare(Op::UnsignedGreaterEqual, multiply_high(v, d),
-                                  unary(UnaryOperation::Negate, half_, d));
+        const auto check = multiply_high(v, d);
+        const auto over = compare(Op::UnsignedGreaterEqual, check, unary(UnaryOperation::Negate, half_, d));
         return binary(Op::Subtract, half_, v, flag(binary(Op::BitOr, bool_, wrap, over)));
     }
 
@@ -1663,7 +1664,8 @@ private:
         division_branch(compare(Op::UnsignedGreater, b.high,
                                 shifted(Op::ShiftRightLogical, a.high, 1)), {one, more});
         division_enter(one);
-        finish({constant(half_, UInt128{1}), zero()}, difference(a, b));
+        const Pair unit{constant(half_, UInt128{1}), zero()};
+        finish(unit, difference(a, b));
         division_enter(more);
         const auto empty = division_block();
         const auto nonzero = division_block();
@@ -1673,6 +1675,19 @@ private:
         finish(constant_pair(mask_to(bit_not(UInt128{}), 2 * half_bits_)), a);
 
         division_enter(nonzero);
+        // For a general divisor the quotient can be cheap enough
+        // that even preparing the inverse dominates. Since a >= b,
+        // a one-word dividend also proves the divisor fits. A known
+        // word divisor retains its loop-invariant inverse instead.
+        if (!is_constant(b.high, UInt128{})) {
+            const auto single = division_block();
+            const auto pair = division_block();
+            division_branch(compare(Op::Equal, a.high, zero()), {single, pair});
+            division_enter(single);
+            const auto [quotient, rest] = divide_word(a.low, b.low);
+            finish(quotient, rest);
+            division_enter(pair);
+        }
         const auto narrow = compare(Op::Equal, b.high, zero());
         const auto s = half_clz(select(narrow, b.low, b.high));
         const auto bottom = binary(Op::ShiftLeft, half_, b.low, s);
@@ -1694,8 +1709,8 @@ private:
         // Normalize the dividend to three words, then take the two
         // starting at the same position as the leading divisor word.
         const auto low = binary(Op::ShiftLeft, half_, a.low, s);
-        const auto mid = binary(Op::BitOr, half_, binary(Op::ShiftLeft, half_, rest, s),
-                                shift_carry(a.low, s));
+        const auto shifted_rest = binary(Op::ShiftLeft, half_, rest, s);
+        const auto mid = binary(Op::BitOr, half_, shifted_rest, shift_carry(a.low, s));
         const auto high = shift_carry(a.high, s);
         const auto digit = reciprocal_digit(choose(narrow, {low, mid}, {mid, high}), d, v);
         const auto single = division_block();
@@ -2151,7 +2166,8 @@ private:
             const auto integral = compare(BinaryOperation::UnsignedGreaterEqual, exponent,
                                           constant(half_, UInt128{1023 + 52}));
             const auto negative = compare(BinaryOperation::NotEqual, sign, zero());
-            return choose(conversion_sign(value, 64, negative, integral), negated(magnitude), magnitude);
+            const auto sign_bit = conversion_sign(value, 64, negative, integral);
+            return choose(sign_bit, negated(magnitude), magnitude);
         }
         const Pair mask{sign, sign};
         return difference(bitwise(BinaryOperation::BitXor, magnitude, mask), mask);

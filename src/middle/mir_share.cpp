@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <unordered_set>
@@ -248,6 +249,39 @@ struct Divmod {
     }
 };
 
+// A shared unsigned remainder normally calls the quotient and
+// multiplies back. Let a dividend below the divisor skip both.
+void short_remainder(ManagedFunction& body, hir::Module& hir) {
+    body.blocks.resize(3);
+    body.effects.resize(3);
+    auto& head = body.blocks.front();
+    auto& less = body.blocks[1];
+    auto& more = body.blocks[2];
+    for (const auto i : {1U, 2U}) {
+        auto& next = body.blocks[i];
+        next.id = {i};
+        next.location = body.location;
+        next.predecessors.push_back(head.id);
+        auto& effect = body.effects[i];
+        next.effect = effect.id = {i};
+        effect.location = body.location;
+        effect.kind = EffectKind::Phi;
+        effect.incoming.push_back({head.id, head.effect});
+    }
+    more.values.assign(head.values.begin() + std::ssize(body.parameters), head.values.end());
+    more.terminator = std::move(head.terminator);
+    head.values.resize(body.parameters.size());
+    Divmod builder{body, hir, head.values, body.location};
+    ManagedValue cmp;
+    cmp.kind = ValueKind::Binary;
+    cmp.binary = Binary::UnsignedLess;
+    cmp.type = *hir.builtin(BuiltinType::Bool);
+    cmp.operands = body.parameters;
+    head.terminator = {TerminatorKind::ConditionalBranch, body.location, builder.append(std::move(cmp)),
+                       {less.id, more.id}, head.effect};
+    less.terminator = {TerminatorKind::Return, body.location, body.parameters[0], {}, less.effect};
+}
+
 hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
                              const GroupSections* group, const Subtarget* processor, bool remainder_slot,
@@ -367,6 +401,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         block.terminator.location = original.location;
         block.terminator.value = result;
         block.terminator.effect = entry.id;
+        if (quotient && !sign) short_remainder(body, hir);
         if (site.other || quotient) chain_effects(body);
     }
     hir.functions.push_back(std::move(entity));
