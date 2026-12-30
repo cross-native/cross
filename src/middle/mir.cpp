@@ -31230,7 +31230,7 @@ bool reduce_affine_address_inductions(
             options.optimize_for != OptimizationGoal::Speed ||
             !options.combine_addresses || !options.machine_combine ||
             (!costs.indexed_address && !costs.indexed_displacement) ||
-            hir_module.address_bits != 64 || !single_exit ||
+            hir_module.address_bits != 64 ||
             function.blocks[loop.preheader.value].terminator.kind != TerminatorKind::Branch)
             return false;
         const auto& condition = function.values[test->value];
@@ -31284,40 +31284,57 @@ bool reduce_affine_address_inductions(
         };
         std::vector<ValueId> terms{id};
         std::vector<ValueId> inputs;
+        std::vector<ValueId> exact;
         // All operations on a path to an extension must retain the
         // counter's signed type. Even one unsigned intermediate can wrap.
-        for (std::size_t i = 0; i < terms.size(); ++i) {
-            const auto term = terms[i];
+        // Other readers of the counter take its low half. Keeping a derived
+        // value as well would duplicate its arithmetic.
+        const auto gather = [&](auto&& self, ValueId term) -> bool {
             for (const auto& use : users.uses(term)) {
                 if ((term == back.value && use.user == id) || use.user == test) continue;
                 if (!loop.blocks.contains(use.block.value)) {
-                    // Only the controlling phi gets a narrow exit view.
-                    // Keeping a derived value would duplicate its arithmetic.
                     if (term != id) return false;
                     continue;
                 }
-                if (!use.user || use.kind != UseKind::Operand) return false;
-                const auto& user = function.values[use.user->value];
-                if (user.kind == ValueKind::Binary && user.type == phi.type &&
-                    (user.binary == BinaryOperation::Add ||
-                     (use.index == 0 && (user.binary == BinaryOperation::Subtract ||
-                                         user.binary == BinaryOperation::ShiftLeft)) ||
-                     user.binary == BinaryOperation::Multiply)) {
-                    const auto input = user.operands[1 - use.index];
-                    if (!invariant(loop, input) || function.values[input.value].type != phi.type)
-                        return false;
-                    if (terms.size() >= 32) return false;
-                    terms.push_back(user.id);
-                    inputs.push_back(input);
-                    continue;
+                const auto viewed = views.size();
+                const auto derived = inputs.size();
+                if (use.user && use.kind == UseKind::Operand && [&] {
+                        const auto& user = function.values[use.user->value];
+                        if (user.kind != ValueKind::Binary || user.type != phi.type ||
+                            (user.binary != BinaryOperation::Add &&
+                             (use.index != 0 || (user.binary != BinaryOperation::Subtract &&
+                                                 user.binary != BinaryOperation::ShiftLeft)) &&
+                             user.binary != BinaryOperation::Multiply)) return collect(user, {});
+                        const auto input = user.operands[1 - use.index];
+                        if (!invariant(loop, input) || function.values[input.value].type != phi.type ||
+                            terms.size() >= 32) return false;
+                        terms.push_back(user.id);
+                        inputs.push_back(input);
+                        return self(self, user.id);
+                    }()) continue;
+                if (term != id || use.user == back.value) return false;
+                views.resize(viewed);
+                inputs.resize(derived);
+                terms.resize(derived + 1);
+                if (use.user && use.kind == UseKind::Operand) {
+                    const auto& user = function.values[use.user->value];
+                    if (user.kind == ValueKind::Cast && user.type == wide && user.cast == CastOperation::SignExtend)
+                        exact.push_back(user.id);
                 }
-                if (!collect(user, {})) return false;
             }
-        }
-        if (views.empty()) return false;
+            return true;
+        };
+        if (!gather(gather, id) || (views.empty() && exact.empty())) return false;
+        // Where no address scales by the size of the elements, a pointer that
+        // steps by it is worth more than the counter.
+        if (exact.empty() && std::ranges::none_of(views, [&](const View& view) {
+                return (costs.indexed_displacement && costs.indexed_displacement(view.bytes, 0)) ||
+                    (costs.indexed_address &&
+                     costs.indexed_address(subtarget, view.bytes, static_cast<unsigned>(view.bytes)) == 0);
+            })) return false;
         const auto step = index_induction(loop, id);
         const auto end = integer_constant(limit);
-        const bool fixed = step && step->step == 1 && integer_constant(*start) == 0 &&
+        const bool fixed = single_exit && step && step->step == 1 && integer_constant(*start) == 0 &&
             end && *end > 0 && condition.binary != BinaryOperation::SignedGreater;
         // A guaranteed first pass witnesses each new base. Keep the other
         // phi's exit value as start + count, including on the last test.
@@ -31381,19 +31398,31 @@ bool reduce_affine_address_inductions(
             if (!invariant(loop, base) ||
                 !dominators.dominates(*users.definition_block(view.address), back.predecessor)) rebase = false;
         }
-        if (extensions.size() < 2) return false;
-        const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
-        if (bases.size() < 2 && calls.empty()) return false;
-
-        // Score distinct extensions once. The wide update and comparison
-        // replace the narrow pair. Charge additional registers only for
-        // invariants that are still needed at their original width.
+        // Score distinct extensions once. The wide update replaces the
+        // narrow one. Charge additional registers only for invariants that
+        // are still needed at their original width.
         unsigned paid = 0;
+        for (const auto cast : exact) {
+            // An address or a sum may take the extension along.
+            unsigned price = 0;
+            for (const auto& use : users.uses(cast)) {
+                if (!use.user || !loop.blocks.contains(use.block.value)) continue;
+                const auto& user = function.values[use.user->value];
+                const auto element = user.kind == ValueKind::IndexedAddress || user.kind == ValueKind::IndexedLoad
+                    ? hir_module.type(function.values[user.operands[0].value].type).pointee : std::nullopt;
+                const auto bytes = element ? storage_size(hir_module, *element, target)
+                                           : std::uint64_t{user.kind == ValueKind::Binary && user.binary == BinaryOperation::Add};
+                price = std::max(price, subtarget.integer_operation_instructions(
+                    CostedIntegerOperation::SignExtend, {32, true, {}, true, bytes}).value_or(0));
+            }
+            paid += price;
+        }
         for (const auto& [source, price] : extensions) paid += price;
+        const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
+        if (!paid && (extensions.size() < 2 || (bases.size() < 2 && calls.empty()))) return false;
         std::unordered_set<std::uint32_t> setup;
         for (const auto input : inputs)
             if (!integer_constant(input)) setup.insert(input.value);
-        if (!integer_constant(limit)) setup.insert(limit.value);
         const auto passes = fixed ? static_cast<std::uint64_t>(*end) : 4U;
         unsigned extra = 0;
         for (const auto input : setup) {
@@ -31401,6 +31430,15 @@ bool reduce_affine_address_inductions(
                     return !use.user || (use.user != test &&
                         std::ranges::find(terms, *use.user) == terms.end());
                 })) ++extra;
+        }
+        // A second copy costs nothing while the loop has registers left.
+        if (extra != 0) {
+            const RegisterBudget budget(function, hir_module, subtarget, options);
+            if (budget.modeled()) {
+                const auto [peak, across] = loop_pressure(function, budget, block_liveness(function), loop.blocks);
+                if (peak[0] + extra <= budget.capacity()[0] &&
+                    (calls.empty() || across[0] + extra <= budget.capacity(calls)[0])) extra = 0;
+            }
         }
         // Keep the narrow test when addressing absorbs its extension.
         // Rebasing eliminates the second update and each distinct bias
@@ -31412,7 +31450,7 @@ bool reduce_affine_address_inductions(
         const auto shared_gain = passes * (extensions.size() - extensions.contains(id.value));
         if (rebase && (shared_cost >= shared_gain || (lag && (!biased || !extensions.contains(id.value)))))
             rebase = false;
-        const bool widen = paid >= 2 && (passes * paid > wide_cost || (rebase && lag));
+        const bool widen = paid && (passes * paid > wide_cost || (rebase && lag));
         if (!rebase && (!widen || other)) return false;
         // The wide phi replaces one word phi. With rebasing each biased
         // stream needs a start, but the partner's update goes away.
@@ -31443,14 +31481,18 @@ bool reduce_affine_address_inductions(
             counter.type = wide;
             const auto first = extend(*start);
             const auto stride = extend(update.operands[1]);
-            const auto bound = extend(limit);
             const auto index = emit(std::move(counter), loop.header, id);
+            // The test reads the low half. A constant costs nothing at full
+            // width, where the flags of the update can decide the test.
+            if (integer_constant(limit)) {
+                const auto bound = extend(limit);
+                function.values[test->value].operands = {index, bound};
+            }
             auto increment = update;
             increment.type = wide;
             increment.operands = {index, stride};
             const auto next = emit(std::move(increment), *definition_blocks[back.value.value], back.value);
             function.values[index.value].incoming = {{loop.preheader, first}, {back.predecessor, next}};
-            function.values[test->value].operands = {index, bound};
             lifted.emplace(id.value, index);
             lifted.emplace(back.value.value, next);
         } else {
@@ -31532,6 +31574,7 @@ bool reduce_affine_address_inductions(
             }
         }
         if (widen) {
+            for (const auto cast : exact) replace_value_uses(function, cast, lifted.at(id.value));
             auto low = make_cast(function, hir_module, phi.type, CastOperation::Truncate, lifted.at(id.value));
             low.location = phi.location;
             const auto first = *std::ranges::find_if(header, [&](ValueId v) {
@@ -33200,6 +33243,10 @@ bool reduce_affine_address_inductions(
     if (widened_indices && options.tree_fre) {
         eliminate_fully_redundant_expressions(function, hir_module, subtarget, options, byte_pointers);
     }
+    // A narrow counter that nothing reads any more would keep its header
+    // values in the body, where they stop the loop's rotation.
+    if (widened_indices && options.tree_dce)
+        eliminate_dead_values(function, hir_module, options.floating_environment);
     return changed;
 }
 
@@ -43272,7 +43319,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             PassId::LoopRotation,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
                 const auto& cpu = function.processor(subtarget);
-                bool changed = false;
+                bool changed = false, sunk = false;
                 if (options.tree_loop_rotate) {
                     // Every accepted copy serves a surviving exit read. Rebuild
                     // loop information after each change, within the original
@@ -43287,6 +43334,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         return profitable_loop_rotation(function, module, hir_module, cpu, options,
                                                         loop, guard, live_outs, carried_copies);
                     };
+                    sunk = sink_header_values(function, hir_module, options.floating_environment);
                     changed |= rotate_guarded_loops(function, hir_module, size_goal,
                                                     options.floating_environment, false, price);
                     if (changed) simplify_rotated_loop(function, hir_module, cpu, options, size_goal);
@@ -43304,7 +43352,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         changed = true;
                     }
                 }
-                if (!changed) return PassResult::unchanged();
+                if (!changed) return sunk ? PassResult::changed_values() : PassResult::unchanged();
                 // The first pass through a loop now has blocks of its own, whose
                 // values and loads the code around it may know, and a load that
                 // every pass makes can leave the loop.

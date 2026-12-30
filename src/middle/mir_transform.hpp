@@ -185,6 +185,12 @@ using RotationPrice = std::function<bool(const NaturalLoop&, std::span<const Val
                                         bool load_scheduling = false,
                                         const RotationPrice& price = {});
 
+// Values that a loop's header computes for the body alone would keep the
+// loop from rotating. They move to the body, or to the exit if only the code
+// after the loop reads them. Returns whether a value moved.
+[[nodiscard]] bool sink_header_values(ManagedFunction& function, const hir::Module& module,
+                                      const floating::Environment& environment);
+
 // Run after interprocedural cleanup, which can make load PRE profitable.
 [[nodiscard]] bool schedule_loop_test_loads(ManagedModule& module,
                                             hir::Module& hir_module,

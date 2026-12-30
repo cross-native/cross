@@ -2580,6 +2580,77 @@ BlockId join_predecessors(ManagedFunction& function, BlockId header, std::span<c
     return id;
 }
 
+bool sink_header_values(ManagedFunction& function, const hir::Module& module,
+                        const floating::Environment& environment) {
+    const DominatorTree dominators(function);
+    const LoopForest loops(function, dominators);
+    if (loops.loops().empty()) return false;
+    const UseLists uses(function);
+    std::vector<std::optional<BlockId>> moved(function.values.size());
+    bool changed = false;
+    for (const auto& loop : loops.loops()) {
+        const auto header = loop.header;
+        const auto& branch = function.blocks[header.value].terminator;
+        if (branch.kind != TerminatorKind::ConditionalBranch || branch.successors[0] == branch.successors[1] ||
+            loop.blocks.contains(branch.successors[0].value) == loop.blocks.contains(branch.successors[1].value)) continue;
+        const auto values = function.blocks[header.value].values;
+        for (auto at = values.rbegin(); at != values.rend(); ++at) {
+            const auto id = *at;
+            const auto& value = function.values[id.value];
+            // Arithmetic stays: its flags may decide the test, and its operands
+            // would live longer. The step of a pointer stays with the access
+            // that can take it.
+            if ((value.kind != ValueKind::IndexedAddress && value.kind != ValueKind::Cast) || value.rare->patch_sink ||
+                uses.uses(id).empty() || traps_in_place(value, function, module, environment) ||
+                std::ranges::any_of(uses.uses(id), [&](const ValueUse& use) {
+                    return use.user && function.values[use.user->value].kind == ValueKind::Phi &&
+                        std::ranges::find(values, *use.user) != values.end();
+                })) continue;
+            // The low half of a wide counter costs nothing: the readers on
+            // either side take their own.
+            if (value.kind == ValueKind::Cast && value.cast == CastOperation::Truncate) {
+                for (const auto successor : std::vector(branch.successors)) {
+                    if (function.blocks[successor.value].predecessors.size() != 1 || successor == header) continue;
+                    std::optional<ValueId> copy;
+                    for (const auto& use : uses.uses(id)) {
+                        const auto block = use.user && moved[use.user->value] ? *moved[use.user->value] : use.block;
+                        if (!dominators.dominates(successor, block) ||
+                            (use.kind == UseKind::PhiIncoming && block == successor)) continue;
+                        if (!copy) {
+                            auto low = function.values[id.value];
+                            copy = low.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                            function.values.push_back(std::move(low));
+                            auto& into = function.blocks[successor.value].values;
+                            into.insert(std::ranges::find_if(into, [&](ValueId other) {
+                                return function.values[other.value].kind != ValueKind::Phi;
+                            }), *copy);
+                        }
+                        rewrite_recorded_use(function, use, id, *copy);
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            const auto next = std::ranges::find_if(branch.successors, [&](BlockId successor) {
+                return function.blocks[successor.value].predecessors.size() == 1 && successor != header &&
+                    std::ranges::all_of(uses.uses(id), [&](const ValueUse& use) {
+                        const auto block = use.user && moved[use.user->value] ? *moved[use.user->value] : use.block;
+                        return dominators.dominates(successor, block) && !(use.kind == UseKind::PhiIncoming && block == successor);
+                    });
+            });
+            if (next == branch.successors.end()) continue;
+            std::erase(function.blocks[header.value].values, id);
+            auto& into = function.blocks[next->value].values;
+            into.insert(std::ranges::find_if(into, [&](ValueId other) {
+                return function.values[other.value].kind != ValueKind::Phi;
+            }), id);
+            moved[id.value] = *next;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 bool rotate_guarded_loops(ManagedFunction& function,
                           const hir::Module& hir_module, bool size_goal,
                           const floating::Environment& environment,
