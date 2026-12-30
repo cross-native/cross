@@ -1487,28 +1487,60 @@ bool sink_steps(machine::Function& function, const MachineInstructionPredicate& 
                 const MachineInstructionPredicate& is_step) {
     const auto live = virtual_liveness(function, is_phi);
     const auto virt = [](machine::Register r) { return r.kind == machine::RegisterKind::Virtual; };
-    const auto reads = [](const machine::Instruction& i, machine::Register r) {
-        return std::ranges::find(i.uses, r) != i.uses.end() ||
-               std::ranges::find(i.live_across_call, r) != i.live_across_call.end();
-    };
     bool changed = false;
     for (auto& block : function.blocks) {
         const auto& out = live.blocks[live.index(block.id)].out;
         auto& code = block.instructions;
-        for (auto step = code.size(); step-- > 0;) {
-            const auto& i = code[step];
+        const auto end = code.size();
+        std::vector<std::size_t> steps;
+        std::unordered_map<std::uint32_t, std::vector<std::size_t>> readers;
+        for (auto n = end; n-- > 0;) {
+            const auto& i = code[n];
             if (i.uses.size() != 1 || i.defs.size() != 1 || !virt(i.uses[0]) || !virt(i.defs[0]) ||
                 out.contains(i.uses[0].id) || !is_step(i)) continue;
-            const auto before = i.uses[0], after = i.defs[0];
-            auto last = code.size();
-            while (--last > step && !reads(code[last], before)) {}
-            if (last == step || machine::is_terminator(code[last].kind) ||
-                std::ranges::any_of(std::span(code).subspan(step + 1, last - step),
-                                    [&](const auto& op) { return reads(op, after); })) continue;
-            const auto at = [&](std::size_t n) { return code.begin() + static_cast<std::ptrdiff_t>(n); };
-            std::rotate(at(step), at(step + 1), at(last + 1));
-            changed = true;
+            steps.push_back(n);
+            readers.try_emplace(i.uses[0].id);
+            readers.try_emplace(i.defs[0].id);
         }
+        if (steps.empty()) continue;
+        for (std::size_t n = 0; n < end; ++n)
+            for (const auto* regs : {&code[n].uses, &code[n].live_across_call})
+                for (const auto r : *regs) if (virt(r))
+                    if (const auto found = readers.find(r.id); found != readers.end()) found->second.push_back(n);
+        // The order of the instructions as a ring that begins at `end`. A
+        // moved step takes a place between its new neighbors.
+        std::vector<std::size_t> next(end + 1), previous(end + 1);
+        std::vector<double> place(end + 1);
+        for (std::size_t n = 0; n <= end; ++n) {
+            next[n] = n == end ? 0 : n + 1;
+            previous[n] = n == 0 ? end : n - 1;
+            place[n] = static_cast<double>(n);
+        }
+        bool moved = false;
+        for (const auto step : steps) {
+            auto last = step;
+            for (const auto n : readers[code[step].uses[0].id]) if (place[n] > place[last]) last = n;
+            if (last == step || machine::is_terminator(code[last].kind) ||
+                std::ranges::any_of(readers[code[step].defs[0].id], [&](std::size_t n) {
+                    return place[n] > place[step] && place[n] <= place[last];
+                })) continue;
+            const auto follower = next[last];
+            const auto between = (place[last] + place[follower]) / 2;
+            if (between <= place[last] || between >= place[follower]) continue;
+            next[previous[step]] = next[step];
+            previous[next[step]] = previous[step];
+            next[last] = previous[follower] = step;
+            previous[step] = last;
+            next[step] = follower;
+            place[step] = between;
+            moved = true;
+        }
+        if (!moved) continue;
+        std::vector<machine::Instruction> sorted;
+        sorted.reserve(end);
+        for (auto n = next[end]; n != end; n = next[n]) sorted.push_back(std::move(code[n]));
+        code = std::move(sorted);
+        changed = true;
     }
     return changed;
 }
