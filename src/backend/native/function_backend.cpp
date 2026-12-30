@@ -13,6 +13,7 @@
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "backend/native/symbols.hpp"
+#include "backend/native/variable_locations.hpp"
 #include "common/options.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_profile.hpp"
@@ -868,6 +869,16 @@ void FunctionBackend::assign_copy_registers(machine::Function& f, const Register
                     i.defs.push_back(hard_register(r, 32));
                 }
                 std::ranges::sort(i.defs, {}, &machine::Register::id);
+                // These scratch registers and advancing cursors were not
+                // writes when we settled locations. A dead register can
+                // still describe a variable beyond this copy.
+                if (!f.debug_states.empty()) {
+                    for (const auto reg : i.defs)
+                        end_register_locations(f, block.id, n, reg.id, &live);
+                    for (auto k : {0U, 1U})
+                        if (update & (1U << k))
+                            end_register_locations(f, block.id, n, i.uses[k].id, &live);
+                }
             }
             for (auto r : i.defs) out.erase(r.id);
             for (auto r : i.uses) out.insert(r.id);

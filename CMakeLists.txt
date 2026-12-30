@@ -17596,6 +17596,13 @@ if(BUILD_TESTING)
         set_tests_properties(cross_debug_invariance_${arch} PROPERTIES
             LABELS "check.compile;arch.${arch};backend.native;feature.debug;feature.optimization;opt.O1;opt.O2;opt.O3;opt.Os")
     endforeach()
+    foreach(arch arm powerpc)
+        add_test(NAME cross_debug_info_word_copy_${arch}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_word_copy.py"
+                    $<TARGET_FILE:cross_cc> ${arch} "${CMAKE_CURRENT_BINARY_DIR}/debug-info-word-copy-${arch}")
+        set_tests_properties(cross_debug_info_word_copy_${arch} PROPERTIES SKIP_RETURN_CODE 77
+            LABELS "check.compile;arch.${arch};backend.native;feature.debug;opt.O1")
+    endforeach()
     foreach(arch x86_64 aarch64 mips)
         add_test(NAME cross_debug_info_copies_${arch}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_copies.py"
