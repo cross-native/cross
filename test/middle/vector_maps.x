@@ -52,6 +52,41 @@ static u8 left[128], right[128], output[128];
     for (u32 i = 0; i < (n & 7u32); ++i) d[i] = (u8)(a[i] ^ 61);
 }
 
+[[noinline]] global u8 *expand_cursor(u8 *d, const u8 *a, i32 last) {
+    for (; last >= 0; --last, ++a, d += 2) {
+        d[0] = (u8)(*a ^ 61);
+        d[1] = 255;
+    }
+    return d;
+}
+
+[[noinline]] global void take_channel(u8 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i, a += 3) d[i] = a[1];
+}
+
+static i32 check_cursors() {
+    u8 buf[420], channel[110];
+    volatile u8 expected[420];
+    for (i32 n = -2; n <= 100; ++n) {
+        i32 count = n > 0 ? n : 0;
+        for (i32 start = 0; start <= 210; start += 70) {
+            for (i32 j = 0; j < 420; ++j) expected[j] = buf[j] = (u8)(j*31 + n);
+            // The two streams can meet after several complete vectors.
+            for (i32 j = 0; j < count; ++j) {
+                expected[2*j] = (u8)(expected[start+j] ^ 61);
+                expected[2*j+1] = 255;
+            }
+            if (expand_cursor(buf, buf+start, n-1) != buf+2*count) return 110;
+            for (i32 j = 0; j < 420; ++j) if (buf[j] != expected[j]) return 111;
+        }
+        channel[count] = 99;
+        take_channel(channel, buf, (uptr)count);
+        if (channel[count] != 99) return 112;
+        for (i32 j = 0; j < count; ++j) if (channel[j] != buf[3*j+1]) return 113;
+    }
+    return 0;
+}
+
 [[noinline]] global void short_countdown(u8 *d, const u8 *a, u32 n) {
     u32 left = 4u32 + (n & 3u32);
     while (left != 0) {
@@ -1351,6 +1386,8 @@ static i32 check_tiles() {
 }
 
 global i32 test_main() {
+    i32 cursors = check_cursors();
+    if (cursors) return cursors;
     i32 columns_status = check_columns();
     if (columns_status) return columns_status;
     i32 tiles_result = check_tiles();

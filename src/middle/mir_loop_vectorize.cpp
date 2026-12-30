@@ -199,7 +199,7 @@ struct Map {
     unsigned inputs_per_lane{1};
     std::optional<std::uint64_t> trips{};
     std::uint64_t lower{}, upper{UINT64_MAX};
-    bool pointer_end{}, countdown{}, fp{};
+    bool pointer_end{}, countdown{}, through_zero{}, fp{};
     std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
     std::vector<Fold> folds{};
     std::vector<Induction> inductions{};
@@ -525,8 +525,13 @@ struct Map {
             else if (test != B::NotEqual) return false;
             std::swap(index, bound);
         }
-        if (!sentinel && ((test != B::SignedLess && test != B::UnsignedLess && test != B::NotEqual) ||
+        // A descending signed counter can include zero. In that case
+        // there is one more iteration than its nonnegative initial value.
+        through_zero = !sentinel && test == B::SignedGreaterEqual && constant(bound) &&
+                       !get(bound).integer && get(index).kind == K::Phi;
+        if (!sentinel && ((!through_zero && test != B::SignedLess && test != B::UnsignedLess && test != B::NotEqual) ||
             !counts(index) || !invariant(bound))) return false;
+        if (through_zero && (search() || !integer_bits(m, get(index).type))) return false;
         if (get(index).kind != K::Phi) {
             lead = get(get(index).operands[1]).integer;
             index = get(index).operands[0];
@@ -561,7 +566,12 @@ struct Map {
             const auto a = update.operands[0], b = update.operands[1];
             if (pointer) {
                 if (type.address_space || !type.pointee || update.kind != K::IndexedAddress ||
-                    a != id || !constant(b) || get(b).integer != 1) return false;
+                    a != id || !constant(b) || !get(b).integer || get(b).integer > 4) return false;
+                if (get(b).integer != 1) {
+                    if (id == index || search() || store_arm) return false;
+                    inductions.push_back({id, *start, true, b});
+                    continue;
+                }
             } else {
                 if (!width || width > m.address_bits || update.kind != K::Binary ||
                     (a != id && b != id)) return false;
@@ -575,7 +585,7 @@ struct Map {
                 }
                 if (!constant(step)) return false;
                 const auto delta = get(step).integer;
-                if (id == index && !sentinel && !lead && test == B::NotEqual && constant(bound) &&
+                if (id == index && !sentinel && !lead && (test == B::NotEqual || through_zero) && constant(bound) &&
                     get(bound).integer == 0 && a == id &&
                     ((update.binary == B::Subtract && delta == 1) ||
                      (update.binary == B::Add && delta == mask(width)))) {
@@ -591,6 +601,7 @@ struct Map {
                 pointer_end = pointer;
             }
         }
+        if (through_zero && !countdown) return false;
         if (sentinel) {
             if (!pointer_end && (!index_bits || !constant(initial) || get(initial).integer)) return false;
             if (!pointer_end) upper = mask(index_bits - hir::is_signed_integer(m, get(index).type));
@@ -599,8 +610,16 @@ struct Map {
             if (lead || test == B::SignedLess || m.type(get(bound).type).kind != hir::Type::Kind::Pointer)
                 return false;
         } else if (countdown) {
-            std::tie(lower, upper) = count_range(initial);
-            if (constant(initial)) trips = get(initial).integer;
+            if (through_zero) {
+                upper = mask(index_bits - 1) + 1;
+                if (constant(initial)) {
+                    if (get(initial).integer >= upper) return false;
+                    trips = lower = upper = get(initial).integer + 1;
+                }
+            } else {
+                std::tie(lower, upper) = count_range(initial);
+                if (constant(initial)) trips = get(initial).integer;
+            }
         } else if (!constant(initial)) {
             // A signed, nonwrapping tile [start, start + length)
             // has a fixed count even when the first index varies.
@@ -733,7 +752,13 @@ struct Map {
         auto count = get(v.operands[1]).integer;
         if (v.binary == B::ShiftLeft && count <= 2) count = 1U << count;
         else if (v.binary != B::Multiply) return false;
-        if (count < 2 || count > 4 || column >= count) return false;
+        return record(id, base, bytes, count, column);
+    }
+
+    // A cursor advancing by a whole record and a scaled subscript
+    // name the same set of fields. Share the range and tail checks.
+    bool record(ValueId id, ValueId base, unsigned bytes, std::uint64_t count, std::uint64_t column) {
+        if (count < 2 || count > 4 || column >= count || bytes * 8 != bits) return false;
         const bool output = get(id).kind == K::PointerStore;
         const auto alignment = get(id).memory_alignment ? get(id).memory_alignment : bytes;
         auto group = std::ranges::find_if(streams, [&](const Stream& s) {
@@ -929,6 +954,7 @@ struct Map {
             if (!pointer->pointer || (sub && !constant(*sub))) return false;
             base = pointer->start;
             if (sub) first = get(*sub).integer;
+            if (pointer->stride) return record(id, base, bytes, get(*pointer->stride).integer, first);
         } else {
             if (!sub || !invariant(base)) return false;
             const auto original = *sub;
@@ -3322,7 +3348,13 @@ struct Emit {
             require(b.binary(pre, truth, B::BitAnd, valid, enough));
         } else if (!map.trips && map.countdown) {
             trips = convert(pre, map.initial, word);
-            if (map.lower < plan.minimum) {
+            if (map.through_zero) {
+                // A negative initial value skips the loop. Check it in
+                // the signed domain before using the unsigned count.
+                const auto threshold = b.constant(pre, map.get(map.initial).type, plan.minimum - 1);
+                require(b.binary(entry, truth, B::SignedGreaterEqual, map.initial, threshold));
+                trips = b.binary(pre, word, B::Add, trips, b.constant(pre, word, 1));
+            } else if (map.lower < plan.minimum) {
                 const auto threshold = b.constant(pre, word, plan.minimum);
                 require(b.binary(pre, truth, B::UnsignedGreaterEqual, trips, threshold));
             }
@@ -4656,7 +4688,15 @@ struct Emit {
     }
 
     ValueId induction(const Induction& iv, BlockId at, ValueId position) {
-        if (iv.pointer) return indexed(at, iv.start, position);
+        if (iv.pointer) {
+            // The scalar remainder resumes in elements, while position
+            // counts complete records.
+            if (iv.stride) {
+                const auto step = b.constant(at, word, map.get(*iv.stride).integer);
+                position = b.binary(at, word, B::Multiply, position, step);
+            }
+            return indexed(at, iv.start, position);
+        }
         const auto type = map.get(iv.phi).type;
         const auto start = convert(pre, iv.start, word);
         const auto op = iv.phi == map.index && map.countdown ? B::Subtract : B::Add;
