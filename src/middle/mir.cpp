@@ -23469,6 +23469,21 @@ bool if_convert_one_diamond(ManagedFunction& function,
     };
     const auto arm_cost = [&](const ManagedBlock& arm) {
         unsigned result{};
+        // Forwarded loads leave their addresses behind. An arm of which the
+        // join reads nothing does nothing.
+        const auto computed = [&](ValueId id) {
+            for (; function.values[id.value].kind == ValueKind::Cast; id = function.values[id.value].operands.front())
+                if (if_conversion_cost(function.values[id.value], hir_module, options)) break;
+            return std::ranges::find(arm.values, id) != arm.values.end();
+        };
+        if (!(arm.terminator.value && computed(*arm.terminator.value)) &&
+            std::ranges::none_of(arm.terminator.successors, [&](BlockId join) {
+                return std::ranges::any_of(function.blocks[join.value].values, [&](ValueId id) {
+                    return std::ranges::any_of(function.values[id.value].incoming, [&](const PhiIncoming& edge) {
+                        return edge.predecessor == arm.id && computed(edge.value);
+                    });
+                });
+            })) return result;
         for (const auto id : arm.values) {
             const auto& value = function.values[id.value];
             if (hoisted_constants && value.kind == ValueKind::ConstantInteger) continue;
