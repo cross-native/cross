@@ -2108,7 +2108,12 @@ cpu "pipeline-c1-nano" { architecture = "aarch64"; inherits = "cost-cortex-a55";
 cpu "pipeline-c1-premium" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
 cpu "pipeline-c1-ultra" { architecture = "aarch64"; inherits = "cost-cortex-a78"; issue_width = 10; }
 cpu "pipeline-cortex-a320" { architecture = "aarch64"; inherits = "cost-cortex-a55"; issue_width = 1; }
-cpu "pipeline-cortex-a510" { architecture = "aarch64"; inherits = "cost-integer-a53"; issue_width = 3; }
+# The architecture levels share this generic pipeline. Model an indirect
+# target predictor for them and the application cores inheriting them.
+cpu "pipeline-cortex-a510" {
+    architecture = "aarch64"; inherits = "cost-integer-a53"; issue_width = 3;
+    per_site_indirect_prediction = true;
+}
 cpu "pipeline-cortex-a53" { architecture = "aarch64"; inherits = "cost-cortex-a53"; issue_width = 2; }
 cpu "pipeline-cortex-a55" { architecture = "aarch64"; inherits = "cost-cortex-a55"; issue_width = 2; }
 cpu "pipeline-cortex-a57" {
@@ -2382,7 +2387,8 @@ cpu "ext-cortex-a53" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a53" {
     architecture = "aarch64";
     in_order = true;
-    per_site_indirect_prediction = true;
+    # Estimate recovery with the branch penalty of LLVM's A53 model.
+    indirect_miss_cost = 9;
     inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-cortex-a53", "cost-integer-a53",
                 "cost-cross-a53"];
 }
@@ -2434,7 +2440,8 @@ cpu "c1-nano" {
 cpu "ext-cortex-a57" { architecture = "aarch64"; features = ["crc"]; }
 cpu "cortex-a57" {
     architecture = "aarch64";
-    per_site_indirect_prediction = true;
+    # Estimate recovery with the branch penalty of LLVM's A57 model.
+    indirect_miss_cost = 14;
     inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-cortex-a57",
                 "cost-cross-a57"];
     # Arm UAN0015, table 4-5.

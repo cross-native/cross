@@ -124,6 +124,11 @@ cpu "shared" {
     inherits = "cortex-a57";
     per_site_indirect_prediction = false;
 }
+cpu "cheap-miss" {
+    architecture = "aarch64";
+    inherits = "cortex-a57";
+    indirect_miss_cost = 2;
+}
 cpu "slow-test" {
     architecture = "aarch64";
     inherits = "generic";
@@ -207,6 +212,15 @@ check_jumps(big interpret 4 -mtune=cortex-a57)
 check_jumps(little interpret 4 -mtune=cortex-a53)
 check_jumps(small_budget interpret 1 -fthread-jumps-limit=3)
 check_jumps(expensive interpret 1 -mtune=slow-load)
+check_jumps(cheap_miss interpret 1 -mtune=cheap-miss)
+check_jumps(inherited scatter 5 -mtune=cortex-a72)
+
+# Cross-jumping must keep the individual paths into the computed jump.
+check_jumps(scatter scatter 5 -mtune=cortex-a57)
+check_jumps(scatter_little scatter 5 -mtune=cortex-a53)
+check_jumps(scatter_shared scatter 1 -mtune=shared)
+check_jumps(scatter_size scatter 1 -Os)
+check_jumps(scatter_disabled scatter 1 -fno-thread-jumps)
 
 # Compete for a small register set. The shared table load should
 # remain independent of the stack on the returning paths.

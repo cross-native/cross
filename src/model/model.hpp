@@ -368,6 +368,7 @@ struct CpuEntry {
     std::optional<unsigned> issue_width;
     std::optional<bool> in_order;
     std::optional<bool> per_site_indirect_prediction;
+    std::optional<unsigned> indirect_miss_cost;
     // Bytes, a power of two.
     std::optional<unsigned> function_alignment;
     HazardStages hazard_stages;
@@ -413,6 +414,7 @@ struct ResolvedCpu {
     unsigned issue_width{1};
     bool in_order{};
     bool per_site_indirect_prediction{};
+    std::optional<unsigned> indirect_miss_cost;
     // Unset: the target's choice.
     std::optional<unsigned> function_alignment;
     // By InstructionCostId; instructions no entry describes keep the

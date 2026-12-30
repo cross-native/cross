@@ -140,6 +140,11 @@ struct SkippedCode {
 // and branch relaxation. Leave addressable and partitioned layouts alone.
 [[nodiscard]] bool compact_fallthroughs(machine::Function& function);
 
+// In issue units, zero when the tuning CPU or optimization goal
+// does not benefit from distinct computed jump sites.
+[[nodiscard]] unsigned dispatch_budget(
+    const machine::Function& function, const Subtarget& subtarget, const CompilerOptions& options);
+
 // The final jump may be the terminator itself or a selected instruction
 // immediately before the logical terminator. Prefix costs are in half
 // operations. An absent price forbids duplication.
@@ -215,6 +220,9 @@ struct CrossjumpPolicy {
     MachineBlockPredicate is_addressable;
     // Whether a block may share its tail, by default every one.
     MachineBlockPredicate shares;
+    // Keep the individual entries into a shared computed jump until
+    // dispatch_copies can see the final instructions.
+    unsigned dispatch_budget{};
     // Slot offsets and the instructions implementing edge copies are final.
     bool final_storage{};
     std::function<unsigned(const machine::Instruction&)> instruction_cost;

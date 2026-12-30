@@ -612,7 +612,7 @@ private:
     // Blocks that end alike share one tail, and with it the instructions
     // that tear the frame down, where that saves more than a jump. A speed
     // goal shares only what rarely runs.
-    static void share_tails(machine::Function& function, bool speed, bool size) {
+    static void share_tails(machine::Function& function, bool speed, bool size, unsigned dispatch_budget) {
         auto framed = machine::framed_blocks(function);
         // An early epilogue stays on the original block. Splitting off
         // its tail would run that suffix after the frame is gone.
@@ -637,6 +637,7 @@ private:
             return;
         }
         policy.shares = [&](machine::BlockId id) { return id.value >= framed.size() || framed[id.value]; };
+        policy.dispatch_budget = dispatch_budget;
         if (speed) native::share_rare_tails(policy, function);
         (void)native::crossjump_allocated_tails(function, policy);
     }
@@ -723,7 +724,8 @@ private:
             const bool size = options.optimize_for == OptimizationGoal::Size ||
                               options.optimize_for == OptimizationGoal::MinimumSize;
             if (options.crossjumping && options.register_allocation && !entity.naked)
-                share_tails(function, options.optimize_for == OptimizationGoal::Speed, size);
+                share_tails(function, options.optimize_for == OptimizationGoal::Speed, size,
+                            native::dispatch_budget(function, subtarget, options));
             if (size && options.reorder_blocks && !entity.naked)
                 (void)native::compact_fallthroughs(function);
             // -freorder-blocks-and-partition: B reaches the other part, so a

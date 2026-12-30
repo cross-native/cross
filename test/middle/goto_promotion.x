@@ -392,6 +392,23 @@ stop:
     return last.value * 100u32 + last.tag;
 }
 
+// An infrequent loop can still use each computed jump many times.
+// The value load distinguishes the handlers. The store and both loads
+// of the dispatch itself would otherwise be a common tail.
+[[noinline, runtime_only]]
+global u32 scatter(const u8 *p, const u32 *data, u32 *dest, u32 n) {
+    static const label actions[5] = {scatter::stop, scatter::a, scatter::b, scatter::c, scatter::d};
+    if ($::expect(n == 0u32, 1)) return 0u32;
+    if ($::expect(n == 1u32, 1)) return 0u32;
+    goto actions[*p++];
+a:  *dest++ = data[0] * n + 7u32; goto actions[*p++];
+b:  *dest++ = data[1] * n + 7u32; goto actions[*p++];
+c:  *dest++ = data[2] * n + 7u32; goto actions[*p++];
+d:  *dest++ = data[3] * n + 7u32; goto actions[*p++];
+stop:
+    return n;
+}
+
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -438,6 +455,10 @@ global u32 test_entry() {
     u8 changes[7] = {3, 2, 1, 9, 2, 3, 0};
     if (last_cell(changes + 2) != 1506u32 || last_cell(changes + 5) != 704u32) return 24u32;
     if (stacked(order, 1) != 190u32) return 25u32;
+    u8 indices[5] = {4, 1, 3, 2, 0};
+    u32 result[4];
+    if (scatter(indices, words, result, 3u32) != 3u32 || result[0] != 19u32 ||
+        result[1] != 31u32 || result[2] != 25u32 || result[3] != 22u32) return 26u32;
     return 0u32;
 }
 

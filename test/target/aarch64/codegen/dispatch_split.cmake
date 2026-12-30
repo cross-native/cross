@@ -98,3 +98,31 @@ foreach(mode enabled limited)
     list(JOIN options " " FLAGS)
     include("${CMAKE_CURRENT_LIST_DIR}/runtime.cmake")
 endforeach()
+
+# Each copy of this shared fetch costs two loads and BR. The function
+# budget of 1024 words allows at most 341 copies plus the original site.
+set(labels "stream::stop")
+set(handlers "")
+foreach(i RANGE 1 383)
+    string(APPEND labels ", stream::op${i}")
+    string(APPEND handlers "op${i}: a += ${i}u32; goto next;\n")
+endforeach()
+file(WRITE "${directory}/stream.x" "
+[[noinline, runtime_only]]
+global u32 stream(const u16 *pc, u32 a) {
+    static const label table[] = { ${labels} };
+next:
+    goto table[*pc++];
+stop:
+    return a;
+${handlers}
+}
+")
+execute_process(COMMAND "${CC}" -target aarch64-none-elf -O2 -fcheck-machine-writes
+    -S "${directory}/stream.x" -o "${directory}/stream.s" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${directory}/stream.s" assembly)
+string(REGEX MATCHALL "\tbr x" jumps "${assembly}")
+list(LENGTH jumps count)
+if(count GREATER 342 OR count LESS 128)
+    message(FATAL_ERROR "Unexpected number of budgeted dispatch sites: ${count}")
+endif()

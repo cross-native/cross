@@ -182,6 +182,9 @@ public:
     [[nodiscard]] bool per_site_indirect_prediction() const {
         return per_site_indirect_prediction_;
     }
+    [[nodiscard]] std::optional<unsigned> indirect_miss_cost() const {
+        return indirect_miss_cost_;
+    }
     // The -mtune CPU's function alignment in bytes, if it sets one.
     [[nodiscard]] std::optional<unsigned> function_alignment() const {
         return function_alignment_;
@@ -220,6 +223,7 @@ private:
     unsigned issue_width_{1};
     bool in_order_{};
     bool per_site_indirect_prediction_{};
+    std::optional<unsigned> indirect_miss_cost_;
     std::optional<unsigned> function_alignment_;
 };
 

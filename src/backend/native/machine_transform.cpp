@@ -1119,6 +1119,18 @@ bool crossjump_allocated_tails(machine::Function& function,
         if (kind != machine::InstructionKind::Branch &&
             kind != machine::InstructionKind::ConditionalBranch &&
             kind != machine::InstructionKind::Return) return;
+        // Dividing the loop frequency among many indirect targets can
+        // make every handler look cold. Once two of them share the code
+        // feeding the jump, copying just the jump cannot separate them.
+        // Keep these inputs apart only if the budget could cover a
+        // suffix long enough to justify adding a jump in the first place.
+        if (policy.dispatch_budget > policy.jump_cost) {
+            for (const auto next : block.successors) {
+                const auto& code = function.blocks[next.value].instructions;
+                if (!code.empty() && code.back().kind == machine::InstructionKind::IndirectBranch &&
+                    !code.back().exhaustive_targets) return;
+            }
+        }
         // The copies of a block's only edge are part of its tail.
         if (!block.edge_programs.empty() &&
             (!policy.final_storage || block.edge_programs.size() != 1 ||
@@ -3032,19 +3044,30 @@ std::vector<machine::BlockId> fewest_jumps(
     return result;
 }
 
+unsigned dispatch_budget(
+    const machine::Function& function, const Subtarget& subtarget, const CompilerOptions& options) {
+    if (function.labels.empty() || options.optimize_for != OptimizationGoal::Speed ||
+        !options.thread_jumps || !subtarget.per_site_indirect_prediction()) return 0;
+    const auto limit = options.thread_jumps_limit;
+    return std::min(limit, subtarget.indirect_miss_cost().value_or(limit));
+}
+
 std::vector<DispatchCopy> dispatch_copies(
     const machine::Function& function, const Subtarget& subtarget,
     const CompilerOptions& options, const DispatchPolicy& policy) {
     using Kind = machine::InstructionKind;
     std::vector<DispatchCopy> copies;
-    if (!options.thread_jumps || !options.thread_jumps_limit ||
-        options.optimize_for != OptimizationGoal::Speed || function.labels.empty() ||
-        !subtarget.per_site_indirect_prediction()) return copies;
+    const auto allowance = dispatch_budget(function, subtarget, options);
+    if (!allowance) return copies;
+
+    // Bound both code growth and the number of new successor lists.
+    // Charge the final jump too, even when it replaces a direct jump.
+    unsigned remaining = 1024;
 
     // A target load and its computed jump may be separate joins.
     // Only follow plain jumps after allocation and charge the whole
     // path to one copy. Bound even chains of empty blocks.
-    const auto candidate = [&](const machine::Block& tail) {
+    const auto candidate = [&](const machine::Block& tail, unsigned& words) {
         if (tail.predecessors.size() < 2) return false;
         const auto* part = &tail;
         std::uint64_t cost = 0;
@@ -3060,9 +3083,11 @@ std::vector<DispatchCopy> dispatch_copies(
                     op.call_probe || op.delay_slot) return false;
                 const auto price = policy.prefix_cost(op);
                 if (!price) return false;
+                if (*price) ++words;
+                if (words > remaining) return false;
                 cost += *price;
             }
-            if (cost > 2ULL * options.thread_jumps_limit) return false;
+            if (cost > 2ULL * allowance) return false;
             if (code.back().kind == Kind::IndirectBranch)
                 return part->successors.size() > 1 && !code.back().exhaustive_targets &&
                        code[jump].opcode == policy.indirect;
@@ -3080,7 +3105,9 @@ std::vector<DispatchCopy> dispatch_copies(
     std::optional<EdgeCounts> odds;
     std::vector<unsigned> depth;
     for (const auto& tail : function.blocks) {
-        if (!candidate(tail)) continue;
+        if (!remaining) break;
+        unsigned words = 1;
+        if (!candidate(tail, words)) continue;
         if (!odds) {
             // Layout analyses index the block vector by id. Some targets
             // only renumber sparse blocks when reordering is enabled.
@@ -3096,7 +3123,10 @@ std::vector<DispatchCopy> dispatch_copies(
             const auto& jump = from.instructions[from.instructions.size() - 1 - policy.trailing];
             if (jump.opcode != policy.direct || jump.patch || jump.delay_slot) continue;
             const auto* id = std::get_if<machine::BlockOperand>(&jump.operands.front());
-            if (id && id->target == tail.id) copies.push_back({pred, tail.id});
+            if (!id || id->target != tail.id) continue;
+            if (words > remaining) break;
+            remaining -= words;
+            copies.push_back({pred, tail.id});
         }
     }
     return copies;

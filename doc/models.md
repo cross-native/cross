@@ -2486,6 +2486,7 @@ cpu "vr4300" {
 | `in_order` | bool | `false` | no |
 | `schedule` | list of target settings | `[]` | no |
 | `per_site_indirect_prediction` | bool | `false` | no |
+| `indirect_miss_cost` | integer | none | no |
 | `function_alignment` | integer | the target's | no |
 
 `architecture` names a compiled-in architecture as `cc --print-targets`
@@ -2506,6 +2507,11 @@ covers processors that issue instructions in program order or whose
 window is too short to overlap two iterations of a small loop.
 `per_site_indirect_prediction` says whether the `-mtune` CPU predicts
 indirect branch targets separately at different branch addresses.
+With this property enabled, `indirect_miss_cost` (1 to 65535 cycles)
+estimates the penalty of a wrong indirect target. At speed goals the
+compiler limits the cost of copying instructions leading to a computed
+jump to this estimate and `-fthread-jumps-limit`, whichever is lower.
+Omitting the estimate leaves the option as the only per-path limit.
 `function_alignment`, a power of two from 1 to 65536, is the alignment
 in bytes that functions compiled for speed get when the entry is the
 `-mtune` CPU; `-falign-functions` overrides it, and size goals keep the

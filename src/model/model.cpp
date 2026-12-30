@@ -3946,7 +3946,7 @@ private:
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
                                "issue_width", "in_order", "per_site_indirect_prediction",
-                               "function_alignment", "hazard_stages", "schedule"})) {
+                               "indirect_miss_cost", "function_alignment", "hazard_stages", "schedule"})) {
             return std::nullopt;
         }
         CpuEntry result;
@@ -4028,6 +4028,7 @@ private:
         result.issue_width = cost_property(properties, "issue_width", 1);
         result.in_order = bool_property(properties, "in_order");
         result.per_site_indirect_prediction = bool_property(properties, "per_site_indirect_prediction");
+        result.indirect_miss_cost = cost_property(properties, "indirect_miss_cost", 1);
         result.function_alignment =
             unsigned_property(properties, "function_alignment");
         if (result.function_alignment &&
@@ -5002,6 +5003,7 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
         if (cpu.in_order) result.in_order = *cpu.in_order;
         if (cpu.per_site_indirect_prediction)
             result.per_site_indirect_prediction = *cpu.per_site_indirect_prediction;
+        if (cpu.indirect_miss_cost) result.indirect_miss_cost = cpu.indirect_miss_cost;
         if (cpu.function_alignment) {
             result.function_alignment = cpu.function_alignment;
         }
@@ -5418,6 +5420,8 @@ bool check_cpus(const ModelRegistry& registry, Diagnostics& diagnostics,
             if (entry.in_order) result.emplace("'in_order'", *entry.in_order);
             if (entry.per_site_indirect_prediction)
                 result.emplace("'per_site_indirect_prediction'", *entry.per_site_indirect_prediction);
+            if (entry.indirect_miss_cost)
+                result.emplace("'indirect_miss_cost'", *entry.indirect_miss_cost);
             if (entry.function_alignment) {
                 result.emplace("'function_alignment'", *entry.function_alignment);
             }
