@@ -962,6 +962,41 @@ bool split_region_test() {
         ok &= expect(native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics),
                      "verify the value on both paths");
     }
+    // One definition spills locally. The next store instead copies
+    // a value defined in the predecessor. Only the local temporary
+    // has a live range that can be extended from the store.
+    {
+        auto f = pressure_function(3, true);
+        const auto code = f.blocks.front().instructions;
+        machine::Instruction branch, copy;
+        branch.kind = machine::InstructionKind::Branch;
+        branch.operands = {machine::BlockOperand{{1}}};
+        copy.kind = machine::InstructionKind::Copy;
+        copy.defs = {reg(2)};
+        copy.uses = {reg(0)};
+        auto sum = code[4];
+        sum.uses = {reg(2), reg(1)};
+        sum.operands = {machine::RegisterOperand{reg(2)}, machine::RegisterOperand{reg(1)}};
+        auto result = sum;
+        result.defs = {reg(4)};
+        f.blocks.resize(2);
+        f.layout.push_back({1});
+        f.blocks[0].instructions = {code[0], branch};
+        f.blocks[0].successors = {{1}};
+        f.blocks[1].id = {1};
+        f.blocks[1].predecessors = {{0}};
+        f.blocks[1].instructions = {code[1], copy, sum, code[3], result, code.back()};
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        policy.keep_region_reloads = policy.split_reload_regions = true;
+        policy.call_split = [](const auto&) { return false; };
+        const auto file = tiny_file(2);
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        ok &= expect(native::allocate_registers(f, file, {{0, 0}}, policy, diagnostics).valid &&
+                     native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics),
+                     "a spill copy can read a value from a predecessor");
+    }
     return ok;
 }
 

@@ -3158,6 +3158,8 @@ private:
     void color_homes();
     void find_arguments();
     Diagnostics& diagnostics_;
+    // Names that a rewritten definition writes in front of its store.
+    std::vector<bool> spill_results_;
     // The instructions that form a value, the inputs of the last one first.
     std::unordered_map<std::uint32_t, std::vector<Instruction>> recipes_;
     std::unordered_set<std::uint32_t> phi_scratch_blocks_;
@@ -3268,6 +3270,8 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
             const auto defs = instruction.defs;
             for (auto def : defs) if (selected(def)) {
                 const auto temporary = fresh(def);
+                spill_results_.resize(temporary.id + 1);
+                spill_results_[temporary.id] = true;
                 replace(instruction, def, temporary, true);
                 stores.push_back(access(false, temporary, def, instruction));
             }
@@ -3379,7 +3383,11 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
             if (!owner || (!parts && !reusable_spills_.contains(owner->value))) continue;
             if (instruction.may_store) {
                 current.erase(owner->value);
-                if (parts && instruction.uses.size() == 1 && virtual_reg(instruction.uses.front())) {
+                // A copy into a home can store an existing value directly.
+                // Only a fresh spill temporary has its own local definition
+                // and can be recolored with this group of reloads.
+                if (parts && instruction.uses.size() == 1 && virtual_reg(instruction.uses.front()) &&
+                    instruction.uses.front().id < spill_results_.size() && spill_results_[instruction.uses.front().id]) {
                     current[owner->value] = groups.size();
                     groups.push_back({{}, instruction.uses.front(), {}, index});
                 }
