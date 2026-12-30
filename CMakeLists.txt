@@ -19110,6 +19110,8 @@ if(BUILD_TESTING)
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen backend.native feature.register-allocation
         ARGS $<TARGET_FILE:cross_cc>)
+    add_native_matrix_runtime(unread_result unread-result backend/native
+        "feature.register-allocation;feature.frame" -fno-register-allocation -fcheck-machine-writes)
     foreach(level O2 Os)
         add_native_matrix_runtime(register_exchange register-exchange backend/native
             "feature.register-allocation;feature.optimization" ${level} -fno-eval-calls)

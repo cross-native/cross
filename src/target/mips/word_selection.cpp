@@ -1182,6 +1182,12 @@ void FunctionPlanner::audit_expansions(const machine::Function& function, const 
         const auto id = unit(reg);
         return id && *id < PhysicalSet{}.size() ? physical_registers(function, reg) : PhysicalSet{};
     };
+    // Without allocation only undefined values name a register, which
+    // nothing keeps for them.
+    PhysicalSet undefined;
+    if (!options_.register_allocation && !hir_.function(function.source).naked)
+        for (std::uint32_t id = 0; id < function.virtual_registers.size(); ++id)
+            undefined |= written(machine::Register::virtual_register({id}, function.virtual_registers[id]));
     for (const auto id : layout.emitted_blocks) {
         const auto& block = function.blocks[id.value];
         const auto& plan = layout.block(id);
@@ -1197,7 +1203,7 @@ void FunctionPlanner::audit_expansions(const machine::Function& function, const 
             const auto program = plan.programs.find(index);
             // One diamond can form several selects.
             const auto count = program == plan.programs.end() ? 1 : program->second.consumed;
-            auto held = after[index + count - 1];
+            auto held = after[index + count - 1] & ~undefined;
             for (auto i = index; i < index + count; ++i)
                 for (const auto def : block.instructions[i].defs) held &= ~written(def);
             const auto check = [&](const machine::Instruction& word) {
