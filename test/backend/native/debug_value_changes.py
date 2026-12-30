@@ -248,11 +248,11 @@ if arch == "mips":
     assert "DW_OP_constu 0x30000f8" in bits and "DW_OP_constu 0xffffffff" in bits, bits
     assert "DW_OP_constu 0x0," not in bits, bits
 
-    text, info = compile_case(arch, "-O3", edges, ["-fno-ipa-ra"])
+    text, info = compile_case(arch, "-O3", edges, ["-fno-ipa-ra", "-ffixed-s6", "-ffixed-s7"])
     current = variable(info, "current")
     call, _ = instruction(text, "reload", r"jal\s")
     load, _ = instruction(text, "reload", r"lw\s+\$\d+, (?:0x)?\w+\(\$sp\)\n\s*\w+:\s+xor\s")
-    assert load == call + 8, text
+    assert load == call + 12, text
     # At the reload of a return operand, current has not been updated
     # yet. Its old value still applies at the XOR on the previous line.
     assert not at(current, load) and at(current, load + 4), current

@@ -364,99 +364,124 @@ unsigned leading_zeros(UInt128 value, unsigned bits) {
     return count;
 }
 
-// How many high bits of a scalar integer value are known to be zero. A phi
-// that depends on itself counts as having none, and so does a value that the
-// budget of visited values does not reach.
-unsigned known_leading_zeros(const ManagedFunction& function,
-                             const hir::Module& hir_module, ValueId id,
-                             std::unordered_set<std::uint32_t>& phis,
-                             unsigned& budget, unsigned depth = 0) {
+// Bits which must be set and bits which may be set. The two masks also
+// bound the unsigned value. Stop at cycles by limiting both path length
+// and total visits, including the incoming edges of phis.
+KnownBits known_bits(const ManagedFunction& function, const hir::Module& module,
+                     ValueId id, unsigned depth, unsigned& budget) {
+    using B = BinaryOperation;
     const auto& value = function.values[id.value];
-    const auto bits = scalar_integer_bits(hir_module, value.type);
-    if (bits == 0 || depth > 12 || budget == 0) return 0;
+    const auto bits = scalar_integer_bits(module, value.type);
+    const auto all = mask_to(bit_not(UInt128{}), bits);
+    const KnownBits unknown{{}, all};
+    if (!bits || !budget || value.rare->patch_sink) return unknown;
     --budget;
-    const auto zeros = [&](ValueId source) {
-        return known_leading_zeros(function, hir_module, source, phis,
-                                   budget, depth + 1);
+    if (value.kind == ValueKind::ConstantInteger) {
+        const auto n = mask_to({value.integer, value.integer_high}, bits);
+        return {n, n};
+    }
+    if (module.type(value.type).builtin == BuiltinType::Bool) return {{}, {1}};
+    if (!depth) return unknown;
+    const auto read = [&](ValueId arg) {
+        return known_bits(function, module, arg, depth - 1, budget);
     };
-    const auto operand = [&](std::size_t index) {
-        return zeros(value.operands[index]);
-    };
-    // In this order, since both draw on the budget.
-    const auto least = [&](std::size_t left, std::size_t right) {
-        const auto first = operand(left);
-        return first == 0 ? 0U : std::min(first, operand(right));
-    };
-    const auto most = [&](std::size_t left, std::size_t right) {
-        const auto first = operand(left);
-        return std::max(first, operand(right));
-    };
-    const auto constant = [&](std::size_t index) -> std::optional<UInt128> {
-        const auto& source = function.values[value.operands[index].value];
-        if (source.kind != ValueKind::ConstantInteger) return std::nullopt;
-        return mask_to(UInt128{source.integer, source.integer_high}, bits);
+    const auto operand = [&](unsigned i) { return read(value.operands[i]); };
+    const auto merge = [](KnownBits a, KnownBits b) -> KnownBits {
+        return {bit_and(a.must, b.must), bit_or(a.may, b.may)};
     };
     switch (value.kind) {
-    case ValueKind::ConstantInteger:
-        return leading_zeros(
-            mask_to(UInt128{value.integer, value.integer_high}, bits), bits);
     case ValueKind::Cast: {
-        const auto source_bits = scalar_integer_bits(
-            hir_module, function.values[value.operands[0].value].type);
-        if (source_bits == 0) return 0;
-        if (value.cast == CastOperation::ZeroExtend && source_bits < bits) {
-            return bits - source_bits + operand(0);
-        }
-        if (value.cast == CastOperation::SignExtend && source_bits < bits) {
-            const auto known = operand(0);
-            return known == 0 ? 0 : bits - source_bits + known;
-        }
-        if (value.cast == CastOperation::Truncate ||
-            value.cast == CastOperation::Reinterpret ||
-            value.cast == CastOperation::ZeroExtend) {
-            const auto known = operand(0);
-            return known + bits > source_bits ? known + bits - source_bits : 0;
-        }
-        return 0;
+        const auto from = scalar_integer_bits(module, function.values[value.operands[0].value].type);
+        if (!from) return unknown;
+        const auto source = operand(0);
+        const auto convert = [&](UInt128 mask) {
+            return fold_integer_cast(value.cast, mask, from, bits);
+        };
+        const auto low = convert(source.must), high = convert(source.may);
+        if (low && high) return {*low, *high};
+        return unknown;
     }
-    case ValueKind::Select: return least(1, 2);
+    case ValueKind::Select: {
+        const auto first = operand(1);
+        return merge(first, operand(2));
+    }
     case ValueKind::Phi: {
-        if (!phis.insert(id.value).second) return 0;
-        unsigned result = bits;
-        for (const auto& incoming : value.incoming) {
-            if (result != 0) result = std::min(result, zeros(incoming.value));
+        if (value.incoming.empty()) return unknown;
+        KnownBits result{all, {}};
+        for (const auto& edge : value.incoming) {
+            if (!budget) return unknown;
+            result = merge(result, read(edge.value));
+            if (result.may == all && result.must == UInt128{}) break;
         }
-        phis.erase(id.value);
         return result;
     }
-    case ValueKind::Binary:
-        if (value.binary >= BinaryOperation::Equal) return bits - 1U;
-        switch (value.binary) {
-        case BinaryOperation::BitAnd: return most(0, 1);
-        case BinaryOperation::BitOr:
-        case BinaryOperation::BitXor: return least(0, 1);
-        case BinaryOperation::ShiftRightLogical: {
-            const auto amount = constant(1);
-            return amount && *amount < UInt128{bits}
-                       ? std::min(bits, operand(0) +
-                                            static_cast<unsigned>(amount->low))
-                       : operand(0);
+    case ValueKind::Unary:
+        if (value.unary == UnaryOperation::BitNot) {
+            const auto a = operand(0);
+            return {bit_xor(a.may, all), bit_xor(a.must, all)};
         }
-        case BinaryOperation::UnsignedDivide: {
-            const auto divisor = constant(1);
-            return divisor && !(*divisor == UInt128{})
-                       ? std::min(bits, operand(0) + bits - 1U -
-                                            leading_zeros(*divisor, bits))
-                       : operand(0);
+        return unknown;
+    case ValueKind::Binary: break;
+    default: return unknown;
+    }
+    switch (value.binary) {
+    case B::Add:
+        // Doubling is a left shift, including at the sign bit.
+        if (value.operands[0] == value.operands[1]) {
+            const auto a = operand(0);
+            return {mask_to(add(a.must, a.must), bits), mask_to(add(a.may, a.may), bits)};
         }
-        case BinaryOperation::UnsignedRemainder: return most(0, 1);
-        default: return 0;
+        return unknown;
+    case B::BitAnd:
+    case B::BitOr:
+    case B::BitXor: {
+        const auto a = operand(0);
+        const auto b = operand(1);
+        if (value.binary == B::BitAnd) return {bit_and(a.must, b.must), bit_and(a.may, b.may)};
+        if (value.binary == B::BitOr) return {bit_or(a.must, b.must), bit_or(a.may, b.may)};
+        return {bit_or(bit_and(a.must, bit_not(b.may)), bit_and(b.must, bit_not(a.may))),
+                bit_or(bit_and(a.may, bit_not(b.must)), bit_and(b.may, bit_not(a.must)))};
+    }
+    case B::ShiftLeft:
+    case B::ShiftRightArithmetic:
+    case B::ShiftRightLogical: {
+        const auto& count = function.values[value.operands[1].value];
+        const auto a = operand(0);
+        if (count.kind != ValueKind::ConstantInteger || count.rare->patch_sink ||
+            count.integer_high || count.integer >= bits) {
+            if (value.binary != B::ShiftRightLogical) return unknown;
+            return {{}, mask_to(all, bits - leading_zeros(a.may, bits))};
         }
-    default: return 0;
+        const auto shift = [&](UInt128 n) {
+            return fold_integer_binary(value.binary, n, {count.integer}, bits);
+        };
+        const auto low = shift(a.must), high = shift(a.may);
+        if (low && high) return {*low, *high};
+        return unknown;
+    }
+    case B::Multiply: {
+        const auto& factor = function.values[value.operands[1].value];
+        if (factor.kind != ValueKind::ConstantInteger || factor.rare->patch_sink) return unknown;
+        const UInt128 n{factor.integer, factor.integer_high};
+        if (n == UInt128{}) return {};
+        // All multiples have the low zero bits of the factor.
+        return {{}, bit_and(all, bit_not(subtract(bit_and(n, negate(n)), {1})))};
+    }
+    case B::UnsignedRemainder:
+    case B::UnsignedDivide: {
+        const auto a = operand(0);
+        const auto b = operand(1);
+        auto high = a.may;
+        if (value.binary == B::UnsignedRemainder) {
+            if (b.may != UInt128{}) high = std::min(high, subtract(b.may, {1}));
+        } else if (b.must != UInt128{}) {
+            high = shift_right(high, bits - 1U - leading_zeros(b.must, bits));
+        }
+        return {{}, mask_to(all, bits - leading_zeros(high, bits))};
+    }
+    default: return unknown;
     }
 }
-
-constexpr unsigned leading_zero_budget = 256;
 
 // A value whose top bit is clear converts to floating the same as a signed
 // integer, which every target converts directly.
@@ -1926,11 +1951,16 @@ void rewrite_recorded_use(ManagedFunction& function, const ValueUse& use,
 }
 
 
+KnownBits known_bits(const ManagedFunction& function, const hir::Module& module,
+                     ValueId value, unsigned depth) {
+    unsigned budget = depth > 6 ? 256 : 32;
+    return known_bits(function, module, value, depth, budget);
+}
+
 unsigned known_leading_zeros(const ManagedFunction& function,
                              const hir::Module& hir_module, ValueId value) {
-    std::unordered_set<std::uint32_t> phis;
-    auto budget = leading_zero_budget;
-    return known_leading_zeros(function, hir_module, value, phis, budget);
+    const auto bits = scalar_integer_bits(hir_module, function.values[value.value].type);
+    return leading_zeros(known_bits(function, hir_module, value, 12).may, bits);
 }
 
 std::optional<RotateMatch> match_rotate(const ManagedFunction& function,

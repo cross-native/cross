@@ -117,7 +117,26 @@ std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedInt
     case O::Multiply: return {cost("mul")};
     case O::MultiplyHigh: return {cost(query.is_signed ? "smull" : "umull")};
     case O::Add: return {cost("add")};
-    case O::Subtract: return {cost("sub")};
+    case O::CompareLess: {
+        if (!query.immediate) return {};
+        const arm::Encoding encoding(cpu);
+        const auto n = static_cast<std::uint32_t>(*query.immediate);
+        if (encoding.modified(n)) return {cost("cmp")};
+        if (!encoding.t16 && encoding.modified(-n)) return {cost("cmn")};
+        return {};
+    }
+    case O::Subtract:
+        // A constant minuend requires reverse subtraction.
+        if (query.native_only && query.immediate) {
+            const arm::Encoding encoding(cpu);
+            const auto n = static_cast<std::uint32_t>(*query.immediate);
+            // On M-profile a nonzero immediate needs a wide RSB. Do
+            // not count it as a cheap replacement for a narrow add,
+            // particularly when the result feeds an IT block.
+            if (n && (encoding.t16 || cpu.has_feature("v7-m") || !encoding.modified(n))) return {};
+            return {cost("rsb")};
+        }
+        return {cost("sub")};
     case O::ShiftLeft: return {cost("mov")};
     case O::Negate: return {cost("rsb")};
     case O::Divide:

@@ -158,6 +158,23 @@ struct HalfTest {
 [[nodiscard]] std::optional<HalfTest> half_test(
     BinaryOperation operation, UInt128 bound, unsigned half_bits);
 
+struct KnownBits {
+    UInt128 must, may;
+};
+[[nodiscard]] KnownBits known_bits(const ManagedFunction& function, const hir::Module& module,
+                                   ValueId value, unsigned depth = 6);
+
+// The multiplicative inverse of an odd word modulo 2^64.
+inline std::uint64_t odd_inverse(std::uint64_t odd) {
+    auto inverse = odd;
+    for (int step = 0; step < 6; ++step) inverse *= 2U - odd * inverse;
+    return inverse;
+}
+
+bool simplify_integer_test(ManagedFunction& function, const hir::Module& module,
+                           const Subtarget& subtarget, const CompilerOptions& options,
+                           ManagedBlock& block, std::size_t& position, std::span<const unsigned> readers);
+
 // Conservative high-zero-bit proof through integer operations, casts and phis.
 [[nodiscard]] unsigned known_leading_zeros(const ManagedFunction& function,
                                           const hir::Module& hir_module,

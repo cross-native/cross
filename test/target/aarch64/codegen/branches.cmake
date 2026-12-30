@@ -80,20 +80,23 @@ expect(fused bit64 "tbn?z ${x}, #0, ${label}")
 expect(fused bit8 "tbn?z w0, #4, ${label}")
 expect(fused truth "tbn?z w0, #0, ${label}")
 expect(fused extended "cbn?z w0, ${label}")
-# Bit 0 of a comparison's zero extension is the comparison; another bit is
-# tested in the register that cset sets.
+# Bit 0 of a comparison's zero extension is the comparison. The other
+# bits are clear, so the second branch and its condition disappear.
 expect(fused compared_bits "tst ${w}, #0xf0\n\tb\\.(eq|ne) ${label}")
 # Either outcome can be the fallthrough of the first test. Place the call
 # between that test and its join, so the call returns directly to the join.
 reject(fused compared_bits "b [.]L")
-body("${fused}" compared_bits text)
+reject(fused compared_bits "cset |tbn?z [^,]+, #2, ")
+# Without the proof, the test must read the result of cset.
+compile(unfolded -fno-tree-ccp)
+body("${unfolded}" compared_bits text)
 set(set_register "")
-if(text MATCHES "\tcset (w[0-9]+), ne\n(\t[^\n]*\n)*\ttbn?z (w[0-9]+), #2, ")
+if(text MATCHES "\tcset (w[0-9]+), ne\n(\t[^\n]*\n)*\ttst (w[0-9]+), #0x4")
     set(set_register "${CMAKE_MATCH_1}")
     set(tested_register "${CMAKE_MATCH_3}")
 endif()
 if(set_register STREQUAL "" OR NOT set_register STREQUAL tested_register)
-    message(FATAL_ERROR "fused: compared_bits tests bit 2 outside the register that cset sets\n${text}")
+    message(FATAL_ERROR "unfolded: compared_bits tests bit 2 outside the register that cset sets\n${text}")
 endif()
 expect(fused bits_set "cbnz ${x}, ${label}")
 foreach(function zero32 zero64 unsigned_zero sign32 sign64 sign8 bit32 bit64 bit8 truth extended)

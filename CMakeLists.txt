@@ -19482,6 +19482,13 @@ if(BUILD_TESTING)
     foreach(level O2 Os)
         add_native_matrix_runtime(identities identities middle "middle;feature.optimization" ${level} -fno-eval-calls)
     endforeach()
+    foreach(level O2 Os)
+        add_native_matrix_runtime(integer_tests integer-tests middle "middle;feature.optimization" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_integer_tests "${CMAKE_SOURCE_DIR}/test/middle/integer_tests.py"
+        ARCHS aarch64 x86_64 arm mips powerpc
+        LABELS check.codegen middle feature.optimization
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_identities "${CMAKE_SOURCE_DIR}/test/middle/identities.py"
         ARCHS aarch64 mips powerpc
         LABELS check.codegen middle feature.optimization

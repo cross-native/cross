@@ -70,7 +70,9 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
             return {I::Sub};
         }
         return {I::Add};
-    case CostedIntegerOperation::Subtract: return {I::Sub};
+    case CostedIntegerOperation::Subtract:
+        if (query.native_only && query.immediate.value_or(0)) return {};
+        return {I::Sub};
     case CostedIntegerOperation::Negate: return {I::Neg};
     case CostedIntegerOperation::ShiftLeft:
         return {query.immediate ? I::Lsl : I::Lslv};
@@ -78,7 +80,13 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
     case CostedIntegerOperation::MultiplyHigh:
         if (query.bits == 64) return {query.is_signed ? I::Smulh : I::Umulh};
         return {query.is_signed ? I::Smull : I::Umull, I::Lsr};
-    case CostedIntegerOperation::CompareLess: return {I::Cmp};
+    case CostedIntegerOperation::CompareLess:
+        if (query.immediate) {
+            const auto n = *query.immediate;
+            const auto opposite = query.bits == 32 ? static_cast<std::uint32_t>(-n) : -n;
+            if (!arithmetic_immediate(n) && !arithmetic_immediate(opposite)) return {};
+        }
+        return {I::Cmp};
     case CostedIntegerOperation::CompareGreaterEqualResult: return {I::Cmp, I::Cset};
     case CostedIntegerOperation::Divide: {
         // Some tunes refine the mnemonic price by register width.

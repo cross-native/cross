@@ -317,6 +317,9 @@ std::vector<InstructionCostId> integer_operation_instructions(
         }
         return {wide ? Instruction::Daddu : Instruction::Addu};
     case CostedIntegerOperation::Subtract:
+        // A nonzero constant minuend needs a register before SUBU.
+        if (query.native_only && query.immediate.value_or(0)) return {};
+        [[fallthrough]];
     case CostedIntegerOperation::Negate:
         return {wide ? Instruction::Dsubu : Instruction::Subu};
     case CostedIntegerOperation::ShiftLeft:

@@ -107,7 +107,13 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                 assert any("\t" + op + " " in row and "," + shift in row for row in body_of(name).splitlines()), name
             for name, load, extend in (("half_load", "ldrsh", "sxth"), ("byte_load", "ldrsb", "sxtb")):
                 assert "\t" + load + " " in body_of(name) and extend not in body_of(name)
-            assert "\tcmn " in body_of("negative") and "\tteq " in body_of("different")
+            assert "\tcmn " in body_of("negative")
+            # A single-use XOR compared with zero is already a comparison
+            # in MIR. Without that fold, select TEQ directly on the inputs.
+            assert "\tcmp " in body_of("different") and "\teor " not in body_of("different")
+            check(target, cpu, source / "operands.x", level, ("-fno-tree-ccp",))
+            unfolded = (work / "plain.s").read_text().split("\ndifferent:")[1].split(".size")[0]
+            assert "\tteq " in unfolded and "\teor " not in unfolded
             if level == "-O2" and target == "armv7":
                 assert "adc " in body_of("carry") and "mov " not in body_of("carry")
                 assert "uxth " not in body_of("low_parts")

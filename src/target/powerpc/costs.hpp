@@ -9,6 +9,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <utility>
 
 namespace cross::powerpc {
 
@@ -92,7 +93,12 @@ inline std::vector<InstructionCostId> integer_operation(const Subtarget& subtarg
     case O::Multiply: name = "mullw"; break;
     case O::MultiplyHigh: name = query.is_signed ? "mulhw" : "mulhwu"; break;
     case O::Divide: name = query.is_signed ? "divw" : "divwu"; break;
-    case O::CompareLess: name = query.is_signed ? "cmpw" : "cmplw"; break;
+    case O::CompareLess:
+        if (query.immediate && (query.is_signed
+                ? !std::in_range<std::int16_t>(static_cast<std::int32_t>(*query.immediate))
+                : *query.immediate > UINT16_MAX)) return {};
+        name = query.is_signed ? "cmpw" : "cmplw";
+        break;
     default: return {};
     }
     return {*find_instruction_cost(subtarget.target(), name)};

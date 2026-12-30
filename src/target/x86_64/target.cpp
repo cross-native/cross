@@ -142,6 +142,8 @@ std::vector<InstructionCostId> integer_operation_instructions(
             !std::in_range<std::int32_t>(static_cast<std::int64_t>(*query.immediate))) return {};
         return {wide ? Instruction::Addq : Instruction::Addl};
     case CostedIntegerOperation::Subtract:
+        // SUB takes an immediate subtrahend, never a constant minuend.
+        if (query.native_only && query.immediate.value_or(0)) return {};
         if (query.bits != 32 && !wide) return {};
         return {wide ? Instruction::Subq : Instruction::Subl};
     case CostedIntegerOperation::ShiftLeft:

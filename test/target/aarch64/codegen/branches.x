@@ -94,9 +94,8 @@ volatile u64 zero = 0u64;
     return bits;
 }
 
-// The zero extension of a comparison, which cset sets: a branch on its bit
-// 0 reads the comparison's flags, and one on another bit the register that
-// cset sets.
+// A branch on bit 0 reads the comparison's flags. Any higher bit is
+// clear. If the branch survives it must read the result of cset.
 [[noinline]] static u32 compared_bits(in u32 a) {
     u32 bits = 0u32;
     if ((((a & 0xf0u32) != 0u32 ? 1u32 : 0u32) & 1u32) != 0u32) bits = mark(bits, 1u32);

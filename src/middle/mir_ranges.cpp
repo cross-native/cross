@@ -221,6 +221,41 @@ Bounds multiply_bounds(const Bounds& left, const Bounds& right,
                            left.umax * right.umax);
 }
 
+Bounds division_bounds(BinaryOperation operation, Bounds left, Bounds right) {
+    const auto bits = left.bits;
+    const auto full = full_bounds(bits);
+    switch (operation) {
+    case BinaryOperation::UnsignedDivide:
+        // Division by zero is undefined: no value constrains it.
+        return unsigned_bounds(
+            bits, right.umax == 0 ? 0 : left.umin / right.umax,
+            left.umax / std::max<std::uint64_t>(right.umin, 1));
+    case BinaryOperation::UnsignedRemainder:
+        if (right.umax == 0) return full;
+        if (left.umax < right.umin) return left;
+        return unsigned_bounds(bits, 0,
+                               std::min(left.umax, right.umax - 1U));
+    // A positive divisor keeps the order of the dividends, and a
+    // larger one moves a quotient toward zero; a remainder has the
+    // sign of its dividend and a smaller magnitude than the divisor.
+    case BinaryOperation::SignedDivide:
+        if (right.smin > 0) {
+            return signed_bounds(
+                bits, std::min(left.smin / right.smin, left.smin / right.smax),
+                std::max(left.smax / right.smin, left.smax / right.smax));
+        }
+        return full;
+    case BinaryOperation::SignedRemainder:
+        if (right.smin > 0) {
+            return signed_bounds(
+                bits, std::min<std::int64_t>(0, std::max(left.smin, 1 - right.smax)),
+                std::max<std::int64_t>(0, std::min(left.smax, right.smax - 1)));
+        }
+        return full;
+    default: return full;
+    }
+}
+
 bool comparison(BinaryOperation operation) {
     return operation >= BinaryOperation::Equal &&
            operation <= BinaryOperation::UnsignedGreaterEqual;
@@ -943,32 +978,10 @@ private:
                 return right.bits == bits ? multiply_bounds(left, right, bits)
                                           : full;
             case BinaryOperation::UnsignedDivide:
-                // Division by zero is undefined: no value constrains it.
-                return unsigned_bounds(
-                    bits, right.umax == 0 ? 0 : left.umin / right.umax,
-                    left.umax / std::max<std::uint64_t>(right.umin, 1));
             case BinaryOperation::UnsignedRemainder:
-                if (right.umax == 0) return full;
-                if (left.umax < right.umin) return left;
-                return unsigned_bounds(bits, 0,
-                                       std::min(left.umax, right.umax - 1U));
-            // A positive divisor keeps the order of the dividends, and a
-            // larger one moves a quotient toward zero; a remainder has the
-            // sign of its dividend and a smaller magnitude than the divisor.
             case BinaryOperation::SignedDivide:
-                if (right.smin > 0) {
-                    return signed_bounds(
-                        bits, std::min(left.smin / right.smin, left.smin / right.smax),
-                        std::max(left.smax / right.smin, left.smax / right.smax));
-                }
-                return full;
             case BinaryOperation::SignedRemainder:
-                if (right.smin > 0) {
-                    return signed_bounds(
-                        bits, std::min<std::int64_t>(0, std::max(left.smin, 1 - right.smax)),
-                        std::max<std::int64_t>(0, std::min(left.smax, right.smax - 1)));
-                }
-                return full;
+                return division_bounds(value.binary, left, right);
             case BinaryOperation::BitAnd:
                 return unsigned_bounds(bits, 0, std::min(left.umax, right.umax));
             case BinaryOperation::BitOr:
@@ -4580,6 +4593,230 @@ std::unordered_map<std::uint32_t, ShiftWord> wide_shift_words(
         }
     }
     return words;
+}
+
+// A local query during folding, before a dominator tree is available.
+// Use the same signed and unsigned intervals as the path-sensitive proof.
+static std::optional<bool> known_integer_test(const ManagedFunction& function,
+                                              const hir::Module& module, ValueId input,
+                                              BinaryOperation operation, UInt128 constant) {
+    using B = BinaryOperation;
+    const auto& v = function.values[input.value];
+    const auto bits = range_integer_bits(module, v.type);
+    if (!bits || v.rare->patch_sink) return {};
+    auto bounds = full_bounds(bits);
+    if (v.kind == ValueKind::Binary && v.binary >= B::SignedDivide && v.binary <= B::UnsignedRemainder) {
+        const auto& divisor = function.values[v.operands[1].value];
+        if (divisor.kind != ValueKind::ConstantInteger || divisor.rare->patch_sink) return {};
+        bounds = division_bounds(v.binary, bounds, exact_bounds(divisor.integer, bits));
+    } else {
+        const auto masks = known_bits(function, module, input);
+        if (operation == B::Equal || operation == B::NotEqual) {
+            if ((constant.low & ~masks.may.low) || (~constant.low & masks.must.low))
+                return operation == B::NotEqual;
+        }
+        const auto sign = std::uint64_t{1} << (bits - 1);
+        bounds.umin = masks.must.low;
+        bounds.umax = masks.may.low;
+        bounds.smin = as_signed(bounds.umin | (bounds.umax & sign), bits);
+        bounds.smax = as_signed((bounds.umax & ~sign) | (bounds.umin & sign), bits);
+    }
+    return compare(operation, bounds, exact_bounds(constant.low, bits));
+}
+
+// Pull an integer test back through a single-use operation. Do not keep
+// its inputs alive past another use, or change a shared constant in place.
+bool simplify_integer_test(ManagedFunction& function, const hir::Module& module,
+                           const Subtarget& subtarget, const CompilerOptions& options,
+                           ManagedBlock& block, std::size_t& position, std::span<const unsigned> readers) {
+    using B = BinaryOperation;
+    const auto id = block.values[position];
+    const auto& test = function.values[id.value];
+    const bool zero = test.kind == ValueKind::Unary;
+    const auto get = [&](ValueId v) -> const ManagedValue& { return function.values[v.value]; };
+    auto x = test.operands[0];
+    auto y = zero ? x : test.operands[1];
+    auto op = zero ? B::Equal : test.binary;
+    if (get(x).kind == ValueKind::ConstantInteger && !zero) {
+        std::swap(x, y);
+        op = swapped_comparison(op);
+    }
+    const auto& a = get(x);
+    const auto& b = get(y);
+    if (a.kind != ValueKind::Binary && a.kind != ValueKind::Unary && a.kind != ValueKind::Cast &&
+        a.kind != ValueKind::Select && (zero || b.kind != ValueKind::Binary)) return false;
+    const auto bits = range_integer_bits(module, a.type);
+    if (!bits || a.type != b.type || test.rare->patch_sink || a.rare->patch_sink || b.rare->patch_sink)
+        return false;
+    const bool equality = op == B::Equal || op == B::NotEqual;
+    const auto single = [&](ValueId v) {
+        return options.tree_dce && v.value < readers.size() && readers[v.value] == 1;
+    };
+    const auto compare_with = [&](ValueId left, ValueId right) {
+        if (get(left).type != get(right).type) return false;
+        auto& result = function.values[id.value];
+        result.kind = ValueKind::Binary;
+        result.binary = op;
+        result.operands = {left, right};
+        return true;
+    };
+    const auto literal = [&](ValueId left, std::uint64_t n) {
+        if (!zero && b.kind == ValueKind::ConstantInteger && b.integer == n && b.type == get(left).type)
+            return compare_with(left, y);
+        ManagedValue c;
+        c.kind = ValueKind::ConstantInteger;
+        c.id = {static_cast<std::uint32_t>(function.values.size())};
+        c.integer = n;
+        c.type = get(left).type;
+        c.location = test.location;
+        c.inline_site = test.inline_site;
+        const auto fresh = c.id;
+        function.values.push_back(std::move(c));
+        block.values.insert(block.values.begin() + static_cast<std::ptrdiff_t>(position++), fresh);
+        return compare_with(left, fresh);
+    };
+    const auto truth = [&](bool yes) {
+        auto& result = function.values[id.value];
+        result.kind = ValueKind::ConstantInteger;
+        result.integer = yes;
+        result.integer_high = 0;
+        result.operands.clear();
+        return true;
+    };
+    if (module.type(a.type).builtin == BuiltinType::Bool) return false;
+    if (!zero && b.kind != ValueKind::ConstantInteger) {
+        // Clearing bits cannot increase an unsigned value. Setting them
+        // cannot decrease it. Division and remainder never exceed the dividend.
+        if (op >= B::UnsignedLess) {
+            for (const auto side : {x, y}) {
+                const auto& u = get(side);
+                if (u.kind != ValueKind::Binary) continue;
+                const auto v = side == x ? y : x;
+                const bool mask = u.binary == B::BitAnd || u.binary == B::BitOr;
+                if (!mask && u.binary != B::UnsignedDivide && u.binary != B::UnsignedRemainder) continue;
+                if (u.operands[0] != v && !(mask && u.operands[1] == v)) continue;
+                // Limit this proof to a closed expression. Removing a guard
+                // on a shared loop value can change the live ranges around
+                // its other uses, even when the comparison is redundant.
+                if (!single(side) || v.value >= readers.size() || readers[v.value] != 2) continue;
+                const auto order = (side == x) != (u.binary == B::BitOr) ? op : swapped_comparison(op);
+                if (order == B::UnsignedLessEqual || order == B::UnsignedGreater)
+                    return truth(order == B::UnsignedLessEqual);
+            }
+        }
+        if (a.kind == ValueKind::Unary && b.kind == ValueKind::Unary &&
+            a.unary == b.unary && single(x) && single(y)) {
+            if (a.unary == UnaryOperation::BitNot)
+                return compare_with(b.operands[0], a.operands[0]);
+            if (equality && a.unary == UnaryOperation::Negate)
+                return compare_with(a.operands[0], b.operands[0]);
+        }
+        if (!equality) return false;
+        // Cancellation in either operand, including a common subtrahend.
+        for (const auto side : {x, y}) {
+            const auto other = side == x ? y : x;
+            const auto& u = get(side);
+            const auto& v = get(other);
+            if (u.kind != ValueKind::Binary ||
+                (u.binary != B::Add && u.binary != B::Subtract && u.binary != B::BitXor) ||
+                !single(side)) continue;
+            for (unsigned i = 0; i < 2; ++i) {
+                if (u.operands[i] == other && (i == 0 || u.binary != B::Subtract))
+                    return literal(u.operands[1 - i], 0);
+                if (v.kind != ValueKind::Binary || v.binary != u.binary || !single(other)) continue;
+                for (unsigned j = 0; j < 2; ++j) {
+                    if (u.binary == B::Subtract && i != j) continue;
+                    const auto& p = get(u.operands[i]);
+                    const auto& q = get(v.operands[j]);
+                    if (p.id == q.id || (p.kind == ValueKind::ConstantInteger && q.kind == p.kind &&
+                        !p.rare->patch_sink && !q.rare->patch_sink && p.integer == q.integer))
+                        return compare_with(u.operands[1 - i], v.operands[1 - j]);
+                }
+            }
+        }
+        return false;
+    }
+
+    const auto mask = unsigned_max(bits);
+    const auto k = zero ? 0 : b.integer & mask;
+    if (a.kind == ValueKind::Cast &&
+        (a.cast == CastOperation::ZeroExtend || a.cast == CastOperation::SignExtend) &&
+        module.type(get(a.operands[0]).type).builtin == BuiltinType::Bool) {
+        const auto no = compare(op, exact_bounds(0, bits), exact_bounds(k, bits));
+        const auto yes = compare(op, exact_bounds(1, bits), exact_bounds(k, bits));
+        if (!no || !yes) return false;
+        if (no == yes) return truth(*yes);
+        if (!single(x)) return false;
+        const auto source = a.operands[0];
+        const auto& predicate = get(source);
+        // Invert before leaving a dead extension as a second reader.
+        if (!*yes && single(source) && predicate.kind == ValueKind::Binary && comparison(predicate.binary) &&
+            !predicate.rare->patch_sink && range_integer_bits(module, get(predicate.operands[0]).type)) {
+            op = negated(predicate.binary);
+            return compare_with(predicate.operands[0], predicate.operands[1]);
+        }
+        if (equality) return false;
+        op = *yes ? B::NotEqual : B::Equal;
+        return literal(source, 0);
+    }
+    if (a.kind == ValueKind::Select || a.kind == ValueKind::Cast ||
+        (a.kind == ValueKind::Binary && ((a.binary >= B::Multiply && a.binary <= B::ShiftRightLogical) ||
+         (a.binary == B::Add && a.operands[0] == a.operands[1])))) {
+        if (const auto decided = known_integer_test(function, module, x, op, {k}))
+            return truth(*decided);
+    }
+    if (!single(x)) return false;
+    // A complement reverses signed as well as unsigned order.
+    const auto fold = [&](ValueId base, std::uint64_t n) {
+        n &= mask;
+        const auto cost = [&](std::uint64_t value) {
+            return subtarget.integer_constant_materialization_cost({bits, value, 0, false});
+        };
+        if (n && n != k) {
+            const auto immediate = [&](std::uint64_t value) {
+                return subtarget.integer_operation_instructions(CostedIntegerOperation::CompareLess,
+                    {bits, op >= B::SignedLess && op <= B::SignedGreaterEqual, value, true}) == 1;
+            };
+            if (cost(n) > std::max(1U, cost(k)) || (!immediate(n) && immediate(k))) return false;
+        }
+        return literal(base, n);
+    };
+    if (a.kind == ValueKind::Unary) {
+        if (a.unary == UnaryOperation::BitNot) {
+            op = swapped_comparison(op);
+            return fold(a.operands[0], ~k);
+        }
+        if (equality && a.unary == UnaryOperation::Negate) return fold(a.operands[0], -k);
+        return false;
+    }
+    if (a.kind != ValueKind::Binary || !equality) return false;
+    const auto left = a.operands[0], right = a.operands[1];
+    if (!k && (a.binary == B::Subtract || a.binary == B::BitXor)) {
+        // Leave shared bit fields together. Pulling both fields into
+        // the comparison can extend two live ranges past other readers
+        // and prevent reuse of an existing XOR.
+        const auto shared_field = [&](ValueId operand) {
+            const auto& field = get(operand);
+            return !single(operand) && field.kind == ValueKind::Binary &&
+                   (field.binary == B::BitAnd || field.binary == B::BitOr || field.binary == B::BitXor);
+        };
+        if (a.binary == B::BitXor && shared_field(left) && shared_field(right)) return false;
+        return compare_with(left, right);
+    }
+    const bool reverse = get(left).kind == ValueKind::ConstantInteger;
+    const auto base = reverse ? right : left;
+    const auto& c = get(reverse ? left : right);
+    if (c.kind != ValueKind::ConstantInteger || c.rare->patch_sink) return false;
+    switch (a.binary) {
+    case B::BitXor: return fold(base, k ^ c.integer);
+    case B::Add: return options.fold_constant_additions && fold(base, k - c.integer);
+    case B::Subtract: return options.fold_constant_additions &&
+        fold(base, reverse ? c.integer - k : c.integer + k);
+    case B::Multiply:
+        // An odd factor is a unit modulo 2^bits.
+        return (c.integer & 1) && fold(base, k * odd_inverse(c.integer));
+    default: return false;
+    }
 }
 
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
