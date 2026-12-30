@@ -378,6 +378,24 @@ void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, 
     }
 }
 
+void join_debug_bindings(ManagedFunction& function, BlockId from, BlockId to, bool known) {
+    std::vector<DebugBinding> moved;
+    const auto& values = function.blocks[to.value].values;
+    const auto first = std::ranges::find_if(values, [&](ValueId id) {
+        return function.values[id.value].kind != ValueKind::Phi;
+    });
+    for (const auto& binding : function.debug_bindings) {
+        if (binding.block != from) continue;
+        moved.push_back({binding.variable, {}, to, {}, {}});
+        for (auto next = first; next != values.end() && moved.back().before.size() < anchor_count; ++next)
+            moved.back().before.push_back(*next);
+        if (!known) continue;
+        moved.back().value = binding.value;
+        moved.back().constant = binding.constant;
+    }
+    function.debug_bindings.insert(function.debug_bindings.begin(), moved.begin(), moved.end());
+}
+
 void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to) {
     for (auto& binding : function.debug_bindings) {
         if (binding.value == from) binding.value = to;

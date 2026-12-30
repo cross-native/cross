@@ -21165,6 +21165,52 @@ std::optional<ValueId> phi_value_from(const ManagedValue& phi,
     return found->value;
 }
 
+// A branch whose two ends meet again without doing anything, before a block
+// whose phis do not tell them apart, goes, and with it the condition. That
+// can leave nothing behind another branch, as in the unused `a || b`.
+bool fold_idle_branches(ManagedFunction& function, const hir::Module& module,
+                        const floating::Environment& environment) {
+    std::vector<bool> labeled(function.blocks.size());
+    for (const auto& label : function.labels) labeled[label.block.value] = true;
+    bool changed = false;
+    for (bool again = true; again;) {
+        again = false;
+        for (auto& block : function.blocks) {
+            const auto ends = block.terminator.successors;
+            if (block.terminator.kind != TerminatorKind::ConditionalBranch || ends[0] == ends[1]) continue;
+            // The blocks that only jump on, and where they lead.
+            std::array<std::vector<BlockId>, 2> passed;
+            std::array<BlockId, 2> to{ends[0], ends[1]};
+            for (unsigned side = 0; side < 2; ++side) {
+                for (;;) {
+                    const auto& next = function.blocks[to[side].value];
+                    if (passed[side].size() == 8 || !next.values.empty() || !next.probes.empty() ||
+                        labeled[next.id.value] || next.terminator.kind != TerminatorKind::Branch) break;
+                    passed[side].push_back(next.id);
+                    to[side] = next.terminator.successors.front();
+                }
+            }
+            if (to[0] != to[1] || to[0] == block.id) continue;
+            const auto from = [&](unsigned side) { return passed[side].empty() ? block.id : passed[side].back(); };
+            if (from(0) != from(1) && std::ranges::any_of(function.blocks[to[0].value].values, [&](ValueId id) {
+                    const auto& phi = function.values[id.value];
+                    return phi.kind == ValueKind::Phi && phi_value_from(phi, from(0)) != phi_value_from(phi, from(1));
+                })) continue;
+            if (!function.debug_bindings.empty())
+                for (const auto& blocks : passed)
+                    for (const auto id : blocks) join_debug_bindings(function, id, to[0], false);
+            keep_successor(function, block, ends[1] == to[0]);
+            again = changed = true;
+        }
+        if (!again) break;
+        eliminate_unreachable_blocks(function);
+        eliminate_dead_values(function, module, environment);
+        labeled.assign(function.blocks.size(), false);
+        for (const auto& label : function.labels) labeled[label.block.value] = true;
+    }
+    return changed;
+}
+
 ValueId append_effectful_value(ManagedFunction& function, BlockId block, ManagedValue value);
 
 // Keep the store after all earlier effects. Both continuations store their
@@ -42391,8 +42437,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_cfg_cleanup) {
         pipeline.add(
             PassId::ForwardingBlockElimination,
-            [](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool forwarded = eliminate_forwarding_blocks(function);
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const bool idle = options.tree_dce && fold_idle_branches(function, hir_module, options.floating_environment);
+                const bool forwarded = eliminate_forwarding_blocks(function) || idle;
                 return merge_block_chains(function, ChainMerge::KeepLatches) || forwarded
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
@@ -43148,8 +43195,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_cfg_cleanup) {
         pipeline.add(
             PassId::ForwardingBlockElimination,
-            [](ManagedFunction& function, FunctionAnalysisManager&) {
-                return eliminate_forwarding_blocks(function)
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const bool idle = options.tree_dce && fold_idle_branches(function, hir_module, options.floating_environment);
+                return eliminate_forwarding_blocks(function) || idle
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });
@@ -43256,10 +43304,11 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_cfg_cleanup) {
         pipeline.add(
             PassId::ForwardingBlockElimination,
-            [native](ManagedFunction& function, FunctionAnalysisManager&) {
+            [&, native](ManagedFunction& function, FunctionAnalysisManager&) {
                 // The serializers name a block after its one label.
                 const bool merged = native && merge_label_entries(function);
-                const bool forwarded = eliminate_forwarding_blocks(function) || merged;
+                const bool idle = options.tree_dce && fold_idle_branches(function, hir_module, options.floating_environment);
+                const bool forwarded = eliminate_forwarding_blocks(function) || merged || idle;
                 return merge_block_chains(function, ChainMerge::Tests) || forwarded
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();

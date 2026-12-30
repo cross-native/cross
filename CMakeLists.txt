@@ -19412,6 +19412,11 @@ if(BUILD_TESTING)
         LABELS check.codegen backend.native feature.calls feature.register_allocation feature.debug
         SKIP_RETURN_CODE 77
         ARGS $<TARGET_FILE:cross_cc>)
+    add_native_matrix_runtime(idle_branches idle-branches middle "middle;feature.optimization;feature.branch" O2)
+    cross_target_tests(cross_idle_branches "${CMAKE_SOURCE_DIR}/test/middle/idle_branches.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle feature.optimization feature.branch
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_record_memory "${CMAKE_SOURCE_DIR}/test/backend/native/record_memory.py"
         ARCHS aarch64 arm powerpc
         LABELS check.codegen check.runtime backend.native feature.records feature.calls feature.abi
