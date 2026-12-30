@@ -26,21 +26,43 @@ DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
     if (!active_) return;
     constexpr auto none = std::numeric_limits<std::uint32_t>::max();
     std::vector<std::uint32_t> blocks(source.values.size(), none);
+    std::vector<std::uint32_t> positions(source.values.size());
     for (const auto& block : source.blocks) {
+        std::uint32_t position = 0;
         for (const auto value : block.values) {
-            if (value.value < blocks.size()) blocks[value.value] = block.id.value;
+            if (value.value >= blocks.size()) continue;
+            blocks[value.value] = block.id.value;
+            positions[value.value] = ++position;
         }
     }
-    for (std::size_t index = 0; index < source.debug_bindings.size(); ++index) {
-        const auto& binding = source.debug_bindings[index];
+    for (const auto& binding : source.debug_bindings) {
         if (binding.variable.value >= source.debug_variables.size()) continue;
         // The nearest value before the binding that its block still holds.
         const auto anchor = std::find_if(
             binding.after.begin(), binding.after.end(), [&](mir::ValueId value) {
                 return value.value < blocks.size() && blocks[value.value] == binding.block.value;
             });
-        if (anchor == binding.after.end()) starts_[binding.block.value].push_back(index);
-        else after_[anchor->value].push_back(index);
+        // Test availability after MIR optimization. An intermediate
+        // forward reference still counts as an assignment when deciding
+        // whether to keep a dead literal. At selection, a later definition
+        // cannot supply an earlier value even if scheduled before it.
+        const bool start = anchor == binding.after.end();
+        const auto at = start ? 0U : positions[anchor->value];
+        Held held{Held::Kind::None};
+        if (binding.value) {
+            const auto id = binding.value->value;
+            const auto kind = source.values[id].kind;
+            const auto& piece = source.debug_variables[binding.variable.value].fragment;
+            const bool incoming = binding.block == source.entry && piece &&
+                source.debug_variables[piece->variable.value].parameter.has_value();
+            if (blocks[id] != binding.block.value || positions[id] <= at ||
+                kind == mir::ValueKind::Phi || kind == mir::ValueKind::Parameter || incoming)
+                held = {Held::Kind::Value, *binding.value};
+        } else if (binding.constant) {
+            held = {Held::Kind::Constant, {}, *binding.constant};
+        }
+        auto& list = start ? starts_[binding.block.value] : after_[anchor->value];
+        list.push_back({binding.variable.value, held});
     }
 
     // What each variable holds on entry to each block: what every
@@ -141,14 +163,8 @@ DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
     if (!solve(false)) solve(true);
 }
 
-void DebugBindingSelection::apply(const std::vector<std::size_t>& bindings, State& state) const {
-    for (const auto index : bindings) {
-        const auto& binding = source_.debug_bindings[index];
-        auto& held = state[binding.variable.value];
-        if (binding.value) held = {Held::Kind::Value, *binding.value};
-        else if (binding.constant) held = {Held::Kind::Constant, {}, *binding.constant};
-        else held = {Held::Kind::None};
-    }
+void DebugBindingSelection::apply(const std::vector<Assignment>& bindings, State& state) {
+    for (const auto& binding : bindings) state[binding.variable] = binding.value;
 }
 
 void DebugBindingSelection::begin_block(const mir::ManagedBlock& block, machine::Block& target) {

@@ -38473,12 +38473,14 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
             const auto& index = function.values[index_id.value];
             const auto location = source.location;
             const auto inline_site = source.inline_site;
+            const bool moved = source.moved_expression;
             const auto bytes_type = byte_pointers.at(pointer->address_space);
             const auto element_base = source.operands[0];
             const auto append = [&](ManagedValue value) {
                 value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
                 value.location = location;
                 value.inline_site = inline_site;
+                value.moved_expression = moved;
                 const auto appended = value.id;
                 function.values.push_back(std::move(value));
                 rewritten.push_back(appended);
@@ -38630,6 +38632,7 @@ bool expand_address_scales(ManagedFunction& function, const hir::Module& hir_mod
                     static_cast<std::uint32_t>(function.values.size())};
                 value.location = source.location;
                 value.inline_site = source.inline_site;
+                value.moved_expression = source.moved_expression;
                 const auto appended = value.id;
                 function.values.push_back(std::move(value));
                 rewritten.push_back(appended);

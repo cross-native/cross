@@ -1397,7 +1397,18 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
     for (auto& binding : function.debug_bindings) {
         if (!binding.value || binding.block == header_id) continue;
         const auto found = state_index.find(binding.value->value);
-        if (found == state_index.end()) continue;
+        if (found == state_index.end()) {
+            // A cast or other expression of the old recurrence now
+            // describes only the first guard. A debug-only use cannot
+            // justify a new body phi. A reload may already need one.
+            if (binding.value == reload) {
+                if (!body_reads_reload || !loop.blocks.contains(binding.block.value))
+                    binding.value.reset();
+            } else if (needs_clone(needs_clone, *binding.value)) {
+                binding.value.reset();
+            }
+            continue;
+        }
         const auto& state = states[found->second];
         if (loop.blocks.contains(binding.block.value)) binding.value = state.body;
         else if (!shared_exit) binding.value = state.exit;
@@ -1499,6 +1510,9 @@ bool rotate_one_guarded_loop(ManagedFunction& function,
                 rewrite_recorded_use(function, use, *reload, phi.id);
             }
         }
+        for (auto& binding : function.debug_bindings)
+            if (binding.block != header_id && binding.value == reload)
+                binding.value = phi.id;
         body_values.push_back(phi.id);
         function.values.push_back(std::move(phi));
     }

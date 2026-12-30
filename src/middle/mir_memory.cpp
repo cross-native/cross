@@ -3360,8 +3360,12 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
                 return at == binding.block || dominators.dominates(block, binding.block) ||
                        (block != at && dominators.dominates(at, block));
             });
-        if (follows) function.debug_bindings[index] = {binding.variable, binding.value, at, {*binding.value}, {}};
-        else function.debug_bindings[index].value.reset();
+        // Sinking the computation leaves an interval where neither
+        // value is available. End the old assignment at its original
+        // position even when the new one can follow the definition.
+        function.debug_bindings[index].value.reset();
+        if (follows)
+            function.debug_bindings.push_back({binding.variable, binding.value, at, {*binding.value}, {}});
     }
     return changed;
 }

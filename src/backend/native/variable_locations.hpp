@@ -55,7 +55,11 @@ private:
     };
     using State = std::vector<Held>;
 
-    void apply(const std::vector<std::size_t>& bindings, State& state) const;
+    struct Assignment {
+        std::uint32_t variable;
+        Held value;
+    };
+    static void apply(const std::vector<Assignment>& bindings, State& state);
     void advance(mir::ValueId id, State& state) const;
     std::unordered_map<std::uint32_t, std::uint32_t> shared_locals_;
 
@@ -65,8 +69,8 @@ private:
     bool active_{};
     // Per MIR value, the bindings that follow it; per block, those at its
     // start; and the state on entry to each block.
-    std::unordered_map<std::uint32_t, std::vector<std::size_t>> after_;
-    std::unordered_map<std::uint32_t, std::vector<std::size_t>> starts_;
+    std::unordered_map<std::uint32_t, std::vector<Assignment>> after_;
+    std::unordered_map<std::uint32_t, std::vector<Assignment>> starts_;
     std::vector<State> entries_;
     State current_;
     mir::BlockId block_{};

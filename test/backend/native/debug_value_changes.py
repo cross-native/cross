@@ -429,3 +429,23 @@ if arch == "mips":
     compile_case("mips-linux", "-O1", expansion)
     add = min(stops("-O1", "h += i", expansion, "mips-linux"))
     assert add < min(stops("-O1", "h ^= $::bswap", expansion, "mips-linux"))
+
+if arch == "x86_64":
+    flags = source.with_name("debug_info_loop_flags.x")
+    # A comparison or increment placed early by the scheduler cannot
+    # supply the loop's incoming value. A definition sunk beyond the
+    # loop exit must end the old location at the original assignment.
+    for level, statement, name in (
+        ("-O3", "Before increment", "steps"),
+        ("-Os", "Before comparison", "more"),
+        ("-Os", "After loop", "t1"),
+    ):
+        _, detail = compile_case(arch, level, flags)
+        pc = min(stops(level, statement, flags))
+        assert not at(variable(detail, name), pc)
+
+    # After rotation the cast of the old header phi describes only
+    # the initial guard. The same PC can run for several outer indices.
+    _, detail = compile_case(arch, "-O2", flags)
+    pc = min(stops("-O2", "sum += items", flags))
+    assert not any("DW_OP_stack_value" in expr for expr in at(variable(detail, "outer"), pc))

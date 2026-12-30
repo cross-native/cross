@@ -2901,6 +2901,7 @@ bool select_integer_branches(machine::Function& function, bool duplicated = fals
                     op.opcode = word;
                     op.location = branch.location;
                     op.inline_site = branch.inline_site;
+                    op.debug_state = branch.debug_state;
                     op.defs = {dst};
                     op.uses = uses;
                     if (field) op.operands.emplace_back(machine::ImmediateOperand{
@@ -25293,6 +25294,7 @@ private:
                 const auto mode = result.mode;
                 const auto emit = [&](machine::Instruction instruction) {
                     instruction.inline_site = select.inline_site;
+                    instruction.debug_state = select.debug_state;
                     rewritten.push_back(std::move(instruction));
                 };
                 const auto temporary = [&](machine::IntegerMode width) {
