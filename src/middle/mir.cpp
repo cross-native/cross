@@ -14030,8 +14030,15 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const bool credit_retirement = speed && vectors && (options.tree_loop_vectorize || options.tree_slp_vectorize);
         const bool credit_transport = options.tree_sra &&
             (speed || integer_leaf || (record_size && (options.tree_slp_vectorize || !vectors)));
-        candidate.fits_call = credit_transport && !candidate.guarded && cost <= own &&
-            (record_parameters || record_value_type(hir_module, callee->result_type));
+        // Constant arguments can reduce a multiword calculation to less
+        // work than passing its arguments and returning the pair.
+        const bool folded_pair = speed && cost <= own && callee->blocks.size() == 1 &&
+            integer_type(hir_module, callee->result_type) &&
+            type_bits(hir_module, callee->result_type) > cpu.selected_integer_bits() &&
+            cost < body_cost(*callee);
+        candidate.fits_call = !candidate.guarded && cost <= own &&
+            (folded_pair || (credit_transport &&
+                             (record_parameters || record_value_type(hir_module, callee->result_type))));
         const auto measure = [&] {
             auto group_growth = growth;
             // A last direct call can replace its out-of-line body.

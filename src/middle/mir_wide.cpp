@@ -893,6 +893,11 @@ private:
     }
 
     Pair product(Pair a, Pair b) {
+        // Once split, the high product hides a shift spanning both words.
+        if (const auto bit = power_of_two(b))
+            return shift_constant(BinaryOperation::ShiftLeft, a, *bit);
+        if (const auto bit = power_of_two(a))
+            return shift_constant(BinaryOperation::ShiftLeft, b, *bit);
         // A halfword times a word needs two low products. The carry
         // from the lower one fits above the second product.
         if (half_bits_ == 32 && !subtarget_.integer_operation_cost(
