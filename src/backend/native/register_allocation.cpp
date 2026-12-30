@@ -1356,6 +1356,8 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
 
     // Each withdrawal adds a forbidden unit. Home choices may activate
     // other effects, so keep withdrawing until the assignments are safe.
+    // The rounds grow with the function: a large one keeps the last ones
+    // in memory without coloring everything again.
     std::optional<AllocationProblem> bank;
     if (withdrawal_bank) {
         trials = {};
@@ -1369,6 +1371,7 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
         }
     }
     auto& retry = bank ? *bank : problem;
+    auto colorings = 4 + 65536 / assignments.size();
     do {
         const auto previous = assignments;
         for (std::size_t id = 0; id < assignments.size(); ++id)
@@ -1376,7 +1379,8 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
         (void)color_trials(function, file, own, policy, retry, &trials);
         if (bank) for (std::size_t id = 0; id < assignments.size(); ++id)
             if (!retry.values[id].active) assignments[id] = previous[id];
-    } while (scan(retry, true));
+    } while (scan(retry, true) && --colorings);
+    while (!colorings && scan(retry, true)) {}
     if (bank) for (std::size_t id = 0; id < assignments.size(); ++id)
         problem.values[id].forbidden = std::move(bank->values[id].forbidden);
 }
