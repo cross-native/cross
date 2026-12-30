@@ -4730,6 +4730,14 @@ AllocationResult Allocator::run() {
         find_arguments();
         for (std::size_t i = 0; i < initial; ++i) spilled_[i] = !unspillable_[i];
         rewrite_spills(spilled_);
+    } else if (!arrivals_.empty()) {
+        // An argument that nothing reads stays where the caller left it.
+        std::vector<bool> read(initial);
+        machine::for_each_instruction(function_, [&](const Instruction& i) {
+            for (const auto use : i.uses) if (virtual_reg(use)) read[use.id] = true;
+        });
+        for (const auto& [id, slot] : arrivals_) if (!read[id]) spilled_[id] = true;
+        rewrite_spills(spilled_);
     }
     // A call on a cold arm should pay for its own split, not a spill
     // in the header. The CFG stays fixed during spill rewriting.

@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""An argument on the stack that gets no register stays in its slot: the function reads it there and stores no copy in its own frame."""
+"""An argument on the stack that gets no register stays in its slot: the function reads it there and stores no copy in its own frame.
+One that nothing reads is not loaded."""
 import re
 import shutil
 import subprocess
@@ -22,6 +23,10 @@ for level in ("-O2", "-Os"):
     code = re.search(r"^many:\n(.*?)^\.size many\b", text, re.M | re.S)[1].replace("\t", " ")
     found = [line for line in code.splitlines() if re.match(r" " + stores, line)]
     assert len(found) <= limit, (level, len(found), found)
+    if arch != "x86_64":
+        code = re.search(r"^skipped:\n(.*?)^\.size skipped\b", text, re.M | re.S)[1].replace("\t", " ")
+        found = [line for line in code.splitlines() if re.match(r" (ldr|ldp|lwz)", line)]
+        assert len(found) <= 1, (level, found)
 
 # A debugger finds the last one in the caller's area, or in the register
 # that it moves to, until the return.

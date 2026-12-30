@@ -32,6 +32,12 @@ global volatile u32 sink;
     return step(s, a21) ^ a22;
 }
 
+// Only the first and the last one are read.
+[[noinline, runtime_only]] global u32 skipped(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u32 i, u32 j,
+                                              u32 k, u32 l) {
+    return a - l;
+}
+
 [[noinline, runtime_only]] global u32 last(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u32 i, u32 j,
                                            u32 k, u32 l) {
     return ((((((((((a * 3 + b) * 3 + c) * 3 + d) * 3 + e) * 3 + f) * 3 + g) * 3 + h) * 3 + i) * 3 + j) * 3 + k) * 3 + l;
@@ -99,6 +105,7 @@ global i32 test_main() {
     u32 s = 10 * 3 + 26;
     for (u32 n = 0; n < 14; n++) s = (s * 3 + 9 + n) ^ (36 - n);
     if (v != s) return 1;
+    if (skipped(40, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) != 28) return 7;
     u32 t = ((1 * 3 + 12) * 3 + 11) * 3 + 10 + 9;
     const u32 rest[11] = {12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2};
     for (u32 n = 0; n < 11; n++) t = t * 3 + rest[n];
