@@ -41,10 +41,12 @@ for abi in ("o32", "x32"):
             load = "mips.load.signed " + slot + ":i32 "
             calls = [b for b in blocks if "call @change" in b]
             assert len(calls) == (2 if name == "finish" else 1), body
-            assert "live-across(" in calls[0], body
-            assert (load in calls[0]) == (not enabled), body
             if name == "finish":
+                assert "live-across(" in calls[0], body
+                assert (load in calls[0]) == (not enabled), body
                 assert load in calls[-1].split("call @change")[1], body
             else:
+                # Either way the loop leaves the value in its home.
+                assert ("live-across(" in calls[0]) == enabled, body
                 assert body.count(load) == 1, body
-                assert any(load in b and "return " in b for b in blocks) == enabled, body
+                assert any(load in b and "return " in b for b in blocks), body

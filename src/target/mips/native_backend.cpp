@@ -11421,18 +11421,22 @@ private:
                     code.push_back(std::move(instruction));
                     continue;
                 }
-                // A fixed endpoint can access the frame cell directly. Its
-                // input or result already has the right bank and width.
+                // A colored endpoint can access the frame cell directly.
+                // In particular, do not stage a loop entry or exit copy
+                // through another register and then move it to its color.
                 if (instruction.kind == machine::InstructionKind::Copy &&
                     instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
                     instruction.operands.empty() && !instruction.patch) {
                     const auto to = instruction.defs.front();
                     const auto from = instruction.uses.front();
-                    const bool load = to.kind == machine::RegisterKind::Physical;
+                    const bool colored = options_.optimize_for == OptimizationGoal::Speed &&
+                        to.kind == machine::RegisterKind::Virtual && from.kind == machine::RegisterKind::Virtual;
+                    const bool load = to.kind == machine::RegisterKind::Physical || (colored && spilled(from));
                     const auto reg = load ? to : from;
                     const auto memory = load ? from : to;
-                    const bool fp = reg.id >= fpr_physical_base;
-                    if (reg.kind == machine::RegisterKind::Physical && spilled(memory) &&
+                    const bool fp = !colored && reg.id >= fpr_physical_base;
+                    if ((reg.kind == machine::RegisterKind::Physical || (colored && assigned_gpr(function, reg))) &&
+                        spilled(memory) &&
                         homes[memory.id] && !machine::home_register(function, memory.id) &&
                         !formed_value(function, memory) && to.mode == from.mode &&
                         function.stack_slots[homes[memory.id]->value].size * 8U >= reg.mode.bits &&
@@ -13468,6 +13472,25 @@ private:
         }
         if (writes_release6_condition(subtarget_, function)) {
             preserve_storage(release6_condition_register(subtarget_));
+        }
+        if (!naked_ && options_.optimize_for == OptimizationGoal::Speed &&
+            std::ranges::any_of(problem.values, [](const auto& v) { return !v.backedges.empty(); })) {
+            policy.lending_phi = Opcode::Phi;
+            policy.split_reload_regions = true;
+            const auto slots = function.stack_slots.size();
+            const auto values = function.virtual_registers.size();
+            // Include both issue and the wait for a dependent read.
+            const unsigned load = memory_issue_cycles(Instruction::Lw) +
+                std::max(1U, subtarget_.latency(Instruction::Lw)) - 1U;
+            // defer_split_restores already removes redundant stores and
+            // follows unread restores across blocks on every path.
+            native::lend_home_registers(function, file, preservation(), policy, problem,
+                {load, load, memory_issue_cycles(Instruction::Sw), options_.machine_dce});
+            for (auto i = slots; i < function.stack_slots.size(); ++i) {
+                auto& home = function.stack_slots[i];
+                if (home.size < 4) home.size = home.alignment = 4;
+            }
+            changed |= function.virtual_registers.size() != values;
         }
         if (!naked_) changed |= store_split_definitions(function);
         return changed;

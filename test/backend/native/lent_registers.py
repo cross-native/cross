@@ -8,9 +8,10 @@ import sys
 cc, source, arch = sys.argv[1:]
 TARGETS = {"aarch64": [("aarch64-none-elf",)], "powerpc": [("powerpc-none-eabi",)],
            "x86_64": [("x86_64-unknown-linux-gnu",), ("x86_64-unknown-linux-gnu", "-march=x86-64-v3")],
+           "mips": [("mips-unknown-linux-gnu", "-march=" + cpu, "-mabi=32") for cpu in ("mips32r2", "vr4300")],
            "arm": [("armv7-none-eabi",), ("armv7-none-eabi", "-mthumb"), ("armv6k-none-eabi",), ("thumbv7m-none-eabi",)]}[arch]
 FRAME = {"aarch64": r"\[sp\b", "arm": r"\[r13\b", "powerpc": r"\(%?r1\)",
-         "x86_64": r"\(%rsp\b"}[arch]
+         "x86_64": r"\(%rsp\b", "mips": r"\(\$(?:sp|29)\)"}[arch]
 kernel = "narrow" if arch in ("arm", "x86_64") else "wide"
 
 
