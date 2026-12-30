@@ -4092,6 +4092,10 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
     }
     struct Rewrite { BlockId block; ValueId id; unsigned maximum; };
     std::vector<Rewrite> divisions;
+    // Tests of x - low against a constant whose outcome only depends on
+    // whether x reaches `low`, and whether they hold from there on.
+    struct Offset { BlockId block; ValueId id, x; std::uint64_t low; bool above; };
+    std::vector<Offset> offsets;
     std::vector<ValueId> nonnegative_divisions;
     std::vector<std::pair<ValueId, bool>> tests;
     DominatingEdgeIndex edges;
@@ -4156,7 +4160,28 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
             }
             if (!div) {
                 const auto answer = local_fact ? context.decide(id) : context.offset_comparison(id);
-                if (answer && !context.infeasible()) tests.emplace_back(id, *answer);
+                if (context.infeasible()) continue;
+                if (answer) {
+                    tests.emplace_back(id, *answer);
+                    continue;
+                }
+                const auto& difference = function.values[l.value];
+                const auto& limit = function.values[r.value];
+                if (!arithmetic(l) || limit.kind != ValueKind::ConstantInteger || v.binary < B::UnsignedLess ||
+                    v.binary > B::UnsignedGreaterEqual) continue;
+                const auto& step = function.values[difference.operands[1].value];
+                if (step.kind != ValueKind::ConstantInteger || !step.integer) continue;
+                const auto space = std::uint64_t{UINT64_MAX} >> (64 - bits);
+                const auto low = difference.binary == B::Subtract ? step.integer & space : (0 - step.integer) & space;
+                // x - low <= most, with x - low above it when it wraps.
+                const bool strict = v.binary == B::UnsignedLess || v.binary == B::UnsignedGreaterEqual;
+                if (strict && !limit.integer) continue;
+                const auto most = limit.integer - strict;
+                const auto x = context.bounds(difference.operands[0]);
+                if (!x || context.infeasible() || x->umax < low || x->umax - low > most || space - low < most) continue;
+                const bool above = v.binary == B::UnsignedLess || v.binary == B::UnsignedLessEqual;
+                if (x->umin >= low) tests.emplace_back(id, above);
+                else offsets.push_back({bid, id, difference.operands[0], low, above});
                 continue;
             }
             const bool sign = v.binary == B::SignedDivide || v.binary == B::SignedRemainder;
@@ -4191,6 +4216,16 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
         value.integer = truth;
         value.integer_high = 0;
         value.operands.clear();
+    }
+    for (const auto& [block, id, x, low, above] : offsets) {
+        auto bound = function.values[function.values[id.value].operands[1].value];
+        bound.integer = low == 1 ? 0 : low;
+        const auto limit = append_value(function, std::move(bound));
+        auto& values = function.blocks[block.value].values;
+        values.insert(std::ranges::find(values, id), limit);
+        auto& test = function.values[id.value];
+        test.binary = low == 1 ? (above ? B::NotEqual : B::Equal) : (above ? B::UnsignedGreaterEqual : B::UnsignedLess);
+        test.operands = {x, limit};
     }
     ValueReplacements replacements;
     bool removed = false;
@@ -4236,7 +4271,7 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
     }
     replacements.apply(function);
     if (removed) compact_managed_values(function);
-    return !tests.empty() || !divisions.empty() || !nonnegative_divisions.empty();
+    return !tests.empty() || !offsets.empty() || !divisions.empty() || !nonnegative_divisions.empty();
 }
 
 // A peeled exit can get the same count from different computations.
