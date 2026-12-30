@@ -19146,10 +19146,31 @@ bool carry_low_bits(ManagedFunction& function, const hir::Module& module, const 
     for (std::size_t i = 0; i < original; ++i) {
         const auto& cast = function.values[i];
         if (cast.kind != K::Cast || (cast.cast != C::SignExtend && cast.cast != C::ZeroExtend) ||
-            widths[i] != 32 || cast.rare->patch_sink || demanded[i] == UInt128{}) continue;
+            (widths[i] != 32 && widths[i] != cpu.integer_register_bits()) || cast.rare->patch_sink ||
+            demanded[i] == UInt128{}) continue;
         const auto input = cast.operands.front();
         const auto width = widths[input.value];
         if ((width != 8 && width != 16) || mask_to(demanded[i], width) != demanded[i]) continue;
+        // A cut of an integer of another type or width: convert that one. Where
+        // a word has to be widened, one of the extensions is free: the zero
+        // extension if the target describes the other one's instruction.
+        if (const auto& cut = function.values[input.value];
+            cut.kind == K::Cast && cut.cast == C::Truncate && !cut.rare->patch_sink) {
+            const auto source = cut.operands.front();
+            const auto from = widths[source.value];
+            const auto extends = [&](unsigned bits) {
+                return cpu.integer_operation_cost(CostedIntegerOperation::SignExtend, {bits, true}).has_value();
+            };
+            if (from >= 32 && function.values[source.value].type != cast.type &&
+                (from >= widths[i] || extends(32) || extends(8))) {
+                auto& whole = function.values[i];
+                whole.cast = from == widths[i] ? C::Reinterpret : from > widths[i] ? C::Truncate
+                             : extends(32) ? C::ZeroExtend : C::SignExtend;
+                whole.operands = {source};
+                changed.push_back(whole.id);
+                continue;
+            }
+        }
         if (cast.cast == C::SignExtend &&
             !cpu.integer_operation_cost(CostedIntegerOperation::SignExtend, {width, true, {}, true})) continue;
         const auto& cut = function.values[input.value];

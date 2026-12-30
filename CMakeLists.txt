@@ -19478,6 +19478,13 @@ if(BUILD_TESTING)
         LABELS check.codegen middle feature.optimization
         ARGS $<TARGET_FILE:cross_cc>)
     foreach(level O2 Os)
+        add_native_matrix_runtime(masked_casts masked-casts middle "middle;feature.optimization" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_masked_casts "${CMAKE_SOURCE_DIR}/test/middle/masked_casts.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle feature.optimization
+        ARGS $<TARGET_FILE:cross_cc>)
+    foreach(level O2 Os)
         add_native_matrix_runtime(joined_tests joined-tests middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
     endforeach()
     cross_target_tests(cross_joined_tests "${CMAKE_SOURCE_DIR}/test/middle/joined_tests.py"
