@@ -20748,7 +20748,26 @@ private:
                     changed = true;
                     continue;
                 }
-                if (const auto split = hilo_split(instruction)) {
+                auto split = hilo_split(instruction);
+                // A word product and its high half share both operands.
+                // Signedness only affects HI. Keep the two reads on the
+                // same dependency chain as a quotient and remainder.
+                if (options_.machine_combine && !naked_ && !subtarget_.has_feature(Feature::FixR4000) &&
+                    instruction.opcode == Opcode::Mul && instruction.defs.size() == 1 && n + 1 < code.size()) {
+                    const auto& upper = code[n + 1];
+                    const auto bits = instruction.defs.front().mode.bits;
+                    if ((upper.opcode == Opcode::Mulhu || upper.opcode == Opcode::Mulhs) &&
+                        upper.defs.size() == 1 &&
+                        (bits == 32 || (bits == 64 && subtarget_.has_feature(Feature::Mips3))) &&
+                        upper.defs.front().mode.bits == bits && instruction.uses.size() == 2 &&
+                        instruction.uses == upper.uses && !instruction.patch && !upper.patch) {
+                        split = HiloSplit{upper.opcode == Opcode::Mulhu ? Opcode::MultuStart
+                                                                      : Opcode::MulStart, true, true};
+                        instruction.defs.push_back(upper.defs.front());
+                        ++n;
+                    }
+                }
+                if (split) {
                     const auto results = instruction.defs;
                     const auto location = instruction.location;
                     const auto inline_site = instruction.inline_site;

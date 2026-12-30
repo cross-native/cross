@@ -19481,6 +19481,11 @@ if(BUILD_TESTING)
     foreach(level O0 O2 Os)
         add_native_matrix_runtime(word_orders word-orders middle "middle;feature.optimization;feature.integer" ${level})
     endforeach()
+    add_native_matrix_runtime(word_halves word-halves middle "middle;feature.optimization;feature.integer64;feature.integer128" O2 -fno-eval-calls)
+    cross_target_tests(cross_word_halves_codegen "${CMAKE_SOURCE_DIR}/test/middle/word_halves.py"
+        ARCHS mips
+        LABELS check.codegen middle backend.native feature.optimization feature.integer64 feature.integer128 opt.O2
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/word_halves.x")
     add_native_matrix_runtime(wide_products wide-products middle "middle;feature.optimization;feature.integer64;feature.inline" O2 -fno-eval-calls)
     cross_target_tests(cross_wide_products_codegen "${CMAKE_SOURCE_DIR}/test/middle/wide_products.py"
         ARCHS mips powerpc arm
