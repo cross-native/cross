@@ -16552,8 +16552,32 @@ private:
         return true;
     }
 
-    // Keep the source binding in memory order when a join becomes a
-    // pair of word PHIs. An existing fragment may itself be a field.
+    // Plain doubleword loads and stores can take two word displacements.
+    // AccessAnalysis withholds memory facts for volatile accesses.
+    static std::optional<std::int64_t> second_word_offset(const machine::Instruction& access) {
+        if (!access.memory || access.memory->size != 8 ||
+            access.memory->address.offset > std::numeric_limits<std::int64_t>::max() - 4)
+            return std::nullopt;
+        if (access.operands.size() == access.uses.size()) return 4;
+        if (access.operands.size() != access.uses.size() + 1) return std::nullopt;
+        const auto* field = std::get_if<machine::ImmediateOperand>(&access.operands.back());
+        if (!field) return std::nullopt;
+        const auto offset = static_cast<std::int64_t>(field->value);
+        if (!std::in_range<std::int16_t>(offset) ||
+            !std::in_range<std::int16_t>(offset + 4)) return std::nullopt;
+        return offset + 4;
+    }
+
+    static void advance_word(machine::Instruction& access, std::int64_t offset) {
+        if (access.operands.size() > access.uses.size()) access.operands.pop_back();
+        access.operands.push_back(immediate_operand(
+            static_cast<std::uint64_t>(offset), 0, machine::i32, offset < 0));
+        access.memory->address.offset += 4;
+        if (access.memory->record_offset) *access.memory->record_offset += 4;
+    }
+
+    // Keep the source binding in memory order when a value becomes two
+    // words. An existing fragment may itself be a field.
     void describe_word_joins(machine::Function& function,
         const std::unordered_map<std::uint32_t, std::array<machine::Register, 2>>& words) const {
         std::unordered_map<std::uint32_t, std::uint32_t> first;
@@ -17174,9 +17198,9 @@ private:
         }
         if (changed) native::discard_debug_values(function, masked);
 
-        // A join of values built from words and used only by the two
-        // word projections need not pack each incoming pair. The ABI
-        // pieces are visible here, after boundary lowering.
+        // An ordinary load or a join used only by the two word projections
+        // can produce the words directly. The ABI pieces are visible here,
+        // after boundary lowering.
         std::unordered_map<std::size_t, std::vector<machine::Instruction>> at_exit;
         std::unordered_map<std::uint32_t, std::array<machine::Register, 2>> split;
         if (mips3) {
@@ -17188,7 +17212,10 @@ private:
             for (auto& block : function.blocks) {
                 for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                     auto& producer = block.instructions[index];
-                    if (!phi_instruction(producer) || producer.defs.size() != 1 ||
+                    const bool load = options_.optimize_for == OptimizationGoal::Speed &&
+                        (producer.opcode == Opcode::PointerLoadSigned ||
+                         producer.opcode == Opcode::PointerLoadUnsigned) && producer.uses.size() == 1;
+                    if ((!load && !phi_instruction(producer)) || producer.defs.size() != 1 ||
                         producer.patch || producer.has_side_effects) continue;
                     const auto whole = producer.defs.front();
                     if (!integer(whole) || whole.mode != machine::i64 ||
@@ -17206,6 +17233,43 @@ private:
                     auto* hi = readers[upper.id].front();
                     if (!pure(*hi, upper) || hi->opcode != Opcode::Trunc ||
                         hi->defs.front().mode != machine::i32) continue;
+
+                    if (load) {
+                        // Avoid an extra memory read when both words go
+                        // straight to the outgoing argument area. Keep the
+                        // wide load available for forwarding to the stack.
+                        const auto stacked = [&](machine::Register word) {
+                            const auto& users = readers[word.id];
+                            return users.size() == 1 && users.front()->opcode == Opcode::OutgoingStore;
+                        };
+                        if (stacked(lo->defs.front()) && stacked(hi->defs.front())) continue;
+                        // Each word load supplies a sign-canonical word.
+                        // Keep both reads at the original access, before
+                        // any intervening store or call.
+                        const auto offset = second_word_offset(producer);
+                        if (!offset) continue;
+                        std::array words{lo->defs.front(), hi->defs.front()};
+                        if (order == ByteOrder::Big) std::swap(words[0], words[1]);
+                        if (!function.debug_states.empty()) split[whole.id] = words;
+                        auto& rewrite = rewrites[block.id.value][index];
+                        auto word = producer;
+                        word.opcode = Opcode::PointerLoadSigned;
+                        word.memory->size = 4;
+                        word.defs = {words[0]};
+                        word.debug_definition = machine::VirtualRegisterId{words[0].id};
+                        rewrite.before.push_back(word);
+                        word.defs = {words[1]};
+                        word.debug_definition = machine::VirtualRegisterId{words[1].id};
+                        advance_word(word, *offset);
+                        rewrite.replacement = std::move(word);
+                        acquire(producer.uses.front());
+                        for (auto r : {whole, upper, words[0], words[1]}) definitions[r.id] = nullptr;
+                        dead.insert(lo);
+                        dead.insert(shift);
+                        dead.insert(hi);
+                        changed = true;
+                        continue;
+                    }
 
                     // An incoming pair saves the pack. Charge a split
                     // for an input still in a doubleword register.
@@ -17494,24 +17558,16 @@ private:
         // Both words may already be available, for example after an
         // o32 call. If only a store reads the pack, one more store saves
         // the shifts and OR. Recheck uses after folding word projections.
-        // AccessAnalysis withholds memory facts for volatile accesses.
         if (mips3 && options_.optimize_for == OptimizationGoal::Speed) {
             for (const auto& block : function.blocks) {
                 for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                     const auto& store = block.instructions[index];
-                    if (store.opcode != Opcode::PointerStore || store.patch || !store.memory ||
-                        store.memory->size != 8 || store.uses.size() != 2 ||
-                        store.memory->address.offset > std::numeric_limits<std::int64_t>::max() - 4 ||
-                        store.operands.size() < 2 || store.operands.size() > 3) continue;
+                    if (store.opcode != Opcode::PointerStore || store.patch || store.uses.size() != 2) continue;
+                    const auto offset = second_word_offset(store);
+                    if (!offset) continue;
                     const auto packed = store.uses[1];
                     if (!integer(packed) || packed.mode != machine::i64 ||
                         uses[packed.id] != 1 || !definition_of(packed)) continue;
-                    const auto* field = store.operands.size() == 3
-                        ? std::get_if<machine::ImmediateOperand>(&store.operands.back()) : nullptr;
-                    if (!field && store.operands.size() != 2) continue;
-                    const auto offset = field ? static_cast<std::int64_t>(field->value) : 0;
-                    if (!std::in_range<std::int16_t>(offset) ||
-                        !std::in_range<std::int16_t>(offset + 4)) continue;
                     const auto low = resolve(packed, 0, 32, 0);
                     const auto high = resolve(packed, 32, 32, 0);
                     if (!exact(low, 32) || (!exact(high, 32) &&
@@ -17529,11 +17585,7 @@ private:
                     rewrite.before.push_back(word);
                     word.uses[1] = parts[1];
                     word.operands[1] = register_operand(parts[1]);
-                    if (field) word.operands.pop_back();
-                    word.operands.push_back(immediate_operand(
-                        static_cast<std::uint64_t>(offset + 4), 0, machine::i32, offset + 4 < 0));
-                    word.memory->address.offset += 4;
-                    if (word.memory->record_offset) *word.memory->record_offset += 4;
+                    advance_word(word, *offset);
                     rewrite.replacement = std::move(word);
                     release(packed);
                     changed = true;

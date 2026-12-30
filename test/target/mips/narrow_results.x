@@ -108,6 +108,35 @@ global void store_twice(u64 *p, u32 hi, u32 lo) {
     p[1] = both;
 }
 
+// Both reads must stay before the intervening store.
+[[runtime_only, noinline]]
+global u32 read_words(u64 *p) {
+    const u64 loaded = p[-1];
+    p[-1] = 0u64;
+    return (u32)(loaded >> 32) + ((u32)loaded << 1);
+}
+
+[[runtime_only, noinline]]
+global u32 read_volatile(volatile u64 *p) {
+    const u64 value = *p;
+    return (u32)(value >> 32) + ((u32)value << 1);
+}
+
+[[runtime_only, noinline]]
+global u64 read_result(const u64 *p) {
+    return p[1];
+}
+
+[[runtime_only, noinline]]
+global u32 stacked(u32 a, u32 b, u32 c, u32 d, u64 value) {
+    return (u32)(value >> 32) + (u32)value + a + b + c + d;
+}
+
+[[runtime_only, noinline]]
+global u32 read_stacked(const u64 *p) {
+    return stacked(1, 2, 3, 4, p[0]);
+}
+
 global u32 test_entry() {
     if (read_half(0xffff8276u32) != 65536u32) return 1u32;
     if (read_half(0x1234fedcu32) != 4661u32) return 2u32;
@@ -137,5 +166,10 @@ global u32 test_entry() {
     if (data[0] != 0x89abcdefcafebabeu64) return 20u32;
     store_twice(data, 0x87654321u32, 0x12345678u32);
     if (data[0] != 0x8765432112345678u64 || data[0] != data[1]) return 21u32;
+    if (read_result(data) != 0x8765432112345678u64) return 22u32;
+    const u32 expected = 0x87654321u32 + 2u32 * 0x12345678u32;
+    if (read_volatile(data) != expected) return 23u32;
+    if (read_stacked(data) != 0x999999a3u32) return 24u32;
+    if (read_words(data + 1) != expected || data[0] != 0u64) return 25u32;
     return 0u32;
 }
