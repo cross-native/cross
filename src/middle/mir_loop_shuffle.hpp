@@ -7,6 +7,13 @@
 
 namespace cross::mir::detail {
 
+// The previous vector ends with the first value needed this time.
+inline LaneMask previous_lanes(unsigned n) {
+    LaneMask mask{};
+    for (unsigned i = 0; i < n; ++i) mask[i] = static_cast<std::uint8_t>(n - 1 + i);
+    return mask;
+}
+
 // Number the input vectors first, then each intermediate in definition
 // order. Only the target knows which lane masks are cheap or even legal.
 struct Transpose {

@@ -88,6 +88,12 @@ foreach(mode O0-on O0-off O2-on O2-off O3-on Os-on Os-off O2-strict O2-noinline 
             elseif(body MATCHES "paddd|add v")
                 message(FATAL_ERROR "unexpected packed word operation in ${name} at ${mode}")
             endif()
+        elseif(name STREQUAL "dependent" AND mode MATCHES "^O[23]-(on|noinline|limit|strict)$")
+            # The carry is an unmodified load. Negative offsets that
+            # feed back through memory still need the scalar path.
+            if(NOT body MATCHES "addps|fadd v" OR NOT body MATCHES "shufps|palignr|ext v")
+                message(FATAL_ERROR "missing first-order recurrence at ${mode}")
+            endif()
         elseif((name MATCHES "^(columns|independent|wrapped|separate)$" AND mode MATCHES "^O[23]-on$") OR
            (name MATCHES "^(independent|wrapped|separate)$" AND mode MATCHES "noinline|limit") OR
            (name STREQUAL "separate" AND mode STREQUAL "O2-strict"))
@@ -114,3 +120,18 @@ foreach(mode O0-on O0-off O2-on O2-off O3-on Os-on Os-off O2-strict O2-noinline 
         include("${CMAKE_CURRENT_LIST_DIR}/../support/run_native.cmake")
     endif()
 endforeach()
+
+# Strict mode on a masked CPU permits the same additions lane by
+# lane. With traps enabled the scalar order of stores must be kept.
+execute_process(COMMAND "${CC}" ${target} -O2 -ffp-exception-behavior=strict
+                "--model=${CMAKE_CURRENT_LIST_DIR}/floating_environment/environments.xm"
+                -mprofile=trapping-fp -S "${SOURCE}" -o "${root}/trapping.s"
+                COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/trapping.s" asm)
+string(FIND "${asm}" "\ndependent:\n" begin)
+string(FIND "${asm}" ".size dependent," end)
+math(EXPR length "${end}-${begin}")
+string(SUBSTRING "${asm}" ${begin} ${length} body)
+if(body MATCHES "addps|fadd v")
+    message(FATAL_ERROR "packed trapping recurrence")
+endif()

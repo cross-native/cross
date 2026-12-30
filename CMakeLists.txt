@@ -10585,6 +10585,14 @@ if(BUILD_TESTING)
     set_tests_properties(cross_arm_encodings PROPERTIES
         LABELS "arch.arm;isa.a32;endian.little;feature.assembler;feature.model;check.compile")
     foreach(mode arm thumb)
+        add_test(NAME cross_arm_neon_previous_${mode}
+            COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    armv7 x "O2,-m${mode},-mneon" "${CMAKE_CURRENT_BINARY_DIR}/arm/neon-previous-${mode}"
+                    middle/byte_map.x)
+        set_tests_properties(cross_arm_neon_previous_${mode} PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT "CROSS_VERIFY_MIR=1"
+            LABELS "arch.arm;endian.little;feature.vector;feature.optimization;backend.native;check.runtime")
         add_test(NAME cross_arm_neon_slp_${mode}
             COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>

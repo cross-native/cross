@@ -120,7 +120,7 @@ struct Pair {
     std::optional<ValueId> right;
 };
 
-enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Convert, Quotient, Bits, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect };
+enum class RecipeKind { Pair, Uniform, Induction, Read, Resize, Convert, Quotient, Bits, View, Unary, Binary, Compare, IndexTest, Logic, Flag, Select, SignSelect, Previous };
 struct Recipe {
     RecipeKind kind;
     ValueId source;
@@ -202,6 +202,8 @@ struct Map {
     bool pointer_end{}, countdown{}, through_zero{}, fp{};
     std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
     std::vector<Fold> folds{};
+    struct Previous { ValueId phi, seed, update; };
+    std::optional<Previous> previous{};
     std::vector<Induction> inductions{};
     // Scalar address computations shared by nonconsecutive loads.
     std::vector<ValueId> subscripts{};
@@ -549,6 +551,16 @@ struct Map {
                 }
             }
             const auto& update = get(*next);
+            // A first-order recurrence takes its next value from the
+            // current iteration alone. Prove this when building recipes.
+            if (id != index && !previous && !search() && !store_arm && inside(*next) &&
+                m.type(phi.type).kind != hir::Type::Kind::Pointer &&
+                (update.kind == K::PointerLoad || update.kind == K::IndexedLoad ||
+                 (update.kind == K::Cast && update.cast == C::Reinterpret) ||
+                 (update.kind == K::Binary && update.operands[0] != id && update.operands[1] != id))) {
+                previous = Previous{id, *start, *next};
+                continue;
+            }
             if (id != index && update.kind == K::Cast && update.cast == C::Truncate) {
                 const auto& add = get(update.operands[0]);
                 const auto bits_in_phi = integer_bits(m, phi.type);
@@ -2054,6 +2066,14 @@ struct Map {
         }
         for (auto exit : exits)
             if (!condition(exit.predicate)) return false;
+        if (previous) {
+            // Build the update before making the carried value available.
+            // A cycle through a cast or an intermediate term is not a slide.
+            if (!store || joined || !folds.empty() || !native() ||
+                get(previous->phi).type != lane_type() ||
+                !value(previous->update) || !seen.insert(previous->phi.value).second) return false;
+            recipes.push_back({RecipeKind::Previous, previous->phi});
+        }
         if (store && !joined && !value(result)) return false;
         for (auto id : writes)
             if (id != store && !value(get(id).operands[1])) return false;
@@ -2146,6 +2166,7 @@ struct Map {
             })) return false;
         if (!subscripts.empty() && (records || group_bits != bits || !conversions.empty() ||
             !sequences.empty() || partial)) return false;
+        if (previous && (widths || !subscripts.empty() || !conversions.empty())) return false;
         if (records && !plan_records()) return false;
         if (outputs > 1 && !records) {
             if (search()) return false;
@@ -2359,7 +2380,9 @@ struct Prices {
         struct Use { unsigned left{}, held{}; };
         std::unordered_map<std::uint64_t, Use> usage;
         const auto inputs = [&](const Recipe& r, auto visit) {
-            if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
+            if (r.kind == RecipeKind::Previous) {
+                visit(map.previous->update.value);
+            } else if (r.kind == RecipeKind::Resize || r.kind == RecipeKind::Convert ||
                 r.kind == RecipeKind::Bits || r.kind == RecipeKind::Quotient) {
                 visit(map.key(r.input, r.from));
             } else if (r.pair) {
@@ -2487,6 +2510,17 @@ struct Prices {
         for (const auto& r : map.recipes) {
             if (r.kind == RecipeKind::Read || r.kind == RecipeKind::View ||
                 r.kind == RecipeKind::Uniform) continue;
+            if (r.kind == RecipeKind::Previous) {
+                const auto n = width / map.bits;
+                if (n > LaneMask{}.size()) return {};
+                const auto mask = detail::previous_lanes(n);
+                const auto code = target.lane_permutation({map.bits, map.fp, {mask.data(), n}});
+                if (!code) return {};
+                s.work += code->issue;
+                s.size += static_cast<unsigned>(code->steps.size());
+                s.setup += 3; // Broadcast the seed and extract the resume value.
+                continue;
+            }
             const auto input = r.kind == RecipeKind::Compare ? map.get(r.source).operands[0] : r.source;
             const bool real = map.real_width(input) != 0;
             const auto bits = map.lane_bits(r);
@@ -2588,7 +2622,7 @@ struct Prices {
             control += static_cast<unsigned>(map.streams.size());
         Shape s{width / map.bits, ic, constants * 2, mem + control, mem + control, map.inputs_per_lane};
         Shape rows = s;
-        const bool paired = map.records && !map.short_record && !map.flat && row_products(rows);
+        const bool paired = !map.previous && map.records && !map.short_record && !map.flat && row_products(rows);
         // A uniform suffix can be filled either in consecutive vectors
         // or as a whole column by an interleaved store. Compare both
         // when the target knows structure transfers.
@@ -3228,7 +3262,7 @@ struct Prices {
         for (unsigned j = map.outputs; j < map.streams.size(); ++j)
             loads += map.transfers(map.streams[j]) * map.streams[j].stride();
         const auto live = std::max(loads, pressure());
-        const auto first = constants + map.folds.size() + live + 1;
+        const auto first = constants + map.folds.size() + map.previous.has_value() + live + 1;
         // Single-use literals can be fetched at their use. Bound the
         // live working set separately and charge each reload below.
         unsigned literals = 0;
@@ -3263,7 +3297,7 @@ struct Prices {
             if (body) body->work += reloads;
             if (!body && !map.records) continue;
             for (unsigned ic = 1; ic <= options.vector_interleave && ic <= (maximum - map.reserved_tail()) / vf; ++ic) {
-                if (!map.subscripts.empty() && ic > 1) break;
+                if ((!map.subscripts.empty() || map.previous) && ic > 1) break;
                 if (map.search() && ic > 1 && (map.replay() || ic > 4)) break;
                 const auto peak = first - reloads + (ic - 1) * (extra + map.search());
                 if (peak > registers) break;
@@ -3327,7 +3361,7 @@ struct Emit {
     std::unordered_map<std::uint32_t, ValueId> hoisted{};
     std::vector<ValueId> bases{};
     BlockId entry{pre};
-    ValueId trips{}, consumed{};
+    ValueId trips{}, consumed{}, carried{};
     std::optional<ValueId> run_end{}, prefix_mask{};
 
     hir::TypeId integer_lane(unsigned bits) const {
@@ -3403,6 +3437,8 @@ struct Emit {
         }
         for (const auto& fold : map.folds)
             f.values[fold.phi.value].incoming.push_back({entry, fold.seed});
+        if (map.previous)
+            f.values[map.previous->phi.value].incoming.push_back({entry, map.previous->seed});
         entry = passed;
     }
 
@@ -4229,6 +4265,11 @@ struct Emit {
             finish(body, incoming);
             return;
         }
+        ValueId seeds{}, previous{}, current{};
+        if (map.previous) {
+            seeds = splat(packed, convert(entry, carried, lane));
+            previous = once ? seeds : b.phi(body, packed, {{entry, seeds}, {body, {}}});
+        }
         struct Cursor { ValueId first, phi, current, step; };
         std::vector<Cursor> cursors;
         for (auto seq : map.sequences) {
@@ -4435,6 +4476,15 @@ struct Emit {
             unsigned cursor = 0;
             for (auto r : flat ? flat->point : map.recipes) {
                 if (r.kind == RecipeKind::Uniform || r.kind == RecipeKind::Read) continue;
+                if (r.kind == RecipeKind::Previous) {
+                    current = values.at(map.previous->update.value);
+                    const std::array inputs{previous, current};
+                    const auto mask = detail::previous_lanes(s.vf);
+                    const auto slide = permute_lanes(f, map.target, {map.bits, map.fp, {mask.data(), s.vf}}, inputs,
+                        [&](ManagedValue op) { return b.append(body, std::move(op)); }, false);
+                    values.emplace(r.source.value, slide);
+                    continue;
+                }
                 if (r.kind == RecipeKind::Induction) {
                     auto& c = cursors[cursor++];
                     values.emplace(r.source.value, c.current);
@@ -4704,6 +4754,11 @@ struct Emit {
         for (const auto& c : cursors)
             if (resumes) resumed.emplace_back(optional ? b.phi(done, packed, {{entry, c.first}, {body, c.current}})
                                                        : c.current, c.step);
+        if (map.previous) {
+            if (!once) f.values[previous.value].incoming.back().value = current;
+            const auto last = optional ? b.phi(done, packed, {{entry, seeds}, {body, current}}) : current;
+            carried = extract(done, last, s.vf - 1);
+        }
         if (hit) consumed = b.phi(done, word, {{*hit, resume}, {body, end}});
         for (unsigned j = 0; j < states.size(); ++j)
             join(states[j], carriers[j], packed, body, done, once, optional, hit);
@@ -4753,7 +4808,7 @@ struct Emit {
     }
 
     bool finish_at_exit() const {
-        if (map.search() || map.reserved_tail() || !map.folds.empty() || !map.trips ||
+        if (map.previous || map.search() || map.reserved_tail() || !map.folds.empty() || !map.trips ||
             (map.checks.empty() && map.wraps.empty())) return false;
         const auto step = plan.cleanup.vf ? plan.cleanup.step() : plan.main.step();
         if (*map.trips % step) return false;
@@ -4793,6 +4848,11 @@ struct Emit {
     }
 
     void resume_scalar(BlockId at, ValueId position) {
+        if (map.previous) {
+            const auto id = map.previous->phi;
+            const auto next = convert(at, carried, map.get(id).type);
+            f.values[id.value].incoming.push_back({at, next});
+        }
         for (const auto& iv : map.inductions) {
             const auto next = induction(iv, at, position);
             f.values[iv.phi.value].incoming.push_back({at, next});
@@ -5046,6 +5106,10 @@ struct Emit {
         for (const auto& fold : map.folds) {
             states.push_back({fold, convert(pre, fold.seed, lane)});
             erase_if(f.values[fold.phi.value].incoming, [&](auto e) { return e.predecessor == pre; });
+        }
+        if (map.previous) {
+            carried = map.previous->seed;
+            erase_if(f.values[map.previous->phi.value].incoming, [&](auto e) { return e.predecessor == pre; });
         }
         if (plan.test_first) {
             consumed = b.constant(pre, word, 0);

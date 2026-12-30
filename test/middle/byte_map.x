@@ -62,7 +62,92 @@
     return previous;
 }
 
+[[noinline]] global u32 delta(u32 *dst, const u32 *src, uptr count, u32 previous) {
+    for (uptr i=0; i<count; ++i) {
+        u32 x = src[i];
+        dst[i] = x - previous;
+        previous = x;
+    }
+    return previous;
+}
+
+[[noinline]] global f32 filtered(f32 *dst, const f32 *src, uptr count, f32 previous) {
+    for (uptr i=0; i<count; ++i) {
+        f32 x = src[i] + 2;
+        dst[i] = previous * 3 + x;
+        previous = x;
+    }
+    return previous;
+}
+
+[[noinline]] global u32 difference_pair(u32 *dst, const u32 *src, uptr count, u32 previous) {
+    for (uptr i=0; i<count; ++i) {
+        u32 x = src[i] * 3 + 7;
+        dst[2*i] = x + previous;
+        dst[2*i+1] = x - previous;
+        previous = x;
+    }
+    return previous;
+}
+
+[[noinline]] global u32 dependent(u32 *dst, const u32 *src, uptr count, u32 previous) {
+    for (uptr i=0; i<count; ++i) {
+        u32 x = src[i] + 2 * previous;
+        dst[i] = previous ^ x;
+        previous = x;
+    }
+    return previous;
+}
+
+// A carry can cross a vector boundary and then a scalar tail. A store
+// into the unread portion of the source must keep the original order.
+static i32 check_previous() {
+    u32 a[220];
+    volatile u32 ref[220];
+    f32 indata[72], result[72];
+    for (uptr n = 0; n <= 70; ++n) {
+        f32 last = -4;
+        for (uptr i = 0; i < n; ++i) indata[i] = (f32)i;
+        f32 end = filtered(result, indata, n, last);
+        for (uptr i = 0; i < n; ++i) {
+            f32 next = indata[i] + 2;
+            if (result[i] != last*3 + next) return 7;
+            last = next;
+        }
+        if (last != end) return 8;
+        for (uptr d = 0; d <= 78; d += 3) {
+            for (uptr i = 0; i < 220; ++i) {
+                a[i] = (u32)(17*i + 9);
+                ref[i] = a[i];
+            }
+            u32 state = 0xf3572c14u32;
+            u32 got = delta(a+d, a+48, n, state);
+            for (uptr i = 0; i < n; ++i) {
+                u32 x = ref[48+i];
+                ref[d+i] = x-state;
+                state = x;
+            }
+            if (got != state) return 9;
+            for (uptr i = 0; i < 220; ++i)
+                if (a[i] != ref[i]) return 10;
+            got = difference_pair(a+d, a+48, n, state);
+            for (uptr i = 0; i < n; ++i) {
+                u32 x = ref[48+i]*3 + 7;
+                ref[d+2*i] = x+state;
+                ref[d+2*i+1] = x-state;
+                state = x;
+            }
+            if (got != state) return 11;
+            for (uptr i = 0; i < 220; ++i)
+                if (a[i] != ref[i]) return 12;
+        }
+    }
+    return 0;
+}
+
 global i32 test_main() {
+    i32 status = check_previous();
+    if (status) return status;
     u8 actual[240];
     volatile u8 expected[240];
     for (i32 n = -2; n <= 35; ++n) {

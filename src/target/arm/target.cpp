@@ -147,6 +147,12 @@ std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const Vect
     case O::Add: op = "vadd" + type; break;
     case O::Subtract: op = "vsub" + type; break;
     case O::Multiply: if (bits == 64) return {}; op = "vmul" + type; break;
+    case O::BroadcastWord: if (bits != 16) return {}; op = "vdup.16"; break;
+    case O::PackBytePairs: {
+        if (bits != 16 || q.vector_bits != 128) return {};
+        const auto cost = [&](std::string_view name) { return *find_instruction_cost(cpu.target(), name); };
+        return {cost("vand"), cost("vshl.i16"), cost("vorr")};
+    }
     case O::BitAnd: op = "vand"; break;
     case O::BitOr: op = "vorr"; break;
     case O::BitXor: op = "veor"; break;

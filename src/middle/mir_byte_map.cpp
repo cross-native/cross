@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_loop_shuffle.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -61,8 +62,13 @@ struct ByteMap {
         if (ptr.address_space || !ptr.pointee || integer_bits(module, *ptr.pointee) != 8 ||
             hir::layout_size(module, *ptr.pointee, target.target()) != 1) return {};
         const auto& ext = get(addr.operands[1]);
-        if (ext.kind != K::Cast || (ext.cast != C::SignExtend && ext.cast != C::ZeroExtend)) return {};
-        auto sub = ext.operands[0];
+        auto sub = ext.id;
+        if (module.address_bits == 64) {
+            if (ext.kind != K::Cast || (ext.cast != C::SignExtend && ext.cast != C::ZeroExtend)) return {};
+            sub = ext.operands[0];
+        } else if (ext.kind == K::Cast && ext.cast == C::Reinterpret) {
+            sub = ext.operands[0];
+        }
         if (integer_bits(module, get(sub).type) != 32) return {};
         std::int64_t offset = 0;
         const auto& add = get(sub);
@@ -82,14 +88,15 @@ struct ByteMap {
                                    (mul.binary == B::Add && right == index))) return {};
         } else if (sub != index) return {};
         const auto first = static_cast<std::int64_t>(get(start).integer) * stride + offset;
-        if (first < 0 && ext.cast == C::ZeroExtend) return {};
+        if (first < 0 && module.address_bits == 64 && ext.cast == C::ZeroExtend) return {};
         const auto last = (INT32_MAX - std::max<std::int64_t>(0, offset)) / stride;
         max_bound = std::min(max_bound, static_cast<std::uint32_t>(last + 1));
         return Stream{base, first};
     }
 
     bool match() {
-        if (loop.blocks.size() < 2 || loop.blocks.size() > 3 || module.address_bits != 64) return false;
+        if (loop.blocks.size() < 2 || loop.blocks.size() > 3 ||
+            (module.address_bits != 32 && module.address_bits != 64)) return false;
         const auto& header = f.blocks[loop.header.value];
         const auto& term = header.terminator;
         if (header.copies_priced || header.predecessors.size() != 2 ||
@@ -249,7 +256,7 @@ struct ByteGroup {
         if (it == p.loads.end() || !reads.insert(id.value).second) return {};
         const bool sign = cast == C::SignExtend;
         if (!charge(sign ? O::SignExtendHalfWidth : O::ZeroExtendHalfWidth)) return {};
-        const auto cost = target.memory_access_instructions(options, {lanes, 1, false, false});
+        const auto cost = target.memory_access_instructions(options, {lanes, 1, false, true});
         if (!cost) return {};
         work += cost;
         scalar += target.memory_access_instructions(options, {1, 1, false, false});
@@ -367,6 +374,12 @@ struct ByteGroup {
             const auto src = base({stream.base, low});
             auto read = n;
             if (high != low) {
+                // The displacement span plus the trip count must fit
+                // the address word before comparing modular distances.
+                if (module.address_bits == 32) {
+                    const auto room = b.constant(pre, word, UINT32_MAX - static_cast<std::uint32_t>(high - low));
+                    require(b.binary(pre, truth, B::UnsignedLessEqual, n, room));
+                }
                 const auto delta = b.constant(pre, word, static_cast<std::uint64_t>(high - low));
                 read = b.binary(pre, word, B::Add, n, delta);
             }
@@ -419,7 +432,7 @@ struct ByteGroup {
         if (p.inside(bound)) bound = b.constant(pre, p.get(bound).type, p.get(bound).integer);
         // Unsigned subtraction sends a negative bound or bound < start
         // past the maximum count, even with signed wrapping enabled.
-        const auto limit = b.cast(pre, word, C::ZeroExtend, bound);
+        const auto limit = b.cast(pre, word, module.address_bits == 32 ? C::Reinterpret : C::ZeroExtend, bound);
         const auto first = b.constant(pre, word, start);
         const auto n = b.binary(pre, word, B::Subtract, limit, first);
         const auto safe = guard(n);
@@ -432,7 +445,7 @@ struct ByteGroup {
             const auto& phi = p.get(*p.recurrence);
             const auto initial = *incoming_from(phi, pre);
             const auto seed = b.cast(pre, half, C::Truncate, initial);
-            if (!charge(O::BroadcastWord, true) || !charge(O::SplicePrevious)) return false;
+            if (!charge(O::BroadcastWord, true)) return false;
             const auto seeds = splat(pre, seed);
             const auto previous = b.phi(body, packed, {{pre, seeds}, {body, {}}});
             // Build the update before installing the phi mapping. A
@@ -440,7 +453,19 @@ struct ByteGroup {
             const auto update = vector(*incoming_from(phi, p.latch));
             if (!update || update->bits < 16 || update->magnitude > INT16_MAX) return false;
             trial.values[previous.value].incoming[1].value = update->id;
-            const auto joined = splice(previous, update->id);
+            ValueId joined;
+            if (charge(O::SplicePrevious)) {
+                joined = splice(previous, update->id);
+            } else {
+                const auto indices = detail::previous_lanes(lanes);
+                const LanePermutation slide{16, false, {indices.data(), lanes}};
+                const auto code = target.lane_permutation(slide);
+                if (!code) return false;
+                for (const auto& op : code->steps) work += std::max(1U, target.latency(op.instruction));
+                const std::array inputs{previous, update->id};
+                joined = permute_lanes(trial, target, slide, inputs,
+                    [&](ManagedValue op) { return b.append(body, std::move(op)); }, false);
+            }
             values.emplace(phi.id.value, Pack{joined});
             const auto last = extract(done, update->id, lanes - 1);
             const auto carry = b.cast(done, phi.type, C::SignExtend, last);
@@ -452,7 +477,8 @@ struct ByteGroup {
         trial.values[position.value].incoming[1].value = next;
         const auto again = b.binary(body, *module.builtin(BuiltinType::Bool), B::UnsignedLess, next, end);
         const auto resume = b.binary(done, word, B::Add, end, first);
-        const auto tail = b.cast(done, p.get(p.index).type, C::Truncate, resume);
+        const auto tail = b.cast(done, p.get(p.index).type,
+                                 module.address_bits == 32 ? C::Reinterpret : C::Truncate, resume);
         trial.values[p.index.value].incoming.push_back({done, tail});
         auto& scalar_header = trial.blocks[header.value];
         std::erase(scalar_header.predecessors, pre);
