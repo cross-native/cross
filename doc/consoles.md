@@ -9,7 +9,7 @@ own entry assembly. Supply that object and your program at link time.
 | --- | --- | --- | --- | --- | --- | --- |
 | Nintendo 64 | VR4300 | `n64` | `z64` | `z64.ld` | [start.s](#nintendo-64) | Compatible IPL3 for boot, optional ROM assets |
 | PlayStation | R3000 | `ps1` | `psexe` | `psexe.ld` | [start.s](#playstation) | PS-X EXE loader |
-| PSP | Allegrex | `psp-allegrex` | `pbp` | `pbp.ld` | [start.s](#playstation-portable) | Import stubs, optional artwork |
+| PSP | Allegrex | `psp-allegrex` | `pbp`, `prx` | `pbp.ld`, `prx.ld` | [start.s](#playstation-portable) | Import stubs, optional artwork |
 | Switch | Cortex-A57 | `switch` | `nro` | `nro.ld` | [start.s](#nintendo-switch) | Optional icon and names |
 | Game Boy Advance | ARM7TDMI | `gba` | `gba` | `gba.ld` | [start.s](#game-boy-advance) | Boot logo for hardware |
 | Nintendo DS (ARM7) | ARM7TDMI | `nds7` | `nds7` | `nds7.ld` | [start.s](#nintendo-ds) | ARM7 program |
@@ -205,9 +205,22 @@ terminator. To include menu art, put a PNG in `.pbp.icon0` with
 `.pbp.pic1` (PNG). Leave unused slots out.
 
 DATA.PSP is a fixed-address ELF at `0x08804000` for PPSSPP and custom
-firmware that accepts unsigned homebrew ELF files. A relocatable PRX
-would also need segment-indexed MIPS jump and paired high/low relocations.
-Those records are unavailable to image formats.
+firmware that accepts unsigned homebrew ELF files.
+
+To make a relocatable, uncompressed PRX from the same objects, run
+
+```sh
+ld --oformat=prx start.o main.o -o app.prx
+```
+
+`model/prx.ld` puts the code, module record, imports and read-only data
+in the first load segment. Writable data and BSS go in the second.
+The loader uses the segment indices in each relocation to find the
+field to update and the base to add. The format handles 32-bit pointers,
+direct jumps and calls, and addresses split between `lui` and an
+instruction with a signed low half. Give each `%hi` a matching `%lo`
+in the same input section. A PRX is a standalone module and carries
+no PBP menu artwork.
 
 ## Nintendo Switch
 

@@ -309,6 +309,8 @@ struct Link::OutputState {
             if (name == "index") return Value{cursor.ordinal()};
             if (row->fixup) {
                 if (name == "relocation") return Value{row->fixup->relocation};
+                if (name == "partner")
+                    return Value{row->section->address + row->fixup->partner.value_or(row->fixup->offset)};
                 if (name == "destination" && row->fixup->destination)
                     return Value{row->fixup->destination->address};
                 if (name == "width") return Value{row->fixup->width};
@@ -1136,6 +1138,14 @@ bool Link::sort_entries(Placement& placement) {
             return false;
         }
         fixup.offset = destination[fixup.offset / width] + within;
+        if (fixup.partner) {
+            auto& partner = *fixup.partner;
+            if (partner >= output.size) {
+                diagnostics_.error(statement.location, "relocation partner outside '" + output.name + "'");
+                return false;
+            }
+            partner = destination[partner / width] + partner % width;
+        }
     }
     output.data.swap(sorted);
     return true;

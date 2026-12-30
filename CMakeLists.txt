@@ -494,7 +494,7 @@ function(cross_linker_formats target path)
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}")
     file(GENERATE OUTPUT "${dir}/shipped_formats.inc" CONTENT "${formats}")
     set(layouts "")
-    foreach(name windows dol rpx gba nds7 nds 3dsx z64 psexe pbp nro)
+    foreach(name windows dol rpx gba nds7 nds 3dsx z64 psexe pbp prx nro)
         set(layout "${CMAKE_CURRENT_SOURCE_DIR}/model/${name}.ld")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
         cross_model_text(text "${layout}")
@@ -10653,6 +10653,11 @@ if(BUILD_TESTING)
     find_program(QEMU_SYSTEM_MIPS64EL_EXECUTABLE qemu-system-mips64el)
     cross_console(mips psexe "${QEMU_SYSTEM_MIPS64EL_EXECUTABLE}" "isa.r3000;endian.little;abi.x32")
 
+    cross_target_tests(cross_prx "${CMAKE_SOURCE_DIR}/test/linker/prx.py"
+        ARCHS mips
+        LABELS feature.linker feature.model feature.relocation isa.allegrex endian.little abi.eabi32 check.runtime
+        ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+             "$<$<BOOL:${CROSS_PPSSPP_HEADLESS}>:${CROSS_PPSSPP_HEADLESS}>")
     cross_console(mips pbp "${CROSS_PPSSPP_HEADLESS}" "isa.allegrex;endian.little;abi.eabi32")
 
     find_program(QEMU_AARCH64_EXECUTABLE NAMES qemu-aarch64 qemu-aarch64-static)

@@ -196,6 +196,8 @@ struct Fixup {
     // Nonzero for a target relocation retained for the loader.
     std::uint32_t relocation{};
     const OutputSection* destination{};
+    // Offset of a companion relocation in this output section, if any.
+    std::optional<std::uint64_t> partner{};
 };
 
 struct OutputSection {
@@ -285,7 +287,8 @@ public:
     virtual void absolute(std::uint64_t offset, unsigned width, const SymbolValue& symbol,
                           std::uint64_t value) const = 0;
     virtual void retain(std::uint64_t offset, unsigned width, std::uint32_t relocation,
-                        const SymbolValue& symbol, std::uint64_t target) const = 0;
+                        const SymbolValue& symbol, std::uint64_t target,
+                        std::optional<std::uint64_t> partner = {}) const = 0;
     virtual void pc_relative(std::uint64_t offset) const = 0;
     // The address of an offset within a merged section.
     [[nodiscard]] virtual std::uint64_t merged(const InputSection& section,

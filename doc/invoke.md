@@ -1377,7 +1377,7 @@ A single top-level image can define the file format.
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
 | ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
-| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 and n64 PIE or shared library, Z64, PS-X EXE or PBP |
+| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 and n64 PIE or shared library, Z64, PS-X EXE, PBP or PRX |
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
 Supply shared libraries explicitly. x86-64 ELF handles static address,
@@ -1427,7 +1427,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64) or PowerPC ELF shared library from PIC objects. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
-| `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `nro`, `dol` or `rpx`. |
+| `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `prx`, `nro`, `dol` or `rpx`. |
 | `-Ttext=ADDR`, `-Tdata=ADDR`, `-Tbss=ADDR`, `--Ttext`, `--Tdata`, `--Tbss` | Place the named section at a hexadecimal address. |
 | `--section-start=NAME=ADDR` | Set the hexadecimal address of output section NAME. |
 | `--gc-sections`, `--no-gc-sections` | Discard unreachable sections or keep them (default). With `-r`, give a defined root with `-e` or `-u` or use `--gc-keep-exported`. |
@@ -1458,7 +1458,7 @@ For [Nintendo DS](consoles.md#nintendo-ds) use `nds7` and `nds` with
 Use `3dsx` for [Nintendo 3DS homebrew](consoles.md#nintendo-3ds).
 Use `z64` for [Nintendo 64](consoles.md#nintendo-64),
 `psexe` for [PlayStation](consoles.md#playstation),
-`pbp` for [PSP](consoles.md#playstation-portable) and
+`pbp` or `prx` for [PSP](consoles.md#playstation-portable) and
 `nro` for [Nintendo Switch](consoles.md#nintendo-switch).
 NRO selects [static PIE](#static-position-independent-executables)
 automatically.

@@ -490,6 +490,13 @@ to sort the filtered rows by unsigned numeric key, preserving address
 order on ties. ARM reports absolute byte, halfword, word and split-address
 fields, words relative to the program counter and the absolute words in
 GOT slots and veneers. Its absolute words also appear in `fixups`.
+MIPS reports absolute halfwords, words and doublewords, direct
+`R_MIPS_26` jumps and the `R_MIPS_HI16` and `R_MIPS_LO16` parts of
+an address. For a high half with an in-place addend, `partner` gives
+the run address of the low half that supplied the carry. For a field
+without a partner, `partner` equals `address`. A format can use
+`sort(2 * partner + (relocation != 5))` to place the high halves
+immediately before their low half.
 PowerPC reports
 absolute word and split-address fields and PC-relative word and halfword
 fields, including the address parts of generated long branches. `address`

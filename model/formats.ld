@@ -486,6 +486,71 @@ format psexe(stack = __stack_top, gp = _gp) {
     sections(image, "*.program");
 }
 
+// An uncompressed PSP module. The first load segment contains the entry,
+// module record and read-only data. The second includes zero-filled BSS.
+format prx() {
+    assert(image.machine == 8 && !image.big_endian && image.bits == 32,
+           "PRX requires little-endian ELF32 MIPS input");
+    assert(image.code.v == 0 && image.entry == _start && image.entry < image.code.size &&
+           !(image.entry & 3), "invalid PRX entry");
+    assert(image.module.size == 52 && image.imports.size % 20 == 0, "invalid PSP module or import size");
+    mark(rw, image.data.v);
+    assert(rw && !(rw & 63) && image.bss.v >= rw && image.v <= 0x1800000, "invalid PRX segments");
+
+    u32be(0x7f454c46); u8(1); u8(1); u8(1); fill(9);
+    u16le(0xffa0); u16le(8); u32le(1); u32le(image.entry);
+    u32le(52); u32le(0); u32le(image.flags);
+    u16le(52); u16le(32); u16le(3); u16le(40); fill(4);
+    u32le(1); u32le(raw); u32le(0); u32le(raw + image.module.v);
+    u32le(rw); u32le(rw); u32le(5); u32le(64);
+    u32le(1); u32le(raw + rw); u32le(rw); u32le(0);
+    u32le(image.bss.v - rw); u32le(image.bss.v + image.bss.size - rw);
+    u32le(6); u32le(64);
+    u32le(0x700000a0); u32le(rel); fill(8); u32le(last - rel);
+    fill(8); u32le(4);
+    pad(align(.p, 64)); mark(raw);
+    sections parts [[from(image), where(size && loaded)]];
+    records(parts) { pad(raw + address); contents(); }
+    pad(raw + image.bss.v); mark(rel);
+
+    // Generated module, export and resident pointers have no input fixups.
+    // The gp field holds an offset into segment one.
+    u32le(image.module.v + 32); u32le(0x10002);
+    u32le(image.module.v + 36); u32le(2);
+    u32le(image.module.v + 40); u32le(2);
+    u32le(image.module.v + 44); u32le(2);
+    u32le(image.module.v + 48); u32le(2);
+    u32le(image.exports.v + 12); u32le(2);
+    u32le(image.names.v + 8); u32le(2);
+    u32le(image.names.v + 12); u32le(2);
+
+    // Put all high halves immediately before their corresponding low.
+    relocations moves [[from(image), sort(2 * partner + (relocation != 5))]];
+    records(moves) {
+        assert(relocation == 2 || relocation == 4 || relocation == 5 || relocation == 6,
+               "unsupported PRX relocation");
+        assert(relocation != 5 || partner != address, "unpaired PRX high half");
+        assert(!(address & 3) && address + 4 <= image.bss.v, "invalid PRX relocation site");
+        mark(site, address >= rw);
+        mark(segment, destination >= rw);
+        mark(offset, (target - (segment[index] ? rw : 0)) & 0xffffffff);
+        u32le(address - (site[index] ? rw : 0));
+        u32le(relocation | (site[index] << 8) | (segment[index] << 16));
+        when(segment[index]) {
+            when(relocation == 2) { patch32le(raw + address, offset[index]); }
+            when(relocation == 4) {
+                // A module fits in 24 MiB. The top byte retains the opcode.
+                assert(offset[index] < 0x4000000, "PRX jump outside module");
+                patch16le(raw + address, (offset[index] >> 2) & 0xffff);
+                patch8(raw + address + 2, offset[index] >> 18);
+            }
+            when(relocation == 5) { patch16le(raw + address, ((offset[index] + 0x8000) >> 16) & 0xffff); }
+            when(relocation == 6) { patch16le(raw + address, offset[index] & 0xffff); }
+        }
+    }
+    mark(last);
+}
+
 format pbp(title = "Cross", category = "MG", version = "1.00") {
     assert(image.machine == 8 && !image.big_endian && image.bits == 32,
            "PBP requires little-endian ELF32 MIPS input");

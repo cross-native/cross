@@ -1180,6 +1180,7 @@ private:
     struct InPlace {
         std::int64_t value{};
         bool paired{true};
+        std::optional<std::uint64_t> partner{};
     };
 
     // The in-place addend of a REL relocation: a R_MIPS_HI16, or a
@@ -1228,6 +1229,7 @@ private:
                     result.value += sign_extend(bits, 16);
                 }
                 result.paired = true;
+                result.partner = low.offset;
                 break;
             }
             return result;
@@ -1751,6 +1753,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             continue;
         }
         std::int64_t addend = relocation.addend;
+        std::optional<std::uint64_t> low_offset;
         if (rel) {
             if (standard == r_mips_higher || standard == r_mips_highest) {
                 context.error(offset, relocation_name(type) + " needs an explicit addend");
@@ -1758,6 +1761,7 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             }
             const auto in_place = rel_addend(section, index, symbol.section, symbol.local);
             addend = in_place.value;
+            low_offset = in_place.partner;
             if (!in_place.paired) {
                 const auto partner = low_partner(type);
                 context.warning(offset, "can't find matching " + relocation_name(partner) + " relocation for " +
@@ -1781,6 +1785,12 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         std::uint64_t value = jump || branch
             ? (symbol.merge ? context.merged(*symbol.merge, a) : symbol.value + a)
             : address(context, symbol, addend);
+        // Preserve address fields for image formats. A loader applying
+        // the carry in a high half needs the very same signed low half.
+        if (relocation.type == r_mips_26 || relocation.type == r_mips_hi16 ||
+            relocation.type == r_mips_lo16 || relocation.type == r_mips_32 ||
+            relocation.type == r_mips_16 || relocation.type == r_mips_64)
+            context.retain(offset, store_size, type, symbol, mask(value), low_offset);
         if (jump || (branch && from != to && !symbol.section && !symbol.undefined)) {
             auto word = static_cast<std::uint32_t>(read_field(bytes, offset, store_size, type));
             const bool cross = from != to && !symbol.section && !symbol.undefined;

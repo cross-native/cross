@@ -52,9 +52,11 @@ public:
         if (!symbol.unplaced) fixup.target = width == 4 ? value & UINT32_MAX : value;
     }
     void retain(std::uint64_t offset, unsigned width, std::uint32_t relocation,
-                const SymbolValue& symbol, std::uint64_t target) const override {
+                const SymbolValue& symbol, std::uint64_t target,
+                std::optional<std::uint64_t> partner) const override {
         if (!record_ || preview_ || !symbol.output || symbol.absolute || symbol.undefined || symbol.removed) return;
-        section_.output->fixups.push_back({section_.offset + offset, width, target, relocation, symbol.output});
+        if (partner) *partner += section_.offset;
+        section_.output->fixups.push_back({section_.offset + offset, width, target, relocation, symbol.output, partner});
     }
     void pc_relative(std::uint64_t offset) const override {
         if (sorted_) error(offset, "PC-relative relocation in sorted section '" + section_.output->name + "'");
