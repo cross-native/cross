@@ -6751,6 +6751,8 @@ private:
             return &inst;
         };
         const auto compare_exchange = [&] {
+            if (register_reserved(subtarget_.target(), options_, *abi_model(function_.abi), "rax"))
+                diagnostics.error(value_.location, "reserved register 'rax' is required by x86-64 instruction 'cmpxchg'");
             auto& inst = form(by_lane(bits, Op::ScalarLockCmpxchgb, Op::ScalarLockCmpxchgw,
                                       Op::ScalarLockCmpxchgl, Op::ScalarLockCmpxchgq),
                               {r(next)}, address);
