@@ -260,6 +260,14 @@ static inline struct row square_row(struct row v) {
     return (struct pair_rows){ a, b };
 }
 
+// The two pairs straddle a field that the source never reads.
+struct split_rows { struct point left; u32 tag; struct point right; };
+
+[[noinline]] global void square_split(struct row *dst, struct split_rows p) {
+    *dst = (struct row){ p.left.x * p.left.x, p.left.y * p.left.y,
+                         p.right.x * p.right.x, p.right.y * p.right.y };
+}
+
 global i32 test_entry() {
     struct row a = { 1, 2, 3, 4 }, b = { 4, 5, 6, 7 };
     product(&a, &a, &b);
@@ -349,6 +357,9 @@ global i32 test_entry() {
                                         (struct pair_rows){ source[2], source[3] });
     if (pair.a.x != 104 || pair.a.y != 138 || pair.a.z != 176 || pair.a.w != 218) return 35;
     if (pair.b.x != -32 || pair.b.y != -32 || pair.b.z != -32 || pair.b.w != -32) return 36;
+    struct row split;
+    square_split(&split, (struct split_rows){ { -2, 3 }, 99, { -4, 5 } });
+    if (split.x != 4 || split.y != 9 || split.z != 16 || split.w != 25) return 51;
     pair = square_rows((struct pair_rows){ source[0], source[1] });
     if (pair.a.x != 4 || pair.a.y != 9 || pair.a.z != 16 || pair.a.w != 25) return 40;
     if (pair.b.x != 36 || pair.b.y != 49 || pair.b.z != 64 || pair.b.w != 81) return 41;

@@ -5497,6 +5497,17 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             }
             loads.push_back(std::move(read));
         }
+        // The ABI already provides a contiguous home for a complete
+        // stack argument. Keep its typed loads visible to SLP instead of
+        // splitting each field into a separate integer capture. The packer
+        // checks the offsets and prices the actual groups it can load.
+        if (scalar && stack && options.tree_slp_vectorize && options.optimize_for == OptimizationGoal::Speed &&
+            loads.size() >= 4 && preferred_vector_bits(subtarget, options, true, 32) >= 128 &&
+            std::ranges::all_of(loads, [&](const Read& read) {
+                const auto type = function.values[read.load.value].type;
+                return read.units.size() == 1 && floating_copy_type(module, type) &&
+                       module.type(type).builtin == BuiltinType::F32;
+            })) scalar = false;
         removed.insert(initialization->value);
         for (const auto id : chain) removed.insert(id.value);
         if (scalar) {

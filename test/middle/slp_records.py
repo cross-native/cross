@@ -28,6 +28,13 @@ def body(asm, name):
 on = compile_with()
 off = compile_with("-fno-tree-slp-vectorize")
 if arch == "x86_64":
+    # Stack arguments provide two complete rows without scalar captures.
+    for fun, count in [("square_rows", 2), ("shared_rows", 4)]:
+        packed = body(on, fun)
+        assert packed.count("mulps") == count and "mulps" not in body(off, fun)
+        assert not re.search(r"\b(movd|unpcklps)\b", packed)
+    # Never read the intervening tag as part of a four-lane load.
+    assert not re.search(r"\bmov(?:dqu|ups|dqa|aps)\s+[^,\n]*\(", body(on, "square_split"))
     rows = body(on, "matrix_rows")
     assert rows.count("mulps") == 16 and "mulss" in rows
     assert body(on, "double_rows").count("mulpd") == 32
@@ -37,7 +44,6 @@ if arch == "x86_64":
     assert "mulps" in body(on, "product") and "mulps" not in body(off, "product")
     assert "mulps" in body(compile_with("-fno-tree-loop-vectorize"), "product")
     assert re.search(r"cmp\w*ps", body(on, "split_rows"))
-    assert body(on, "shared_rows").count("mulps") == 4
     assert "unpck" in body(on, "columns") and "unpck" not in body(off, "columns")
     assert "addps" not in body(on, "ordered")
     row = body(on, "row_by_value")
