@@ -127,9 +127,10 @@ for flags in ([], ["-fno-ipa-ra"], ["-fno-register-allocation"],
     if not flags:
         # A spilled label array is an object, even in a memory-indirect jump.
         assert re.search(r"jmp\s+\*\w+_steps\(,%\w+,8\)", loop), loop
-    # Only the unmodeled calls on the fallback need a split pair.
-    pairs = re.findall(r"movq\s+%\w+, \d+\(%rsp\)\n\s*call\s+tick.*\n\s*movq\s+\d+\(%rsp\)", loop)
-    assert len(pairs) == (0 if flags else 2), loop
+    # Only the unmodeled calls on the fallback need a split. They share it.
+    saves = re.findall(r"movq\s+%\w+, \d+\(%rsp\)\n\s*call\s+tick", loop)
+    reloads = re.findall(r"call\s+tick.*\n\s*movq\s+\d+\(%rsp\)", loop)
+    assert len(saves) == len(reloads) == (0 if flags else 1), loop
     subprocess.run([*command, "-c", fixture, "-o", obj], check=True)
     subprocess.run([cxx, "-no-pie", "-DCROSS_ENTRY=test_entry", runner, obj, stub, "-o", exe], check=True)
     subprocess.run([exe], check=True)

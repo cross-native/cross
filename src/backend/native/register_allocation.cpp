@@ -2614,6 +2614,117 @@ DenseSet mark_call_splits(machine::Function& function, const AllocationProblem& 
     return homes;
 }
 
+// Availability is a must property. Start above the solution so that
+// a store outside a loop can reach a call through every backedge.
+template<class Step>
+static std::vector<DenseSet> available_homes(const machine::Function& function,
+        std::size_t size, const DenseSet& all, Step step) {
+    const auto count = function.blocks.size();
+    const DenseSet none(size);
+    std::vector<DenseSet> in(count, none);
+    if (indexed_blocks(function)) {
+        std::vector<DenseSet> out(count, all);
+        const auto order = machine::reverse_postorder(function);
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto b : order) {
+                const auto& block = function.blocks[b];
+                if (block.predecessors.empty() || block.id == function.entry) in[b] = none;
+                else in[b] = out[block.predecessors.front().value];
+                for (auto pred : block.predecessors) in[b].intersect(out[pred.value]);
+                auto valid = in[b];
+                for (const auto& i : block.instructions) step(i, valid);
+                if (valid == out[b]) continue;
+                out[b] = std::move(valid);
+                changed = true;
+            }
+        }
+    }
+    return in;
+}
+
+SavedCalls saved_calls(const machine::Function& function) {
+    SavedCalls result;
+    if (function.calls_returns_twice) return result;
+    // Only repeated splits can save anything. Keep one bit per such
+    // value, independent of the total number of registers.
+    std::unordered_map<std::uint32_t, unsigned> keys;
+    unsigned count = 0;
+    machine::for_each_instruction(function, [&](const Instruction& op) {
+        for (auto r : op.live_across_call) {
+            const auto [it, first] = keys.emplace(r.id, UINT32_MAX);
+            if (!first && it->second == UINT32_MAX) it->second = count++;
+        }
+    });
+    if (!count) return result;
+    DenseSet all(count);
+    for (unsigned i = 0; i < count; ++i) all.insert(i);
+    const auto step = [&](const Instruction& op, DenseSet& valid) {
+        for (auto r : op.defs) if (virtual_reg(r)) {
+            const auto it = keys.find(r.id);
+            if (it != keys.end() && it->second != UINT32_MAX) valid.erase(it->second);
+        }
+        for (auto r : op.live_across_call)
+            if (auto key = keys.at(r.id); key != UINT32_MAX) valid.insert(key);
+    };
+    auto in = available_homes(function, count, all, step);
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+        for (const auto& op : function.blocks[b].instructions) {
+            for (auto r : op.live_across_call)
+                if (in[b].contains(keys.at(r.id))) result[&op].insert(r.id);
+            step(op, in[b]);
+        }
+    }
+    return result;
+}
+
+// The values a call splits that the block's next call splits again and
+// that nothing reads in between, the next call included.
+CallHomeSet kept_in_home(
+    const machine::Function& function, const machine::Block& block,
+    std::size_t call_index) {
+    CallHomeSet kept;
+    const auto& call = block.instructions[call_index];
+    std::size_t next = call_index + 1;
+    while (next < block.instructions.size() &&
+           block.instructions[next].kind !=
+               machine::InstructionKind::Call) {
+        ++next;
+    }
+    if (next == block.instructions.size()) return kept;
+    const auto& following = block.instructions[next];
+    for (const auto value : call.live_across_call) {
+        if (std::find(following.live_across_call.begin(),
+                      following.live_across_call.end(),
+                      value) != following.live_across_call.end()) {
+            kept.insert(value.id);
+        }
+    }
+    // A read of the value, or of its color, which a copy into that
+    // register that emits nothing may have left it in, as for an argument.
+    const auto read = [&](machine::Register value) {
+        if (value.kind == machine::RegisterKind::Virtual) {
+            kept.erase(value.id);
+            return;
+        }
+        std::erase_if(kept, [&](std::uint32_t id) {
+            const auto storage = machine::storage_register(function, id);
+            return storage && storage->value == value.id;
+        });
+    };
+    for (std::size_t index = call_index + 1; index <= next; ++index) {
+        const auto& between = block.instructions[index];
+        for (const auto use : between.uses) read(use);
+        for (const auto& operand : between.operands) {
+            if (const auto* reg =
+                    std::get_if<machine::RegisterOperand>(&operand)) {
+                read(reg->value);
+            }
+        }
+    }
+    return kept;
+}
+
 CallSplitRecipes::CallSplitRecipes(const machine::Function& function, const InstructionPredicate& eligible) {
     machine::for_each_instruction(function, [&](const Instruction& instruction) {
         if (instruction.defs.size() == 1 && virtual_reg(instruction.defs.front()) && eligible(instruction))
@@ -2809,7 +2920,12 @@ public:
                 function_.rematerialized_immediates[id] ||
                 (id < function_.rematerialized_definitions.size() && function_.rematerialized_definitions[id]);
         }
-        split_loops();
+        for (unsigned id = 0; id < count; ++id)
+            if (!unspillable_[id] && (!function_.virtual_register_assignments[id] ||
+                                      (!costs_.deferred_call_reloads && !colored.values[id].calls.empty()))) {
+                split_loops();
+                break;
+            }
     }
 
     void split_loops() {
@@ -2822,6 +2938,7 @@ public:
 protected:
     bool is_phi(const Instruction& instruction) const { return policy_.is_phi(instruction); }
     std::size_t index_of(machine::BlockId id) const {
+        if (id.value < function_.blocks.size() && function_.blocks[id.value].id == id) return id.value;
         for (std::size_t index = 0; index < function_.blocks.size(); ++index) {
             if (function_.blocks[index].id == id) return index;
         }
@@ -2979,7 +3096,7 @@ protected:
         auto found = waiting_.find(reg.id);
         return found != waiting_.end() && i.uses.size() == 1 && i.uses.front() == found->second;
     }
-    bool color_reload(const AllocationProblem&, unsigned, const DenseSet&, const AllocationValue* source = nullptr);
+    bool color_reload(const AllocationProblem&, unsigned, const DenseSet&, const DenseSet* occupied = nullptr);
     bool lend_registers(bool spare);
     // Loans that found no register, by value and loop header.
     std::set<std::pair<std::uint32_t, std::uint32_t>> refused_loans_;
@@ -3167,26 +3284,18 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
 // A longer reload range must fit alongside every existing assignment.
 // Avoid opening a new preserved register for the sake of one load.
 bool RangeSplits::color_reload(const AllocationProblem& problem, unsigned id, const DenseSet& opened,
-                               const AllocationValue* source) {
+                               const DenseSet* occupied) {
     const auto& range = problem.values[id];
     if (!range.calls.empty() && !policy_.split_reload_regions) return false;
     auto& colors = function_.virtual_register_assignments;
     auto busy = range.forbidden;
-    for (const auto other : range.neighbors) {
-        if (source) {
-            if (const auto storage = machine::storage_register(function_, other))
-                file_.insert_units(busy, file_.view(storage->value, function_.virtual_registers[other].bits));
-            continue;
-        }
+    if (occupied) busy.unite(*occupied);
+    else for (const auto other : range.neighbors) {
         if (!colors[other]) continue;
         for (const auto candidate : problem.values[other].candidates)
             if (candidate.first == colors[other]->value) file_.insert_units(busy, candidate);
     }
     for (const auto color : range.candidates) {
-        // Retain restrictions imposed by the target after the original
-        // interference build, including staging and reserved registers.
-        if (source && (file_.intersects(source->forbidden, color) ||
-            std::ranges::find(source->candidates, color) == source->candidates.end())) continue;
         if (color.count != 1 || !file_.available(color) || file_.intersects(busy, color) ||
             problem.needs_call_split(id, color, function_.virtual_registers[id].bits) ||
             (own_.preserved_bits[color.first] && !opened.contains(color.first))) continue;
@@ -3739,7 +3848,12 @@ bool RangeSplits::lend_registers(bool spare) {
     // A value that sleeps in a loop wakes up behind each way out, on an edge
     // of its own where other ways join: predecessor `slot` of the block.
     struct Exit { unsigned block; std::optional<std::size_t> slot; std::uint64_t runs; std::optional<std::size_t> edge; };
-    struct Border { unsigned before; std::vector<Exit> exits; };
+    struct Border {
+        unsigned before;
+        std::vector<Exit> exits;
+        std::optional<std::size_t> entry;
+        std::size_t preheader() const { return entry.value_or(before); }
+    };
     std::vector<Loan> loans;
     std::vector<Sleep> sleeps;
     std::vector<std::optional<Border>> borders(loops.size());
@@ -3756,9 +3870,12 @@ bool RangeSplits::lend_registers(bool spare) {
         for (auto pred : header.predecessors) if (!loop.members[pred.value]) { before = pred.value; ++entries; }
         if (header.id == function_.entry || entries != 1) continue;
         const auto& front = function_.blocks[*before];
-        if (front.successors.size() != 1 || front.instructions.empty() ||
-            front.instructions.back().kind != InstructionKind::Branch) continue;
-        Border border{*before, {}};
+        if (front.instructions.empty()) continue;
+        const auto kind = front.instructions.back().kind;
+        const bool conditional = direct_ && front.successors.size() == 2 &&
+            front.successors[0] != front.successors[1] && kind == InstructionKind::ConditionalBranch;
+        if (!conditional && (front.successors.size() != 1 || kind != InstructionKind::Branch)) continue;
+        Border border{*before, {}, {}};
         bool simple = true;
         for (unsigned b = 0; b < count && simple; ++b) if (loop.members[b])
             for (auto to : function_.blocks[b].successors) if (!loop.members[to.value]) {
@@ -3801,14 +3918,33 @@ bool RangeSplits::lend_registers(bool spare) {
             wanted.push_back({owner, l, local, 0, cycles, true});
         }
         std::vector<Sleep> sleeping;
-        live.blocks[live.index(header.id)].in.each([&](std::size_t index) {
+        // A coalesced register can carry several live views. Splitting
+        // those names independently loses the proof that they agree,
+        // and a narrow restore could overwrite a wider one.
+        DenseSet shared;
+        const auto& incoming = live.blocks[live.index(header.id)].in;
+        if (direct_) {
+            DenseSet seen(file_.units.size());
+            shared = DenseSet(file_.units.size());
+            incoming.each([&](std::size_t id) {
+                const auto storage = machine::storage_register(function_, static_cast<std::uint32_t>(id));
+                if (!storage) return;
+                const auto view = file_.view(storage->value, function_.virtual_registers[id].bits);
+                if (file_.intersects(seen, view)) file_.insert_units(shared, view);
+                file_.insert_units(seen, view);
+            });
+        }
+        incoming.each([&](std::size_t index) {
             const auto id = static_cast<std::uint32_t>(index);
-            // A call split has its own home. Do not separate it from
-            // the name the target uses to materialize the call.
-            if (direct_ && (!splits[id].empty() || waiting_.contains(id) ||
+            // A split at a call outside the loop still needs the
+            // original name and its home. Inside, keep the value in
+            // memory across all calls, right up to the loop exits.
+            if (direct_ && (waiting_.contains(id) ||
+                std::ranges::any_of(splits[id], [&](unsigned b) { return !loop.members[b]; }) ||
                 std::ranges::any_of(sleeps, [&](const auto& s) { return s.value == id; }))) return;
-            if (!colors[id] || unspillable_[id] || !definition[id] ||
-                file_.view(colors[id]->value, function_.virtual_registers[id].bits).count != 1 ||
+            if (!colors[id] || unspillable_[id] || !definition[id]) return;
+            const auto view = file_.view(colors[id]->value, function_.virtual_registers[id].bits);
+            if (view.count != 1 || (direct_ && file_.intersects(shared, view)) ||
                 std::ranges::any_of(mentions[id], [&](unsigned b) { return loop.members[b]; }) ||
                 std::ranges::any_of(sleeps, [&](const auto& s) { return s.value == id && loops[s.loop].members[loop.header]; })) return;
             // Each way into the loop leads out of it once.
@@ -3817,7 +3953,8 @@ bool RangeSplits::lend_registers(bool spare) {
                 if (live.blocks[live.index(function_.blocks[exit.block].id)].in.contains(id)) reloads += exit.runs;
             auto cost = static_cast<std::int64_t>(std::min(runs[*definition[id]], runs[*before]) * costs_.store +
                                                   std::min(reloads, runs[*before]) * costs_.load);
-            for (auto b : splits[id]) if (loop.members[b]) cost -= static_cast<std::int64_t>(runs[b]);
+            if (!costs_.deferred_call_reloads) for (auto b : splits[id]) if (loop.members[b])
+                cost -= static_cast<std::int64_t>(runs[b] * costs_.load);
             sleeping.push_back({id, l, cost, true});
         });
         std::ranges::stable_sort(wanted, std::greater{}, &Loan::gain);
@@ -3831,9 +3968,10 @@ bool RangeSplits::lend_registers(bool spare) {
         if (wanted.size() > most) wanted.resize(most);
         for (auto& loan : wanted) {
             const Register model = Register::virtual_register({loan.owner}, function_.virtual_registers[loan.owner]);
-            loan.value = loan.local ? loan.owner : fresh(model).id;
+            loan.value = direct_ || loan.local ? loan.owner : fresh(model).id;
             placed.insert(loan.owner);
         }
+        if (wanted.empty() && sleeping.empty()) continue;
         borders[l] = std::move(border);
         loans.insert(loans.end(), wanted.begin(), wanted.end());
         sleeps.insert(sleeps.end(), sleeping.begin(), sleeping.end());
@@ -3876,7 +4014,7 @@ bool RangeSplits::lend_registers(bool spare) {
         std::map<std::uint32_t, std::uint64_t> stores;
         for (const auto& s : sleeps) if (s.used) stores[s.value] += runs[borders[s.loop]->before];
         for (const auto& s : sleeps) if (s.used && stores[s.value] < runs[*definition[s.value]]) {
-            auto& code = f.blocks[borders[s.loop]->before].instructions;
+            auto& code = f.blocks[borders[s.loop]->preheader()].instructions;
             code.insert(code.end() - 1, transfer(false, whole(s.value), whole(s.value), code.back()));
         }
         for (const auto& [id, total] : stores) if (total >= runs[*definition[id]]) {
@@ -3890,7 +4028,7 @@ bool RangeSplits::lend_registers(bool spare) {
             block.instructions.insert(at, transfer(false, whole(id), whole(id), near));
         }
         for (const auto& loan : loans) if (loan.taken && !loan.local) {
-            auto& code = f.blocks[borders[loan.loop]->before].instructions;
+            auto& code = f.blocks[borders[loan.loop]->preheader()].instructions;
             code.insert(code.end() - 1, transfer(true, whole(loan.value), whole(loan.owner), code.back()));
         }
         for (const auto& s : sleeps) if (s.used) for (const auto& exit : borders[s.loop]->exits) {
@@ -3899,37 +4037,104 @@ bool RangeSplits::lend_registers(bool spare) {
             code.insert(code.begin(), transfer(true, whole(s.value), whole(s.value), code.front()));
         }
     };
-    std::optional<std::tuple<std::vector<machine::Block>, std::vector<machine::BlockId>, std::uint32_t>> before;
-    for (const auto& s : sleeps) for (auto& exit : borders[s.loop]->exits) if (exit.slot && !exit.edge) {
-        if (!before) before.emplace(function_.blocks, function_.layout, next_block_);
-        exit.edge = split_edge(exit.block, *exit.slot);
-    }
-    // Homes for the sleeping values come first: every trial sees them.
-    for (const auto& s : sleeps) {
-        const auto reg = Register::virtual_register({s.value}, function_.virtual_registers[s.value]);
-        if (direct_) waiting_.emplace(s.value, fresh(reg));
-        else (void)home(reg);
-    }
     auto& assigned = function_.virtual_register_assignments;
     DenseSet opened(file_.units.size());
-    for (const auto color : colors) if (color) opened.insert(color->value);
+    // The home allocator may already have saved its preserved registers.
+    // A color written only on paths that never return is not open.
+    if (direct_) {
+        const auto written = machine::virtual_writes(function_, machine::save_paths(function_));
+        for (unsigned id = 0; id < colors.size(); ++id)
+            if (colors[id] && written[id]) opened.insert(colors[id]->value);
+    } else for (const auto color : colors) if (color) opened.insert(color->value);
+    // A home operand already has a range covering all its uses, with
+    // fixed registers, scratch units and calls excluded by the target.
+    // Restrict that range to the loop. Reserve a color for the entire
+    // loop, including the PHI inputs on the way in. No interference
+    // graph or trial copy of the function is needed in this case.
+    std::vector<DenseSet> occupied;
+    if (direct_) {
+        occupied.resize(loops.size());
+        for (unsigned l = 0; l < loops.size(); ++l) if (borders[l]) {
+            const auto& loop = loops[l];
+            auto& busy = occupied[l];
+            busy = DenseSet(file_.units.size());
+            const auto reserve = [&](std::uint32_t id) {
+                if (const auto unit = machine::storage_register(function_, id))
+                    file_.insert_units(busy, file_.view(unit->value, function_.virtual_registers[id].bits));
+            };
+            live.blocks[live.index(function_.blocks[loop.header].id)].in.each([&](std::size_t id) {
+                if (std::ranges::none_of(sleeps, [&](const auto& s) {
+                    return s.value == id && loops[s.loop].members[loop.header];
+                })) reserve(static_cast<std::uint32_t>(id));
+            });
+            for (unsigned b = 0; b < count; ++b) if (loop.members[b])
+                for (const auto& op : function_.blocks[b].instructions) {
+                    for (auto r : op.defs) if (virtual_reg(r)) reserve(r.id);
+                    for (auto r : op.uses) if (virtual_reg(r)) reserve(r.id);
+                }
+        }
+    }
+
+    // Only split an edge on which a transfer actually remains.
+    std::optional<std::tuple<std::vector<machine::Block>, std::vector<machine::BlockId>, std::uint32_t>> before;
+    const auto prepare = [&] {
+        const auto enter = [&](unsigned l) {
+            auto& border = *borders[l];
+            const auto& front = function_.blocks[border.before];
+            if (front.successors.size() == 1 || border.entry) return;
+            const auto header = loops[l].header;
+            const auto& preds = function_.blocks[header].predecessors;
+            border.entry = split_edge(header,
+                static_cast<std::size_t>(std::ranges::find(preds, front.id) - preds.begin()));
+        };
+        if (direct_) {
+            for (const auto& loan : loans) if (loan.taken && !loan.local) enter(loan.loop);
+            for (const auto& s : sleeps) if (s.used && runs[borders[s.loop]->before] < runs[*definition[s.value]])
+                enter(s.loop);
+        }
+        for (const auto& s : sleeps) if (s.used) for (auto& exit : borders[s.loop]->exits) if (exit.slot && !exit.edge) {
+            if (direct_ && !live.blocks[live.index(function_.blocks[exit.block].id)].in.contains(s.value)) continue;
+            if (!direct_ && !before) before.emplace(function_.blocks, function_.layout, next_block_);
+            exit.edge = split_edge(exit.block, *exit.slot);
+        }
+        for (const auto& s : sleeps) if (s.used) {
+            const auto reg = Register::virtual_register({s.value}, function_.virtual_registers[s.value]);
+            if (direct_) {
+                const auto name = fresh(reg);
+                waiting_.emplace(s.value, name);
+                (void)home(name);
+            } else (void)home(reg);
+        }
+    };
+    if (!direct_) prepare();
     // What finds no register returns to memory with its transfers, which
     // need registers of their own: settle the rest around them.
     std::vector<machine::Block> settled;
     for (bool again = true; again;) {
         again = false;
-        auto trial = function_;
-        apply(trial);
-        auto spilled = spilled_;
-        for (const auto& loan : loans) if (loan.taken) {
-            if (loan.local) spilled[loan.owner] = false;
-            assigned[loan.value].reset();
+        std::optional<AllocationProblem> problem;
+        if (!direct_) {
+            auto trial = function_;
+            apply(trial);
+            auto spilled = spilled_;
+            for (const auto& loan : loans) if (loan.taken) {
+                if (loan.local) spilled[loan.owner] = false;
+                assigned[loan.value].reset();
+            }
+            problem = build_allocation_problem(trial, file_, policy_, spilled, unspillable_);
+            settled = std::move(trial.blocks);
         }
-        const auto problem = build_allocation_problem(trial, file_, policy_, spilled, unspillable_);
-        for (auto& loan : loans) if (loan.taken && !color_reload(problem, loan.value, opened,
-                direct_ ? &direct_->values[loan.owner] : nullptr)) {
-            loan.taken = false;
-            again = true;
+        for (auto& loan : loans) if (loan.taken) {
+            const auto id = loan.value;
+            if (!color_reload(direct_ ? *direct_ : *problem, id, opened, direct_ ? &occupied[loan.loop] : nullptr)) {
+                loan.taken = false;
+                again = !direct_;
+            } else if (direct_) {
+                const auto view = file_.view(colors[id]->value, function_.virtual_registers[id].bits);
+                for (unsigned l = 0; l < loops.size(); ++l) if (borders[l] &&
+                    (loops[l].members[loops[loan.loop].header] || loops[loan.loop].members[loops[l].header]))
+                    file_.insert_units(occupied[l], view);
+            }
         }
         // A sleeping value wakes up again for less than its register saves.
         for (auto& s : sleeps) if (s.used) {
@@ -3942,18 +4147,13 @@ bool RangeSplits::lend_registers(bool spare) {
             for (const auto& loan : loans) if (uses(loan)) gain += loan.gain;
             if (std::cmp_greater(gain, s.cost)) continue;
             s.used = false;
-            again = true;
+            again = !direct_;
             for (auto& loan : loans) if (uses(loan)) {
                 loan.taken = false;
                 assigned[loan.value].reset();
             }
         }
         if (std::ranges::none_of(sleeps, &Sleep::used) && std::ranges::none_of(loans, &Loan::taken)) break;
-        settled = std::move(trial.blocks);
-    }
-    if (direct_) for (const auto& s : sleeps) {
-        if (s.used) (void)home(waiting_.at(s.value));
-        else waiting_.erase(s.value);
     }
     // An inner loop may have what an outer one lacks.
     for (const auto& loan : loans) if (!loan.taken)
@@ -3962,7 +4162,16 @@ bool RangeSplits::lend_registers(bool spare) {
         if (before) std::tie(function_.blocks, function_.layout, next_block_) = std::move(*before);
         return true;
     }
-    function_.blocks = std::move(settled);
+    if (direct_) {
+        prepare();
+        for (auto& loan : loans) if (loan.taken && !loan.local) {
+            const auto model = Register::virtual_register({loan.owner}, function_.virtual_registers[loan.owner]);
+            loan.value = fresh(model).id;
+            assigned[loan.value] = std::exchange(assigned[loan.owner], std::nullopt);
+        }
+        apply(function_);
+        if (std::ranges::none_of(sleeps, &Sleep::used)) return true;
+    } else function_.blocks = std::move(settled);
     for (const auto& loan : loans) if (loan.taken && loan.local) spilled_[loan.owner] = false;
     // Between two such loops nothing may read the value.
     const auto after = virtual_liveness(function_, policy_.is_phi);
@@ -4062,28 +4271,11 @@ void RangeSplits::materialize_splits() {
         if (i.kind == InstructionKind::Call) for (auto value : saved(i)) valid.insert(home(value).value);
     };
     const auto count = function_.blocks.size();
-    const DenseSet none(function_.stack_slots.size());
-    std::vector<DenseSet> in(count, none), out(count, none);
+    DenseSet all(function_.stack_slots.size());
+    for (const auto& [slot, save] : saves) all.insert(slot);
+    auto in = available_homes(function_, function_.stack_slots.size(), all, step);
     std::vector<std::uint64_t> runs(count, 1);
-    if (indexed_blocks(function_)) {
-        if (!policy_.fewer_saves) runs = frame_frequencies(function_, 65536).runs;
-        for (auto& set : out) for (const auto& [slot, save] : saves) set.insert(slot);
-        const auto order = machine::reverse_postorder(function_);
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (const auto b : order) {
-                const auto& block = function_.blocks[b];
-                if (block.predecessors.empty() || block.id == function_.entry) in[b] = none;
-                else in[b] = out[block.predecessors.front().value];
-                for (auto pred : block.predecessors) in[b].intersect(out[pred.value]);
-                auto valid = in[b];
-                for (const auto& i : block.instructions) step(i, valid);
-                if (valid == out[b]) continue;
-                out[b] = std::move(valid);
-                changed = true;
-            }
-        }
-    }
+    if (indexed_blocks(function_) && !policy_.fewer_saves) runs = frame_frequencies(function_, 65536).runs;
     for (std::uint32_t b = 0; b < count; ++b) {
         auto valid = in[b];
         for (const auto& i : function_.blocks[b].instructions) {

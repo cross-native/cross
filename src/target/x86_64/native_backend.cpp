@@ -23307,12 +23307,16 @@ private:
         bool fits = current_.callee_saved_registers.size() <= original.callee_saved_registers.size();
         for (std::size_t i = 0; i < colors.size(); ++i)
             if (!colors[i] && (i >= old.size() || old[i])) fits = false;
+        // Loop transfers can change instruction positions and add exit
+        // blocks. Calls keep their order in the original blocks.
         for (const auto& block : original.blocks) {
-            const auto& next = current_.blocks[block.id.value];
-            for (std::size_t i = 0; i < block.instructions.size(); ++i) {
-                const auto& op = block.instructions[i];
-                if (op.kind == machine::InstructionKind::Call &&
-                    next.instructions[i].live_across_call.size() > op.live_across_call.size()) fits = false;
+            if (block.id.value >= current_.blocks.size()) continue;
+            const auto& next = current_.blocks[block.id.value].instructions;
+            auto at = next.begin();
+            for (const auto& op : block.instructions) if (op.kind == machine::InstructionKind::Call) {
+                while (at != next.end() && at->kind != machine::InstructionKind::Call) ++at;
+                if (at == next.end() || at->live_across_call.size() > op.live_across_call.size()) fits = false;
+                if (at != next.end()) ++at;
             }
         }
         if (!fits) {
@@ -24670,6 +24674,10 @@ private:
                 if (std::ranges::find(op.defs, reg) == op.defs.end()) price_rex(reg);
         });
         std::vector<const machine::Instruction*> defining(count);
+        native::RegisterFile file;
+        native::CallPreservation own;
+        const bool lend = options_.optimize_for == OptimizationGoal::Speed && options_.register_allocation &&
+            !hir_.function(current_.source).naked && std::ranges::any_of(block_loop_depth, [](unsigned depth) { return depth != 0; });
         const auto problem = [&] {
             const auto identity = [](std::string_view name) -> std::optional<machine::PhysicalRegisterId> {
                 if (const auto* view = find_register_view(name)) return machine::PhysicalRegisterId{view->storage_id};
@@ -24678,7 +24686,7 @@ private:
             const std::array frame{*identity("rbp")};
             const auto released = reserve_frame_pointer ? std::span<const machine::PhysicalRegisterId>{}
                                                        : std::span<const machine::PhysicalRegisterId>{frame};
-            auto file = native::build_register_file(subtarget_.target(), options_, *function_abi, identity, released);
+            file = native::build_register_file(subtarget_.target(), options_, *function_abi, identity, released);
             file.units.resize(std::max<std::size_t>(file.units.size(), flags_storage.value + 1));
             native::DenseSet reservations(file.units.size());
             file.reserved.each([&](auto unit) { reservations.insert(unit); });
@@ -24700,7 +24708,6 @@ private:
             file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 64, 1});
             file.class_rules.push_back({machine::VirtualRegisterClass::Vector, 1,
                                         static_cast<std::uint16_t>(allocatable_vector_bits), 1});
-            native::CallPreservation own;
             for (const auto& unit : file.units) {
                 const auto* view = unit.bits ? canonical_storage_view(unit.id) : nullptr;
                 own.preserved_bits.push_back(view && !function_may_clobber(*view) ? unit.bits : 0);
@@ -25164,6 +25171,11 @@ private:
                     }
                 }
             }
+            // A home form can still need its scratch after another
+            // operand moves into a register. Keep those exclusions for
+            // the later loop trials, including the original spills.
+            if (lend) for (const auto& effect : home_effects)
+                effect.affected.each([&](std::size_t id) { allocation.values[id].forbidden.unite(effect.units); });
             return allocation;
         }();
 
@@ -25266,6 +25278,20 @@ private:
             }
         }
 
+        if (lend && std::ranges::any_of(spill_colors, [](auto color) { return color.has_value(); })) {
+            native::AllocationPolicy policy;
+            policy.is_phi = is_phi;
+            policy.lending_phi = Opcode::Phi;
+            policy.split_reload_regions = true;
+            const auto move = subtarget_.instruction_cost(Instruction::Movq);
+            // A folded operand still reads the cache, but only a separate
+            // load or store needs another instruction.
+            const auto issue = std::max(1U, move.issue);
+            const auto load = std::max(cache_hit_latency, static_cast<unsigned>(move.latency));
+            native::lend_home_registers(current_, file, own, policy, problem,
+                {load, load + issue, issue});
+        }
+
         std::unordered_set<std::uint32_t> preserved_assignments;
         const auto* own_dynamic = dynamic_plans_.find(current_.source);
         const auto& own_views = own_dynamic ? own_dynamic->preserved_views
@@ -25289,7 +25315,14 @@ private:
             add_preserved_storage(storage);
         }
         for (auto& block : current_.blocks)
-            for (auto& instruction : block.instructions) instruction.allocation_operands.clear();
+            for (auto& instruction : block.instructions) {
+                instruction.allocation_operands.clear();
+                if (instruction.kind == machine::InstructionKind::Copy && instruction.defs.size() == 1 &&
+                    instruction.uses.size() == 1 && instruction.defs.front().kind == machine::RegisterKind::Virtual &&
+                    instruction.uses.front().kind == machine::RegisterKind::Virtual &&
+                    (instruction.defs.front().id >= count || instruction.uses.front().id >= count))
+                    instruction = integer_copy(instruction, instruction.defs.front(), instruction.uses.front());
+            }
     }
 
     std::vector<std::optional<machine::StackSlotId>> spill_homes() const {
@@ -25362,6 +25395,8 @@ private:
                 return split.contains(id) && !required.contains(id) && cheap_call_recipe(op);
             });
         }
+        const bool share = options_.optimize_for == OptimizationGoal::Speed && !current_.calls_returns_twice;
+        const auto available = share ? native::saved_calls(current_) : native::SavedCalls{};
         const bool dynamic_stack = has_dynamic_stack(current_);
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> code;
@@ -25375,6 +25410,8 @@ private:
                     code.push_back(std::move(instruction));
                     continue;
                 }
+                const auto prior = available.find(&instruction);
+                const auto kept = share ? native::kept_in_home(current_, block, index) : native::CallHomeSet{};
                 std::vector<machine::Instruction> restores;
                 for (const auto value : instruction.live_across_call) {
                     const auto assigned = current_.virtual_register_assignments[value.id];
@@ -25388,13 +25425,15 @@ private:
                     if (recipes) {
                         if (auto restore = recipes->restore(value.id, physical, instruction)) {
                             current_.stack_slots[home->value].elided = true;
-                            restores.push_back(std::move(*restore));
+                            if (!kept.contains(value.id)) restores.push_back(std::move(*restore));
                             continue;
                         }
                     }
                     const machine::StackSlotOperand slot{*home, 0, value.mode};
-                    code.push_back(spill_transfer(instruction, physical, slot, false));
-                    restores.push_back(spill_transfer(instruction, physical, slot, true));
+                    if (prior == available.end() || !prior->second.contains(value.id))
+                        code.push_back(spill_transfer(instruction, physical, slot, false));
+                    if (!kept.contains(value.id))
+                        restores.push_back(spill_transfer(instruction, physical, slot, true));
                 }
                 code.push_back(std::move(instruction));
                 for (auto& restore : restores) code.push_back(std::move(restore));

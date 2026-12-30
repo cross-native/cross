@@ -2702,53 +2702,6 @@ machine::TargetOpcodeId atomic_opcode(mir::AtomicOperation operation) {
     return Opcode::Invalid;
 }
 
-// The values a call splits that the block's next call splits again and
-// that nothing reads in between, the next call included.
-std::unordered_set<std::uint32_t> kept_in_home(
-    const machine::Function& function, const machine::Block& block,
-    std::size_t call_index) {
-    std::unordered_set<std::uint32_t> kept;
-    const auto& call = block.instructions[call_index];
-    std::size_t next = call_index + 1;
-    while (next < block.instructions.size() &&
-           block.instructions[next].kind !=
-               machine::InstructionKind::Call) {
-        ++next;
-    }
-    if (next == block.instructions.size()) return kept;
-    const auto& following = block.instructions[next];
-    for (const auto value : call.live_across_call) {
-        if (std::find(following.live_across_call.begin(),
-                      following.live_across_call.end(),
-                      value) != following.live_across_call.end()) {
-            kept.insert(value.id);
-        }
-    }
-    // A read of the value, or of its color, which a copy into that
-    // register that emits nothing may have left it in, as for an argument.
-    const auto read = [&](machine::Register value) {
-        if (value.kind == machine::RegisterKind::Virtual) {
-            kept.erase(value.id);
-            return;
-        }
-        std::erase_if(kept, [&](std::uint32_t id) {
-            const auto storage = machine::storage_register(function, id);
-            return storage && storage->value == value.id;
-        });
-    };
-    for (std::size_t index = call_index + 1; index <= next; ++index) {
-        const auto& between = block.instructions[index];
-        for (const auto use : between.uses) read(use);
-        for (const auto& operand : between.operands) {
-            if (const auto* reg =
-                    std::get_if<machine::RegisterOperand>(&operand)) {
-                read(reg->value);
-            }
-        }
-    }
-    return kept;
-}
-
 // The value that `instruction` stores to the value's own home, which its
 // definition does for a value that calls split (store_split_definitions).
 std::optional<std::uint32_t> home_store_value(
@@ -13910,7 +13863,7 @@ private:
                     code.push_back(std::move(call));
                     continue;
                 }
-                const auto kept = kept_in_home(function, block, index);
+                const auto kept = native::kept_in_home(function, block, index);
                 std::vector<machine::Instruction> restores;
                 for (auto value : call.live_across_call) {
                     const auto storage = machine::storage_register(function, value.id);
@@ -22443,7 +22396,7 @@ private:
                         if (uncolored(value)) accesses += weight * reads;
                     }
                     if (!instruction.live_across_call.empty()) {
-                        const auto kept = kept_in_home(function, block, index);
+                        const auto kept = native::kept_in_home(function, block, index);
                         for (const auto value : instruction.live_across_call) {
                             if (machine::home_register(function, value.id)) continue;
                             accesses += weight *

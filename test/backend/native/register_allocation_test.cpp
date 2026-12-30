@@ -1533,6 +1533,29 @@ bool lent_register_test() {
             slot.spill_for = machine::VirtualRegisterId{1};
             direct.stack_slots.push_back(slot);
             const auto problem = native::build_allocation_problem(direct, file, policy);
+            auto shared = direct;
+            shared.virtual_registers.resize(5, machine::i64);
+            shared.virtual_register_classes.resize(5, machine::VirtualRegisterClass::Integer);
+            shared.virtual_register_assignments.resize(5);
+            shared.rematerialized_immediates.resize(5);
+            auto alias = reading(0);
+            alias.kind = machine::InstructionKind::Copy;
+            alias.opcode = {};
+            alias.defs = {reg(3)};
+            shared.virtual_register_assignments[3] = shared.virtual_register_assignments[0];
+            auto& start = shared.blocks[0].instructions;
+            start.insert(start.end() - 1, alias);
+            auto other = values[1];
+            other.defs = {reg(4)};
+            start.insert(start.end() - 1, other);
+            slot.id = {1};
+            slot.spill_for = machine::VirtualRegisterId{4};
+            shared.stack_slots.push_back(slot);
+            shared.blocks[2].instructions.insert(shared.blocks[2].instructions.begin(), reading(4));
+            shared.blocks[4].instructions.insert(shared.blocks[4].instructions.begin(), reading(3));
+            const auto together = native::build_allocation_problem(shared, file, policy);
+            native::lend_home_registers(shared, file, {{0, 0}}, policy, together, {1, 1, 1});
+            ok &= expect(shared.virtual_registers.size() == 5, "do not restore coalesced views independently");
             auto costly = direct;
             native::lend_home_registers(costly, file, {{0, 0}}, policy, problem, {1, 1000, 1000});
             ok &= expect(costly.blocks[2].instructions.front().uses.front() == reg(1),
@@ -1604,6 +1627,16 @@ bool call_save_test() {
     bool ok = expect(count(loop, 0, false) == 1 && !count(loop, 1, false), "store in front of a loop with calls");
     ok &= expect(count(loop, 1, true) == 1, "reload once behind two calls");
     ok &= expect(verify(loop), "verify a store outside the loop");
+    auto pair = model;
+    auto first = call;
+    first.live_across_call = {reg(0)};
+    auto& code = pair.blocks[0].instructions;
+    code = {value, first, first};
+    ok &= expect(native::kept_in_home(pair, pair.blocks[0], 1).contains(0), "skip an unread reload");
+    code[2].uses = {reg(0)};
+    ok &= expect(native::kept_in_home(pair, pair.blocks[0], 1).empty(), "reload a call argument");
+    code = {value, first, value, first};
+    ok &= expect(native::saved_calls(pair).empty(), "a definition invalidates its previous store");
     auto missing = loop;
     std::erase_if(missing.blocks[0].instructions, [](const auto& i) { return i.may_store; });
     ok &= expect(!verify(missing), "reject a call without a store in front of the loop");
@@ -1618,6 +1651,9 @@ bool call_save_test() {
         ok &= expect(count(f, 1, false) == 1 && count(f, 2, false) == both && count(f, 3, false) == !both,
                      "store before the first call on each path");
         ok &= expect(verify(f), "verify stores on two paths");
+        const auto saved = native::saved_calls(f);
+        for (const auto& op : f.blocks[3].instructions) if (!op.live_across_call.empty())
+            ok &= expect(saved.contains(&op) == both, "home available only if both arms saved it");
         std::erase_if(f.blocks[both ? 2 : 3].instructions, [](const auto& i) { return i.spill_value && i.may_store; });
         ok &= expect(!verify(f), "reject a call that one path reaches without a store");
     }

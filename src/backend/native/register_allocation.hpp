@@ -6,6 +6,7 @@
 
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace cross::native {
 
@@ -202,6 +203,9 @@ struct AllocationResult {
 // register classes and constraints through the allocation policy.
 struct HomeLoanCosts {
     unsigned read, load, store;
+    // A target that already delays restores past calls until the
+    // register is read cannot count them as savings inside a loop.
+    bool deferred_call_reloads{};
 };
 void lend_home_registers(machine::Function& function, const RegisterFile& file, const CallPreservation& own,
     const AllocationPolicy& policy, const AllocationProblem& colored, HomeLoanCosts costs);
@@ -229,6 +233,14 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
 // they cross changes, which the call then lists as live across it.
 [[nodiscard]] DenseSet mark_call_splits(machine::Function& function,
     const AllocationProblem& problem, std::span<const std::uint32_t> order = {});
+
+// Split values saved on all paths to a call. A definition, including a
+// loop PHI, invalidates a store of the previous value.
+using CallHomeSet = std::unordered_set<std::uint32_t>;
+using SavedCalls = std::unordered_map<const machine::Instruction*, CallHomeSet>;
+[[nodiscard]] SavedCalls saved_calls(const machine::Function& function);
+[[nodiscard]] CallHomeSet kept_in_home(const machine::Function& function,
+    const machine::Block& block, std::size_t call_index);
 
 // Keep the original definitions while the target rewrites the call blocks.
 // Targets choose which values can be reconstructed and name each new result.

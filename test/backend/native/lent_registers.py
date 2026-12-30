@@ -7,12 +7,14 @@ import sys
 
 cc, source, arch = sys.argv[1:]
 TARGETS = {"aarch64": [("aarch64-none-elf",)], "powerpc": [("powerpc-none-eabi",)],
+           "x86_64": [("x86_64-unknown-linux-gnu",), ("x86_64-unknown-linux-gnu", "-march=x86-64-v3")],
            "arm": [("armv7-none-eabi",), ("armv7-none-eabi", "-mthumb"), ("armv6k-none-eabi",), ("thumbv7m-none-eabi",)]}[arch]
-FRAME = {"aarch64": r"\[sp\b", "arm": r"\[r13\b", "powerpc": r"\(%?r1\)"}[arch]
-kernel = "narrow" if arch == "arm" else "wide"
+FRAME = {"aarch64": r"\[sp\b", "arm": r"\[r13\b", "powerpc": r"\(%?r1\)",
+         "x86_64": r"\(%rsp\b"}[arch]
+kernel = "narrow" if arch in ("arm", "x86_64") else "wide"
 
 
-def loops(target, level):
+def loops(target, level, kernel=kernel):
     """The instructions of each innermost loop."""
     text = subprocess.check_output([cc, "-target", *target, level, "-fcheck-machine-writes", "-S", source, "-o", "-"], text=True)
     lines = re.search(rf"^{kernel}:\n(.*?)^\s*\.size", text, re.M | re.S)[1].split("\n")
@@ -29,3 +31,8 @@ for target in TARGETS:
         assert len(found) == 2, (target, level, len(found))
         for body in found:
             assert not re.search(FRAME, body), (target, level, body)
+        if arch == "x86_64":
+            # Values first read by the second loop no longer need a
+            # save and restore at each call in the first.
+            called = loops(target, level, "called")
+            assert len(called) >= 2 and len(re.findall(FRAME, called[0])) <= 2, (target, level)
