@@ -160,6 +160,25 @@ std::uint64_t smear(std::uint64_t value) {
     return value;
 }
 
+// The result of &, | or ^. An interval fixes the bits above the highest one in
+// which its ends differ.
+Bounds bitwise_bounds(BinaryOperation operation, const Bounds& left, const Bounds& right, unsigned bits) {
+    const auto open_left = smear(left.umin ^ left.umax), open_right = smear(right.umin ^ right.umax);
+    // The bits that every value of a side has, and those that some may have.
+    const auto all_left = left.umin & ~open_left, all_right = right.umin & ~open_right;
+    const auto any_left = left.umin | open_left, any_right = right.umin | open_right;
+    switch (operation) {
+    case BinaryOperation::BitAnd:
+        return unsigned_bounds(bits, all_left & all_right, std::min({any_left & any_right, left.umax, right.umax}));
+    case BinaryOperation::BitOr:
+        return unsigned_bounds(bits, std::max({all_left | all_right, left.umin, right.umin}), any_left | any_right);
+    default: {
+        const auto open = open_left | open_right, fixed = (left.umin ^ right.umin) & ~open;
+        return unsigned_bounds(bits, fixed, fixed | open);
+    }
+    }
+}
+
 std::optional<std::int64_t> checked_add(std::int64_t left, std::int64_t right,
                                         unsigned bits) {
     if (right > 0 ? left > signed_max(bits) - right
@@ -982,13 +1001,8 @@ private:
             case BinaryOperation::SignedDivide:
             case BinaryOperation::SignedRemainder:
                 return division_bounds(value.binary, left, right);
-            case BinaryOperation::BitAnd:
-                return unsigned_bounds(bits, 0, std::min(left.umax, right.umax));
-            case BinaryOperation::BitOr:
-                return unsigned_bounds(bits, std::max(left.umin, right.umin),
-                                       smear(left.umax | right.umax));
-            case BinaryOperation::BitXor:
-                return unsigned_bounds(bits, 0, smear(left.umax | right.umax));
+            case BinaryOperation::BitAnd: case BinaryOperation::BitOr: case BinaryOperation::BitXor:
+                return bitwise_bounds(value.binary, left, right, bits);
             case BinaryOperation::ShiftLeft:
                 if (right.umax >= bits) return full;
                 if (left.umax > (unsigned_max(bits) >> right.umax)) return full;

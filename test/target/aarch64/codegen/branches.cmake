@@ -88,7 +88,7 @@ expect(fused compared_bits "tst ${w}, #0xf0\n\tb\\.(eq|ne) ${label}")
 reject(fused compared_bits "b [.]L")
 reject(fused compared_bits "cset |tbn?z [^,]+, #2, ")
 # Without the proof, the test must read the result of cset.
-compile(unfolded -fno-tree-ccp)
+compile(unfolded -fno-tree-ccp -fno-thread-jumps)
 body("${unfolded}" compared_bits text)
 set(set_register "")
 if(text MATCHES "\tcset (w[0-9]+), ne\n(\t[^\n]*\n)*\ttst (w[0-9]+), #0x4")
