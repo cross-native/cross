@@ -83,6 +83,19 @@ global void ignore(i32 a) {
 global i32 read(i32 a) { return read_once(a) + scaled(a, 5) + scaled(a + 2, 5); }
 global i32 descend(i32 a) { return recursive(a); }
 
+// Only the branch of a later block reads the result.
+[[noinline]] static bool chosen(i32 a) {
+    note(a);
+    return a % 7 == 3;
+}
+[[noinline]] global i32 choose(i32 a, i32 n) {
+    const bool counts = chosen(a);
+    for (i32 i = 0; i < n; i++) {
+        if (counts) note(i); else note(2);
+    }
+    return seen;
+}
+
 global i32 test_entry() {
     ignore(4);
     // 4, 5, 4, 4 as digits in base three.
@@ -97,6 +110,10 @@ global i32 test_entry() {
 #else
     if (seen != 27 + 2 * 9 + 3 * 3 + 1) return 4;
 #endif
+    seen = 0;
+    if (choose(3, 3) != 3 * 27 + 0 * 9 + 1 * 3 + 2) return 5;
+    seen = 0;
+    if (choose(4, 2) != 4 * 9 + 2 * 3 + 2) return 6;
     return 0;
 }
 

@@ -275,8 +275,9 @@ bool discard_unread_results(ManagedModule& module, const hir::Module& hir_module
                 if (argument.value) used[argument.value->value] = true;
             for (const auto& incoming : value.incoming) used[incoming.value.value] = true;
         }
-        for (const auto& block : caller.blocks) {
+        for (const auto& block : caller.blocks)
             if (block.terminator.value) used[block.terminator.value->value] = true;
+        for (const auto& block : caller.blocks) {
             for (const auto id : block.values) {
                 const auto& call = caller.values[id.value];
                 if (call.kind != ValueKind::Call || !call.callee) continue;
