@@ -52,6 +52,7 @@ public:
                 const auto operation = item;
                 location_ = operation.location;
                 site_ = operation.inline_site;
+                moved_ = operation.moved_expression;
                 replacements_.add(id, expand(operation));
             }
         }
@@ -101,6 +102,7 @@ private:
         value.id = ValueId{static_cast<std::uint32_t>(function_.values.size())};
         value.location = location_;
         value.inline_site = site_;
+        value.moved_expression = moved_;
         values_->push_back(value.id);
         function_.values.push_back(std::move(value));
         return values_->back();
@@ -232,6 +234,7 @@ private:
     std::vector<ValueId>* values_{};
     SourceLocation location_;
     std::optional<InlineSiteId> site_;
+    bool moved_{};
     ValueReplacements replacements_;
 };
 
@@ -308,6 +311,7 @@ public:
                 const auto type = v.type;
                 location_ = v.location;
                 inline_site_ = v.inline_site;
+                moved_ = v.moved_expression;
                 const bool sign = v.binary == Op::SignedDivide || v.binary == Op::SignedRemainder;
                 const bool rem = v.binary == Op::SignedRemainder || v.binary == Op::UnsignedRemainder;
                 auto [it, fresh] = prepared.try_emplace(std::tuple{before->value, b.value, sign});
@@ -427,6 +431,7 @@ public:
                 }
                 location_ = value.location;
                 inline_site_ = value.inline_site;
+                moved_ = value.moved_expression;
                 expand_cast(id, value);
                 replacements_.add(id, join(id));
                 changed = true;
@@ -662,6 +667,7 @@ private:
         value.id = {static_cast<std::uint32_t>(function_.values.size())};
         value.location = location_;
         value.inline_site = inline_site_;
+        value.moved_expression = moved_;
         const auto id = value.id;
         function_.values.push_back(std::move(value));
         current_.push_back(id);
@@ -2420,6 +2426,7 @@ private:
         if (terminator.value && wide(function_.values[terminator.value->value].type)) {
             location_ = terminator.location;
             inline_site_ = terminator.inline_site;
+            moved_ = terminator.implicit_join;
             const auto joined = join(*terminator.value);
             function_.blocks[block_.value].terminator.value = joined;
         }
@@ -2481,6 +2488,7 @@ private:
         }
         location_ = value.location;
         inline_site_ = value.inline_site;
+        moved_ = value.moved_expression;
         if (value.kind == ValueKind::Parameter) {
             keep(id);
             if (wide(value.type)) split(id);
@@ -2807,6 +2815,7 @@ private:
     EffectId effect_;
     SourceLocation location_;
     std::optional<InlineSiteId> inline_site_;
+    bool moved_{};
 };
 
 } // namespace

@@ -19,6 +19,7 @@ targets = {
     "mips": ["-target", "mips-unknown-elf", "-march=mips32r2", "-mabi=o32"],
     "arm": ["-target", "armv7-linux-gnueabihf"],
     "thumb1": ["-target", "armv4t-linux-gnueabi", "-mthumb"],
+    "mips-linux": ["-target", "mips-linux-gnu"],
     "mips64": ["-target", "mips64-linux-gnuabi64"],
     "vr4300": ["-mprofile=vr4300-o32"],
 }
@@ -408,3 +409,23 @@ if arch == "aarch64":
     word = variable(info, "first_word")
     after = at(word, min(stops("-O1", "return y + first_word", boundaries)))
     assert after and at(word, pair) != after
+
+expansion = source.with_name("debug_info_expansion.x")
+if arch == "aarch64":
+    # Only the final iteration visits this arm. The first iteration's
+    # constant must not win when the intermediate updates disappear.
+    _, detail = compile_case(arch, "-O2", expansion)
+    pc = min(stops("-O2", "h += take(", expansion))
+    index = at(variable(detail, "index"), pc)
+    assert not index or index == ["DW_OP_constu 0x2, DW_OP_stack_value"], index
+
+    # Splitting a hoisted index must not put a stop for the array
+    # access in front of the accumulation that precedes it.
+    compile_case(arch, "-Os", expansion)
+    assert min(stops("-Os", "result += i", expansion)) < min(stops("-Os", "result ^=", expansion))
+
+if arch == "mips":
+    # Each instruction expanding the invariant byte swap remains moved.
+    compile_case("mips-linux", "-O1", expansion)
+    add = min(stops("-O1", "h += i", expansion, "mips-linux"))
+    assert add < min(stops("-O1", "h ^= $::bswap", expansion, "mips-linux"))

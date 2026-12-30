@@ -134,10 +134,10 @@ void refresh_debug_bindings(ManagedFunction& function) {
                 return held(id) && blocks[id.value] == binding.block.value;
             };
             const auto next = std::find_if(binding.before.begin(), binding.before.end(), in_block);
-            // An unavailable value at entry stays unavailable from
-            // the start, even when the first operation later expands
-            // into several address calculations.
-            if (binding.after.empty() && !binding.value && !binding.constant) {
+            // Entry assignments stay together when a new phi or address
+            // calculation precedes the original first operation. Moving
+            // just a definition past an invalidation revives the old value.
+            if (binding.after.empty()) {
                 at_start = true;
             } else if (!binding.after.empty() && in_block(binding.after.front())) {
                 anchor = binding.after.front();
@@ -370,10 +370,11 @@ void preserve_debug_positions(ManagedFunction& function,
         // Inlining can leave a gap between adjacent saved anchors:
         // a store in the continuation, then the callee's lifetime end.
         // Prefer the actual predecessor, e.g. a call in that gap.
-        if (const auto kept = previous[binding.after.front().value]) {
-            if (binding.after.size() < 2 || binding.after[1] != *kept)
-                binding.after.insert(binding.after.begin() + 1, *kept);
-        }
+        // Re-anchor now. A second deletion (e.g. of lifetime markers)
+        // must not sort a detached assignment behind a later one.
+        const auto kept = previous[binding.after.front().value];
+        binding.after.clear();
+        if (kept) binding.after.push_back(*kept);
     }
 }
 

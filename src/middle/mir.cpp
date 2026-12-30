@@ -22383,10 +22383,12 @@ bool widen_index_additions(ManagedFunction& function,
             extended.id = {static_cast<std::uint32_t>(function.values.size())};
             extended.location = cast.location;
             extended.inline_site = cast.inline_site;
+            extended.moved_expression = cast.moved_expression;
             ManagedValue offset;
             offset.id = {static_cast<std::uint32_t>(function.values.size() + 1U)};
             offset.location = cast.location;
             offset.inline_site = cast.inline_site;
+            offset.moved_expression = cast.moved_expression;
             offset.type = cast.type;
             make_integer_constant(offset, addend);
             const auto extended_id = extended.id;
@@ -38110,12 +38112,14 @@ bool split_constant_address_indices(ManagedFunction& function,
             inner.type = function.values[base.value].type;
             inner.location = value.location;
             inner.inline_site = value.inline_site;
+            inner.moved_expression = value.moved_expression;
             inner.operands = {base, variable};
             ManagedValue displacement;
             displacement.kind = ValueKind::ConstantInteger;
             displacement.type = index_type;
             displacement.location = value.location;
             displacement.inline_site = value.inline_site;
+            displacement.moved_expression = value.moved_expression;
             displacement.integer = offset.low;
             displacement.integer_high = offset.high;
             const ValueId inner_id{

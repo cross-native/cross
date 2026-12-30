@@ -2581,6 +2581,7 @@ bool forward_memory_values(ManagedFunction& function,
         }
         value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
         value.location = view.location;
+        value.moved_expression = function.values[view.load.value].moved_expression;
         auto& values = function.blocks[view.block.value].values;
         values.insert(std::find(values.begin(), values.end(), view.load), value.id);
         function.values.push_back(std::move(value));
