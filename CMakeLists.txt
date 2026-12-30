@@ -2529,6 +2529,11 @@ if(BUILD_TESTING)
                     $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-x87-stack")
         set_tests_properties(cross_x86_x87_stack PROPERTIES
             LABELS "arch.x86_64;check.codegen;check.runtime;feature.optimization;feature.floating;feature.registers")
+        add_test(NAME cross_x86_temporaries
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/temporaries.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-temporaries")
+        set_tests_properties(cross_x86_temporaries PROPERTIES
+            LABELS "arch.x86_64;check.runtime;feature.register-allocation;feature.abi")
         add_test(NAME cross_x86_float_extrema
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/float_extrema.py"
                     $<TARGET_FILE:cross_cc> "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_BINARY_DIR}/x86-float-extrema")

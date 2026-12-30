@@ -1560,7 +1560,7 @@ machine::Register x87_top() {
 }
 
 machine::Register vector_scratch(unsigned index, machine::IntegerMode width) {
-    constexpr std::array names{"xmm0", "xmm1", "xmm2"};
+    constexpr std::array names{"xmm0", "xmm1", "xmm2", "xmm3", "xmm4"};
     return machine::Register::physical_register({find_register_view(names[index])->storage_id}, width);
 }
 
@@ -1870,6 +1870,51 @@ DoubleConstantSelect double_constant_select(
     return form;
 }
 
+// These are expansion roles, never ABI endpoints or implicit operands.
+// Change the preference in both the allocator's constraints and the
+// expander. The replacement remains an ordinary color elsewhere.
+class ExpansionRegisters {
+public:
+    void select(const machine::Function& function, const Subtarget& target,
+                const CompilerOptions& options) {
+        changed = false;
+        const auto& abi = *abi_model(function.abi);
+        if (options.fixed_registers.empty() && options.reserved_registers.empty() &&
+            abi.reserved_registers.empty()) return;
+        for (unsigned i = 0; i < units.size(); ++i) units[i] = i;
+        const auto choose = [&](std::initializer_list<std::string_view> roles,
+                                std::initializer_list<std::string_view> alternatives) {
+            auto next = alternatives.begin();
+            for (const auto role : roles) {
+                if (!register_reserved(target.target(), options, abi, role)) continue;
+                while (next != alternatives.end()) {
+                    const auto name = *next++;
+                    const auto id = find_register_view(name)->storage_id;
+                    if (register_reserved(target.target(), options, abi, name) ||
+                        function.frame.cfa_anchor_register == machine::PhysicalRegisterId{id}) continue;
+                    changed = true;
+                    units[find_register_view(role)->storage_id] = id;
+                    break;
+                }
+            }
+        };
+        choose({"r10", "r11", "r9", "r8"}, {"r12", "r13", "r14", "r15", "rbx", "rsi", "rdi"});
+        choose({"xmm0", "xmm1", "xmm2", "xmm3", "xmm4"},
+               {"xmm15", "xmm14", "xmm13", "xmm12", "xmm11", "xmm10", "xmm9", "xmm8", "xmm7", "xmm6", "xmm5"});
+    }
+
+    unsigned unit(unsigned id) const { return changed && id < units.size() ? units[id] : id; }
+
+    machine::Register operator()(machine::Register reg) const {
+        reg.id = unit(reg.id);
+        return reg;
+    }
+
+    bool changed{};
+private:
+    std::array<unsigned, 21> units{};
+};
+
 class SimdSelection {
     using Reg = machine::Register;
     using Mode = machine::IntegerMode;
@@ -1877,13 +1922,13 @@ class SimdSelection {
     using Op = Opcode;
 
 public:
-    SimdSelection(const machine::Function& function, const Subtarget& subtarget,
+    SimdSelection(const ExpansionRegisters& temps, const machine::Function& function, const Subtarget& subtarget,
                   const CompilerOptions& options,
                   const std::vector<std::optional<machine::StackSlotId>>& homes,
                   const machine::Instruction& value, std::vector<machine::Instruction>& code,
                   unsigned* next_local_label = nullptr,
                   const RegisterView* comparison_mask = nullptr)
-        : function_(function), subtarget_(subtarget), options_(options), homes_(homes),
+        : temps_(temps), function_(function), subtarget_(subtarget), options_(options), homes_(homes),
           value_(value), code_(code), next_local_label_(next_local_label),
           comparison_mask_(comparison_mask) {}
 
@@ -2092,6 +2137,22 @@ public:
                 const unsigned bits = i == 1 && target.mode.bits == 80 ? 16 : 64;
                 form(integer_move(bits), {r(view(work, bits))}, slot(target, bits, i * 8));
             }
+        } else if (value_.opcode == Op::MemoryCopy || value_.opcode == Op::MemoryFill) {
+            const auto dest = value_.uses[0], source = value_.uses[1], count = value_.uses[2];
+            const auto byte = gpr("rax", 8);
+            const auto loop = new_label(), done = new_label();
+            wide_form(Op::SimdTestq, {r(count), r(count)});
+            branch(Op::FlagsEq, done);
+            place_label(loop);
+            if (value_.opcode == Op::MemoryCopy) {
+                form(Op::SimdMovb, {machine::FrameAddressOperand{source, 0}}, r(byte));
+                wide_form(Op::SimdAddq, {imm(1)}, r(source), true);
+            }
+            form(Op::SimdMovb, {r(byte)}, machine::FrameAddressOperand{dest, 0});
+            wide_form(Op::SimdAddq, {imm(1)}, r(dest), true);
+            wide_form(Op::SimdSubq, {imm(1)}, r(count), true);
+            branch(Op::FlagsNe, loop);
+            place_label(done);
         } else if (has_property(value_.opcode, OpcodeProperty::Atomic)) {
             atomic(diagnostics);
         } else if (value_.opcode == Op::Constant || value_.opcode == Op::Fconstant) {
@@ -4214,12 +4275,12 @@ private:
 
     static Mode mode(unsigned bits) { return {static_cast<std::uint16_t>(bits)}; }
     static Reg view(Reg reg, unsigned bits) { return {reg.kind, reg.id, mode(bits)}; }
-    static Reg xmm(unsigned index, unsigned bits = 128) { return vector_scratch(index, mode(bits)); }
+    Reg xmm(unsigned index, unsigned bits = 128) const { return temps_(vector_scratch(index, mode(bits))); }
     static Operand r(Reg reg) { return register_operand(reg); }
     static Operand imm(std::uint64_t value, bool is_signed = false) {
         return machine::ImmediateOperand{value, 0, machine::i64, is_signed};
     }
-    static Reg gpr(std::string_view name, unsigned bits) { return fixed_gpr(name, mode(bits)); }
+    Reg gpr(std::string_view name, unsigned bits) const { return temps_(fixed_gpr(name, mode(bits))); }
     static Reg flags() { return Reg::physical_register(flags_storage, machine::i64); }
     bool avx() const { return subtarget_.has_feature(Feature::Avx); }
 
@@ -4980,8 +5041,7 @@ private:
                 if ((width == 256 && quarter == 1) || width == 512) {
                     // Keep the quarter intact while each of its lanes is
                     // shuffled into XMM2 for the next scalar addition.
-                    part = Reg::physical_register(
-                        {find_register_view("xmm3")->storage_id}, machine::i128);
+                    part = xmm(3);
                     form(width == 256 ? Op::SimdVextractf128 : Op::SimdVextractf32x4,
                          {imm(quarter), r(source)}, r(part));
                 } else {
@@ -5160,7 +5220,7 @@ private:
         auto work = xmm(0);
         const auto counts = xmm(1);
         auto shifted = xmm(2);
-        const auto mask = Reg::physical_register({find_register_view("xmm3")->storage_id}, machine::i128);
+        const auto mask = xmm(3);
         const auto literal = [](unsigned byte) {
             const auto word = std::uint64_t{0x0101010101010101} * byte;
             return machine::LiteralPoolOperand{{word, word, machine::i128},
@@ -5661,8 +5721,8 @@ private:
                              r(positive ? falsity : truth)}, r(dest));
                 store_vector(target, dest, chunk);
             } else {
-                const auto scratch = Reg::physical_register({find_register_view("xmm3")->storage_id}, mode(width));
-                const auto dest = Reg::physical_register({find_register_view("xmm4")->storage_id}, mode(width));
+                const auto scratch = xmm(3, width);
+                const auto dest = xmm(4, width);
                 move(Op::SimdMovdqa, truth, dest);
                 form(Op::SimdPand, {r(mask)}, r(dest), true);
                 move(Op::SimdMovdqa, mask, scratch);
@@ -6641,6 +6701,13 @@ private:
         }
         const auto bits = static_cast<unsigned>(metadata.value);
         if (bits == 128 && subtarget_.has_feature("cx16")) {
+            for (const auto name : {"rax", "rdx", "rbx", "rcx"}) {
+                if (register_reserved(subtarget_.target(), options_, *abi_model(function_.abi), name)) {
+                    diagnostics.error(value_.location, "reserved register '" + std::string(name) +
+                        "' is required by x86-64 instruction 'cmpxchg16b'");
+                    return;
+                }
+            }
             atomic_pair();
             return;
         }
@@ -7769,6 +7836,7 @@ private:
         }
     }
 
+    const ExpansionRegisters& temps_;
     const machine::Function& function_;
     const Subtarget& subtarget_;
     const CompilerOptions& options_;
@@ -8530,6 +8598,7 @@ private:
         add_boundary_address(access, std::move(address), "r11", load);
         access.operands.push_back(immediate_operand(bits, 0, machine::i32));
         if (piece) {
+            if (reg.kind == machine::RegisterKind::Physical) access.abi_copy_endpoints.push_back({reg.id});
             const auto view = *machine_register_view_id(find_register_view(piece->location.reg));
             access.operands.push_back(immediate_operand(view.value, 0, machine::i16));
             if (load && (piece->extension != AbiExtensionKind::None ||
@@ -8766,7 +8835,7 @@ private:
                     // immediately before dereferencing it.
                     const auto pointer = piece.location.kind == LocationKind::Stack
                         ? machine::Register::physical_register(
-                              {find_register_view("r11")->storage_id}, machine::i64)
+                              {temps_.unit(find_register_view("r11")->storage_id)}, machine::i64)
                         : integer_temporary(machine::i64, value.location);
                     capture_pointer(piece, pointer);
                     code.push_back(boundary_memory_copy(parameter, {register_operand(pointer)},
@@ -9302,6 +9371,7 @@ private:
                     }
                     if (located.address && located.memory) {
                         code.push_back(boundary_address(call, *located.memory, endpoint));
+                        code.back().abi_copy_endpoints.push_back({endpoint.id});
                     } else if (located.memory) {
                         code.push_back(boundary_access(call, *located.memory, endpoint,
                                                       piece.value_bits, true, &piece));
@@ -9404,6 +9474,7 @@ private:
             auto immediate = target_instruction(Opcode::AbiImmediate, call.location);
             immediate.inline_site = call.inline_site;
             immediate.defs = {endpoint};
+            immediate.abi_copy_endpoints.push_back({endpoint.id});
             immediate.operands = {immediate_operand(hidden.value, 0, mode),
                 immediate_operand(machine_register_view_id(view)->value, 0, machine::i16)};
             immediate.has_side_effects = true;
@@ -9503,11 +9574,11 @@ private:
         }
     }
 
-    static const RegisterView* manual_piece_scratch(const ManualAbiPlan& plan) {
+    const RegisterView* manual_piece_scratch(const ManualAbiPlan& plan) const {
         const auto endpoints = manual_call_registers(plan);
         for (const auto name : {"r11", "r10"}) {
-            if (std::ranges::find(endpoints, name) == endpoints.end())
-                return find_register_view(name);
+            const auto* reg = canonical_storage_view({temps_.unit(find_register_view(name)->storage_id)});
+            if (std::ranges::find(endpoints, reg->storage_name) == endpoints.end()) return reg;
         }
         return nullptr;
     }
@@ -9665,7 +9736,7 @@ private:
 
     BoundaryAddress manual_dereference(const machine::Instruction& boundary, BoundaryAddress pointer,
                                        std::vector<machine::Instruction>& code, unsigned extent) {
-        const auto scratch = manual_register(*find_register_view("r10"), 64);
+        const auto scratch = temps_(manual_register(*find_register_view("r10"), 64));
         code.push_back(boundary_access(boundary, pointer, scratch, 64, true));
         return {register_operand(scratch), 0, false, extent};
     }
@@ -9759,6 +9830,7 @@ private:
             if (channel.kind == ManualBoundaryKind::IndirectRegister) {
                 const auto endpoint = manual_register(*channel.register_view, 64);
                 code.push_back(boundary_address(call, address, endpoint));
+                code.back().abi_copy_endpoints.push_back({endpoint.id});
                 transfer.uses.push_back(endpoint);
             } else if (channel.kind == ManualBoundaryKind::IndirectStack) {
                 const auto* base = std::get_if<machine::RegisterOperand>(&address.base);
@@ -10528,6 +10600,11 @@ private:
     // scratch choices; do not widen them to conceal a preservation violation.
     void preserve_boundary_contract() {
         if (current_.frame.elide_incoming_saves) return;
+        if (temps_.changed) for (unsigned id = 0; id <= 20; ++id) {
+            const auto unit = temps_.unit(id);
+            if (unit != id && !current_function_may_clobber(*canonical_storage_view({unit})))
+                add_preserved_storage(unit);
+        }
         const auto paths = machine::save_paths(current_);
         // A hard-register object changes storage that the boundary may
         // preserve; the prologue saves it with the other preserved registers.
@@ -13251,7 +13328,8 @@ private:
     const RegisterView* tail_jump_register(std::span<const machine::Register> inputs) const {
         for (const auto name : {"r11", "r10", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9"}) {
             const auto* view = find_register_view(name);
-            if (current_function_may_clobber(*view) &&
+            if (!register_reserved(subtarget_.target(), options_, *abi_model(current_.abi), name) &&
+                current_function_may_clobber(*view) &&
                 std::ranges::none_of(inputs, [&](const auto& input) {
                     return input.kind == machine::RegisterKind::Physical && input.id == view->storage_id;
                 })) return view;
@@ -13740,6 +13818,7 @@ private:
                 continue;
             }
             address->value = source;
+            copy.abi_copy_endpoints = capture.abi_copy_endpoints;
             std::ranges::replace(copy.uses, pointer, source);
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(origin - 1));
             --index;
@@ -21065,10 +21144,12 @@ private:
         };
         for (const auto candidate : {"r15", "r14", "r13", "r12", "rbx", "rdi", "rsi"}) {
             const auto* view = find_register_view(candidate);
-            if (!view || unavailable.contains(view->storage_id)) continue;
+            if (!view || unavailable.contains(view->storage_id) ||
+                register_reserved(subtarget_.target(), options_, *abi_model(current_.abi), candidate)) continue;
             const bool preserved = survives_calls(*view);
             if (!preserved && unwind) continue;
             current_.frame.cfa_anchor_register = machine::PhysicalRegisterId{view->storage_id};
+            temps_.select(current_, subtarget_, options_);
             current_.frame.calls_clobber_cfa_anchor = !preserved;
             return;
         }
@@ -21282,6 +21363,7 @@ private:
                     const auto part = pair(std::get<machine::RegisterOperand>(op.operands[0]).value)[*word];
                     if (op.opcode == Opcode::AbiLoad) copy(op.defs.front(), part);
                     else copy(part, op.uses.front());
+                    code.back().abi_copy_endpoints = op.abi_copy_endpoints;
                     continue;
                 }
                 if (memory_pair(op)) {
@@ -22093,6 +22175,11 @@ private:
 
     void select_fixed_scalar_operands() {
         const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+        const auto require = [&](const auto& op, std::string_view name, std::string_view instruction) {
+            if (register_reserved(subtarget_.target(), options_, *abi_model(current_.abi), name))
+                diagnostics_.error(op.location, "reserved register '" + std::string(name) +
+                    "' is required by x86-64 instruction '" + std::string(instruction) + "'");
+        };
         for (auto& block : current_.blocks) {
             std::vector<machine::Instruction> selected;
             selected.reserve(block.instructions.size());
@@ -22144,7 +22231,7 @@ private:
                         operation.uses.pop_back();
                     const std::array inputs{"r8", "r9", "r10", "r11"};
                     for (unsigned i = 0; i < operation.uses.size(); ++i) {
-                        const auto fixed = fixed_gpr(inputs[i], machine::i64);
+                        const auto fixed = temps_(fixed_gpr(inputs[i], machine::i64));
                         selected.push_back(integer_copy(operation, fixed, operation.uses[i], true));
                         operation.uses[i] = fixed;
                     }
@@ -22155,7 +22242,7 @@ private:
                     operation.clobbers = {flags, fixed_gpr("rcx", machine::i64)};
                     const std::array outputs{"r8", "r9", "rax", "rdx"};
                     for (unsigned i = 0; i < outputs.size(); ++i) {
-                        const auto fixed = fixed_gpr(outputs[i], machine::i64);
+                        const auto fixed = temps_(fixed_gpr(outputs[i], machine::i64));
                         const bool used = i < 2 ? pair_op != Opcode::PairUrem : pair_op != Opcode::PairUdiv;
                         (used ? operation.defs : operation.clobbers).push_back(fixed);
                     }
@@ -22178,7 +22265,7 @@ private:
                     const std::array inputs{"rax", "rdx", "rcx", "r11"};
                     for (std::size_t i = 0; i < operation.uses.size(); ++i) {
                         const auto from = operation.uses[i];
-                        const auto fixed = fixed_gpr(inputs[i], from.mode);
+                        const auto fixed = temps_(fixed_gpr(inputs[i], from.mode));
                         selected.push_back(integer_copy(operation, fixed, from, true));
                         operation.uses[i] = fixed;
                     }
@@ -22194,20 +22281,31 @@ private:
                 if (operation.opcode == Opcode::MemoryCopy ||
                     operation.opcode == Opcode::MemoryFill) {
                     const bool copy = operation.opcode == Opcode::MemoryCopy;
-                    const auto destination = fixed_gpr("rdi", machine::i64);
-                    const auto source = copy ? fixed_gpr("rsi", machine::i64)
+                    // REP has implicit address operands. With either withheld,
+                    // select a counted loop with explicit addresses instead.
+                    const auto& abi = *abi_model(current_.abi);
+                    const bool repeat = !register_reserved(subtarget_.target(), options_, abi, "rdi") &&
+                        (!copy || !register_reserved(subtarget_.target(), options_, abi, "rsi"));
+                    const auto destination = fixed_gpr(repeat ? "rdi" : "rdx", machine::i64);
+                    const auto source = copy ? temps_(fixed_gpr(repeat ? "rsi" : "r10", machine::i64))
                                              : fixed_gpr("rax", machine::i8);
                     const auto count = fixed_gpr("rcx", machine::i64);
                     selected.push_back(integer_copy(operation, destination, operation.uses[0]));
                     selected.push_back(integer_copy(operation, source, operation.uses[1]));
                     selected.push_back(integer_copy(operation, count, operation.uses[2]));
-                    auto direction = target_instruction(Opcode::DirectionClear, operation.location);
-                    direction.inline_site = operation.inline_site;
-                    direction.debug_state = operation.debug_state;
-                    direction.clobbers = {flags};
-                    selected.push_back(std::move(direction));
-                    operation.opcode = copy ? Opcode::StringCopy : Opcode::StringFill;
-                    operation.uses = {destination, source, count, flags};
+                    operation.uses = {destination, source, count};
+                    if (repeat) {
+                        auto direction = target_instruction(Opcode::DirectionClear, operation.location);
+                        direction.inline_site = operation.inline_site;
+                        direction.debug_state = operation.debug_state;
+                        direction.clobbers = {flags};
+                        selected.push_back(std::move(direction));
+                        operation.opcode = copy ? Opcode::StringCopy : Opcode::StringFill;
+                        operation.uses.push_back(flags);
+                    } else {
+                        operation.clobbers = {flags};
+                        if (copy) append_fixed_clobber(operation, "rax", machine::i64);
+                    }
                     operation.defs = {destination, count};
                     operation.ties = {{0, 0}, {1, 2}};
                     if (copy) {
@@ -22228,6 +22326,7 @@ private:
                         operation.opcode = opcode == Opcode::Shl ? Opcode::Shlx
                             : opcode == Opcode::ShrS ? Opcode::Sarx : Opcode::Shrx;
                     } else {
+                        require(operation, "rcx", variable_shift(opcode));
                         const auto count = operation.uses[1];
                         selected.push_back(integer_copy(
                             operation, fixed_gpr("rcx", count.mode), count,
@@ -22276,6 +22375,9 @@ private:
                                          operation.opcode == Opcode::Sdivrem ||
                                          operation.opcode == Opcode::Mulhs ||
                                          operation.opcode == Opcode::WideningMultiplySigned;
+                const auto instruction = product ? (signed_form ? "imul" : "mul") : (signed_form ? "idiv" : "div");
+                require(operation, "rax", instruction);
+                require(operation, "rdx", instruction);
                 copy(low, dividend);
                 if (!product) {
                     auto extend = prepare(signed_form ? Opcode::DividendSign : Opcode::DividendZero);
@@ -23164,6 +23266,13 @@ private:
 
     void allocate_registers() {
         place_fixed_constants();
+        if (temps_.changed) for (auto& block : current_.blocks) {
+            for (auto& op : block.instructions) {
+                if (op.kind == machine::InstructionKind::Call) continue;
+                for (auto& reg : op.clobbers)
+                    if (reg.kind == machine::RegisterKind::Physical) reg = temps_(reg);
+            }
+        }
         if (!allocates_registers()) {
             // Stack expansion reads undefined inputs like any other home.
             // Let them participate in slot coloring before dropping their
@@ -23402,7 +23511,7 @@ private:
                     if (capture_scratch) {
                         for (const auto name : {"rax", "rdx", "r10", "xmm0"})
                             if (const auto* view = find_register_view(name))
-                                reserve(instruction, {view->storage_id}, {Scope::Defs});
+                                reserve(instruction, {temps_.unit(view->storage_id)}, {Scope::Defs});
                     }
                     for (const auto reg : instruction.defs)
                         if (reg.kind == machine::RegisterKind::Virtual && own_endpoint)
@@ -23419,10 +23528,10 @@ private:
         const auto* rax = find_register_view("rax");
         const auto* rcx = find_register_view("rcx");
         const auto* rdx = find_register_view("rdx");
-        const auto* r8 = find_register_view("r8");
-        const auto* r9 = find_register_view("r9");
-        const auto* r10 = find_register_view("r10");
-        const auto* r11 = find_register_view("r11");
+        const auto* r8 = canonical_storage_view({temps_.unit(find_register_view("r8")->storage_id)});
+        const auto* r9 = canonical_storage_view({temps_.unit(find_register_view("r9")->storage_id)});
+        const auto* r10 = canonical_storage_view({temps_.unit(find_register_view("r10")->storage_id)});
+        const auto* r11 = canonical_storage_view({temps_.unit(find_register_view("r11")->storage_id)});
         // scalar_access uses only RAX for an unassigned floating
         // pointer. Data stages in XMM0 or on the x87 stack, even when
         // both operands have homes.
@@ -23588,8 +23697,8 @@ private:
             };
         // These expansions write RAX/RCX only to stage a home-resident
         // operand or result.
-        const auto simd_scratch = [](const char* name) {
-            return machine::PhysicalRegisterId{find_register_view(name)->storage_id};
+        const auto simd_scratch = [&](const char* name) {
+            return machine::PhysicalRegisterId{temps_.unit(find_register_view(name)->storage_id)};
         };
         const std::array scratches{simd_scratch("xmm0"), simd_scratch("xmm1"), simd_scratch("xmm2")};
         // These clobbers describe staging only. A selected register
@@ -25180,7 +25289,7 @@ private:
         }();
 
         for (auto* store : deferred_store_scratch)
-            if (!assigned(store->uses.back())) append_fixed_clobber(*store, "r10", machine::i64);
+            if (!assigned(store->uses.back())) append_fixed_clobber(*store, r10->storage_name, machine::i64);
         for (auto* branch : deferred_compare_scratch)
             if (!assigned(branch->uses.front())) append_fixed_clobber(*branch, "rdx", machine::i64);
         for (auto& block : current_.blocks) {
@@ -25451,7 +25560,7 @@ private:
         const machine::IntegerMode width = x87 ? value.mode : machine::IntegerMode{
             static_cast<std::uint16_t>(memory_vector_width(subtarget_, value))};
         const auto resident = width == value.mode ? assigned(value) : std::nullopt;
-        const auto scratch = resident.value_or(x87 ? x87_top() : vector_scratch(0, width));
+        const auto scratch = resident.value_or(x87 ? x87_top() : temps_(vector_scratch(0, width)));
         const auto reg = register_operand(scratch);
         const auto read = x87 ? Opcode::X87SlotLoad : Opcode::PackedMove;
         const auto write = x87 ? Opcode::X87SlotStore : Opcode::PackedMove;
@@ -25662,7 +25771,7 @@ private:
             for (auto& operation : block.instructions) {
                 audit.step(code);
                 const auto start = code.size();
-                SimdSelection selection(current_, subtarget_, options_, homes, operation, code,
+                SimdSelection selection(temps_, current_, subtarget_, options_, homes, operation, code,
                                         &next_local_label, comparison_mask_);
                 if (selection.run(diagnostics_) || materialize_x87_arithmetic(operation, homes, code)) {
                     // SIMD expansion replaces the virtual destination by
@@ -25776,7 +25885,7 @@ private:
                     };
                     const auto load_vector = [&](machine::Register value, unsigned index) {
                         if (const auto color = resident(value)) return *color;
-                        const auto reg = vector_scratch(index, width);
+                        const auto reg = temps_(vector_scratch(index, width));
                         if (is_rematerialized_zero_vector(current_, value)) {
                             auto zero = step(Opcode::PackedZero);
                             zero.defs = {reg};
@@ -25792,7 +25901,7 @@ private:
                     auto left = load_vector(first, 0);
                     auto right = indexed || immediate ? machine::Register{} : load_vector(second, 1);
                     auto destination = resident(target).value_or(resident(first) ?
-                        vector_scratch(2, width) : left);
+                        temps_(vector_scratch(2, width)) : left);
                     auto arithmetic = step(product ? Opcode::PackedFma : opcode);
                     if (indexed && operation.uses.size() == 1) {
                         auto address = std::get<machine::AbiStackOperand>(operation.operands[1]);
@@ -25828,7 +25937,7 @@ private:
                         // FMA3 can overwrite either factor or the addend.
                         // Preserve the order of the factors, including
                         // when the destination aliases several inputs.
-                        if (!resident(target)) destination = vector_scratch(0, width);
+                        if (!resident(target)) destination = temps_(vector_scratch(0, width));
                         if (destination == right) {
                             arithmetic.opcode = Opcode::PackedFma231;
                             arithmetic.uses = {right, left, factor};
@@ -25845,7 +25954,7 @@ private:
                                 if (!shift && opcode != Opcode::PackedSub && opcode != Opcode::PackedDiv)
                                     std::swap(left, right);
                                 else
-                                    destination = vector_scratch(2, width);
+                                    destination = temps_(vector_scratch(2, width));
                             }
                             move(left, destination);
                             left = destination;
@@ -26076,8 +26185,7 @@ private:
                     return save;
                 };
                 const auto xmm = [&](std::string_view name, machine::IntegerMode mode) {
-                    return machine::Register::physical_register(
-                        {find_register_view(name)->storage_id}, mode);
+                    return temps_(machine::Register::physical_register({find_register_view(name)->storage_id}, mode));
                 };
                 const auto literal = [&](machine::Register reg) {
                     return reg.kind == machine::RegisterKind::Virtual &&
@@ -26382,7 +26490,7 @@ private:
                     const auto target = operation.defs.front();
                     const auto mode = target.mode;
                     if (operation.uses.size() == 1 && operation.operands.size() >= 4) {
-                        SimdSelection(current_, subtarget_, options_, homes,
+                        SimdSelection(temps_, current_, subtarget_, options_, homes,
                                       operation, code).run(diagnostics_);
                         continue;
                     }
@@ -26681,7 +26789,7 @@ private:
                         operation.opcode = to_fp ? Opcode::ScalarUintToFloat : Opcode::ScalarFloatToUint;
                         operation.uses = {input};
                         operation.operands = {register_operand(input)};
-                        operation.clobbers = {flags, fixed_gpr("r10", machine::i64), input};
+                        operation.clobbers = {flags, temps_(fixed_gpr("r10", machine::i64)), input};
                         if (from_fp) operation.clobbers.push_back(xmm("xmm1", fp_mode));
                         if (assigned(target) == output) {
                             code.push_back(std::move(operation));
@@ -26838,7 +26946,7 @@ private:
                     operation.operands.front() = symbol->second;
                 } else if (!base_color || (!indexed && store && !color && base_color->id == rcx.id)) {
                     const auto scratch = !indexed && store && color && color->id == rax.id
-                        ? fixed_gpr("r10", base.mode) : fixed_gpr("rax", base.mode);
+                        ? temps_(fixed_gpr("r10", base.mode)) : fixed_gpr("rax", base.mode);
                     use(0, load_into(base, scratch));
                 }
                 if (indexed) {
@@ -26937,7 +27045,7 @@ private:
                         }
                     }
                     if (!color && operation.uses[value_at] == target)
-                        use(value_at, load_into(target, fixed_gpr(indexed ? "r10" : "rcx", target.mode)));
+                        use(value_at, load_into(target, temps_(fixed_gpr(indexed ? "r10" : "rcx", target.mode))));
                 }
                 code.push_back(std::move(operation));
             }
@@ -27158,7 +27266,7 @@ private:
                                 std::ranges::any_of(inst.defs, extended))) ||
                     (op == Op::AbiMemoryCopy && inst.operands.size() > 7) ||
                     op == Op::AbiX87Push || op == Op::AbiX87Pop) {
-                    SimdSelection selection(current_, subtarget_, options_, homes, inst, code);
+                    SimdSelection selection(temps_, current_, subtarget_, options_, homes, inst, code);
                     if (selection.storage_access(SymbolAddress::Rip, nullptr, false, anchor, diagnostics_) ||
                         selection.residual_scalar(false, false, diagnostics_)) continue;
                 }
@@ -27721,6 +27829,7 @@ private:
         current_.location = source.location;
         current_.symbol = entity.link_symbol;
         current_.abi = entity.abi;
+        temps_.select(current_, subtarget_, options_);
         comparison_mask_ = subtarget_.has_feature(Feature::Avx512f)
             ? comparison_opmask(subtarget_, options_, current_.abi,
                                 dynamic_plans_.preserved_ranges(hir_, entity.id))
@@ -27960,6 +28069,7 @@ private:
     const Subtarget& subtarget_;
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
+    ExpansionRegisters temps_;
     machine::Function current_;
     struct ImpliedMask {
         machine::Register input;
@@ -29529,14 +29639,15 @@ private:
     }
 
     void prepare_frame(machine::Function& function) {
+        temps_.select(function, processor(), options_);
         using namespace machine;
         using enum FrameUnwindKind;
         const auto& frame = function.frame;
         const auto& entity = hir_.function(function.source);
         const auto sp = fixed_gpr("rsp", i64);
         const auto fp = fixed_gpr("rbp", i64);
-        const auto r10 = fixed_gpr("r10", i64);
-        const auto r11 = fixed_gpr("r11", i64);
+        const auto r10 = temps_(fixed_gpr("r10", i64));
+        const auto r11 = temps_(fixed_gpr("r11", i64));
         const bool dynamic = has_dynamic_stack(function);
         const bool realigned = frame.stack_alignment > 16;
         const bool anchored = realigned && dynamic;
@@ -30510,7 +30621,7 @@ private:
                     (index + 1 < block.instructions.size() && offsets.contains(&block.instructions[index + 1])))
                     continue;
                 const auto first = code.size();
-                SimdSelection selection(function, processor(), options_, homes, operation, code);
+                SimdSelection selection(temps_, function, processor(), options_, homes, operation, code);
                 const bool dword_sum = options_.peephole2 &&
                     options_.optimize_for == OptimizationGoal::Speed &&
                     bounded_dword_sum(operation, bounds);
@@ -30586,7 +30697,7 @@ private:
                 if (op.kind == machine::InstructionKind::ImplicitDef) continue;
                 if (op.opcode == Opcode::Patch) {
                     const bool first = op.patch && selected_patch_cells_.insert(op.patch->identity).second;
-                    SimdSelection(function, processor(), options_, homes, op, code).patch_cell(first, diagnostics_);
+                    SimdSelection(temps_, function, processor(), options_, homes, op, code).patch_cell(first, diagnostics_);
                     continue;
                 }
                 const auto* symbol = op.operands.empty() ? nullptr
@@ -30594,7 +30705,7 @@ private:
                 const auto kind = symbol ? select_symbol_address(*symbol, op.opcode == Opcode::PrepareCall)
                                          : SymbolAddress::Rip;
                 const auto count = code.size();
-                if (!SimdSelection(function, processor(), options_, homes, op, code, &next_local_label)
+                if (!SimdSelection(temps_, function, processor(), options_, homes, op, code, &next_local_label)
                         .storage_access(kind, symbol, elf_large_pic_model(), next_anchor, diagnostics_)) {
                     code.push_back(std::move(op));
                 } else if (symbol && !safe_assembly_text(symbol->name)) {
@@ -30830,8 +30941,8 @@ private:
 
     // A register that saved or reloaded a value still holds it until either
     // side is written. A later reload then needs at most a register move.
-    static void reuse_spill_reloads(const machine::Function& function, std::vector<machine::Instruction>& code,
-                                   std::vector<SpillCopy>& known) {
+    void reuse_spill_reloads(const machine::Function& function, std::vector<machine::Instruction>& code,
+                             std::vector<SpillCopy>& known) const {
         using Copy = SpillCopy;
         const auto overlap = [&](machine::StackSlotId a, machine::StackSlotId b) {
             const auto& x = function.stack_slots[a.value];
@@ -30883,7 +30994,11 @@ private:
                     }
                     if (save) stored(home.slot);
                     else written(scratch);
-                    known.push_back({scratch, home, home.mode.bits == 64 || (wide && reload)});
+                    // An outgoing argument can be loaded directly from a
+                    // home. Its ABI exception does not cover a later reload.
+                    if (op.abi_copy_endpoints.empty() || !register_reserved(processor().target(), options_,
+                            *abi_model(function.abi), canonical_storage_view({scratch.id})->storage_name))
+                        known.push_back({scratch, home, home.mode.bits == 64 || (wide && reload)});
                     return false;
                 }
             }
@@ -30986,7 +31101,7 @@ private:
                          zero_extended_dwords.contains(input.id));
                 }
                 const auto first = code.size();
-                if (!SimdSelection(function, processor(), options_, homes, op, code)
+                if (!SimdSelection(temps_, function, processor(), options_, homes, op, code)
                         .residual_scalar(proven, !absolute_data_model(), diagnostics_))
                     code.push_back(std::move(op));
                 else debug_result(function, op, std::span(code).subspan(first));
@@ -32233,6 +32348,9 @@ private:
         };
         if (!integer(src) || !integer(dst) || copy.operands[0] != register_operand(src) ||
             copy.operands[1] != register_operand(dst)) return false;
+        // Do not extend a reserved argument's lifetime past its capture.
+        if (!copy.abi_copy_endpoints.empty() && register_reserved(processor().target(), options_,
+                *abi_model(function.abi), canonical_storage_view({src.id})->storage_name)) return false;
         for (auto j = i + 1; j < code.size() && j <= i + 8; ++j) {
             if (removed[j]) continue;
             auto& op = code[j];
@@ -32743,7 +32861,7 @@ private:
             code.reserve(block.instructions.size());
             for (auto& op : block.instructions) {
                 if (op.opcode == Opcode::Vconstant) {
-                    SimdSelection(function, processor(), options_, homes, op, code).vector_literal();
+                    SimdSelection(temps_, function, processor(), options_, homes, op, code).vector_literal();
                 } else {
                     code.push_back(std::move(op));
                 }
@@ -32789,7 +32907,7 @@ private:
                 else exit->instructions.insert(exit->instructions.begin(), std::move(restore));
             }
 
-            SimdSelection selection(function, processor(), options_, homes, branch, prefix);
+            SimdSelection selection(temps_, function, processor(), options_, homes, branch, prefix);
             auto selected = Opcode::FlagsNe;
             if (predicate.empty()) selection.zero_test();
             else selected = selection.predicate(std::move(advance));
@@ -32858,7 +32976,8 @@ private:
 
     std::string symbol_memory(const machine::SymbolOperand& symbol) const {
         if (initial_exec_memory(symbol))
-            return "%fs:" + (symbol.addend ? std::to_string(symbol.addend) : std::string{}) + "(%r11)";
+            return "%fs:" + (symbol.addend ? std::to_string(symbol.addend) : std::string{}) +
+                "(" + register_name(canonical_storage_view({temps_(fixed_gpr("r11", machine::i64)).id})->storage_name, 64) + ")";
         return symbol_displacement(symbol) + (thread_relative(symbol) ? "" : "(%rip)");
     }
 
@@ -32971,8 +33090,10 @@ private:
     }
 
     std::string incoming_memory(std::size_t caller_offset) const {
-        require_frame();
-        // The caller's stack arguments begin just above the return address.
+        // The caller's stack arguments begin just above the return
+        // address. A sibling transfer can write them on a path that
+        // never ran the prologue. RSP still points to the return PC.
+        if (!frame_active_) return std::to_string(caller_offset + 8) + "(%rsp)";
         auto address = active_function_->frame.program->addresses->return_address;
         address.offset += static_cast<std::int32_t>(static_cast<std::uint32_t>(caller_offset) + 8U);
         return frame_memory(address);
@@ -33230,7 +33351,7 @@ private:
         if (view && view->register_class == RegisterClass::simd) check(view->storage_id);
     }
 
-    void check_staging(unsigned unit) {
+    void check_staging(unsigned unit, std::string_view opcode) {
         if (requested_staging_.contains(unit) && emitted_ &&
             std::ranges::find(emitted_->abi_copy_endpoints, machine::PhysicalRegisterId{unit}) ==
                 emitted_->abi_copy_endpoints.end()) {
@@ -33239,11 +33360,11 @@ private:
             const auto name = view->register_class == RegisterClass::simd
                 ? "xmm" + std::to_string(view->encoding_number) : std::string(view->storage_name);
             diagnostics_.error(emitted_->location, "reserved register '" + name +
-                "' is required by this function's fixed staging");
+                "' is required by x86-64 instruction '" + std::string(opcode) + "'");
         }
     }
 
-    void check_staging_operands(std::string_view operands) {
+    void check_staging_operands(std::string_view opcode, std::string_view operands) {
         if (requested_staging_.count() == 0) return;
         bool quoted = false;
         for (std::size_t i = 0; i < operands.size(); ++i) {
@@ -33252,7 +33373,7 @@ private:
             const auto start = i + 1;
             const auto end = operands.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789", start);
             const auto* view = find_register_view(operands.substr(start, end - start));
-            if (view) check_staging(view->storage_id);
+            if (view) check_staging(view->storage_id, opcode);
         }
     }
 
@@ -33363,7 +33484,7 @@ private:
             }
         }
         actual.each([&](std::size_t unit) {
-            check_staging(static_cast<unsigned>(unit));
+            check_staging(static_cast<unsigned>(unit), opcode);
             if (!audit_writes_) return;
             const auto declares = [&](const auto& registers) {
                 return std::ranges::any_of(registers, [&](auto reg) {
@@ -33391,7 +33512,7 @@ private:
                                    "' does not have");
         }
         if (debug_) debug_->row(output_, pending_location_, pending_site_);
-        check_staging_operands(operands);
+        check_staging_operands(opcode, operands);
         const auto start = endings_.active() ? output_.tellp() : std::streampos{};
         // While a function's 256- or 512-bit registers are live, a legacy SSE
         // instruction merges with their upper halves (and on some cores
@@ -35241,7 +35362,7 @@ private:
                 };
                 for (auto& target : table.entries) target = edge_target(target);
                 if (table.bounded) table.fallback = edge_target(table.fallback);
-                SimdSelection(function, processor(), options_, homes, transfer, code)
+                SimdSelection(temps_, function, processor(), options_, homes, transfer, code)
                     .layout_dispatch(table, static_cast<std::uint32_t>(*index));
             } else {
                 auto& indirect = code.emplace_back(layout_step(transfer, Opcode::LayoutJumpIndirect));
@@ -36161,6 +36282,7 @@ private:
     }
 
     void index_storage(const machine::Function& function) {
+        temps_.select(function, processor(), options_);
         std::uint32_t block_limit = 0;
         for (const auto& candidate : function.blocks) {
             block_limit = std::max(block_limit, candidate.id.value + 1);
@@ -36515,6 +36637,7 @@ private:
     std::vector<bool> framed_;
     bool frame_active_{true};
     std::string current_operation_;
+    ExpansionRegisters temps_;
     const machine::Function* active_function_{};
     // Index of each virtual register's first spill home in the active function.
     std::vector<std::size_t> spill_homes_;

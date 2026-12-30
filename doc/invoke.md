@@ -299,7 +299,12 @@ profile "board" { inherits = "n64"; abi = "board-calls"; }
 `-ffixed-x18` reserves both `x18` and `w18` on AArch64. Reservations
 add to `reserved_registers` in the profile and function ABI. Fixed ABI
 locations and explicit register operands still apply. On x86-64, private
-argument and result register selection skips reserved storage. MIPS keeps
+argument and result register selection skips reserved storage. The compiler
+also chooses other temporaries for spilled addresses, wide integers and
+SIMD operations when their usual registers are reserved. Reserving an ABI
+argument register still permits transfers to and from that argument.
+An instruction with a required register, such as `div` with `rdx`, can
+make the reservation impossible. MIPS keeps
 the registered ABI when a private layout would use a reserved register,
 including either half of a double in paired floating-point registers.
 An unknown register or an instruction needing a reserved temporary with no

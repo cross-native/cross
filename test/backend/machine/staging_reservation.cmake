@@ -20,6 +20,6 @@ execute_process(
     COMMAND "${CC}" -target x86_64-unknown-linux-gnu -O2 -S -ffixed-edx
             "${OUTPUT}/used.x" -o "${OUTPUT}/used.s"
     RESULT_VARIABLE status ERROR_VARIABLE message)
-if(status EQUAL 0 OR NOT message MATCHES "reserved register 'rdx' is required")
+if(status EQUAL 0 OR NOT message MATCHES "reserved register 'rdx' is required by x86-64 instruction 'div'")
     message(FATAL_ERROR "fixed division staging must be diagnosed\n${message}")
 endif()
