@@ -19,7 +19,7 @@ global u32 merged(in u32 a, in u32 b) {
     $::_subu(first, a, b);
     $::_subu(second, a, b);
     $::_nor(unused, a, b);
-    return first ^ second;
+    return first + second;
 }
 
 // Signed constants are written as their values, whatever their type's width;

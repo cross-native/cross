@@ -311,7 +311,7 @@ struct seeded { u32 sum; u32 salt; u32 lane[4]; };
     maybe_seed(&s.salt, n);
     for (u32 i = 0; i < n; ++i) {
         s.sum += i;
-        s.lane[i & 3u32] += s.sum;
+        s.lane[(i + (first ^ 3u32)) & 3u32] += s.sum;
     }
     return read_seed(&s) + s.lane[1];
 }

@@ -16259,6 +16259,9 @@ std::optional<ObjectOffset> object_offset(
     return ObjectOffset{*global.object, offset};
 }
 
+static bool fold_constant_operation(ManagedValue& value, const ManagedFunction& function,
+                                    const hir::Module& hir_module);
+
 namespace {
 
 // Drop obsolete address paths before CFG cleanup. Other dead computations
@@ -17653,6 +17656,27 @@ void fold_constant_additions(ManagedFunction& function, const hir::Module& modul
                              const Subtarget& subtarget, const CompilerOptions& options,
                              unsigned minimum_bits = 0);
 
+UInt128 possible_ones(const ManagedFunction& function, const hir::Module& hir_module, ValueId id, unsigned depth);
+
+// The comparison of any BITS-bit integer with this constant on the right, if
+// all of them give the same answer.
+std::optional<bool> decided_by_extreme(BinaryOperation comparison, UInt128 constant, unsigned bits) {
+    const auto unsigned_most = mask_to(bit_not(UInt128{}), bits);
+    const auto signed_least = shift_left(UInt128{1}, bits - 1U);
+    const auto signed_most = bit_xor(unsigned_most, signed_least);
+    switch (comparison) {
+    case BinaryOperation::UnsignedLess: return constant == UInt128{} ? std::optional{false} : std::nullopt;
+    case BinaryOperation::UnsignedGreaterEqual: return constant == UInt128{} ? std::optional{true} : std::nullopt;
+    case BinaryOperation::UnsignedGreater: return constant == unsigned_most ? std::optional{false} : std::nullopt;
+    case BinaryOperation::UnsignedLessEqual: return constant == unsigned_most ? std::optional{true} : std::nullopt;
+    case BinaryOperation::SignedLess: return constant == signed_least ? std::optional{false} : std::nullopt;
+    case BinaryOperation::SignedGreaterEqual: return constant == signed_least ? std::optional{true} : std::nullopt;
+    case BinaryOperation::SignedGreater: return constant == signed_most ? std::optional{false} : std::nullopt;
+    case BinaryOperation::SignedLessEqual: return constant == signed_most ? std::optional{true} : std::nullopt;
+    default: return std::nullopt;
+    }
+}
+
 void simplify_integer_operations(ManagedFunction& function,
                                  const hir::Module& hir_module,
                                  const Subtarget& subtarget,
@@ -17687,9 +17711,36 @@ void simplify_integer_operations(ManagedFunction& function,
     narrow_converted_tests(function, hir_module);
     fold_constant_additions(function, hir_module, subtarget, options);
     (void)fold_bitwise_constants(function, hir_module);
+    // What ID negates or complements.
+    const auto negation_of = [&](ValueId id) -> std::optional<ValueId> {
+        const auto& value = function.values[id.value];
+        if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::Negate) return value.operands[0];
+        if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::Subtract &&
+            constant_integer(function.values[value.operands[0].value], {})) return value.operands[1];
+        return std::nullopt;
+    };
+    const auto complement_of = [&](ValueId id) -> std::optional<ValueId> {
+        const auto& value = function.values[id.value];
+        if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::BitNot) return value.operands[0];
+        if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::BitXor &&
+            constant_integer(function.values[value.operands[1].value],
+                             mask_to(bit_not(UInt128{}), type_bits(hir_module, value.type)))) return value.operands[0];
+        return std::nullopt;
+    };
+    std::vector<unsigned> readers(function.values.size());
+    for (const auto& value : function.values)
+        for (const auto operand : value.operands) ++readers[operand.value];
+    // The operand that an OPERATION combines with ID.
+    const auto partner = [&](ValueId source, BinaryOperation operation, ValueId id) -> std::optional<ValueId> {
+        const auto& value = function.values[source.value];
+        if (value.kind != ValueKind::Binary || value.binary != operation) return std::nullopt;
+        if (value.operands[0] == id) return value.operands[1];
+        return value.operands[1] == id ? std::optional{value.operands[0]} : std::nullopt;
+    };
     for (auto& value : function.values) {
         replacements.rewrite(value);
-        fold_cast_operand(value, function, hir_module);
+        // What became constant on the way decides its readers at once.
+        if (fold_constant_operation(value, function, hir_module)) continue;
         if (value.kind == ValueKind::InsertElement) {
             const auto& extract = function.values[value.operands[2].value];
             if (extract.kind == ValueKind::ExtractElement &&
@@ -17761,6 +17812,26 @@ void simplify_integer_operations(ManagedFunction& function,
                 removed.insert(value.id.value);
             }
             continue;
+        }
+        if (value.kind == ValueKind::Unary && value.unary != UnaryOperation::IsZero &&
+            integer_type(hir_module, value.type) && !boolean(value.type)) {
+            const auto operand = value.operands[0];
+            const auto inner = value.unary == UnaryOperation::Negate ? negation_of(operand) : complement_of(operand);
+            if (const auto kept = inner ? of_type(*inner, value.type) : std::nullopt; kept && *kept != value.id) {
+                replacements.add(value.id, *kept);
+                removed.insert(value.id.value);
+                continue;
+            }
+            // A constant on the left would need a register.
+            const auto& difference = function.values[operand.value];
+            if (value.unary == UnaryOperation::Negate && difference.kind == ValueKind::Binary &&
+                difference.binary == BinaryOperation::Subtract && readers[operand.value] == 1 &&
+                function.values[difference.operands[1].value].kind != ValueKind::ConstantInteger) {
+                const auto left = difference.operands[0], right = difference.operands[1];
+                value.kind = ValueKind::Binary;
+                value.binary = BinaryOperation::Subtract;
+                value.operands = {right, left};
+            }
         }
         if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
             continue;
@@ -17842,45 +17913,103 @@ void simplify_integer_operations(ManagedFunction& function,
         const auto& right_constant = scalar_or_splat_lane(function, right);
         const auto all_ones = mask_to(bit_not(UInt128{}), bits);
         std::optional<ValueId> replacement;
+        std::optional<UInt128> constant;
+        const bool scalar = !packed && integer_type(hir_module, left.type) && !boolean(left.type);
+        const bool complements = scalar && (complement_of(left_id) == right_id || complement_of(right_id) == left_id);
+        if (scalar && comparison(value.binary) && right.kind == ValueKind::ConstantInteger) {
+            if (const auto known = decided_by_extreme(value.binary, mask_to(UInt128{right.integer, right.integer_high}, bits), bits)) {
+                make_integer_constant(value, *known ? UInt128{1} : UInt128{});
+                continue;
+            }
+        }
+        // Operands that cancel, absorb or complete each other. Integers wrap,
+        // so an overflow on the way does not change the result.
         switch (value.binary) {
         case BinaryOperation::Add:
             if (constant_integer(left_constant, {})) replacement = right_id;
             else if (constant_integer(right_constant, {})) replacement = left_id;
+            else if (!scalar) break;
+            else if (complements) constant = all_ones;
+            else if (left.kind == ValueKind::Binary && left.binary == BinaryOperation::Subtract &&
+                     left.operands[1] == right_id) replacement = left.operands[0];
+            else if (right.kind == ValueKind::Binary && right.binary == BinaryOperation::Subtract &&
+                     right.operands[1] == left_id) replacement = right.operands[0];
+            else if (const auto minus = negation_of(right_id)) {
+                if (*minus == left_id) constant = UInt128{};
+                else {
+                    value.binary = BinaryOperation::Subtract;
+                    value.operands[1] = *minus;
+                }
+            } else if (const auto taken = negation_of(left_id)) {
+                if (*taken == right_id) constant = UInt128{};
+                else {
+                    value.binary = BinaryOperation::Subtract;
+                    value.operands = {right_id, *taken};
+                }
+            }
             break;
         case BinaryOperation::Subtract:
             if (constant_integer(right_constant, {})) replacement = left_id;
+            else if (!scalar) break;
+            else if (left_id == right_id) constant = UInt128{};
+            else if (const auto other = partner(left_id, BinaryOperation::Add, right_id)) replacement = *other;
+            else if (right.kind == ValueKind::Binary && right.binary == BinaryOperation::Subtract &&
+                     right.operands[0] == left_id) replacement = right.operands[1];
+            else if (const auto minus = negation_of(right_id)) {
+                if (constant_integer(left_constant, {})) replacement = *minus;
+                else {
+                    value.binary = BinaryOperation::Add;
+                    value.operands[1] = *minus;
+                }
+            }
             break;
         case BinaryOperation::Multiply:
             if (constant_integer(left_constant, {1})) replacement = right_id;
             else if (constant_integer(right_constant, {1})) replacement = left_id;
-            else if (packed && constant_integer(left_constant, {})) replacement = left_id;
-            else if (packed && constant_integer(right_constant, {})) replacement = right_id;
+            else if (constant_integer(left_constant, {})) replacement = left_id;
+            else if (constant_integer(right_constant, {})) replacement = right_id;
             break;
         case BinaryOperation::SignedDivide:
         case BinaryOperation::UnsignedDivide:
             if (packed && constant_integer(right_constant, {1})) replacement = left_id;
             break;
         case BinaryOperation::BitAnd:
-            if (constant_integer(left_constant, all_ones)) replacement = right_id;
+            if (constant_integer(left_constant, all_ones) || left_id == right_id) replacement = right_id;
             else if (constant_integer(right_constant, all_ones)) replacement = left_id;
-            else if (packed && constant_integer(left_constant, {})) replacement = left_id;
-            else if (packed && constant_integer(right_constant, {})) replacement = right_id;
+            else if (constant_integer(left_constant, {})) replacement = left_id;
+            else if (constant_integer(right_constant, {})) replacement = right_id;
+            else if (complements) constant = UInt128{};
+            else if (partner(right_id, BinaryOperation::BitOr, left_id)) replacement = left_id;
+            else if (partner(left_id, BinaryOperation::BitOr, right_id)) replacement = right_id;
+            else if (scalar && right.kind == ValueKind::ConstantInteger &&
+                     bit_and(possible_ones(function, hir_module, left_id, 6U),
+                             UInt128{right.integer, right.integer_high}) == UInt128{}) constant = UInt128{};
             break;
         case BinaryOperation::BitOr:
-            if (packed && constant_integer(left_constant, all_ones)) replacement = left_id;
-            else if (packed && constant_integer(right_constant, all_ones)) replacement = right_id;
-            if (replacement) break;
+            if (constant_integer(left_constant, all_ones)) replacement = left_id;
+            else if (constant_integer(right_constant, all_ones) || left_id == right_id) replacement = right_id;
+            else if (complements) constant = all_ones;
+            else if (partner(right_id, BinaryOperation::BitAnd, left_id)) replacement = left_id;
+            else if (partner(left_id, BinaryOperation::BitAnd, right_id)) replacement = right_id;
+            if (replacement || constant) break;
             [[fallthrough]];
         case BinaryOperation::BitXor:
             if (constant_integer(left_constant, {})) replacement = right_id;
             else if (constant_integer(right_constant, {})) replacement = left_id;
+            else if (value.binary == BinaryOperation::BitOr || packed) break;
+            else if (left_id == right_id) constant = UInt128{};
+            else if (complements) constant = all_ones;
+            else if (const auto other = partner(left_id, BinaryOperation::BitXor, right_id)) replacement = *other;
+            else if (const auto rest = partner(right_id, BinaryOperation::BitXor, left_id)) replacement = *rest;
             break;
         case BinaryOperation::ShiftLeft:
         case BinaryOperation::ShiftRightArithmetic:
         case BinaryOperation::ShiftRightLogical:
         case BinaryOperation::RotateLeft:
         case BinaryOperation::RotateRight:
-            if (constant_integer(right_constant, {})) replacement = left_id;
+            if (constant_integer(right_constant, {}) || constant_integer(left_constant, {}) ||
+                (value.binary != BinaryOperation::ShiftLeft && value.binary != BinaryOperation::ShiftRightLogical &&
+                 constant_integer(left_constant, all_ones))) replacement = left_id;
             break;
         case BinaryOperation::NotEqual:
         case BinaryOperation::Equal: {
@@ -17900,6 +18029,10 @@ void simplify_integer_operations(ManagedFunction& function,
             continue;
         }
         default: break;
+        }
+        if (constant && integer_type(hir_module, value.type)) {
+            make_integer_constant(value, mask_to(*constant, type_bits(hir_module, value.type)));
+            continue;
         }
         if (replacement) replacement = of_type(*replacement, value.type);
         if (!replacement || *replacement == value.id) continue;
@@ -40455,6 +40588,119 @@ bool fold_floating_operation(ManagedValue& value,
 
 } // namespace
 
+// Folds an integer operation, cast or selection whose operands decide it.
+static bool fold_constant_operation(ManagedValue& value, const ManagedFunction& function,
+                                    const hir::Module& hir_module) {
+    if (value.kind == ValueKind::Unary && value.operands.size() == 1) {
+        const auto& operand = function.values[value.operands[0].value];
+        if (operand.kind == ValueKind::ConstantFloating &&
+            value.unary == UnaryOperation::Negate) {
+            const auto bits = type_bits(hir_module, value.type);
+            if (bits != 32 && bits != 64 && bits != 80 && bits != 128) {
+                return false;
+            }
+            const auto folded = bit_xor(
+                UInt128{operand.integer, operand.integer_high},
+                shift_left(UInt128{1}, bits - 1U));
+            value.integer = folded.low;
+            value.integer_high = folded.high;
+            value.kind = ValueKind::ConstantFloating;
+            value.operands.clear();
+            return true;
+        }
+        if (operand.kind != ValueKind::ConstantInteger) return false;
+        const auto bits = type_bits(hir_module, value.type);
+        const UInt128 input{operand.integer, operand.integer_high};
+        UInt128 folded;
+        if (value.unary == UnaryOperation::Negate) {
+            folded = mask_to(negate(input), bits);
+        } else if (value.unary == UnaryOperation::BitNot) {
+            folded = mask_to(bit_not(input), bits);
+        } else {
+            folded = input == UInt128{} ? UInt128{1} : UInt128{};
+        }
+        value.integer = folded.low;
+        value.integer_high = folded.high;
+        value.kind = ValueKind::ConstantInteger;
+        value.operands.clear();
+        return true;
+    } else if (value.kind == ValueKind::Cast &&
+               value.operands.size() == 1) {
+        const auto& operand = function.values[value.operands[0].value];
+        if (!floating_type(hir_module, value.type) &&
+            fold_literal_cast(value, hir_module, value.cast, operand)) return true;
+    } else if (value.kind == ValueKind::Binary &&
+               value.operands.size() == 2) {
+        const auto& left = function.values[value.operands[0].value];
+        const auto& right = function.values[value.operands[1].value];
+        if (value.binary == BinaryOperation::Equal || value.binary == BinaryOperation::NotEqual) {
+            if (const auto equal = known_address_equality(hir_module, left, right)) {
+                value.integer = *equal == (value.binary == BinaryOperation::Equal);
+                value.kind = ValueKind::ConstantInteger;
+                value.operands.clear();
+                return true;
+            }
+        }
+        if (left.kind != ValueKind::ConstantInteger ||
+            right.kind != ValueKind::ConstantInteger) {
+            return false;
+        }
+        const auto bits = comparison(value.binary)
+            ? type_bits(hir_module, left.type)
+            : type_bits(hir_module, value.type);
+        const auto folded = fold_integer_binary(
+            value.binary, UInt128{left.integer, left.integer_high},
+            UInt128{right.integer, right.integer_high}, bits);
+        if (!folded) return false;
+        value.integer = folded->low;
+        value.integer_high = folded->high;
+        value.kind = ValueKind::ConstantInteger;
+        value.operands.clear();
+        return true;
+    } else if (value.kind == ValueKind::Select &&
+               value.operands.size() == 3) {
+        const auto& condition = function.values[value.operands[0].value];
+        if (condition.kind != ValueKind::ConstantInteger) return false;
+        const auto selected = value.operands[
+            condition.integer || condition.integer_high ? 1 : 2];
+        const auto& operand = function.values[selected.value];
+        if (operand.kind == ValueKind::ConstantInteger ||
+            operand.kind == ValueKind::ConstantFloating) {
+            value.kind = operand.kind;
+            value.integer = operand.integer;
+            value.integer_high = operand.integer_high;
+            value.operands.clear();
+        } else {
+            value.kind = ValueKind::Cast;
+            value.cast = CastOperation::Reinterpret;
+            value.operands = {selected};
+        }
+        return true;
+    } else if (value.kind == ValueKind::Intrinsic &&
+               bit_intrinsic_operation(value.intrinsic) &&
+               value.operands.size() == 1) {
+        const auto& operand = function.values[value.operands[0].value];
+        if (operand.kind != ValueKind::ConstantInteger) return false;
+        const auto bits = type_bits(hir_module, operand.type);
+        const auto input = mask_to(
+            UInt128{operand.integer, operand.integer_high}, bits);
+        const auto folded =
+            value.intrinsic == IntrinsicOperation::Bswap
+                ? byte_swap(input, bits)
+            : value.intrinsic == IntrinsicOperation::Clz
+                ? UInt128{count_leading_zeros(input, bits)}
+            : value.intrinsic == IntrinsicOperation::Ctz
+                ? UInt128{count_trailing_zeros(input, bits)}
+                : UInt128{population_count(input, bits)};
+        value.integer = folded.low;
+        value.integer_high = folded.high;
+        value.kind = ValueKind::ConstantInteger;
+        value.operands.clear();
+        return true;
+    }
+    return false;
+}
+
 bool fold_constants(ManagedFunction& function,
                     const hir::Module& hir_module,
                     const floating::Environment& environment,
@@ -40466,114 +40712,7 @@ bool fold_constants(ManagedFunction& function,
             changed = true;
             continue;
         }
-        if (value.kind == ValueKind::Unary && value.operands.size() == 1) {
-            const auto& operand = function.values[value.operands[0].value];
-            if (operand.kind == ValueKind::ConstantFloating &&
-                value.unary == UnaryOperation::Negate) {
-                const auto bits = type_bits(hir_module, value.type);
-                if (bits != 32 && bits != 64 && bits != 80 && bits != 128) {
-                    continue;
-                }
-                const auto folded = bit_xor(
-                    UInt128{operand.integer, operand.integer_high},
-                    shift_left(UInt128{1}, bits - 1U));
-                value.integer = folded.low;
-                value.integer_high = folded.high;
-                value.kind = ValueKind::ConstantFloating;
-                value.operands.clear();
-                changed = true;
-                continue;
-            }
-            if (operand.kind != ValueKind::ConstantInteger) continue;
-            const auto bits = type_bits(hir_module, value.type);
-            const UInt128 input{operand.integer, operand.integer_high};
-            UInt128 folded;
-            if (value.unary == UnaryOperation::Negate) {
-                folded = mask_to(negate(input), bits);
-            } else if (value.unary == UnaryOperation::BitNot) {
-                folded = mask_to(bit_not(input), bits);
-            } else {
-                folded = input == UInt128{} ? UInt128{1} : UInt128{};
-            }
-            value.integer = folded.low;
-            value.integer_high = folded.high;
-            value.kind = ValueKind::ConstantInteger;
-            value.operands.clear();
-            changed = true;
-        } else if (value.kind == ValueKind::Cast &&
-                   value.operands.size() == 1) {
-            const auto& operand = function.values[value.operands[0].value];
-            if (fold_literal_cast(value, hir_module, value.cast, operand)) changed = true;
-        } else if (value.kind == ValueKind::Binary &&
-                   value.operands.size() == 2) {
-            const auto& left = function.values[value.operands[0].value];
-            const auto& right = function.values[value.operands[1].value];
-            if (value.binary == BinaryOperation::Equal || value.binary == BinaryOperation::NotEqual) {
-                if (const auto equal = known_address_equality(hir_module, left, right)) {
-                    value.integer = *equal == (value.binary == BinaryOperation::Equal);
-                    value.kind = ValueKind::ConstantInteger;
-                    value.operands.clear();
-                    changed = true;
-                    continue;
-                }
-            }
-            if (left.kind != ValueKind::ConstantInteger ||
-                right.kind != ValueKind::ConstantInteger) {
-                continue;
-            }
-            const auto bits = comparison(value.binary)
-                ? type_bits(hir_module, left.type)
-                : type_bits(hir_module, value.type);
-            const auto folded = fold_integer_binary(
-                value.binary, UInt128{left.integer, left.integer_high},
-                UInt128{right.integer, right.integer_high}, bits);
-            if (!folded) continue;
-            value.integer = folded->low;
-            value.integer_high = folded->high;
-            value.kind = ValueKind::ConstantInteger;
-            value.operands.clear();
-            changed = true;
-        } else if (value.kind == ValueKind::Select &&
-                   value.operands.size() == 3) {
-            const auto& condition = function.values[value.operands[0].value];
-            if (condition.kind != ValueKind::ConstantInteger) continue;
-            const auto selected = value.operands[
-                condition.integer || condition.integer_high ? 1 : 2];
-            const auto& operand = function.values[selected.value];
-            if (operand.kind == ValueKind::ConstantInteger ||
-                operand.kind == ValueKind::ConstantFloating) {
-                value.kind = operand.kind;
-                value.integer = operand.integer;
-                value.integer_high = operand.integer_high;
-                value.operands.clear();
-            } else {
-                value.kind = ValueKind::Cast;
-                value.cast = CastOperation::Reinterpret;
-                value.operands = {selected};
-            }
-            changed = true;
-        } else if (value.kind == ValueKind::Intrinsic &&
-                   bit_intrinsic_operation(value.intrinsic) &&
-                   value.operands.size() == 1) {
-            const auto& operand = function.values[value.operands[0].value];
-            if (operand.kind != ValueKind::ConstantInteger) continue;
-            const auto bits = type_bits(hir_module, operand.type);
-            const auto input = mask_to(
-                UInt128{operand.integer, operand.integer_high}, bits);
-            const auto folded =
-                value.intrinsic == IntrinsicOperation::Bswap
-                    ? byte_swap(input, bits)
-                : value.intrinsic == IntrinsicOperation::Clz
-                    ? UInt128{count_leading_zeros(input, bits)}
-                : value.intrinsic == IntrinsicOperation::Ctz
-                    ? UInt128{count_trailing_zeros(input, bits)}
-                    : UInt128{population_count(input, bits)};
-            value.integer = folded.low;
-            value.integer_high = folded.high;
-            value.kind = ValueKind::ConstantInteger;
-            value.operands.clear();
-            changed = true;
-        }
+        changed |= fold_constant_operation(value, function, hir_module);
     }
     return changed;
 }
@@ -42518,10 +42657,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         const bool software_float = float_expansion != SoftwareFloatExpansion::None &&
             expand_software_floating(function, hir_context, float_expansion, cpu, options, diagnostics);
         // Combine whole constants before splitting a wide add into halves and a carry,
-        // and test a sign while one operation masks it.
+        // and test a sign while one operation masks it. Operands that cancel are
+        // harder to see in the halves; doublewords are common on word targets.
         if (options.tree_ccp) {
-            fold_constant_additions(function, hir_context, cpu, options,
-                                     cpu.selected_integer_bits() + 1);
+            if (cpu.selected_integer_bits() < 64)
+                simplify_integer_operations(function, hir_context, cpu, options, size_goal);
+            else
+                fold_constant_additions(function, hir_context, cpu, options,
+                                         cpu.selected_integer_bits() + 1);
             fold_sign_tests(function, hir_context);
         }
         // Keep wide reductions whole until the loop planner has seen
