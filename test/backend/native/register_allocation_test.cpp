@@ -1492,6 +1492,56 @@ machine::Instruction reading(unsigned id) {
     return read;
 }
 
+// The first loop forms a value while one that it reads is live, and the
+// second loop reads its own value more often. That one can wait in memory
+// while the first loop runs.
+bool lent_register_test() {
+    bool ok = true;
+    for (const bool skipped : {false, true}) for (const bool lend : {false, true}) {
+        auto f = pressure_function(2, false);
+        const std::vector values(f.blocks[0].instructions.begin(), f.blocks[0].instructions.begin() + 2);
+        f.blocks.clear();
+        // With `skipped` the first loop is optional: its way out joins another.
+        connect(f, {skipped ? std::vector{1U, 3U} : std::vector{1U}, {2}, {2, 3}, {4}, {4, 5}, {}});
+        const auto put = [&](unsigned b, const machine::Instruction& i) {
+            auto& code = f.blocks[b].instructions;
+            code.insert(code.end() - 1, i);
+        };
+        for (const auto& value : values) put(0, value);
+        auto formed = values[0];
+        formed.defs = {reg(2)};
+        put(2, reading(1));
+        put(2, formed);
+        put(2, reading(2));
+        for (unsigned n = 0; n < 4; ++n) put(4, reading(0));
+        native::AllocationPolicy policy;
+        policy.is_phi = is_phi;
+        if (lend) policy.lending_phi = 1;
+        const auto file = tiny_file(2);
+        std::ostringstream errors;
+        Diagnostics diagnostics(errors);
+        if (!native::allocate_registers(f, file, {{0, 0}}, policy, diagnostics).valid)
+            return expect(false, "allocate two loops that take turns");
+        const auto transfers = [&](unsigned b, bool load) {
+            return std::ranges::count_if(f.blocks[b].instructions, [&](const auto& i) {
+                return i.spill_value && (load ? i.may_load : i.may_store);
+            });
+        };
+        ok &= expect(transfers(2, true) == !lend && !transfers(2, false) && !transfers(4, true) && !transfers(4, false),
+                     "a loop reads no memory once the value of another loop lends its register");
+        if (lend) {
+            ok &= expect(transfers(1, true) == 1, "the loop's value loads once in front of it");
+            // The way out of an optional loop has an edge of its own.
+            ok &= expect(f.blocks.size() == (skipped ? 7 : 6) && transfers(skipped ? 6 : 3, true) == 1,
+                         "the sleeping value returns behind the loop");
+            if (skipped) ok &= expect(is_phi(f.blocks[3].instructions.front()), "both names of the value meet");
+        }
+        ok &= expect(native::verify_allocation(f, file, {{0, 0}}, is_phi, diagnostics), "verify a lent register");
+        if (!ok) std::cerr << errors.str();
+    }
+    return ok;
+}
+
 // A value in a volatile register needs one store for all calls, and one
 // reload in front of a read rather than one behind each call.
 bool call_save_test() {
@@ -2150,4 +2200,4 @@ bool preservation_test() {
                   p.preserves({1}, 32) && !p.preserves({2}, 64), "preserved view widths");
 }
 }
-int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && split_region_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && scratch_cycle_test() && call_save_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }
+int main() { return liveness_test() && allocation_operands_test() && home_register_effect_test() && fixed_operands_test() && fixed_boundary_verifier_test() && reservation_test() && preservation_test() && register_file_test() && pair_candidate_test() && verifier_test() && phi_value_test() && dead_phi_test() && allocation_test() && constraint_test() && degree_eviction_test() && selection_inputs_test() && edge_program_cost_test() && common_copy_color_test() && overwritten_input_test() && exchanged_color_test() && endpoint_backedge_test() && shared_save_cost_test() && spill_priority_test() && loop_split_test() && rare_loop_use_test() && reload_delay_test() && split_region_test() && loop_reload_test() && spilled_join_test() && phi_entry_cost_test() && dispatch_split_test() && static_spill_test() && spill_footprint_test() && split_eviction_test() && phi_cycle_test(false) && phi_cycle_test(true) && wide_phi_spill_test() && mixed_phi_cycle_test(false) && mixed_phi_cycle_test(true) && unswappable_phi_cycle_test() && scratch_cycle_test() && lent_register_test() && call_save_test() && parallel_verifier_test() && home_verifier_test() && spill_contract_test() && home_color_test() ? 0 : 1; }

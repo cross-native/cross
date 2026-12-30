@@ -72,6 +72,9 @@ struct AllocationPolicy {
     bool split_reload_regions{};
     // Around calls prefer fewer saves to saves that run less often.
     bool fewer_saves{};
+    // The target's PHI, if values that sleep through a loop can lend their
+    // registers to spilled values of the loop.
+    machine::TargetOpcodeId lending_phi{};
     // With weight priority, prefer an invariant dispatch table base.
     bool prioritize_dispatch_base{};
     // At speed, try to keep dispatch values in registers. Price the

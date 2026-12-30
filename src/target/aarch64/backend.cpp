@@ -362,6 +362,8 @@ protected:
             };
         }
         policy.keep_region_reloads = options.optimize_for == OptimizationGoal::Speed;
+        if (options.register_allocation && !entity.naked && options.optimize_for == OptimizationGoal::Speed)
+            policy.lending_phi = Opcode::Phi;
         policy.prioritize_dispatch_base = options.register_allocation && !entity.naked &&
                                           options.optimize_for == OptimizationGoal::Speed;
         if (policy.prioritize_dispatch_base) {

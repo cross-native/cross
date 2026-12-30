@@ -19369,6 +19369,13 @@ if(BUILD_TESTING)
         ARCHS mips aarch64 x86_64 powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.branch
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/common_tails.x")
+    foreach(level O0 O2 O3 Os)
+        add_native_matrix_runtime(lent_registers lent-registers backend/native "feature.optimization;feature.register-allocation" ${level})
+    endforeach()
+    cross_target_tests(cross_lent_registers_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/lent_registers.py"
+        ARCHS aarch64 arm powerpc
+        LABELS check.codegen backend.native feature.optimization feature.register-allocation opt.O2 opt.O3
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/backend/native/lent_registers.x")
     foreach(level O0 O1 O2 Os)
         add_native_matrix_runtime(bit_forms bit-forms middle "middle;feature.optimization;feature.bitfields" ${level})
     endforeach()

@@ -12,6 +12,7 @@
 #include <bit>
 #include <queue>
 #include <ranges>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2817,16 +2818,71 @@ private:
                                                    block.predecessors[position]));
     }
 
+    // Gives the edge from a conditional branch into predecessor `slot` of a
+    // block a block of its own, and returns its index.
+    std::size_t split_edge(std::size_t target, std::size_t slot) {
+        const auto predecessor_id = function_.blocks[target].predecessors[slot];
+        const auto predecessor = index_of(predecessor_id);
+        const auto& terminator = function_.blocks[predecessor].instructions.back();
+        const auto target_id = function_.blocks[target].id;
+        const auto nth_edge = occurrence(function_.blocks[target], slot);
+        machine::Block edge;
+        edge.id = {next_block_++};
+        edge.location = terminator.location;
+        edge.label = "edge." + std::to_string(edge.id.value);
+        edge.reachable = true;
+        edge.predecessors = {predecessor_id};
+        edge.successors = {target_id};
+        Instruction branch;
+        branch.kind = machine::InstructionKind::Branch;
+        branch.location = terminator.location;
+        branch.inline_site = terminator.inline_site;
+        branch.operands.emplace_back(machine::BlockOperand{target_id});
+        edge.instructions.push_back(std::move(branch));
+        // Retarget the edge in the predecessor, the target's
+        // predecessors, and its PHIs.
+        auto& from = function_.blocks[predecessor];
+        auto& last = from.instructions.back();
+        if (const auto position = nth(last.operands, nth_edge, [&](const machine::Operand& operand) {
+                const auto* block = std::get_if<machine::BlockOperand>(&operand);
+                return block && block->target == target_id;
+            })) {
+            std::get<machine::BlockOperand>(last.operands[*position]).target = edge.id;
+        }
+        // Carry the branch hint to the new edge. A degenerate
+        // conditional can have two occurrences of the same target.
+        if (from.successors.size() == 2 && from.successors[0] == from.successors[1]) {
+            from.successors[nth_edge] = edge.id;
+            from.prediction.reset();
+        } else {
+            from.redirect_successor(target_id, edge.id);
+        }
+        auto& into = function_.blocks[target];
+        into.predecessors[slot] = edge.id;
+        for (auto& instruction : into.instructions) {
+            if (!is_phi(instruction)) break;
+            if (const auto position = nth(instruction.operands, nth_edge, [&](const machine::Operand& operand) {
+                    const auto* block = std::get_if<machine::BlockOperand>(&operand);
+                    return block && block->target == predecessor_id;
+                })) {
+                std::get<machine::BlockOperand>(instruction.operands[*position]).target = edge.id;
+            }
+        }
+        const auto after = std::find(function_.layout.begin(), function_.layout.end(), predecessor_id);
+        function_.layout.insert(after == function_.layout.end() ? after : after + 1, edge.id);
+        function_.blocks.push_back(std::move(edge));
+        return function_.blocks.size() - 1;
+    }
+
     // A conditional edge into a block with PHIs gets a block of its own,
     // where the edge's copies go.
+    std::uint32_t next_block_{};
     bool split_critical_edges() {
-        std::uint32_t next_id = 0;
-        for (const auto& block : function_.blocks) next_id = std::max(next_id, block.id.value + 1U);
+        for (const auto& block : function_.blocks) next_block_ = std::max(next_block_, block.id.value + 1U);
         for (std::size_t target = 0; target < function_.blocks.size(); ++target) {
             if (!has_phi(function_.blocks[target])) continue;
             for (std::size_t slot = 0; slot < function_.blocks[target].predecessors.size(); ++slot) {
-                const auto predecessor_id = function_.blocks[target].predecessors[slot];
-                const auto predecessor = index_of(predecessor_id);
+                const auto predecessor = index_of(function_.blocks[target].predecessors[slot]);
                 const auto& terminator = function_.blocks[predecessor].instructions.back();
                 if (terminator.kind == machine::InstructionKind::IndirectBranch) {
                     diagnostics_.error(terminator.location,
@@ -2834,62 +2890,11 @@ private:
                                        "computed goto to a block that merges values");
                     return false;
                 }
-                if (terminator.kind != machine::InstructionKind::ConditionalBranch) continue;
-                const auto target_id = function_.blocks[target].id;
-                const auto nth_edge = occurrence(function_.blocks[target], slot);
-                machine::Block edge;
-                edge.id = {next_id++};
-                edge.location = terminator.location;
-                edge.label = "edge." + std::to_string(edge.id.value);
-                edge.reachable = true;
-                edge.predecessors = {predecessor_id};
-                edge.successors = {target_id};
-                Instruction branch;
-                branch.kind = machine::InstructionKind::Branch;
-                branch.location = terminator.location;
-                branch.inline_site = terminator.inline_site;
-                branch.operands.emplace_back(machine::BlockOperand{target_id});
-                edge.instructions.push_back(std::move(branch));
-                // Retarget the edge in the predecessor, the target's
-                // predecessors, and its PHIs.
-                auto& from = function_.blocks[predecessor];
-                auto& last = from.instructions.back();
-                if (const auto position = nth(last.operands, nth_edge, [&](const machine::Operand& operand) {
-                        const auto* block = std::get_if<machine::BlockOperand>(&operand);
-                        return block && block->target == target_id;
-                    })) {
-                    std::get<machine::BlockOperand>(last.operands[*position]).target = edge.id;
-                }
-                // Carry the branch hint to the new edge. A degenerate
-                // conditional can have two occurrences of the same target.
-                if (from.successors.size() == 2 && from.successors[0] == from.successors[1]) {
-                    from.successors[nth_edge] = edge.id;
-                    from.prediction.reset();
-                } else {
-                    from.redirect_successor(target_id, edge.id);
-                }
-                auto& into = function_.blocks[target];
-                into.predecessors[slot] = edge.id;
-                for (auto& instruction : into.instructions) {
-                    if (!is_phi(instruction)) break;
-                    if (const auto position = nth(instruction.operands, nth_edge,
-                                                  [&](const machine::Operand& operand) {
-                                                      const auto* block = std::get_if<machine::BlockOperand>(&operand);
-                                                      return block && block->target == predecessor_id;
-                                                  })) {
-                        std::get<machine::BlockOperand>(instruction.operands[*position]).target = edge.id;
-                    }
-                }
-                const auto after = std::find(function_.layout.begin(), function_.layout.end(),
-                                             predecessor_id);
-                function_.layout.insert(after == function_.layout.end() ? after : after + 1,
-                                        edge.id);
-                function_.blocks.push_back(std::move(edge));
+                if (terminator.kind == machine::InstructionKind::ConditionalBranch) split_edge(target, slot);
             }
         }
         return true;
     }
-
 
     machine::StackSlotId home(Register value) {
         if (value.id >= homes_.size()) homes_.resize(value.id + 1);
@@ -2946,6 +2951,10 @@ private:
     void keep_region_reloads(ReloadScope, const AllocationProblem&);
     void advance_reloads();
     void hoist_reloads(const AllocationProblem& original);
+    bool lend_registers(bool spare);
+    // Loans that found no register, by value and loop header.
+    std::set<std::pair<std::uint32_t, std::uint32_t>> refused_loans_;
+    void separate_definitions(std::uint32_t id, const MachineLiveness& live);
     std::unordered_set<std::uint32_t> reusable_spills_;
     void add_phi_scratches();
     void materialize_splits();
@@ -3479,6 +3488,390 @@ void Allocator::hoist_reloads(const AllocationProblem& original) {
     if (changed) apply(function_);
 }
 
+// Names the reloads of a value apart, with PHIs where they meet the
+// original or one another. All of them keep its register.
+void Allocator::separate_definitions(std::uint32_t id, const MachineLiveness& live) {
+    const auto original = Register::virtual_register({id}, function_.virtual_registers[id]);
+    const auto count = function_.blocks.size();
+    const auto name = [&] {
+        const auto result = fresh(original);
+        function_.virtual_register_assignments[result.id] = function_.virtual_register_assignments[id];
+        return result;
+    };
+    std::vector<std::optional<Register>> last(count), entry(count);
+    std::unordered_set<std::uint32_t> names{id};
+    for (std::size_t b = 0; b < count; ++b) for (auto& i : function_.blocks[b].instructions) {
+        if (std::ranges::find(i.defs, original) == i.defs.end()) continue;
+        last[b] = original;
+        if (i.kind != InstructionKind::Copy || !i.may_load || i.spill_value != machine::VirtualRegisterId{id}) continue;
+        last[b] = name();
+        names.insert(last[b]->id);
+        homes_.resize(std::max<std::size_t>(homes_.size(), last[b]->id + 1));
+        homes_[last[b]->id] = homes_[id];
+        replace(i, original, *last[b], true);
+    }
+    std::vector<bool> joined(count);
+    const auto order = machine::reverse_postorder(function_);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto b : order) {
+            const auto& block = function_.blocks[b];
+            if (joined[b] || !live.blocks[live.index(block.id)].in.contains(id)) continue;
+            std::optional<Register> value;
+            for (const auto pred : block.predecessors) {
+                const auto& found = last[pred.value] ? last[pred.value] : entry[pred.value];
+                if (!found || found == value) continue;
+                if (value) joined[b] = true;
+                value = found;
+            }
+            if (joined[b]) value = name();
+            if (value == entry[b]) continue;
+            entry[b] = value;
+            changed = true;
+        }
+    }
+    // What the variables hold follows the names.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> bindings;
+    const auto rebind = [&](std::uint32_t state, Register to) {
+        const auto [found, added] = bindings.emplace(std::pair{state, to.id}, state);
+        if (!added) return found->second;
+        auto values = function_.debug_states[state - 1];
+        bool changed = false;
+        for (auto& binding : values) if (binding.value == original) {
+            binding.value = to;
+            changed = true;
+        }
+        if (changed) {
+            function_.debug_states.push_back(std::move(values));
+            if (!function_.debug_origins.empty()) function_.debug_origins.push_back(function_.debug_origins[state - 1]);
+            found->second = static_cast<std::uint32_t>(function_.debug_states.size());
+        }
+        return found->second;
+    };
+    for (std::size_t b = 0; b < count; ++b) {
+        auto& block = function_.blocks[b];
+        auto current = entry[b];
+        for (auto& i : block.instructions) {
+            if (i.debug_state && current && *current != original) i.debug_state = rebind(i.debug_state, *current);
+            if (is_phi(i)) {
+                for (std::size_t n = 0; n + 1 < i.operands.size(); n += 2) {
+                    auto& use = std::get<machine::RegisterOperand>(i.operands[n + 1]).value;
+                    if (use != original) continue;
+                    const auto pred = index_of(std::get<machine::BlockOperand>(i.operands[n]).target);
+                    use = *(last[pred] ? last[pred] : entry[pred]);
+                }
+                i.uses.clear();
+                for (std::size_t n = 1; n < i.operands.size(); n += 2)
+                    i.uses.push_back(std::get<machine::RegisterOperand>(i.operands[n]).value);
+            } else if (current && *current != original) {
+                replace(i, original, *current, false);
+                std::ranges::replace(i.live_across_call, original, *current);
+            }
+            for (auto def : i.defs) if (virtual_reg(def) && names.contains(def.id)) current = def;
+        }
+    }
+    for (std::size_t b = 0; b < count; ++b) if (joined[b]) {
+        auto& block = function_.blocks[b];
+        Instruction phi;
+        phi.kind = InstructionKind::Target;
+        phi.opcode = policy_.lending_phi;
+        phi.location = block.instructions.front().location;
+        phi.inline_site = block.instructions.front().inline_site;
+        for (const auto pred : block.predecessors) {
+            const auto from = last[pred.value] ? *last[pred.value] : entry[pred.value].value_or(original);
+            phi.operands.emplace_back(machine::BlockOperand{pred});
+            phi.operands.emplace_back(machine::RegisterOperand{from});
+            phi.uses.push_back(from);
+        }
+        phi.defs = {*entry[b]};
+        block.instructions.insert(block.instructions.begin(), std::move(phi));
+    }
+}
+
+// A value that a loop never mentions keeps its register all through it, while
+// values of the loop live in memory. Let such a sleeping value lend its
+// register: its home, written once, gives it back behind the loop. What the
+// loop only reads then loads once in front of it, and what the loop forms and
+// uses up needs no memory. Other values keep their registers, and what finds
+// none stays where it was. Lineage: LLVM's region splitting, GCC's
+// -fira-region.
+bool Allocator::lend_registers(bool spare) {
+    const auto count = function_.blocks.size();
+    // The transfers of each spilled value, and where every value is named.
+    struct Traffic { std::vector<std::pair<unsigned, Register>> loads, stores; bool other{}; };
+    std::map<std::uint32_t, Traffic> spills;
+    std::vector<std::vector<unsigned>> mentions(function_.virtual_registers.size()), splits(mentions.size());
+    std::vector<std::optional<unsigned>> definition(mentions.size());
+    const auto mention = [&](Register reg, unsigned b) {
+        if (!virtual_reg(reg)) return;
+        auto& list = mentions[reg.id];
+        if (list.empty() || list.back() != b) list.push_back(b);
+    };
+    std::vector<bool> joins(mentions.size());
+    for (unsigned b = 0; b < count; ++b) for (const auto& i : function_.blocks[b].instructions) {
+        for (auto r : i.defs) {
+            mention(r, b);
+            if (virtual_reg(r)) definition[r.id] = b;
+        }
+        for (auto r : i.live_across_call) splits[r.id].push_back(b);
+        if (is_phi(i)) {
+            for (std::size_t n = 0; n + 1 < i.operands.size(); n += 2) {
+                const auto use = std::get<machine::RegisterOperand>(i.operands[n + 1]).value;
+                mention(use, static_cast<unsigned>(index_of(std::get<machine::BlockOperand>(i.operands[n]).target)));
+                mention(use, b);
+            }
+            for (auto r : i.defs) if (virtual_reg(r)) joins[r.id] = true;
+        } else for (auto r : i.uses) mention(r, b);
+        const auto& regs = i.may_load ? i.defs : i.uses;
+        const bool transfer = i.kind == InstructionKind::Copy && i.spill_value && i.may_load != i.may_store &&
+            regs.size() == 1 && virtual_reg(regs.front());
+        if (transfer) (i.may_load ? spills[i.spill_value->value].loads : spills[i.spill_value->value].stores).emplace_back(b, regs.front());
+        else for (const auto& operand : i.operands)
+            if (const auto* slot = std::get_if<machine::StackSlotOperand>(&operand))
+                if (const auto owner = function_.stack_slots[slot->slot.value].spill_for) {
+                    spills[owner->value].other = true;
+                    if (i.may_store) spills[owner->value].stores.emplace_back(b, Register{});
+                }
+    }
+    std::erase_if(spills, [](const auto& item) { return item.second.loads.empty(); });
+    if (spills.empty() && std::ranges::all_of(splits, &std::vector<unsigned>::empty)) return false;
+    const auto live = virtual_liveness(function_, policy_.is_phi);
+    auto loops = natural_loops(count,
+        [&](unsigned b) -> const auto& { return function_.blocks[b].successors; },
+        [&](unsigned b) -> const auto& { return function_.blocks[b].predecessors; },
+        allocation_dominance(function_, live));
+    if (loops.empty()) return false;
+    std::stable_sort(loops.begin(), loops.end(), [](const auto& a, const auto& b) { return a.size > b.size; });
+    const auto runs = frame_frequencies(function_, 65536).runs;
+
+    struct Loan { std::uint32_t owner; unsigned loop; bool local; std::uint32_t value; std::uint64_t gain; bool taken; };
+    // A value that returned from its home behind calls in the loop saves that too.
+    struct Sleep { std::uint32_t value; unsigned loop; std::int64_t cost; bool used; };
+    // A value that sleeps in a loop wakes up behind each way out, on an edge
+    // of its own where other ways join: predecessor `slot` of the block.
+    struct Exit { unsigned block; std::optional<std::size_t> slot; std::uint64_t runs; std::optional<std::size_t> edge; };
+    struct Border { unsigned before; std::vector<Exit> exits; };
+    std::vector<Loan> loans;
+    std::vector<Sleep> sleeps;
+    std::vector<std::optional<Border>> borders(loops.size());
+    const auto first_code = [&](const machine::Block& block) {
+        return std::find_if_not(block.instructions.begin(), block.instructions.end(),
+                                [&](const auto& i) { return is_phi(i); }) - block.instructions.begin();
+    };
+    std::unordered_set<std::uint32_t> placed;
+    const auto& colors = function_.virtual_register_assignments;
+    for (unsigned l = 0; l < loops.size(); ++l) {
+        const auto& loop = loops[l];
+        const auto& header = function_.blocks[loop.header];
+        std::optional<unsigned> before;
+        unsigned entries = 0;
+        for (auto pred : header.predecessors) if (!loop.members[pred.value]) { before = pred.value; ++entries; }
+        if (header.id == function_.entry || entries != 1) continue;
+        const auto& front = function_.blocks[*before];
+        if (front.successors.size() != 1 || front.instructions.empty() ||
+            front.instructions.back().kind != InstructionKind::Branch) continue;
+        Border border{*before, {}};
+        bool simple = true;
+        for (unsigned b = 0; b < count && simple; ++b) if (loop.members[b])
+            for (auto to : function_.blocks[b].successors) if (!loop.members[to.value]) {
+                const auto& exit = function_.blocks[to.value];
+                Exit out{to.value, {}, std::min(runs[to.value], runs[*before]), {}};
+                if (exit.predecessors.size() != 1) {
+                    simple = function_.blocks[b].instructions.back().kind == InstructionKind::ConditionalBranch &&
+                        function_.blocks[b].successors[0] != function_.blocks[b].successors[1];
+                    out.slot = std::ranges::find(exit.predecessors, function_.blocks[b].id) - exit.predecessors.begin();
+                    out.runs = std::min(out.runs, runs[b]);
+                }
+                simple &= out.slot || first_code(exit) == 0;
+                border.exits.push_back(out);
+            }
+        if (!simple) continue;
+        const auto within = [&](std::uint32_t id) {
+            const auto inside = [&](unsigned b) { return loop.members[b] != 0; };
+            return std::ranges::all_of(mentions[id], inside) && std::ranges::all_of(splits[id], inside);
+        };
+        std::vector<Loan> wanted;
+        for (const auto& [owner, traffic] : spills) {
+            // A value with a color only sleeps in another loop.
+            if (colors[owner] || placed.contains(owner) || refused_loans_.contains({owner, header.id.value})) continue;
+            const auto inside = [&](const auto& access) { return loop.members[access.first] != 0; };
+            if (!std::ranges::any_of(traffic.loads, inside)) continue;
+            std::uint64_t cycles = 0;
+            bool whole = true;
+            for (const auto& access : traffic.loads) if (inside(access)) {
+                cycles += runs[access.first];
+                whole &= within(access.second.id);
+            }
+            if (!whole) continue;
+            const bool written = joins[owner] ? loop.members[*definition[owner]] : std::ranges::any_of(traffic.stores, inside);
+            const bool local = written && !joins[owner] && !traffic.other && traffic.stores.size() == 1 && within(owner) &&
+                within(traffic.stores.front().second.id) && std::ranges::all_of(traffic.loads, inside);
+            if (written && !local) continue;
+            if (local) cycles += runs[traffic.stores.front().first];
+            else if (cycles <= runs[*before]) continue;
+            else cycles -= runs[*before];
+            wanted.push_back({owner, l, local, 0, cycles, true});
+        }
+        std::vector<Sleep> sleeping;
+        live.blocks[live.index(header.id)].in.each([&](std::size_t index) {
+            const auto id = static_cast<std::uint32_t>(index);
+            if (!colors[id] || unspillable_[id] || !definition[id] ||
+                file_.view(colors[id]->value, function_.virtual_registers[id].bits).count != 1 ||
+                std::ranges::any_of(mentions[id], [&](unsigned b) { return loop.members[b]; }) ||
+                std::ranges::any_of(sleeps, [&](const auto& s) { return s.value == id && loops[s.loop].members[loop.header]; })) return;
+            // Each way into the loop leads out of it once.
+            std::uint64_t reloads = 0;
+            for (const auto& exit : border.exits)
+                if (live.blocks[live.index(function_.blocks[exit.block].id)].in.contains(id)) reloads += exit.runs;
+            auto cost = static_cast<std::int64_t>(std::min(runs[*definition[id]], runs[*before]) + std::min(reloads, runs[*before]));
+            for (auto b : splits[id]) if (loop.members[b]) cost -= static_cast<std::int64_t>(runs[b]);
+            sleeping.push_back({id, l, cost, true});
+        });
+        std::ranges::stable_sort(wanted, std::greater{}, &Loan::gain);
+        std::ranges::stable_sort(sleeping, {}, &Sleep::cost);
+        std::size_t lent = 0;
+        while (lent < sleeping.size() && (sleeping[lent].cost < 0 ||
+               (lent < wanted.size() && std::cmp_greater(wanted[lent].gain, sleeping[lent].cost)))) ++lent;
+        sleeping.resize(lent);
+        // Short ranges can share a register.
+        const auto most = 4 * lent + (spare ? 8 : 0);
+        if (wanted.size() > most) wanted.resize(most);
+        for (auto& loan : wanted) {
+            const Register model = Register::virtual_register({loan.owner}, function_.virtual_registers[loan.owner]);
+            loan.value = loan.local ? loan.owner : fresh(model).id;
+            placed.insert(loan.owner);
+        }
+        borders[l] = std::move(border);
+        loans.insert(loans.end(), wanted.begin(), wanted.end());
+        sleeps.insert(sleeps.end(), sleeping.begin(), sleeping.end());
+    }
+    if (sleeps.empty() && loans.empty()) return false;
+    std::ranges::stable_sort(loans, std::greater{}, &Loan::gain);
+
+    const auto apply = [&](machine::Function& f) {
+        std::unordered_map<std::uint32_t, std::uint32_t> names;
+        for (const auto& loan : loans) if (loan.taken) {
+            const auto& loop = loops[loan.loop];
+            for (unsigned b = 0; b < count; ++b) if (loop.members[b])
+                std::erase_if(f.blocks[b].instructions, [&](const Instruction& i) {
+                    if (i.kind != InstructionKind::Copy || !i.spill_value || i.spill_value->value != loan.owner) return false;
+                    const auto reg = i.may_load ? i.defs.front() : i.uses.front();
+                    if (!virtual_reg(reg)) return false;
+                    names[reg.id] = loan.value;
+                    return true;
+                });
+        }
+        if (!names.empty()) for (auto& block : f.blocks) for (auto& i : block.instructions)
+            for (const bool defs : {false, true}) {
+                const auto regs = defs ? i.defs : i.uses;
+                for (auto reg : regs) if (virtual_reg(reg)) if (const auto to = names.find(reg.id); to != names.end())
+                    replace(i, reg, Register::virtual_register({to->second}, reg.mode), defs);
+            }
+        const auto whole = [&](std::uint32_t id) { return Register::virtual_register({id}, function_.virtual_registers[id]); };
+        for (const auto& s : sleeps) if (s.used && !splits[s.value].empty())
+            for (unsigned b = 0; b < count; ++b) if (loops[s.loop].members[b])
+                for (auto& i : f.blocks[b].instructions) std::erase(i.live_across_call, whole(s.value));
+        std::map<std::uint32_t, std::uint64_t> stores;
+        for (const auto& s : sleeps) if (s.used) stores[s.value] += runs[borders[s.loop]->before];
+        for (const auto& s : sleeps) if (s.used && stores[s.value] < runs[*definition[s.value]]) {
+            auto& code = f.blocks[borders[s.loop]->before].instructions;
+            code.insert(code.end() - 1, access(false, whole(s.value), whole(s.value), code.back()));
+        }
+        for (const auto& [id, total] : stores) if (total >= runs[*definition[id]]) {
+            auto& block = f.blocks[*definition[id]];
+            auto at = std::ranges::find_if(block.instructions, [&](const auto& i) {
+                return std::ranges::find(i.defs, id, [](Register r) { return virtual_reg(r) ? r.id : UINT32_MAX; }) != i.defs.end();
+            });
+            const auto near = *at;
+            if (is_phi(near)) at = block.instructions.begin() + first_code(block);
+            else ++at;
+            block.instructions.insert(at, access(false, whole(id), whole(id), near));
+        }
+        for (const auto& loan : loans) if (loan.taken && !loan.local) {
+            auto& code = f.blocks[borders[loan.loop]->before].instructions;
+            code.insert(code.end() - 1, access(true, whole(loan.value), whole(loan.owner), code.back()));
+        }
+        for (const auto& s : sleeps) if (s.used) for (const auto& exit : borders[s.loop]->exits) {
+            if (!live.blocks[live.index(function_.blocks[exit.block].id)].in.contains(s.value)) continue;
+            auto& code = f.blocks[exit.edge.value_or(exit.block)].instructions;
+            code.insert(code.begin(), access(true, whole(s.value), whole(s.value), code.front()));
+        }
+    };
+    std::optional<std::tuple<std::vector<machine::Block>, std::vector<machine::BlockId>, std::uint32_t>> before;
+    for (const auto& s : sleeps) for (auto& exit : borders[s.loop]->exits) if (exit.slot && !exit.edge) {
+        if (!before) before.emplace(function_.blocks, function_.layout, next_block_);
+        exit.edge = split_edge(exit.block, *exit.slot);
+    }
+    // Homes for the sleeping values come first: every trial sees them.
+    for (const auto& s : sleeps)
+        (void)home(Register::virtual_register({s.value}, function_.virtual_registers[s.value]));
+    auto& assigned = function_.virtual_register_assignments;
+    DenseSet opened(file_.units.size());
+    for (const auto color : colors) if (color) opened.insert(color->value);
+    // What finds no register returns to memory with its transfers, which
+    // need registers of their own: settle the rest around them.
+    std::vector<machine::Block> settled;
+    for (bool again = true; again;) {
+        again = false;
+        auto trial = function_;
+        apply(trial);
+        auto spilled = spilled_;
+        for (const auto& loan : loans) if (loan.taken) {
+            if (loan.local) spilled[loan.owner] = false;
+            assigned[loan.value].reset();
+        }
+        const auto problem = build_allocation_problem(trial, file_, policy_, spilled, unspillable_);
+        for (auto& loan : loans) if (loan.taken && !color_reload(problem, loan.value, opened)) {
+            loan.taken = false;
+            again = true;
+        }
+        // A sleeping value wakes up again for less than its register saves.
+        for (auto& s : sleeps) if (s.used) {
+            const auto view = file_.view(colors[s.value]->value, function_.virtual_registers[s.value].bits);
+            const auto uses = [&](const Loan& loan) {
+                return loan.taken && loops[s.loop].members[loops[loan.loop].header] &&
+                    file_.overlaps(file_.view(colors[loan.value]->value, function_.virtual_registers[loan.value].bits), view);
+            };
+            std::uint64_t gain = 0;
+            for (const auto& loan : loans) if (uses(loan)) gain += loan.gain;
+            if (std::cmp_greater(gain, s.cost)) continue;
+            s.used = false;
+            again = true;
+            for (auto& loan : loans) if (uses(loan)) {
+                loan.taken = false;
+                assigned[loan.value].reset();
+            }
+        }
+        if (std::ranges::none_of(sleeps, &Sleep::used) && std::ranges::none_of(loans, &Loan::taken)) break;
+        settled = std::move(trial.blocks);
+    }
+    // An inner loop may have what an outer one lacks.
+    for (const auto& loan : loans) if (!loan.taken)
+        refused_loans_.emplace(loan.owner, function_.blocks[loops[loan.loop].header].id.value);
+    if (std::ranges::none_of(sleeps, &Sleep::used) && std::ranges::none_of(loans, &Loan::taken)) {
+        if (before) std::tie(function_.blocks, function_.layout, next_block_) = std::move(*before);
+        return true;
+    }
+    function_.blocks = std::move(settled);
+    for (const auto& loan : loans) if (loan.taken && loan.local) spilled_[loan.owner] = false;
+    // Between two such loops nothing may read the value.
+    const auto after = virtual_liveness(function_, policy_.is_phi);
+    for (auto& block : function_.blocks) {
+        std::vector<bool> dead(block.instructions.size());
+        walk_liveness(block, after.blocks[after.index(block.id)], virtual_identity, policy_.is_phi,
+            [&](std::size_t i, const LiveSet&, const LiveSet& out) {
+                const auto& load = block.instructions[i];
+                dead[i] = load.kind == InstructionKind::Copy && load.spill_value && load.may_load && load.defs.size() == 1 &&
+                    virtual_reg(load.defs.front()) && load.defs.front().id == load.spill_value->value && !out.contains(load.defs.front().id);
+            });
+        std::size_t index = 0;
+        std::erase_if(block.instructions, [&](const auto&) { return dead[index++]; });
+    }
+    std::set<std::uint32_t> woken;
+    for (const auto& s : sleeps) if (s.used && woken.insert(s.value).second) separate_definitions(s.value, after);
+    return true;
+}
+
 void Allocator::add_phi_scratches() {
     std::vector<std::pair<machine::BlockId, Register>> requests;
     unsigned widest = 0;
@@ -3918,6 +4311,10 @@ AllocationResult Allocator::run() {
             if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
                 function_.labels.empty() && indexed_blocks(function_))
                 hoist_reloads(problem);
+            if (!policy_.lending_phi.empty() && !function_.calls_returns_twice &&
+                function_.labels.empty() && indexed_blocks(function_))
+                // Registers that are free without a sleeping value come last.
+                for (const bool spare : {false, true}) for (unsigned n = 0; n < 4 && lend_registers(spare); ++n) {}
             if (schedule_reloads && !homes_.empty()) advance_reloads();
             materialize_splits();
             finish();

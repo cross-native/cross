@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <numeric>
 
 namespace cross::native {
 
@@ -484,13 +485,25 @@ std::unordered_map<std::uint32_t, Contents> reaching_contents(
     return entries;
 }
 
+// Whose home holds each value: a reload is another name for the value.
+std::vector<std::uint32_t> home_owners(const machine::Function& function) {
+    std::vector<std::uint32_t> result(function.virtual_registers.size());
+    std::iota(result.begin(), result.end(), 0);
+    for (const auto& block : function.blocks) for (const auto& inst : block.instructions)
+        if (inst.kind == machine::InstructionKind::Copy && inst.may_load && inst.spill_value && inst.defs.size() == 1 &&
+            inst.defs[0].kind == machine::RegisterKind::Virtual &&
+            inst.defs[0].mode == function.virtual_registers[inst.spill_value->value])
+            result[inst.defs[0].id] = inst.spill_value->value;
+    return result;
+}
+
 // Physical locations indexed by their actual register or frame displacement.
 // An untracked value that overwrites a cell also ends its previous location.
 class ValueContents {
 public:
     ValueContents(const machine::Function& function, const VariableLocations::Target& target)
         : function_(function), target_(target), registers_(function.virtual_registers.size()),
-          homes_(registers_.size()) {
+          homes_(registers_.size()), owners_(home_owners(function)) {
         const auto value = [&](std::uint32_t id) {
             return machine::Register::virtual_register({id}, function.virtual_registers[id]);
         };
@@ -509,6 +522,7 @@ public:
             homes_[slot.spill_for->value] = offsets.try_emplace(
                 *slot.frame_offset, units_.size() + offsets.size()).first->second;
         }
+        for (std::uint32_t id = 0; id < homes_.size(); ++id) homes_[id] = homes_[owners_[id]];
         entries_ = reaching_contents(function, units_.size() + offsets.size(),
             [&](const machine::Block& block, Contents& state) {
                 for (const auto& inst : block.instructions) advance(state, inst);
@@ -520,8 +534,9 @@ public:
         return !cells.empty() && std::ranges::count(cells, static_cast<int>(id)) == std::ssize(cells);
     }
     bool in_home(const Contents& state, std::uint32_t id) const {
-        return homes_[id] && state[*homes_[id]] == static_cast<int>(id);
+        return homes_[id] && state[*homes_[id]] == static_cast<int>(owners_[id]);
     }
+    std::uint32_t home_owner(std::uint32_t id) const { return owners_[id]; }
     void advance(Contents& state, const machine::Instruction& inst) const {
         // A read witnesses the occupant. Phi operands are edge uses.
         if (!target_.is_phi(inst)) for (const auto use : inst.uses) {
@@ -552,7 +567,7 @@ public:
         }
         if (inst.kind == machine::InstructionKind::Call && target_.splits) {
             for (const auto split : target_.splits(inst))
-                if (homes_[split.id]) state[*homes_[split.id]] = static_cast<int>(split.id);
+                if (homes_[split.id]) state[*homes_[split.id]] = static_cast<int>(owners_[split.id]);
         }
         if (inst.may_store) for (const auto& operand : inst.operands) {
             const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
@@ -581,6 +596,7 @@ private:
     std::map<unsigned, std::size_t> units_;
     std::vector<Cells> registers_;
     std::vector<std::optional<std::size_t>> homes_;
+    std::vector<std::uint32_t> owners_;
     std::unordered_map<std::uint32_t, Contents> entries_;
 };
 
@@ -743,7 +759,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         if (saved) {
             if (saves->holds(contents, *saved)) return target.spill_location(*saved);
         } else if (in_home) {
-            if (const auto home = target.home(virtual_register(value))) return home;
+            if (const auto home = target.home(virtual_register(available.home_owner(value)))) return home;
         }
         if (!kept) return std::nullopt;
         const auto reg = target.reg(virtual_register(value));
@@ -930,6 +946,8 @@ void VariableLocations::resolve(machine::Function& function) const {
     for (const auto& slot : function.stack_slots) {
         if (slot.spill_for && !slot.elided && slot.frame_offset) spills[slot.spill_for->value] = slot.id;
     }
+    const auto owners = home_owners(function);
+    for (std::size_t id = 0; id < spills.size(); ++id) spills[id] = spills[owners[id]];
     std::vector<std::vector<machine::DebugValue>> resolved;
     for (std::size_t block = 0; block < function.blocks.size(); ++block) {
         auto& machine_block = function.blocks[block];

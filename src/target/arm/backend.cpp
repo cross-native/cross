@@ -1362,6 +1362,7 @@ private:
         policy.fewer_saves = size;
         policy.schedule_reloads = policy.price_loop_spills && options.schedule_insns2;
         policy.split_reload_regions = policy.price_loop_spills;
+        if (speed && options.register_allocation && !lowering.entity.naked) policy.lending_phi = Op::Phi;
         policy.keep_region_reloads = speed ||
             (size && options.peephole2 && options.register_allocation && !lowering.entity.naked);
         // The state shared by the arms of a switch can stay live across
