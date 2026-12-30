@@ -266,6 +266,16 @@ protected:
             for (const auto& [parameter, unit] : incoming)
                 if (const auto found = returned.find(unit); !calls && found != returned.end() && found->second > 1)
                     endpoints[parameter].push_back({static_cast<std::uint16_t>(unit), 3});
+            // Straight-line leaves can reload the same spill just
+            // before each use. Try extending the reload in a free
+            // register, splitting again where pressure rises.
+            if (!calls && body.blocks.size() == 1 && body.blocks.front().successors.empty() &&
+                options.register_allocation && options.cprop_registers &&
+                subtarget.in_order() && reload_latency(subtarget, 0) > 1) {
+                policy.price_loop_spills = true;
+                policy.split_reload_regions = true;
+                policy.schedule_reloads = options.schedule_insns2;
+            }
         }
         if (options.optimize_for == OptimizationGoal::Speed && options.register_allocation &&
             options.cprop_registers && options.schedule_insns && !entity.naked) {

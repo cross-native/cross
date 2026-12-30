@@ -123,6 +123,14 @@ global void scatter(f32 *p, f32 *q, f32 a, f32 b, f32 c, f32 d) {
     *q = a * c + b * d;
 }
 
+[[noinline, runtime_only]]
+global void two_sums(const u64 *a, const u64 *b, u64 *totals) {
+    u64 a0 = a[0], a1 = a[1], a2 = a[2];
+    u64 b0 = b[0], b1 = b[1], b2 = b[2];
+    totals[0] = a0 * b0 + a1 * b1 + a2 * b2;
+    totals[1] = a0 * b1 + a1 * b2 + a2 * b0;
+}
+
 global u32 test_main() {
     u64 a[5] = {7, 4, 11, 8, 17};
     u64 b = 8;
@@ -151,5 +159,10 @@ global u32 test_main() {
     f32 z = 0.0f32;
     scatter(&z, &z, 1.0f32, 2.0f32, 3.0f32, 4.0f32);
     if (z != 11.0f32) return 16;
+    u64 first[3] = {2, 3, 5};
+    u64 second[3] = {7, 11, 13};
+    u64 totals[2];
+    two_sums(first, second, totals);
+    if (totals[0] != 112 || totals[1] != 96) return 17;
     return 0;
 }
