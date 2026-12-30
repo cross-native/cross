@@ -2663,6 +2663,19 @@ static std::vector<DenseSet> available_homes(const machine::Function& function,
     return in;
 }
 
+std::vector<Register> saved_values(const machine::Function& function, const Instruction& call) {
+    std::vector<Register> values;
+    for (const auto value : call.live_across_call) {
+        const auto storage = machine::storage_register(function, value.id);
+        const auto shared = std::ranges::find_if(values, [&](Register other) {
+            return storage && machine::storage_register(function, other.id) == storage;
+        });
+        if (shared == values.end()) values.push_back(value);
+        else if (shared->mode.bits < value.mode.bits) *shared = value;
+    }
+    return values;
+}
+
 SavedCalls saved_calls(const machine::Function& function) {
     SavedCalls result;
     if (function.calls_returns_twice) return result;
@@ -2720,17 +2733,16 @@ CallHomeSet kept_in_home(
             kept.insert(value.id);
         }
     }
-    // A read of the value, or of its color, which a copy into that
-    // register that emits nothing may have left it in, as for an argument.
+    // A read of the value, of another one in its register, or of its color,
+    // which a copy into that register that emits nothing may have left it in,
+    // as for an argument.
     const auto read = [&](machine::Register value) {
+        auto held = std::optional{machine::PhysicalRegisterId{value.id}};
         if (value.kind == machine::RegisterKind::Virtual) {
             kept.erase(value.id);
-            return;
+            held = machine::storage_register(function, value.id);
         }
-        std::erase_if(kept, [&](std::uint32_t id) {
-            const auto storage = machine::storage_register(function, id);
-            return storage && storage->value == value.id;
-        });
+        if (held) std::erase_if(kept, [&](std::uint32_t id) { return machine::storage_register(function, id) == held; });
     };
     for (std::size_t index = call_index + 1; index <= next; ++index) {
         const auto& between = block.instructions[index];
@@ -4439,17 +4451,7 @@ void Allocator::add_phi_scratches() {
 // them all, as outside a loop, where that runs clearly less often.
 void RangeSplits::materialize_splits() {
     const auto& colors = function_.virtual_register_assignments;
-    // Values that share a register hold the same bits. The widest one is
-    // saved and reloaded for all of them.
-    const auto saved = [&](const Instruction& call) {
-        std::vector<Register> values;
-        for (auto value : call.live_across_call) {
-            const auto shared = std::ranges::find_if(values, [&](Register other) { return colors[other.id] == colors[value.id]; });
-            if (shared == values.end()) values.push_back(value);
-            else if (shared->mode.bits < value.mode.bits) *shared = value;
-        }
-        return values;
-    };
+    const auto saved = [&](const Instruction& call) { return saved_values(function_, call); };
     struct Save {
         std::uint32_t value{};
         std::uint64_t cost{};

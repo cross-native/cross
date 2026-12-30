@@ -244,6 +244,9 @@ void settle_home_register_effects(machine::Function& function, const RegisterFil
 // loop PHI, invalidates a store of the previous value.
 using CallHomeSet = std::unordered_set<std::uint32_t>;
 using SavedCalls = std::unordered_map<const machine::Instruction*, CallHomeSet>;
+// The values a call saves: of those that share a register, and so hold the
+// same bits, the widest. A narrower reload would clear the rest of it.
+[[nodiscard]] std::vector<machine::Register> saved_values(const machine::Function& function, const machine::Instruction& call);
 [[nodiscard]] SavedCalls saved_calls(const machine::Function& function);
 [[nodiscard]] CallHomeSet kept_in_home(const machine::Function& function,
     const machine::Block& block, std::size_t call_index);

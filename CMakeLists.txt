@@ -19096,6 +19096,8 @@ if(BUILD_TESTING)
         "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
         "feature.register-allocation;feature.calls" -fno-register-allocation)
+    add_native_matrix_runtime(shared_registers shared-registers backend/native
+        "feature.register-allocation;feature.calls")
     add_native_matrix_runtime(spilled_addresses spilled-addresses backend/native
         "feature.register-allocation;feature.codegen")
     add_native_matrix_runtime(many_arguments many-arguments backend/native

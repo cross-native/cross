@@ -25687,6 +25687,8 @@ private:
     }
 
     void materialize_call_saves() {
+        for (auto& block : current_.blocks) for (auto& call : block.instructions)
+            if (call.live_across_call.size() > 1) call.live_across_call = native::saved_values(current_, call);
         const auto homes = spill_homes();
         native::DenseSet split(current_.virtual_registers.size());
         if (options_.rematerialize &&
