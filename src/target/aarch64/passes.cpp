@@ -3080,6 +3080,9 @@ void reuse_integer_flags(machine::Function& fn) {
     using Effect = native::FlagEffect;
     const auto effect = [](const Instruction& i) {
         const auto op = decode_opcode(i.opcode);
+        // An anchor records the clobbers of the unexpanded operation.
+        // Only its emitted words can invalidate a comparison.
+        if (op == Opcode::DebugAnchor) return Effect::Phi;
         if (i.kind == machine::InstructionKind::Return) return Effect::Preserve;
         if (i.kind == machine::InstructionKind::Branch ||
             i.kind == machine::InstructionKind::ConditionalBranch ||

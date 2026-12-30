@@ -64,8 +64,21 @@ global u64 fixed_input(u64 a "x0", u64 n "x16") -> "x0" {
     return words[16999] + (u64)temp[1];
 }
 
+// The bounded allocation preserves the flags that selected its size.
+// A debug anchor for the allocation must not force a second comparison.
+[[noinline, abi("aapcs64")]]
+global u64 bounded(in i32 n, in u8 bound) {
+    volatile u64 cells[n < bound ? bound : 1];
+    if (n < bound) {
+        cells[bound - 1] = (u64)n;
+        return cells[bound - 1];
+    }
+    return 0;
+}
+
 global u32 test_main() {
     volatile u64 value = 39;
+    if (bounded(5, 9) != 5 || bounded(9, 9) != 0) return 4u32;
     if (fixed_input(3, value) != 42) return 3u32;
     if (narrow_bounds(0x80000003u32) != 26u32) return 2u32;
     return arrays(1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 267u32) != 180u32;
