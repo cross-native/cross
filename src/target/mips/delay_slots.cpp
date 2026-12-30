@@ -3065,6 +3065,13 @@ void FunctionPlanner::fill_jump_slots(machine::Function& function, BlockTransfer
     }
 
     const auto can_enter = [&](machine::BlockId id, machine::BlockId to) {
+        // Empty blocks can disappear after allocation. If both arms now
+        // reach the same block, a slot on just one arm cannot account for
+        // the whole edge when deciding whether to drop the original word.
+        const auto& branch = function.blocks[id.value].instructions.back();
+        if (branch.kind == Kind::ConditionalBranch &&
+            std::get<machine::BlockOperand>(branch.operands[1]).target ==
+                std::get<machine::BlockOperand>(branch.operands[2]).target) return false;
         const auto& target = layout.block(to);
         return to != id && to != function.entry && !function.frame.begins_at(to) &&
             plan_.framed[to.value] == (plan_.framed[id.value] && !function.frame.ends_at(id)) &&
