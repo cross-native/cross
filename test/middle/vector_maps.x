@@ -64,6 +64,42 @@ static u8 left[128], right[128], output[128];
     for (uptr i = 0; i < n; ++i, a += 3) d[i] = a[1];
 }
 
+[[noinline]] global void combine_bytes(u16 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i, ++d, a += 2)
+        *d = (u16)((a[0] << 8) | a[1]);
+}
+
+[[noinline]] global void combine_halves(u32 *d, const u16 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i, ++d, a += 2)
+        *d = (u32)a[0] | ((u32)a[1] << 16);
+}
+
+[[noinline]] global void repeat_byte(u16 *d, const u8 *a, uptr n) {
+    for (uptr i = 0; i < n; ++i, ++d, a += 2)
+        *d = (u16)((a[0] << 8) | a[0]);
+}
+
+static i32 check_words() {
+    u8 source[211];
+    u16 words[106];
+    u32 pairs[54];
+    for (uptr i = 0; i < 211; ++i) source[i] = (u8)(173*i + 7);
+    for (uptr n = 0; n <= 105; ++n) {
+        words[n] = 73;
+        combine_bytes(words, source+1, n);
+        if (words[n] != 73) return 114;
+        for (uptr i = 0; i < n; ++i)
+            if (words[i] != source[2*i+1]*256 + source[2*i+2]) return 115;
+        combine_halves(pairs, words, n/2);
+        for (uptr i = 0; i < n/2; ++i)
+            if (pairs[i] != (u32)words[2*i] + 65536u32*words[2*i+1]) return 116;
+        repeat_byte(words, source, n);
+        for (uptr i = 0; i < n; ++i)
+            if (words[i] != source[2*i]*257) return 117;
+    }
+    return 0;
+}
+
 static i32 check_cursors() {
     u8 buf[420], channel[110];
     volatile u8 expected[420];
@@ -1386,6 +1422,8 @@ static i32 check_tiles() {
 }
 
 global i32 test_main() {
+    i32 joined = check_words();
+    if (joined) return joined;
     i32 cursors = check_cursors();
     if (cursors) return cursors;
     i32 columns_status = check_columns();

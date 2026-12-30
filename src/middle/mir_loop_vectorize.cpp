@@ -679,7 +679,8 @@ struct Map {
         for (const auto iv : inductions) {
             if (!iv.pointer) continue;
             const auto& ptr = m.type(get(iv.phi).type);
-            if (hir::layout_size(m, *ptr.pointee, target.target()) != bits / 8) return false;
+            const auto bytes = hir::layout_size(m, *ptr.pointee, target.target());
+            if (!bytes || (*bytes != bits / 8 && (*bytes != bits / 16 || !join(iv)))) return false;
         }
         // One lane domain for the shared graph. Signedness belongs to
         // each operation, so an integer count may accompany a signed sum.
@@ -919,6 +920,65 @@ struct Map {
         return true;
     }
 
+    // Two adjacent unsigned elements shifted together form one lane.
+    // The scalar loads still have to pass the ordinary memory checks.
+    struct Joined {
+        ValueId first, second, packed;
+    };
+    std::optional<Joined> joined{};
+
+    bool join(const Induction& iv) {
+        if (joined || fp || !native() || search() || !folds.empty() || writes.size() != 1 ||
+            store_arm || !iv.stride || get(*iv.stride).integer != 2) return false;
+        const auto half = bits / 2;
+        auto root = result;
+        if (get(root).kind == K::Cast && get(root).cast == C::Truncate) root = get(root).operands[0];
+        const auto& combine = get(root);
+        if (combine.kind != K::Binary || combine.binary != B::BitOr) return false;
+        auto high = combine.operands[0], low = combine.operands[1];
+        if (get(high).kind != K::Binary) std::swap(high, low);
+        const auto& shift = get(high);
+        if (shift.kind != K::Binary || shift.binary != B::ShiftLeft ||
+            !constant(shift.operands[1]) || get(shift.operands[1]).integer != half) return false;
+        const auto part = [&](ValueId id) -> std::optional<ValueId> {
+            const auto& extend = get(id);
+            if (extend.kind != K::Cast || extend.cast != C::ZeroExtend) return {};
+            const auto load = view(extend.operands[0], half);
+            const auto& v = get(load);
+            if (!inside(load) || integer_bits(m, v.type) != half ||
+                (v.kind != K::PointerLoad && v.kind != K::IndexedLoad)) return {};
+            const auto byte_order = target.target().data_layout.byte_order;
+            if (m.type(v.type).byte_order.value_or(byte_order) != byte_order) return {};
+            return load;
+        };
+        const auto a = part(shift.operands[0]), b = part(low);
+        if (!a || !b) return false;
+        const auto field = [&](ValueId id, unsigned offset) {
+            const auto& v = get(id);
+            if (v.kind == K::PointerLoad && v.operands[0] == iv.phi) return offset == 0;
+            const auto& addr = v.kind == K::IndexedLoad ? v : get(v.operands[0]);
+            if (v.kind == K::PointerLoad && addr.kind != K::IndexedAddress) return false;
+            return addr.operands[0] == iv.phi && constant(addr.operands[1]) &&
+                   get(addr.operands[1]).integer == offset;
+        };
+        const bool big = field(*a, 0) && field(*b, 1);
+        if (!big && !(field(*a, 1) && field(*b, 0))) return false;
+        const bool swap = big != (target.target().data_layout.byte_order == ByteOrder::Big);
+        const auto first = big ? *a : *b;
+        joined = Joined{first, big ? *b : *a, swap ? first : result};
+        seen.insert(key(*a, half));
+        seen.insert(key(*b, half));
+        recipes.push_back({RecipeKind::Read, joined->packed});
+        if (swap) {
+            // A byte swap suffices only for two bytes. In wider lanes
+            // preserve the order of bytes within each half.
+            const auto op = bits == 16 ? LaneOp::LaneBswap : LaneOp::LaneRotateLeft;
+            recipes.push_back({RecipeKind::Bits, result, lane_cost(op), false, {}, {},
+                               joined->first, bits, bits == 16 ? 0 : half, op});
+        }
+        return true;
+    }
+
     bool stream(ValueId id) {
         const auto& v = get(id);
         if (v.is_volatile_access || v.partial_update_read || v.bit_field_region ||
@@ -954,6 +1014,11 @@ struct Map {
             if (!pointer->pointer || (sub && !constant(*sub))) return false;
             base = pointer->start;
             if (sub) first = get(*sub).integer;
+            if (joined && id == joined->second) return true;
+            if (joined && id == joined->first) {
+                streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bytes, 0, bits / 8, {}});
+                return true;
+            }
             if (pointer->stride) return record(id, base, bytes, get(*pointer->stride).integer, first);
         } else {
             if (!sub || !invariant(base)) return false;
@@ -1989,7 +2054,7 @@ struct Map {
         }
         for (auto exit : exits)
             if (!condition(exit.predicate)) return false;
-        if (store && !value(result)) return false;
+        if (store && !joined && !value(result)) return false;
         for (auto id : writes)
             if (id != store && !value(get(id).operands[1])) return false;
         if (store_condition && (!condition(*store_condition) || !conversions.empty())) return false;
@@ -2264,6 +2329,16 @@ struct Prices {
             }
             if (s.conversion) {
                 sum += count;
+                continue;
+            }
+            if (!vector && map.joined && s.access == map.joined->first) {
+                for (const auto id : {map.joined->first, map.joined->second}) {
+                    const auto alignment = map.get(id).memory_alignment;
+                    const auto cost = target.memory_access_instructions(
+                        options, {s.bytes / 2, alignment ? alignment : s.bytes / 2, false, false, false, count});
+                    if (!cost) return 0;
+                    sum += cost;
+                }
                 continue;
             }
             const auto pieces = vector ? map.transfers(s) : 1U;
@@ -2680,7 +2755,7 @@ struct Prices {
     // Only combine independent stop tests. An input which might be
     // skipped even for lane zero has to stay in the ordered loop.
     void consider_words(double scalar) {
-        if (map.fp || map.replay() || map.ordered_only || map.streams.size() > 2 ||
+        if (map.fp || map.joined || map.replay() || map.ordered_only || map.streams.size() > 2 ||
             (map.bits != 8 && map.bits != 16) || map.safe_trips != UINT64_MAX) return;
         const auto& abi = target.abi_info();
         auto bank = abi.address_bits;
@@ -3017,10 +3092,13 @@ struct Prices {
             }
         const auto maximum = std::min({map.trips.value_or(estimated_limit), estimated_limit, map.distance});
         if (maximum < 2 * map.inputs_per_lane + map.reserved_tail()) return {};
+        // The optional half rotation exists only in the vector plan.
+        // The scalar expression always shifts and combines two fields.
+        if (map.joined) arithmetic += 2;
         for (const auto& r : map.recipes) {
             if (r.kind == RecipeKind::Resize && (r.lane_op == LaneOp::SaturateSigned ||
                 r.lane_op == LaneOp::SaturateSignedToUnsigned)) arithmetic += 3;
-            if (r.kind == RecipeKind::Bits)
+            if (r.kind == RecipeKind::Bits && !map.joined)
                 arithmetic += scalar_bit_cost(map.get(r.source), r.from, map.m, target);
             // Both alternatives pay for divider occupancy. The ordinary
             // binary charge below already accounts for the first slot.
@@ -3149,7 +3227,8 @@ struct Prices {
         unsigned loads = 0;
         for (unsigned j = map.outputs; j < map.streams.size(); ++j)
             loads += map.transfers(map.streams[j]) * map.streams[j].stride();
-        const auto first = constants + map.folds.size() + std::max(loads, pressure()) + 1;
+        const auto live = std::max(loads, pressure());
+        const auto first = constants + map.folds.size() + live + 1;
         // Single-use literals can be fetched at their use. Bound the
         // live working set separately and charge each reload below.
         unsigned literals = 0;
@@ -3199,7 +3278,7 @@ struct Prices {
                     // Each copy of a team holds its intermediate values.
                     const bool ordered = target.in_order() || (map.fp && !target.schedule().empty());
                     const auto team = !ordered || map.search() || map.store_condition ? 1U : map.fp ? ic : 2U;
-                    if (peak + (team - 1) * (std::max(loads, pressure()) - loads) <= registers) s->team = team;
+                    if (peak + (team - 1) * (live - loads) <= registers) s->team = team;
                     shapes.push_back(std::move(*s));
                 }
             }
@@ -3409,6 +3488,9 @@ struct Emit {
                     ? b.cast(pre, word, *stream.offset->extension, sum) : convert(pre, sum, word));
             }
             if (stream.first) base = indexed(entry, base, b.constant(pre, word, stream.first));
+            // Positions and scalar cleanup offsets count complete lanes.
+            if (map.joined && stream.access == map.joined->first)
+                base = b.cast(entry, m.pointer_to(lane), C::Reinterpret, base);
             bases.push_back(base);
         }
         if (map.checks.empty()) return;
@@ -4308,7 +4390,9 @@ struct Emit {
                 for (unsigned k = 0; k < map.transfers(stream); ++k) {
                     if (k) v.operands = {address(j, i, k)};
                     const auto read = b.operation(body, v, effect);
-                    groups[i].emplace(part(stream.access, k, map.partial ? 0 : stream.bytes * 8), stream.reverse ? transpose(j, {read})[0] : read);
+                    const auto name = map.joined && stream.access == map.joined->first
+                        ? map.joined->packed : stream.access;
+                    groups[i].emplace(part(name, k, map.partial ? 0 : stream.bytes * 8), stream.reverse ? transpose(j, {read})[0] : read);
                 }
             }
         }
@@ -4428,7 +4512,8 @@ struct Emit {
                 }
                 for (unsigned j = 0; j < pieces; ++j) {
                     const auto& scalar = map.get(r.source);
-                    auto x = values.at(part(scalar.operands[0], j, r.width));
+                    const auto source_id = r.kind == RecipeKind::Bits ? r.input : scalar.operands[0];
+                    auto x = values.at(part(source_id, j, r.width));
                     if (r.kind == RecipeKind::Bits) {
                         x = packed_op(body, result_type, r.lane_op, x, {}, r.shift);
                     } else if (r.kind == RecipeKind::Binary || r.kind == RecipeKind::Logic) {
