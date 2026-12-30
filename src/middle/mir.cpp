@@ -22068,9 +22068,19 @@ bool thread_boolean_phi_branch_once(ManagedFunction& function, const ManagedModu
                 }
                 routed[target.value].push_back(plan.predecessor);
             } else {
+                // A branch reads a plain `bool`, a phi can keep a qualified one.
+                auto passed = plan.condition;
+                if (const auto plain = *hir_module.builtin(BuiltinType::Bool);
+                    function.values[passed.value].type != plain) {
+                    auto view = make_cast(function, hir_module, plain, CastOperation::Reinterpret, passed);
+                    view.id = passed = {static_cast<std::uint32_t>(function.values.size())};
+                    view.location = predecessor.terminator.location;
+                    predecessor.values.push_back(passed);
+                    function.values.push_back(std::move(view));
+                }
                 predecessor.terminator.kind =
                     TerminatorKind::ConditionalBranch;
-                predecessor.terminator.value = plan.condition;
+                predecessor.terminator.value = passed;
                 predecessor.terminator.successors = {truth, falsity};
                 routed[truth.value].push_back(plan.predecessor);
                 routed[falsity.value].push_back(plan.predecessor);

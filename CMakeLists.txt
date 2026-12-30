@@ -14654,10 +14654,12 @@ if(BUILD_TESTING)
     endforeach()
     # Branches that value bounds decide on every path to them, or on the
     # path from one edge, folded and threaded.
-    foreach(thread_mode O0 O2 O3 Os Oz O2-no-thread-jumps O3-thread-jumps-limit)
+    foreach(thread_mode O0 O2 O3 Os Oz O2-no-thread-jumps O2-no-tree-copy-prop O3-thread-jumps-limit)
         string(REGEX MATCH "^O[0-9sz]" thread_level "${thread_mode}")
         if(thread_mode STREQUAL "O2-no-thread-jumps")
             set(thread_flags "-O2;-fno-thread-jumps")
+        elseif(thread_mode STREQUAL "O2-no-tree-copy-prop")
+            set(thread_flags "-O2;-fno-tree-copy-prop;-fno-tree-fre;-fno-tree-cfg-cleanup")
         elseif(thread_mode STREQUAL "O3-thread-jumps-limit")
             set(thread_flags "-O3;-fthread-jumps-limit=64")
         else()

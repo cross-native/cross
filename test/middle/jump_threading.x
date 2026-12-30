@@ -242,6 +242,24 @@ static u32 be32(in const u8 *p) {
     return 3u32;
 }
 
+// The flag keeps its qualified type where nothing propagates copies.
+[[noinline]] global bool flag_of(u32 a) { return a % 5 == 1; }
+[[noinline]] global void add(u32 *sum, u32 x) { *sum += x; }
+[[noinline]] global u32 flagged(u32 a, u32 n) {
+    const bool flag = flag_of(a);
+    u32 sum = 0;
+    for (u32 i = 0; i < 2; ++i) if (a == 2) add(&sum, 500);
+    if (flag) {
+        for (u32 i = 0; i < n; ++i) {
+            if (a > 20) break;
+            add(&sum, i);
+        }
+    }
+    if (flag) add(&sum, 100);
+    else add(&sum, 6);
+    return sum;
+}
+
 global u32 test_entry() {
     const u32 lives[8] = {0u32, 1u32, 5u32, 63u32, 64u32, 65u32, 100u32, 4294967295u32};
     const u32 seeds[5] = {0u32, 0x3f00u32, 0x12345678u32, 0xffffffffu32, 0x2a00u32};
@@ -399,6 +417,7 @@ global u32 test_entry() {
             if (actual[i] != expected[i]) return 38;
         }
     }
+    if (flagged(1, 4) != 106 || flagged(2, 4) != 1006 || flagged(21, 4) != 100) return 39;
     return 0u32;
 }
 
