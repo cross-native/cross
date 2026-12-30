@@ -1325,11 +1325,22 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                        word.uses.size() == b + 1 &&
                        word.operands.size() == b + 2 && std::holds_alternative<machine::ImmediateOperand>(word.operands.back());
             };
-            if (!plain(i)) continue;
+            // A scalar writeback can already have claimed the first
+            // word. Later offsets then refer to the advanced base.
+            std::int64_t advance = 0;
+            if (!plain(i)) {
+                if (!size || !straight_line(i) || i.may_be_unaligned ||
+                    i.uses.size() != b + 1 || i.operands.size() != b + 3 ||
+                    i.defs.size() != (load ? 2U : 1U) || i.defs.back() != i.uses[b] ||
+                    !std::holds_alternative<machine::ImmediateOperand>(i.operands[b + 1]) ||
+                    !std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) continue;
+                advance = static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(i.operands.back()).value);
+                if (!advance || i.uses[b].id == sp) continue;
+            }
             const auto base = i.uses[b];
             const auto data = [load](const Instruction& word) { return load ? word.defs[0] : word.uses[0]; };
-            const auto displacement = [](const Instruction& word) {
-                return static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(word.operands.back()).value);
+            const auto displacement = [b](const Instruction& word) {
+                return static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(word.operands[b + 1]).value);
             };
             if (base.id >= pc || data(i).id == base.id || data(i).id == sp || data(i).id >= pc) continue;
             auto offset = displacement(i);
@@ -1352,10 +1363,11 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 }
                 auto reg = data(j);
                 if (reg.id >= pc || reg.id == sp || (blocked & (1U << reg.id))) break;
-                const auto next = displacement(j);
+                if (advance && reg.id == base.id) break;
+                const auto next = displacement(j) + advance;
                 // T32 LDRD/STRD encode the two registers separately.
                 // A reversed pair cannot grow into an ordered list.
-                const bool pair_order = compact && regs.size() == 1 && (!load || reg.id != regs.front().id);
+                const bool pair_order = !advance && compact && regs.size() == 1 && (!load || reg.id != regs.front().id);
                 if (next == offset - 4 && (reg.id < regs.front().id || pair_order)) {
                     regs.insert(regs.begin(), reg);
                     offset = next;
@@ -1364,6 +1376,10 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 else break;
                 members.push_back(k);
                 const auto bytes = 4 * static_cast<int>(regs.size());
+                // LDM/STM update by exactly the size of the list. Only
+                // IA and DB cover these post- and pre-indexed accesses.
+                if (advance && !(advance == bytes && !offset) &&
+                    !(advance == -bytes && offset == -bytes)) continue;
                 const bool ordered = regs.front().id < regs.back().id;
                 const bool list = ordered && encoding.multiple(offset, bytes);
                 const bool pair = regs.size() == 2 && cpu.has_feature("v5te") &&
@@ -1381,7 +1397,9 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                         i.uses = regs;
                         i.uses.push_back(base);
                     }
+                    if (advance && load) i.defs.push_back(base);
                     last = k;
+                    if (advance) break;
                 }
                 if (!ordered || (load && reg.id == base.id)) break;
             }

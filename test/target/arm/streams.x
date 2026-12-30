@@ -75,6 +75,35 @@ global struct Pixel pixels[3] = {{1, 300}, {2, 500}, {4, 900}};
 global u8 source[6] = {1, 2, 4, 8, 16, 32};
 global u8 output[6] = {3, 7, 0, 0, 0, 0};
 
+// A word pair can move its base once. Reversed data registers
+// cannot be encoded in the same register list.
+[[noinline]] global void fill_pairs(u32 *dst, u32 a, u32 b, u32 n) {
+    do {
+        dst[0] = a;
+        dst[1] = b;
+        dst += 2;
+    } while (--n);
+}
+
+[[noinline]] global u32 pairs(const u32 *src, u32 n) {
+    u32 h = 0;
+    do {
+        h += src[0] - src[1];
+        src += 2;
+    } while (--n);
+    return h;
+}
+
+[[noinline]] global void reversed_pairs(u32 *dst, u32 a, u32 b, u32 n) {
+    do {
+        dst[0] = b;
+        dst[1] = a;
+        dst += 2;
+    } while (--n);
+}
+
+global u32 pair_data[6] = {};
+
 global i16 lanes[4] = {-2, 3, 400, -5};
 global u8 colors[6] = {255, 255, 255, 1, 2, 3};
 global u8 greys[3] = {7, 7, 7};
@@ -93,5 +122,9 @@ global i32 test_main() {
     if (decode(output, source, 2, 6) != output || output[4] != 23 || output[5] != 47) return 8;
     if (wrapped(source, 0xfffffffeu32, 2) != 32) return 9;
     if (backward(pixels, output, 3) != 1707 || output[2] != 4 || output[0] != 1) return 10;
-    return reuse(data) != 3;
+    if (reuse(data) != 3) return 11;
+    fill_pairs(pair_data, 5, 2, 3);
+    if (pairs(pair_data, 3) != 9 || pair_data[4] != 5 || pair_data[5] != 2) return 12;
+    reversed_pairs(pair_data, 7, 13, 2);
+    return pairs(pair_data, 3) != 15 || pair_data[0] != 13 || pair_data[3] != 7;
 }
