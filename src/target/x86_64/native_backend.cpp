@@ -22640,11 +22640,6 @@ private:
         const auto count = current_.virtual_registers.size();
         const auto& parameters = hir_.function(current_.source).parameters;
         const bool manual = manual_plans_.find(current_.source);
-        const bool leaf = std::ranges::none_of(current_.blocks, [](const auto& block) {
-            return std::ranges::any_of(block.instructions, [](const auto& op) {
-                return op.kind == machine::InstructionKind::Call;
-            });
-        });
         // A dead table selector can become the dispatch offset. Its
         // zero extension (or the original dword) may still be live.
         native::LiveSet overwritten;
@@ -22678,7 +22673,7 @@ private:
                     !instruction.uses.empty() &&
                     instruction.uses.front().kind == machine::RegisterKind::Virtual &&
                     dword_writes.contains(instruction.uses.front().id);
-                const bool leaf_dword = leaf && instruction.uses.size() == 1 &&
+                const bool dword = instruction.uses.size() == 1 &&
                     instruction.uses.front().mode.bits == 32;
                 const auto& branch = block.instructions.back();
                 const bool low_test = options_.optimize_for == OptimizationGoal::Speed &&
@@ -22688,11 +22683,11 @@ private:
                     branch.kind == machine::InstructionKind::ConditionalBranch &&
                     std::ranges::find(branch.uses, instruction.defs[0]) != branch.uses.end();
                 select_allocation_operands(instruction, options_.peephole2 &&
-                    (leaf_dword || local_write || low_test), overwritten);
+                    (dword || local_write || low_test), overwritten);
                 const bool narrow_load = options_.optimize_for == OptimizationGoal::Speed &&
                     (instruction.opcode == Opcode::PointerLoad || instruction.opcode == Opcode::IndexedLoad) &&
                     instruction.defs.size() == 1 && instruction.defs.front().mode.bits < 32;
-                if (options_.peephole2 && (narrow_load || (!leaf && writes_dword_value(instruction))) &&
+                if (options_.peephole2 && narrow_load &&
                     instruction.defs.front().kind == machine::RegisterKind::Virtual)
                     dword_writes.insert(instruction.defs.front().id);
                 const auto require_home = [&](machine::Register reg) {
@@ -31100,7 +31095,7 @@ private:
 
     void select_residual_scalars(machine::Function& function) {
         std::unordered_set<std::uint32_t> zero_extended_dwords;
-        const bool inspect_dwords = options_.peephole2 && !has_calls(function);
+        const bool inspect_dwords = options_.peephole2;
         for (const auto& block : function.blocks) {
             for (const auto& value : block.instructions) {
                 if (!inspect_dwords) continue;
