@@ -37609,6 +37609,200 @@ bool split_constant_address_indices(ManagedFunction& function,
     return changed;
 }
 
+// Moves the part of an index that a loop does not change into the base:
+// a[i + k] becomes (a + k)[i], and no pass forms the sum. A narrow signed sum
+// is exact without -fwrapv, and one at address width wraps as the address
+// does. Lineage: the parts of an address that GCC's and LLVM's loop invariant
+// motion take out.
+bool bias_loop_bases(ManagedFunction& function, const ManagedModule& managed, const hir::Module& module,
+                     const Subtarget& subtarget, const CompilerOptions& options, const LoopForest& forest,
+                     const DominatorTree& dominators) {
+    const auto word = *module.builtin(BuiltinType::Iptr);
+    std::optional<std::vector<std::uint64_t>> frequencies;
+    std::optional<BlockLiveness> liveness;
+    std::optional<RegisterBudget> budget;
+    std::optional<UseLists> uses;
+    std::vector<std::optional<BlockId>> definitions;
+    bool changed = false;
+    struct Sum {
+        ValueId id;
+        ValueId varying;
+        std::uint64_t executions{};
+        std::vector<ValueId> casts;
+        std::vector<ValueId> addresses;
+    };
+    for (std::size_t number = 0; number < forest.loops().size(); ++number) {
+        const auto& loop = forest.loops()[number];
+        if (!loop.preheader) continue;
+        for (bool again = true; again;) {
+            again = false;
+            if (!uses) {
+                uses.emplace(function);
+                definitions = value_definition_blocks(function);
+                liveness.reset();
+            }
+            const auto fixed = [&](ValueId id) {
+                const auto at = definitions[id.value];
+                return at && !loop.blocks.contains(at->value);
+            };
+            // Whether every reader of a value indexes an address with it.
+            const auto indexes = [&](auto&& self, ValueId id, Sum& sum) -> bool {
+                return std::ranges::all_of(uses->uses(id), [&](const ValueUse& use) {
+                    if (!use.user || use.kind != UseKind::Operand || !loop.blocks.contains(use.block.value)) return false;
+                    const auto& user = function.values[use.user->value];
+                    const auto bits = type_bits(module, function.values[id.value].type);
+                    if (user.kind == ValueKind::IndexedAddress || user.kind == ValueKind::IndexedLoad) {
+                        if (use.index != 1 || bits != module.address_bits || !fixed(user.operands[0])) return false;
+                        sum.addresses.push_back(user.id);
+                        return true;
+                    }
+                    if (user.kind == ValueKind::Cast) {
+                        if (bits == module.address_bits) return user.cast == CastOperation::Reinterpret &&
+                            type_bits(module, user.type) == bits && integer_type(module, user.type) && self(self, user.id, sum);
+                        if (user.cast != CastOperation::SignExtend || type_bits(module, user.type) != module.address_bits ||
+                            !signed_type(module, function.values[id.value].type)) return false;
+                        sum.casts.push_back(user.id);
+                        return self(self, user.id, sum);
+                    }
+                    return bits == module.address_bits && user.kind == ValueKind::Binary &&
+                        (user.binary == BinaryOperation::Add || (user.binary == BinaryOperation::Subtract && use.index == 0)) &&
+                        folded_integer_constant(function, module, user.operands[1 - use.index]) && self(self, user.id, sum);
+                });
+            };
+            std::map<std::pair<std::uint32_t, bool>, std::vector<Sum>> groups;
+            for (const auto block : loop.blocks) {
+                if (forest.innermost_loop(BlockId{block}) != number) continue;
+                for (const auto id : function.blocks[block].values) {
+                    const auto& value = function.values[id.value];
+                    if (value.kind != ValueKind::Binary || !integer_type(module, value.type) ||
+                        (value.binary != BinaryOperation::Add && value.binary != BinaryOperation::Subtract)) continue;
+                    const auto bits = type_bits(module, value.type);
+                    if (bits > module.address_bits || bits < 32 ||
+                        (bits < module.address_bits && (options.wrapv || !signed_type(module, value.type)))) continue;
+                    const unsigned side = fixed(value.operands[1]) ? 1 : 0;
+                    if (!fixed(value.operands[side]) || fixed(value.operands[1 - side]) ||
+                        (side == 0 && value.binary == BinaryOperation::Subtract) ||
+                        folded_integer_constant(function, module, value.operands[side])) continue;
+                    Sum sum;
+                    sum.id = id;
+                    sum.varying = value.operands[1 - side];
+                    if (!indexes(indexes, id, sum) || sum.addresses.empty()) continue;
+                    if (!frequencies) frequencies = block_frequencies(managed, function, module, branch_certain);
+                    sum.executions = (*frequencies)[block];
+                    groups[{value.operands[side].value, value.binary == BinaryOperation::Subtract}].push_back(std::move(sum));
+                }
+            }
+            for (auto& [term, sums] : groups) {
+                const ValueId fixed_term{term.first};
+                const bool narrow = type_bits(module, function.values[term.first].type) < module.address_bits;
+                std::unordered_set<std::uint32_t> members, addresses;
+                std::map<std::uint32_t, ValueId> bases;
+                std::uint64_t saved = 0;
+                unsigned setup = narrow + term.second;
+                for (const auto& sum : sums) {
+                    saved += sum.executions;
+                    members.insert(sum.id.value);
+                    for (const auto id : sum.addresses) {
+                        const auto base = function.values[id.value].operands[0];
+                        addresses.insert(id.value);
+                        if (!bases.emplace(base.value, ValueId{}).second) continue;
+                        const auto& pointer = module.type(function.values[base.value].type);
+                        setup += std::has_single_bit(storage_size(module, *pointer.pointee, subtarget.target())) ? 2 : 3;
+                    }
+                }
+                if (saved <= (*frequencies)[loop.preheader->value] * setup) continue;
+                // The new bases replace the old ones and the term where the
+                // rest of the loop does not read those.
+                if (!budget) budget.emplace(function, module, subtarget, options);
+                if (!liveness) liveness = block_liveness(function);
+                const auto freed = [&](ValueId id, const std::unordered_set<std::uint32_t>& readers) {
+                    const auto kind = function.values[id.value].kind;
+                    return kind != ValueKind::GlobalAddress && kind != ValueKind::SlotAddress &&
+                        std::ranges::all_of(uses->uses(id), [&](const ValueUse& use) {
+                            return !loop.blocks.contains(use.block.value) || (use.user && readers.contains(use.user->value));
+                        }) && std::ranges::none_of(loop.blocks, [&](std::uint32_t block) {
+                            return std::ranges::any_of(function.blocks[block].terminator.successors, [&](BlockId next) {
+                                return !loop.blocks.contains(next.value) && liveness->live_in[next.value].contains(id.value);
+                            });
+                        });
+                };
+                unsigned free = freed(fixed_term, members);
+                for (const auto& [base, biased] : bases) free += freed(ValueId{base}, addresses);
+                if (budget->modeled() && bases.size() > free) {
+                    const auto added = static_cast<unsigned>(bases.size()) - free;
+                    const auto [peak, across] = loop_pressure(function, *budget, *liveness, loop.blocks);
+                    const auto calls = loop_call_abis(function, module, subtarget.target(), loop.blocks);
+                    if (peak[0] + added > budget->capacity()[0] ||
+                        (!calls.empty() && across[0] + added > budget->capacity(calls)[0])) continue;
+                }
+                const auto emit = [&](ManagedValue value) {
+                    const auto& like = function.values[sums.front().id.value];
+                    value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                    value.location = like.location;
+                    value.inline_site = like.inline_site;
+                    function.blocks[loop.preheader->value].values.push_back(value.id);
+                    function.values.push_back(std::move(value));
+                    return function.values.back().id;
+                };
+                auto offset = fixed_term;
+                if (narrow) offset = emit(make_cast(function, module, word, CastOperation::SignExtend, offset));
+                if (term.second) {
+                    ManagedValue zero;
+                    zero.type = function.values[offset.value].type;
+                    make_integer_constant(zero, UInt128{});
+                    ManagedValue negative;
+                    negative.kind = ValueKind::Binary;
+                    negative.binary = BinaryOperation::Subtract;
+                    negative.type = zero.type;
+                    negative.operands = {emit(std::move(zero)), offset};
+                    offset = emit(std::move(negative));
+                }
+                const auto plain = [&](ValueId id) {
+                    while (function.values[id.value].kind == ValueKind::Cast &&
+                           function.values[id.value].cast == CastOperation::Reinterpret) id = function.values[id.value].operands[0];
+                    return id;
+                };
+                for (auto& [base, biased] : bases) {
+                    const auto type = function.values[base].type;
+                    // Integer arithmetic may have formed the address already.
+                    std::optional<ValueId> sum;
+                    if (storage_size(module, *module.type(type).pointee, subtarget.target()) == 1 && offset == fixed_term) {
+                        for (const auto& use : uses->uses(offset)) {
+                            if (!use.user || use.kind != UseKind::Operand) continue;
+                            const auto& other = function.values[use.user->value];
+                            const auto where = definitions[other.id.value];
+                            if (other.kind == ValueKind::Binary && other.binary == BinaryOperation::Add &&
+                                plain(other.operands[1 - use.index]) == plain(ValueId{base}) && where &&
+                                dominators.dominates(*where, *loop.preheader)) sum = other.id;
+                        }
+                    }
+                    if (sum) {
+                        biased = emit(make_cast(function, module, type, CastOperation::Reinterpret, *sum));
+                        continue;
+                    }
+                    ManagedValue address;
+                    address.kind = ValueKind::IndexedAddress;
+                    address.type = type;
+                    address.operands = {ValueId{base}, offset};
+                    biased = emit(std::move(address));
+                }
+                for (const auto id : addresses) {
+                    auto& base = function.values[id].operands[0];
+                    base = bases.at(base.value);
+                }
+                for (const auto& sum : sums) {
+                    if (narrow) for (const auto cast : sum.casts) function.values[cast.value].operands[0] = sum.varying;
+                    else replace_value_uses(function, sum.id, sum.varying);
+                }
+                uses.reset();
+                changed = again = true;
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
 // The bits that may be set in integer value ID, looking through masks,
 // constant shifts, and same-width or widening casts up to DEPTH levels.
 UInt128 possible_ones(const ManagedFunction& function, const hir::Module& hir_module,
@@ -43270,6 +43464,57 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return PassResult::changed_values();
             });
     }
+    // The first pass through a loop now has blocks of its own, whose values and
+    // loads the code around it may know, and a load that every pass makes can
+    // leave the loop.
+    const auto settle_loops = [&](ManagedFunction& function, const Subtarget& cpu) {
+        if (options.tree_fre) {
+            number(function);
+            (void)forward(function);
+            if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
+        }
+        if (options.move_loop_invariants) {
+            const DominatorTree dominators(function);
+            const LoopForest forest(function, dominators);
+            (void)move_loop_invariants(function, module, hir_module, cpu, options,
+                                       forest.canonical_loops(), group_effects);
+        }
+    };
+    // An exit that reads what the loop's test loaded knows it by its address.
+    if (options.tree_loop_rotate) {
+        pipeline.add(
+            PassId::LoopRotation,
+            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+                const auto& cpu = function.processor(subtarget);
+                // Every accepted copy serves a surviving exit read. Rebuild
+                // loop information after each change, within the original
+                // block budget just as for guarded rotation.
+                bool changed = false;
+                for (auto left = function.blocks.size(); left > 0; --left) {
+                    if (!copy_loaded_loop_test(function, module, hir_module, cpu, options,
+                                               byte_pointers, group_effects)) break;
+                    changed = true;
+                }
+                if (!changed) return PassResult::unchanged();
+                simplify_rotated_loop(function, hir_module, cpu, options, size_goal);
+                settle_loops(function, cpu);
+                return PassResult::changed_cfg();
+            });
+    }
+    // After the address recurrences, which take the sums they can step.
+    if (options.ivopts && !size_goal) {
+        pipeline.add(
+            PassId::AddressInductionStrengthReduction,
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
+                const auto& cpu = function.processor(subtarget);
+                if (!bias_loop_bases(function, module, hir_module, cpu, options, analyses.loops(), analyses.dominators()))
+                    return PassResult::unchanged();
+                if (options.tree_fre)
+                    eliminate_fully_redundant_expressions(function, hir_module, cpu, options, byte_pointers);
+                if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
+                return PassResult::changed_values();
+            });
+    }
     // After the address recurrences and splitting, which see the scaled
     // addresses that remain, outside loops or on indices they do not take.
     if (options.tree_slsr) {
@@ -43321,14 +43566,6 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 const auto& cpu = function.processor(subtarget);
                 bool changed = false, sunk = false;
                 if (options.tree_loop_rotate) {
-                    // Every accepted copy serves a surviving exit read. Rebuild
-                    // loop information after each change, within the original
-                    // block budget just as for guarded rotation.
-                    for (auto left = function.blocks.size(); left > 0; --left) {
-                        if (!copy_loaded_loop_test(function, module, hir_module, cpu, options,
-                                                   byte_pointers, group_effects)) break;
-                        changed = true;
-                    }
                     const auto price = [&](const NaturalLoop& loop, std::span<const ValueId> guard,
                                            unsigned live_outs, unsigned carried_copies) {
                         return profitable_loop_rotation(function, module, hir_module, cpu, options,
@@ -43353,20 +43590,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                     }
                 }
                 if (!changed) return sunk ? PassResult::changed_values() : PassResult::unchanged();
-                // The first pass through a loop now has blocks of its own, whose
-                // values and loads the code around it may know, and a load that
-                // every pass makes can leave the loop.
-                if (options.tree_fre) {
-                    number(function);
-                    (void)forward(function);
-                    if (options.tree_copy_prop) propagate_trivial_copies(function, hir_module);
-                }
-                if (options.move_loop_invariants) {
-                    const DominatorTree dominators(function);
-                    const LoopForest forest(function, dominators);
-                    (void)move_loop_invariants(function, module, hir_module, cpu, options,
-                                               forest.canonical_loops(), group_effects);
-                }
+                settle_loops(function, cpu);
                 return PassResult::changed_cfg();
             });
     }
