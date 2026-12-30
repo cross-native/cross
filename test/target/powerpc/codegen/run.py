@@ -202,10 +202,15 @@ for source in sorted(root.glob("*.x")):
         text = source.read_text().replace("$::_nop();", "$::_nop();\n" * 8200)
         source = work / source.name
         source.write_text(text)
-    for level in ("O0", "Og", "O1", "O2", "O3", "Os", "Oz"):
-        program = work / f"{source.stem}-{level}"
+    runs = [(level, ()) for level in ("O0", "Og", "O1", "O2", "O3", "Os", "Oz")]
+    if source.name == "frames.x":
+        # Any free register can form the address of a far slot.
+        runs += [(level, range(first, 13)) for level in ("O0", "O2", "Os") for first in (11, 5)]
+    for level, fixed in runs:
+        program = work / f"{source.stem}-{level}{len(fixed) or ''}"
         unit = program.with_suffix(".o")
-        run(cc, *target, f"-mabi={abi}", f"-{level}", "-fcheck-machine-writes", "-g", "-c", source, "-o", unit)
+        run(cc, *target, f"-mabi={abi}", f"-{level}", "-fcheck-machine-writes", "-g",
+            *(f"-ffixed-r{n}" for n in fixed), "-c", source, "-o", unit)
         run(ld, work / "start.o", unit, "-o", program)
         if qemu:
             status = subprocess.run([qemu, "-cpu", "750", program], timeout=15).returncode

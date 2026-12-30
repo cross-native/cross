@@ -52,7 +52,7 @@ bool plan_frame_registers(machine::Function& function, native::RegisterFile& fil
             return false;
         }
         if (base != frame_pointer) function.frame.cfa_anchor_register = machine::PhysicalRegisterId{base};
-        file.reserved.insert(base);
+        for (auto* set : {&file.reserved, &body, &boundary}) set->insert(base);
     }
     if (body.contains(0) || body.contains(11) || body.contains(12)) {
         const auto phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
@@ -60,14 +60,15 @@ bool plan_frame_registers(machine::Function& function, native::RegisterFile& fil
         live.blocks[live.index(function.entry)].in.each([&](auto id) { boundary.insert(id); });
     }
     auto& temps = function.expansion_registers.emplace();
-    temps[0].value = !body.contains(12) ? 12 : !body.contains(11) ? 11 : unavailable;
-    temps[1].value = unavailable;
-    for (unsigned reg : {0U, 11U, 12U}) {
-        if (reg != temps[0].value && !boundary.contains(reg)) {
-            temps[1].value = reg;
-            break;
-        }
-    }
+    // The volatile registers first. r0 reads as zero in an address.
+    const auto pick = [](const native::DenseSet& busy) {
+        for (unsigned n = 0; n < 28; ++n)
+            if (const unsigned reg = n < 10 ? 12 - n : 41 - n; !busy.contains(reg)) return reg;
+        return unavailable;
+    };
+    temps[0].value = pick(body);
+    boundary.insert(temps[0].value);
+    temps[1].value = boundary.contains(0) ? pick(boundary) : 0;
     return true;
 }
 
