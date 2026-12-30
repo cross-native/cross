@@ -152,10 +152,20 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             text = (work / "plain.s").read_text()
             assert "\ttst " in body_of("on_nonzero")
             check(target, cpu, source / "division.x", level)
-            body = (work / "plain.s").read_text().split("check_pair:")[1].split(".size")[0]
-            assert ("\tclz " in body) == (target != "arm")
+            text = (work / "plain.s").read_text()
+            # At size the unsigned operations can share private routines.
+            assert ("\tclz " in body_of("check_signed")) == (target != "arm")
+            inverse = level == "-O2" and target != "arm"
+            assert ("\tumull " in body_of("check_pair")) == inverse
+            assert ("\tumull " in body_of("divide_each")) == inverse
+            if inverse:
+                assert body_of("word_pair").count("\tclz ") == 2
+                assert "\tclz " not in inner_loops(body_of("divide_each"))[-1]
             check(target, cpu, source / "division.x", level, ("-fno-wide-digit-division",))
-            assert "\tclz " not in (work / "plain.s").read_text()
+            text = (work / "plain.s").read_text()
+            for name in ("check_signed", "check_pair", "reduce_words"):
+                assert "\tclz " not in body_of(name)
+            assert "\tumull " not in body_of("divide_each")
             check(target, cpu, source / "products.x", level)
             text = (work / "plain.s").read_text()
             assert "\tumull " in text and "\tsmull " in text

@@ -12,6 +12,8 @@ inline bool shared_operation(const hir::Function& f) {
     return !f.definition && f.ownership == hir::BodyOwnership::ManagedMir;
 }
 
+bool use_word_reciprocal(const Subtarget& cpu, const CompilerOptions& options);
+
 void chain_effects(ManagedFunction& function);
 
 void share_operations(ManagedModule& module, hir::Module& hir_module,

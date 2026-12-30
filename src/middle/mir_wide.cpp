@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_transform.hpp"
+#include "middle/mir_share.hpp"
 
 #include "common/diagnostic.hpp"
 #include "common/options.hpp"
@@ -9,8 +10,10 @@
 #include "target/target.hpp"
 
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -262,6 +265,83 @@ public:
           bool_(*module.builtin(BuiltinType::Bool)),
           u32_(*module.builtin(BuiltinType::U32)),
           index_(*module.builtin(BuiltinType::Uptr)) {}
+
+    // A word divide outside a loop is cheaper than preparing the inverse.
+    // Put only pure arithmetic in the preheader, even for a zero-trip loop.
+    bool invariant_divisions() {
+        using Op = BinaryOperation;
+        if (!options_.move_loop_invariants || !use_reciprocal()) return false;
+        const auto eligible = [&](const ManagedValue& v) {
+            return v.kind == ValueKind::Binary && v.binary >= Op::SignedDivide &&
+                v.binary <= Op::UnsignedRemainder && integer_bits(v.type) == 32 &&
+                !constant_of(v.operands[1]);
+        };
+        if (!std::ranges::any_of(function_.values, eligible)) return false;
+        const DominatorTree dom(function_);
+        const LoopForest loops(function_, dom);
+        if (loops.loops().empty()) return false;
+        const UseLists uses(function_);
+        struct Inverse { ValueId divisor, sign, shift, inverse; };
+        std::map<std::tuple<std::uint32_t, std::uint32_t, bool>, Inverse> prepared;
+        const auto apply_sign = [&](ValueId word, ValueId mask) {
+            return binary(Op::Subtract, half_, binary(Op::BitXor, half_, word, mask), mask);
+        };
+        for (auto& block : function_.blocks) {
+            const auto loop = loops.innermost_loop(block.id);
+            if (!loop) continue;
+            const auto before = loops.loops()[*loop].preheader;
+            if (!before) continue;
+            current_.clear();
+            for (const auto id : block.values) {
+                const auto& v = function_.values[id.value];
+                if (!eligible(v)) {
+                    current_.push_back(id);
+                    continue;
+                }
+                const auto a = v.operands[0], b = v.operands[1];
+                const auto den = uses.definition_block(b);
+                const auto num = uses.definition_block(a);
+                if (!den || !dom.dominates(*den, *before) || !num || dom.dominates(*num, *before)) {
+                    current_.push_back(id);
+                    continue;
+                }
+                const auto type = v.type;
+                location_ = v.location;
+                inline_site_ = v.inline_site;
+                const bool sign = v.binary == Op::SignedDivide || v.binary == Op::SignedRemainder;
+                const bool rem = v.binary == Op::SignedRemainder || v.binary == Op::UnsignedRemainder;
+                auto [it, fresh] = prepared.try_emplace(std::tuple{before->value, b.value, sign});
+                if (fresh) {
+                    auto& prefix = function_.blocks[before->value].values;
+                    current_.swap(prefix);
+                    const auto word = cast(CastOperation::Reinterpret, half_, b);
+                    const auto mask = sign ? shifted(Op::ShiftRightArithmetic, word, 31) : zero();
+                    const auto d = sign ? apply_sign(word, mask) : word;
+                    // clz(d | 1) stays below 32 even if d == 0.
+                    const auto s = half_clz(binary(Op::BitOr, half_, d, constant(half_, UInt128{1})));
+                    it->second = {d, mask, s, reciprocal(binary(Op::ShiftLeft, half_, d, s), false)};
+                    current_.swap(prefix);
+                }
+                const auto [d, mask, s, inverse] = it->second;
+                auto word = cast(CastOperation::Reinterpret, half_, a);
+                ValueId result_mask;
+                if (sign) {
+                    const auto negative = shifted(Op::ShiftRightArithmetic, word, 31);
+                    word = apply_sign(word, negative);
+                    result_mask = rem ? negative : binary(Op::BitXor, half_, mask, negative);
+                }
+                const auto qr = reciprocal_quotient(word, d, s, inverse);
+                auto result = rem ? qr.high : qr.low;
+                if (sign) result = apply_sign(result, result_mask);
+                replacements_.add(id, cast(CastOperation::Reinterpret, type, result));
+            }
+            current_.swap(block.values);
+        }
+        if (prepared.empty()) return false;
+        replacements_.apply(function_);
+        compact_managed_values(function_);
+        return true;
+    }
 
     bool run() {
         if (!uses_wide_values()) return false;
@@ -1286,7 +1366,8 @@ private:
             return {binary(value.binary, half_, a.low, b.low), zero()};
         }
         const bool variable_divisor = !constant_of(b.low) || !constant_of(b.high);
-        const bool digits = variable_divisor && digit_division_profitable();
+        const bool inverse = use_reciprocal();
+        const bool digits = inverse || (variable_divisor && digit_division_profitable());
         // Pair targets can keep the compact restoring loop at size goals
         // and still use a native divide for two word-sized magnitudes.
         const bool narrow = options_.optimize_for == OptimizationGoal::Size &&
@@ -1304,27 +1385,42 @@ private:
                     (result.divisor == value.operands[1] || (literal && is_constant(result.divisor, *literal))))
                     return remainder ? result.rest : result.quotient;
         }
-        std::optional<ValueId> dividend_negative;
-        std::optional<ValueId> divisor_negative;
+        // Word signs cost one arithmetic shift. Keep them as masks
+        // through the digit calculation, including the quotient sign.
+        const auto sign = [&](Pair x) {
+            return inverse ? shifted(BinaryOperation::ShiftRightArithmetic, x.high, half_bits_ - 1)
+                           : negative(x);
+        };
+        const auto apply = [&](Pair x, ValueId sign_bit) {
+            if (!inverse) return choose(sign_bit, negated(x), x);
+            const Pair mask{sign_bit, sign_bit};
+            return difference(bitwise(BinaryOperation::BitXor, x, mask), mask);
+        };
+        ValueId dividend_sign{}, divisor_sign{};
         if (is_signed) {
-            dividend_negative = negative(a);
-            divisor_negative = negative(b);
-            a = choose(*dividend_negative, negated(a), a);
-            b = choose(*divisor_negative, negated(b), b);
+            dividend_sign = sign(a);
+            divisor_sign = sign(b);
+            a = apply(a, dividend_sign);
+            const bool word = inverse && sign_extended(b);
+            b = apply(b, divisor_sign);
+            if (word) b.high = zero();
         }
         auto [quotient, rest] = digits
-            ? divide_digits(a, b) : divide_loop(a, b, narrow);
+            ? divide_digits(a, b, inverse) : divide_loop(a, b, narrow);
         if (is_signed) {
-            const auto quotient_negative =
-                binary(BinaryOperation::BitXor, bool_, *dividend_negative,
-                       *divisor_negative);
-            quotient = choose(quotient_negative, negated(quotient), quotient);
-            rest = choose(*dividend_negative, negated(rest), rest);
+            const auto both = binary(BinaryOperation::BitXor, inverse ? half_ : bool_,
+                                     dividend_sign, divisor_sign);
+            quotient = apply(quotient, both);
+            rest = apply(rest, dividend_sign);
         }
         if (share)
             divisions_.push_back({value.operands[0], value.operands[1], is_signed,
                                   quotient, rest});
         return remainder ? rest : quotient;
+    }
+
+    bool use_reciprocal() const {
+        return half_bits_ == 32 && use_word_reciprocal(subtarget_, options_);
     }
 
     bool digit_division_profitable() const {
@@ -1416,6 +1512,73 @@ private:
         return binary(BinaryOperation::ShiftRightLogical, half_, first, rest);
     }
 
+    // B = 2^32, B/2 <= d < B. Return floor((B^2 - 1) / d) - B.
+    // The line (24 - 16 d/B) / 17 approximates B/(2d) with relative
+    // error <= 1/17. Each Newton step squares that error and rounds
+    // down by less than four units. After three, 0 < B^2/(2d) - x < 5.
+    ValueId reciprocal(ValueId d, bool exact = true) {
+        using Op = BinaryOperation;
+        auto x = binary(Op::Subtract, half_, constant(half_, UInt128{0x69696969}),
+                        multiply_high(d, constant(half_, UInt128{0xf0f0f0f0})));
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto factor = unary(UnaryOperation::BitNot, half_, multiply_high(x, d));
+            x = shifted(Op::ShiftLeft, multiply_high(x, factor), 1);
+        }
+        // E = B^2/2 - xd. The remaining increment to 2x is 2E/d.
+        // Using 4Ex/B^2 misses by < 100/B. Round E up by 112..127
+        // before scaling, so the estimate is high by less than one.
+        const auto low = unary(UnaryOperation::BitNot, half_, binary(Op::Multiply, half_, x, d));
+        const auto high = unary(UnaryOperation::BitNot, half_, multiply_high(x, d));
+        const auto residual = binary(Op::BitOr, half_, shifted(Op::ShiftLeft, high, 28),
+                                     shifted(Op::ShiftRightLogical, low, 4));
+        const auto rounded = binary(Op::Add, half_, residual, constant(half_, UInt128{8}));
+        const auto extra = shifted(Op::ShiftRightLogical, multiply_high(x, rounded), 26);
+        const auto v = binary(Op::Add, half_, shifted(Op::ShiftLeft, x, 1), extra);
+        // For a word dividend, subtract one unconditionally. An
+        // underestimate below two units still changes its quotient
+        // by less than one before flooring (a < B and s <= 31).
+        if (!exact) return binary(Op::Subtract, half_, v, constant(half_, UInt128{1}));
+        // v == 0 encodes 2B, possible only at the lower endpoint.
+        const auto wrap = compare(Op::Equal, v, zero());
+        const auto over = compare(Op::UnsignedGreaterEqual, multiply_high(v, d),
+                                  unary(UnaryOperation::Negate, half_, d));
+        return binary(Op::Subtract, half_, v, flag(binary(Op::BitOr, bool_, wrap, over)));
+    }
+
+    Pair reciprocal_quotient(ValueId a, ValueId b, ValueId s, ValueId v) {
+        using Op = BinaryOperation;
+        // floor(a * (B + v) / 2^(64-s)) is at most one short.
+        const auto p = multiply_high(a, v);
+        const auto avg = binary(Op::Add, half_, p,
+            shifted(Op::ShiftRightLogical, binary(Op::Subtract, half_, a, p), 1));
+        const auto right = binary(Op::BitXor, half_, s, constant(half_, UInt128{31}));
+        const auto q = binary(Op::ShiftRightLogical, half_, avg, right);
+        const auto r = binary(Op::Subtract, half_, a, binary(Op::Multiply, half_, q, b));
+        const auto up = compare(Op::UnsignedGreaterEqual, r, b);
+        const auto hi = select(up, binary(Op::Add, half_, q, constant(half_, UInt128{1})), q);
+        const auto rem = select(up, binary(Op::Subtract, half_, r, b), r);
+        return {hi, rem};
+    }
+
+    // Divide (h,l) by normalized d with h < d. Keep the low word of
+    // h*v + l to distinguish a negative trial remainder from a large
+    // positive one. Either correction may wrap in word arithmetic.
+    Pair reciprocal_digit(Pair n, ValueId d, ValueId v) {
+        using Op = BinaryOperation;
+        const auto lo = binary(Op::Multiply, half_, n.high, v);
+        const auto hi = multiply_high(n.high, v);
+        const auto product = sum({lo, hi}, {n.low, n.high});
+        auto q = binary(Op::Add, half_, product.high, constant(half_, UInt128{1}));
+        auto r = binary(Op::Subtract, half_, n.low, binary(Op::Multiply, half_, d, q));
+        const auto down = compare(Op::UnsignedGreater, r, product.low);
+        q = select(down, product.high, q);
+        r = select(down, binary(Op::Add, half_, r, d), r);
+        const auto up = compare(Op::UnsignedGreaterEqual, r, d);
+        q = select(up, binary(Op::Add, half_, q, constant(half_, UInt128{1})), q);
+        r = select(up, binary(Op::Subtract, half_, r, d), r);
+        return {q, r};
+    }
+
     // Divide two words by a normalized word, with high < divisor. Base
     // 2^(word_bits/2) keeps each digit estimate within a hardware divide.
     // Knuth's estimate is at most two too large (Hacker's Delight, divlu).
@@ -1472,20 +1635,81 @@ private:
         return after;
     }
 
-    std::pair<Pair, Pair> divide_digits(Pair a, Pair b) {
-        const auto after = continuation();
-        std::vector<std::pair<BlockId, std::pair<Pair, Pair>>> results;
-        const auto finish = [&](Pair q, Pair r) {
-            results.push_back({block_, {q, r}});
-            division_branch(std::nullopt, {after});
-        };
-        const auto small = division_block();
+    // For a two-word divisor, dividing by its leading normalized word
+    // overestimates the quotient by at most one. Test the low product
+    // against the two remaining words and add the divisor back on borrow.
+    std::pair<Pair, Pair> correct_digit(Pair a, ValueId d, ValueId d_low, ValueId count, Pair trial) {
+        const Pair tail{binary(BinaryOperation::ShiftLeft, half_, a.low, count), trial.high};
+        const Pair product{binary(BinaryOperation::Multiply, half_, trial.low, d_low),
+                           multiply_high(trial.low, d_low, true)};
+        const auto correction = compared(BinaryOperation::UnsignedGreater, product, tail);
+        const auto quotient = binary(BinaryOperation::Subtract, half_, trial.low, flag(correction));
+        const auto uncorrected = difference(tail, product);
+        const auto add_back = choose(correction, Pair{d_low, d}, Pair{zero(), zero()});
+        const auto rest = sum(uncorrected, add_back);
+        const Pair estimated_quotient{quotient, zero()};
+        const auto estimated_remainder = shift_variable(BinaryOperation::ShiftRightLogical, rest, count);
+        return {estimated_quotient, estimated_remainder};
+    }
+
+    // Both divisor widths use one reciprocal and a common quotient digit.
+    // A one-word divisor can require an additional, upper quotient word.
+    void reciprocal_digits(Pair a, Pair b, const auto& finish) {
+        using Op = BinaryOperation;
+        // a >= b on entry. If the high half of b exceeds that of
+        // a/2, the quotient is one and no inverse is needed.
+        const auto one = division_block();
+        const auto more = division_block();
+        division_branch(compare(Op::UnsignedGreater, b.high,
+                                shifted(Op::ShiftRightLogical, a.high, 1)), {one, more});
+        division_enter(one);
+        finish({constant(half_, UInt128{1}), zero()}, difference(a, b));
+        division_enter(more);
+        const auto empty = division_block();
         const auto nonzero = division_block();
-        division_branch(compared(BinaryOperation::UnsignedLess, a, b), {small, nonzero});
-        division_enter(small);
-        finish({zero(), zero()}, a);
+        const auto bits = binary(Op::BitOr, half_, b.low, b.high);
+        division_branch(compare(Op::Equal, bits, zero()), {empty, nonzero});
+        division_enter(empty);
+        finish(constant_pair(mask_to(bit_not(UInt128{}), 2 * half_bits_)), a);
 
         division_enter(nonzero);
+        const auto narrow = compare(Op::Equal, b.high, zero());
+        const auto s = half_clz(select(narrow, b.low, b.high));
+        const auto bottom = binary(Op::ShiftLeft, half_, b.low, s);
+        const auto head = binary(Op::ShiftLeft, half_, b.high, s);
+        const auto d = select(narrow, bottom, binary(Op::BitOr, half_, head, shift_carry(b.low, s)));
+        const auto v = reciprocal(d);
+        const auto start = block_;
+        const auto upper = division_block();
+        const auto lower = division_block();
+        const auto z = zero();
+        const auto large = compare(Op::UnsignedGreaterEqual, a.high, b.low);
+        division_branch(binary(Op::BitAnd, bool_, narrow, large), {upper, lower});
+        division_enter(upper);
+        const auto [hi, rem] = reciprocal_quotient(a.high, b.low, s, v);
+        division_branch(std::nullopt, {lower});
+        division_enter(lower);
+        const auto top = division_phi({{start, z}, {upper, hi}});
+        const auto rest = division_phi({{start, a.high}, {upper, rem}});
+        // Normalize the dividend to three words, then take the two
+        // starting at the same position as the leading divisor word.
+        const auto low = binary(Op::ShiftLeft, half_, a.low, s);
+        const auto mid = binary(Op::BitOr, half_, binary(Op::ShiftLeft, half_, rest, s),
+                                shift_carry(a.low, s));
+        const auto high = shift_carry(a.high, s);
+        const auto digit = reciprocal_digit(choose(narrow, {low, mid}, {mid, high}), d, v);
+        const auto single = division_block();
+        const auto wide = division_block();
+        division_branch(narrow, {single, wide});
+        division_enter(single);
+        finish({digit.low, top}, {binary(Op::ShiftRightLogical, half_, digit.high, s), zero()});
+
+        division_enter(wide);
+        const auto [quotient, remainder] = correct_digit(a, d, bottom, s, digit);
+        finish(quotient, remainder);
+    }
+
+    void hardware_digits(Pair a, Pair b, const auto& finish) {
         const auto narrow = division_block();
         const auto wide = division_block();
         division_branch(compare(BinaryOperation::Equal, b.high, zero()), {narrow, wide});
@@ -1550,17 +1774,26 @@ private:
         const Pair numerator{binary(BinaryOperation::BitOr, half_, numerator_upper, numerator_carry),
                              shift_carry(a.high, count)};
         const auto trial = divide_normalized(numerator, d);
-        const Pair tail{binary(BinaryOperation::ShiftLeft, half_, a.low, count), trial.high};
-        const Pair product{binary(BinaryOperation::Multiply, half_, trial.low, d_low),
-                           multiply_high(trial.low, d_low, true)};
-        const auto correction = compared(BinaryOperation::UnsignedGreater, product, tail);
-        const auto quotient = binary(BinaryOperation::Subtract, half_, trial.low, flag(correction));
-        const auto uncorrected = difference(tail, product);
-        const auto add_back = choose(correction, Pair{d_low, d}, Pair{zero(), zero()});
-        const auto rest = sum(uncorrected, add_back);
-        const Pair estimated_quotient{quotient, zero()};
-        const auto estimated_remainder = shift_variable(BinaryOperation::ShiftRightLogical, rest, count);
-        finish(estimated_quotient, estimated_remainder);
+        const auto [quotient, remainder] = correct_digit(a, d, d_low, count, trial);
+        finish(quotient, remainder);
+    }
+
+    std::pair<Pair, Pair> divide_digits(Pair a, Pair b, bool inverse) {
+        const auto after = continuation();
+        std::vector<std::pair<BlockId, std::pair<Pair, Pair>>> results;
+        const auto finish = [&](Pair q, Pair r) {
+            results.push_back({block_, {q, r}});
+            division_branch(std::nullopt, {after});
+        };
+        const auto small = division_block();
+        const auto nonzero = division_block();
+        division_branch(compared(BinaryOperation::UnsignedLess, a, b), {small, nonzero});
+        division_enter(small);
+        finish({zero(), zero()}, a);
+
+        division_enter(nonzero);
+        if (inverse) reciprocal_digits(a, b, finish);
+        else hardware_digits(a, b, finish);
 
         division_enter(after);
         const auto result_phi = [&](bool remainder, bool high) {
@@ -2575,6 +2808,17 @@ void expand_wide_vector_lanes(ManagedFunction& function, hir::Module& module,
     WideVectorExpansion(function, module, byte_order).run();
 }
 
+bool use_word_reciprocal(const Subtarget& cpu, const CompilerOptions& options) {
+    if (cpu.selected_integer_bits() != 32 ||
+        !options.wide_digit_division || options.optimize_for != OptimizationGoal::Speed)
+        return false;
+    IntegerOperationCostQuery word{32, false};
+    word.native_only = true;
+    return !cpu.integer_operation_cost(CostedIntegerOperation::Divide, word) &&
+        cpu.integer_operation_instructions(CostedIntegerOperation::MultiplyHigh, word) == 1 &&
+        cpu.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32);
+}
+
 bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                           const Subtarget& subtarget, Diagnostics& diagnostics,
                           const CompilerOptions& options, bool software_float, bool split_floating) {
@@ -2583,6 +2827,9 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
         changed = WideIntegerExpansion(function, hir_module, subtarget, diagnostics, 64, options)
                       .expand_native_casts();
     const auto selected = software_float ? std::min(64U, subtarget.selected_integer_bits()) : subtarget.selected_integer_bits();
+    if (selected == 32)
+        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, 32, options)
+                       .invariant_divisions();
     for (unsigned half = 64; half >= selected; half /= 2)
         changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options, split_floating).run();
     return changed;

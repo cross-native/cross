@@ -1160,7 +1160,9 @@ private:
     struct Division {
         mir::ValueId left, right;
         bool sign;
-        Register a, b, quotient;
+        // Hardware division needs the operands for MLS. The software
+        // loop produces both results, and needs only the sign masks.
+        Register a, b, quotient, remainder;
     };
     std::vector<Division> divisions;
     std::optional<machine::BlockId> division_block;
@@ -1168,32 +1170,41 @@ private:
     void divide(Register to, const V& item) {
         const bool sign = item.binary == B::SignedDivide || item.binary == B::SignedRemainder;
         const bool rem = item.binary == B::SignedRemainder || item.binary == B::UnsignedRemainder;
-        if (encoding.idiv) {
-            if (block_->id != division_block) {
-                divisions.clear();
-                division_block = block_->id;
+        if (block_->id != division_block) {
+            divisions.clear();
+            division_block = block_->id;
+        }
+        const auto left = item.operands[0], right = item.operands[1];
+        const auto match = std::ranges::find_if(divisions, [&](const Division& d) {
+            return d.left == left && d.right == right && d.sign == sign;
+        });
+        if (match != divisions.end()) {
+            if (encoding.idiv) {
+                if (rem) define(Op::Mls, to, {match->quotient, match->b, match->a});
+                else copy(to, match->quotient);
+            } else {
+                auto result = rem ? match->remainder : match->quotient;
+                if (sign) {
+                    const auto mask = rem ? match->a : compute(Op::Eor, 32, {match->a, match->b});
+                    result = magnitude(result, mask);
+                }
+                copy(to, result);
             }
-            const auto left = item.operands[0], right = item.operands[1];
-            const auto match = std::ranges::find_if(divisions, [&](const Division& d) {
-                return d.left == left && d.right == right && d.sign == sign;
-            });
-            if (match == divisions.end()) {
-                const auto x = promoted(left, sign);
-                const auto y = promoted(right, sign);
-                const auto q = rem ? new_register(32) : to;
-                define(sign ? Op::Sdiv : Op::Udiv, q, {x, y});
-                divisions.push_back({left, right, sign, x, y, q});
-                if (rem) define(Op::Mls, to, {q, y, x});
-            } else if (rem) define(Op::Mls, to, {match->quotient, match->b, match->a});
-            else copy(to, match->quotient);
             return;
         }
-        auto a = promoted(item.operands[0], sign);
-        auto b = promoted(item.operands[1], sign);
-        Register mask;
+        auto a = promoted(left, sign);
+        auto b = promoted(right, sign);
+        if (encoding.idiv) {
+            const auto q = rem ? new_register(32) : to;
+            define(sign ? Op::Sdiv : Op::Udiv, q, {a, b});
+            divisions.push_back({left, right, sign, a, b, q, {}});
+            if (rem) define(Op::Mls, to, {q, b, a});
+            return;
+        }
+        Register x{}, y{}, mask{};
         if (sign) {
-            const auto x = compute(Op::Asr, 32, {a}, {31});
-            const auto y = compute(Op::Asr, 32, {b}, {31});
+            x = compute(Op::Asr, 32, {a}, {31});
+            y = compute(Op::Asr, 32, {b}, {31});
             a = magnitude(a, x);
             b = magnitude(b, y);
             mask = rem ? x : compute(Op::Eor, 32, {x, y});
@@ -1205,6 +1216,7 @@ private:
         div.defs.push_back(r);
         div.defs.push_back(count);
         div.clobbers.push_back(hard(apsr));
+        divisions.push_back({left, right, sign, x, y, q, r});
         const auto result = rem ? r : q;
         copy(to, sign ? magnitude(result, mask) : result);
     }

@@ -251,7 +251,8 @@ struct Divmod {
 hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
                              const GroupSections* group, const Subtarget* processor, bool remainder_slot,
-                             std::optional<hir::TypeId> pack = {}) {
+                             std::optional<hir::TypeId> pack = {}, bool word_divisor = false,
+                             std::optional<hir::FunctionId> quotient = {}) {
     const auto& caller = module.functions[site.function];
     const auto& owner = hir.function(caller.source);
     const auto& original = caller.values[site.value.value];
@@ -325,12 +326,31 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         operation.inline_site.reset();
         operation.operands = body.parameters;
         if (remainder_slot) operation.operands.pop_back();
+        if (quotient) {
+            operation = {};
+            operation.kind = ValueKind::Call;
+            operation.callee = *quotient;
+            operation.type = original.type;
+            operation.operands = body.parameters;
+            for (const auto arg : body.parameters)
+                operation.call_arguments.push_back({arg, {}, body.values[arg.value].type, false});
+        } else if (word_divisor) {
+            const auto narrow = builder.append(make_cast(body, hir, *hir.builtin(BuiltinType::I32),
+                                                        CastOperation::Truncate, body.parameters[1]));
+            operation.operands[1] = builder.append(make_cast(body, hir, original.type,
+                                                            CastOperation::SignExtend, narrow));
+        }
+        const auto divisor = site.other ? operation.operands[1] : ValueId{};
         const bool sign = original.binary == Binary::SignedDivide || original.binary == Binary::SignedRemainder;
         if (site.other) operation.binary = sign ? Binary::SignedDivide : Binary::UnsignedDivide;
         auto result = builder.append(std::move(operation));
+        if (quotient) {
+            const auto product = builder.binary(Binary::Multiply, result, body.parameters[1]);
+            result = builder.binary(Binary::Subtract, body.parameters[0], product);
+        }
         if (site.other) {
             const auto rem = sign ? Binary::SignedRemainder : Binary::UnsignedRemainder;
-            const auto rest = builder.binary(rem, body.parameters[0], body.parameters[1]);
+            const auto rest = builder.binary(rem, body.parameters[0], divisor);
             if (!remainder_slot) {
                 result = builder.pack(result, rest);
                 entity.result_type = body.result_type = *hir.builtin(BuiltinType::U128);
@@ -347,7 +367,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         block.terminator.location = original.location;
         block.terminator.value = result;
         block.terminator.effect = entry.id;
-        if (site.other) chain_effects(body);
+        if (site.other || quotient) chain_effects(body);
     }
     hir.functions.push_back(std::move(entity));
     module.definitions.insert(id.value);
@@ -487,6 +507,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
     for (const auto& label : hir.labels) symbols.insert(label.link_symbol);
     std::vector<bool> changed(module.functions.size());
     std::map<std::pair<std::size_t, std::uint32_t>, SharedArithmetic> arithmetic;
+    std::map<Operation, hir::FunctionId> quotients;
     for (const auto& [op, sites] : uses) {
         if (sites.size() < 2) continue;
         // A private interface may fall back to the compilation ABI. Local
@@ -519,9 +540,38 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         if (remainder_slot) arguments.push_back(value(hir.pointer_to({op.result}).value));
         if (!packed && !direct(op.result)) continue;
         const auto* processor = processors[op.processor];
+        // Preserve the bound on a signed divisor across a shared
+        // call. Inlining may have replaced some of the extensions
+        // with constants, which must satisfy the same bound.
+        const bool word_divisor = op.kind == ValueKind::Binary &&
+            (op.binary == Binary::SignedDivide || op.binary == Binary::SignedRemainder) &&
+            hir.builtin(BuiltinType::I64)->value == op.result && use_word_reciprocal(*processor, options) &&
+            std::ranges::all_of(sites, [&](const Site& site) {
+                const auto& values = module.functions[site.function].values;
+                const auto& b = values[values[site.value.value].operands[1].value];
+                if (b.kind == ValueKind::ConstantInteger)
+                    return b.integer + 0x80000000ULL <= 0xffffffffULL;
+                return b.kind == ValueKind::Cast && b.cast == CastOperation::SignExtend &&
+                       type_bits(hir, values[b.operands[0].value].type) <= 32;
+            });
+        // A private quotient already contains the reciprocal and both
+        // digit paths. Recover a separate remainder with a low product.
+        // The map visits divisions before remainders. Only register
+        // unrestricted quotients since the callers need not coincide.
+        const bool reciprocal = !op.both && op.kind == ValueKind::Binary &&
+            !hir::is_floating(hir, {op.result}) && type_bits(hir, {op.result}) == 64 &&
+            use_word_reciprocal(*processor, options);
+        std::optional<hir::FunctionId> quotient;
+        if (reciprocal && (op.binary == Binary::SignedRemainder || op.binary == Binary::UnsignedRemainder)) {
+            auto key = op;
+            key.binary = op.binary == Binary::SignedRemainder ? Binary::SignedDivide : Binary::UnsignedDivide;
+            if (const auto q = quotients.find(key); q != quotients.end()) quotient = q->second;
+        }
         const auto callee = make_routine(module, hir, sites.front(), symbols, section,
                                          options.group_sections.get(), processor == &target ? nullptr : processor,
-                                         remainder_slot);
+                                         remainder_slot, {}, word_divisor, quotient);
+        if (reciprocal && !word_divisor && (op.binary == Binary::SignedDivide || op.binary == Binary::UnsignedDivide))
+            quotients.emplace(op, callee);
         if ((options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize) &&
             op.kind == ValueKind::Binary && hir::is_floating(hir, {op.result}) &&
             type_bits(hir, {op.result}) <= 64 && prefer_small_arithmetic(*processor)) {
