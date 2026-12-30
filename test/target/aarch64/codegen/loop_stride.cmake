@@ -38,8 +38,11 @@ foreach(mode enabled no_cse no_motion no_cprop no_ivopts no_updates cortex-a53 c
         message(FATAL_ERROR "Expected the loop to return its pointer directly\n${body}")
     endif()
     string(REGEX MATCH "\nweighted:[^;]*[.]size[ \t]+weighted" column "${assembly}")
-    if((mode MATCHES "^(enabled|cortex-a5[37])$" AND NOT column MATCHES "], #136") OR
-       (mode MATCHES "^(no_motion|no_ivopts|no_updates|neoverse-n1|Os|Oz)$" AND column MATCHES "], #136"))
+    set(stepped FALSE)
+    if(column MATCHES "], #136")
+        set(stepped TRUE)
+    endif()
+    if((mode MATCHES "^no_(ivopts|updates)$" AND stepped) OR (NOT mode MATCHES "^no_(ivopts|updates)$" AND NOT stepped))
         message(FATAL_ERROR "${mode} unexpected column address\n${column}")
     endif()
     list(JOIN options " " FLAGS)

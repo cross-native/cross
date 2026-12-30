@@ -30106,6 +30106,168 @@ std::vector<CanonicalLoop> loops_with_entry_edges(
     return loops;
 }
 
+// A loop over the rows of `rows[k][i]` forms the address of each row and
+// then adds a column that never changes. Move the column to the base, the
+// address of `rows[0][i]`: one pointer can then step from row to row. Where
+// other accesses share the row, or it follows no counter, form the byte
+// offset of the column once if no address scales it for nothing.
+bool rebase_fixed_columns(ManagedFunction& function, const hir::Module& module, const LoopForest& forest,
+                          const Subtarget& subtarget, const BytePointers& byte_pointers) {
+    if (forest.loops().empty()) return false;
+    const UseLists uses(function);
+    const auto constant = [&](ValueId id) { return folded_integer_constant(function, module, id).has_value(); };
+    const auto view = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+               pointer_type(module, value.type) && pointer_type(module, function.values[value.operands[0].value].type);
+    };
+    const auto& target = subtarget.target();
+    const auto& costs = target.cost_model;
+    std::map<std::tuple<std::size_t, std::uint32_t, std::uint64_t>, ValueId> offsets;
+    bool changed = false;
+    for (std::size_t raw = 0; raw < function.blocks.size(); ++raw) {
+        const auto number = forest.innermost_loop({static_cast<std::uint32_t>(raw)});
+        if (!number || !forest.loops()[*number].preheader) continue;
+        const auto& loop = forest.loops()[*number];
+        auto& before = function.blocks[loop.preheader->value].values;
+        const auto append = [&](ManagedValue value) {
+            value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+            before.push_back(value.id);
+            function.values.push_back(std::move(value));
+            return before.back();
+        };
+        // Conversions and object addresses can stay in the loop.
+        const auto fixed = [&](ValueId id, const auto& self) -> bool {
+            const auto block = uses.definition_block(id);
+            const auto& value = function.values[id.value];
+            return block && (!loop.blocks.contains(block->value) || value.kind == ValueKind::GlobalAddress ||
+                             value.kind == ValueKind::SlotAddress ||
+                             (value.kind == ValueKind::Cast && self(value.operands[0], self)));
+        };
+        const auto formed = [&](ValueId id, const auto& self) -> ValueId {
+            if (!loop.blocks.contains(uses.definition_block(id)->value)) return id;
+            auto copy = function.values[id.value];
+            if (copy.kind == ValueKind::Cast) copy.operands[0] = self(copy.operands[0], self);
+            return append(std::move(copy));
+        };
+        const auto counter = [&](ValueId id) {
+            while (function.values[id.value].kind == ValueKind::Cast ||
+                   (function.values[id.value].kind == ValueKind::Binary &&
+                    (function.values[id.value].binary == BinaryOperation::Add ||
+                     function.values[id.value].binary == BinaryOperation::Subtract) &&
+                    constant(function.values[id.value].operands[1])))
+                id = function.values[id.value].operands[0];
+            return id;
+        };
+        for (const auto id : std::vector(function.blocks[raw].values)) {
+            const auto kind = function.values[id.value].kind;
+            if (kind != ValueKind::IndexedLoad && kind != ValueKind::IndexedAddress) continue;
+            const auto operands = function.values[id.value].operands;
+            const auto column = operands[1];
+            if (constant(column) || !fixed(column, fixed) || fixed(operands[0], fixed)) continue;
+            const auto place = [&](ManagedValue value) {
+                value.location = function.blocks[loop.preheader->value].terminator.location;
+                return append(std::move(value));
+            };
+            const auto finish = [&](ValueId address) {
+                auto& access = function.values[id.value];
+                access.operands = {address};
+                if (kind == ValueKind::IndexedLoad) {
+                    access.kind = ValueKind::PointerLoad;
+                } else {
+                    access.kind = ValueKind::Cast;
+                    access.cast = CastOperation::Reinterpret;
+                }
+                changed = true;
+            };
+            const auto scale_once = [&] {
+                const auto& pointer = module.type(function.values[operands[0].value].type);
+                const auto view = byte_pointers.find(pointer.address_space);
+                const auto bytes = pointer.pointee ? storage_size(module, *pointer.pointee, target) : 0;
+                if (bytes < 2 || view == byte_pointers.end() ||
+                    (costs.indexed_address && costs.indexed_address(subtarget, bytes, static_cast<unsigned>(bytes)) == 0) ||
+                    (costs.indexed_displacement && costs.indexed_displacement(bytes, 0))) return;
+                auto& offset = offsets[{*number, column.value, bytes}];
+                if (offset.value == 0) {
+                    const auto word = *module.builtin(BuiltinType::Uptr);
+                    const auto from = function.values[column.value].type;
+                    const auto bits = type_bits(module, from);
+                    const auto index = place(make_cast(function, module, word,
+                        bits == module.address_bits ? CastOperation::Reinterpret
+                            : bits > module.address_bits ? CastOperation::Truncate
+                            : signed_type(module, from) ? CastOperation::SignExtend : CastOperation::ZeroExtend,
+                        formed(column, formed)));
+                    ManagedValue factor;
+                    factor.type = word;
+                    make_integer_constant(factor, UInt128{bytes});
+                    ManagedValue product;
+                    product.kind = ValueKind::Binary;
+                    product.binary = BinaryOperation::Multiply;
+                    product.type = word;
+                    product.operands = {index, place(std::move(factor))};
+                    if (std::has_single_bit(bytes)) {
+                        product.binary = BinaryOperation::ShiftLeft;
+                        function.values[product.operands[1].value].integer =
+                            static_cast<std::uint64_t>(std::countr_zero(bytes));
+                    }
+                    offset = place(std::move(product));
+                }
+                auto& code = function.blocks[raw].values;
+                const auto insert = [&](ManagedValue value) {
+                    value.location = function.values[id.value].location;
+                    value.inline_site = function.values[id.value].inline_site;
+                    value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+                    code.insert(std::ranges::find(code, id), value.id);
+                    function.values.push_back(std::move(value));
+                    return ValueId{static_cast<std::uint32_t>(function.values.size() - 1)};
+                };
+                ManagedValue cell;
+                cell.kind = ValueKind::IndexedAddress;
+                cell.type = view->second;
+                cell.operands = {insert(make_cast(function, module, view->second, CastOperation::Reinterpret, operands[0])),
+                                 offset};
+                const auto moved = insert(std::move(cell));
+                finish(insert(make_cast(function, module, function.values[operands[0].value].type,
+                                        CastOperation::Reinterpret, moved)));
+            };
+            // The row, behind views and constant offsets that only this
+            // access uses.
+            auto row = operands[0];
+            const auto link = [&](const ManagedValue& value) {
+                return view(value) || (value.kind == ValueKind::IndexedAddress && constant(value.operands[1]));
+            };
+            while (uses.uses(row).size() == 1 && link(function.values[row.value])) row = function.values[row.value].operands[0];
+            const auto block = uses.definition_block(row);
+            if (function.values[row.value].kind != ValueKind::IndexedAddress || uses.uses(row).size() != 1 || !block ||
+                !loop.blocks.contains(block->value)) {
+                scale_once();
+                continue;
+            }
+            const auto base = function.values[row.value].operands[0];
+            const auto phi = counter(function.values[row.value].operands[1]);
+            if (!fixed(base, fixed) || function.values[phi.value].kind != ValueKind::Phi ||
+                uses.definition_block(phi) != loop.header ||
+                std::ranges::none_of(function.values[phi.value].incoming, [&](const PhiIncoming& edge) {
+                    return loop.blocks.contains(edge.predecessor.value) && edge.value != phi && counter(edge.value) == phi;
+                })) {
+                scale_once();
+                continue;
+            }
+            const auto type = function.values[operands[0].value].type;
+            const auto start = formed(base, formed);
+            ManagedValue cell;
+            cell.kind = ValueKind::IndexedAddress;
+            cell.type = type;
+            cell.operands = {place(make_cast(function, module, type, CastOperation::Reinterpret, start)),
+                             formed(column, formed)};
+            const auto moved = place(std::move(cell));
+            function.values[row.value].operands[0] = place(make_cast(
+                function, module, function.values[base.value].type, CastOperation::Reinterpret, moved));
+            finish(operands[0]);
+        }
+    }
+    return changed;
+}
+
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
@@ -31844,19 +32006,20 @@ bool reduce_affine_address_inductions(
                     auto address_id = id;
                     // An access to a member of a record element, or to an
                     // element of an array element, reaches the element's
-                    // address through reinterpretations and constant
-                    // offsets. The element's address takes the recurrence
-                    // and the offsets stay with the access.
+                    // address through reinterpretations and offsets that
+                    // the loop does not change. The element's address takes
+                    // the recurrence and the offsets stay with the access.
                     bool member = false;
                     // A store shares the recurrence with the loads of its
                     // element; its address is replaced like theirs.
                     const bool store = load.kind == ValueKind::PointerStore &&
                                        load.operands.size() == 2;
-                    if (load.kind == ValueKind::IndexedLoad &&
-                        load.operands.size() == 2) {
+                    const bool subscripted = load.kind == ValueKind::IndexedLoad && load.operands.size() == 2;
+                    member = subscripted && invariant(loop, load.operands[1]);
+                    if (subscripted && !member) {
                         base = load.operands[0];
                         index = load.operands[1];
-                    } else if ((store || (load.kind == ValueKind::PointerLoad &&
+                    } else if ((subscripted || store || (load.kind == ValueKind::PointerLoad &&
                                           load.operands.size() == 1)) &&
                                load.operands.front().value <
                                    function.values.size()) {
@@ -31876,8 +32039,7 @@ bool reduce_affine_address_inductions(
                             const bool offset =
                                 address.kind == ValueKind::IndexedAddress &&
                                 address.operands.size() == 2 &&
-                                folded_integer_constant(function, hir_module,
-                                                        address.operands[1]);
+                                invariant(loop, address.operands[1]);
                             if (!view && !offset) break;
                             address_id = address.operands[0];
                             member = true;
@@ -43009,7 +43171,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 FunctionAnalysisManager& analyses) {
                 const auto& cpu = function.processor(subtarget);
                 const auto blocks = function.blocks.size();
-                const bool changed = reduce_affine_address_inductions(
+                bool changed = rebase_fixed_columns(function, hir_module, analyses.loops(), cpu, byte_pointers);
+                changed |= reduce_affine_address_inductions(
                     function, hir_module, cpu, options, analyses.loops(), byte_pointers);
                 if (function.blocks.size() != blocks) return PassResult::changed_cfg();
                 return changed ? PassResult::changed_values()

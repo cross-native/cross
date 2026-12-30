@@ -19417,6 +19417,13 @@ if(BUILD_TESTING)
         ARCHS arm powerpc
         LABELS check.codegen backend.native feature.frame
         ARGS $<TARGET_FILE:cross_cc>)
+    foreach(level O2 Os)
+        add_native_matrix_runtime(fixed_columns fixed-columns middle "middle;feature.optimization;feature.loop" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_fixed_columns "${CMAKE_SOURCE_DIR}/test/middle/fixed_columns.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle feature.optimization feature.loop
+        ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(idle_branches idle-branches middle "middle;feature.optimization;feature.branch" O2)
     cross_target_tests(cross_idle_branches "${CMAKE_SOURCE_DIR}/test/middle/idle_branches.py"
         ARCHS x86_64 aarch64 arm mips powerpc
