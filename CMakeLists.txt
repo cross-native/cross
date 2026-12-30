@@ -10447,6 +10447,14 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> "${CMAKE_CURRENT_BINARY_DIR}/arm/ehabi")
     set_tests_properties(cross_arm_ehabi PROPERTIES SKIP_RETURN_CODE 77
         LABELS "arch.arm;isa.a32;isa.t32;endian.little;feature.unwind;feature.linker;check.compile")
+    cross_target_tests(cross_static_ifunc "${CMAKE_SOURCE_DIR}/test/linker/ifunc.py"
+        ARCHS arm aarch64 powerpc
+        LABELS feature.linker check.compile
+        ARM_LABELS isa.a32 isa.t32 endian.little
+        AARCH64_LABELS endian.little
+        POWERPC_LABELS endian.big
+        SKIP_RETURN_CODE 77
+        ARGS "${CROSS_TEST_CLANG}" $<TARGET_FILE:cross_ld>)
     cross_target_tests(cross_dynamic32 "${CMAKE_SOURCE_DIR}/test/linker/dynamic32.py"
         ARCHS arm powerpc mips
         LABELS feature.linker feature.pic feature.tls check.compile

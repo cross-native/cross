@@ -209,7 +209,8 @@ bool is_function(const InputSection& section, const Rel& rel) {
     const auto& symbols = section.file->symbols;
     if (rel.symbol.value >= symbols.size()) return false;
     const auto& ref = symbols[rel.symbol.value];
-    return (ref.global ? ref.global->type : ref.type) == elf::stt_func;
+    const auto type = ref.global ? ref.global->type : ref.type;
+    return type == elf::stt_func || type == elf::stt_gnu_ifunc;
 }
 
 // Only a call or jump to a function or another input section may clobber IP.
@@ -323,8 +324,18 @@ struct Stub : linker::ThunkSection {
     }
 };
 
+bool indirect_jump(std::span<std::uint8_t> code, std::uint64_t pc, std::uint64_t slot) {
+    // IP identifies the slot to a lazy resolver. LDR pc interworks.
+    write_word(code.first(4), 0xe59fc004);
+    write_word(code.subspan(4, 4), 0xe08fc00c);
+    write_word(code.subspan(8, 4), 0xe59cf000);
+    write_word(code.subspan(12, 4), static_cast<std::uint32_t>(slot - pc - 12));
+    return true;
+}
+
 class ArmLinker final : public linker::Target {
 public:
+    IndirectPlt indirect_plt() const override { return {160, 16, 4, indirect_jump}; }
     bool add_object(const InputFile& file, Diagnostics& diagnostics) override {
         if (file.raw) return true;
         if (file.object.elf64 || file.object.big_endian || (file.flags & 0x00800000)) {
@@ -899,8 +910,18 @@ std::string ArmLinker::default_script(linker::OutputKind kind) const {
         })";
     return R"(ENTRY(_start)
         SECTIONS {
-            . = SEGMENT_START("text-segment", 0x10000) + SIZEOF_HEADERS;
+            . = SEGMENT_START("text-segment", 0x10000);
+            PROVIDE_HIDDEN(__ehdr_start = .);
+            . += SIZEOF_HEADERS;
+            .rel.plt : {
+                PROVIDE_HIDDEN(__rel_iplt_start = .);
+                *(.rel.iplt)
+                PROVIDE_HIDDEN(__rel_iplt_end = .);
+            }
+            .init : { KEEP(*(.init)) }
+            .plt : { *(.plt .iplt) }
             .text : { *(.text .text.*) }
+            .fini : { KEEP(*(.fini)) }
             .rodata : { *(.rodata .rodata.*) }
             .ARM.extab : { *(.ARM.extab* .gnu.linkonce.armextab.*) }
             .ARM.exidx : {
@@ -910,9 +931,27 @@ std::string ArmLinker::default_script(linker::OutputKind kind) const {
             }
             .eh_frame : { KEEP(*(.eh_frame)) }
             . = ALIGN(0x1000);
-            .got : { *(.got.plt) *(.got) }
+            .tdata : { *(.tdata .tdata.*) }
+            .tbss : { *(.tbss .tbss.*) *(.tcommon) }
+            .preinit_array : {
+                PROVIDE_HIDDEN(__preinit_array_start = .);
+                KEEP(*(.preinit_array))
+                PROVIDE_HIDDEN(__preinit_array_end = .);
+            }
+            .init_array : {
+                PROVIDE_HIDDEN(__init_array_start = .);
+                KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))
+                PROVIDE_HIDDEN(__init_array_end = .);
+            }
+            .fini_array : {
+                PROVIDE_HIDDEN(__fini_array_start = .);
+                KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*))) KEEP(*(.fini_array))
+                PROVIDE_HIDDEN(__fini_array_end = .);
+            }
+            .got : { *(.got.plt .igot.plt) *(.got) }
             .data : { *(.data .data.*) }
             .bss : { *(.bss .bss.*) *(COMMON) }
+            PROVIDE(_end = .);
             .ARM.attributes 0 : { KEEP(*(.ARM.attributes)) }
             /DISCARD/ : { *(.note.GNU-stack) }
         })";

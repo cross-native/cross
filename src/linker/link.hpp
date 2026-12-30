@@ -33,6 +33,8 @@ struct Placement {
     const script::OutputSection* statement{};
     // Null for /DISCARD/.
     OutputSection* output{};
+    Symbol* start_symbol{};
+    Symbol* stop_symbol{};
     struct OrderAnchor {
         std::uint64_t address{};
         std::uint64_t alignment{1};
@@ -165,6 +167,7 @@ public:
     void depend_on_scripts();
 
     // Relocation support.
+    [[nodiscard]] SymbolValue relocation_symbol(const InputSection& section, std::uint32_t index) const;
     [[nodiscard]] SymbolValue symbol_value(const InputFile& file, std::uint32_t index) const;
     [[nodiscard]] std::optional<std::uint64_t> tombstone(const InputSection& section) const;
     [[nodiscard]] std::uint64_t address(const InputSection& section) const {
@@ -259,7 +262,19 @@ private:
     [[nodiscard]] bool runtime_linkage() const { return options_.shared || !shared_objects_.empty(); }
     [[nodiscard]] bool exported(const Symbol& symbol) const;
     bool read_version_script();
+    InputSection* make_runtime_section(InputFile& owner, std::string name, std::uint32_t type,
+                                       std::uint64_t flags, unsigned align, unsigned entry_size = 0);
     void create_runtime_sections();
+    struct {
+        InputSection* code{};
+        InputSection* got{};
+        InputSection* relocations{};
+        std::unordered_map<const void*, std::size_t> slots;
+        std::vector<std::pair<const InputFile*, std::uint32_t>> resolvers;
+    } iplt_;
+    void create_iplt();
+    void size_iplt();
+    void fill_iplt();
     bool plan_runtime_relocations();
     void write_runtime_sections();
     std::string runtime_script(std::string script) const;

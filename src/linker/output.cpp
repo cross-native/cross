@@ -25,7 +25,7 @@ public:
         : link_(link), section_(section), record_(record), sorted_(sorted), preview_(preview) {}
 
     [[nodiscard]] SymbolValue symbol(std::uint32_t index) const override {
-        return link_.symbol_value(*section_.file, index);
+        return link_.relocation_symbol(section_, index);
     }
     [[nodiscard]] std::uint64_t place(std::uint64_t offset) const override {
         return link_.mask(link_.address(section_) + offset);
@@ -175,6 +175,7 @@ bool Link::write_contents() {
     }
     relatives_.clear();
     for (auto& output : outputs_) output->fixups.clear();
+    fill_iplt();
     target_->fill_sections(included_sections(), [this](const InputSection& section) {
         return std::make_unique<SectionContext>(*this, section, script_.images || scoped_);
     });
@@ -453,8 +454,8 @@ bool Link::write_executable(const std::filesystem::path& path, const script::Ima
     link_to(runtime_.relplt, dynamic_symbols_,
             runtime_.gotplt && runtime_.gotplt->output ? runtime_.gotplt->output->index : 0);
 
-    if (const auto* rel = target_->iplt_relocations(); rel && rel->output && rel->output->index) {
-        const auto* got = target_->iplt_got();
+    if (const auto* rel = iplt_.relocations; rel && rel->output && rel->output->index) {
+        const auto* got = iplt_.got;
         auto& header = sections[rel->output->index - 1];
         if (got && got->output) {
             header.flags |= elf::shf_info_link;
@@ -516,6 +517,7 @@ bool Link::write_executable(const std::filesystem::path& path, const script::Ima
 
     assembler::ElfExecutable executable;
     executable.type = position_independent() ? et_dyn : et_exec;
+    if (!iplt_.resolvers.empty()) executable.os_abi = 3; // ELFOSABI_GNU for STT_GNU_IFUNC
     const auto header_value = [&](const script::ExpressionPtr& field) -> std::optional<std::uint64_t> {
         if (!field) return {};
         const auto value = evaluate(*field);

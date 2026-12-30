@@ -215,8 +215,25 @@ constexpr std::uint64_t veneer_slot_long = 24;
 // GNU ld's stub group size: sections within 127 MiB share a stub section.
 constexpr std::uint64_t stub_group_size = 127U << 20U;
 
+bool indirect_jump(std::span<std::uint8_t> code, std::uint64_t pc, std::uint64_t slot) {
+    if (code.size() == 20) {
+        write_bytes(code, 0, 0xd503245f, 4); // bti c
+        code = code.subspan(4);
+        pc += 4;
+    }
+    const auto pages = static_cast<std::int64_t>(page(slot) - page(pc)) / 4096;
+    if (pages < -(1 << 20) || pages >= (1 << 20)) return false;
+    const auto low = slot & 4095;
+    write_bytes(code, 0, adr_immediate(0x90000010, static_cast<std::uint64_t>(pages)), 4); // adrp x16
+    write_bytes(code, 4, imm12(0xf9400211, low / 8), 4);      // ldr x17
+    write_bytes(code, 8, imm12(0x91000210, low), 4);          // add x16
+    write_bytes(code, 12, 0xd61f0220, 4);                     // br x17
+    return true;
+}
+
 class Aarch64Linker final : public linker::Target {
 public:
+    IndirectPlt indirect_plt() const override { return {1032, 20, 4, indirect_jump}; }
     bool add_object(const InputFile& file, Diagnostics& diagnostics) override {
         if (file.raw) return true;
         if (!file.object.elf64 || file.object.big_endian) {
@@ -452,7 +469,7 @@ bool Aarch64Linker::add_thunks(std::span<OutputSection* const> outputs, const li
                     const auto* home = entry.global ? entry.global->section
                                        : entry.shndx < file.sections.size() ? file.sections[entry.shndx].get()
                                                                             : nullptr;
-                    if (type != elf::stt_func && home == section) continue;
+                    if (type != elf::stt_func && type != elf::stt_gnu_ifunc && home == section) continue;
                 }
                 const auto key = destination(*section, relocation);
                 const auto target = target_address(*view, symbol, key.addend);
@@ -526,9 +543,9 @@ void Aarch64Linker::fill_sections(std::span<InputSection* const> /*sections*/, c
                 continue;
             }
             auto value = symbol.undefined ? 0 : target_address(*view, symbol, entry.addend);
-            if (entry.kind == Slot::TpOffset) {
+            if (entry.kind == Slot::TpOffset && !symbol.undefined) {
                 const auto base = view->tls_base();
-                if (!base || symbol.undefined) {
+                if (!base) {
                     view->error(0, "initial-exec GOT entry requires a defined TLS symbol and TLS segment");
                     continue;
                 }
@@ -686,13 +703,10 @@ void Aarch64Linker::relocate(const linker::RelocationContext& context, std::span
         // The TP-relative offset of a TLS symbol: the TLS block follows a
         // 16-byte control block, at the block's alignment (variant 1).
         const auto tprel = [&]() -> std::optional<std::uint64_t> {
+            if (symbol.undefined) return static_cast<std::uint64_t>(addend);
             const auto base = context.tls_base();
             if (!base) {
                 context.error(offset, what + " needs a TLS segment, which the link lacks");
-                return std::nullopt;
-            }
-            if (symbol.undefined) {
-                context.error(offset, what + " refers to an undefined TLS symbol");
                 return std::nullopt;
             }
             const auto alignment = context.tls_alignment();
@@ -1032,7 +1046,7 @@ std::string Aarch64Linker::default_script(linker::OutputKind kind) const {
     const std::string base = pie ? "0" : "0x400000";
     std::string text = "SECTIONS\n{\n"
                        "  PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", " + base + "));\n"
-                       "  . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n"
+                       "  . = SEGMENT_START(\"text-segment\", " + base + "); PROVIDE_HIDDEN (__ehdr_start = .); . += SIZEOF_HEADERS;\n"
                        "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n"
                        "  .hash : { *(.hash) }\n"
                        "  .gnu.hash : { *(.gnu.hash) }\n"
@@ -1042,8 +1056,11 @@ std::string Aarch64Linker::default_script(linker::OutputKind kind) const {
     if (!pie) {
         text += "  .rela.plt : { *(.rela.plt) PROVIDE_HIDDEN (__rela_iplt_start = .); *(.rela.iplt)"
                 " PROVIDE_HIDDEN (__rela_iplt_end = .); }\n";
+    } else {
+        text += "  .rela.plt : { *(.rela.plt .rela.iplt) }\n";
     }
     text += "  .init : { KEEP (*(SORT_NONE(.init))) } =0x1f2003d5\n"
+            "  .plt : { *(.plt .iplt) }\n"
             "  .text :\n"
             "  {\n"
             "    *(.text.unlikely .text.*_unlikely .text.unlikely.*)\n"

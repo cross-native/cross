@@ -138,8 +138,23 @@ struct Stub : linker::ThunkSection {
     std::map<Destination, std::uint64_t> offsets;
 };
 
+bool indirect_jump(std::span<std::uint8_t> code, std::uint64_t pc, std::uint64_t slot) {
+    // Recover the PC independently of the caller's GOT base.
+    const auto delta = slot - (pc + 8);
+    write_bytes(code, 0, 0x7c0802a6, 4);    // mflr r0
+    write_bytes(code, 4, 0x429f0005, 4);    // bcl 20,31,.+4
+    write_bytes(code, 8, 0x7d8802a6, 4);    // mflr r12
+    write_bytes(code, 12, 0x7c0803a6, 4);   // mtlr r0
+    write_bytes(code, 16, 0x3d8c0000 | (((delta + 0x8000) >> 16) & 65535), 4);
+    write_bytes(code, 20, 0x818c0000 | (delta & 65535), 4);
+    write_bytes(code, 24, 0x7d8903a6, 4);   // mtctr r12
+    write_bytes(code, 28, 0x4e800420, 4);   // bctr
+    return true;
+}
+
 class PowerPcLinker final : public linker::Target {
 public:
+    IndirectPlt indirect_plt() const override { return {248, 32, 4, indirect_jump}; }
     bool add_object(const InputFile& file, Diagnostics& diagnostics) override {
         if (file.raw) return true;
         if (file.object.elf64 || !file.object.big_endian) {
@@ -216,6 +231,7 @@ public:
                     context(*got_)->relative(entry.slot, value, "a GOT entry");
                 continue;
             }
+            if (symbol.undefined) continue;
             const auto tls = view->tls_base();
             if (!tls || !symbol.output || !(symbol.output->flags & elf::shf_tls)) {
                 view->error(entry.offset, "initial-exec TLS needs a thread-local definition");
@@ -517,11 +533,11 @@ void PowerPcLinker::relocate(const linker::RelocationContext& context, std::span
         case r_ppc_dtprel32:
         case r_ppc_tprel32: {
             const auto tls = context.tls_base();
-            if (!tls || !symbol.output || !(symbol.output->flags & elf::shf_tls)) {
+            if (!symbol.undefined && (!tls || !symbol.output || !(symbol.output->flags & elf::shf_tls))) {
                 context.error(offset, what + " needs a thread-local definition");
                 break;
             }
-            auto value = s_a - *tls - (type == r_ppc_dtprel32 ? 0x8000 : tp_bias);
+            auto value = symbol.undefined ? s_a : s_a - *tls - (type == r_ppc_dtprel32 ? 0x8000 : tp_bias);
             if (type == r_ppc_tls) break;
             if (type == r_ppc_tprel16 && !in_range(distance(value, 0), -32768, 32767)) break;
             if (type == r_ppc_tprel16_ha) value += 0x8000;
@@ -591,12 +607,15 @@ std::string PowerPcLinker::default_script(linker::OutputKind kind) const {
         "SECTIONS\n"
         "{\n"
         "  PROVIDE (__executable_start = SEGMENT_START(\"text-segment\", " + base + "));\n"
-        "  . = SEGMENT_START(\"text-segment\", " + base + ") + SIZEOF_HEADERS;\n"
+        "  . = SEGMENT_START(\"text-segment\", " + base + "); PROVIDE_HIDDEN (__ehdr_start = .); . += SIZEOF_HEADERS;\n"
         "  .hash : { *(.hash) }\n"
         "  .gnu.hash : { *(.gnu.hash) }\n"
         "  .dynsym : { *(.dynsym) }\n"
         "  .dynstr : { *(.dynstr) }\n"
         "  .rela.dyn : { *(.rela.dyn) }\n"
+        "  .rela.plt : { PROVIDE_HIDDEN (__rela_iplt_start = .); *(.rela.iplt)"
+        " PROVIDE_HIDDEN (__rela_iplt_end = .); }\n"
+        "  .glink : { *(.iplt) }\n"
         "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n"
         "  .init : { KEEP (*(SORT_NONE(.init))) } =0x60000000\n"
         "  .text :\n"
@@ -630,7 +649,7 @@ std::string PowerPcLinker::default_script(linker::OutputKind kind) const {
             "  .dtors : { KEEP (*(SORT(.dtors.*))) KEEP (*(.dtors)) }\n"
             "  .data.rel.ro : { *(.data.rel.ro.local*) *(.data.rel.ro .data.rel.ro.*) }\n"
             "  .dynamic : { *(.dynamic) }\n"
-            "  .got : { *(.got) }\n"
+            "  .got : { *(.got .igot.plt) }\n"
             "  .data : { PROVIDE (__data_start = .); *(.data .data.* .gnu.linkonce.d.*) }\n"
             "  .sdata : { *(.sdata .sdata.* .gnu.linkonce.s.*) }\n"
             "  _edata = .;\n"

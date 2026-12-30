@@ -1690,7 +1690,9 @@ for the effect of `-mabicalls`.
 
 `local-exec` requires an executable. `initial-exec` needs no call but
 requires static TLS space from the loader. glibc reserves it for startup
-libraries and a small amount for `dlopen`.
+libraries and a small amount for `dlopen`. For an unresolved weak TLS
+reference in a static ARM, AArch64 or PowerPC executable, `ld` uses a
+zero thread-pointer offset. This does not allocate storage.
 
 Only x86-64, ARM and AArch64 support `global-dynamic` and `local-dynamic`.
 Both require an explicit model and a TLS descriptor resolver supplied
@@ -2140,15 +2142,35 @@ protects the GOT with
 `PT_GNU_RELRO` and leaves lazy PLT slots writable. With `-z now` it
 protects the PLT slots too. A stack note can request an executable stack.
 
-### x86-64 indirect functions
+### ELF section boundaries
 
-A call or function pointer to a defined
-`STT_GNU_IFUNC` uses a callable PLT entry backed by a writable GOT slot.
-Each `R_X86_64_IRELATIVE` record names the slot and gives the resolver
-address as its addend. Startup calls the resolver and stores its return
-value in the slot before the program calls the function. The default
-static executable script supplies `__rela_iplt_start` and `__rela_iplt_end`
-when referenced. Static PIE exposes the records through `DT_JMPREL`.
+In a final ELF link, if an input and its output section share a name
+`NAME` that is a C identifier, references to `__start_NAME` and
+`__stop_NAME` denote the start and the address just past the end of
+the output section. An explicit definition takes precedence. Under
+`--gc-sections`, a live reference to a synthesized boundary retains
+the inputs of that output section. Link-order unwind records such as
+`.ARM.exidx` follow the liveness of the code they describe.
+
+### Static ELF indirect functions
+
+On ARM, AArch64, x86-64 and PowerPC, calls and function pointers to a
+defined `STT_GNU_IFUNC` use the same callable PLT entry. Each entry
+jumps through a writable GOT slot. Startup must call each resolver
+and store its result in the corresponding slot before using the function.
+The default static executable layout defines the following bounds on
+request. The end points just past the last relocation.
+
+| Target | Relocation | Start and end | Resolver address |
+| --- | --- | --- | --- |
+| ARM | `R_ARM_IRELATIVE` | `__rel_iplt_start`, `__rel_iplt_end` | Initial slot contents, including the Thumb bit |
+| AArch64, PowerPC, x86-64 | `R_AARCH64_IRELATIVE`, `R_PPC_IRELATIVE`, `R_X86_64_IRELATIVE` | `__rela_iplt_start`, `__rela_iplt_end` | RELA addend |
+
+Static PIE exposes the records through `DT_JMPREL`. The default static
+executable layouts also supply `__ehdr_start`, the start and end of the
+preinit, init and fini arrays (for example, `__init_array_start` and
+`__init_array_end`), and `_end`. Supply startup objects and libraries
+explicitly.
 
 ### Compressed debug sections
 
@@ -2415,7 +2437,8 @@ strings that end other strings share their tails. `--gc-sections` keeps the
 entry, `-u`, and `EXTERN` roots, `KEEP` sections, sections whose
 symbols those reach through relocations, COMDAT groups as wholes, note, init
 and fini array sections, `.ctors`, `.dtors`, OS- and processor-specific
-sections, and `.eh_frame`; of a file with a live allocated section, it keeps
+sections without `SHF_LINK_ORDER`, and `.eh_frame`. Of a file with a live
+allocated section, it keeps
 the debugging sections and the non-allocated sections without relocations
 (so MIPS `.pdr` goes), and of other files none. In both script languages,
 assignments evaluate after collection without keeping their input

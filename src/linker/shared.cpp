@@ -199,28 +199,9 @@ std::uint32_t gnu_hash(std::string_view name) {
     return value;
 }
 
-void put(std::span<std::uint8_t> bytes, std::uint64_t offset, std::uint64_t value, unsigned size) {
-    for (unsigned i = 0; i < size; ++i) bytes[offset + i] = static_cast<std::uint8_t>(value >> (8 * i));
-}
-
 void resize(InputSection& section, std::uint64_t size) {
     section.size = size;
     if (!section.nobits()) section.data.resize(size);
-}
-
-bool arm_plt_jump(std::span<std::uint8_t> code, std::uint64_t offset, std::uint64_t address,
-                  std::uint64_t slot) {
-    constexpr std::uint64_t page_mask = 4095;
-    const auto pages = static_cast<std::int64_t>((slot & ~page_mask) -
-                                               ((address + offset) & ~page_mask)) / 4096;
-    if (pages < -(1 << 20) || pages >= (1 << 20)) return false;
-    const auto bits = static_cast<std::uint32_t>(pages);
-    const auto low = static_cast<std::uint32_t>(slot & page_mask);
-    put(code, offset, 0x90000010u | ((bits & 3) << 29) | ((bits & 0x1ffffc) << 3), 4); // adrp x16
-    put(code, offset + 4, 0xf9400211u | ((low / 8) << 10), 4); // ldr x17, [x16, #:lo12:]
-    put(code, offset + 8, 0x91000210u | (low << 10), 4); // add x16, x16, #:lo12:
-    put(code, offset + 12, 0xd61f0220u, 4); // br x17
-    return true;
 }
 
 class VersionTokens {
@@ -568,7 +549,6 @@ std::string Link::runtime_script(std::string script) const {
         if (script.find("  .rela.plt :") == std::string::npos)
             script.insert(init, "  .rela.plt : { *(.rela.plt) }\n");
         script.insert(script.find("  .init :"), "  . = ALIGN(CONSTANT(MAXPAGESIZE));\n");
-        script.insert(script.find("  .text :"), "  .plt : { *(.plt) }\n");
         script.insert(script.find("  .rodata :"), "  . = ALIGN(CONSTANT(MAXPAGESIZE));\n");
         constexpr std::string_view marker = "DATA_SEGMENT_RELRO_END (24, .)";
         script.replace(script.find(marker), marker.size(),
@@ -583,6 +563,103 @@ std::string Link::runtime_script(std::string script) const {
     return script;
 }
 
+InputSection* Link::make_runtime_section(InputFile& owner, std::string name, std::uint32_t type,
+                                         std::uint64_t flags, unsigned align, unsigned entry_size) {
+    auto section = std::make_unique<InputSection>();
+    section->file = &owner;
+    section->name = std::move(name);
+    section->type = type;
+    section->flags = elf::shf_alloc | flags;
+    section->alignment = align;
+    section->entry_size = entry_size;
+    section->keep = true;
+    owner.sections.push_back(std::move(section));
+    return owner.sections.back().get();
+}
+
+static const void* resolver_key(const InputFile& file, std::uint32_t index) {
+    if (!index || index >= file.symbols.size()) return nullptr;
+    const auto& entry = file.symbols[index];
+    if (entry.global)
+        return entry.global->defined() && entry.global->type == elf::stt_gnu_ifunc ? entry.global : nullptr;
+    return entry.type == elf::stt_gnu_ifunc ? &entry : nullptr;
+}
+
+void Link::create_iplt() {
+    const auto spec = target_->indirect_plt();
+    if (!spec.jump) return;
+    const DynamicFormat fmt(object_);
+    for (auto* section : included_sections()) {
+        if (!section->alloc()) continue;
+        auto& owner = *section->file;
+        for (const auto& rel : section->relocations) {
+            if (!resolver_key(owner, rel.symbol.value) || !target_->address_reference(rel.type)) continue;
+            iplt_.code = make_runtime_section(owner, ".iplt", elf::sht_progbits, elf::shf_execinstr,
+                                              spec.alignment, spec.size);
+            iplt_.got = make_runtime_section(owner, ".igot.plt", elf::sht_progbits, elf::shf_write,
+                                             fmt.word, fmt.word);
+            iplt_.relocations = make_runtime_section(owner, object_.rela ? ".rela.iplt" : ".rel.iplt",
+                object_.rela ? elf::sht_rela : elf::sht_rel, elf::shf_info_link, fmt.word, fmt.reloc_size);
+            return;
+        }
+    }
+}
+
+void Link::size_iplt() {
+    if (!iplt_.code) return;
+    for (auto* section : included_sections()) {
+        if (!section->alloc()) continue;
+        for (const auto& rel : section->relocations) {
+            const auto* key = resolver_key(*section->file, rel.symbol.value);
+            if (key && target_->address_reference(rel.type) &&
+                iplt_.slots.emplace(key, iplt_.resolvers.size()).second)
+                iplt_.resolvers.emplace_back(section->file, rel.symbol.value);
+        }
+    }
+    for (auto* section : {iplt_.code, iplt_.got, iplt_.relocations})
+        resize(*section, iplt_.resolvers.size() * section->entry_size);
+}
+
+SymbolValue Link::relocation_symbol(const InputSection& section, std::uint32_t index) const {
+    auto result = symbol_value(*section.file, index);
+    if (iplt_.code && section.alloc()) {
+        const auto it = iplt_.slots.find(resolver_key(*section.file, index));
+        if (it != iplt_.slots.end()) {
+            result.value = address(*iplt_.code) + it->second * iplt_.code->entry_size;
+            result.output = iplt_.code->output;
+            result.absolute = false;
+        }
+    }
+    return result;
+}
+
+void Link::fill_iplt() {
+    if (iplt_.resolvers.empty()) return;
+    for (auto* section : {iplt_.code, iplt_.got, iplt_.relocations}) {
+        if (!section->included() || !section->output || section->output->nobits()) {
+            diagnostics_.command_error("indirect functions require " + section->name);
+            return;
+        }
+    }
+    const auto spec = target_->indirect_plt();
+    const DynamicFormat fmt(object_);
+    auto& records = iplt_.relocations->data;
+    for (std::size_t i = 0; i < iplt_.resolvers.size(); ++i) {
+        const auto [file, index] = iplt_.resolvers[i];
+        const auto resolver = symbol_value(*file, index).value;
+        const auto slot = address(*iplt_.got) + i * fmt.word;
+        const auto pc = address(*iplt_.code) + i * spec.size;
+        auto code = std::span(iplt_.code->data).subspan(i * spec.size, spec.size);
+        if (!spec.jump(code, pc, slot))
+            diagnostics_.command_error(iplt_.code->location(i * spec.size) + ": indirect function GOT slot out of range");
+        const auto at = i * fmt.reloc_size;
+        fmt.put(records, at, slot, fmt.word);
+        fmt.put(records, at + fmt.word, spec.relocation, fmt.word);
+        if (object_.rela) fmt.put(records, at + 2 * fmt.word, resolver, fmt.word);
+        else fmt.put(iplt_.got->data, i * fmt.word, resolver, fmt.word);
+    }
+}
+
 void Link::create_runtime_sections() {
     if (files_.empty()) {
         auto file = std::make_unique<InputFile>();
@@ -593,17 +670,7 @@ void Link::create_runtime_sections() {
     auto* owner = files_.front().get();
     const auto make = [&](std::string name, std::uint32_t type, std::uint64_t flags, unsigned align,
                           unsigned entry_size = 0) {
-        auto section = std::make_unique<InputSection>();
-        section->file = owner;
-        section->name = std::move(name);
-        section->type = type;
-        section->flags = elf::shf_alloc | flags;
-        section->alignment = align;
-        section->entry_size = entry_size;
-        section->keep = true;
-        auto* result = section.get();
-        owner->sections.push_back(std::move(section));
-        return result;
+        return make_runtime_section(*owner, std::move(name), type, flags, align, entry_size);
     };
     const DynamicFormat fmt(object_);
     const auto word = fmt.word;
@@ -1364,7 +1431,7 @@ void Link::write_runtime_sections() {
         constexpr unsigned arm_bti_c = 0xd503245f, arm_nop = 0xd503201f;
         const bool arm_bti = arm && plt_entry_size_ == 24;
         const auto arm_jump = [&](std::uint64_t at, std::uint64_t slot) {
-            if (!arm_plt_jump(code, at, code_address, got_address + slot))
+            if (!target_->indirect_plt().jump(code.subspan(at, 16), code_address + at, got_address + slot))
                 diagnostics_.command_error(plt.location(at) + ": PLT slot is out of ADRP range");
         };
         // Secure PLT: .plt contains only writable addresses. Each .glink
@@ -1409,10 +1476,7 @@ void Link::write_runtime_sections() {
             const auto at = plt_header_size_ + i * plt_entry_size_;
             const auto slot = (i + (ppc ? 0 : 3)) * word;
             if (ppc) {
-                const auto low = ppc_pc(at, got_address + slot);
-                fmt.put(code, at + 20, 0x818c0000 | low, 4); // lwz r12,lo(r12)
-                fmt.put(code, at + 24, 0x7d8903a6, 4);       // mtctr r12
-                fmt.put(code, at + 28, 0x4e800420, 4);
+                target_->indirect_plt().jump(code.subspan(at, 32), code_address + at, got_address + slot);
                 const auto offset = i * fmt.reloc_size;
                 fmt.put(code, at + 32, 0x3d600000 | (offset >> 16), 4);
                 fmt.put(code, at + 36, 0x616b0000 | (offset & 65535), 4);
@@ -1423,11 +1487,7 @@ void Link::write_runtime_sections() {
                 continue;
             }
             if (arm32) {
-                // IP identifies the slot to the lazy resolver.
-                fmt.put(code, at, 0xe59fc004, 4);
-                fmt.put(code, at + 4, 0xe08fc00c, 4);
-                fmt.put(code, at + 8, 0xe59cf000, 4);
-                fmt.put(code, at + 12, got_address + slot - code_address - at - 12, 4);
+                target_->indirect_plt().jump(code.subspan(at, 16), code_address + at, got_address + slot);
                 fmt.put(got, slot, code_address, word);
                 write_relocation(relocs, i * fmt.reloc_size, got_address + slot, arm::JumpSlot,
                            runtime_symbol_indices_.at(plt_symbols_[i]), 0);

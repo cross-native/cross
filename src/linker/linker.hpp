@@ -353,9 +353,13 @@ public:
         std::span<InputSection* const> /*sections*/) {
         return {};
     }
-    // Resolver relocations and the GOT slots they initialize at startup.
-    virtual InputSection* iplt_relocations() const { return nullptr; }
-    virtual InputSection* iplt_got() const { return nullptr; }
+    // The target supplies the jump through a slot and its IRELATIVE type.
+    struct IndirectPlt {
+        unsigned relocation{}, size{}, alignment{};
+        bool (*jump)(std::span<std::uint8_t> code, std::uint64_t pc, std::uint64_t slot){};
+    };
+    virtual IndirectPlt indirect_plt() const { return {}; }
+    virtual bool address_reference(std::uint32_t type) const { return type != 0; }
     // Symbols in created sections, such as MIPS _GLOBAL_OFFSET_TABLE_,
     // which the link defines hidden unless an input defines them.
     struct CreatedSymbol {

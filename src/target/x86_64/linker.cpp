@@ -94,11 +94,14 @@ const void* symbol_key(const InputSection& section, std::uint32_t index) {
     return &entry;
 }
 
-bool ifunc_reference(const InputSection& section, const Relocation& rel) {
-    if (!rel.symbol.value || !section.alloc() || rel.type == r_x86_64_none ||
-        rel.type == r_x86_64_size32 || rel.type == r_x86_64_size64) return false;
-    const auto& entry = section.file->symbols[rel.symbol.value];
-    return entry.global ? entry.global->defined() && entry.global->type == 10 : entry.type == 10;
+bool indirect_jump(std::span<std::uint8_t> code, std::uint64_t pc, std::uint64_t slot) {
+    // ENDBR64 followed by jmp *slot(%rip).
+    const auto displacement = static_cast<std::int64_t>(slot - (pc + 10));
+    if (!std::in_range<std::int32_t>(displacement)) return false;
+    store(code, 0, 0x25fffa1e0ff3ULL, 6);
+    store(code, 6, static_cast<std::uint32_t>(displacement), 4);
+    std::fill(code.begin() + 10, code.end(), 0x90);
+    return true;
 }
 
 class X86Linker final : public linker::Target {
@@ -178,31 +181,13 @@ public:
             for (const auto& rel : section->relocations) {
                 if (!got_ && (got_entry(rel.type) || uses_got_base(*section, rel)))
                     got_ = make(*section, ".got", elf::sht_progbits, elf::shf_write, 8, 8);
-                if (!iplt_ && ifunc_reference(*section, rel)) {
-                    iplt_ = make(*section, ".iplt", elf::sht_progbits, elf::shf_execinstr, 16, 16);
-                    igot_ = make(*section, ".igot.plt", elf::sht_progbits, elf::shf_write, 8, 8);
-                    irela_ = make(*section, ".rela.iplt", elf::sht_rela, elf::shf_info_link, 8, 24);
-                }
             }
         }
         return result;
     }
-    InputSection* iplt_relocations() const override { return irela_; }
-    InputSection* iplt_got() const override { return igot_; }
-
-    void size_sections(std::span<InputSection* const> sections) override {
-        if (!iplt_) return;
-        for (auto* section : sections) {
-            for (const auto& rel : section->relocations) {
-                if (ifunc_reference(*section, rel) &&
-                    ifunc_slots_.emplace(symbol_key(*section, rel.symbol.value), resolvers_.size()).second)
-                    resolvers_.push_back({section, rel.symbol.value});
-            }
-        }
-        for (auto* section : {iplt_, igot_, irela_}) {
-            section->size = resolvers_.size() * section->entry_size;
-            section->data.resize(section->size);
-        }
+    IndirectPlt indirect_plt() const override { return {37, 16, 16, indirect_jump}; }
+    bool address_reference(std::uint32_t type) const override {
+        return type != r_x86_64_none && type != r_x86_64_size32 && type != r_x86_64_size64;
     }
 
     std::vector<CreatedSymbol> created_symbols() const override {
@@ -219,7 +204,7 @@ public:
                 const auto view = context(*section);
                 for (const auto& rel : section->relocations) {
                     if (uses_got_base(*section, rel)) needs_base_ = true;
-                    if (!got_entry(rel.type) || direct_form(*view, rel, callable_symbol(*view, rel.symbol.value)) != Direct::None) continue;
+                    if (!got_entry(rel.type) || direct_form(*view, rel, view->symbol(rel.symbol.value)) != Direct::None) continue;
                     if (slots_.emplace(symbol_key(*section, rel.symbol.value), entries_.size()).second)
                         entries_.push_back({section, rel.symbol.value});
                 }
@@ -247,38 +232,10 @@ public:
         return count;
     }
     void fill_sections(std::span<InputSection* const>, const linker::ContextFactory& context) override {
-        if (!resolvers_.empty()) {
-            const auto table = context(*irela_);
-            if (!irela_->included() || !irela_->output || !iplt_->included() || !iplt_->output ||
-                !igot_->included() || !igot_->output) {
-                table->error(0, "indirect functions require .iplt, .igot.plt and .rela.iplt");
-                return;
-            }
-            const auto plt = context(*iplt_);
-            const auto got = context(*igot_);
-            for (std::size_t i = 0; i < resolvers_.size(); ++i) {
-                const auto& entry = resolvers_[i];
-                const auto slot = got->place(i * 8);
-                const auto at = i * 16;
-                // ENDBR64; jmp *slot(%rip). The entry is also callable
-                // through function pointers on an IBT-enabled machine.
-                const auto displacement = static_cast<std::int64_t>(slot - plt->place(at + 10));
-                if (!std::in_range<std::int32_t>(displacement)) {
-                    plt->error(at, "indirect function GOT slot is out of RIP-relative range");
-                    continue;
-                }
-                store(iplt_->data, at, 0x25fffa1e0ff3ULL, 6);
-                store(iplt_->data, at + 6, static_cast<std::uint32_t>(displacement), 4);
-                std::fill_n(iplt_->data.data() + at + 10, 6, 0x90);
-                store(irela_->data, i * 24, slot, 8);
-                store(irela_->data, i * 24 + 8, 37, 8); // R_X86_64_IRELATIVE
-                store(irela_->data, i * 24 + 16, context(*entry.section)->symbol(entry.symbol).value, 8);
-            }
-        }
         for (std::size_t i = 0; i < entries_.size(); ++i) {
             const auto& entry = entries_[i];
             const auto view = context(*entry.section);
-            const auto symbol = callable_symbol(*view, entry.symbol);
+            const auto symbol = view->symbol(entry.symbol);
             const auto value = symbol.merge ? view->merged(*symbol.merge, 0) : symbol.value;
             store(got_->data, 8 * i, value, 8);
             if (view->position_independent() && moves(symbol))
@@ -289,19 +246,6 @@ public:
     void relocate(const RelocationContext& view, std::span<std::uint8_t> bytes) const override;
 
 private:
-    linker::SymbolValue callable_symbol(const RelocationContext& view, std::uint32_t index) const {
-        auto symbol = view.symbol(index);
-        if (iplt_ && iplt_->output && view.section().alloc()) {
-            const auto slot = ifunc_slots_.find(symbol_key(view.section(), index));
-            if (slot != ifunc_slots_.end()) symbol.value = view.merged(*iplt_, slot->second * 16);
-        }
-        return symbol;
-    }
-    InputSection* iplt_{};
-    InputSection* igot_{};
-    InputSection* irela_{};
-    std::map<const void*, std::size_t> ifunc_slots_;
-    std::vector<GotEntry> resolvers_;
     InputSection* got_{};
     bool needs_base_{};
     std::map<const void*, std::size_t> slots_;
@@ -418,7 +362,7 @@ void X86Linker::relocate(const RelocationContext& view, std::span<std::uint8_t> 
             view.error(at, "unsupported x86-64 relocation " + std::to_string(rel.type));
             continue;
         }
-        const auto symbol = callable_symbol(view, rel.symbol.value);
+        const auto symbol = view.symbol(rel.symbol.value);
         const auto addend = static_cast<std::uint64_t>(rel.addend);
         const auto place = view.place(at);
         const auto got = got_ && got_->output ? got_->output->address + got_->offset : 0;

@@ -176,7 +176,8 @@ std::vector<std::uint8_t> write_elf(const ObjectInfo& object,
     header.u8(wide ? 2 : 1);
     header.u8(object.big_endian ? 2 : 1);
     header.u8(1);
-    for (unsigned index = 0; index < 9; ++index) header.u8(0);
+    header.u8(executable ? executable->os_abi : 0);
+    for (unsigned index = 0; index < 8; ++index) header.u8(0);
     header.u16(executable ? executable->type : 1); // ET_REL for an object
     header.u16(object.machine);
     header.u32(1);

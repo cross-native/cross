@@ -3,6 +3,7 @@
 #include "linker/link.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 
 namespace cross::linker {
@@ -352,6 +353,28 @@ bool Link::place_sections() {
             orphans.push_back(section);
     }
     place_orphans(orphans);
+    if (!options_.relocatable && !script_.images && input_machine_ != coff_amd64) {
+        for (auto& placement : placements_) {
+            if (!placement->output) continue;
+            const auto& name = placement->output->name;
+            if (name.empty() || std::isdigit(static_cast<unsigned char>(name.front())) ||
+                !std::ranges::all_of(name, [](unsigned char c) { return c == '_' || std::isalnum(c); })) continue;
+            if (!std::ranges::any_of(placement->items, [&](const auto& item) {
+                    return std::ranges::any_of(item.sections, [&](const auto* s) { return s->name == name; });
+                })) continue;
+            const auto boundary = [&](const std::string& prefix) -> Symbol* {
+                auto* target = find(prefix + name);
+                if (!target || target->defined() || !target->referenced) return nullptr;
+                target->kind = Symbol::Kind::Defined;
+                target->weak = false;
+                target->other = elf::stv_protected;
+                target->output = placement->output;
+                return target;
+            };
+            placement->start_symbol = boundary("__start_");
+            placement->stop_symbol = boundary("__stop_");
+        }
+    }
     if (options_.relocatable && !image_groups_.empty()) partition_image_groups();
     propagate_load_regions();
     return diagnostics_.errors() == 0;
@@ -1585,6 +1608,8 @@ void Link::lay_out_section(Placement& placement, bool final) {
     lay_out_body(placement, start, subalign, final);
     const auto size = dot_ - start;
     output->size = size;
+    if (placement.start_symbol) placement.start_symbol->value = start;
+    if (placement.stop_symbol) placement.stop_symbol->value = mask(start + size);
     if (image) {
         output->load_address = physical_;
         if (statement->kind != script::OutputSection::Kind::NoLoad) physical_ = mask(physical_ + size);

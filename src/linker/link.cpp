@@ -175,7 +175,8 @@ bool reserved_section(const InputSection& section) {
     default:
         break;
     }
-    if (section.type >= 0x60000000U) return true;
+    // Link-order records such as ARM unwind entries follow their code.
+    if (section.type >= 0x60000000U && !(section.flags & elf::shf_link_order)) return true;
     const auto& name = section.name;
     return name.starts_with(".ctors") || name.starts_with(".dtors") || name == ".init" ||
            name == ".fini" || name.starts_with(".jcr") || name == ".eh_frame";
@@ -1036,8 +1037,23 @@ void Link::collect_garbage() {
     }
     if (auto it = pdata.edges.find(nullptr); it != pdata.edges.end())
         for (auto* root : it->second) mark(root);
+    std::unordered_map<const Symbol*, const Placement*> bounds;
+    for (const auto& placement : placements_) {
+        if (placement->start_symbol) bounds.emplace(placement->start_symbol, placement.get());
+        if (placement->stop_symbol) bounds.emplace(placement->stop_symbol, placement.get());
+    }
+    const auto mark_range = [&](const Symbol* target) {
+        const auto it = bounds.find(target);
+        if (it == bounds.end()) return;
+        for (const auto& item : it->second->items)
+            for (auto* input : item.sections) mark(input);
+        bounds.erase(it);
+    };
     const auto mark_symbol = [&](const std::string& name) {
-        if (const auto* target = find(name); target && target->defined()) mark(target->section);
+        if (const auto* target = find(name); target && target->defined()) {
+            mark(target->section);
+            mark_range(target);
+        }
     };
     mark_symbol(options_.entry.value_or(script_.entry.value_or(default_entry_symbol)));
     for (const auto& name : options_.undefined) mark_symbol(name);
@@ -1081,7 +1097,10 @@ void Link::collect_garbage() {
         // live code keep their LSDAs and personality routines.
         if (!section->alloc() || section->name == ".eh_frame") continue;
         for (const auto& relocation : section->relocations) {
-            mark(defining_section(*section->file, relocation.symbol.value));
+            const auto index = relocation.symbol.value;
+            mark(defining_section(*section->file, index));
+            if (!bounds.empty() && index < section->file->symbols.size())
+                mark_range(section->file->symbols[index].global);
         }
         mark_frames(*section, mark);
     }
@@ -1648,6 +1667,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     if (options_.eh_frame_header) create_frame_header();
     // The final ABI flags (notably ARM hard float) select the loader.
     auto target_sections = target_->create_sections(included_sections());
+    create_iplt();
     if (runtime_linkage()) create_runtime_sections();
     else if (options_.pie) create_dynamic_sections();
     for (auto& created : target_sections) {
@@ -1704,6 +1724,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         if (!plan_runtime_relocations() || !check_undefined()) return false;
         target_->size_sections(included_sections());
     }
+    size_iplt();
     const ContextFactory factory = [this](const InputSection& section) { return context(section); };
     if (dynamic_) size_dynamic_relocations(position_independent() ?
         target_->relative_relocations(included_sections(), factory) : 0);

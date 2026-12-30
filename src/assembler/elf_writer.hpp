@@ -104,6 +104,7 @@ struct ElfSegment {
 struct ElfExecutable {
     // ET_EXEC, or ET_DYN for a position-independent executable.
     std::uint16_t type{2};
+    std::uint8_t os_abi{};
     std::uint64_t entry{};
     std::vector<ElfSegment> segments;
 };
