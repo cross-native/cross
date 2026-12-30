@@ -8,6 +8,10 @@ global void sub_word(u16 *p, u64 i, u16 x) { p[i] -= x; }
 global void clear_bits(u16 *p, u64 i, u16 x) { p[i] &= x; }
 global void set_bits(u8 *p, u64 i, u8 x) { p[i] |= x; }
 global void flip_bits(u64 *p, u64 i, u64 x) { p[i] ^= x; }
+// The operand is read again, so it cannot take the sum.
+global void add_each(u32 *p, u32 count, u32 x) { for (u32 i = 0; i < count; ++i) p[i] += x; }
+global u64 set_kept(u64 *p, u64 i, u64 x) { p[i] |= x; return x; }
+global u16 flip_kept(u16 *p, u64 i, u16 x) { p[i] ^= x; return x; }
 global void invert_word(u32 *p, u64 i) { p[i] = ~p[i]; }
 global void negate_word(u32 *p, u64 i) { p[i] = -p[i]; }
 global void left_pair(u32 *p, u64 i, u32 n) { p[i] <<= n; p[i + 1] <<= 3; }

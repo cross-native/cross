@@ -43,7 +43,8 @@ for opts in (["-O2"], ["-Os"], ["-O3", *few], ["-Os", *few], ["-O2", "-fno-fold-
             assert "$212" not in body(name)
         for name, op in (("bump", "incl|addl"), ("drop", "decq|subq"), ("add_byte", "addb"),
                          ("sub_word", "subw"), ("clear_bits", "andw"), ("set_bits", "orb"),
-                         ("flip_bits", "xorq"), ("invert_word", "notl"), ("negate_word", "negl"),
+                         ("flip_bits", "xorq"), ("add_each", "addl"), ("set_kept", "orq"),
+                         ("flip_kept", "xorw"), ("invert_word", "notl"), ("negate_word", "negl"),
                          ("left_pair", "shll"), ("down_signed", "sarw"), ("down_unsigned", "shrq"),
                          ("down_byte", "shrb"), ("down_word", "shrw"), ("low_mask", "andq"),
                          ("histogram", "incl|addl")):

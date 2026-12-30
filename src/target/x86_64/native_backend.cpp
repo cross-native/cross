@@ -31475,6 +31475,24 @@ private:
             if (!address) return {};
             return IntegerLoad{*address, load.defs.front().mode.bits, *result};
         }
+        if (load.opcode == Opcode::ScalarFoldedLoad) {
+            // The result, the base, an index with its scale, the displacement.
+            const auto reg = [&](unsigned i) -> std::optional<machine::Register> {
+                const auto unit = register_unit(function, load.uses[i]);
+                if (!unit) return {};
+                return machine::Register::physical_register({static_cast<unsigned>(*unit)}, machine::i64);
+            };
+            const auto base = reg(0);
+            if (!base) return {};
+            IntegerAddress address{machine::FrameAddressOperand{
+                *base, static_cast<std::int32_t>(std::get<machine::ImmediateOperand>(load.operands.back()).value)}};
+            if (load.uses.size() == 2) {
+                address.index = reg(1);
+                if (!address.index) return {};
+                address.scale = static_cast<unsigned>(std::get<machine::ImmediateOperand>(load.operands[3]).value);
+            }
+            return IntegerLoad{address, load.defs.front().mode.bits, *result};
+        }
         if (load.opcode == Opcode::SpillRestore && load.operands.size() == 1 &&
             std::holds_alternative<machine::StackSlotOperand>(load.operands.front())) {
             const auto bits = load.defs.front().mode.bits;

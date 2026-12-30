@@ -9,7 +9,7 @@ cc, source, arch = sys.argv[1:]
 TARGET = {"x86_64": "x86_64-unknown-linux-gnu", "aarch64": "aarch64-unknown-linux-gnu", "arm": "armv7-none-eabi",
           "mips": "mips-unknown-linux-gnu", "powerpc": "powerpc-unknown-linux-gnu"}[arch]
 CALL = {"x86_64": r"\tcall", "aarch64": r"\tbl ", "arm": r"\tbl ", "mips": r"\tjal", "powerpc": r"\tbl "}[arch]
-STORE = {"x86_64": r"\tmovl\t[%$]\w+, \w*\(%r(?!sp)", "aarch64": r"\tst[rp] .*\[x", "arm": r"\tstr\S* \w+, ?\[r(?!13)",
+STORE = {"x86_64": r"\t(?:mov|add)l\t[%$]\w+, \w*\(%r(?!sp)", "aarch64": r"\tst[rp] .*\[x", "arm": r"\tstr\S* \w+, ?\[r(?!13)",
          "mips": r"\tsw\t\$\w+,\w+\(\$(?!sp)", "powerpc": r"\tstw %r\d+, ?\w+\(%r(?!1\))"}[arch]
 
 
