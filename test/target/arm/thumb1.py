@@ -50,6 +50,16 @@ def reject(path, reason, *extra):
     assert result.returncode and reason in result.stderr, result.stderr[:180]
 
 
+def indexed():
+    path = source / "thumb_indexed.x"
+    plain = check(path, "-O2")
+    body = plain.split("lookup:")[1].split(".size")[0]
+    assert "ldrsh " in body and "ldrsb " in body
+    assert re.search(r"str r[0-7], *\[r[0-7], *r[0-7]\]", body)
+    assert code_lines(plain.encode()) == code_lines(check(path, "-O2", "-g").encode())
+    check(path, "-O2", "-ffixed-r4", "-ffixed-r5", "-ffixed-r8")
+
+
 rng = random.Random(340000)
 numbers = [rng.getrandbits(32) for _ in range(520)]
 large = work / "far.x"
@@ -65,6 +75,7 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
         for name in ("thumb1", "integer", "division", "products", "thumb_narrow"):
             check(source / (name + ".x"), level, "-ffunction-sections")
     check(source.parents[1] / "backend/native/word_copies.x", "-Os", "-g")
+    indexed()
     hot = source / "hot_homes.x"
     limited = ("-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r10")
     check(hot, "-O2", *limited)
@@ -133,6 +144,7 @@ arch, cpu = "armv6-m", "cortex-m0"
 target = ("-target", "thumbv6m-none-eabi")
 (work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
 run(assembler, *target, work / "start.s", "-o", work / "start.o")
+indexed()
 values = [-2147483648, -2147418113, -65537, -1, 0, 65535, 65536, 2147483647]
 cases = "".join(f"if (product((i32){a}i64, (i32){b}i64) != {a*b}i64) return 1;\n"
                 for a in values for b in values)

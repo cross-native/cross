@@ -334,6 +334,11 @@ insertion. On ARMv7-A the compiler can load an integer with `movw` and
 `movt`. It keeps a literal load when two instructions would be needed
 inside a loop or when several loads can share the same pool entry.
 
+In T16 at speed goals, `-fmachine-combine` can fold a single-use address
+sum into a load or store. The base and index must both fit in low
+registers. Scaling the index still takes a separate shift. Register
+offsets also let `ldrsb` and `ldrsh` sign-extend the value as they load it.
+
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
 to inspect an [A32 encoding](models.md#arm-instructions), or
 `cc -target arm-none-eabi --print-model-entry=instruction:lsls/t16/imm`

@@ -736,7 +736,7 @@ bool folded_extensions(machine::Function& f) {
 
 // Expose immediate operands and extending loads after the two halves
 // of a wide operation have become ordinary word definitions.
-bool fold_words(machine::Function& f, Encoding state) {
+bool fold_words(machine::Function& f, Encoding state, bool speed) {
     const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
     std::vector<unsigned> uses(f.virtual_registers.size());
     for (const auto& b : f.blocks) for (const auto& i : b.instructions)
@@ -776,29 +776,51 @@ bool fold_words(machine::Function& f, Encoding state) {
                     }
                 }
             }
+            // Thumb-1 has no scaled transfer. Fold just the final add
+            // of a scaled address, retaining the shift as the index.
+            if (state.t16 && speed && memory(op) && op != Op::Vldr && op != Op::Vstr) {
+                const unsigned base = i.may_store ? 1 : 0;
+                if (i.uses.size() == base + 1 && i.operands.size() == base + 2) {
+                    const auto* off = std::get_if<machine::ImmediateOperand>(&i.operands.back());
+                    auto* sum = unique(i.uses[base]);
+                    if (off && !off->value && sum && sum->opcode == Op::Add && sum->uses.size() == 2 &&
+                        virt(sum->uses[0]) && virt(sum->uses[1]) && sum->operands.size() == 2) {
+                        i.uses[base] = sum->uses[0];
+                        i.uses.push_back(sum->uses[1]);
+                        i.operands[base] = sum->operands[0];
+                        i.operands.back() = sum->operands[1];
+                        changed = true;
+                    }
+                }
+            }
             prev = &i;
             if (i.defs.size() != 1 || !virt(i.defs[0])) continue;
             defs[i.defs[0].id] = &i;
-            if (i.uses.size() != 1 || (i.opcode != Op::Asr && i.opcode != Op::Lsr)) continue;
-            auto* left = unique(i.uses[0]);
-            if (!left || left->opcode != Op::Lsl || left->uses.size() != 1) continue;
-            auto* load = unique(left->uses[0]);
+            if (i.uses.size() != 1) continue;
+            const bool extend = state.t16 && speed && (op == Op::Sxtb || op == Op::Sxth);
+            if (!extend && op != Op::Asr && op != Op::Lsr) continue;
+            auto* left = extend ? nullptr : unique(i.uses[0]);
+            if (!extend && (!left || left->opcode != Op::Lsl || left->uses.size() != 1)) continue;
+            auto* load = unique(left ? left->uses[0] : i.uses[0]);
             if (!load || (load->opcode != Op::Ldrb && load->opcode != Op::Ldrh)) continue;
             const unsigned bytes = load->opcode == Op::Ldrb ? 1 : 2;
             const auto shift = [=](const auto& insn) {
                 return std::get<machine::ImmediateOperand>(insn.operands.back()).value == 32 - 8 * bytes;
             };
-            if (!shift(i) || !shift(*left)) continue;
-            if (i.opcode == Op::Asr) {
+            if (extend ? (bytes == 1) != (op == Op::Sxtb) : !shift(i) || !shift(*left)) continue;
+            if (extend || op == Op::Asr) {
                 const auto signed_load = access(true, bytes, true);
                 if (load->operands.size() != 2) continue;
                 if (auto* imm = std::get_if<machine::ImmediateOperand>(&load->operands[1]))
                     if (!state.displacement(signed_load, static_cast<std::int32_t>(imm->value))) continue;
                 load->opcode = signed_load;
             }
-            defs[load->defs[0].id] = defs[left->defs[0].id] = nullptr;
+            defs[load->defs[0].id] = nullptr;
             load->defs = i.defs;
-            *left = {};
+            if (left) {
+                defs[left->defs[0].id] = nullptr;
+                *left = {};
+            }
             i = {};
             changed = true;
         }
@@ -1093,7 +1115,7 @@ void optimize(native::FunctionLowering& lowering) {
     manager.add(passes[4], [&](auto& f) {
         if (!options.machine_combine || !options.register_allocation || lowering.entity.naked) return false;
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
-        bool changed = (speed || !lowering.subtarget.has_feature("v5t")) && fold_words(f, state);
+        bool changed = (speed || !lowering.subtarget.has_feature("v5t")) && fold_words(f, state, speed);
         if (options.cprop_registers && (state.t16 || speed || compact) && redundant_extensions(f)) {
             (void)native::propagate_word_copies(f, Op::Phi);
             changed = true;
