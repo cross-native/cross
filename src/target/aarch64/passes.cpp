@@ -3484,10 +3484,10 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     }
     if (!options.reorder_blocks || !options.register_allocation) return;
     (void)native::thread_jumps(function);
-    (void)native::schedule_block_layout(function, options.optimize_for, [&](machine::BlockId block) {
+    (void)native::schedule_block_layout(function, options.optimize_for, {.keeps_place = [&](machine::BlockId block) {
         return std::any_of(function.labels.begin(), function.labels.end(),
                            [&](const machine::Function::LocalLabel& label) { return label.block == block; });
-    });
+    }});
     const bool speed = options.optimize_for == OptimizationGoal::Speed;
     if (speed) (void)native::duplicate_tests(function, native::TestPlacement::Fallthrough, branch_tests);
     native::improve_fallthroughs(function, speed, branch_tests);

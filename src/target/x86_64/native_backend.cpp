@@ -20834,14 +20834,17 @@ private:
             }
             return std::nullopt;
         };
-        (void)native::schedule_block_layout(
-            current_, options_.optimize_for, [&](machine::BlockId block) {
+        (void)native::schedule_block_layout(current_, options_.optimize_for, {
+            .keeps_place = [&](machine::BlockId block) {
                 return std::any_of(
                     current_.labels.begin(), current_.labels.end(),
                     [&](const machine::Function::LocalLabel& label) {
                         return label.block == block;
                     });
-            }, false, continue_guards, price_guarded_arms);
+            },
+            .preferred_fallthrough = continue_guards,
+            .price_guarded_arms = price_guarded_arms,
+        });
         rotate_guarded_loop_paths();
     }
 

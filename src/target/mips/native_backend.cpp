@@ -19025,20 +19025,23 @@ private:
             if (cache.level == 1 && cache.kind == CacheKind::Instruction)
                 skipped.line = static_cast<std::size_t>(cache.line / 4);
         }
-        return native::schedule_block_layout(
-            function, options_.optimize_for,
-            [&](machine::BlockId block) {
+        return native::schedule_block_layout(function, options_.optimize_for, {
+            .keeps_place = [&](machine::BlockId block) {
                 return std::any_of(
                     function.labels.begin(), function.labels.end(),
                     [&](const machine::Function::LocalLabel& label) {
                         return label.block == block;
                     });
             },
-            true, [&](const machine::Block& source, const EdgeCounts& odds) {
+            .late_conditional_back_edges = true,
+            .preferred_fallthrough = [&](const machine::Block& source, const EdgeCounts& odds) {
                 return slot_fallthrough(function, source, odds);
-            }, true, [&](const auto& source, const auto& arm, const auto& join, auto& gain) {
+            },
+            .price_fallthroughs = [&](const auto& source, const auto& arm, const auto& join, auto& gain) {
                 price_join_slots(function, source, arm, join, gain, frameless);
-            }, skipped);
+            },
+            .skipped = skipped,
+        });
     }
 
     void price_join_slots(const machine::Function& function, const machine::Block& source,

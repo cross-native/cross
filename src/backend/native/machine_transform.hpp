@@ -109,24 +109,27 @@ struct SkippedCode {
     std::size_t line{};
 };
 
-// Forms hot fallthrough traces and rotates canonical test-first loops in
-// layout only. The CFG and SSA edges remain unchanged; targets retain control
-// over blocks whose source-visible labels make movement undesirable. With
-// `late_conditional_back_edges`, a conditional back edge joins only after
-// every forward edge, so a loop's chain starts at its header and its latch
-// branches back once; a target whose emitter places a non-fallthrough
-// edge's PHI copies inline after the branch (MIPS) asks for it.
-[[nodiscard]] bool schedule_block_layout(
-    machine::Function& function,
-    OptimizationGoal goal = OptimizationGoal::Speed,
-    const MachineBlockPredicate& is_addressable = {},
-    bool late_conditional_back_edges = false,
-    const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
-        preferred_fallthrough = {},
+struct LayoutPolicy {
+    // Which blocks keep their place.
+    MachineBlockPredicate keeps_place{};
+    // A conditional back edge joins only after every forward edge, so a
+    // loop's chain starts at its header and its latch branches back once. A
+    // target whose emitter places a non-fallthrough edge's PHI copies inline
+    // after the branch (MIPS) asks for it.
+    bool late_conditional_back_edges{};
+    std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>
+        preferred_fallthrough{};
     // A target can still speculate work or insert copies on these edges.
-    bool price_guarded_arms = true,
-    const PriceGuardedFallthroughs& price_fallthroughs = {},
-    const SkippedCode& skipped = {});
+    bool price_guarded_arms{true};
+    PriceGuardedFallthroughs price_fallthroughs{};
+    SkippedCode skipped{};
+};
+
+// Forms hot fallthrough traces and rotates canonical test-first loops in
+// layout only. The CFG and SSA edges remain unchanged.
+[[nodiscard]] bool schedule_block_layout(
+    machine::Function& function, OptimizationGoal goal = OptimizationGoal::Speed,
+    const LayoutPolicy& policy = {});
 
 // Reorders the blocks of LAYOUT to reduce the number of jumps with a
 // matching of blocks to the SUCCESSORS that follow them, grown from the given

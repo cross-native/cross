@@ -3202,18 +3202,12 @@ void duplicate_dispatch_paths(machine::Function& function, std::span<const Dispa
 }
 
 bool schedule_block_layout(
-    machine::Function& function, OptimizationGoal goal,
-    const MachineBlockPredicate& is_addressable,
-    bool late_conditional_back_edges,
-    const std::function<std::optional<machine::BlockId>(const machine::Block&, const EdgeCounts&)>&
-        preferred_fallthrough,
-    bool price_guarded_arms, const PriceGuardedFallthroughs& price_fallthroughs,
-    const SkippedCode& skipped) {
+    machine::Function& function, OptimizationGoal goal, const LayoutPolicy& policy) {
     const auto count = function.blocks.size();
     const auto entry = function.entry.value;
     if (function.layout.size() < 2 || entry >= count) return false;
     const auto addressable = [&](std::uint32_t block) {
-        return is_addressable && is_addressable({block});
+        return policy.keeps_place && policy.keeps_place({block});
     };
     std::vector<bool> placeable(count);
     std::vector<std::size_t> position(count, count);
@@ -3261,15 +3255,15 @@ bool schedule_block_layout(
         dominance, loops, odds);
     // The operations that run only after control entered each block.
     std::vector<std::uint64_t> inside;
-    if (late_conditional_back_edges) {
+    if (policy.late_conditional_back_edges) {
         if (auto samples = profile_frequencies(function, branch_certain)) {
             frequency = std::move(*samples);
-            if (skipped.line > 1 && goal == OptimizationGoal::Speed) {
+            if (policy.skipped.line > 1 && goal == OptimizationGoal::Speed) {
                 inside.resize(count);
                 std::vector<std::uint32_t> order{entry};
                 for (std::size_t at = 0; at < order.size(); ++at) {
                     const auto block = order[at];
-                    inside[block] = skipped.operations(function.blocks[block]);
+                    inside[block] = policy.skipped.operations(function.blocks[block]);
                     const auto& children = dominance.children(block);
                     order.insert(order.end(), children.begin(), children.end());
                 }
@@ -3286,7 +3280,7 @@ bool schedule_block_layout(
     const auto apart = [&](std::uint32_t block) -> std::uint64_t {
         const auto visits = frequency[block];
         if (inside.empty() || visits >= frequency[entry] / 2) return 0;
-        const auto saved = std::min<std::uint64_t>(inside[block], skipped.line - 1) * (frequency[entry] - visits);
+        const auto saved = std::min<std::uint64_t>(inside[block], policy.skipped.line - 1) * (frequency[entry] - visits);
         return saved - std::min(saved, 2 * visits);
     };
 
@@ -3325,8 +3319,8 @@ bool schedule_block_layout(
     std::vector<std::optional<machine::BlockId>> preferred(count);
     for (std::uint32_t source = 0; source < count; ++source) {
         if (!placeable[source] || !falls_through[source]) continue;
-        if (preferred_fallthrough && successors[source].size() == 2) {
-            preferred[source] = preferred_fallthrough(function.blocks[source], probability);
+        if (policy.preferred_fallthrough && successors[source].size() == 2) {
+            preferred[source] = policy.preferred_fallthrough(function.blocks[source], probability);
             if (preferred[source]) {
                 const auto target = preferred[source]->value;
                 if (target == source || target == entry || !placeable[target] ||
@@ -3350,7 +3344,7 @@ bool schedule_block_layout(
                 // This fallthrough buys a slot on the taken edge or a
                 // gap before the branch.
                 weight = frequency[source];
-            } else if (late_conditional_back_edges && sampled && successors[source].size() == 2) {
+            } else if (policy.late_conditional_back_edges && sampled && successors[source].size() == 2) {
                 const auto arm = successors[source][1 - index];
                 // A direct edge to a join can use the conditional transfer
                 // when the other arm falls through to the join. Let that
@@ -3366,7 +3360,7 @@ bool schedule_block_layout(
             // Slot filling and short-branch encodings can change the
             // byte cost even when the number of fallthroughs is tied.
             if (goal == OptimizationGoal::Speed && weight && !preferred[source] &&
-                (successors[source].size() == 1 || price_guarded_arms)) {
+                (successors[source].size() == 1 || policy.price_guarded_arms)) {
                 if (const auto rival = join_rival(source, target)) {
                     const auto other = *rival;
                     if (successors[source].size() == 2) {
@@ -3379,9 +3373,9 @@ bool schedule_block_layout(
                             const auto enters = apply_branch_probability(frequency[source], odds(source, arm));
                             if (enters && weight - std::min(weight, enters) < frequency[other]) {
                                 GuardedArmFallthroughs gain{enters, frequency[other]};
-                                if (price_fallthroughs) {
-                                    price_fallthroughs(function.blocks[source], function.blocks[arm],
-                                                       function.blocks[target], gain);
+                                if (policy.price_fallthroughs) {
+                                    policy.price_fallthroughs(function.blocks[source], function.blocks[arm],
+                                                              function.blocks[target], gain);
                                     // The sampled discount above assumes a real arm-tail jump.
                                     // Compare a revised price with the full bypass flow.
                                     if (gain.entry != enters || gain.exit != frequency[other])
@@ -3410,9 +3404,9 @@ bool schedule_block_layout(
     }
     std::stable_sort(edges.begin(), edges.end(),
                      [&](const Edge& left, const Edge& right) {
-                         const bool left_late = late_conditional_back_edges &&
+                         const bool left_late = policy.late_conditional_back_edges &&
                              left.back && left.conditional;
-                         const bool right_late = late_conditional_back_edges &&
+                         const bool right_late = policy.late_conditional_back_edges &&
                              right.back && right.conditional;
                          if (left_late != right_late) return !left_late;
                          if (left.weight != right.weight) {
@@ -3490,11 +3484,11 @@ bool schedule_block_layout(
         // Keep the MIPS header next to an unconditional latch when the
         // wrap comes from a second exit test. The late layout can copy
         // the header's test to that latch and use its taken-edge slot.
-        const bool keep_latch = late_conditional_back_edges && wrap.size() > 1 &&
+        const bool keep_latch = policy.late_conditional_back_edges && wrap.size() > 1 &&
             wrap_odds > branch_certain / 2 &&
             std::ranges::any_of(wrap, [&](auto target) { return !loop.members[target]; });
         bool keep_header_fallthrough = false;
-        if (late_conditional_back_edges) {
+        if (policy.late_conditional_back_edges) {
             const auto tests = function.blocks[header].sampled_executions();
             const auto wraps = function.blocks[chain[last]].sampled_executions();
             if (tests && wraps) {
@@ -3510,7 +3504,7 @@ bool schedule_block_layout(
         // Give a hot unconditional wrap priority over a slot offer.
         // Rotation removes a jump and its slot on each trip around the
         // loop, at the cost of redirecting the former fallthrough entry.
-        const bool hot_unconditional_wrap = late_conditional_back_edges &&
+        const bool hot_unconditional_wrap = policy.late_conditional_back_edges &&
             at == first && wrap.size() == 1 && odds(header, body) > branch_certain / 2 &&
             (first == 0 || frequency[chain[last]] > frequency[chain[first - 1]]);
         if (at == last || keep_latch || chain[at + 1] != body ||
@@ -3520,7 +3514,7 @@ bool schedule_block_layout(
             std::find(wrap.begin(), wrap.end(), chain[first]) == wrap.end() ||
             (wrap.size() > 1 &&
              (wrap_odds == branch_certain / 2 ||
-              (!late_conditional_back_edges && wrap_odds > branch_certain / 2))) ||
+              (!policy.late_conditional_back_edges && wrap_odds > branch_certain / 2))) ||
             std::find(begin, end, entry) != end ||
             std::any_of(begin, end, addressable)) {
             continue;

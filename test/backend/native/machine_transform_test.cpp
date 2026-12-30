@@ -684,9 +684,9 @@ bool block_layout_test() {
 
     auto labeled = canonical_loop_function();
     ok &= expect(!native::schedule_block_layout(
-                     labeled, OptimizationGoal::Speed, [](machine::BlockId block) {
+                     labeled, OptimizationGoal::Speed, {.keeps_place = [](machine::BlockId block) {
                          return block == machine::BlockId{2};
-                     }),
+                     }}),
                  "addressable loop body must not move");
     ok &= expect(labeled.layout ==
                      std::vector<machine::BlockId>{{0}, {1}, {2}, {3}},
@@ -701,7 +701,8 @@ bool block_layout_test() {
         -> std::optional<machine::BlockId> {
         return block.id == machine::BlockId{1} ? std::optional{machine::BlockId{2}} : std::nullopt;
     };
-    (void)native::schedule_block_layout(hot_wrap, OptimizationGoal::Speed, {}, true, prefer_latch_fallthrough);
+    (void)native::schedule_block_layout(hot_wrap, OptimizationGoal::Speed, {
+        .late_conditional_back_edges = true, .preferred_fallthrough = prefer_latch_fallthrough});
     ok &= expect(hot_wrap.layout == std::vector<machine::BlockId>{{0}, {2}, {1}, {3}},
                  "a hot unconditional wrap must take precedence over a preferred slot");
 
@@ -739,14 +740,15 @@ bool profiled_guard_layout_test() {
     function.blocks[2].count = sample::BlockCount{1000, true};
 
     auto forwarded = function;
-    (void)native::schedule_block_layout(forwarded, OptimizationGoal::Speed, {}, true, {}, true,
-        [](const auto&, const auto&, const auto&, native::GuardedArmFallthroughs& gain) {
+    (void)native::schedule_block_layout(forwarded, OptimizationGoal::Speed, {
+        .late_conditional_back_edges = true,
+        .price_fallthroughs = [](const auto&, const auto&, const auto&, native::GuardedArmFallthroughs& gain) {
             gain.exit = 0;
-        });
+        }});
     if (!expect(forwarded.layout[1] == machine::BlockId{2},
                 "a forwarded tail cannot discount the sampled direct fallthrough"))
         return false;
-    (void)native::schedule_block_layout(function, OptimizationGoal::Speed, {}, true);
+    (void)native::schedule_block_layout(function, OptimizationGoal::Speed, {.late_conditional_back_edges = true});
     return expect(function.layout == std::vector<machine::BlockId>{{0}, {1}, {2}},
                   "the guarded arm should fall through to its join");
 }
@@ -773,15 +775,14 @@ bool competing_join_layout_test() {
     bool ok = expect(successor(function) == machine::BlockId{1},
                      "the two fallthroughs through the arm outweigh the direct edge");
     auto paid_slot = function;
-    (void)native::schedule_block_layout(paid_slot, OptimizationGoal::Speed, {}, false, {}, true,
-        [](const auto&, const auto&, const auto&, native::GuardedArmFallthroughs& gain) {
+    (void)native::schedule_block_layout(paid_slot, OptimizationGoal::Speed, {
+        .price_fallthroughs = [](const auto&, const auto&, const auto&, native::GuardedArmFallthroughs& gain) {
             gain.entry = 0;
-        });
+        }});
     ok &= expect(paid_slot.layout[1] == machine::BlockId{2},
                  "an arm that displaces a useful slot must win on the tail alone");
     auto unresolved_cost = function;
-    (void)native::schedule_block_layout(
-        unresolved_cost, OptimizationGoal::Speed, {}, false, {}, false);
+    (void)native::schedule_block_layout(unresolved_cost, OptimizationGoal::Speed, {.price_guarded_arms = false});
     ok &= expect(unresolved_cost.layout[1] == machine::BlockId{2},
                  "unknown conditional transfer costs preclude pricing two fallthroughs");
     auto compact = function;
