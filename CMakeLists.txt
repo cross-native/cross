@@ -19471,6 +19471,13 @@ if(BUILD_TESTING)
         LABELS check.codegen middle feature.optimization
         ARGS $<TARGET_FILE:cross_cc>)
     foreach(level O2 Os)
+        add_native_matrix_runtime(constant_factors constant-factors middle "middle;feature.optimization" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_constant_factors "${CMAKE_SOURCE_DIR}/test/middle/constant_factors.py"
+        ARCHS x86_64 aarch64
+        LABELS check.codegen middle feature.optimization
+        ARGS $<TARGET_FILE:cross_cc>)
+    foreach(level O2 Os)
         add_native_matrix_runtime(joined_tests joined-tests middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
     endforeach()
     cross_target_tests(cross_joined_tests "${CMAKE_SOURCE_DIR}/test/middle/joined_tests.py"

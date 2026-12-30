@@ -19943,6 +19943,166 @@ ValueId emit_multiply_expansion(const MultiplyExpansion& expansion,
     return combined;
 }
 
+// Join the constants by which products, shifts, negations and sums scale one
+// value: (x << 24) * k, x * 11 + x. One product replaces them where at least
+// one of them is a product and it costs no more than all of them. Expansion
+// into shifts and additions comes later. Skips integers below MINIMUM_BITS.
+bool fold_constant_factors(ManagedFunction& function, const hir::Module& module,
+                           const Subtarget& subtarget, const CompilerOptions& options,
+                           unsigned minimum_bits = 0) {
+    using B = BinaryOperation;
+    if (!options.tree_reassoc) return false;
+    const auto constant = [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::ConstantInteger;
+    };
+    if (std::ranges::none_of(function.values, [&](const ManagedValue& v) {
+            return v.kind == ValueKind::Binary && v.binary == B::Multiply && v.operands.size() == 2 &&
+                   (constant(v.operands[0]) || constant(v.operands[1]));
+        })) return false;
+    const bool speed = options.optimize_for == OptimizationGoal::Speed;
+    const UseLists uses(function);
+    unsigned bits{};
+    bool is_signed{};
+    // A factor as the target computes it: the operations of the expansion
+    // that a later pass may choose, or a multiplication.
+    const auto price = [&](UInt128 factor) -> unsigned {
+        factor = mask_to(factor, bits);
+        if (factor == UInt128{} || factor == UInt128{1}) return 0;
+        if (factor == mask_to(bit_not(UInt128{}), bits) ||
+            bit_and(factor, subtract(factor, UInt128{1})) == UInt128{}) return 1;
+        if (bits > 64) return 8;
+        if (options.tree_slsr)
+            if (const auto expansion = plan_constant_multiplication(subtarget, options, bits, is_signed,
+                                                                    factor.low, false))
+                return expansion->operations;
+        if (!speed) return 1U + subtarget.integer_constant_materialization_cost({bits, factor.low, 0, is_signed});
+        return subtarget.integer_operation_cost(CostedIntegerOperation::Multiply, {bits, is_signed, factor.low})
+            .value_or(8);
+    };
+    struct Scaled {
+        ValueId base;
+        UInt128 factor{1};
+        unsigned cost{}, steps{};
+        bool product{};
+    };
+    // Signed arithmetic must not overflow, so the joined constant has to be
+    // exact; its factors are, since the program computes with them.
+    const auto exact = [&](UInt128 factor) {
+        if (!is_signed) return true;
+        const auto sign = shift_left(UInt128{1}, bits - 1U);
+        return subtract(bit_xor(mask_to(factor, bits), sign), sign) == factor;
+    };
+    const auto extended = [&](UInt128 factor) {
+        factor = mask_to(factor, bits);
+        if (!is_signed) return factor;
+        const auto sign = shift_left(UInt128{1}, bits - 1U);
+        return subtract(bit_xor(factor, sign), sign);
+    };
+    const auto scaled = [&](const auto& self, ValueId id, bool root, unsigned depth) -> Scaled {
+        const Scaled leaf{id};
+        // A value with other readers stays, so nothing is saved.
+        if (!depth || (!root && uses.uses(id).size() != 1)) return leaf;
+        const auto& value = function.values[id.value];
+        const auto joined = [&](Scaled inner, UInt128 factor, unsigned cost, bool product) {
+            const auto total = multiply(inner.factor, factor);
+            if (!exact(total)) return leaf;
+            return Scaled{inner.base, extended(total), inner.cost + cost, inner.steps + 1, inner.product || product};
+        };
+        if (value.kind == ValueKind::Unary && value.unary == UnaryOperation::Negate)
+            return joined(self(self, value.operands[0], false, depth - 1), negate(UInt128{1}), 1, false);
+        if (value.kind != ValueKind::Binary || value.operands.size() != 2) return leaf;
+        const auto left = value.operands[0], right = value.operands[1];
+        const auto literal = [&](ValueId operand) {
+            const auto& c = function.values[operand.value];
+            return UInt128{c.integer, c.integer_high};
+        };
+        switch (value.binary) {
+        case B::Multiply: {
+            if (constant(left) == constant(right)) return leaf;
+            const auto factor = extended(literal(constant(right) ? right : left));
+            return joined(self(self, constant(right) ? left : right, false, depth - 1), factor, price(factor), true);
+        }
+        case B::ShiftLeft: {
+            if (!constant(right) || constant(left)) return leaf;
+            const auto count = literal(right);
+            if (!(count < UInt128{bits - is_signed})) return leaf;
+            return joined(self(self, left, false, depth - 1),
+                          shift_left(UInt128{1}, static_cast<unsigned>(count.low)), 1, false);
+        }
+        case B::Add:
+        case B::Subtract: {
+            if (value.binary == B::Subtract && constant(left) && literal(left) == UInt128{})
+                return joined(self(self, right, false, depth - 1), negate(UInt128{1}), 1, false);
+            if (constant(left) || constant(right)) return leaf;
+            const auto a = self(self, left, false, depth - 1), b = self(self, right, false, depth - 1);
+            if (a.base != b.base) return leaf;
+            const auto total = value.binary == B::Add ? add(a.factor, b.factor) : subtract(a.factor, b.factor);
+            if (!exact(total)) return leaf;
+            return {a.base, extended(total), a.cost + b.cost + 1, a.steps + b.steps + 1, a.product || b.product};
+        }
+        default: return leaf;
+        }
+    };
+    bool changed = false;
+    std::unordered_set<std::uint32_t> removed;
+    for (auto& block : function.blocks) {
+        std::vector<ValueId> rewritten;
+        rewritten.reserve(block.values.size());
+        for (const auto id : block.values) {
+            const auto type = function.values[id.value].type;
+            bits = integer_type(module, type) && type != module.builtin(BuiltinType::Bool)
+                ? type_bits(module, type) : 0U;
+            is_signed = bits && !options.wrapv && signed_type(module, type);
+            const auto whole = bits && bits >= minimum_bits && (bits < 128 || !is_signed)
+                ? scaled(scaled, id, true, 6U) : Scaled{};
+            if (whole.steps < 2 || !whole.product || price(whole.factor) > whole.cost ||
+                function.values[whole.base.value].type != type) {
+                rewritten.push_back(id);
+                continue;
+            }
+            const auto factor = mask_to(whole.factor, bits);
+            changed = true;
+            auto& result = function.values[id.value];
+            if (factor == UInt128{1}) {
+                replace_value_uses(function, id, whole.base);
+                removed.insert(id.value);
+                continue;
+            }
+            if (factor == UInt128{}) {
+                make_integer_constant(result, {});
+                rewritten.push_back(id);
+                continue;
+            }
+            if (factor == mask_to(bit_not(UInt128{}), bits)) {
+                result.kind = ValueKind::Unary;
+                result.unary = UnaryOperation::Negate;
+                result.operands = {whole.base};
+                rewritten.push_back(id);
+                continue;
+            }
+            const bool lone = bit_and(factor, subtract(factor, UInt128{1})) == UInt128{};
+            ManagedValue literal;
+            literal.id = {static_cast<std::uint32_t>(function.values.size())};
+            literal.kind = ValueKind::ConstantInteger;
+            literal.type = type;
+            literal.location = result.location;
+            literal.inline_site = result.inline_site;
+            const auto amount = lone ? UInt128{count_trailing_zeros(factor, bits)} : factor;
+            literal.integer = amount.low;
+            literal.integer_high = amount.high;
+            result.kind = ValueKind::Binary;
+            result.binary = lone ? B::ShiftLeft : B::Multiply;
+            result.operands = {whole.base, literal.id};
+            rewritten.push_back(literal.id);
+            rewritten.push_back(id);
+            function.values.push_back(std::move(literal));
+        }
+        block.values = std::move(rewritten);
+    }
+    remove_replaced_values(function, removed);
+    return changed;
+}
+
 bool reduce_constant_multiplications(ManagedFunction& function,
                                      const hir::Module& hir_module,
                                      const Subtarget& subtarget,
@@ -42836,6 +42996,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                          cpu.selected_integer_bits() + 1);
             fold_sign_tests(function, hir_context);
         }
+        (void)fold_constant_factors(function, hir_context, cpu, options, cpu.selected_integer_bits() + 1);
         // Keep wide reductions whole until the loop planner has seen
         // them. After expansion each update would be two phis and a carry.
         const auto word = cpu.selected_integer_bits();
@@ -43655,6 +43816,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                         function, hir_module, cpu,
                         options, byte_pointers);
                 }
+                (void)fold_constant_factors(function, hir_module, cpu, options);
                 if (options.tree_copy_prop) {
                     propagate_trivial_copies(function, hir_module);
                 }

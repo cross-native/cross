@@ -2640,27 +2640,7 @@ private:
         switch (value.binary) {
         case BinaryOperation::Add: result(id, sum(a, b)); return;
         case BinaryOperation::Subtract: result(id, difference(a, b)); return;
-        case BinaryOperation::Multiply: {
-            // Move a constant scale into the multiplier before the
-            // cross terms separate the two halves of the shift.
-            if (options_.tree_reassoc) {
-                for (unsigned side : {0U, 1U}) {
-                    const auto& left = function_.values[value.operands[side].value];
-                    if (left.kind != ValueKind::Binary || left.binary != BinaryOperation::ShiftLeft) continue;
-                    const auto input = left.operands[0];
-                    const auto count = constant_of(halves(left.operands[1]).low);
-                    const auto factor = side ? a : b;
-                    if (count && count->low < half_bits_ && constant_of(factor.low) && constant_of(factor.high)) {
-                        const auto x = halves(input);
-                        const auto scale = shift_constant(BinaryOperation::ShiftLeft, factor,
-                                                          static_cast<unsigned>(count->low));
-                        result(id, product(x, scale));
-                        return;
-                    }
-                }
-            }
-            result(id, product(a, b)); return;
-        }
+        case BinaryOperation::Multiply: result(id, product(a, b)); return;
         case BinaryOperation::UnsignedMultiplyHigh:
         case BinaryOperation::SignedMultiplyHigh:
             result(id, high_product(a, b, value.binary == BinaryOperation::SignedMultiplyHigh));
