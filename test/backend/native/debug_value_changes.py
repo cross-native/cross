@@ -248,7 +248,7 @@ if arch == "mips":
     assert "DW_OP_constu 0x30000f8" in bits and "DW_OP_constu 0xffffffff" in bits, bits
     assert "DW_OP_constu 0x0," not in bits, bits
 
-    text, info = compile_case(arch, "-O3", edges, ["-fno-ipa-ra", "-ffixed-s6", "-ffixed-s7"])
+    text, info = compile_case(arch, "-O3", edges, ["-fno-ipa-ra", "-ffixed-s6", "-ffixed-s7", "-ffixed-t8"])
     current = variable(info, "current")
     call, _ = instruction(text, "reload", r"jal\s")
     load, _ = instruction(text, "reload", r"lw\s+\$\d+, (?:0x)?\w+\(\$sp\)\n\s*\w+:\s+xor\s")

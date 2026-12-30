@@ -2955,9 +2955,16 @@ std::optional<LoadPlacement> loop_load_placement(
                          assumed_alignment(function, hir_module, target, load))) {
         return LoadPlacement::Preheader;
     }
-    // A load that may fault runs in every first pass: every latch and exit
-    // lies after it, except the header's exit when the first test passes,
-    // and no inner loop lies before it.
+    return first_pass_placement(function, hir_module, environment, loop, dominators, analysis, block, position);
+}
+
+std::optional<LoadPlacement> first_pass_placement(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const floating::Environment& environment, const CanonicalLoop& loop, const DominatorTree& dominators,
+    const AccessAnalysis& analysis, BlockId block, std::size_t position) {
+    // An operation that may fault runs in every first pass: every latch and
+    // exit lies after it, except the header's exit when the first test
+    // passes, and no inner loop lies before it.
     const auto header = loop.header;
     bool entered = false;
     for (const auto member : loop.blocks) {

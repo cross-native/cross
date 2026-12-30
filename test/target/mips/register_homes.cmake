@@ -61,8 +61,9 @@ if(body MATCHES "${scalar_frame_reload}" OR NOT body MATCHES "${factor_capture}"
 endif()
 # Across the call in its loop, across_calls keeps invariants in preserved
 # GPRs and in volatile ones, which it reloads from their cells after the
-# call.
-function_body(o32 across_calls body)
+# call. Their products and sums would leave the loop as well.
+compile(calls -mprofile=vr4300-o32 -fno-move-loop-invariants)
+function_body(calls across_calls body)
 if(NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[0-9]+\n" OR
    NOT body MATCHES "\n\tmtc1\t[$](v[01]|a[0-3]|t[4-9]),[$]f[0-9]+\n" OR
    NOT body MATCHES "\n\tlw\t[$](v[01]|a[0-3]|t[4-9]),[0-9]+[(][$]sp[)]\n")
@@ -78,7 +79,7 @@ cpu "long-load" {
     instruction "lw" { latency = 4; }
 }
 ]=])
-compile(slow -mprofile=vr4300-o32 "--model=${OUTPUT}.slow.xm" -mtune=long-load)
+compile(slow -mprofile=vr4300-o32 -fno-move-loop-invariants "--model=${OUTPUT}.slow.xm" -mtune=long-load)
 function_body(slow across_calls body)
 if(body MATCHES "\n\tmtc1\t[$](v[01]|a[0-3]|t[4-9]),[$]f[0-9]+\n" OR
    NOT body MATCHES "\n\tmtc1\t[$](s[0-7]|fp),[$]f[0-9]+\n" OR
@@ -168,7 +169,7 @@ endforeach()
 
 # The allocated load defines the GPR home. Arithmetic subsequently reads
 # that home through an explicit coprocessor transfer.
-execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls -mprofile=vr4300-o32
+execute_process(COMMAND "${CC}" -S -O2 -fno-eval-calls -fno-move-loop-invariants -mprofile=vr4300-o32
     --print-machine-after=forward-spill-loads "${SOURCE}" -o "${OUTPUT}.direct.s"
     RESULT_VARIABLE status ERROR_VARIABLE dump)
 if(NOT status EQUAL 0 OR

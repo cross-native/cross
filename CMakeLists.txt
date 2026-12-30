@@ -19518,12 +19518,18 @@ if(BUILD_TESTING)
         LABELS check.codegen middle feature.optimization
         ARGS $<TARGET_FILE:cross_cc>)
     foreach(level O2 Os)
+        add_native_matrix_runtime(invariant_operations invariant-operations middle
+            "middle;feature.optimization;feature.loop;feature.division;feature.floating" ${level} -fno-eval-calls)
         add_native_matrix_runtime(reread_choices reread-choices middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
         add_native_matrix_runtime(goto_threads goto-threads middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
         add_native_matrix_runtime(known_bits known-bits middle "middle;feature.optimization;feature.branch" ${level} -fno-eval-calls)
         add_native_matrix_runtime(reinterpreted_bits reinterpreted-bits middle "middle;feature.optimization;feature.floating" ${level} -fno-eval-calls)
         add_native_matrix_runtime(handler_layout handler-layout backend/native "feature.optimization;feature.branch" ${level} -fno-eval-calls)
     endforeach()
+    cross_target_tests(cross_invariant_operations "${CMAKE_SOURCE_DIR}/test/middle/invariant_operations.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle feature.optimization feature.loop feature.division feature.floating
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_reread_choices "${CMAKE_SOURCE_DIR}/test/middle/reread_choices.py"
         ARCHS x86_64 aarch64 arm
         LABELS check.codegen middle feature.optimization feature.branch

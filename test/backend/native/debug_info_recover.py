@@ -66,9 +66,10 @@ if arch == "aarch64":
 
 if arch == "mips":
     # The invariant floating factors in the GPR bank survive the call and
-    # its reloads in their save cells.
+    # its reloads in their save cells. Their products stay in the loop.
     source = Path(__file__).with_name("register_homes.x")
-    subprocess.run([cc, "-c", "-O2", "-g", "-fno-eval-calls", *flags, source, "-o", obj], check=True)
+    subprocess.run([cc, "-c", "-O2", "-g", "-fno-eval-calls", "-fno-move-loop-invariants", *flags, source, "-o", obj],
+                   check=True)
     info = subprocess.check_output([dump, "--debug-info", obj], text=True)
     lines = subprocess.check_output([dump, "--debug-line", obj], text=True)
     line = next(i for i, s in enumerate(source.read_text().splitlines(), 1) if "total += (a0 * a1" in s)

@@ -760,12 +760,19 @@ enum class LoadPlacement : std::uint8_t {
                                           const MemoryAccess& access,
                                           std::uint64_t required_alignment = 1);
 
-// Where a load of `access` at `position` of `block`, a block of LOOP, may run
-// once before the loop instead: anywhere when its bytes cannot fault for it
-// (faultless_access); otherwise when the loop's first pass runs it before a
-// latch or an exit, except the header's first test (Entered), and after no
-// inner loop, call or other effect that may not return, or floating
+// Where an operation that may fault at `position` of `block`, a block of LOOP,
+// may run once before the loop instead: when the loop's first pass runs it
+// before a latch or an exit, except the header's first test (Entered), and
+// after no inner loop, call or other effect that may not return, or floating
 // operation that may raise a trap `environment` enables.
+[[nodiscard]] std::optional<LoadPlacement> first_pass_placement(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const floating::Environment& environment, const CanonicalLoop& loop,
+    const DominatorTree& dominators, const AccessAnalysis& analysis,
+    BlockId block, std::size_t position);
+
+// The same for a load of `access`, which runs anywhere when its bytes cannot
+// fault for it (faultless_access).
 [[nodiscard]] std::optional<LoadPlacement> loop_load_placement(
     const ManagedFunction& function, const hir::Module& hir_module,
     const TargetInfo& target, const floating::Environment& environment,

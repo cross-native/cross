@@ -24972,8 +24972,12 @@ bool replace_conditional_constants(ManagedFunction& function,
     return true;
 }
 
+bool divides_integers(BinaryOperation operation) {
+    return operation == BinaryOperation::SignedDivide || operation == BinaryOperation::UnsignedDivide ||
+           operation == BinaryOperation::SignedRemainder || operation == BinaryOperation::UnsignedRemainder;
+}
+
 bool safely_loop_invariant(const ManagedValue& value,
-                           const ManagedFunction& function,
                            const hir::Module& hir_module,
                            const Subtarget& subtarget) {
     if (value.effect_input || value.effect_output ||
@@ -25005,40 +25009,31 @@ bool safely_loop_invariant(const ManagedValue& value,
     case ValueKind::IndexedAddress:
         return true;
     case ValueKind::Unary:
+        // An addition or a fused product takes the sign for nothing.
         return !floating_type(hir_module, value.type);
     case ValueKind::Binary:
-        if (value.binary == BinaryOperation::SignedDivide ||
-            value.binary == BinaryOperation::UnsignedDivide ||
-            value.binary == BinaryOperation::SignedRemainder ||
-            value.binary == BinaryOperation::UnsignedRemainder) {
-            return false;
-        }
-        return value.operands.empty() ||
-               !floating_type(
-                   hir_module,
-                   function.values[value.operands.front().value].type);
+        // An integer division by zero stops the program on some targets.
+        return !divides_integers(value.binary) || floating_type(hir_module, value.type);
     case ValueKind::Cast:
-        return value.cast == CastOperation::SignExtend ||
-               value.cast == CastOperation::ZeroExtend ||
-               value.cast == CastOperation::Truncate ||
-               value.cast == CastOperation::Reinterpret;
+    case ValueKind::Select:
     case ValueKind::Splat:
     case ValueKind::InsertElement:
         return true;
     case ValueKind::Intrinsic:
         return value.intrinsic == IntrinsicOperation::Expect ||
-               bit_intrinsic_operation(value.intrinsic);
+               bit_intrinsic_operation(value.intrinsic) ||
+               value.intrinsic == IntrinsicOperation::Sqrt ||
+               value.intrinsic == IntrinsicOperation::Fmin ||
+               value.intrinsic == IntrinsicOperation::Fmax;
     default:
         return false;
     }
 }
 
 bool supports_loop_invariant(const ManagedValue& value,
-                             const ManagedFunction& function,
                              const hir::Module& hir_module,
                              const Subtarget& subtarget) {
-    if (safely_loop_invariant(
-            value, function, hir_module, subtarget)) return true;
+    if (safely_loop_invariant(value, hir_module, subtarget)) return true;
     // Small integer literals and floating literals are deliberately
     // rematerialized in ordinary loop bodies, but they must still
     // participate in the invariant closure. Otherwise a cheap literal such
@@ -26546,9 +26541,13 @@ bool costlier_than_reload(const ManagedValue& value, const hir::Module& hir_modu
     case ValueKind::Binary:
         return value.binary == BinaryOperation::Multiply ||
                value.binary == BinaryOperation::UnsignedMultiplyHigh ||
-               value.binary == BinaryOperation::SignedMultiplyHigh;
+               value.binary == BinaryOperation::SignedMultiplyHigh ||
+               floating_type(hir_module, value.type);
     case ValueKind::Intrinsic:
-        return bit_intrinsic_operation(value.intrinsic);
+        return value.intrinsic != IntrinsicOperation::Expect;
+    case ValueKind::Cast:
+        return value.cast != CastOperation::SignExtend && value.cast != CastOperation::ZeroExtend &&
+               value.cast != CastOperation::Truncate && value.cast != CastOperation::Reinterpret;
     case ValueKind::Select:
     case ValueKind::Splat:
     case ValueKind::InsertElement:
@@ -26890,13 +26889,37 @@ bool move_loop_invariants(ManagedFunction& function,
                 else loads.erase(found);
             }
         }
+        // An integer division whose divisor may be zero moves like a load
+        // that may fault.
+        std::unordered_map<std::uint32_t, LoadPlacement> divisions;
+        for (const auto member : loop.blocks) {
+            const auto& values = function.blocks[member].values;
+            for (std::size_t position = 0; position < values.size(); ++position) {
+                const auto& value = function.values[values[position].value];
+                if (value.kind != ValueKind::Binary || !divides_integers(value.binary) ||
+                    floating_type(hir_module, value.type) || value.rare->patch_sink) continue;
+                const auto& divisor = function.values[value.operands[1].value];
+                const bool constant = divisor.kind == ValueKind::ConstantInteger && !divisor.rare->patch_sink &&
+                    (divisor.integer || divisor.integer_high) &&
+                    (divisor.integer & (divisor.integer + 1));
+                const auto placement = constant ? std::optional{LoadPlacement::Preheader} : first_pass_placement(
+                    function, hir_module, environment, loop, *dominators, *analysis, BlockId{member}, position);
+                if (placement) divisions.emplace(value.id.value, *placement);
+            }
+        }
+        const auto placed = [&](ValueId id) -> std::optional<LoadPlacement> {
+            for (const auto* places : {&loads, &divisions})
+                if (const auto found = places->find(id.value); found != places->end()) return found->second;
+            return std::nullopt;
+        };
         const auto& terminator = function.blocks[loop.header.value].terminator;
         const bool tested = terminator.kind == TerminatorKind::ConditionalBranch &&
             terminator.value && terminator.successors.size() == 2 &&
             loop.blocks.contains(terminator.successors[0].value) !=
                 loop.blocks.contains(terminator.successors[1].value);
-        const bool entered = tested && std::any_of(loads.begin(), loads.end(),
-            [](const auto& load) { return load.second == LoadPlacement::Entered; }) &&
+        const auto needs_entry = [](const auto& place) { return place.second == LoadPlacement::Entered; };
+        const bool entered = tested &&
+            (std::ranges::any_of(loads, needs_entry) || std::ranges::any_of(divisions, needs_entry)) &&
             first_test_continues(function, hir_module, *dominators, loop.preheader,
                                  loop.header, *terminator.value,
                                  !loop.blocks.contains(terminator.successors[0].value));
@@ -26915,14 +26938,12 @@ bool move_loop_invariants(ManagedFunction& function,
                         if (invariant.contains(id.value)) continue;
                         const auto& value = function.values[id.value];
                         if (value.keep_in_loop) continue;
-                        const auto load = loads.find(id.value);
-                        const bool movable_load = load != loads.end() &&
-                            (load->second == LoadPlacement::Preheader || guarded);
+                        const auto place = placed(id);
+                        const bool movable = place && (*place == LoadPlacement::Preheader || guarded);
                         // A floating operation that may trap leaves only the
                         // header, which runs whenever the preheader does.
-                        if (!movable_load &&
-                            (!supports_loop_invariant(
-                                 value, function, hir_module, subtarget) ||
+                        if (!movable &&
+                            (!supports_loop_invariant(value, hir_module, subtarget) ||
                              (block_id != loop.header.value &&
                               traps_where_speculated(value, function, hir_module,
                                                      environment)))) {
@@ -27008,7 +27029,7 @@ bool move_loop_invariants(ManagedFunction& function,
             for (const auto id : moved) {
                 const auto& value = function.values[id.value];
                 if ((!literal(value) && symbol(id) != &value) ||
-                    !safely_loop_invariant(value, function, hir_module, subtarget)) continue;
+                    !safely_loop_invariant(value, hir_module, subtarget)) continue;
                 if (!frequencies) {
                     const auto* record = sample_record(module, function, hir_module);
                     const auto head = record ? record->head : 0;
@@ -27081,7 +27102,9 @@ bool move_loop_invariants(ManagedFunction& function,
                         !(costs.indexed_displacement && costs.indexed_displacement(bytes, 0));
                 };
                 (guards && forms_address() ? roots : optional_roots).push_back(id);
-            } else if (safely_loop_invariant(value, function, hir_module, subtarget)) {
+            } else if (divisions.contains(id.value)) {
+                roots.push_back(id);
+            } else if (safely_loop_invariant(value, hir_module, subtarget)) {
                 if (!uses) uses.emplace(function);
                 if (tested_in_place(function, hir_module, subtarget, *uses, id)) continue;
                 (costlier_than_reload(value, hir_module, subtarget) ? roots : optional_roots)
@@ -27285,13 +27308,12 @@ bool move_loop_invariants(ManagedFunction& function,
             return !required.contains(id.value);
         });
         if (moved.empty()) continue;
-        // The values that a load needing the loop's guard leads to.
+        // The values that an operation needing the loop's guard leads to.
         std::unordered_set<std::uint32_t> guarded;
         if (!entered) {
             for (const auto id : moved) {
                 const auto& value = function.values[id.value];
-                const auto load = loads.find(id.value);
-                if ((load != loads.end() && load->second == LoadPlacement::Entered) ||
+                if (placed(id) == LoadPlacement::Entered ||
                     std::any_of(value.operands.begin(), value.operands.end(),
                                 [&](ValueId operand) { return guarded.contains(operand.value); })) {
                     guarded.insert(id.value);
@@ -43145,6 +43167,12 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             }
             if (options.tree_pre)
                 distribute_floating_operations(function, module, hir_context, cpu, options);
+            // A call of a routine no longer leaves a loop.
+            if (options.move_loop_invariants) {
+                const DominatorTree dominators(function);
+                const LoopForest forest(function, dominators);
+                (void)move_loop_invariants(function, module, hir_context, cpu, options, forest.canonical_loops());
+            }
         }
     }
 
