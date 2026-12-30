@@ -293,6 +293,7 @@ private:
                 // return bit and the near stub exchanges states.
                 const auto base = own_label("call." + std::to_string(next_stub++));
                 line("bl " + base);
+                if (debug_) debug_->mark_call_return(out_);
                 line("b " + base + ".end");
                 out_ << base << ":\n";
                 line("bx " + arg(0));

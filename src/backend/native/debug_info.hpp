@@ -101,6 +101,11 @@ public:
     void parameter_layouts(const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
                            const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg);
     using LocationState = std::vector<std::pair<std::uint32_t, DebugLocation>>;
+    // Some call sequences contain a local stub after the return PC.
+    void mark_call_return(std::ostream& output) {
+        if (variables() && body_ && format_ != ObjectFormat::MachO)
+            return_label_ = place_label(output).label;
+    }
     // A tail transfer's PC, or a call's return PC after its delay slot.
     void call_site(std::ostream& output, std::optional<mir::ValueId> call, bool tail,
                    const LocationState& surviving = {});
@@ -242,6 +247,7 @@ private:
         std::vector<std::pair<unsigned, CallValue>> arguments;
     };
     std::vector<CallSite> calls_;
+    std::string return_label_;
     // Variables bound to one SSA value, usable as a witness at a call.
     std::vector<std::optional<mir::ValueId>> single_values_;
     struct Function {

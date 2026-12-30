@@ -356,7 +356,7 @@ void preserve_debug_positions(ManagedFunction& function,
     }
     std::vector<std::optional<ValueId>> previous;
     for (auto& binding : bindings) {
-        if (binding.after.empty() || !std::ranges::all_of(binding.after, removed)) continue;
+        if (binding.after.empty() || !removed(binding.after.front())) continue;
         if (previous.empty()) {
             previous.resize(function.values.size());
             for (const auto& block : function.blocks) {
@@ -367,8 +367,13 @@ void preserve_debug_positions(ManagedFunction& function,
                 }
             }
         }
-        if (const auto kept = previous[binding.after.front().value])
-            binding.after.push_back(*kept);
+        // Inlining can leave a gap between adjacent saved anchors:
+        // a store in the continuation, then the callee's lifetime end.
+        // Prefer the actual predecessor, e.g. a call in that gap.
+        if (const auto kept = previous[binding.after.front().value]) {
+            if (binding.after.size() < 2 || binding.after[1] != *kept)
+                binding.after.insert(binding.after.begin() + 1, *kept);
+        }
     }
 }
 

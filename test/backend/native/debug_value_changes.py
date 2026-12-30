@@ -77,6 +77,7 @@ def assigned_at(level, name, statement):
 
 
 positions = source.with_name("debug_info_positions.x")
+boundaries = source.with_name("debug_info_boundaries.x")
 if arch == "arm":
     # The prologue materializes both addresses for the record choice.
     # Later, an address common to both arms is rebuilt at the join.
@@ -102,6 +103,27 @@ if arch == "arm":
     pc = min(stops("-O2", "g[(u32)((u64)", recipe, "thumb1"))
     current = at(variable(info, "c"), pc)
     assert current and "DW_OP_constu 0xac" in current[0], current
+
+    # Splitting a hoisted comparison into high and low words must not
+    # put a stop in the arm before even the first test of n.
+    text, _ = compile_case(arch, "-O1", boundaries)
+    test, _ = instruction(text, "count_bits", r"b\w*\s")
+    assert min(stops("-O1", "total +=", boundaries)) > test
+
+    # A multiplication expanded into shifts and adds must not
+    # inherit the constant assigned by the following statement.
+    _, info = compile_case(arch, "-Og", boundaries)
+    param = variable(info, "b")
+    changed = at(param, min(stops("-Og", "return check(h", boundaries)))
+    assert changed and at(param, min(stops("-Og", "h = h * 31", boundaries))) != changed
+
+    # On ARMv4T the BL in an indirect call returns to the branch
+    # over the local stub, four bytes before the end of the sequence.
+    text, info = compile_case("thumb1", "-O2", boundaries)
+    call, _ = instruction(text, "through_stub", r"bl\s")
+    scope = info.split('("through_stub")')[1].split("DW_TAG_subprogram")[0]
+    pc, = re.findall(r"DW_AT_call_return_pc\s+\((0x\w+)", scope)
+    assert int(pc, 16) == call + 4
     sys.exit(0)
 
 edges = source.with_name("debug_value_edges.x")
@@ -361,3 +383,28 @@ if arch == "mips":
     high, _ = instruction(text, "fetch", r"lui\b")
     load = stops("-O2", "word = latest", units)
     assert load and high not in load
+
+if arch == "x86_64":
+    # The addition is now shared. A stop on either arm's original
+    # statement would see the assignment to y that came after it.
+    compile_case(arch, "-Os", boundaries)
+    assert not stops("-Os", "First arm", boundaries)
+    assert not stops("-Os", "Second arm", boundaries)
+
+if arch in ("x86_64", "aarch64", "mips"):
+    # The argument temporary's lifetime end disappears. The dead
+    # assignment after that call still ends the earlier constant.
+    _, detail = compile_case(arch, "-O2", boundaries)
+    arg = variable(detail, "value")
+    old = at(arg, min(stops("-O2", "first = consume", boundaries)))
+    assert old
+    for statement in ("second = slot", "return first"):
+        assert at(arg, min(stops("-O2", statement, boundaries))) != old
+
+if arch == "aarch64":
+    # A store pair must not pick up the assignment after both writes.
+    text, info = compile_case(arch, "-O1", boundaries)
+    pair, _ = instruction(text, "write_pair", r"stp\s")
+    word = variable(info, "first_word")
+    after = at(word, min(stops("-O1", "return y + first_word", boundaries)))
+    assert after and at(word, pair) != after

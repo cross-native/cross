@@ -16954,6 +16954,7 @@ private:
                 for (const auto input : inputs) acquire(input);
                 auto value = target_instruction(opcode, like.location);
                 value.inline_site = like.inline_site;
+                value.debug_state = like.debug_state;
                 value.operands = std::move(operands);
                 value.uses = std::move(inputs);
                 value.defs = {result};
@@ -17081,6 +17082,7 @@ private:
             const auto result = create_integer_temporary(
                 function, mode, like.location, "narrow");
             computed.inline_site = like.inline_site;
+            computed.debug_state = like.debug_state;
             computed.defs = {result};
             added.push_back(std::move(computed));
             return result;
@@ -20761,6 +20763,7 @@ private:
                         const auto& add = code[end - (high ? 1 : 4)];
                         auto read = target_instruction(high ? Opcode::MoveFromHi : Opcode::MoveFromLo, add.location);
                         read.inline_site = add.inline_site;
+                        read.debug_state = add.debug_state;
                         read.defs = add.defs;
                         emit(std::move(read));
                     }
@@ -20791,6 +20794,7 @@ private:
                     const auto results = instruction.defs;
                     const auto location = instruction.location;
                     const auto inline_site = instruction.inline_site;
+                    const auto state = instruction.debug_state;
                     auto token = create_hilo_dependency(function);
                     instruction.opcode = split->start;
                     instruction.defs = {token};
@@ -20807,6 +20811,7 @@ private:
                             high ? Opcode::MoveFromHi : Opcode::MoveFromLo,
                             location);
                         read.inline_site = inline_site;
+                        read.debug_state = state;
                         read.uses.push_back(token);
                         token = create_hilo_dependency(function);
                         read.defs = {results[result++], token};
@@ -21876,6 +21881,7 @@ private:
                         opcode == Opcode::Sitofp ? Opcode::Sext : Opcode::Zext,
                         location);
                     extend.inline_site = instruction.inline_site;
+                    extend.debug_state = instruction.debug_state;
                     extend.uses = {source};
                     source = create_integer_temporary(function, machine::i32,
                                                       location, "convert");
@@ -21885,6 +21891,7 @@ private:
                 auto transfer = target_instruction(Opcode::Freinterpret,
                                                    location);
                 transfer.inline_site = instruction.inline_site;
+                transfer.debug_state = instruction.debug_state;
                 transfer.uses = {source};
                 const auto word =
                     create_floating_temporary(function, location, "convert");
@@ -27988,7 +27995,11 @@ private:
                             function.rematerialized_immediates.push_back(std::nullopt);
                             recipe.defs = {use};
                             recipe.clobbers.clear();
-                            recipe.debug_state = 0;
+                            // This materialization can be far from the
+                            // definition. It serves the current use.
+                            recipe.debug_state = value.debug_state;
+                            recipe.location = value.location;
+                            recipe.inline_site = value.inline_site;
                             instructions.push_back(recipe);
                             available.push_back({recipe, use});
                         }

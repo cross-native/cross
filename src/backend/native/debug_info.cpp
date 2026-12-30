@@ -942,7 +942,8 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
         const auto callee = id && id->value < body_->values.size() ? body_->values[id->value].callee : std::nullopt;
         refills_arguments_ |= !callee || !interfaces_.contains(callee->value) || stack_interfaces_.contains(callee->value);
     }
-    auto& site = calls_.emplace_back(CallSite{{}, place_label(out).label, tail, {}});
+    auto pc = return_label_.empty() ? place_label(out).label : std::exchange(return_label_, {});
+    auto& site = calls_.emplace_back(CallSite{{}, std::move(pc), tail, {}});
     if (!id || id->value >= body_->values.size()) return;
     const auto& call = body_->values[id->value];
     if (call.kind != mir::ValueKind::Call || !call.callee) return;

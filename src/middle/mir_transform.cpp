@@ -172,6 +172,7 @@ bool commute_masked_truncations(ManagedFunction& function,
             narrow.id = {
                 static_cast<std::uint32_t>(function.values.size())};
             narrow.location = truncate.location;
+            narrow.moved_expression = truncate.moved_expression;
             narrow.inline_site = truncate.inline_site;
             const auto narrow_id = narrow.id;
             function.values.push_back(std::move(narrow));
@@ -619,6 +620,7 @@ bool factor_zero_extended_bitwise_chains_impl(
         narrow.id = {
             static_cast<std::uint32_t>(function.values.size())};
         narrow.location = plan.location;
+        narrow.moved_expression = function.values[plan.root.value].moved_expression;
         narrow.type = plan.narrow_type;
         narrow.kind = ValueKind::Binary;
         narrow.binary = plan.operation;
@@ -630,6 +632,7 @@ bool factor_zero_extended_bitwise_chains_impl(
         extend.id = {
             static_cast<std::uint32_t>(function.values.size())};
         extend.location = plan.location;
+        extend.moved_expression = function.values[plan.root.value].moved_expression;
         extend.type = function.values[plan.root.value].type;
         extend.kind = ValueKind::Cast;
         extend.cast = CastOperation::ZeroExtend;
@@ -1976,6 +1979,7 @@ bool simplify_shift_counts(ManagedFunction& function, const hir::Module& hir_mod
             value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
             value.location = function.values[count.value].location;
             value.inline_site = function.values[count.value].inline_site;
+            value.moved_expression = function.values[count.value].moved_expression;
             function.values.push_back(std::move(value));
             values.insert(values.begin() + at++, function.values.back().id);
             return function.values.back().id;

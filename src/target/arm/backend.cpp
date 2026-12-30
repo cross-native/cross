@@ -159,6 +159,7 @@ void scaled_pair(machine::Function& f, std::vector<machine::Instruction>& out,
         auto& i = out.emplace_back();
         i.location = product.location;
         i.inline_site = product.inline_site;
+        i.debug_state = product.debug_state;
         i.opcode = op;
         i.defs = {dest};
         i.uses = {src};
@@ -286,6 +287,7 @@ bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& c
                     auto& word = out.emplace_back();
                     word.location = i.location;
                     word.inline_site = i.inline_site;
+                    word.debug_state = i.debug_state;
                     word.opcode = op;
                     word.defs = {dest};
                     word.uses = {src};

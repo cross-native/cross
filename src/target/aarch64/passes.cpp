@@ -2073,6 +2073,7 @@ Instruction paired(const PairCandidate& low, const PairCandidate& high, const In
     result.kind = machine::InstructionKind::Target;
     result.location = located.location;
     result.inline_site = located.inline_site;
+    result.debug_state = located.debug_state;
     if (low.load) {
         result.opcode = machine_opcode(low.bytes == 4   ? (low.sign ? Opcode::LoadPairS32 : Opcode::LoadPair32)
                                        : low.bytes == 8 ? Opcode::LoadPair64
@@ -2447,14 +2448,17 @@ bool pair_accesses(machine::Function& function) {
         const bool down = movable(units, code, index, first.place, index + 1, at);
         if (!up && !down) return false;
         const bool ascending = second.place.offset > first.place.offset;
-        auto merged = ascending ? paired(first, second, code[index], code[index])
-                                : paired(second, first, code[at], code[index]);
+        // Use the source position and bindings at the chosen endpoint.
+        // The next instruction can already see another assignment.
+        const bool hoist = up && (first.load || !down);
+        const auto& place = code[hoist ? index : at];
+        auto merged = ascending ? paired(first, second, code[index], place)
+                                : paired(second, first, code[at], place);
         if (!first.load && !function.debug_states.empty()) {
             const auto address = address_operands(code[ascending ? at : index]);
             if (const auto* stack = std::get_if<machine::StackSlotOperand>(&address.front()))
                 merged.debug_paired_store = stack->slot;
         }
-        const bool hoist = up && (first.load || !down);
         code[hoist ? index : at] = std::move(merged);
         code.erase(code.begin() + static_cast<std::ptrdiff_t>(hoist ? at : index));
         if (!hoist) --index;

@@ -4113,6 +4113,10 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         call.operands = std::move(operands);
     }
     replacements.apply(function);
+    // Replacing a record can detach a whole chain of anchors,
+    // including a temporary's lifetime end. Use the following
+    // operation to locate the assignment before compacting IDs.
+    refresh_debug_bindings(function);
     remove_effectful_values(function, removed);
     chain_effects(function);
     if (!vector_cells.empty()) promote_scalar_slots(function, module, vector_cells);
@@ -4904,6 +4908,9 @@ public:
                 values.insert(values.end(), found->second.begin(), found->second.end());
             block.values = std::move(values);
         }
+        // A call boundary may have replaced a whole record by its
+        // parts. Re-anchor assignments before removing the old values.
+        refresh_debug_bindings(function_);
         remove_effectful_values(function_, removed_);
         chain_effects(function_);
         return true;

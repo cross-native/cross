@@ -19546,6 +19546,7 @@ bool simplify_demanded_bits(ManagedFunction& function, const hir::Module& hir_mo
                 added.type = function.values[id.value].type;
                 added.location = function.values[id.value].location;
                 added.inline_site = function.values[id.value].inline_site;
+                added.moved_expression = function.values[id.value].moved_expression;
                 function.values.push_back(std::move(added));
                 return function.values.back().id;
             };
@@ -27934,6 +27935,9 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 const auto literal = [&](hir::TypeId literal_type, bool one = false) {
                     ManagedValue value;
                     value.location = store_copy.location;
+                    // Neither the initial value nor the dirty flag
+                    // in the preheader executes the store in the loop.
+                    value.moved_expression = true;
                     value.type = literal_type;
                     value.kind = floating_type(hir_module, literal_type)
                         ? ValueKind::ConstantFloating : ValueKind::ConstantInteger;
@@ -27981,6 +27985,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                     auto& values = function.blocks[block.value].values;
                     const auto where = std::ranges::find(values, *observer) - values.begin();
                     auto before = store_copy;
+                    before.moved_expression = true;
                     auto after = function.values[initial.value.value];
                     const auto fresh = [&](ValueId op, EffectId input) {
                         const EffectId id{static_cast<std::uint32_t>(function.effects.size())};
@@ -28012,6 +28017,7 @@ bool promote_loop_stores(const ManagedModule& module, ManagedFunction& function,
                 const auto phi = [&](BlockId block, hir::TypeId phi_type) {
                     ManagedValue value;
                     value.location = store_copy.location;
+                    value.moved_expression = true;
                     value.type = phi_type;
                     value.kind = ValueKind::Phi;
                     return append(block, std::move(value), true);
@@ -38690,6 +38696,7 @@ bool compare_high_words(ManagedFunction& function, const hir::Module& module, co
             const auto insert = [&](ManagedValue value) {
                 value.id = {static_cast<std::uint32_t>(function.values.size())};
                 value.location = function.values[id.value].location;
+                value.moved_expression = function.values[id.value].moved_expression;
                 value.inline_site = function.values[id.value].inline_site;
                 const auto added = value.id;
                 function.values.push_back(std::move(value));
@@ -38840,6 +38847,7 @@ bool fold_shifted_mask_tests(ManagedFunction& function,
             wide.type = mask.type;
             wide.location = mask.location;
             wide.inline_site = mask.inline_site;
+            wide.moved_expression = mask.moved_expression;
             wide.integer = fold->mask.low;
             wide.integer_high = fold->mask.high;
             wide.id = ValueId{static_cast<std::uint32_t>(function.values.size())};

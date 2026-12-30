@@ -624,7 +624,13 @@ public:
         return homes_[id] && state[*homes_[id]] == static_cast<int>(owners_[id]);
     }
     std::uint32_t home_owner(std::uint32_t id) const { return owners_[id]; }
-    void advance(Contents& state, const machine::Instruction& inst) const {
+    bool incoming_or_defined(const Contents& writers, std::uint32_t id) const {
+        const auto cells = registers_[id];
+        const auto written = std::span(writers).subspan(cells.first, cells.count);
+        return std::ranges::all_of(written, [](int cell) { return cell == unseen_cell; }) ||
+               in_register(writers, id);
+    }
+    void advance(Contents& state, const machine::Instruction& inst, Contents* writers = nullptr) const {
         // A read witnesses the occupant. Phi operands are edge uses.
         if (!target_.is_phi(inst)) for (const auto use : inst.uses) {
             if (use.kind == machine::RegisterKind::Virtual) occupy(state, use.id);
@@ -640,7 +646,11 @@ public:
         for (const auto* list : {&inst.defs, &inst.clobbers}) for (const auto def : *list) {
             each_number(function_, target_, def, [&](unsigned number) {
                 const auto at = units_.find(number);
-                if (at != units_.end()) state[at->second] = empty_cell;
+                if (at == units_.end()) return;
+                state[at->second] = empty_cell;
+                if (writers) (*writers)[at->second] =
+                    list == &inst.defs && def.kind == machine::RegisterKind::Virtual
+                        ? static_cast<int>(def.id) : empty_cell;
             });
         }
         // Incoming copies establish the PHI on every edge. A branch
@@ -864,7 +874,8 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         if (!reg || overwritten(virtual_register(value), writes)) return std::nullopt;
         return DebugLocation{DebugLocation::Kind::Register, *reg, 0, false};
     };
-    std::vector<std::size_t> last_read, first_writes;
+    std::vector<std::size_t> last_read;
+    Contents writers;
     constexpr auto no_read = std::numeric_limits<std::size_t>::max();
     const auto locate = [&](std::size_t at, const std::vector<machine::DebugValue>& values,
                             const std::vector<bool>& live, const Contents& occupants, const Contents& after,
@@ -889,9 +900,11 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                 // witness the value up to its next clobber. An edge
                 // use of a coalesced PHI cannot extend it past that.
                 // With no local read, liveness can witness an
-                // incoming register only up to its first write.
+                // incoming register only up to its first write. A
+                // definition in this block can itself reach an edge
+                // without any local read, e.g. a switch arm result.
                 const bool needed = live[*index] && at <= last_read[*index] &&
-                    (last_read[*index] != no_read || available.reaches(first_writes, id, at));
+                    (last_read[*index] != no_read || available.incoming_or_defined(writers, id));
                 location = place(id, homed, needed || available.in_register(occupants, id), writes);
             }
             if (!location) location = entry_location(value);
@@ -935,7 +948,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                                   live[index][tracked[id]] = available.reaches(next_writes, id, reads[tracked[id]]);
                           });
                       });
-        first_writes = std::move(next_writes);
+        writers.assign(available.register_count(), unseen_cell);
         const auto held = held_states(source);
         held_[block] = held;
         auto occupants = available.entry(source.id);
@@ -954,7 +967,7 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
             // storage, including call clobbers.
             states[index] = locate(index, values, live[index], occupants, occupants, {});
             auto after = occupants;
-            available.advance(after, instruction);
+            available.advance(after, instruction, &writers);
             auto reduced = locate(index, values, live[index], occupants, after, writes);
             if (instruction.frame_effect && function.frame.ends_at(source.id) &&
                 instruction.frame_effect->region == machine::FrameRegion::BodyRestore) outside = true;
