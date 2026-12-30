@@ -1107,6 +1107,13 @@ private:
             define(Opcode::Fadd, reg(item.id), {upper, lower});
             return true;
         }
+        if (item.kind == mir::ValueKind::Unary && item.unary == mir::UnaryOperation::Negate) {
+            const auto [x, xh] = wide_.at(item.operands[0].value);
+            const auto [lo, hi] = wide_.at(item.id.value);
+            with_carry(define(Opcode::Subfic, lo, {x}, {0}), false);
+            with_carry(define(Opcode::Subfze, hi, {xh}), true);
+            return true;
+        }
         if (item.kind != mir::ValueKind::Binary) return false;
         const auto op = item.binary;
         if (mir::is_comparison(op)) {

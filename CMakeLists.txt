@@ -19594,6 +19594,13 @@ if(BUILD_TESTING)
         LABELS check.codegen middle backend.native feature.optimization feature.integer64 opt.O2
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/wide_shifts.x")
     foreach(level O0 O2)
+        add_native_matrix_runtime(wide_negations wide-negations middle "middle;feature.optimization;feature.integer64" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_wide_negations_codegen "${CMAKE_SOURCE_DIR}/test/middle/wide_negations.py"
+        ARCHS powerpc arm
+        LABELS check.codegen middle backend.native feature.optimization feature.integer64 opt.O2
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/wide_negations.x")
+    foreach(level O0 O2)
         add_native_matrix_runtime(dynamic_arrays dynamic-arrays middle "middle;feature.array;feature.frame" ${level})
     endforeach()
     cross_target_tests(cross_dynamic_arrays "${CMAKE_SOURCE_DIR}/test/middle/dynamic_arrays.py"

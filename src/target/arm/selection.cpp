@@ -1197,16 +1197,32 @@ private:
             define(Op::Vadd, reg(item.id), {top, low});
             return true;
         }
-        if (item.kind != mir::ValueKind::Binary) return false;
-        if (mir::is_comparison(item.binary)) {
+        const bool negated = item.kind == mir::ValueKind::Unary && item.unary == mir::UnaryOperation::Negate;
+        if (item.kind != mir::ValueKind::Binary && !negated) return false;
+        if (!negated && mir::is_comparison(item.binary)) {
             boolean(reg(item.id), compare(item));
             return true;
         }
-        const bool add = item.binary == B::Add;
-        if (!add && item.binary != B::Subtract) return false;
+        const bool add = !negated && item.binary == B::Add;
+        if (!add && !negated && item.binary != B::Subtract) return false;
         const auto [x, xh] = wide_.at(item.operands[0].value);
-        const auto [y, yh] = wide_.at(item.operands[1].value);
+        const auto [y, yh] = wide_.at(item.operands.back().value);
         const auto [lo, hi] = wide_.at(item.id.value);
+        const auto from = negated ? std::optional<std::uint64_t>{0} : add ? std::nullopt : constant_of(item.operands[0]);
+        const auto low = static_cast<std::uint32_t>(from.value_or(0)), high = static_cast<std::uint32_t>(from.value_or(0) >> 32);
+        if (from && (encoding.t16 ? !low : encoding.modified(low))) {
+            const bool reverse = encoding.reverse_carry() && encoding.modified(high);
+            // SBC of a word and its double negates the word.
+            const bool twice = !reverse && encoding.shift_operand(false) && !high;
+            const auto word = reverse || twice ? yh : new_register(32);
+            if (word != yh) constant(word, high);
+            define(Op::Rsbs, lo, {y}, {low}).defs.push_back(hard(apsr));
+            auto& upper = reverse ? define(Op::Rsc, hi, {yh}, {high})
+                : twice ? define(Op::Sbc, hi, {yh, yh}, {static_cast<std::uint64_t>(Op::Lsl), 1})
+                        : define(Op::Sbc, hi, {word, yh});
+            upper.uses.push_back(hard(apsr));
+            return true;
+        }
         define(add ? Op::Adds : Op::Subs, lo, {x, y}).defs.push_back(hard(apsr));
         define(add ? Op::Adc : Op::Sbc, hi, {xh, yh}).uses.push_back(hard(apsr));
         return true;

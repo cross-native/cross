@@ -2532,10 +2532,12 @@ private:
         const auto larger = [&](hir::TypeId type) {
             return integer_bits(type) > 2 * half_bits_;
         };
-        const bool pair_arithmetic = pairs && value.kind == ValueKind::Binary &&
-            wide(function_.values[value.operands[0].value].type) &&
-            (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract ||
-             is_comparison(value.binary));
+        const bool pair_arithmetic = pairs &&
+            ((value.kind == ValueKind::Binary &&
+              (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract ||
+               is_comparison(value.binary))) ||
+             (value.kind == ValueKind::Unary && value.unary == UnaryOperation::Negate)) &&
+            wide(function_.values[value.operands[0].value].type);
         if (pair_arithmetic || value.kind == ValueKind::Atomic || native_numeric_boundary(value) || larger(value.type) ||
             std::any_of(value.operands.begin(), value.operands.end(),
                         [&](ValueId source) { return larger(function_.values[source.value].type); }) ||
