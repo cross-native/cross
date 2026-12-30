@@ -24869,6 +24869,10 @@ void fold_constant_additions(ManagedFunction& function, const hir::Module& modul
     }
 }
 
+bool has_call(const ManagedFunction& function, const ManagedBlock& block) {
+    return std::ranges::any_of(block.values, [&](ValueId id) { return function.values[id.value].kind == ValueKind::Call; });
+}
+
 // Free colors at each call, after its result and arguments cease to overlap.
 auto preserved_register_room(const ManagedFunction& function, const hir::Module& module,
                              const Subtarget& subtarget, const CompilerOptions& options,
@@ -24877,7 +24881,7 @@ auto preserved_register_room(const ManagedFunction& function, const hir::Module&
     // Toward CISC a spilled value is a memory operand, about as cheap to
     // use as a register: tolerate up to twice the colors, as LICM does.
     const auto balance = std::min(options.risc_cisc_balance, 100U);
-    for (const auto& block : function.blocks) {
+    for (const auto& block : function.blocks) if (has_call(function, block)) {
         auto live = liveness.live_out[block.id.value];
         if (block.terminator.value) live.insert(block.terminator.value->value);
         for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
@@ -24916,8 +24920,9 @@ CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::
     CallRegisterRoom result;
     const auto budget = std::make_shared<const RegisterBudget>(function, module, subtarget, options);
     if (!budget->modeled()) return result;
-    result.room = preserved_register_room(function, module, subtarget, options, *budget,
-                                          block_liveness(function));
+    if (std::ranges::any_of(function.blocks, [&](const auto& block) { return has_call(function, block); }))
+        result.room = preserved_register_room(function, module, subtarget, options, *budget,
+                                              block_liveness(function));
     result.weight = [budget](ValueId id) { return budget->weight(id); };
     return result;
 }
@@ -24937,7 +24942,9 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                                  const Subtarget& subtarget, const CompilerOptions& options) {
     const auto& environment = options.floating_environment;
     const RegisterBudget budget(function, hir_module, subtarget, options);
-    const auto liveness = budget.modeled() ? block_liveness(function) : BlockLiveness{};
+    // Most functions have nothing to hoist and need neither.
+    std::optional<BlockLiveness> liveness;
+    std::optional<std::array<unsigned, 2>> pressure;
     const auto capacity = budget.capacity();
     std::vector<std::optional<BlockId>> defined(function.values.size());
     for (const auto& block : function.blocks) {
@@ -25010,8 +25017,10 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
         }
         // The most values of each bank live at once into and in the
         // successors, where a moved value adds to them.
-        std::array<unsigned, 2> pressure{};
-        if (budget.modeled()) {
+        pressure.reset();
+        const auto measure = [&] {
+            pressure.emplace();
+            if (!liveness) liveness = block_liveness(function);
             const auto count = [&](const std::unordered_set<std::uint32_t>& live) {
                 std::array<unsigned, 2> held{};
                 for (const auto id : live) {
@@ -25019,12 +25028,12 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                     for (unsigned bank = 0; bank < held.size(); ++bank) held[bank] += units[bank];
                 }
                 for (unsigned bank = 0; bank < held.size(); ++bank)
-                    pressure[bank] = std::max(pressure[bank], held[bank]);
+                    (*pressure)[bank] = std::max((*pressure)[bank], held[bank]);
             };
-            count(liveness.live_out[index]);
+            count(liveness->live_out[index]);
             for (const auto successor : successors) {
                 const auto& block = function.blocks[successor.value];
-                auto live = liveness.live_out[successor.value];
+                auto live = liveness->live_out[successor.value];
                 if (block.terminator.value) live.insert(block.terminator.value->value);
                 count(live);
                 for (auto id = block.values.rbegin(); id != block.values.rend(); ++id) {
@@ -25038,7 +25047,7 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                     count(live);
                 }
             }
-        }
+        };
         const auto first = successors.front();
         const auto candidates = function.blocks[first.value].values;
         for (const auto id : candidates) {
@@ -25057,13 +25066,15 @@ bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& h
                 });
             if (!everywhere) continue;
             if (budget.modeled()) {
+                if (!pressure) measure();
+                auto& held = *pressure;
                 const auto units = budget.weight(id);
                 bool fits = true;
-                for (unsigned bank = 0; bank < pressure.size(); ++bank) {
-                    fits = fits && (!units[bank] || pressure[bank] + units[bank] <= capacity[bank]);
+                for (unsigned bank = 0; bank < held.size(); ++bank) {
+                    fits = fits && (!units[bank] || held[bank] + units[bank] <= capacity[bank]);
                 }
                 if (!fits) continue;
-                for (unsigned bank = 0; bank < pressure.size(); ++bank) pressure[bank] += units[bank];
+                for (unsigned bank = 0; bank < held.size(); ++bank) held[bank] += units[bank];
             }
             const auto append = [&](ManagedValue copy) {
                 copy.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
@@ -25098,7 +25109,6 @@ public:
                    const LoopForest& forest)
         : function_(function), module_(module), forest_(forest),
           budget_(function, module, subtarget, options),
-          liveness_(budget_.modeled() ? block_liveness(function) : BlockLiveness{}),
           capacity_(budget_.capacity()), extended_(function.blocks.size()) {}
 
     [[nodiscard]] bool fits(BlockId block, std::size_t from, ValueId stored) const {
@@ -25121,8 +25131,9 @@ public:
             if (active && !active->contains(holder)) return;
             if (alive.insert(holder).second) change(holder, true);
         };
-        if (block.value < liveness_.live_out.size()) {
-            for (const auto id : liveness_.live_out[block.value]) read(ValueId{id});
+        if (!liveness_) liveness_ = block_liveness(function_);
+        if (block.value < liveness_->live_out.size()) {
+            for (const auto id : liveness_->live_out[block.value]) read(ValueId{id});
         }
         for (const auto id : extended_[block.value]) read(ValueId{id});
         if (owner.terminator.value) read(*owner.terminator.value);
@@ -25197,7 +25208,7 @@ private:
     const hir::Module& module_;
     const LoopForest& forest_;
     RegisterBudget budget_;
-    BlockLiveness liveness_;
+    mutable std::optional<BlockLiveness> liveness_;
     std::array<unsigned, 2> capacity_;
     std::vector<std::unordered_set<std::uint32_t>> extended_;
     mutable std::unordered_map<std::size_t, std::unordered_set<std::uint32_t>> active_;
