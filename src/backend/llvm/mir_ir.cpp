@@ -933,12 +933,10 @@ private:
             return;
         }
         if (value.kind == ValueKind::DynamicAlloca) {
-            const auto bound = value.operands.front();
-            const auto& pointer = hir_.type(value.type);
-            out_ << "  " << reference(value.id) << " = alloca "
-                 << storage_ir_type(hir_, target_, *pointer.pointee) << ", "
-                 << ir_type(hir_, function_.values[bound.value].type) << ' '
-                 << reference(bound) << ", align " << value.integer_high
+            const auto bytes = value.operands.front();
+            out_ << "  " << reference(value.id) << " = alloca i8, "
+                 << ir_type(hir_, function_.values[bytes.value].type) << ' '
+                 << reference(bytes) << ", align " << value.integer_high
                  << '\n';
             return;
         }

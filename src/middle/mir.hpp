@@ -149,6 +149,9 @@ enum class ValueKind : std::uint8_t {
     ReturnAddress,
     StackAddress,
     DynamicStackSave,
+    // Allocates the bytes of its operand, a multiple of memory_alignment,
+    // aligned to integer_high. The most that they can be is in integer, or
+    // zero.
     DynamicAlloca,
     DynamicStackRestore,
     Load,

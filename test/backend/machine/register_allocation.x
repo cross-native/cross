@@ -61,8 +61,9 @@ u64 clobbering_integer_callee(in u64 value) {
 global u64 allocated_vla_split(in u64 value, in uptr count) {
     stack u8 bytes[count];
     u64 product = value * 7;
+    u64 sum = value ^ count;
     bytes[0] = 2u8;
-    return product + clobbering_integer_callee(count) + bytes[0];
+    return (product + clobbering_integer_callee(count) + bytes[0]) ^ sum;
 }
 
 // Volatile values keep the over-aligned cells, and so their realigned frames.
@@ -212,7 +213,7 @@ global i32 register_allocation_entry() {
            $::runtime(allocated_split(3, 4)) == 22 &&
            $::runtime(allocated_float(5.0, 2.0)) == 21.0 &&
            $::runtime(allocated_float_split(2.0, 4.0)) == 11.0 &&
-           $::runtime(allocated_vla_split(3, 4)) == 28 &&
+           $::runtime(allocated_vla_split(3, 4)) == 27 &&
            $::runtime(allocated_aligned_split(3, 4)) == 26 &&
            $::runtime(allocated_aligned_float_split(2.0, 4.0)) == 11.0 &&
            $::runtime(allocated_fptr(3.0fptr, 4.0fptr)) == 13.0fptr &&

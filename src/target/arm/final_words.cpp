@@ -293,42 +293,48 @@ private:
     }
     void allocate(const Instruction& i) {
         const auto get = [&](unsigned n) { return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands[n]).value); };
-        const auto bytes = get(1);
-        const auto mask = std::max(8U, get(2)) - 1;
-        const auto a = i.clobbers[1], b = i.clobbers[2], bound = i.uses[0], stack = hard(sp);
+        const auto alignment = std::max({8U, function_.frame.outgoing_argument_alignment, get(2)});
+        const auto a = i.clobbers[1], b = i.clobbers[2], bytes = i.uses[0], stack = hard(sp), to = i.defs[0];
         const auto reg = register_operand;
-        word(Op::Mov, {a}, {bound}, {reg(bound)});
-        word(Op::Cmp, {hard(apsr)}, {a}, {reg(a), imm(0)});
-        guard(get(3) ? Gt : Ne);
-        if (bytes > 1) {
-            materialize(b, UINT32_MAX / bytes);
-            compare(a, b);
-            guard(Ls);
-            materialize(b, bytes);
-            word(Op::Mul, {a}, {b, a}, {reg(b), reg(a)});
+        // The outgoing argument area stays at sp, below the new object.
+        const auto outgoing = function_.frame.outgoing_argument_size;
+        const auto offset = (outgoing + alignment - 1) & ~(alignment - 1), gap = offset - outgoing;
+        const bool rounds = gap || alignment > 8 || get(3) < alignment;
+        // No stack ends in the first page of memory.
+        const bool fits = get(1) && get(1) + gap + (rounds ? alignment - 1 : 0) <= 4096;
+        const auto subtract = [&](Register dest, Register from, Register amount) {
+            if (!fits) {
+                compare(from, amount);
+                guard(Cs);
+            }
+            word(Op::Sub, {dest}, {from, amount}, {reg(from), reg(amount)});
+        };
+        if (fits && !rounds && !encoding.t16) subtract(stack, stack, bytes);
+        else {
+            if (encoding.t16) {
+                word(Op::Mov, {b}, {stack}, {reg(stack)});
+                subtract(a, b, bytes);
+            } else subtract(a, stack, bytes);
+            if (gap) {
+                materialize(b, gap);
+                subtract(a, a, b);
+            }
+            if (rounds && encoding.t16) {
+                materialize(b, alignment - 1);
+                word(Op::Bic, {a}, {a, b}, {reg(a), reg(b)});
+            } else if (rounds) for (unsigned shift = 0; shift < 32; shift += 8)
+                if (auto part = (alignment - 1) & (255U << shift)) word(Op::Bic, {a}, {a}, {reg(a), imm(part)});
+            word(Op::Mov, {stack}, {a}, {reg(a)});
         }
-        compare(stack, a);
-        guard(Cs);
-        if (encoding.t16) {
-            word(Op::Mov, {b}, {stack}, {reg(stack)});
-            word(Op::Sub, {a}, {b, a}, {reg(b), reg(a)});
-            materialize(b, mask);
-            word(Op::Bic, {a}, {a, b}, {reg(a), reg(b)});
-        } else word(Op::Sub, {a}, {stack, a}, {reg(stack), reg(a)});
-        for (unsigned shift = 0; !encoding.t16 && shift < 32; shift += 8)
-            if (auto part = mask & (255U << shift)) word(Op::Bic, {a}, {a}, {reg(a), imm(part)});
-        const auto area = (function_.frame.outgoing_argument_size + 7U) & ~7U;
-        if (area) {
-            materialize(b, area);
-            compare(a, b);
-            guard(Cs);
-            if (encoding.thumb) {
-                // In T32 an arithmetic write of SP must also read SP.
-                word(Op::Sub, {b}, {a, b}, {reg(a), reg(b)});
-                word(Op::Mov, {stack}, {b}, {reg(b)});
-            } else word(Op::Sub, {stack}, {a, b}, {reg(a), reg(b)});
-        } else word(Op::Mov, {stack}, {a}, {reg(a)});
-        word(Op::Mov, {i.defs[0]}, {a}, {reg(a)});
+        if (offset && (encoding.t16 ? offset < 1024 : encoding.modified(offset)))
+            word(Op::Add, {to}, {stack}, {reg(stack), imm(offset)});
+        else {
+            // The result can take the register of a temporary.
+            const auto amount = to == b ? a : b;
+            if (offset) materialize(amount, offset);
+            word(Op::Mov, {to}, {stack}, {reg(stack)});
+            if (offset) word(Op::Add, {to}, {to, amount}, {reg(to), reg(amount)});
+        }
     }
 
     // Expand only after allocation. The retry loop must never contain

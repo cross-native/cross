@@ -11888,20 +11888,23 @@ private:
         if (value.kind == ValueKind::DynamicAlloca) {
             auto instruction =
                 target_instruction(Opcode::StackAllocate, value.location);
-            const auto bound = reg(value.operands.front());
-            instruction.operands.push_back(register_operand(bound));
+            const auto bytes = reg(value.operands.front());
+            instruction.operands.push_back(register_operand(bytes));
             instruction.operands.push_back(immediate_operand(
-                value.integer, 0, machine::i64,
-                is_signed_integer(
-                    hir_, source_->values[value.operands.front().value].type)));
+                value.integer, 0, machine::i64));
             instruction.operands.push_back(immediate_operand(
                 value.integer_high, 0, machine::i64));
-            instruction.uses.push_back(bound);
+            instruction.operands.push_back(immediate_operand(
+                value.memory_alignment, 0, machine::i64));
+            instruction.uses.push_back(bytes);
             instruction.defs.push_back(reg(value.id));
             instruction.has_side_effects = true;
             append_fixed_clobber(instruction, "rax", machine::i64);
-            append_fixed_clobber(instruction, "rcx", machine::i64);
-            append_fixed_clobber(instruction, "rdx", machine::i64);
+            // The probe loop alone needs more registers.
+            if (!value.integer || value.integer > 4096) {
+                append_fixed_clobber(instruction, "rcx", machine::i64);
+                append_fixed_clobber(instruction, "rdx", machine::i64);
+            }
             return instruction;
         }
         if (value.kind == ValueKind::DynamicStackRestore) {
@@ -29501,7 +29504,7 @@ public:
 
 private:
     enum class FrameLabel : std::uint8_t {
-        StaticProbe, StaticFinal, VlaValid, VlaOverflow, VlaProbe, VlaFinal, VlaReady, HomeProbe, HomeFinal, Count,
+        StaticProbe, StaticFinal, VlaOverflow, VlaProbe, VlaFinal, VlaReady, HomeProbe, HomeFinal, Count,
     };
 
     static machine::Instruction frame_adjustment(machine::Register sp, std::int32_t delta,
@@ -30110,62 +30113,52 @@ private:
             publish(value.defs.front(), value.opcode == Opcode::ReturnAddress ? Operand{return_address}
                                                                               : register_operand(sp));
         } else {
-            const auto bound = value.uses.front();
-            const auto rcx = fixed_gpr("rcx", i64);
-            const auto rdx = fixed_gpr("rdx", i64);
-            const auto count = fixed_gpr("rcx", bound.mode);
-            const auto& element = std::get<ImmediateOperand>(value.operands[1]);
+            const auto most = std::get<ImmediateOperand>(value.operands[1]).value;
+            const auto known = std::max<std::uint64_t>(16U, function.frame.outgoing_argument_alignment);
+            const auto alignment = std::max<std::uint64_t>(known, std::get<ImmediateOperand>(value.operands[2]).value);
             // The outgoing argument area stays at RSP, below the new object.
-            const auto alignment = std::max<std::uint64_t>(function.frame.outgoing_argument_alignment,
-                std::get<ImmediateOperand>(value.operands[2]).value);
             const std::uint64_t outgoing = function.frame.outgoing_argument_size;
             const auto offset = (outgoing + alignment - 1U) & ~(alignment - 1U);
-            code.push_back(frame_label(Opcode::FrameLabels, FrameLabel::VlaValid, location));
-            const bool staged = stage(bound, count);
-            const auto test = bound.mode.bits == 8 ? Opcode::SimdTestb
-                : bound.mode.bits == 16 ? Opcode::SimdTestw
-                : bound.mode.bits == 32 ? Opcode::SimdTestl : Opcode::SimdTestq;
-            code.push_back(frame_form(test, location,
-                {register_operand(count), register_operand(count)}, {}, false, false, true));
-            if (!staged) code.back().uses.push_back(bound);
-            code.push_back(frame_jump(element.is_signed ? Opcode::CmpSgt : Opcode::CmpNe,
-                                      FrameLabel::VlaValid, location));
-            code.push_back(frame_form(Opcode::FrameTrap, location, {}));
-            code.push_back(frame_label(Opcode::FrameLabel, FrameLabel::VlaValid, location));
-            if (bound.mode.bits < 32) {
-                const auto ecx = fixed_gpr("rcx", i32);
-                code.push_back(frame_form(bound.mode.bits == 8 ? Opcode::FrameMovzbl : Opcode::SimdMovzwl,
-                    location, {register_operand(count), register_operand(ecx)}, ecx));
-            }
-            if (element.value != 1) {
-                if (element.value <= static_cast<std::uint64_t>(INT32_MAX)) {
-                    code.push_back(frame_form(Opcode::SimdImulq, location,
-                        {frame_number(static_cast<std::int64_t>(element.value)),
-                         register_operand(rcx), register_operand(rcx)}, rcx, false, false, true));
-                } else {
-                    code.push_back(frame_form(Opcode::SimdMovabsq, location,
-                        {immediate_operand(element.value, 0, i64), register_operand(rdx)}, rdx));
-                    code.push_back(frame_form(Opcode::SimdImulq, location,
-                        {register_operand(rdx), register_operand(rcx)}, rcx, false, false, true, true));
+            const auto gap = offset - outgoing;
+            const bool rounds = gap || alignment > known ||
+                std::get<ImmediateOperand>(value.operands[3]).value < alignment;
+            const auto subtract = [&](Operand amount, Register from) {
+                const bool load = std::holds_alternative<FrameAddressOperand>(amount);
+                code.push_back(frame_form(Opcode::SimdSubq, location, {std::move(amount), register_operand(from)},
+                                          from, load, false, true, true));
+            };
+            // One touch reaches a page, and no stack ends in the first one.
+            if (most && most <= 4096) {
+                const auto touch = [&] {
+                    code.push_back(frame_form(Opcode::SimdTestb, location,
+                        {frame_number(0), FrameAddressOperand{sp, 0}}, {}, true, false, true));
+                };
+                subtract(frame_value(function, value.uses.front()), sp);
+                code.back().uses.push_back(value.uses.front());
+                if (((most + gap + 15U) & ~15U) + alignment - 16U > 4096) touch();
+                if (gap) subtract(frame_number(static_cast<std::int64_t>(gap)), sp);
+                if (rounds) code.push_back(frame_align(sp, static_cast<std::uint32_t>(alignment), location));
+                touch();
+            } else {
+                const auto rcx = fixed_gpr("rcx", i64);
+                const auto rdx = fixed_gpr("rdx", i64);
+                stage(value.uses.front(), rcx);
+                code.push_back(frame_label(Opcode::FrameLabels, FrameLabel::VlaOverflow, location));
+                code.push_back(frame_form(Opcode::SimdMovq, location,
+                    {register_operand(sp), register_operand(rdx)}, rdx));
+                subtract(register_operand(rcx), rdx);
+                code.push_back(frame_jump(Opcode::FrameCarry, FrameLabel::VlaOverflow, location));
+                if (gap) {
+                    subtract(frame_number(static_cast<std::int64_t>(gap)), rdx);
+                    code.push_back(frame_jump(Opcode::FrameCarry, FrameLabel::VlaOverflow, location));
                 }
-                code.push_back(frame_jump(Opcode::FrameOverflow, FrameLabel::VlaOverflow, location));
+                if (rounds) code.push_back(frame_align(rdx, static_cast<std::uint32_t>(alignment), location));
+                append_frame_probe(code, FrameLabel::VlaProbe, rax, rdx, location, false);
+                code.push_back(frame_jump(Opcode::None, FrameLabel::VlaReady, location));
+                code.push_back(frame_label(Opcode::FrameLabel, FrameLabel::VlaOverflow, location));
+                code.push_back(frame_form(Opcode::FrameTrap, location, {}));
+                code.push_back(frame_label(Opcode::FrameLabel, FrameLabel::VlaReady, location));
             }
-            code.push_back(frame_form(Opcode::SimdAddq, location,
-                {frame_number(static_cast<std::int64_t>(offset - outgoing + alignment - 1U)), register_operand(rcx)},
-                rcx, false, false, true, true));
-            code.push_back(frame_jump(Opcode::FrameOverflow, FrameLabel::VlaOverflow, location));
-            code.push_back(frame_align(rcx, static_cast<std::uint32_t>(alignment), location));
-            code.push_back(frame_form(Opcode::SimdMovq, location,
-                {register_operand(sp), register_operand(rdx)}, rdx));
-            code.push_back(frame_form(Opcode::SimdSubq, location,
-                {register_operand(rcx), register_operand(rdx)}, rdx, false, false, true, true));
-            code.push_back(frame_jump(Opcode::FrameCarry, FrameLabel::VlaOverflow, location));
-            code.push_back(frame_align(rdx, static_cast<std::uint32_t>(alignment), location));
-            append_frame_probe(code, FrameLabel::VlaProbe, rax, rdx, location, false);
-            code.push_back(frame_jump(Opcode::None, FrameLabel::VlaReady, location));
-            code.push_back(frame_label(Opcode::FrameLabel, FrameLabel::VlaOverflow, location));
-            code.push_back(frame_form(Opcode::FrameTrap, location, {}));
-            code.push_back(frame_label(Opcode::FrameLabel, FrameLabel::VlaReady, location));
             if (offset) publish(value.defs.front(), FrameAddressOperand{sp, static_cast<std::int32_t>(offset)}, true);
             else publish(value.defs.front(), register_operand(sp));
         }
@@ -35960,11 +35953,11 @@ private:
             const auto id = std::get<machine::ImmediateOperand>(value.operands.front()).value;
             if (value.opcode == Opcode::FrameLabels) {
                 static constexpr std::array names{
-                    "frame.probe", "frame.final", "vla.valid", "vla.overflow", "vla.probe",
+                    "frame.probe", "frame.final", "vla.overflow", "vla.probe",
                     "vla.final", "vla.ready", "home.probe", "home.final",
                 };
                 static_assert(names.size() == static_cast<unsigned>(FrameLabel::Count));
-                const auto count = id == static_cast<unsigned>(FrameLabel::VlaValid) ? 5 : 2;
+                const auto count = id == static_cast<unsigned>(FrameLabel::VlaOverflow) ? 4 : 2;
                 for (int index = 0; index < count; ++index)
                     frame_labels_[id + static_cast<unsigned>(index)] =
                         private_label(function, names[id + static_cast<unsigned>(index)]);
@@ -35973,7 +35966,7 @@ private:
                 output_ << frame_labels_[id] << ":\n";
             } else {
                 const auto op = value.condition_predicate;
-                instruction(op == Opcode::None ? "jmp" : op == Opcode::FrameOverflow ? "jo" :
+                instruction(op == Opcode::None ? "jmp" :
                     op == Opcode::FrameCarry ? "jc" : "j" + condition_code(op), frame_labels_[id]);
             }
             return;

@@ -139,32 +139,30 @@ private:
         debug_anchor();
         keep_ = false;
         const auto get = [&](unsigned n) { return std::get<machine::ImmediateOperand>(i.operands[n]).value; };
-        const auto bytes = static_cast<unsigned>(get(1));
         const auto alignment = std::max(16U, abi_.stack_alignment);
         const auto align = std::max(alignment, static_cast<unsigned>(get(2)));
+        const auto outgoing = std::max(abi_.argument_stack_base, function_.frame.outgoing_argument_size);
+        const auto area = (outgoing + alignment - 1) & -alignment;
+        const bool rounds = align > alignment || get(3) < align;
+        // No stack ends in the first page of memory.
+        const bool small = get(1) && get(1) + area + (rounds ? align - 1 : 0) <= 4096;
         const auto sp = hard(stack_pointer), a = i.clobbers[2], b = i.clobbers[1];
-        const auto bound = i.uses[0];
+        const auto bytes = i.uses[0];
         const auto to = i.defs[0];
         const auto reg = native::register_operand;
         const auto binary = [&](Opcode op, Register dst, Register x, Register y) {
             word(op, {dst}, {x, y}, {reg(x), reg(y)});
         };
-        // Trap on a nonpositive bound, a product overflow or wraparound
-        // while subtracting the allocation and the outgoing area.
-        word(Opcode::Mr, {a}, {bound}, {reg(bound)});
-        word(Opcode::Twi, {}, {a}, {imm(get(3) ? 20 : 4), reg(a), imm(0)});
-        if (bytes > 1) {
-            materialize(b, static_cast<std::int32_t>(UINT32_MAX / bytes));
-            word(Opcode::Tw, {}, {a, b}, {imm(1), reg(a), reg(b)});
-            materialize(b, static_cast<std::int32_t>(bytes));
-            binary(Opcode::Mullw, a, a, b);
-        }
-        word(Opcode::Tw, {}, {sp, a}, {imm(2), reg(sp), reg(a)});
-        binary(Opcode::Sub, a, sp, a);
-        word(Opcode::Rlwinm, {a}, {a}, {reg(a), imm(0), imm(0), imm(31 - std::countr_zero(align))});
-        const auto outgoing = std::max(abi_.argument_stack_base, function_.frame.outgoing_argument_size);
-        const auto area = (outgoing + alignment - 1) & -alignment;
-        if (area) {
+        // Below an aligned stack pointer the distance rounds like the address.
+        const bool distance = small && abi_.back_chain && align == alignment;
+        const auto low = small && !abi_.back_chain && !rounds ? sp : a;
+        // Trap when the allocation or the outgoing area wraps around.
+        if (!small) word(Opcode::Tw, {}, {sp, bytes}, {imm(2), reg(sp), reg(bytes)});
+        if (distance) word(Opcode::Neg, {a}, {bytes}, {reg(bytes)});
+        else binary(Opcode::Sub, low, sp, bytes);
+        if (rounds) word(Opcode::Rlwinm, {a}, {a}, {reg(a), imm(0), imm(0), imm(31 - std::countr_zero(align))});
+        if (small && area) word(Opcode::Addi, {low}, {low}, {reg(low), imm(-static_cast<std::int64_t>(area))});
+        else if (area) {
             materialize(b, static_cast<std::int32_t>(area));
             word(Opcode::Tw, {}, {a, b}, {imm(2), reg(a), reg(b)});
             binary(Opcode::Sub, a, a, b);
@@ -176,11 +174,11 @@ private:
                 materialize(b, static_cast<std::int32_t>(offset));
                 binary(Opcode::Add, a, a, b);
             }
-            binary(Opcode::Sub, a, a, sp);
+            if (!distance) binary(Opcode::Sub, a, a, sp);
             word(Opcode::Lwz, {b}, {fp}, {reg(fp), imm(offset)}).may_load = true;
             word(Opcode::Stwux, {sp}, {b, sp, a}, {reg(b), reg(sp), reg(a)}).may_store = true;
             if (offset) word(Opcode::Addi, {sp}, {sp}, {reg(sp), imm(-offset)});
-        } else word(Opcode::Mr, {sp}, {a}, {reg(a)});
+        } else if (low != sp) word(Opcode::Mr, {sp}, {a}, {reg(a)});
         if (fits(area)) word(Opcode::Addi, {to}, {sp}, {reg(sp), imm(area)});
         else {
             materialize(b, static_cast<std::int32_t>(area));

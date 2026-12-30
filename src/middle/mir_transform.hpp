@@ -256,6 +256,13 @@ bool simplify_relational_ranges(ManagedFunction& function, const hir::Module& mo
                                 FunctionAnalysisManager& analyses, const Subtarget& subtarget,
                                 const CompilerOptions& options, RangeOperations operations = RangeOperations::Scalar);
 
+// Records the most bytes that each dynamic allocation can take, if few.
+bool bound_dynamic_allocations(ManagedFunction& function, const hir::Module& module);
+
+// Drops the releases of dynamic stack that only a return follows, which
+// takes the whole frame down.
+bool drop_final_releases(ManagedFunction& function);
+
 // The count of a variable doubleword shift is known to stay in one word.
 enum class ShiftWord { Either, First, Second };
 std::unordered_map<std::uint32_t, ShiftWord> wide_shift_words(

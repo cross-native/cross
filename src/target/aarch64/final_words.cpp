@@ -163,50 +163,62 @@ private:
     void stack_allocate(const Instruction& instruction) {
         debug_anchor();
         keep_ = false;
-        const auto trap = imm(next_vla_);
-        const auto done = imm(next_vla_ + 1);
-        next_vla_ += 2;
-        word(Opcode::VlaStart, {}, {}, {trap});
-        const auto bound = reg(instruction, 0);
-        const bool sign = imm(instruction, 3) != 0;
+        const auto bytes = reg(instruction, 0);
+        const auto most = imm(instruction, 1);
         const auto base = instruction.clobbers[1];
         const auto temp = instruction.clobbers[2];
         const auto sp = gpr(stack_pointer, 64);
         const auto to = instruction.defs.front();
-        if (bound.mode.bits <= 32 && sign) word(Opcode::Sxtw, {base}, {bound}, {reg(bound)});
-        else move(gpr(base.id, bound.mode.bits <= 32 ? 32 : 64), bound);
-        word(Opcode::CmpImmediate, {flags_register()}, {base}, {reg(base), imm(0)});
-        word(Opcode::BCond, {}, {flags_register()},
-             {imm(static_cast<unsigned>(sign ? Condition::Le : Condition::Eq)), trap});
-        materialize(temp, imm(instruction, 1));
-        binary(Opcode::Umulh, to, base, temp);
-        word(Opcode::Cbnz, {}, {to}, {reg(to), trap});
-        binary(Opcode::Mul, base, base, temp);
-        move(temp, sp);
-        word(Opcode::Cmp, {flags_register()}, {temp, base}, {reg(temp), reg(base)});
-        word(Opcode::BCond, {}, {flags_register()}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
-        binary(Opcode::Sub, base, temp, base);
-        const auto outgoing_alignment = std::max(16U, function_.frame.outgoing_argument_alignment);
-        const auto alignment = std::max<std::uint64_t>(outgoing_alignment, imm(instruction, 2));
-        word(Opcode::AndImmediate, {base}, {base}, {reg(base), imm(~(alignment - 1U))});
-        const auto outgoing = function_.frame.outgoing_argument_size;
-        const auto bottom = outgoing != 0 ? temp : base;
-        if (outgoing != 0) {
-            materialize(temp, (outgoing + outgoing_alignment - 1U) & ~(outgoing_alignment - 1U));
-            word(Opcode::Cmp, {flags_register()}, {base, temp}, {reg(base), reg(temp)});
-            word(Opcode::BCond, {}, {flags_register()}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
-            binary(Opcode::Sub, temp, base, temp);
-        }
-        const auto loop = imm(stack_probe_label_bit | next_probe_++);
-        const auto tail = imm(stack_probe_label_bit | next_probe_++);
-        const auto touch_tail = imm(stack_probe_label_bit | next_probe_++);
-        const auto adjust_tail = imm(stack_probe_label_bit | next_probe_++);
         const auto nzcv = flags_register();
         const auto zero = gpr(zero_register, 64);
         const auto touch = [&] {
             word(Opcode::Store64, {}, {sp}, {reg(zero), reg(sp), imm(0)});
             extra_.back().may_store = extra_.back().has_side_effects = true;
         };
+        constexpr auto first_step = stack_probe_interval - stack_probe_caller_allowance;
+        const auto alignment = std::max<std::uint64_t>({16U, function_.frame.outgoing_argument_alignment, imm(instruction, 2)});
+        // The outgoing argument area stays at sp, below the new object.
+        const std::uint64_t outgoing = function_.frame.outgoing_argument_size;
+        const auto offset = (outgoing + alignment - 1U) & ~(alignment - 1U);
+        const auto gap = offset - outgoing;
+        const bool rounds = gap || alignment > 16U || imm(instruction, 3) < alignment;
+        const auto mask = imm(~(alignment - 1U));
+        // No stack ends in the first pages of memory, and one or two touches
+        // reach them.
+        const auto rest = gap + (rounds ? alignment - 1U : 0U);
+        if (most && most / 2 + rest <= first_step) {
+            const auto low = rounds ? base : sp;
+            binary(Opcode::Sub, low, sp, bytes);
+            if (gap) word(Opcode::SubImmediate, {low}, {low}, {reg(low), imm(gap)});
+            if (rounds) word(Opcode::AndImmediate, {sp}, {base}, {reg(base), mask});
+            if (most + rest > first_step) {
+                word(Opcode::LsrImmediate, {temp}, {bytes}, {reg(bytes), imm(1)});
+                word(Opcode::Store8, {}, {sp, temp}, {reg(zero), reg(sp), reg(temp), imm(0)});
+                extra_.back().may_store = extra_.back().has_side_effects = true;
+            }
+            touch();
+            add_offset(to, sp, static_cast<std::int64_t>(offset));
+            return;
+        }
+        const auto trap = imm(next_vla_);
+        const auto done = imm(next_vla_ + 1);
+        next_vla_ += 2;
+        word(Opcode::VlaStart, {}, {}, {trap});
+        move(temp, sp);
+        word(Opcode::Cmp, {nzcv}, {temp, bytes}, {reg(temp), reg(bytes)});
+        word(Opcode::BCond, {}, {nzcv}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
+        binary(Opcode::Sub, base, temp, bytes);
+        if (gap) {
+            materialize(temp, gap);
+            word(Opcode::Cmp, {nzcv}, {base, temp}, {reg(base), reg(temp)});
+            word(Opcode::BCond, {}, {nzcv}, {imm(static_cast<unsigned>(Condition::Lo)), trap});
+            binary(Opcode::Sub, base, base, temp);
+        }
+        if (rounds) word(Opcode::AndImmediate, {base}, {base}, {reg(base), mask});
+        const auto loop = imm(stack_probe_label_bit | next_probe_++);
+        const auto tail = imm(stack_probe_label_bit | next_probe_++);
+        const auto touch_tail = imm(stack_probe_label_bit | next_probe_++);
+        const auto adjust_tail = imm(stack_probe_label_bit | next_probe_++);
         const auto step = [&](std::uint32_t bytes) {
             word(Opcode::SubImmediate, {sp}, {sp}, {reg(sp), imm(bytes)});
             touch();
@@ -216,8 +228,7 @@ private:
             word(Opcode::CmpImmediate, {nzcv}, {to}, {reg(to), imm(limit)});
             word(Opcode::BCond, {}, {nzcv}, {imm(static_cast<unsigned>(Condition::Ls)), target});
         };
-        binary(Opcode::Sub, to, sp, bottom);
-        constexpr auto first_step = stack_probe_interval - stack_probe_caller_allowance;
+        binary(Opcode::Sub, to, sp, base);
         fits(first_step, touch_tail);
         step(first_step);
         word(Opcode::LocalLabel, {}, {}, {loop});
@@ -227,16 +238,16 @@ private:
         word(Opcode::LocalLabel, {}, {}, {tail});
         fits(stack_probe_caller_allowance, adjust_tail);
         word(Opcode::LocalLabel, {}, {}, {touch_tail});
-        move(sp, bottom);
+        move(sp, base);
         touch();
         word(Opcode::B, {}, {}, {done});
         word(Opcode::LocalLabel, {}, {}, {adjust_tail});
-        move(sp, bottom);
+        move(sp, base);
         word(Opcode::B, {}, {}, {done});
         word(Opcode::LocalLabel, {}, {}, {trap});
         word(Opcode::Brk, {}, {}, {imm(0)});
         word(Opcode::LocalLabel, {}, {}, {done});
-        move(to, base);
+        add_offset(to, sp, static_cast<std::int64_t>(offset));
     }
 
     void branch(Instruction& instruction, bool inverted) override {

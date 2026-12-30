@@ -4437,6 +4437,83 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> borrowed_index_bounds(
     return std::pair{bounds->umin, bounds->umax};
 }
 
+bool drop_final_releases(ManagedFunction& function) {
+    if (std::ranges::none_of(function.values, [](const auto& v) { return v.kind == ValueKind::DynamicStackRestore; })) return false;
+    const auto observes = [&](ValueId id) {
+        const auto& value = function.values[id.value];
+        // A local can be bound to the stack pointer.
+        if (value.slot && function.slots[value.slot->value].physical_location) return true;
+        switch (value.kind) {
+        case ValueKind::Call: case ValueKind::MachineInstruction: case ValueKind::StackAddress:
+        case ValueKind::DynamicStackSave: case ValueKind::DynamicAlloca: return true;
+        default: return false;
+        }
+    };
+    // Blocks from which nothing on the way out sees the stack pointer.
+    const auto count = function.blocks.size();
+    std::vector<bool> quiet(count);
+    std::unordered_set<std::uint32_t> removed;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto b = count; b-- > 0;) {
+            const auto& block = function.blocks[b];
+            const auto kind = block.terminator.kind;
+            if (quiet[b] || kind == TerminatorKind::None || kind == TerminatorKind::IndirectBranch ||
+                !std::ranges::all_of(block.terminator.successors, [&](BlockId to) { return quiet[to.value]; })) continue;
+            auto at = block.values.size();
+            for (; at > 0 && !observes(block.values[at - 1]); --at)
+                if (function.values[block.values[at - 1].value].kind == ValueKind::DynamicStackRestore)
+                    removed.insert(block.values[at - 1].value);
+            if (at == 0) quiet[b] = changed = true;
+        }
+    }
+    if (removed.empty()) return false;
+    std::vector<bool> read(function.values.size());
+    for (const auto& block : function.blocks) for (const auto id : block.values) {
+        const auto& value = function.values[id.value];
+        if (removed.contains(id.value)) continue;
+        for (const auto use : value.operands) read[use.value] = true;
+        for (const auto& edge : value.incoming) read[edge.value.value] = true;
+    }
+    for (const auto& block : function.blocks) for (const auto id : block.values)
+        if (function.values[id.value].kind == ValueKind::DynamicStackSave && !read[id.value]) removed.insert(id.value);
+    remove_effectful_values(function, removed);
+    return true;
+}
+
+bool bound_dynamic_allocations(ManagedFunction& function, const hir::Module& module) {
+    if (std::ranges::none_of(function.values, [](const auto& v) { return v.kind == ValueKind::DynamicAlloca; })) return false;
+    // More than any target treats in a special way.
+    constexpr std::uint64_t limit = 65536;
+    const DominatorTree dom(function);
+    DominatingEdgeIndex edges;
+    bool changed = false;
+    for (const auto& block : function.blocks) {
+        std::optional<RangeContext> ranges;
+        std::size_t seen = 0;
+        for (const auto id : block.values) {
+            auto& v = function.values[id.value];
+            if (v.kind != ValueKind::DynamicAlloca) continue;
+            if (!dom.reachable(block.id)) break;
+            if (!ranges) {
+                ranges.emplace(function, module, dom);
+                ranges->use_modular_preimages();
+                assume_dominating_edges(*ranges, function, dom, block.id, &edges);
+            }
+            while (block.values[seen] != id) {
+                const auto& fact = function.values[block.values[seen++].value];
+                if (fact.kind == ValueKind::Intrinsic && fact.intrinsic == IntrinsicOperation::Assume)
+                    ranges->assume_marker(fact);
+            }
+            const auto bytes = ranges->bounds(v.operands.front());
+            if (!bytes || ranges->infeasible() || bytes->umax > limit || bytes->umax == v.integer) continue;
+            v.integer = bytes->umax;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 std::unordered_map<std::uint32_t, ShiftWord> wide_shift_words(
     const ManagedFunction& function, const hir::Module& module) {
     using B = BinaryOperation;

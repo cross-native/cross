@@ -24,9 +24,8 @@ endif()
 file(READ "${OUTPUT}.s" assembly)
 # The prologue and the allocation keep RSP aligned, so nothing moves it at
 # the call.
-string(REGEX MATCH "vla\\.ready\\.[0-9]+:.*call[\t ]+[^\r\n]*dynamic_wide_callee" body "${assembly}")
-if(NOT assembly MATCHES "andq[\t ]+\\$-64,[\t ]+%rsp" OR
-   NOT assembly MATCHES "andq[\t ]+\\$-64,[\t ]+%rdx" OR
+string(REGEX MATCH "testb[\t ]+\\$0,[\t ]+\\(%rsp\\).*call[\t ]+[^\r\n]*dynamic_wide_callee" body "${assembly}")
+if(NOT assembly MATCHES "andq[\t ]+\\$-64,[\t ]+%rsp.*subq[\t ]+%r[a-z0-9]+,[\t ]+%rsp[^a-z]+andq[\t ]+\\$-64,[\t ]+%rsp" OR
    NOT body OR body MATCHES ",[\t ]*%rsp")
     message(FATAL_ERROR
         "x86-64 did not keep the outgoing area of a dynamic frame aligned\n"

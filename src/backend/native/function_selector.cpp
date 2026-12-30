@@ -725,10 +725,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
             : item.kind == ValueKind::DynamicAlloca ? facts_.stack_allocate : facts_.stack_restore);
         if (item.kind != ValueKind::DynamicStackRestore) instruction.defs = {reg(item.id)};
         for (const auto operand : item.operands) {
-            auto input = reg(operand);
-            // Stack allocation checks at least a word, even for a truncated bound.
-            if (item.kind == ValueKind::DynamicAlloca && bits_of(operand) < 32)
-                input = extend(input, bits_of(operand), is_signed_integer(hir_, value(operand).type));
+            const auto input = reg(operand);
             instruction.uses.push_back(input);
             instruction.operands.push_back(register_operand(input));
         }
@@ -738,7 +735,7 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
         if (item.kind == ValueKind::DynamicAlloca) {
             instruction.operands.push_back(immediate_operand(item.integer));
             instruction.operands.push_back(immediate_operand(item.integer_high));
-            instruction.operands.push_back(immediate_operand(is_signed_integer(hir_, value(item.operands.front()).type)));
+            instruction.operands.push_back(immediate_operand(item.memory_alignment));
             // Stack allocation uses two general temporaries. Keep the
             // chosen pair on the pseudo so expansion sees the same units
             // as allocation, including any replacements for fixed GPRs.

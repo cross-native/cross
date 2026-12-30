@@ -19401,6 +19401,14 @@ if(BUILD_TESTING)
         ARCHS mips powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.integer64 opt.O2
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/wide_shifts.x")
+    foreach(level O0 O2)
+        add_native_matrix_runtime(dynamic_arrays dynamic-arrays middle "middle;feature.array;feature.frame" ${level})
+    endforeach()
+    cross_target_tests(cross_dynamic_arrays "${CMAKE_SOURCE_DIR}/test/middle/dynamic_arrays.py"
+        ARCHS x86_64 aarch64 arm powerpc mips
+        LABELS check.codegen check.runtime middle backend.native feature.array feature.frame
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>)
     cross_target_tests(cross_word_orders_codegen "${CMAKE_SOURCE_DIR}/test/middle/word_orders.py"
         ARCHS mips aarch64 x86_64 powerpc arm
         LABELS check.codegen middle backend.native feature.optimization feature.integer

@@ -2043,15 +2043,15 @@ private:
                              *hir_.builtin(BuiltinType::Uptr), location);
     }
 
-    ValueId dynamic_alloca(ValueId bound, hir::TypeId element,
-                           std::uint64_t element_size, unsigned alignment,
+    ValueId dynamic_alloca(ValueId bytes, hir::TypeId element, unsigned alignment,
                            SourceLocation location) {
         const auto value = add_effectful(
             ValueKind::DynamicAlloca, hir_.pointer_to(element), location);
         auto& allocation = current_.values[value.value];
-        allocation.operands.push_back(bound);
-        allocation.integer = element_size;
+        allocation.operands.push_back(bytes);
         allocation.integer_high = alignment;
+        const auto size = storage_size(hir_, element, target_);
+        allocation.memory_alignment = static_cast<unsigned>(std::min<std::uint64_t>(size & (0 - size), 1U << 16));
         return value;
     }
 
@@ -9403,8 +9403,7 @@ private:
                 const auto element_size =
                     storage_size(hir_, element, target_);
                 const auto alignment = std::max(
-                    {16U, storage_alignment(hir_, element, target_),
-                     declaration.explicit_alignment});
+                    storage_alignment(hir_, element, target_), declaration.explicit_alignment);
                 if (element_size == 0) {
                     diagnostics_.error(
                         declaration.location,
@@ -9423,26 +9422,28 @@ private:
                 const auto dynamic_count = cast(
                     *bound, *hir_.builtin(BuiltinType::Uptr),
                     declaration.location);
+                // One comparison rejects zero, a negative bound and a size
+                // that does not fit in an address.
+                const auto uptr = *hir_.builtin(BuiltinType::Uptr);
+                const auto space = std::uint64_t{UINT64_MAX} >> (64U - hir_.address_bits);
+                const auto most = std::min(space / element_size,
+                    is_signed_integer(hir_, current_.values[bound->value].type) ? space >> 1 : space);
+                const auto binary = [&](BinaryOperation operation, hir::TypeId result, ValueId left, std::uint64_t right) {
+                    const auto other = constant(right, current_.values[left.value].type, declaration.location);
+                    const auto value = add_value(ValueKind::Binary, result, declaration.location);
+                    current_.values[value.value].binary = operation;
+                    current_.values[value.value].operands = {left, other};
+                    return value;
+                };
+                const auto count = type_bits(hir_, current_.values[bound->value].type) >= hir_.address_bits
+                    ? *bound : dynamic_count;
+                const auto before = binary(BinaryOperation::Subtract, current_.values[count.value].type, count, 1);
+                require_bounds_condition(binary(BinaryOperation::UnsignedLess, *hir_.builtin(BuiltinType::Bool),
+                                                before, most), declaration.location);
                 auto dynamic_size = dynamic_count;
-                if (element_size != 1) {
-                    const auto scale = constant(
-                        element_size, *hir_.builtin(BuiltinType::Uptr),
-                        declaration.location);
-                    const auto bytes = add_value(
-                        ValueKind::Binary,
-                        *hir_.builtin(BuiltinType::Uptr),
-                        declaration.location);
-                    current_.values[bytes.value].binary =
-                        BinaryOperation::Multiply;
-                    current_.values[bytes.value].operands = {
-                        dynamic_size, scale};
-                    dynamic_size = bytes;
-                }
-                // Capture the extent before allocation's address result can
-                // overwrite the register carrying the narrow bound.
-                const auto address = dynamic_alloca(
-                    *bound, element, element_size, alignment,
-                    declaration.location);
+                if (element_size != 1)
+                    dynamic_size = binary(BinaryOperation::Multiply, uptr, dynamic_size, element_size);
+                const auto address = dynamic_alloca(dynamic_size, element, alignment, declaration.location);
                 const LocalBinding binding{{}, type, address, dynamic_size};
                 dynamic_counts_.emplace(address.value, dynamic_count);
                 if (initializer_source &&
@@ -10678,10 +10679,9 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                         !type.pointee || value.operands.size() != 1 ||
                         value.operands.front().value >=
                             function.values.size() ||
-                        !integer_type(
-                            hir_module,
-                            function.values[value.operands.front().value].type) ||
-                        value.integer == 0 || alignment == 0 ||
+                        function.values[value.operands.front().value].type !=
+                            *hir_module.builtin(BuiltinType::Uptr) ||
+                        alignment == 0 ||
                         (alignment & (alignment - 1U)) != 0) {
                         fail(value.location,
                              "invalid dynamic stack-allocation operation");
@@ -43321,6 +43321,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (!simplify_shift_counts(function, hir_module, cpu)) return PassResult::unchanged();
             if (options.tree_dce) eliminate_dead_values(function, hir_module, options.floating_environment);
             return PassResult::changed_values();
+        });
+    }
+    if (native && options.tree_ccp) {
+        pipeline.add(PassId::DynamicStack, [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            const bool released = drop_final_releases(function);
+            return bound_dynamic_allocations(function, hir_module) || released
+                ? PassResult::changed_values() : PassResult::unchanged();
         });
     }
     // No later pass looks for a loop's latch, so it joins the body. With

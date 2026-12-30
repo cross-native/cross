@@ -50,6 +50,7 @@ std::string_view pass_name(PassId pass) {
     case PassId::LoopInvariantMotion: return "loop-invariant-motion";
     case PassId::ZeroScan: return "zero-scan";
     case PassId::ShiftCount: return "shift-count";
+    case PassId::DynamicStack: return "dynamic-stack";
     case PassId::LoopFill: return "loop-fill";
     case PassId::MemoryVectorization: return "memory-vectorization";
     case PassId::CompleteLoopPeeling: return "complete-loop-peeling";

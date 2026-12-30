@@ -6284,15 +6284,14 @@ private:
             }
             if (has_result(value)) result.defs.push_back(reg(value.id));
             if (value.kind == ValueKind::DynamicAlloca) {
-                result.operands.push_back(immediate_operand(
-                    value.integer, 0, machine::i64,
-                    is_signed_integer(hir_, source_->values[value.operands.front().value].type)));
+                result.operands.push_back(immediate_operand(value.integer, 0, machine::i64));
                 result.operands.push_back(immediate_operand(value.integer_high, 0, machine::i64));
+                result.operands.push_back(immediate_operand(value.memory_alignment, 0, machine::i64));
                 result.may_store = true;
             }
             result.has_side_effects = true;
             result.clobbers.push_back(machine::Register::physical_register({1U}, machine::i64));
-            if (value.kind == ValueKind::DynamicAlloca) for (unsigned slot = 0; slot < 3; ++slot)
+            if (value.kind == ValueKind::DynamicAlloca) for (unsigned slot = 0; slot < 2; ++slot)
                 result.clobbers.push_back(machine::Register::physical_register(staging_gpr(current_, slot), machine::i64));
             if (value.kind != ValueKind::DynamicStackSave) {
                 result.clobbers.push_back(machine::Register::physical_register(
@@ -20372,7 +20371,7 @@ private:
             opcode == Opcode::Udiv || opcode == Opcode::Srem ||
             opcode == Opcode::Urem || opcode == Opcode::Sdivrem ||
             opcode == Opcode::Udivrem || opcode == Opcode::Mulhs ||
-            opcode == Opcode::Mulhu || opcode == Opcode::StackAllocate ||
+            opcode == Opcode::Mulhu ||
             indexed_operation_writes_hilo(instruction);
     }
 
@@ -23119,8 +23118,7 @@ private:
     unsigned hilo_reads(const machine::Instruction& instruction) const {
         const auto opcode = decode_opcode(instruction.opcode);
         if (release6(subtarget_) || !atomic_hilo_operation(instruction) ||
-            opcode == Opcode::Machine || opcode == Opcode::StackAllocate ||
-            opcode == Opcode::MulAcc ||
+            opcode == Opcode::Machine || opcode == Opcode::MulAcc ||
             (opcode == Opcode::Mul && !instruction.defs.empty() &&
              (instruction.defs.front().mode.bits <= 32
                   ? selects_three_operand_multiply(subtarget_) || selects_gpr_mult(subtarget_)

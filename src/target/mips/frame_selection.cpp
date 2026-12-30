@@ -1917,7 +1917,6 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
     const auto zero = control_register("zero");
     const auto t0 = Register::physical_register(staging_gpr(function, 0), sp.mode);
     const auto t1 = Register::physical_register(staging_gpr(function, 1), sp.mode);
-    const auto t2 = Register::physical_register(staging_gpr(function, 2), sp.mode);
     if (value.opcode == StackSave) {
         append_stack_copy(code, value.defs.front(), sp);
         return code;
@@ -1926,20 +1925,24 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
         append_stack_copy(code, sp, value.uses.front());
         return code;
     }
-    append_stack_copy(code, t0, value.uses.front());
+    const auto known = assigned_gpr(function, value.uses.front());
+    const auto bytes = known ? control_register(*known) : t0;
+    if (!known) append_stack_copy(code, t0, value.uses.front());
 
-    const auto& element = std::get<ImmediateOperand>(value.operands[value.operands.size() - 2]);
-    const auto& requested = std::get<ImmediateOperand>(value.operands.back());
+    const auto number = [&](unsigned from_end) {
+        return std::get<ImmediateOperand>(value.operands[value.operands.size() - from_end]).value;
+    };
+    const auto most = number(3);
+    const std::uint64_t known_alignment = function.frame.outgoing_argument_alignment;
+    const auto alignment = std::max(number(2), known_alignment);
     // The outgoing argument area stays at $sp, below the new object.
-    const auto alignment = std::max<std::uint64_t>(requested.value, function.frame.outgoing_argument_alignment);
     const std::uint64_t outgoing = function.frame.outgoing_argument_size;
     const auto offset = (outgoing + alignment - 1) & ~(alignment - 1);
+    const auto gap = offset - outgoing;
+    const bool rounds = gap || alignment > known_alignment || number(1) < alignment;
     constexpr unsigned invalid = 0, done = 1, probe = 2;
-    const auto normalize = [&](Register reg, unsigned bits, bool sign) {
-        auto input = reg;
-        input.mode = {static_cast<std::uint16_t>(bits)};
-        code.push_back(control_word(sign ? Sext : Zext, {reg}, {input}));
-    };
+    // No stack ends in the first page of memory, which one touch reaches.
+    const bool fits = most && most + gap + (rounds ? alignment - 1 : 0) <= 4096;
     const auto add = [&](Register to, Register from, std::uint64_t amount, Register scratch) {
         if (std::in_range<std::int16_t>(static_cast<std::int64_t>(amount))) {
             code.push_back(control_word(address_adjustment(), {to}, {from},
@@ -1949,40 +1952,24 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
             code.push_back(control_word(wide_addresses_ ? LateDaddu : LateAddu, {to}, {from, scratch}));
         }
     };
-    normalize(t0, value.uses.front().mode.bits, element.is_signed);
-    append_control_branch(code, LateBeq, invalid, {t0, zero});
-    if (element.is_signed) append_control_branch(code, LateBltz, invalid, {t0});
-    normalize(t0, hir_.address_bits, false);
-    if (element.value == 1) {
-        code.push_back(control_word(LateMove, {t1}, {t0}));
-    } else if (release6(subtarget_)) {
-        append_stack_immediate(code, t1, element.value);
-        code.push_back(control_word(wide_addresses_ ? LateDmuhu : LateMuhu, {t2}, {t0, t1}));
-        append_control_branch(code, LateBne, invalid, {t2, zero});
-        code.push_back(control_word(wide_addresses_ ? LateDmulu : LateMulu, {t1}, {t0, t1}));
-    } else {
-        append_stack_immediate(code, t1, element.value);
-        const auto hi = Register::physical_register({hi_storage.value}, sp.mode);
-        const auto lo = Register::physical_register({lo_storage.value}, sp.mode);
-        code.push_back(control_word(wide_addresses_ ? LateDmultu : LateMultu, {hi, lo}, {t0, t1}));
-        code.push_back(control_word(LateMfhi, {t1}, {hi}));
-        append_control_branch(code, LateBne, invalid, {t1, zero});
-        code.push_back(control_word(LateMflo, {t1}, {lo}));
+    if (!fits) {
+        code.push_back(control_word(LateSltu, {at}, {sp, bytes}));
+        append_control_branch(code, LateBne, invalid, {at, zero});
     }
-    normalize(t1, hir_.address_bits, false);
-    code.push_back(control_word(LateMove, {t2}, {sp}));
-    normalize(t2, hir_.address_bits, false);
-    code.push_back(control_word(LateSltu, {at}, {t2, t1}));
-    append_control_branch(code, LateBne, invalid, {at, zero});
-    code.push_back(control_word(wide_addresses_ ? LateDsubu : LateSubu, {t0}, {sp, t1}));
-    if (offset != outgoing) add(t0, t0, outgoing - offset, t1);
-    append_stack_immediate(code, t1, -alignment);
-    code.push_back(control_word(LateAnd, {t0}, {t0, t1}));
-    select_stack_probe(function, code, probe);
+    const auto low = fits && !rounds ? sp : t0;
+    code.push_back(control_word(wide_addresses_ ? LateDsubu : LateSubu, {low}, {sp, bytes}));
+    if (gap) add(t0, t0, -gap, t1);
+    if (rounds) {
+        append_stack_immediate(code, t1, -alignment);
+        code.push_back(control_word(LateAnd, {fits ? sp : t0}, {t0, t1}));
+    }
+    if (fits) code.push_back(control_word(LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
+    else select_stack_probe(function, code, probe);
     const auto held = assigned_gpr(function, value.defs.front());
     const auto object = !offset ? sp : held ? control_register(*held) : t0;
     if (offset) add(object, sp, offset, object);
     if (!offset || !held) append_stack_copy(code, value.defs.front(), object);
+    if (fits) return code;
     append_control_branch(code, LateB, done);
     code.push_back(control_word(LateLabel, {}, {}, BlockOperand{{invalid}}));
     code.push_back(control_word(LateBreak));

@@ -735,7 +735,7 @@ private:
         case mir::ValueKind::DynamicStackSave:
         case mir::ValueKind::DynamicStackRestore: return {"void *"};
         case mir::ValueKind::DynamicAlloca:
-            return {"cross_gimple_size", "cross_gimple_size", "void *"};
+            return {"cross_gimple_size", "void *"};
         default: return {};
         }
     }
@@ -1159,14 +1159,10 @@ private:
             return;
         }
         if (value.kind == ValueKind::DynamicAlloca) {
-            const auto count = temporary(value.id, 0);
-            const auto bytes = temporary(value.id, 1);
-            const auto storage = temporary(value.id, 2);
-            out_ << "  " << count << " = (cross_gimple_size) "
+            const auto bytes = temporary(value.id, 0);
+            const auto storage = temporary(value.id, 1);
+            out_ << "  " << bytes << " = (cross_gimple_size) "
                  << reference(value.operands.front()) << ";\n"
-                 << "  " << bytes << " = " << count
-                 << " * _Literal (cross_gimple_size) " << value.integer
-                 << ";\n"
                  << "  " << storage << " = __builtin_alloca_with_align ("
                  << bytes << ", _Literal (cross_gimple_size) "
                  << value.integer_high * 8U << ");\n"

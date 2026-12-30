@@ -24,7 +24,6 @@ for cpu in ("r3000", "vr4300", "mips32r2", "mips32r6"):
             "frame-addresses local", "unwind(cfa-register", "mips.control.and",
             "mips.control.beq", "mips.control.sltiu", "mips.control.break",
             "mips.control.sw", "unwind(restore 31", "delay-slot mips.control.nop",
-            "mips.control.muhu" if cpu == "mips32r6" else "mips.control.mfhi",
         ):
             assert form in frame, f"{cpu}/{arch}: missing {form}"
         rows = subprocess.check_output(["llvm-dwarfdump", "--eh-frame", obj], text=True)
