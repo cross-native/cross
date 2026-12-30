@@ -1328,6 +1328,16 @@ private:
         case B::Add: case B::Subtract: case B::BitAnd: case B::BitOr: case B::BitXor: {
             const auto code = op == B::Add ? Op::Add : op == B::Subtract ? Op::Sub :
                               op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Orr : Op::Eor;
+            // Two shifts beat MOVS, MVNS, ANDS for the complement of
+            // a byte immediate. Larger masks may be a single literal
+            // load. A shared mask is already available in a register.
+            if (encoding.t16 && options_.machine_combine && op == B::BitAnd && imm &&
+                ~n <= 255 && n != UINT32_MAX && std::has_single_bit(-n) && uses_[right.value] == 1) {
+                const auto shift = static_cast<unsigned>(std::countr_zero(n));
+                const auto high = compute(Op::Lsr, 32, {a}, {shift});
+                define(Op::Lsl, to, {high}, {shift});
+                return;
+            }
             if (imm && encoding.immediate(code, n)) define(code, to, {a}, {n});
             else if (!encoding.t16 && imm && op == B::BitAnd && encoding.modified(~n)) define(Op::Bic, to, {a}, {~n});
             else if (imm && (op == B::Add || op == B::Subtract) && encoding.immediate(code, -n))

@@ -28,5 +28,9 @@ for name in re.findall(r"runtime_only\]\] global \w+ (\w+)", source.read_text())
         assert "ccmp" in body and "cset" not in body, body
     if arch == "arm" and name in tests:  # The parameters stay where they arrive.
         assert not re.search(r"^\tmov r\d+,r", body, re.M), body
+    if arch == "arm" and name in ("value", "union_value"):
+        guard = "hi" if name == "value" else "ls"
+        assert re.search(rf"^\tcmp{guard}\b", body, re.M), body
+        assert len(re.findall(r"^\tmov(hi|ls)\b", body, re.M)) == 2, body
     if name == "impossible":
         assert not re.search(r"^\t(cmpl?|c?set|slt|subfc|and)", body, re.M), body

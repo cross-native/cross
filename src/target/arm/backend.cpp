@@ -865,7 +865,46 @@ bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
         for (std::size_t k = 1; k < code.size(); ++k) {
-            const auto& test = code[k];
+            auto& test = code[k];
+            // Two tests of the same condition code can share its
+            // materialization. For AND compare the second pair only
+            // on success, for OR only on failure. In the skipped case
+            // the first comparison already gives the desired flags.
+            if ((test.opcode == Op::And || test.opcode == Op::Orr) && k >= 4 &&
+                test.uses.size() == 2 && test.operands.size() == 2 && test.defs.size() == 1 &&
+                !test.patch && !test.condition_predicate.valid()) {
+                const auto& a = code[k - 3];
+                auto& compare = code[k - 2];
+                const auto& b = code[k - 1];
+                const auto predicate = [&](const machine::Instruction& i) {
+                    return i.opcode == Op::Boolean && i.defs.size() == 1 &&
+                           i.defs[0].kind == machine::RegisterKind::Virtual && uses[i.defs[0].id] == 1 &&
+                           i.operands.size() == 1 && !i.patch && !i.condition_predicate.valid();
+                };
+                if (code[k - 4].opcode != Op::Cmp || !predicate(a) || !predicate(b) ||
+                    compare.opcode != Op::Cmp || compare.condition_predicate.valid() ||
+                    compare.patch || reads(compare) ||
+                    !((a.defs[0] == test.uses[0] && b.defs[0] == test.uses[1]) ||
+                      (a.defs[0] == test.uses[1] && b.defs[0] == test.uses[0]))) continue;
+                const auto cc = std::get<machine::ImmediateOperand>(a.operands[0]).value;
+                if (cc != std::get<machine::ImmediateOperand>(b.operands[0]).value) continue;
+                // A later select may also read the second comparison.
+                auto n = k + 1;
+                while (n < code.size() && !writes(code[n]) && !reads(code[n])) ++n;
+                if (n < code.size() && reads(code[n])) continue;
+                const auto guard = static_cast<unsigned>(cc) ^ (test.opcode == Op::Orr);
+                compare.condition_predicate = machine::TargetOpcodeId{static_cast<unsigned>(Op::IfEq) + guard};
+                compare.uses.push_back(flags);
+                shifted[a.defs[0].id] = shifted[b.defs[0].id] = true;
+                test.opcode = Op::Boolean;
+                test.operands = b.operands;
+                test.uses = b.uses;
+                code.erase(code.begin() + static_cast<std::ptrdiff_t>(k - 1));
+                code.erase(code.begin() + static_cast<std::ptrdiff_t>(k - 3));
+                k -= 2;
+                changed = true;
+                continue;
+            }
             if (test.opcode == Op::Cmp) {
                 const auto* imm = std::get_if<machine::ImmediateOperand>(&test.operands[1]);
                 if (test.uses.size() != 1 || !imm || imm->value) continue;

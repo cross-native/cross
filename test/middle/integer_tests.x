@@ -17,6 +17,7 @@
     M(fixed_shift, ((x & 7) | 16) >> 3, 2) \
     M(mask_conflict, (x & 13) == 2, 0) \
     M(required_bit, (x | 8) != 0, 1) \
+    M(clear_low, x & ~7, (x >> 3) << 3) \
     M(left_mask, (x << 3) & 7, 0) \
     M(right_mask, ((x & 63) >> 2) & 15, (x & 63) >> 2) \
     M(clear_order, U(x & y) <= U(y), 1) \

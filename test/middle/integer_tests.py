@@ -24,3 +24,9 @@ for flags in (["-O2"], ["-Os", "-fwrapv"]):
             # no subtraction with an immediate as its first operand.
             pair = arch == "x86_64" and "-Os" in flags and "pushq" in instructions and "popq" in instructions
             assert len(instructions) <= (3 if arch == "aarch64" else 4 + pair), (name, instructions)
+
+if arch == "arm":
+    asm = subprocess.check_output([cc, "-target", "thumbv6m-none-eabi", "-O2", "-fno-eval-calls",
+                                   "-fcheck-machine-writes", "-S", source, "-o", "-"], text=True)
+    body = re.search(r"^clear_low:\n(.*?)^\.size clear_low\b", asm, re.M | re.S)[1]
+    assert re.findall(r"^\t([a-z]\w*)", body, re.M) == ["lsrs", "lsls", "bx"], body
