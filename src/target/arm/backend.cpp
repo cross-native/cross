@@ -1483,26 +1483,12 @@ private:
         const auto& schedule = lowering.subtarget.schedule();
         policy.price_loop_spills = speed && options.register_allocation && !lowering.entity.naked &&
             !state.t16 && !schedule.empty() && schedule[1] > schedule[0];
-        // Give a software operation's inputs priority over short-lived
-        // temporaries in the exceptional blocks. Copying four incoming
-        // words to preserved registers costs every caller.
+        // The bodies of software operations run on every call, whatever a cold
+        // path of theirs would like to keep.
         const bool arithmetic = speed && options.register_allocation && !state.t16 &&
             mir::shared_operation(lowering.entity) && lowering.entity.parameters.size() == 2 &&
             hir::is_floating(lowering.module, lowering.entity.result_type) &&
             hir::type_bits(lowering.module, lowering.entity.result_type) <= 64;
-        if (arithmetic) {
-            std::map<std::uint32_t, std::uint16_t> inputs;
-            using K = machine::RegisterKind;
-            for (const auto& i : f.blocks[f.entry.value].instructions)
-                if (i.kind == InstructionKind::Copy && i.defs.size() == 1 && i.uses.size() == 1 &&
-                    i.defs[0].kind == K::Virtual && i.uses[0].kind == K::Physical && i.uses[0].id < 4)
-                    inputs.emplace(i.defs[0].id, static_cast<std::uint16_t>(i.uses[0].id));
-            policy.ranked_endpoints = [inputs = std::move(inputs)](std::uint32_t id) {
-                std::vector<native::RankedEndpoint> result;
-                if (auto it = inputs.find(id); it != inputs.end()) result.push_back({it->second, 1});
-                return result;
-            };
-        }
         policy.fewer_saves = size;
         policy.schedule_reloads = policy.price_loop_spills && options.schedule_insns2;
         policy.split_reload_regions = policy.price_loop_spills;
