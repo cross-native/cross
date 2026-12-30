@@ -1184,7 +1184,9 @@ struct Region {
     // Four column stores may have no arithmetic root. Look across them
     // for four complete rows, each loaded on one edge and replaced by
     // constants on the other. Keep each read in its original block.
-    bool transpose(std::span<const Group> columns) {
+    bool transpose(std::span<const Group> columns, std::span<const unsigned> boundaries, Set& checked) {
+        using C = CastOperation;
+        const auto at = columns.front().front();
         if (!p.f.labels.empty() || !p.versions.empty()) return false;
         const auto equal = [&](ValueId a, ValueId b) {
             return get(a).integer == get(b).integer && get(a).integer_high == get(b).integer_high;
@@ -1194,22 +1196,64 @@ struct Region {
             BlockId edge, other;
         };
         std::array<Row, 4> rows;
+        std::array<C, 4> conversions;
         Set loaded;
         int saving = 0;
         for (unsigned i = 0; i < 4; ++i) {
             auto& row = rows[i];
-            for (const auto& column : columns) {
-                auto id = get(column[i]).operands[1];
+            for (unsigned j = 0; j < columns.size(); ++j) {
+                auto id = get(columns[j][i]).operands[1];
                 while (get(id).kind == K::Cast && get(id).cast == CastOperation::Reinterpret &&
                        single(p.m, get(get(id).operands[0]).type))
                     id = get(id).operands[0];
+                // An integer field occupies the same four bytes in each row.
+                // Transpose its bits along with the other fields, then
+                // convert the column once, with the original signedness.
+                const auto& field = get(id);
+                const bool integer = field.kind == K::Cast &&
+                    (field.cast == C::SignedIntegerToFloat || field.cast == C::UnsignedIntegerToFloat);
+                const auto conversion = integer ? field.cast : C::Reinterpret;
+                if (!i) conversions[j] = conversion;
+                else if (conversions[j] != conversion) return false;
+                if (integer) {
+                    if (!local(id) || p.uses.uses(id).size() != 1 || !plain(field) ||
+                        boundaries[position(id)] != boundaries[position(at)]) return false;
+                    if (!i) {
+                        // Price a converted column only at an output.
+                        // An intermediate record needs a plan for its
+                        // scalar readers and their field locations too.
+                        const auto dst = p.access(columns[j][0]);
+                        if (!dst || (dst->address.base == MemoryAddress::Base::Slot &&
+                                     dst->address.own)) return false;
+                        const auto op = field.cast == C::SignedIntegerToFloat ? Op::SignedLanesToFloat :
+                            Op::UnsignedLanesToFloat;
+                        const auto cost = p.work(op, 128);
+                        if (!cost) return false;
+                        saving += 4 - int(cost);
+                    }
+                    id = field.operands[0];
+                }
+                const auto matches = [&](ValueId value) {
+                    if (!integer) return single(p.m, get(value).type);
+                    const auto& t = p.m.type(get(value).type);
+                    return t.kind == hir::Type::Kind::Builtin &&
+                        (t.builtin == BuiltinType::I32 || t.builtin == BuiltinType::U32);
+                };
+                // Record pieces can reach the numeric conversion through
+                // unsigned carriers. Only look through bit-preserving views.
+                while (integer && get(id).kind == K::Cast && get(id).cast == C::Reinterpret &&
+                       matches(id) && p.uses.uses(id).size() == 1)
+                    id = get(id).operands[0];
                 const auto& phi = get(id);
                 if (phi.kind != K::Phi || phi.incoming.size() != 2 || p.uses.uses(id).size() != 1 ||
-                    !single(p.m, phi.type)) return false;
+                    !matches(id)) return false;
                 auto a = phi.incoming[0], b = phi.incoming[1];
                 if (get(a.value).kind != K::PointerLoad) std::swap(a, b);
-                if (get(a.value).kind != K::PointerLoad || get(b.value).kind != K::ConstantFloating ||
-                    !single(p.m, get(a.value).type) || !single(p.m, get(b.value).type) ||
+                // An integer zero has the same bits as the floating
+                // fallback used to assemble a row before the transpose.
+                if (get(a.value).kind != K::PointerLoad ||
+                    get(b.value).kind != (integer ? K::ConstantInteger : K::ConstantFloating) ||
+                    !matches(a.value) || !matches(b.value) || (integer && get(b.value).integer) ||
                     p.uses.definition_block(a.value) != a.predecessor ||
                     p.uses.uses(a.value).size() != 1 || !loaded.insert(a.value.value).second) return false;
                 if (!row.fields.empty() &&
@@ -1223,12 +1267,17 @@ struct Region {
             }
             if (!std::ranges::equal(row.fallback, rows[0].fallback, equal)) return false;
             const auto& body = p.f.blocks[row.edge.value];
-            // Only read-only predecessors without another packing plan.
-            for (unsigned j = 0; j < body.values.size(); ++j) {
-                const auto id = body.values[j];
-                if (p.before.contains(id.value) || p.removed.contains(id.value) ||
-                    barrier(p, get(id)) || get(id).kind == K::PointerStore) return false;
-                p.pos[id.value] = j;
+            // Check the original read-only predecessor once. Further
+            // disjoint columns can pack reads on the same edge. Each
+            // scalar load and phi above must have exactly one use.
+            if (!checked.contains(row.edge.value)) {
+                for (unsigned j = 0; j < body.values.size(); ++j) {
+                    const auto id = body.values[j];
+                    if (p.before.contains(id.value) || p.removed.contains(id.value) ||
+                        barrier(p, get(id)) || get(id).kind == K::PointerStore) return false;
+                    p.pos[id.value] = j;
+                }
+                checked.insert(row.edge.value);
             }
             for (unsigned j = 1; j < 4; ++j)
                 if (!adjacent(row.reads[0], row.reads[j], j) ||
@@ -1277,6 +1326,7 @@ struct Region {
         const auto type = p.m.vector_of(lane, 4);
         const auto constant = [&](unsigned i) {
             auto c = get(defaults[i]);
+            c.kind = K::ConstantFloating;
             c.type = lane;
             return p.append(*place, std::move(c));
         };
@@ -1292,7 +1342,6 @@ struct Region {
             for (auto& e : phi.incoming) e.value = e.predecessor == row.edge ? input : fallback;
             wide.push_back(p.append(row.fields[0], std::move(phi)));
         }
-        const auto at = columns.front().front();
         const auto pair = [&](unsigned mask, ValueId a, ValueId b) {
             return permute_lanes(p.f, p.target, query(mask), std::array{a, b}, [&](ManagedValue v) {
                 v.location = get(at).location;
@@ -1302,8 +1351,20 @@ struct Region {
         };
         for (unsigned i = 0; i < 2; ++i) {
             const auto a = pair(i, wide[0], wide[1]), b = pair(i, wide[2], wide[3]);
-            for (unsigned j = 0; j < 2; ++j)
-                store_group(columns[2 * i + j], pair(2 + j, a, b));
+            for (unsigned j = 0; j < 2; ++j) {
+                const auto k = 2 * i + j;
+                auto value = pair(2 + j, a, b);
+                const auto op = conversions[k];
+                if (op != C::Reinterpret) {
+                    const auto element = op == C::SignedIntegerToFloat ?
+                        BuiltinType::I32 : BuiltinType::U32;
+                    const auto bits = p.m.vector_of(*p.m.builtin(element), 4);
+                    value = p.emit(at, K::Cast, bits, {value});
+                    value = p.emit(at, K::Cast, type, {value});
+                    p.f.values[value.value].cast = op;
+                }
+                store_group(columns[k], value);
+            }
         }
         return true;
     }
@@ -1369,9 +1430,16 @@ struct Region {
             for (auto id : output) covered.insert(id.value);
         }
 
-        if (lanes == 4)
-            for (std::size_t i = 0; i + 4 <= roots.size(); ++i)
-                if (transpose(std::span(roots).subspan(i, 4))) return true;
+        if (lanes == 4 && roots.size() >= 4) {
+            Set checked;
+            bool transposed = false;
+            for (std::size_t i = 0; i + 4 <= roots.size(); ++i) {
+                if (!transpose(std::span(roots).subspan(i, 4), boundaries, checked)) continue;
+                i += 3;
+                transposed = true;
+            }
+            if (transposed) return true;
+        }
 
         struct Pack {
             Group ids;

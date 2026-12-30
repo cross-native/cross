@@ -239,6 +239,39 @@ static i32 rows_match(uptr dst, uptr left, uptr right) {
     dst[3] = (struct row){ i.w, j.w, k.w, l.w };
 }
 
+struct sample_row { f32 x, y, z; i32 w; struct row r; };
+
+[[noinline]] global void converted_columns(struct row *dst, const struct sample_row *a,
+        const struct sample_row *b, const struct sample_row *c, const struct sample_row *d) {
+    struct sample_row unit = { 0, 0, 1, 0, { 0, 0, 1, 0 } };
+    struct sample_row i = a ? *a : unit;
+    struct sample_row j = b ? *b : unit;
+    struct sample_row k = c ? *c : unit;
+    struct sample_row l = d ? *d : unit;
+    dst[0] = (struct row){ i.x, j.x, k.x, l.x };
+    dst[1] = (struct row){ i.y, j.y, k.y, l.y };
+    dst[2] = (struct row){ i.z, j.z, k.z, l.z };
+    dst[3] = (struct row){ (f32)i.w, (f32)j.w, (f32)k.w, (f32)l.w };
+    dst[4] = (struct row){ i.r.x, j.r.x, k.r.x, l.r.x };
+    dst[5] = (struct row){ i.r.y, j.r.y, k.r.y, l.r.y };
+    dst[6] = (struct row){ i.r.z, j.r.z, k.r.z, l.r.z };
+    dst[7] = (struct row){ i.r.w, j.r.w, k.r.w, l.r.w };
+}
+
+// The last field is converted as unsigned in just one lane.
+[[noinline]] global void mixed_columns(struct row *dst, const struct sample_row *a,
+        const struct sample_row *b, const struct sample_row *c, const struct sample_row *d) {
+    struct sample_row unit = { 0, 0, 1, 0, { 0, 0, 1, 0 } };
+    struct sample_row i = a ? *a : unit;
+    struct sample_row j = b ? *b : unit;
+    struct sample_row k = c ? *c : unit;
+    struct sample_row l = d ? *d : unit;
+    dst[0] = (struct row){ i.x, j.x, k.x, l.x };
+    dst[1] = (struct row){ i.y, j.y, k.y, l.y };
+    dst[2] = (struct row){ i.z, j.z, k.z, l.z };
+    dst[3] = (struct row){ (f32)i.w, (f32)j.w, (f32)k.w, (f32)(u32)l.w };
+}
+
 // Four independent scalar arguments form the leaves of two rows.
 struct pair_rows { struct row a, b; };
 
@@ -353,6 +386,15 @@ global i32 test_entry() {
             if (grid[i].w != (mask & 8 ? (f32)(14 + i) : fallback)) return 34;
         }
     }
+    struct row transposed[8];
+    struct sample_row left = { 2, 3, 4, -42, { 5, 6, 7, 8 } };
+    struct sample_row right = { 9, 10, 11, 16777217, { 12, 13, 14, 15 } };
+    converted_columns(transposed, &left, 0, &right, &left);
+    if (transposed[0].z != 9 || transposed[2].y != 1 || transposed[3].x != -42 ||
+        transposed[3].y != 0 || transposed[3].z != 16777216 || transposed[3].w != -42) return 52;
+    if (transposed[4].w != 5 || transposed[6].y != 1 || transposed[7].z != 15) return 53;
+    mixed_columns(transposed, &left, &right, 0, &left);
+    if (transposed[3].x != -42 || transposed[3].w != 4294967296.0f32) return 54;
     struct pair_rows pair = shared_rows((struct pair_rows){ source[0], source[1] },
                                         (struct pair_rows){ source[2], source[3] });
     if (pair.a.x != 104 || pair.a.y != 138 || pair.a.z != 176 || pair.a.w != 218) return 35;

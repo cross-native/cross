@@ -44,6 +44,8 @@ if arch == "x86_64":
     assert "mulps" in body(on, "product") and "mulps" not in body(off, "product")
     assert "mulps" in body(compile_with("-fno-tree-loop-vectorize"), "product")
     assert re.search(r"cmp\w*ps", body(on, "split_rows"))
+    assert body(on, "converted_columns").count("cvtdq2ps") == 1
+    assert "cvtdq2ps" not in body(on, "mixed_columns")
     assert "unpck" in body(on, "columns") and "unpck" not in body(off, "columns")
     assert "addps" not in body(on, "ordered")
     row = body(on, "row_by_value")
@@ -77,6 +79,8 @@ elif arch == "aarch64":
     assert square.count("stp q") * 2 + square.count("str q") == 2, square
     assert re.search(r"fmul\s+v\d+\.4s", body(on, "product"))
     assert re.search(r"fcm\w+\s+v\d+\.4s", body(on, "split_rows"))
+    assert re.search(r"scvtf\s+v", body(on, "converted_columns"))
+    assert not re.search(r"scvtf\s+v", body(on, "mixed_columns"))
     assert re.search(r"(zip|trn)[12]", body(on, "columns"))
     assert "rev64" in body(on, "transpose_pair")
     matrix = body(on, "row_times_matrix")
