@@ -4675,6 +4675,23 @@ private:
                 if (item.kind == mir::ValueKind::Binary && registers_[id.value] &&
                     (item.binary == mir::BinaryOperation::Add || item.binary == mir::BinaryOperation::BitAnd ||
                      item.binary == mir::BinaryOperation::BitOr || item.binary == mir::BinaryOperation::BitXor)) {
+                    // Under strict FP the scalar view of lane zero was
+                    // already folded into this add. Reading lane one of
+                    // the same pair on the right is exactly FADDP, with
+                    // neither an extra operand nor a change of order.
+                    if (item.binary == mir::BinaryOperation::Add && options_.optimize_for == OptimizationGoal::Speed &&
+                        folded_.contains(item.operands[0].value)) {
+                        const auto low = low_floating_lane(item.operands[0]);
+                        const auto right = item.operands[1];
+                        if (low && shape_of(*low)->lanes == 2 && !claimed(right)) {
+                            const auto high = lane_extract(right, block.id.value, low);
+                            if (high && high->second == 1) {
+                                reductions_.emplace(id.value, Reduction{*low, std::nullopt, item.binary, std::nullopt});
+                                reduced_.insert(right.value);
+                                continue;
+                            }
+                        }
+                    }
                     const auto chain = lane_chain(id, item.binary, members);
                     if (!chain) continue;
                     const auto shape = *shape_of(chain->vector);

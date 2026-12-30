@@ -27,6 +27,11 @@ def body(asm, name):
 
 on = compile_with()
 off = compile_with("-fno-tree-slp-vectorize")
+if arch in ("x86_64", "aarch64"):
+    loops = compile_with("-fno-unroll-loops")
+    product = "mulps" if arch == "x86_64" else "fmul v"
+    assert product in body(loops, "project")
+    assert product not in body(loops, "separated")
 if arch == "x86_64":
     # Stack arguments provide two complete rows without scalar captures.
     for fun, count in [("square_rows", 2), ("shared_rows", 4)]:

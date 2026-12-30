@@ -504,7 +504,7 @@ struct Region {
     // Index a committed bundle by every scalar it supplies. The keys
     // live in the map above, whose nodes are stable across insertions.
     std::unordered_map<unsigned, const Group*> owners;
-    Set claimed, credited;
+    Set claimed, credited, checked;
     std::unordered_map<unsigned, std::pair<ValueId, unsigned>> views;
 
     const ManagedValue& get(ValueId id) const { return p.get(id); }
@@ -616,8 +616,24 @@ struct Region {
         return v;
     }
 
+    // Several independent packs can draw on the same read-only
+    // block. Check its original order once. Each load must also have
+    // a unique scalar use leading to the group being constructed.
+    bool read_only(BlockId source) {
+        if (checked.contains(source.value)) return true;
+        const auto& values = p.f.blocks[source.value].values;
+        for (unsigned j = 0; j < values.size(); ++j) {
+            const auto id = values[j];
+            if (p.before.contains(id.value) || p.removed.contains(id.value) ||
+                barrier(p, get(id)) || get(id).kind == K::PointerStore) return false;
+            p.pos[id.value] = j;
+        }
+        checked.insert(source.value);
+        return true;
+    }
+
     struct Builder {
-        const Region& r;
+        Region& r;
         const Seed& seed;
         Proposal plan{};
         bool combine{true}, combined{};
@@ -707,6 +723,35 @@ struct Region {
             return intern(std::move(node));
         }
 
+        // Dot products often use two fields supplied by an outer
+        // block. Combine the reads there, preserving their frequency.
+        std::optional<unsigned> outside_pair(Group ids) {
+            if (!r.p.versions.empty() || !r.p.f.labels.empty()) return {};
+            Group casts;
+            for (auto& id : ids) {
+                while (get(id).kind == K::Cast && get(id).cast == CastOperation::Reinterpret &&
+                       single(r.p.m, get(get(id).operands[0]).type) && r.p.uses.uses(id).size() == 1) {
+                    casts.push_back(id);
+                    id = get(id).operands[0];
+                }
+                if (get(id).kind != K::PointerLoad || !single(r.p.m, get(id).type) ||
+                    r.p.uses.uses(id).size() != 1 || r.claimed.contains(id.value) ||
+                    plan.replaced.contains(id.value)) return {};
+            }
+            const auto source = r.p.uses.definition_block(ids[0]);
+            if (!source || *source == r.block.id || r.p.uses.definition_block(ids[1]) != source ||
+                !r.adjacent(ids[0], ids[1], 1) || !r.read_only(*source) ||
+                r.position(ids[0]) >= r.position(ids[1])) return {};
+            const auto cost = r.p.memory(ids[0], 2, false, 1, seed.shape.low_pair());
+            if (!cost || cost > r.p.memory(ids[0], 1, false, 2)) return {};
+            for (auto id : casts) plan.replaced.insert(id.value);
+            for (auto id : ids) {
+                plan.touched.insert(id.value);
+                plan.replaced.insert(id.value);
+            }
+            return intern({ids, K::PointerLoad});
+        }
+
         std::optional<unsigned> build(Group ids, unsigned depth = 0) {
             if (depth >= seed.shape.registers) return {};
             for (auto& id : ids) id = strip(id);
@@ -719,6 +764,8 @@ struct Region {
             const unsigned bits = seed.shape.bits;
             const bool same = std::ranges::all_of(ids, [&](ValueId id) { return id == first; });
             if (auto used = reuse(ids)) return used;
+            if (!same && ids.size() == 2 && seed.kind == K::Binary && !seed.scalar_users && !r.local(first))
+                if (auto pair = outside_pair(ids)) return pair;
             const bool match = !same && std::ranges::all_of(ids, [&](ValueId id) {
                 const auto& lane = get(id);
                 return r.local(id) && lane.kind == v.kind && lane.binary == v.binary;
@@ -922,7 +969,9 @@ struct Region {
                             extracts.insert(id.value).second)
                             plan.saving += r.p.memory(id, 1, false);
                 if (node.kind != K::PointerLoad) continue;
-                plan.saving += r.p.memory(node.values.front(), 1, false, seed.shape.lanes);
+                // Do not claim the outer block's savings on every use.
+                if (r.local(node.values.front()))
+                    plan.saving += r.p.memory(node.values.front(), 1, false, seed.shape.lanes);
                 for (unsigned i = 1; i < node.values.size(); ++i) {
                     if (!plan.retained.contains(node.values[i].value)) continue;
                     const auto cost = r.p.work(Op::ExtractFloat, seed.shape.bits);
@@ -1115,6 +1164,12 @@ struct Region {
             };
             ValueId result;
             if (node.kind == K::PointerLoad) {
+                if (!local(first)) {
+                    const auto& parent = p.f.blocks[p.uses.definition_block(first)->value];
+                    results.push_back(Region{p, parent, 0}.load(ids, type, seed.shape.low_pair()));
+                    for (auto id : ids) claimed.insert(id.value);
+                    continue;
+                }
                 result = load(ids, type, seed.shape.low_pair());
             } else if (node.kind == K::RecordFloatLane || node.kind == K::ExtractElement) {
                 Group sources;
@@ -1184,7 +1239,7 @@ struct Region {
     // Four column stores may have no arithmetic root. Look across them
     // for four complete rows, each loaded on one edge and replaced by
     // constants on the other. Keep each read in its original block.
-    bool transpose(std::span<const Group> columns, std::span<const unsigned> boundaries, Set& checked) {
+    bool transpose(std::span<const Group> columns, std::span<const unsigned> boundaries) {
         using C = CastOperation;
         const auto at = columns.front().front();
         if (!p.f.labels.empty() || !p.versions.empty()) return false;
@@ -1266,19 +1321,7 @@ struct Region {
                 row.other = b.predecessor;
             }
             if (!std::ranges::equal(row.fallback, rows[0].fallback, equal)) return false;
-            const auto& body = p.f.blocks[row.edge.value];
-            // Check the original read-only predecessor once. Further
-            // disjoint columns can pack reads on the same edge. Each
-            // scalar load and phi above must have exactly one use.
-            if (!checked.contains(row.edge.value)) {
-                for (unsigned j = 0; j < body.values.size(); ++j) {
-                    const auto id = body.values[j];
-                    if (p.before.contains(id.value) || p.removed.contains(id.value) ||
-                        barrier(p, get(id)) || get(id).kind == K::PointerStore) return false;
-                    p.pos[id.value] = j;
-                }
-                checked.insert(row.edge.value);
-            }
+            if (!read_only(row.edge)) return false;
             for (unsigned j = 1; j < 4; ++j)
                 if (!adjacent(row.reads[0], row.reads[j], j) ||
                     position(row.reads[j]) <= position(row.reads[j - 1])) return false;
@@ -1431,10 +1474,9 @@ struct Region {
         }
 
         if (lanes == 4 && roots.size() >= 4) {
-            Set checked;
             bool transposed = false;
             for (std::size_t i = 0; i + 4 <= roots.size(); ++i) {
-                if (!transpose(std::span(roots).subspan(i, 4), boundaries, checked)) continue;
+                if (!transpose(std::span(roots).subspan(i, 4), boundaries)) continue;
                 i += 3;
                 transposed = true;
             }

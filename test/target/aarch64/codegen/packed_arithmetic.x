@@ -80,6 +80,18 @@ static volatile u32 right_branch;
 typedef f32 f32x2 [[vector_size(8)]];
 typedef f32 f32x4 [[vector_size(16)]];
 
+[[noinline, link_name("forward_pair")]] static f32 forward_pair(in f32x2 v) {
+    return v[0] + v[1];
+}
+
+[[noinline, link_name("reverse_pair")]] static f32 reverse_pair(in f32x2 v) {
+    return v[1] + v[0];
+}
+
+[[noinline, link_name("seeded_pair")]] static f32 seeded_pair(in f32x2 v, in f32 z) {
+    return z + v[0] + v[1];
+}
+
 [[noinline]] static f32x2 columns2(in const f32 *p) {
     f32x2 a = (f32x2)p[0];
     a[1] = p[2];
@@ -276,5 +288,16 @@ global i32 test_main() {
     f32 cancel[3] = {100000000.0f32, -100000000.0f32, 1.0f32};
     f32 ones[3] = {1.0f32, 1.0f32, 1.0f32};
     if (dot_three(cancel, ones) != 1.0f32 || dot_three(ones, ones) != 3.0f32) return 25;
+    union float_word other;
+    other.u = 0x7fc05678u32;
+    f32x2 operands = (f32x2)nan.f;
+    operands[1] = other.f;
+    w.f = forward_pair(operands);
+    if (w.u != nan.u) return 26;
+    w.f = reverse_pair(operands);
+    if (w.u != other.u) return 27;
+    operands[0] = -100000000.0f32;
+    operands[1] = 1.0f32;
+    if (seeded_pair(operands, 100000000.0f32) != 1.0f32) return 28;
     return 0;
 }

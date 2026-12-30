@@ -239,6 +239,32 @@ static i32 rows_match(uptr dst, uptr left, uptr right) {
     dst[3] = (struct row){ i.w, j.w, k.w, l.w };
 }
 
+// The two pairs used in the loop are loaded in the outer block.
+[[noinline]] global f32 project(const struct point *p, u32 n, const struct point *origin,
+                               const struct point *axis) {
+    struct point a = *origin, b = *axis;
+    f32 best = 1000;
+    for (u32 i = 0; i < n; ++i) {
+        f32 s = b.x * (p[i].x - a.x) + b.y * (p[i].y - a.y);
+        if (s < best) best = s;
+    }
+    return best;
+}
+
+// The update may overlap either input. Do not bring either y read forward.
+[[noinline]] global f32 separated(const struct point *p, u32 n, struct point *origin,
+                                 struct point *axis, f32 *update) {
+    f32 a = origin->x, b = axis->x;
+    *update = 8;
+    f32 c = origin->y, d = axis->y;
+    f32 best = 1000;
+    for (u32 i = 0; i < n; ++i) {
+        f32 s = b * (p[i].x - a) + d * (p[i].y - c);
+        if (s < best) best = s;
+    }
+    return best;
+}
+
 struct sample_row { f32 x, y, z; i32 w; struct row r; };
 
 [[noinline]] global void converted_columns(struct row *dst, const struct sample_row *a,
@@ -386,6 +412,12 @@ global i32 test_entry() {
             if (grid[i].w != (mask & 8 ? (f32)(14 + i) : fallback)) return 34;
         }
     }
+    struct point ps[2] = { { 1, 2 }, { 4, 5 } };
+    struct point origin = { 2, 3 }, axis = { 4, 5 };
+    if (project(ps, 2, &origin, &axis) != -9 || project(ps, 0, &origin, &axis) != 1000) return 55;
+    if (separated(ps, 2, &origin, &axis, &origin.y) != -34) return 56;
+    origin.y = 3;
+    if (separated(ps, 2, &origin, &axis, &axis.y) != -12) return 57;
     struct row transposed[8];
     struct sample_row left = { 2, 3, 4, -42, { 5, 6, 7, 8 } };
     struct sample_row right = { 9, 10, 11, 16777217, { 12, 13, 14, 15 } };
