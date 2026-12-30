@@ -3948,7 +3948,9 @@ bool RangeSplits::lend_registers(bool spare) {
         return std::find_if_not(block.instructions.begin(), block.instructions.end(),
                                 [&](const auto& i) { return is_phi(i); }) - block.instructions.begin();
     };
-    std::unordered_set<std::uint32_t> placed;
+    // A loan takes over the names that its transfers move, so none of them can
+    // sleep in a loop further in.
+    std::unordered_set<std::uint32_t> placed, renamed;
     for (unsigned l = 0; l < loops.size(); ++l) {
         const auto& loop = loops[l];
         const auto& header = function_.blocks[loop.header];
@@ -4046,7 +4048,8 @@ bool RangeSplits::lend_registers(bool spare) {
             if (direct_ && (waiting_.contains(id) ||
                 std::ranges::any_of(splits[id], [&](unsigned b) { return !loop.members[b]; }) ||
                 std::ranges::any_of(sleeps, [&](const auto& s) { return s.value == id; }))) return;
-            if (!colors[id] || unspillable_[id] || !definition[id] || refused_loans_.contains({id, header.id.value})) return;
+            if (!colors[id] || unspillable_[id] || !definition[id] || renamed.contains(id) ||
+                refused_loans_.contains({id, header.id.value})) return;
             const auto view = file_.view(colors[id]->value, function_.virtual_registers[id].bits);
             if (view.count != 1 || (direct_ && file_.intersects(shared, view)) ||
                 std::ranges::any_of(mentions[id], [&](unsigned b) { return loop.members[b]; }) ||
@@ -4084,6 +4087,11 @@ bool RangeSplits::lend_registers(bool spare) {
             else if (loan.recipe.empty())
                 loan.value = fresh(Register::virtual_register({loan.owner}, function_.virtual_registers[loan.owner])).id;
             placed.insert(loan.owner);
+            if (!direct_ && loan.recipe.empty()) {
+                const auto& traffic = spills.at(loan.owner);
+                for (const auto* accesses : {&traffic.loads, &traffic.stores})
+                    for (const auto& [block, reg] : *accesses) if (loop.members[block] && virtual_reg(reg)) renamed.insert(reg.id);
+            }
         }
         if (wanted.empty() && sleeping.empty()) continue;
         borders[l] = std::move(border);

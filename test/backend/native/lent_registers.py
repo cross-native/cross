@@ -1,9 +1,11 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A loop reads its values from registers while those of other loops wait in memory."""
+import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 cc, source, arch = sys.argv[1:]
 TARGETS = {"aarch64": [("aarch64-none-elf",)], "powerpc": [("powerpc-none-eabi",)],
@@ -25,6 +27,11 @@ def loops(target, level, kernel=kernel):
     inner = [a for a in spans if not any(b != a and a[0] <= b[0] and b[1] <= a[1] for b in spans)]
     return ["\n".join(lines[first:last + 1]) for first, last in inner]
 
+
+if arch == "arm":
+    off = ("tree-cfg-cleanup", "peel-loops", "tree-loop-rotate", "cprop-registers", "machine-combine")
+    subprocess.check_call([cc, "-target", "armv6k-none-eabi", "-O2", *("-fno-" + name for name in off), *(f"-ffixed-r{n}" for n in range(7, 11)),
+                           "-fcheck-machine-writes", "-S", Path(source).with_name("lent_names.x"), "-o", os.devnull])
 
 for target in TARGETS:
     for level in ("-O2", "-O3"):
