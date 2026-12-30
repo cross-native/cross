@@ -122,6 +122,9 @@ struct AllocationPolicy {
     // retries can reconsider a color preserved by a subset of the calls.
     std::function<bool(const CallSplitCosts&)> call_split;
     bool keep_region_reloads{};
+    // Limit full interference rebuilds per reload scope. Zero keeps
+    // the function-size budget.
+    unsigned reload_trials{};
     // With degree priority, what splitting a value around the calls that
     // change a color costs, in the target's weighted frame accesses: the
     // colors that split it are tried cheapest first, and evict_splits takes

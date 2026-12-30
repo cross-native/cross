@@ -4126,6 +4126,7 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
     // A trial rebuilds the interference of the whole function. Bound them
     // where hundreds of ranges overlap in one huge block.
     auto trials = std::max<std::size_t>(8, (std::size_t{1} << 18) / (position + 1));
+    if (policy_.reload_trials) trials = std::min<std::size_t>(trials, policy_.reload_trials);
     if (parts) trials = 1;
     for (const auto& round : rounds) {
         if (rounds.size() > 1 && std::ranges::none_of(round, possible)) continue;

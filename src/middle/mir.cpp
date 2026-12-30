@@ -33369,7 +33369,14 @@ bool reduce_affine_address_inductions(
                         for (const auto& access : group.accesses) {
                             cost = std::max(cost, addressing(subtarget, bytes, transfer_bytes(access)));
                         }
-                        saving += static_cast<std::int64_t>(address_count * cost * risc_weight);
+                        // With a restricted operand bank the invariant origin
+                        // and a separately scaled subscript compete with the
+                        // base for address registers. Charge the explicit
+                        // scale in full when a cursor retires that origin.
+                        const auto operands = target.cost_model.integer_operand_registers;
+                        const bool scaled = cost && group.origin && bytes > 1 && operands &&
+                                            operands(subtarget) && options.optimize_for == OptimizationGoal::Speed;
+                        saving += static_cast<std::int64_t>(address_count * cost * (scaled ? 100U : risc_weight));
                     } else {
                         saving += static_cast<std::int64_t>(address_count * risc_weight);
                         if (bytes > 1 && std::has_single_bit(bytes) &&

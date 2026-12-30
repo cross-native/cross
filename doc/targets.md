@@ -338,6 +338,13 @@ In T16 at speed goals, `-fmachine-combine` can fold a single-use address
 sum into a load or store. The base and index must both fit in low
 registers. Scaling the index still takes a separate shift. Register
 offsets also let `ldrsb` and `ldrsh` sign-extend the value as they load it.
+For a single-bit branch the compiler can shift the bit into the sign
+flag. Byte and halfword stores discard the upper bits themselves.
+
+With `-fivopts` at speed goals, the cost of a separate shift can favor a
+pointer that advances through a row over a subscript relative to a row
+origin. With `-fschedule-insns` the compiler can also move a pointer
+increment after the access to let the two pointers share a low register.
 
 Use `cc -target arm-none-eabi --print-model-entry=instruction:add/reg`
 to inspect an [A32 encoding](models.md#arm-instructions), or

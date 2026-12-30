@@ -779,6 +779,27 @@ bool fold_words(machine::Function& f, Encoding state, bool speed) {
             // Thumb-1 has no scaled transfer. Fold just the final add
             // of a scaled address, retaining the shift as the index.
             if (state.t16 && speed && memory(op) && op != Op::Vldr && op != Op::Vstr) {
+                // STRB and STRH already discard high bits. This also
+                // saves the register holding a mask on older cores.
+                if (op == Op::Strb || op == Op::Strh) {
+                    const auto* cut = unique(i.uses.front());
+                    if (cut && !cut->uses.empty() && virt(cut->uses[0])) {
+                        bool redundant = cut->opcode == Op::Uxth || cut->opcode == Op::Sxth ||
+                            (op == Op::Strb && (cut->opcode == Op::Uxtb || cut->opcode == Op::Sxtb));
+                        if (cut->opcode == Op::And && cut->uses.size() == 2 && virt(cut->uses[1])) {
+                            const auto* mask = defs[cut->uses[1].id];
+                            if (mask && mask->opcode == Op::Mov && mask->uses.empty()) {
+                                const auto bits = op == Op::Strb ? 255U : 65535U;
+                                redundant = (std::get<machine::ImmediateOperand>(mask->operands[0]).value & bits) == bits;
+                            }
+                        }
+                        if (redundant) {
+                            i.uses[0] = cut->uses[0];
+                            i.operands[0] = cut->operands[0];
+                            changed = true;
+                        }
+                    }
+                }
                 const unsigned base = i.may_store ? 1 : 0;
                 if (i.uses.size() == base + 1 && i.operands.size() == base + 2) {
                     const auto* off = std::get_if<machine::ImmediateOperand>(&i.operands.back());
@@ -1306,10 +1327,8 @@ bool frame_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
 // outside of the body (between the low and high frame transfers).
 // Bound the branch walk including unshared literals, both exits of
 // a conditional, copies on PHI edges and the full return epilogue.
-bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
-    if (frame_needs_scratch(f, cpu) || !f.jump_tables.empty()) return true;
-    for (const auto& slot : f.stack_slots)
-        if (!slot.elided && slot.spill_for && (slot.size != 4 || *slot.frame_offset > 1020)) return true;
+bool thumb_body_needs_scratch(const machine::Function& f, bool selected) {
+    if (!f.jump_tables.empty()) return true;
     using K = machine::InstructionKind;
     unsigned bytes = 0;
     for (const auto& b : f.blocks) for (const auto& i : b.instructions) {
@@ -1317,12 +1336,15 @@ bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
             i.opcode == Op::Builtin || i.opcode == Op::WordCopy || i.opcode == Op::Divide ||
             i.opcode == Op::Atomic || i.opcode == Op::AtomicPair || i.opcode == Op::Allocate ||
             (i.kind == K::Return && !i.operands.empty())) return true;
+        // On the first visit count only what survives allocation.
+        // Copies can coalesce and constants can be rematerialized.
+        if (selected && (i.kind == K::Copy || i.opcode == Op::Literal || i.opcode == Op::Mov)) continue;
         // A parallel copy can split its edge, use a spill slot or
         // break a cycle with three instructions. A literal can own
         // a separate pool with a jump and alignment padding.
         if (phi(i)) bytes += 12 * static_cast<unsigned>(i.operands.size());
         else if (i.kind == K::Return)
-            bytes += 4 + 18 * static_cast<unsigned>(f.frame.program->epilogue.size());
+            bytes += selected ? 4 : 4 + 18 * static_cast<unsigned>(f.frame.program->epilogue.size());
         else if (i.kind == K::ConditionalBranch || i.opcode == Op::Boolean || i.opcode == Op::Select ||
                  i.opcode == Op::LongProduct || i.opcode == Op::Smull || i.opcode == Op::Umull ||
                  i.opcode == Op::StackAddress || i.opcode == Op::CmpEq) bytes += 32;
@@ -1332,6 +1354,13 @@ bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
         if (bytes > 2000) return true;
     }
     return false;
+}
+
+bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
+    if (frame_needs_scratch(f, cpu)) return true;
+    for (const auto& slot : f.stack_slots)
+        if (!slot.elided && slot.spill_for && (slot.size != 4 || *slot.frame_offset > 1020)) return true;
+    return thumb_body_needs_scratch(f, false);
 }
 
 // An interpreter whose handlers call.
@@ -1539,11 +1568,11 @@ private:
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
         const bool size = options.optimize_for == OptimizationGoal::Size ||
                           options.optimize_for == OptimizationGoal::MinimumSize;
-        // Thumb-1 can keep a hot home in a high register. In the other
-        // states compare the tune's load and ALU latencies.
+        // Even a high-register home needs a move for a low-only
+        // operation. Charge the repeated cost on competing loop paths.
         const auto& schedule = lowering.subtarget.schedule();
         policy.price_loop_spills = speed && options.register_allocation && !lowering.entity.naked &&
-            !state.t16 && !schedule.empty() && schedule[1] > schedule[0];
+            (state.t16 || (!schedule.empty() && schedule[1] > schedule[0]));
         // The bodies of software operations run on every call, whatever a cold
         // path of theirs would like to keep.
         const bool arithmetic = speed && options.register_allocation && !state.t16 &&
@@ -1553,10 +1582,14 @@ private:
         policy.fewer_saves = size;
         if (options.register_allocation && !lowering.entity.naked)
             policy.exchange = size ? native::AllocationPolicy::Exchange::Size : native::AllocationPolicy::Exchange::Speed;
-        policy.schedule_reloads = policy.price_loop_spills && options.schedule_insns2;
-        policy.split_reload_regions = policy.price_loop_spills;
+        policy.schedule_reloads = policy.price_loop_spills && !state.t16 && options.schedule_insns2;
+        policy.split_reload_regions = policy.price_loop_spills && !state.t16;
         if (speed && options.register_allocation && !lowering.entity.naked) policy.lending_phi = Op::Phi;
         policy.loop_constants = options.move_loop_invariants;
+        // With only eight low registers, overlapping groups of
+        // reloads rarely fit together. Try one independent set
+        // except in the shared software routines.
+        if (state.t16 && speed && !mir::shared_operation(lowering.entity)) policy.reload_trials = 1;
         policy.keep_region_reloads = speed ||
             (size && options.peephole2 && options.register_allocation && !lowering.entity.naked);
         // The state shared by the arms of a switch can stay live across
@@ -1587,7 +1620,7 @@ private:
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };
         if (state.t16 && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
-            schedule_thumb1(f, lowering.file);
+            schedule_thumb1(f, lowering.file, speed);
         if (!state.t16 && speed && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
             schedule_values(f, lowering.subtarget, lowering.file, lowering.own);
         if (state.t16) constrain_thumb1(f, policy);
@@ -1637,10 +1670,14 @@ private:
         if (state.t16 && (speed || size) && options.register_allocation && !lowering.entity.naked &&
             own.preserved_bits[temp] >= 32 && !options.position_independent && !link && !tail &&
             !f.frame.dynamic_stack && !f.frame.cfa_anchor_register &&
-            !register_reserved(lowering.subtarget.target(), options, lowering.abi, name(hard(temp))))
+            !register_reserved(lowering.subtarget.target(), options, lowering.abi, name(hard(temp))) &&
+            (!speed || !thumb_body_needs_scratch(f, true)))
             file.reserved.erase(temp);
         native::place_implicit_defs(f, phi);
-        auto original = lowering.selected;
+        // Keep a copy for a frame retry only when the allocator
+        // can use the scratch register in the first place.
+        std::optional<native::SelectedFunction> original;
+        if (!file.reserved.contains(temp)) original.emplace(lowering.selected);
         for (;;) {
             if (!native::allocate_registers(f, file, own, policy, lowering.diagnostics).valid) return {};
             reserve_exchange_slot(f, file, own);
@@ -1654,7 +1691,7 @@ private:
                                             frame_needs_scratch(f, lowering.subtarget);
             if (!needed) break;
             file.reserved.insert(temp);
-            lowering.selected = std::move(original);
+            lowering.selected = std::move(*original);
         }
         if (state.thumb && !state.t16 && size && options.register_allocation && !lowering.entity.naked) {
             if (f.frame.program && options.combine_addresses && options.fold_frame_offsets)

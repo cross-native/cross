@@ -50,6 +50,19 @@ def reject(path, reason, *extra):
     assert result.returncode and reason in result.stderr, result.stderr[:180]
 
 
+def streams():
+    path = source / "thumb_streams.x"
+    plain = check(path, "-O2")
+    body = lambda name: plain.split(name + ":")[1].split(".size")[0]
+    assert "bmi " in body("extract")
+    assert body("advance").count("mov") <= 1
+    assert "ands " not in body("filter") and "uxtb " not in body("filter")
+    if arch in ("armv6k", "armv6-m"):
+        assert "uxth " in body("extract") and "uxtb " in body("extract")
+    assert code_lines(plain.encode()) == code_lines(check(path, "-O2", "-g").encode())
+    check(path, "-O2", "-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r9")
+
+
 def indexed():
     path = source / "thumb_indexed.x"
     plain = check(path, "-O2")
@@ -76,6 +89,7 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
             check(source / (name + ".x"), level, "-ffunction-sections")
     check(source.parents[1] / "backend/native/word_copies.x", "-Os", "-g")
     indexed()
+    streams()
     hot = source / "hot_homes.x"
     limited = ("-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r10")
     check(hot, "-O2", *limited)
@@ -145,6 +159,7 @@ target = ("-target", "thumbv6m-none-eabi")
 (work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
 run(assembler, *target, work / "start.s", "-o", work / "start.o")
 indexed()
+streams()
 values = [-2147483648, -2147418113, -65537, -1, 0, 65535, 65536, 2147483647]
 cases = "".join(f"if (product((i32){a}i64, (i32){b}i64) != {a*b}i64) return 1;\n"
                 for a in values for b in values)

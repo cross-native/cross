@@ -1106,6 +1106,35 @@ private:
         return fused ? Eq : Ne;
     }
     void branch_on(mir::ValueId id, Instruction& i) override {
+        if (encoding.t16 && options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed) {
+            auto input = id;
+            unsigned cc = Ne;
+            if (fused_.contains(id.value)) {
+                const auto& test = value(id);
+                if (test.kind == mir::ValueKind::Unary) {
+                    input = test.operands[0];
+                    cc = Eq;
+                } else if (test.kind == mir::ValueKind::Binary &&
+                           (test.binary == B::NotEqual || test.binary == B::Equal) &&
+                           constant_of(test.operands[1]) == 0) {
+                    input = test.operands[0];
+                    cc = condition(test.binary);
+                }
+            }
+            const auto& field = value(input);
+            if (field.kind == mir::ValueKind::Binary && field.binary == B::BitAnd && bits_of(input) == 32) {
+                const auto [x, mask] = ordered_operands(field);
+                const auto n = static_cast<unsigned>(constant_of(mask).value_or(0));
+                if (std::has_single_bit(n) && n < 0x80000000U) {
+                    const auto shift = static_cast<unsigned>(std::countl_zero(n));
+                    const auto from = reg(x);
+                    define(Op::Lsl, new_register(32), {from}, {shift}).defs.push_back(hard(apsr));
+                    i.operands = {immediate_operand(cc == Eq ? Pl : Mi)};
+                    i.uses = {hard(apsr)};
+                    return;
+                }
+            }
+        }
         i.operands = {immediate_operand(flags(id))};
         i.uses = {hard(apsr)};
     }
@@ -1354,7 +1383,10 @@ private:
                 define(Op::Lsl, to, {high}, {shift});
                 return;
             }
-            if (imm && encoding.immediate(code, n)) define(code, to, {a}, {n});
+            if (encoding.t16 && encoding.low_move && options_.machine_combine &&
+                options_.optimize_for == OptimizationGoal::Speed && op == B::BitAnd && (n == 255 || n == 65535))
+                define(n == 255 ? Op::Uxtb : Op::Uxth, to, {a});
+            else if (imm && encoding.immediate(code, n)) define(code, to, {a}, {n});
             else if (!encoding.t16 && imm && op == B::BitAnd && encoding.modified(~n)) define(Op::Bic, to, {a}, {~n});
             else if (imm && (op == B::Add || op == B::Subtract) && encoding.immediate(code, -n))
                 define(op == B::Add ? Op::Sub : Op::Add, to, {a}, {static_cast<std::uint64_t>(-n)});

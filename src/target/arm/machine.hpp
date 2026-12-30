@@ -45,7 +45,7 @@ inline bool thumb_commutes(Op op) {
 }
 void schedule_values(machine::Function&, const Subtarget&, const native::RegisterFile&, const native::CallPreservation&);
 void schedule_words(machine::Function&, const Subtarget&);
-void schedule_thumb1(machine::Function&, const native::RegisterFile&);
+void schedule_thumb1(machine::Function&, const native::RegisterFile&, bool speed);
 void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
 void thumb_homes(machine::Function&, const native::RegisterFile&, OptimizationGoal, bool invariants, unsigned scratch,
                  bool fast_stack);

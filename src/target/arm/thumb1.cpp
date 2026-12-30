@@ -149,7 +149,32 @@ static void schedule_low(std::span<Instruction> code, const native::LiveSet& out
     std::move(result.begin(), result.end(), code.begin());
 }
 
-void schedule_thumb1(machine::Function& f, const native::RegisterFile& file) {
+// A postincrement selected before the transfer makes the two
+// versions of the cursor interfere at the loop backedge. Move the
+// update past that access. Stay inside a schedulable window so the
+// mandatory flag output cannot split a compare from its consumer.
+static void sink_cursor_steps(std::span<Instruction> code) {
+    for (std::size_t n = 1; n < code.size(); ++n) {
+        const auto& access = code[n];
+        const auto base = access.may_store ? 1U : 0U;
+        if (!memory(opcode(access.opcode)) || access.uses.size() <= base ||
+            !access.live_across_call.empty()) continue;
+        for (auto k = n; k && n - k < 4;) {
+            const auto& step = code[--k];
+            if (!movable(step)) break;
+            if ((step.opcode != Op::Add && step.opcode != Op::Sub) ||
+                step.uses.size() != 1 || step.uses[0] != access.uses[base]) continue;
+            const auto window = code.subspan(k, n - k + 1);
+            if (std::ranges::none_of(window.subspan(1), [&](const auto& i) {
+                    return std::ranges::find(i.uses, step.defs[0]) != i.uses.end();
+                }))
+                std::ranges::rotate(window, window.begin() + 1);
+            break;
+        }
+    }
+}
+
+void schedule_thumb1(machine::Function& f, const native::RegisterFile& file, bool speed) {
     unsigned colors = 0;
     for (auto r : file.classes.front().order) colors += file.available(r);
     const auto live = native::virtual_liveness(f, [](const Instruction& i) { return i.opcode == Op::Phi; });
@@ -167,6 +192,7 @@ void schedule_thumb1(machine::Function& f, const native::RegisterFile& file) {
                 for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) out.insert(r.id);
             }
         }
+        if (speed) sink_cursor_steps(code);
     }
 }
 
@@ -462,16 +488,20 @@ static bool nearby_literal(std::span<Instruction> before, Instruction& load) {
 
 // Thumb data-processing instructions already set N and Z. After
 // allocation even a short move or a tied operation can be the test.
-static void reuse_thumb_flags(std::vector<Instruction>& code, Instruction& branch) {
+static void reuse_thumb_flags(std::vector<Instruction>& code, Instruction& branch, bool speed) {
     auto pos = code.size();
     while (pos && debug_marker(code[pos - 1])) --pos;
     if (!pos) return;
     const auto& cmp = code[--pos];
-    if (cmp.opcode != Op::Cmp || cmp.uses.size() != 1 ||
-        cmp.operands.size() != 2 || cmp.operands[1] != immediate_operand(0)) return;
-    const auto reg = cmp.uses.front();
+    if (cmp.operands.size() != 2) return;
     auto& cc = std::get<machine::ImmediateOperand>(branch.operands[0]).value;
-    if (cc != Eq && cc != Ne && cc != Ge && cc != Lt) return;
+    if (cmp.opcode == Op::Tst && speed) {
+        // TST r,r leaves V unchanged. Only N and Z are known.
+        if (cmp.uses.size() != 2 || cmp.uses.front() != cmp.uses.back() ||
+            (cc != Eq && cc != Ne && cc != Mi && cc != Pl)) return;
+    } else if (cmp.opcode != Op::Cmp || cmp.uses.size() != 1 || cmp.operands[1] != immediate_operand(0) ||
+               (cc != Eq && cc != Ne && cc != Ge && cc != Lt)) return;
+    const auto reg = cmp.uses.front();
     for (const auto& w : std::span(code).first(pos) | std::views::reverse) {
         if (debug_marker(w)) continue;
         if (w.frame_effect || w.opcode == Op::Label || w.opcode == Op::Bcc || !w.clobbers.empty() ||
@@ -635,7 +665,7 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
             }
             if (options.compare_branch_fusion && i.opcode == Op::Bcc &&
                 std::holds_alternative<machine::BlockOperand>(i.operands[1]))
-                reuse_thumb_flags(result, i);
+                reuse_thumb_flags(result, i, options.optimize_for == OptimizationGoal::Speed);
             if (i.opcode == Op::CmpEq) {
                 const auto done = immediate_operand(label++);
                 put(Op::Bcc, {immediate_operand(Ne), done}).uses = {hard(apsr)};
