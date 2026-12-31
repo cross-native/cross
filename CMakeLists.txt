@@ -19117,6 +19117,31 @@ if(BUILD_TESTING)
                 SKIP_RETURN_CODE 77)
         endforeach()
     endforeach()
+    foreach(fixture record_by_value record_by_value_frames)
+        string(REPLACE "_" "-" output_prefix ${fixture})
+        foreach(level O2 Os)
+            add_native_matrix_runtime(${fixture} ${output_prefix} backend/abi
+                "feature.abi;feature.records" ${level} -fno-eval-calls)
+            foreach(mode a32 t32 t16)
+                set(flags "${level},-fno-eval-calls")
+                set(cpu armv7)
+                if(mode STREQUAL t16)
+                    set(cpu armv5te)
+                endif()
+                if(NOT mode STREQUAL a32)
+                    string(APPEND flags ",-mthumb")
+                endif()
+                add_test(NAME cross_runtime_${fixture}_${level}_${mode}
+                    COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/programs.py"
+                            $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                            ${cpu} x "${flags}" "${CMAKE_CURRENT_BINARY_DIR}/${output_prefix}-${level}-${mode}"
+                            backend/abi/${fixture}.x)
+                set_tests_properties(cross_runtime_${fixture}_${level}_${mode} PROPERTIES
+                    LABELS "backend.native;arch.arm;isa.${mode};check.runtime;feature.abi;feature.records;opt.${level}"
+                    SKIP_RETURN_CODE 77)
+            endforeach()
+        endforeach()
+    endforeach()
     add_native_matrix_runtime(record_rotation record-rotation backend/native
         "feature.register_allocation;feature.records;feature.optimization" O1 -fschedule-insns -fcheck-machine-writes)
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
