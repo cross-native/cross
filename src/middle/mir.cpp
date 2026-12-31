@@ -30766,6 +30766,158 @@ bool count_passes_down(ManagedFunction& function,
     return changed;
 }
 
+// A bottom-tested byte walk already counts its iterations in its pointers.
+// On a target that branches directly on equality, test one of them against
+// its end. With free indexed addressing but no writeback, share one negative
+// index between the ends of all streams and step it towards zero instead.
+bool count_byte_walks(ManagedFunction& function, const hir::Module& module,
+                      const Subtarget& cpu, const CompilerOptions& options,
+                      const LoopForest& forest) {
+    const auto& costs = cpu.target().cost_model;
+    if (options.optimize_for != OptimizationGoal::Speed || costs.count_register) return false;
+    const bool indexed = costs.indexed_address && !costs.indexed_address(cpu, 1, 1) &&
+        costs.cheaper_zero_branch && !(costs.address_writeback &&
+            costs.address_writeback(cpu, options, 1, 0, 1));
+    if (!indexed && !costs.equality_branch) return false;
+    const auto word = *module.builtin(BuiltinType::Uptr);
+    const auto offset = *module.builtin(BuiltinType::Iptr);
+    const auto constant = [&](ValueId id, std::uint64_t n) {
+        const auto& v = function.values[id.value];
+        return v.kind == ValueKind::ConstantInteger && v.integer == n && !v.integer_high;
+    };
+    std::optional<UseLists> uses;
+    bool changed = false;
+    for (const auto& loop : forest.loops()) {
+        if (loop.latches.size() != 1 || loop.blocks.size() > 2) continue;
+        const auto latch = loop.latches.front();
+        const auto& head = function.blocks[loop.header.value];
+        if (head.predecessors.size() != 2 ||
+            (latch != loop.header && (head.terminator.kind != TerminatorKind::Branch ||
+                                      head.terminator.successors.front() != latch))) continue;
+        const auto& term = function.blocks[latch.value].terminator;
+        if (term.kind != TerminatorKind::ConditionalBranch || term.successors.front() != loop.header ||
+            loop.blocks.contains(term.successors.back().value) || !term.value) continue;
+        const auto test = *term.value;
+        const auto& check = function.values[test.value];
+        if (check.kind != ValueKind::Binary || check.binary != BinaryOperation::NotEqual ||
+            !constant(check.operands[1], 0)) continue;
+        const auto next = check.operands.front();
+        const auto& sub = function.values[next.value];
+        if (sub.kind != ValueKind::Binary || sub.binary != BinaryOperation::Subtract ||
+            !constant(sub.operands[1], 1) || !integer_type(module, sub.type) ||
+            type_bits(module, sub.type) != module.address_bits) continue;
+        const auto counter = sub.operands.front();
+        const auto& phi = function.values[counter.value];
+        if (phi.kind != ValueKind::Phi || phi.incoming.size() != 2 || phi_value_from(phi, latch) != next) continue;
+        const auto from = head.predecessors.front() == latch ? head.predecessors.back() : head.predecessors.front();
+        const auto count = phi_value_from(phi, from);
+        if (!count || loop.blocks.contains(from.value)) continue;
+        if (!uses) uses.emplace(function);
+        if (uses->definition_block(counter) != loop.header || uses->uses(counter).size() != 1 ||
+            uses->uses(next).size() != 2 || uses->uses(test).size() != 1) continue;
+
+        struct Walk { ValueId pointer, initial, step; };
+        std::vector<Walk> walks;
+        for (auto id : head.values) {
+            const auto& pointer = function.values[id.value];
+            if (pointer.kind != ValueKind::Phi || pointer.incoming.size() != 2) continue;
+            const auto& type = module.type(pointer.type);
+            if (type.kind != hir::Type::Kind::Pointer || !type.pointee || type.address_space ||
+                storage_size(module, *type.pointee, cpu.target()) != 1)
+                continue;
+            const auto initial = phi_value_from(pointer, from);
+            const auto step = phi_value_from(pointer, latch);
+            if (!initial || !step) continue;
+            const auto& add = function.values[step->value];
+            if (add.kind != ValueKind::IndexedAddress || add.type != pointer.type ||
+                add.operands[0] != id || !constant(add.operands[1], 1) || uses->uses(id).size() != 2) continue;
+            // One memory use per iteration. An update may also supply
+            // the pointer after the loop.
+            if (!std::ranges::any_of(uses->uses(id), [&](const ValueUse& u) {
+                    if (!u.user || !loop.blocks.contains(u.block.value) || u.index) return false;
+                    const auto kind = function.values[u.user->value].kind;
+                    return kind == ValueKind::PointerLoad || kind == ValueKind::PointerStore;
+                })) continue;
+            // The step is the end only on the exit edge, never on a
+            // backedge or in the body. Phi uses are recorded at the edge.
+            if (std::ranges::any_of(uses->uses(*step), [&](const ValueUse& u) {
+                    if (u.kind == UseKind::PhiIncoming) {
+                        const auto owner = uses->definition_block(*u.user);
+                        return u.user != id && (!owner || loop.blocks.contains(owner->value));
+                    }
+                    return loop.blocks.contains(u.block.value);
+                })) continue;
+            walks.push_back({id, *initial, *step});
+        }
+        if (walks.size() < 2) continue;
+        const auto entry = loop.preheader ? from : insert_edge_block(function, from, loop.header);
+        auto& header = function.blocks[loop.header.value].values;
+        detail::LoopBuilder builder{function, module, function.values[test.value].location};
+        const auto distance = builder.cast(entry, offset, CastOperation::Reinterpret, *count);
+        const auto end = [&](Walk w) {
+            // The limit belongs to the exit test. Copying the update's
+            // source position would describe a second pointer assignment.
+            ManagedValue address;
+            address.kind = ValueKind::IndexedAddress;
+            address.type = function.values[w.pointer.value].type;
+            address.inline_site = function.values[test.value].inline_site;
+            address.operands = {w.initial, distance};
+            const auto limit = builder.append(entry, std::move(address));
+            for (const auto& use : uses->uses(w.step))
+                if (use.user != w.pointer) rewrite_recorded_use(function, use, w.step, limit);
+            return limit;
+        };
+        if (!indexed) {
+            const auto walk = *std::ranges::max_element(walks, {}, [&](Walk w) {
+                return uses->uses(w.step).size();
+            });
+            const auto limit = end(walk);
+            function.values[test.value].operands = {walk.step, limit};
+        } else {
+            // The index can take the register of the count once the ends are formed.
+            std::vector<ValueId> limits;
+            for (const auto walk : walks) limits.push_back(end(walk));
+            const auto zero = builder.constant(entry, word, 0);
+            const auto one = builder.constant(entry, word, 1);
+            ManagedValue negated;
+            negated.kind = ValueKind::Unary;
+            negated.unary = UnaryOperation::Negate;
+            negated.type = word;
+            negated.operands = {builder.cast(entry, word, CastOperation::Reinterpret, *count)};
+            const auto start = builder.append(entry, std::move(negated));
+            function.values[counter.value].type = word;
+            for (auto& incoming : function.values[counter.value].incoming)
+                if (incoming.predecessor != latch) incoming.value = start;
+            auto& update = function.values[next.value];
+            update.type = word;
+            update.binary = BinaryOperation::Add;
+            update.operands = {counter, one};
+            function.values[test.value].operands[1] = zero;
+            const auto index = builder.cast(loop.header, offset, CastOperation::Reinterpret, counter);
+            header.pop_back();
+            std::vector<ValueId> addresses{index};
+            for (std::size_t i = 0; i < walks.size(); ++i) {
+                const auto walk = walks[i];
+                auto& address = function.values[walk.pointer.value];
+                address.kind = ValueKind::IndexedAddress;
+                address.incoming.clear();
+                address.operands = {limits[i], index};
+                std::erase(header, walk.pointer);
+                addresses.push_back(walk.pointer);
+            }
+            const auto first = std::ranges::find_if(header, [&](ValueId id) {
+                return function.values[id.value].kind != ValueKind::Phi;
+            });
+            header.insert(first, addresses.begin(), addresses.end());
+            discard_debug_values(function, [&](ValueId id) { return id == counter || id == next; });
+        }
+        uses.reset();
+        changed = true;
+    }
+    if (changed) refresh_debug_bindings(function);
+    return changed;
+}
+
 void coalesce_equivalent_inductions(ManagedFunction& function,
                                     const hir::Module& hir_module,
                                     std::span<const CanonicalLoop> loops,
@@ -44864,12 +45016,14 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 const auto& cpu = function.processor(subtarget);
-                return count_passes_down(
+                const bool down = count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
                            native && options.compare_branch_fusion && cpu.target().cost_model.cheaper_zero_branch,
-                           options.floating_environment)
-                    ? PassResult::changed_values()
-                    : PassResult::unchanged();
+                           options.floating_environment);
+                const bool walking = native &&
+                    count_byte_walks(function, hir_module, cpu, options, analyses.loops());
+                return walking ? PassResult::changed_cfg() :
+                       down ? PassResult::changed_values() : PassResult::unchanged();
             });
     }
     // After vectorization and the induction passes, which match neighboring

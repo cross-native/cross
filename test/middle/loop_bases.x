@@ -95,7 +95,19 @@ global u32 distant(struct Table *t, const u8 *codes, u32 count, u32 sum) {
 
 static struct Table pages;
 
+// The destination may read bytes written earlier in this walk.
+[[noinline, runtime_only]]
+global u8 *walk(u8 *dst, const u8 *src, u32 count) {
+    if (count) {
+        do *dst++ = *src++; while (--count);
+    }
+    return dst;
+}
+
 global i32 test_main() {
+    u8 bytes[7] = {3, 5};
+    if (walk(bytes, bytes, 0) != bytes) return 12;
+    if (walk(bytes + 2, bytes, 5) != bytes + 7 || bytes[6] != 3 || bytes[5] != 5) return 13;
     const u8 codes[] = { 3, 9, 0, 27, 14, 14, 2, 31 };
     for (i32 i = 0; i < 80; i++) {
         data[i] = i * i - 7 * i;

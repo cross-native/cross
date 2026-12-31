@@ -13,7 +13,7 @@ target, limits = {
     "x86_64": (["x86_64-linux-gnu"], {"same": 6, "narrow": 6, "table": 6, "back": 6, "spread": 9, "records": 9}),
     "aarch64": (["aarch64-linux-gnu"], {"same": 7, "narrow": 7, "table": 6, "back": 6, "spread": 11, "records": 9}),
     "arm": (["armv7-linux-gnueabihf"], {"same": 7, "narrow": 7, "table": 7, "back": 7, "spread": 11, "records": 9}),
-    "mips": (["mips-elf", "-mprofile=vr4300-o32"], {"table": 9, "back": 9, "spread": 11, "records": 12, "distant": 38}),
+    "mips": (["mips-elf", "-mprofile=vr4300-o32"], {"table": 9, "back": 9, "spread": 11, "records": 12, "distant": 38, "walk": 5}),
     "powerpc": (["powerpc-linux-gnu"], {"table": 8, "back": 8, "spread": 11, "records": 9}),
 }[arch]
 
@@ -32,9 +32,17 @@ def loop_length(lines):
     return most
 
 
-text = subprocess.check_output([cc, "-target", *target, "-O2", "-fno-eval-calls", "-fno-unroll-loops",
-                                "-fcheck-machine-writes", "-S", source, "-o", "-"], text=True)
-for name, limit in limits.items():
-    body = re.search(rf"^{name}:\n(.*?)^\.(size|end) {name}\b", text, re.M | re.S)[1]
-    found = loop_length(body.splitlines())
-    assert found and found <= limit, (name, found, body)
+def check(target, limits):
+    text = subprocess.check_output([cc, "-target", *target, "-O2", "-fno-eval-calls", "-fno-unroll-loops",
+                                    "-fcheck-machine-writes", "-S", source, "-o", "-"], text=True)
+    for name, limit in limits.items():
+        body = re.search(rf"^{name}:\n(.*?)^\.(size|end) {name}\b", text, re.M | re.S)[1]
+        found = loop_length(body.splitlines())
+        assert found and found <= limit, (name, found, body)
+
+
+check(target, limits)
+if arch == "arm":
+    check(["thumbv6m-none-eabi"], {"walk": 4})
+if arch == "mips":
+    check(["mips-unknown-linux-gnu", "-march=mips32r2"], {"walk": 6})
