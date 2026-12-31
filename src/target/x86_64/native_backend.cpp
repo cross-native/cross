@@ -23044,8 +23044,7 @@ private:
                         // A native immediate shift has one input. Legacy SSE
                         // copies it to the assigned destination before shifting.
                         if (!vector_register_safe &&
-                            !(immediate_shift && vector_shape && !floating_vector && reg.mode.bits == 128 &&
-                              options_.optimize_for == OptimizationGoal::Speed)) return false;
+                            !(immediate_shift && vector_shape && !floating_vector && reg.mode.bits == 128)) return false;
                         if (!vector_shape || floating_vector || (!integer_packed && !byte_swap)) return true;
                         const auto bits = reg.mode.bits;
                         if (opcode == Opcode::Vmul && vector_shape->value == 8)
@@ -33739,7 +33738,7 @@ private:
                 is({"vfmadd132ps", "vfmadd132pd", "vfmadd213ps", "vfmadd213pd",
                     "vfmadd231ps", "vfmadd231pd", "vpshuflw",
                     "vpsllvw", "vpsllvd", "vpsllvq", "vpsrlvw", "vpsrlvd", "vpsrlvq",
-                    "vpsravw", "vpsravd", "vpsravq"}) ||
+                    "vpsraq", "vpsravw", "vpsravd", "vpsravq"}) ||
                 audited_mnemonics_.contains(mnemonic) || audited_mnemonics_.contains(legacy_opcode);
             if (known) {
                 if (flags) write("flags");

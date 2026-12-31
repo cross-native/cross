@@ -45209,7 +45209,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             const auto& cpu = function.processor(subtarget);
             if (cpu.vector_widths().empty()) continue;
             const bool filled = combine_vector_fills(function, hir_context);
-            if (!combine_lane_lists(function, hir_context, cpu, options) && !filled) continue;
+            const bool listed = combine_lane_lists(function, hir_context, cpu, options);
+            if (!shift_bytes_in_words(function, hir_context, cpu) && !listed && !filled) continue;
             eliminate_dead_values(function, hir_context, options.floating_environment);
             refresh_debug_bindings(function);
         }

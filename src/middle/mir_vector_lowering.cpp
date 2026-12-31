@@ -28,6 +28,18 @@ bool checked_operation(const ManagedValue& v) {
            (v.kind == K::Unary && (v.unary == UnaryOperation::IsZero || v.unary == UnaryOperation::Negate));
 }
 
+bool is_shift(B op) { return op == B::ShiftLeft || op == B::ShiftRightArithmetic || op == B::ShiftRightLogical; }
+
+// The constant by which every lane shifts. No integer conversion that still
+// waits to be folded changes a count below 128.
+std::optional<unsigned> uniform_count(const ManagedFunction& f, ValueId id) {
+    if (f.values[id.value].kind != K::Splat) return std::nullopt;
+    const auto* v = &f.values[f.values[id.value].operands.front().value];
+    while (v->kind == K::Cast) v = &f.values[v->operands.front().value];
+    return v->kind == K::ConstantInteger && !v->integer_high && v->integer < 128
+        ? std::optional(static_cast<unsigned>(v->integer)) : std::nullopt;
+}
+
 bool split(const hir::Module& module, const Subtarget& target, TypeId type) {
     if (!fixed(module, type)) return false;
     const auto& t = module.type(type);
@@ -139,6 +151,14 @@ private:
     const Part& containing(ValueId v, unsigned i) const {
         const auto& p = parts_[v.value];
         return *std::prev(std::ranges::upper_bound(p, i, {}, &Part::first));
+    }
+    // The part of a vector of other lanes that holds the bits of this one.
+    const Part* same_bits(ValueId v, TypeId of, const Part& p) const {
+        const auto bits = type_bits(m_, *m_.type(of).element), other = type_bits(m_, *m_.type(type(v)).element);
+        const auto at = std::ranges::find_if(parts_[v.value], [&](const Part& q) {
+            return q.first * other == p.first * bits && q.count * other == p.count * bits;
+        });
+        return at == parts_[v.value].end() ? nullptr : &*at;
     }
     ValueId add(ManagedValue v) {
         v.id = {static_cast<std::uint32_t>(f_.values.size())};
@@ -440,6 +460,7 @@ private:
             q.unsigned_order = op >= B::UnsignedLess;
             break;
         }
+        q.uniform_shift = is_shift(op) && uniform_count(f_, v.operands[1]).has_value();
         const auto instructions = target_.vector_operation(q);
         return instructions && !instructions->empty();
     }
@@ -449,6 +470,8 @@ private:
         case K::Undefined: return make(K::Undefined, p.type, {});
         case K::Splat:
             if (p.count == 1) return cast(p.type, v.operands[0]);
+            if (const auto& first = parts_[v.id.value].front(); first.first != p.first && first.type == p.type)
+                return first.value;
             return make(K::Splat, p.type, {v.operands[0]});
         case K::InsertElement: return insert(v, p);
         case K::Phi: {
@@ -461,6 +484,8 @@ private:
         }
         default: break;
         }
+        if (v.kind == K::Cast && v.cast == C::Reinterpret && fixed(m_, type(v.operands[0])))
+            if (const auto* same = same_bits(v.operands[0], v.type, p)) return cast(p.type, same->value);
         if (!packed(v, p)) return pack(p, [&](unsigned i) { return scalar(v, i); });
         auto op = v;
         op.type = p.type;
@@ -827,6 +852,84 @@ bool combine_vector_fills(ManagedFunction& function, const hir::Module& module) 
         }
     if (lanes.empty()) return changed;
     lanes.apply(function);
+    return true;
+}
+
+bool shift_bytes_in_words(ManagedFunction& f, hir::Module& m, const Subtarget& target) {
+    const auto unavailable = [&](const ManagedValue& v) -> std::optional<unsigned> {
+        if (v.kind != K::Binary || !fixed(m, v.type) || is_floating(m, *m.type(v.type).element) ||
+            type_bits(m, *m.type(v.type).element) != 8 ||
+            !is_shift(v.binary)) return std::nullopt;
+        const auto count = uniform_count(f, v.operands[1]);
+        if (!count || !*count || *count > 7) return std::nullopt;
+        const auto size = type_bits(m, v.type);
+        unsigned width = 0;
+        for (const auto& entry : target.vector_widths()) if (entry.bits <= size) width = std::max(width, entry.bits);
+        const auto shifts = [&](CostedVectorOperation op, unsigned bits) {
+            const auto code = target.vector_operation({op, bits, width, false, true});
+            return code && code->size() == 1;
+        };
+        const auto logical = v.binary == B::ShiftLeft ? CostedVectorOperation::ShiftLeft : CostedVectorOperation::ShiftRightLogical;
+        const auto own = v.binary == B::ShiftRightArithmetic ? CostedVectorOperation::ShiftRightArithmetic : logical;
+        return width && !shifts(own, 8) && shifts(logical, 16) ? count : std::nullopt;
+    };
+    if (std::ranges::none_of(f.values, [&](const auto& v) { return unavailable(v).has_value(); })) return false;
+    for (auto& block : f.blocks) {
+        std::vector<ValueId> values;
+        values.reserve(block.values.size());
+        for (const auto id : block.values) {
+            const auto count = unavailable(f.values[id.value]);
+            if (!count) {
+                values.push_back(id);
+                continue;
+            }
+            const auto root = f.values[id.value];
+            const auto lanes = m.type(root.type).lanes;
+            const auto byte = *m.type(root.type).element;
+            const auto word = *m.builtin(BuiltinType::U16), words = m.vector_of(word, lanes / 2);
+            const auto add = [&](ManagedValue v) {
+                v.id = ValueId{static_cast<std::uint32_t>(f.values.size())};
+                v.location = root.location;
+                v.inline_site = root.inline_site;
+                f.values.push_back(std::move(v));
+                values.push_back(f.values.back().id);
+                return f.values.back().id;
+            };
+            const auto splat = [&](TypeId vector, TypeId lane, std::uint64_t value) {
+                ManagedValue scalar, all;
+                scalar.type = lane;
+                scalar.integer = value;
+                all.kind = K::Splat;
+                all.type = vector;
+                all.operands = {add(std::move(scalar))};
+                return add(std::move(all));
+            };
+            const auto apply = [&](B op, TypeId type, ValueId a, ValueId b) {
+                ManagedValue v;
+                v.kind = K::Binary;
+                v.type = type;
+                v.binary = op;
+                v.operands = {a, b};
+                return add(std::move(v));
+            };
+            const auto view = [&](TypeId type, ValueId from) { return add(make_cast(f, m, type, C::Reinterpret, from)); };
+            const bool left = root.binary == B::ShiftLeft, sign = root.binary == B::ShiftRightArithmetic;
+            const auto shifted = apply(left ? B::ShiftLeft : B::ShiftRightLogical, words,
+                                       view(words, root.operands[0]), splat(words, word, *count));
+            auto result = apply(B::BitAnd, root.type, view(root.type, shifted),
+                                splat(root.type, byte, left ? 255U << *count & 255U : 255U >> *count));
+            if (sign) {
+                const auto top = splat(root.type, byte, 128U >> *count);
+                result = apply(B::Subtract, root.type, apply(B::BitXor, root.type, result, top), top);
+            }
+            auto& v = f.values[id.value];
+            v.kind = K::Cast;
+            v.cast = C::Reinterpret;
+            v.operands = {result};
+            values.push_back(id);
+        }
+        block.values = std::move(values);
+    }
     return true;
 }
 

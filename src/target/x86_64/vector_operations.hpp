@@ -285,10 +285,15 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         if (query.element_bits == 64) return {I::Movd, I::Shufps};
         return {I::Movd, I::Shufps, I::Shufps, I::Shufps};
     }
+    // Bytes shift in words, whose other byte a mask clears.
+    if (query.element_bits == 8 && query.uniform_shift &&
+        packed_integer_operation(subtarget, query.operation, 16, query.vector_bits, true)) {
+        if (query.operation == O::ShiftRightArithmetic) return {I::Psrlw, I::Pand, I::Pxor, I::Psubb};
+        return {query.operation == O::ShiftLeft ? I::Psllw : I::Psrlw, I::Pand};
+    }
     if (query.element_bits == 8 && query.vector_bits == 128 &&
         (query.operation == O::ShiftLeft || query.operation == O::ShiftRightLogical)) {
         const auto shift = query.operation == O::ShiftLeft ? I::Psllw : I::Psrlw;
-        if (query.uniform_shift) return {shift, I::Pand};
         std::vector<InstructionCostId> sequence;
         for (unsigned step = 0; step < 3; ++step) {
             sequence.insert(sequence.end(), {I::Movdqa, shift, I::Pand, I::Movdqa,

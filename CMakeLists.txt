@@ -19593,6 +19593,10 @@ if(BUILD_TESTING)
     endforeach()
     add_native_matrix_runtime(undefined_lanes undefined-lanes middle "middle;feature.vector;feature.optimization"
         -Os -fno-tree-ccp -fpeel-loops)
+    cross_target_tests(cross_narrow_lanes "${CMAKE_SOURCE_DIR}/test/middle/narrow_lanes.py"
+        ARCHS x86_64 aarch64
+        LABELS check.codegen middle feature.optimization feature.vector
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_large_objects "${CMAKE_SOURCE_DIR}/test/middle/data/large_objects.py"
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen middle feature.object feature.assembler
