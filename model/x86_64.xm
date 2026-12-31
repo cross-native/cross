@@ -905,6 +905,34 @@ abi "sysv_abi" {
         require_natural_alignment = true;
     }
 
+    # The only vector of an aggregate, when it fills it, takes one register of
+    # its width: one SSE eightbyte and otherwise SSEUP.
+    rule "aggregate-vector-256" {
+        match = ["aggregate", "array"];
+        action = "flatten";
+        min_bits = 256;
+        max_bits = 256;
+        unit_bits = 256;
+        member_banks = ["wide-256"];
+        uniform_members = true;
+        max_members = 1;
+        requires_features = ["avx"];
+        applies_to = ["fixed_arguments", "results"];
+    }
+
+    rule "aggregate-vector-512" {
+        match = ["aggregate", "array"];
+        action = "flatten";
+        min_bits = 512;
+        max_bits = 512;
+        unit_bits = 512;
+        member_banks = ["wide-512"];
+        uniform_members = true;
+        max_members = 1;
+        requires_features = ["avx512f"];
+        applies_to = ["fixed_arguments", "results"];
+    }
+
     # An aggregate whose eightbytes classify as X87 and X87UP, such as a
     # record holding one f80, returns in st0. The merge list admits only the
     # x87 bank, so any other member falls through to memory.
