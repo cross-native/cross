@@ -1285,11 +1285,11 @@ int main() {
     label_hir.labels.push_back(isolated_entity);
     label_hir.functions[0].labels.push_back({0});
     ok &= expect(eliminate_forwarding_blocks(labeled_forwarding) &&
-                     labeled_forwarding.blocks.size() == 6 &&
+                     labeled_forwarding.blocks.size() == 5 &&
                      labeled_forwarding.labels.front().block == BlockId{4} &&
-                     labeled_forwarding.blocks[4].terminator.successors ==
-                         std::vector<BlockId>{{5}},
-                 "forwarding cleanup must preserve an isolated label and its continuation");
+                     labeled_forwarding.blocks[4].values.empty() &&
+                     labeled_forwarding.blocks[4].terminator.kind == TerminatorKind::Trap,
+                 "forwarding cleanup must keep the address of an isolated label and drop its code");
     ManagedModule labeled_module;
     labeled_module.functions.push_back(labeled_forwarding);
     labeled_module.definitions.insert(0);

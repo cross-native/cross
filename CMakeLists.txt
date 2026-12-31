@@ -19329,6 +19329,10 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(memory_programs memory-programs middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(memory_programs memory-programs middle "middle;feature.optimization;feature.register-allocation" -O1)
     add_native_matrix_runtime(detached_labels detached-labels middle "middle;feature.optimization;feature.branch")
+    cross_target_tests(cross_detached_labels_codegen "${CMAKE_SOURCE_DIR}/test/middle/detached_labels.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle backend.native feature.optimization feature.branch opt.O2
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/detached_labels.x")
     add_native_matrix_runtime(shared_case_update shared-case-update middle "middle;feature.optimization;feature.branch")
     add_native_matrix_runtime(likely_slot_constant likely-slot-constant middle "middle;feature.optimization;feature.branch" -O1)
     add_native_matrix_runtime(scratch_operand scratch-operand middle "middle;feature.optimization;feature.register-allocation" -Os)

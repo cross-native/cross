@@ -53,11 +53,64 @@ found:
     return a;
 }
 
+static u32 cells[16];
+// Only the computed jump of its own block could enter `unused`.
+[[noinline]] global u32 unentered(u32 a, u32 b) {
+    static const label routes[8] = {
+        unentered::again, unentered::unused, unentered::again, unentered::update,
+        unentered::count, unentered::store, unentered::count, unentered::unused,
+    };
+    u32 sum = a + b, total = 0, index = b, seen = a, flags = b, fuel = 61;
+    switch (b) { case 1: goto test; default: goto again; }
+unused:
+    goto (routes[0]);
+next:
+    cells[8] -= 1;
+    switch (seen) { case 0: goto again; case 1: goto test; case 2: flags ^= 1; goto count; default: break; }
+again:
+    goto next;
+store:
+    cells[index & 15] ^= seen | sum;
+update:
+    goto next;
+count:
+    if (--fuel == 0) goto leave;
+    total += index - (b ^ a);
+    if (cells[1]) goto again;
+test:
+    if (--fuel == 0) goto leave;
+    switch (flags) { case 0: goto test; case 1: goto again; case 2: index -= cells[0]; goto store; default: break; }
+leave:
+    return a + total * 3 + cells[8] + index + fuel;
+}
+
+// The table keeps the addresses, but every jump is direct.
+[[noinline]] global u32 resolved(u32 a, u32 b) {
+    static const label routes[2] = { resolved::sum, resolved::product };
+    u32 x = a + b, y = 0, z = b;
+    for (u32 i = 0; i < b; ++i) { y += cells[i & 15] ^ z; x ^= y; }
+    if (a == 0) goto product;
+sum:
+    return x + y;
+product:
+    return x * z;
+}
+
+static const u32 inputs[7][3] = {
+    {1, 0, 8}, {2, 0, 4294966885}, {2, 1, 4294966893}, {1, 2, 4294967246}, {2, 2, 311}, {2, 3, 312}, {1, 5, 73},
+};
+
 global i32 test_entry() {
     if (label_only(7) != 7) return 1;
     if (calls(11, 4) != 15) return 2;
     if (address_taken(5) != 6) return 3;
     if (entered(10) != 13) return 4;
+    for (u32 i = 0; i < 7; ++i) {
+        for (u32 k = 0; k < 16; ++k) cells[k] = k;
+        if (unentered(inputs[i][0], inputs[i][1]) != inputs[i][2]) return 5;
+    }
+    for (u32 k = 0; k < 16; ++k) cells[k] = k;
+    if (resolved(0, 3) != 9 || resolved(5, 2) != 5) return 6;
     return 0;
 }
 global u32 test_main() { return (u32)test_entry(); }

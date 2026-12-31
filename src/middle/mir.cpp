@@ -14958,14 +14958,16 @@ void remove_effectful_values(
 }
 
 // An indirect edge cannot carry phi copies. A local target reached
-// only through a single dispatch never needs any.
+// only through a single dispatch, or through none, never needs any.
 bool allows_slot_phis(const ManagedFunction& function, const hir::Module& module) {
     return std::ranges::none_of(function.labels, [&](const ManagedLabel& label) {
         const auto& source = module.label(label.label);
         if (!computed_goto_target(source)) return false;
         const auto& preds = function.blocks[label.block.value].predecessors;
-        return label.external || source.is_global || label.block == function.entry || preds.size() != 1 ||
-            function.blocks[preds.front().value].terminator.kind != TerminatorKind::IndirectBranch;
+        return label.external || source.is_global || label.block == function.entry ||
+            (preds.size() != 1 && std::ranges::any_of(preds, [&](BlockId from) {
+                return function.blocks[from.value].terminator.kind == TerminatorKind::IndirectBranch;
+            }));
     });
 }
 
@@ -21577,30 +21579,46 @@ std::vector<bool> reachable_blocks(
 }
 
 void eliminate_unreachable_blocks(ManagedFunction& function) {
-    // Labels are observable addresses even outside ordinary entry flow.
-    // Keep their forward closure, but still remove detached non-label blocks
-    // after edge rewrites; skipping compaction would leave stale CFG edges.
+    // Labels are observable addresses even outside ordinary entry flow. A
+    // block that no jump can enter keeps only its own address: a trap.
+    std::vector<bool> stubs(function.blocks.size());
+    if (!function.labels.empty() && std::ranges::none_of(function.labels, &ManagedLabel::external)) {
+        const auto entered = reachable_blocks(function);
+        for (const auto& label : function.labels) {
+            auto& block = function.blocks[label.block.value];
+            if (entered[label.block.value] ||
+                (block.values.empty() && block.terminator.kind == TerminatorKind::Trap)) continue;
+            stubs[label.block.value] = true;
+            block.values.clear();
+            block.terminator = {TerminatorKind::Trap, block.location, std::nullopt, {}, block.effect};
+        }
+    }
+    const bool emptied = std::ranges::find(stubs, true) != stubs.end();
+    if (emptied) {
+        std::erase_if(function.debug_bindings, [&](const DebugBinding& binding) {
+            return stubs[binding.block.value];
+        });
+    }
+    // Remove the detached blocks too, also after edge rewrites; skipping
+    // compaction would leave stale CFG edges.
     const auto reachable = reachable_blocks(function, {}, {}, true);
-    if (std::all_of(reachable.begin(), reachable.end(),
-                    [](bool value) { return value; })) {
+    if (!emptied && std::all_of(reachable.begin(), reachable.end(),
+                                [](bool value) { return value; })) {
         return;
     }
+    const auto left = [&](BlockId predecessor) {
+        return !reachable[predecessor.value] || stubs[predecessor.value];
+    };
     for (auto& block : function.blocks) {
         if (!reachable[block.id.value]) continue;
-        std::erase_if(block.predecessors, [&](BlockId predecessor) {
-            return !reachable[predecessor.value];
-        });
+        std::erase_if(block.predecessors, left);
         auto& entry_effect = function.effects[block.effect.value];
         std::erase_if(entry_effect.incoming,
-                      [&](const EffectIncoming& incoming) {
-                          return !reachable[incoming.predecessor.value];
-                      });
+                      [&](const EffectIncoming& incoming) { return left(incoming.predecessor); });
         for (const auto value_id : block.values) {
             auto& value = function.values[value_id.value];
             if (value.kind != ValueKind::Phi) continue;
-            erase_if(value.incoming, [&](const PhiIncoming& incoming) {
-                return !reachable[incoming.predecessor.value];
-            });
+            erase_if(value.incoming, [&](const PhiIncoming& incoming) { return left(incoming.predecessor); });
         }
     }
 
@@ -44657,9 +44675,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.ipa_vrp)
         for (auto& function : module.functions) function.private_call_ranges.reset();
     // Register allocation needs a path from the entry to every block.
-    if (native && !options.tree_cfg_cleanup)
+    if (native)
         for (auto& function : module.functions)
-            if (!module.settled(function)) eliminate_unreachable_blocks(function);
+            if (!module.settled(function) && (!options.tree_cfg_cleanup || !function.labels.empty()))
+                eliminate_unreachable_blocks(function);
 
     if (native && options.store_merging) {
         for (auto& function : module.functions) {
