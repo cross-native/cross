@@ -123,5 +123,12 @@ global i32 braced_initializers_entry() {
     if (doubled(7u64) != 14u64 || $::runtime(doubled(3u32)) != 6u32) return 14;
     *literal_address += 1u32;
     if (*literal_address != 12u32) return 15;
+
+    // Two long fills with unaligned ends, a runtime entry and a short tail.
+    u8 sparse[8201] = { 5u8, [4093] = (u8)*literal_address, [8199] = 9u8 };
+    for (uptr i = 0; i < sizeof(sparse); ++i) {
+        u8 expected = i == 0 ? 5u8 : i == 4093 ? 12u8 : i == 8199 ? 9u8 : 0u8;
+        if (sparse[i] != expected) return 16;
+    }
     return 1;
 }

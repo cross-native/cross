@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <numeric>
+#include <ranges>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -19,8 +20,9 @@ using machine::RegisterKind;
 using Constraint = machine::OperandConstraint;
 // Solve demands backwards through instructions, independently of the allocator's
 // block summaries and liveness walker.
+template<class Input, class Step>
 MachineLiveness verification_liveness(const machine::Function& function, std::size_t size,
-    const LivenessIdentity& identity, const InstructionPredicate& is_phi) {
+    const InstructionPredicate& is_phi, Input input, Step step) {
     MachineLiveness result;
     result.size = size;
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
@@ -58,16 +60,13 @@ MachineLiveness verification_liveness(const machine::Function& function, std::si
             for (const auto* phi : phis[next]) {
                 for (std::size_t i = 0; i + 1 < phi->operands.size(); i += 2) {
                     if (std::get<machine::BlockOperand>(phi->operands[i]).target != function.blocks[b].id) continue;
-                    if (auto id = identity(std::get<machine::RegisterOperand>(phi->operands[i + 1]).value)) needed.insert(*id);
+                    input(std::get<machine::RegisterOperand>(phi->operands[i + 1]).value, needed);
                 }
             }
         }
         result.blocks[b].out = needed;
-        for (auto point = function.blocks[b].instructions.rbegin(); point != function.blocks[b].instructions.rend(); ++point) {
-            for (auto reg : point->defs) if (auto id = identity(reg)) needed.erase(*id);
-            for (auto reg : point->clobbers) if (auto id = identity(reg)) needed.erase(*id);
-            if (!is_phi(*point)) for (auto reg : point->uses) if (auto id = identity(reg)) needed.insert(*id);
-        }
+        for (const auto& instruction : std::views::reverse(function.blocks[b].instructions))
+            step(instruction, needed);
         if (needed == result.blocks[b].in) continue;
         result.blocks[b].in = std::move(needed);
         for (auto predecessor : predecessors[b]) {
@@ -77,18 +76,6 @@ MachineLiveness verification_liveness(const machine::Function& function, std::si
         }
     }
     return result;
-}
-void verification_walk(const machine::Block& block, const BlockLiveness& live,
-    const LivenessIdentity& identity, const InstructionPredicate& is_phi,
-    const std::function<void(std::size_t, const LiveSet&, const LiveSet&)>& visit) {
-    LiveSet needed(live.out), after;
-    for (std::size_t i = block.instructions.size(); i-- > 0;) {
-        after = needed;
-        for (auto reg : block.instructions[i].defs) if (auto id = identity(reg)) needed.erase(*id);
-        for (auto reg : block.instructions[i].clobbers) if (auto id = identity(reg)) needed.erase(*id);
-        if (!is_phi(block.instructions[i])) for (auto reg : block.instructions[i].uses) if (auto id = identity(reg)) needed.insert(*id);
-        visit(i, needed, after);
-    }
 }
 
 }
@@ -292,7 +279,16 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         if (reg.kind == RegisterKind::Virtual && (virtual_colors[reg.id] || home_colors[reg.id])) return reg.id;
         return std::nullopt;
     };
-    const auto live = verification_liveness(function, function.virtual_registers.size(), colored_id, is_phi);
+    const auto read_value = [&](Register reg, LiveSet& needed) {
+        if (auto id = colored_id(reg)) needed.insert(*id);
+    };
+    const auto values_before = [&](const machine::Instruction& instruction, LiveSet& needed) {
+        for (auto reg : instruction.defs) if (auto id = colored_id(reg)) needed.erase(*id);
+        for (auto reg : instruction.clobbers) if (auto id = colored_id(reg)) needed.erase(*id);
+        if (!is_phi(instruction)) for (auto reg : instruction.uses) read_value(reg, needed);
+    };
+    const auto live = verification_liveness(function, function.virtual_registers.size(), is_phi,
+                                            read_value, values_before);
     if (const auto entry = live.block_indices.find(function.entry.value); entry != live.block_indices.end())
         live.blocks[entry->second].in.each([&](std::size_t) {
             fail(function.location, "a value is read on a path that does not define it");
@@ -306,63 +302,38 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         if (!first_home[home.spill_for->value]) first_home[home.spill_for->value] = slot;
         if (!home.elided) home_bits[home.spill_for->value] = std::max<std::uint64_t>(home_bits[home.spill_for->value], home.size * 8U);
     }
-    machine::Function physical_function;
-    for (const auto& source : function.blocks) {
-        machine::Block block; block.id = source.id; block.successors = source.successors;
-        for (const auto& instruction : source.instructions) {
-            machine::Instruction copy;
-            copy.opcode = instruction.opcode;
-            copy.defs = instruction.defs; copy.uses = instruction.uses; copy.clobbers = instruction.clobbers;
-            if (is_phi(instruction)) {
-                for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
-                    const auto reg = std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value;
-                    if (reg.kind != RegisterKind::Physical) continue;
-                    file.each_unit(physical_candidate(reg), [&](unsigned unit) {
-                        copy.operands.push_back(instruction.operands[i]);
-                        copy.operands.emplace_back(machine::RegisterOperand{
-                            Register::physical_register({unit}, reg.mode)});
-                    });
-                }
-            }
-            if (instruction.kind == machine::InstructionKind::Copy && instruction.operands.size() == 1) {
-                const auto* stack = std::get_if<machine::StackSlotOperand>(&instruction.operands.front());
-                const auto owner = stack ? function.stack_slots[stack->slot.value].spill_for : std::nullopt;
-                if (owner && owner->value < function.virtual_register_assignments.size() &&
-                    function.virtual_register_assignments[owner->value]) {
-                    const auto unit = function.virtual_register_assignments[owner->value]->value;
-                    for (auto* regs : {&copy.defs, &copy.uses}) std::erase_if(*regs, [&](auto reg) {
-                        return reg.kind == RegisterKind::Physical && reg.id == unit;
-                    });
-                }
-            }
-            for (auto* regs : {&copy.defs, &copy.uses, &copy.clobbers}) {
-                const auto original = std::move(*regs);
-                for (auto reg : original) {
-                    if (reg.kind != RegisterKind::Physical) continue;
-                    file.each_unit(physical_candidate(reg), [&](unsigned unit) {
-                        regs->push_back(Register::physical_register({unit}, reg.mode));
-                    });
-                }
-            }
-            block.instructions.push_back(std::move(copy));
+    const auto read_units = [&](Register reg, auto& needed) {
+        if (reg.kind == RegisterKind::Physical)
+            file.each_unit(physical_candidate(reg), [&](unsigned unit) { needed.insert(unit); });
+    };
+    const auto units_before = [&](const machine::Instruction& instruction, auto& needed) {
+        // A transfer to or from a value's own register is accounted
+        // for by its virtual range. Clobbers still count separately.
+        std::optional<std::uint32_t> owner;
+        if (instruction.kind == machine::InstructionKind::Copy && instruction.operands.size() == 1) {
+            const auto* stack = std::get_if<machine::StackSlotOperand>(&instruction.operands.front());
+            const auto id = stack ? function.stack_slots[stack->slot.value].spill_for : std::nullopt;
+            const auto& colors = function.virtual_register_assignments;
+            if (id && id->value < colors.size() && colors[id->value]) owner = colors[id->value]->value;
         }
-        physical_function.blocks.push_back(std::move(block));
-    }
-    const auto physical_live = verification_liveness(physical_function, file.units.size(), [](Register reg) -> std::optional<std::size_t> {
-        if (reg.kind == RegisterKind::Physical) return reg.id;
-        return std::nullopt;
-    }, is_phi);
+        const auto kill = [&](Register reg) {
+            if (reg.kind == RegisterKind::Physical)
+                file.each_unit(physical_candidate(reg), [&](unsigned unit) { needed.erase(unit); });
+        };
+        for (auto reg : instruction.defs) if (reg.id != owner) kill(reg);
+        for (auto reg : instruction.clobbers) kill(reg);
+        if (!is_phi(instruction)) for (auto reg : instruction.uses) if (reg.id != owner) read_units(reg, needed);
+    };
+    const auto physical_live = verification_liveness(function, file.units.size(), is_phi, read_units, units_before);
     const auto paths = machine::save_paths(function);
     DenseSet written(file.units.size());
     // The calls that each value in a volatile register crosses.
     std::map<std::uint32_t, std::vector<const machine::Instruction*>> split;
     for (std::size_t b = 0; b < function.blocks.size(); ++b) {
         const auto& block = function.blocks[b];
-        std::vector<DenseSet> physical_after(block.instructions.size(), DenseSet(file.units.size()));
-        verification_walk(physical_function.blocks[b], physical_live.blocks[b], [](Register reg) -> std::optional<std::size_t> {
-            return reg.kind == RegisterKind::Physical ? std::optional<std::size_t>(reg.id) : std::nullopt;
-        }, is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) { after.each([&](std::size_t unit) { physical_after[i].insert(unit); }); });
-        verification_walk(block, live.blocks[b], colored_id, is_phi,
+        DenseSet physical_after(file.units.size());
+        physical_live.blocks[b].out.each([&](std::size_t unit) { physical_after.insert(unit); });
+        const auto check =
             [&](std::size_t index, const LiveSet& before, const LiveSet& after) {
                 const auto& instruction = block.instructions[index];
                 if (instruction.kind == machine::InstructionKind::Call && instruction.fixed_arguments) {
@@ -430,7 +401,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                             if (instruction.kind == machine::InstructionKind::Copy && instruction.uses.size() == 1 &&
                                 instruction.uses.front().kind == RegisterKind::Physical)
                                 units.subtract(file.candidate_units(physical_candidate(instruction.uses.front())));
-                            if (units.intersects(physical_after[index])) fail(instruction.location, "definition overwrites a physical live range");
+                            if (units.intersects(physical_after)) fail(instruction.location, "definition overwrites a physical live range");
                         }
                     }
                     after.each([&](std::size_t id) {
@@ -451,7 +422,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         // its spill and reload; a live result still conflicts.
                         if (instruction.kind == machine::InstructionKind::Call &&
                             def.kind == RegisterKind::Physical &&
-                            !file.candidate_units(*assigned(def)).intersects(physical_after[index]) &&
+                            !file.candidate_units(*assigned(def)).intersects(physical_after) &&
                             std::ranges::find(instruction.live_across_call, value) != instruction.live_across_call.end())
                             return;
                         fail(instruction.location, "definition overwrites a live value");
@@ -543,7 +514,15 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         if (auto color = assigned(def)) file.insert_units(written, *color);
                     }
                 }
-            });
+            };
+        LiveSet before, after = live.blocks[b].out;
+        for (std::size_t i = block.instructions.size(); i-- > 0;) {
+            before = after;
+            values_before(block.instructions[i], before);
+            check(i, before, after);
+            units_before(block.instructions[i], physical_after);
+            std::swap(before, after);
+        }
     }
     // Follow every such value on all paths: a call needs it in a home, and a
     // read needs it back in its register.
@@ -682,75 +661,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         const auto [at, inserted] = color_layouts.emplace(*slot.frame_color, layout);
         if (!inserted && at->second != layout) fail(function.location, "shared home color has inconsistent size or alignment");
     }
-    machine::Function memory;
-    memory.entry = function.entry;
     std::vector<std::optional<machine::StackSlotId>> homes(function.virtual_registers.size());
     for (const auto& slot : function.stack_slots) if (slot.spill_for) homes[slot.spill_for->value] = slot.id;
-    LiveSet checked_homes;
-    for (const auto& block : function.blocks) {
-        machine::Block copy;
-        copy.id = block.id; copy.successors = block.successors;
-        for (const auto& instruction : block.instructions) {
-            machine::Instruction access;
-            access.opcode = instruction.opcode;
-            const auto home_reg = [&](Register reg) -> std::optional<Register> {
-                if (reg.kind == RegisterKind::Virtual && !assigned(reg) && homes[reg.id] &&
-                    !function.stack_slots[homes[reg.id]->value].elided)
-                    return Register::virtual_register({homes[reg.id]->value}, machine::i64);
-                return std::nullopt;
-            };
-            if (is_phi(instruction)) {
-                for (auto def : instruction.defs) if (auto reg = home_reg(def)) access.defs.push_back(*reg);
-                for (std::size_t i = 0; i + 1 < instruction.operands.size(); i += 2) {
-                    if (auto reg = home_reg(std::get<machine::RegisterOperand>(instruction.operands[i + 1]).value)) {
-                        access.operands.push_back(instruction.operands[i]);
-                        access.operands.push_back(machine::RegisterOperand{*reg});
-                    }
-                }
-            }
-            if (!is_phi(instruction)) for (const auto& operand : instruction.operands) {
-                const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
-                if (!stack || function.stack_slots[stack->slot.value].kind != machine::StackSlotKind::Spill) continue;
-                const auto reg = Register::virtual_register({stack->slot.value}, machine::i64);
-                const auto& slot = function.stack_slots[stack->slot.value];
-                if (instruction.spill_value || (instruction.kind == machine::InstructionKind::Copy && slot.spill_for)) {
-                    if (!instruction.spill_value || instruction.spill_value != slot.spill_for) {
-                        fail(instruction.location, "spill transfer accesses another value's home or lacks provenance");
-                    } else {
-                        const auto bytes = (stack->mode.bits + 7U) / 8U;
-                        if (slot.elided || stack->offset != 0 || bytes > slot.size)
-                            fail(instruction.location, "spill transfer does not cover its value's home");
-                        checked_homes.insert(slot.id.value);
-                    }
-                }
-                // A byte copy reads one object and writes another. When it
-                // names an object's storage and SSA dependency, the latter
-                // specifies this particular operand's direction.
-                if (slot.spill_for && function.virtual_register_classes[slot.spill_for->value] ==
-                        machine::VirtualRegisterClass::Memory) {
-                    const auto object = Register::virtual_register(*slot.spill_for, function.virtual_registers[slot.spill_for->value]);
-                    const bool reads = std::ranges::find(instruction.uses, object) != instruction.uses.end();
-                    const bool writes = std::ranges::find(instruction.defs, object) != instruction.defs.end();
-                    if (reads || writes) {
-                        if (reads) access.uses.push_back(reg);
-                        if (writes) access.defs.push_back(reg);
-                        continue;
-                    }
-                }
-                if (instruction.may_load) access.uses.push_back(reg);
-                if (instruction.may_store) access.defs.push_back(reg);
-            }
-            copy.instructions.push_back(std::move(access));
-        }
-        memory.blocks.push_back(std::move(copy));
-    }
-    const auto memory_live = verification_liveness(memory, function.stack_slots.size(), virtual_id, is_phi);
-    if (!memory.blocks.empty()) {
-        const auto entry = memory_live.block_indices.find(memory.entry.value);
-        if (entry != memory_live.block_indices.end()) memory_live.blocks[entry->second].in.each([&](std::size_t slot) {
-            if (checked_homes.contains(slot)) fail(function.location, "spill reload has no reaching store on an entry path");
-        });
-    }
     const auto home_overlap = [&](std::size_t a, std::size_t b) {
         const auto& left = function.stack_slots[a]; const auto& right = function.stack_slots[b];
         if (left.frame_offset && right.frame_offset) {
@@ -759,21 +671,75 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         return left.frame_color && right.frame_color && left.frame_color == right.frame_color;
     };
-    // PHI inputs are read in parallel on the incoming edge. The edge
-    // resolver may move an input before another result overwrites its cell.
-    // Ordinary liveness still requires distinct cells for live results.
-    for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
-        verification_walk(memory.blocks[b], memory_live.blocks[b], virtual_id, is_phi,
-            [&](std::size_t i, const LiveSet&, const LiveSet& after) {
-                const auto& access = memory.blocks[b].instructions[i];
-                for (auto def : access.defs) after.each([&](std::size_t other) {
-                    if (def.id != other && home_overlap(def.id, other)) fail(function.location, "store overwrites a live spill home");
-                });
-                if (!is_phi(access)) for (auto def : access.defs) for (auto use : access.uses) {
-                    if (def.id != use.id && home_overlap(def.id, use.id)) fail(function.location, "a result's home overlaps an operand's home");
+    LiveSet checked_homes;
+    const auto home = [&](Register reg) -> std::optional<std::uint32_t> {
+        if (reg.kind == RegisterKind::Virtual && !assigned(reg) && homes[reg.id] &&
+            !function.stack_slots[homes[reg.id]->value].elided) return homes[reg.id]->value;
+        return std::nullopt;
+    };
+    const auto read_home = [&](Register reg, LiveSet& needed) {
+        if (auto id = home(reg)) needed.insert(*id);
+    };
+    // PHI inputs are read in parallel on incoming edges. Only the
+    // live results need distinct cells here.
+    std::vector<std::uint32_t> defs, uses;
+    const auto homes_before = [&](const machine::Instruction& instruction, LiveSet& needed, bool check = false) {
+        defs.clear();
+        uses.clear();
+        if (is_phi(instruction)) {
+            for (auto def : instruction.defs) if (auto id = home(def)) defs.push_back(*id);
+        } else for (const auto& operand : instruction.operands) {
+            const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
+            if (!stack || function.stack_slots[stack->slot.value].kind != machine::StackSlotKind::Spill) continue;
+            const auto reg = stack->slot.value;
+            const auto& slot = function.stack_slots[stack->slot.value];
+            if (check && (instruction.spill_value || (instruction.kind == machine::InstructionKind::Copy && slot.spill_for))) {
+                if (!instruction.spill_value || instruction.spill_value != slot.spill_for) {
+                    fail(instruction.location, "spill transfer accesses another value's home or lacks provenance");
+                } else {
+                    const auto bytes = (stack->mode.bits + 7U) / 8U;
+                    if (slot.elided || stack->offset != 0 || bytes > slot.size)
+                        fail(instruction.location, "spill transfer does not cover its value's home");
+                    checked_homes.insert(slot.id.value);
                 }
+            }
+            // A byte copy reads one object and writes another. When it
+            // names an object's storage and SSA dependency, the latter
+            // specifies this particular operand's direction.
+            if (slot.spill_for && function.virtual_register_classes[slot.spill_for->value] ==
+                    machine::VirtualRegisterClass::Memory) {
+                const auto object = Register::virtual_register(*slot.spill_for, function.virtual_registers[slot.spill_for->value]);
+                const bool reads = std::ranges::find(instruction.uses, object) != instruction.uses.end();
+                const bool writes = std::ranges::find(instruction.defs, object) != instruction.defs.end();
+                if (reads || writes) {
+                    if (reads) uses.push_back(reg);
+                    if (writes) defs.push_back(reg);
+                    continue;
+                }
+            }
+            if (instruction.may_load) uses.push_back(reg);
+            if (instruction.may_store) defs.push_back(reg);
+        }
+        if (check) for (auto def : defs) {
+            needed.each([&](std::size_t other) {
+                if (def != other && home_overlap(def, other)) fail(function.location, "store overwrites a live spill home");
             });
+            for (auto use : uses) if (def != use && home_overlap(def, use))
+                fail(function.location, "a result's home overlaps an operand's home");
+        }
+        for (auto def : defs) needed.erase(def);
+        for (auto use : uses) needed.insert(use);
+    };
+    const auto memory_live = verification_liveness(function, function.stack_slots.size(), is_phi, read_home, homes_before);
+    for (std::size_t b = 0; b < function.blocks.size(); ++b) {
+        auto needed = memory_live.blocks[b].out;
+        for (const auto& instruction : std::views::reverse(function.blocks[b].instructions))
+            homes_before(instruction, needed, true);
     }
+    const auto entry = memory_live.block_indices.find(function.entry.value);
+    if (entry != memory_live.block_indices.end()) memory_live.blocks[entry->second].in.each([&](std::size_t slot) {
+        if (checked_homes.contains(slot)) fail(function.location, "spill reload has no reaching store on an entry path");
+    });
     // A save stores its slot from the saved register's first unit on: an
     // FR=0 doubleword save covers the odd half also when the even register
     // is reserved and in no palette.

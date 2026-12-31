@@ -4263,6 +4263,55 @@ private:
         return std::nullopt;
     }
 
+    struct InitializerGap {
+        std::uint64_t original, compact, removed;
+    };
+
+    // Keep the two ends of each long zero fill in the image. In between,
+    // whole alignment periods use the same units, and the fill will be a
+    // loop even at its reduced length. Keep the last period intact since
+    // the planner can choose narrower units near the end of the object.
+    std::vector<InitializerGap> initializer_gaps(const initializer::Plan& plan,
+                                                  std::uint64_t size, unsigned alignment) {
+        const auto& cpu = current_.processor(subtarget_);
+        const auto period = std::max({alignment, cpu.integer_register_bits() / 8U,
+                                      preferred_vector_bits(cpu, options_, false, 64) / 8U});
+        const auto keep = (straight_unit_limit(options_) + 4ULL) * period;
+        if (!std::has_single_bit(period) || size <= keep) return {};
+        const auto sample = plan_memory_units(2ULL * period, std::nullopt, alignment,
+                                              cpu, options_, MemoryUnitUse::Initializer);
+        const auto width = sample.front();
+        if (period % width.bytes || !std::ranges::all_of(sample, [&](const auto& unit) {
+                return unit.bytes == width.bytes && unit.vector == width.vector;
+            })) return {};
+
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> occupied;
+        for (const auto& item : plan.items) {
+            if (!item.expression || item.replaced) continue;
+            auto bytes = item.bit_width ? item.unit_bytes :
+                hir::layout_size(hir_, item.type, target_).value_or(size);
+            if (!item.whole && hir_.type(item.type).kind == hir::Type::Kind::Array &&
+                item.expression->kind == Expr::Kind::String)
+                bytes = item.expression->rare->string_value.size() + 1;
+            if (item.offset > size || bytes > size - item.offset) return {};
+            occupied.emplace_back(item.offset, item.offset + bytes);
+        }
+        std::ranges::sort(occupied);
+        occupied.emplace_back(size, size);
+        std::vector<InitializerGap> gaps;
+        std::uint64_t end = 0, removed = 0;
+        for (const auto& [first, last] : occupied) {
+            if (first > end && first - end >= keep + period) {
+                const auto skip = (first - end - keep) / period * period;
+                const auto resume = end + period * 2ULL + skip;
+                removed += skip;
+                gaps.push_back({resume, resume - removed, removed});
+            }
+            end = std::max(end, last);
+        }
+        return gaps;
+    }
+
     // Stores, before the entries of an initializer run, the zero of every
     // byte that no entry writes as a whole and the bytes of the constant
     // entries, in the target's widest units, and marks the items whose bytes
@@ -4273,6 +4322,18 @@ private:
                                               const initializer::Plan& plan,
                                               SourceLocation location,
                                               bool copied = false) {
+        // Copied regions restart the unit planner with a new alignment.
+        std::vector<InitializerGap> gaps;
+        if (!copied && size > 4096) gaps = initializer_gaps(plan, size, alignment);
+        const auto compact = [&](std::uint64_t offset) {
+            const auto it = std::ranges::upper_bound(gaps, offset, {}, &InitializerGap::original);
+            return it == gaps.begin() ? offset : offset - std::prev(it)->removed;
+        };
+        const auto expand = [&](std::uint64_t offset) {
+            const auto it = std::ranges::upper_bound(gaps, offset, {}, &InitializerGap::compact);
+            return it == gaps.begin() ? offset : offset + std::prev(it)->removed;
+        };
+        size = compact(size);
         enum class Kind : std::uint8_t { Zero, Constant, Runtime, Copied };
         std::vector<Kind> kinds(size, Kind::Zero);
         std::vector<std::uint8_t> image(size);
@@ -4298,11 +4359,12 @@ private:
         for (std::size_t index = 0; index < plan.items.size(); ++index) {
             const auto& item = plan.items[index];
             if (!item.expression || item.replaced) continue;
+            const auto offset = compact(item.offset);
             if (item.whole) {
                 for (const auto& region : item.regions) {
                     if (region.mask) continue;
                     for (std::uint64_t copy = 0; copy < region.count; ++copy)
-                        mark(item.offset + region.offset + copy * region.stride, region.size,
+                        mark(offset + region.offset + copy * region.stride, region.size,
                              copied ? Kind::Copied : Kind::Runtime);
                 }
                 continue;
@@ -4312,10 +4374,10 @@ private:
                 std::vector<std::uint8_t> bytes(item.expression->rare->string_value.begin(),
                                                 item.expression->rare->string_value.end());
                 bytes.push_back(0);
-                if (item.offset + bytes.size() > size) continue;
+                if (offset + bytes.size() > size) continue;
                 if (item.regions.empty()) {
-                    mark(item.offset, bytes.size(), Kind::Constant);
-                    constants.push_back({index, item.offset, std::move(bytes)});
+                    mark(offset, bytes.size(), Kind::Constant);
+                    constants.push_back({index, offset, std::move(bytes)});
                     continue;
                 }
                 // Only the bytes that no later entry replaces.
@@ -4324,8 +4386,8 @@ private:
                         const auto start = region.offset + copy * region.stride;
                         const auto end = std::min<std::uint64_t>(start + region.size, bytes.size());
                         if (start >= end) continue;
-                        mark(item.offset + start, end - start, Kind::Constant);
-                        constants.push_back({index, item.offset + start, std::vector<std::uint8_t>(
+                        mark(offset + start, end - start, Kind::Constant);
+                        constants.push_back({index, offset + start, std::vector<std::uint8_t>(
                             bytes.begin() + static_cast<std::ptrdiff_t>(start),
                             bytes.begin() + static_cast<std::ptrdiff_t>(end))});
                     }
@@ -4337,9 +4399,9 @@ private:
                 // field into it.
                 const auto value = constant_entry_bits(*item.expression, item.type);
                 const auto carrier = item.unit_bytes;
-                if (!value || carrier == 0 || carrier > 8 || item.offset + carrier > size) continue;
+                if (!value || carrier == 0 || carrier > 8 || offset + carrier > size) continue;
                 const auto field = shift_left(mask_to(*value, *item.bit_width), item.bit_offset);
-                constants.push_back({index, item.offset, encoded(field, carrier, item.type)});
+                constants.push_back({index, offset, encoded(field, carrier, item.type)});
                 continue;
             }
             const auto value_size = type.kind == hir::Type::Kind::Builtin &&
@@ -4347,11 +4409,11 @@ private:
                 ? std::uint64_t{10} : hir::natural_size(hir_, item.type, target_).value_or(0);
             const auto value = constant_entry_bits(*item.expression, item.type);
             if (value && value_size <= 8) {
-                mark(item.offset, value_size, Kind::Constant);
-                constants.push_back({index, item.offset,
+                mark(offset, value_size, Kind::Constant);
+                constants.push_back({index, offset,
                                      encoded(*value, static_cast<unsigned>(value_size), item.type)});
             } else {
-                mark(item.offset, value_size, Kind::Runtime);
+                mark(offset, value_size, Kind::Runtime);
             }
         }
 
@@ -4478,14 +4540,16 @@ private:
             const auto scalar_bytes = std::max(1U, current_.processor(subtarget_).integer_register_bits() / 8U);
             const auto cost = !options_.register_allocation && units[unit].vector
                 ? units[unit].bytes / scalar_bytes : 1U;
-            if (last - unit + 1 > limit / cost) {
-                zero_fill(unit_pointer(units[unit].offset, type), type, 0, last - unit + 1, location,
-                          alignment_at(units[unit].offset));
+            const auto start = expand(units[unit].offset);
+            const auto count = (expand(units[last].offset) - start) / units[unit].bytes + 1;
+            if (count > limit / cost) {
+                zero_fill(unit_pointer(start, type), type, 0, count, location, alignment_at(start));
             } else {
                 for (auto index = unit; index <= last; ++index) {
-                    const auto address = unit_pointer(units[index].offset, type);
+                    const auto offset = expand(units[index].offset);
+                    const auto address = unit_pointer(offset, type);
                     if (!store_pointer(address, unit_value(units[index], type), location,
-                                       alignment_at(units[index].offset)))
+                                       alignment_at(offset)))
                         failed_ = true;
                 }
             }
