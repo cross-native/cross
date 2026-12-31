@@ -56,6 +56,101 @@ native::PrivateCallSummary written_registers(const machine::Function& function) 
     return summary;
 }
 
+// `(u8)(byte + x)`, in the wider type that C computes in, only needs the
+// low byte of each side. As a byte operation it reads the byte from memory
+// and does not hold a register for it until then. The same goes for words.
+bool narrow_memory_arithmetic(mir::ManagedFunction& function, hir::Module& module, const CompilerOptions& options) {
+    using K = mir::ValueKind;
+    using B = mir::BinaryOperation;
+    using C = mir::CastOperation;
+    if (!options.fold_memory_operands || !options.machine_combine) return false;
+    const auto get = [&](mir::ValueId id) -> const mir::ManagedValue& { return function.values[id.value]; };
+    const auto bits = [&](mir::ValueId id) { return hir::type_bits(module, get(id).type); };
+    const auto cast = [&](const mir::ManagedValue& v, C kind) { return v.kind == K::Cast && v.cast == kind; };
+    const auto truncated = [&](const mir::ManagedValue& v) {
+        if (!cast(v, C::Truncate) || module.type(v.type).kind != hir::Type::Kind::Builtin ||
+            module.type(v.type).builtin == BuiltinType::Bool) return false;
+        const auto width = hir::type_bits(module, v.type);
+        return width == 8 || width == 16;
+    };
+    if (std::ranges::none_of(function.values, truncated)) return false;
+    std::vector<unsigned> uses(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto id : block.values) {
+            for (const auto operand : get(id).operands) ++uses[operand.value];
+            for (const auto& edge : get(id).incoming) ++uses[edge.value.value];
+            for (const auto& argument : get(id).call_arguments) if (argument.value) ++uses[argument.value->value];
+        }
+        if (block.terminator.value) ++uses[block.terminator.value->value];
+    }
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        std::vector<mir::ValueId> values;
+        values.reserve(block.values.size());
+        for (const auto id : block.values) {
+            const auto narrowed = [&] {
+                if (!truncated(get(id))) return false;
+                auto source = get(id).operands[0];
+                const auto width = bits(id);
+                const auto mask = (std::uint64_t{1} << width) - 1;
+                // A mask that keeps the whole byte.
+                while (get(source).kind == K::Binary && get(source).binary == B::BitAnd && uses[source.value] == 1 &&
+                       get(get(source).operands[1]).kind == K::ConstantInteger &&
+                       (get(get(source).operands[1]).integer & mask) == mask) source = get(source).operands[0];
+                const auto& wide = get(source);
+                if (wide.kind != K::Binary || uses[source.value] != 1 || bits(source) > 64 ||
+                    (wide.binary != B::Add && wide.binary != B::Subtract && wide.binary != B::BitAnd &&
+                     wide.binary != B::BitOr && wide.binary != B::BitXor)) return false;
+                for (unsigned side = wide.binary == B::Subtract ? 1 : 0; side < 2; ++side) {
+                    const auto extended = wide.operands[side], other = wide.operands[1 - side];
+                    if ((!cast(get(extended), C::ZeroExtend) && !cast(get(extended), C::SignExtend)) ||
+                        uses[extended.value] != 1) continue;
+                    const auto byte = get(extended).operands[0];
+                    if (bits(byte) != width || uses[byte.value] != 1 || !mir::load_kind(get(byte).kind) ||
+                        module.type(get(byte).type).builtin == BuiltinType::Bool ||
+                        get(byte).is_volatile_access || get(other).kind == K::ConstantInteger) continue;
+                    // Unsigned, since the sum of two signed bytes can overflow.
+                    const auto type = *module.builtin(width == 8 ? BuiltinType::U8 : BuiltinType::U16);
+                    const auto operation = wide.binary;
+                    const auto append = [&](mir::ManagedValue v) {
+                        v.type = type;
+                        v.location = get(id).location;
+                        v.inline_site = get(id).inline_site;
+                        v.id = {static_cast<std::uint32_t>(function.values.size())};
+                        function.values.push_back(std::move(v));
+                        values.push_back(function.values.back().id);
+                        return function.values.back().id;
+                    };
+                    const auto view = [&](mir::ValueId from, C kind) {
+                        if (get(from).type == type) return from;
+                        mir::ManagedValue v;
+                        v.kind = K::Cast;
+                        v.cast = kind;
+                        v.operands = {from};
+                        return append(std::move(v));
+                    };
+                    const auto low = view(other, C::Truncate), memory = view(byte, C::Reinterpret);
+                    mir::ManagedValue sum;
+                    sum.kind = K::Binary;
+                    sum.binary = operation;
+                    sum.operands = side ? std::vector{low, memory} : std::vector{memory, low};
+                    const auto result = append(std::move(sum));
+                    auto& narrow = function.values[id.value];
+                    narrow.cast = C::Reinterpret;
+                    narrow.operands = {result};
+                    return true;
+                }
+                return false;
+            }();
+            changed |= narrowed;
+            values.push_back(id);
+        }
+        block.values = std::move(values);
+    }
+    if (changed) mir::remove_dead_values(function, module, options.floating_environment);
+    return changed;
+}
+
 void refine_contract(DynamicAbiPlan& plan, const hir::Function& entity, const native::PrivateCallSummary& summary) {
     // An argument that the body only reads still holds its value afterwards.
     auto used = fixed_contract_registers(plan, entity, false);
@@ -452,6 +547,7 @@ public:
                 boundaries = lower_record_parameter_storage(function, hir_module, subtarget,
                                                              options) || boundaries;
                 boundaries = mir::pack_records(function, hir_module, subtarget, options, returns) || boundaries;
+                boundaries = narrow_memory_arithmetic(function, hir_module, options) || boundaries;
             }
         }
         if (boundaries && !mir::verify(managed_module, hir_module, diagnostics)) return false;

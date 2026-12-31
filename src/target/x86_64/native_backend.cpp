@@ -32641,48 +32641,6 @@ private:
         }
     }
 
-    // A store of the low part observes the same sum after either sign
-    // or zero extension. Use the load at its original width when the
-    // result and flags die here. Either addend can be the memory source.
-    static bool narrow_memory_sum(const machine::Function& function, machine::Instruction& store,
-                                  machine::Instruction& sum, const IntegerLoad& input,
-                                  const machine::Instruction& load, const native::LiveSet& after) {
-        using O = Opcode;
-        if ((sum.opcode != O::SimdAddl && sum.opcode != O::SimdAddq) ||
-            sum.operands.size() != 2 || sum.defs.empty() || sum.uses.size() != 2 ||
-            sum.may_load || sum.may_store || sum.patch || sum.has_side_effects ||
-            !sum.clobbers.empty() || after.contains(flags_storage.value) ||
-            (input.bits != 8 && input.bits != 16) || input.bits != store.uses.back().mode.bits ||
-            (store.opcode != O::ScalarIndexedStore && store.opcode != O::ScalarPointerStore))
-            return false;
-        const auto address = integer_address(function, store, store.opcode == O::ScalarIndexedStore);
-        const auto* left = std::get_if<machine::RegisterOperand>(&sum.operands.front());
-        const auto* right = std::get_if<machine::RegisterOperand>(&sum.operands.back());
-        if (!address || !left || !right) return false;
-        const auto src = register_unit(function, left->value);
-        const auto dest = register_unit(function, right->value);
-        if (!src || !dest || src == dest || register_unit(function, sum.defs.front()) != dest ||
-            register_unit(function, store.uses.back()) != dest ||
-            (input.result != *dest && input.result != *src) || after.contains(*src) ||
-            address->uses(*src) || address->uses(*dest)) return false;
-
-        const auto result = machine::Register::physical_register(
-            {static_cast<unsigned>(input.result == *src ? *dest : *src)}, store.uses.back().mode);
-        sum.opcode = input.bits == 8 ? O::SimdAddb : O::SimdAddw;
-        sum.uses = {result};
-        sum.operands.clear();
-        sum.defs.front() = result;
-        sum.ties = {{0, 0}};
-        input.address.append(sum);
-        sum.operands.push_back(register_operand(result));
-        sum.may_load = true;
-        sum.may_trap |= load.may_trap;
-        sum.memory = load.memory;
-        store.uses.back() = result;
-        store.operands[store.uses.size() - 1] = register_operand(result);
-        return true;
-    }
-
     void compact_integer_forms(machine::Function& function) const {
         if (!options_.peephole2 && !options_.fold_memory_operands) return;
         const auto live = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
@@ -32850,11 +32808,6 @@ private:
                         // A dead register need not be extended before storing
                         // its low bits, even for a different destination.
                         for (auto k = j + 1; k < i; ++k) discard(k);
-                        if (input && narrow_memory_sum(function, op, code[j], *input, code[*at], after[i])) {
-                            discard(*at);
-                            if (code[j].debug_definition) dropped[code[j].debug_definition->value] = true;
-                            lost.insert(*result);
-                        }
                     }
                 } else if (const auto compared = fold_integer_compare(function, code, i, removed, after)) {
                     discard(*compared);

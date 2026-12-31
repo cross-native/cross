@@ -19580,6 +19580,7 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(vector_lists vector-lists middle "middle;feature.vector;feature.initializer" ${level})
         add_native_matrix_runtime(vector_shifts vector-shifts middle "middle;feature.vector;feature.evaluation" ${level})
         add_native_matrix_runtime(lane_lists lane-lists middle "middle;feature.vector;feature.optimization" ${level})
+        add_native_matrix_runtime(byte_sums byte-sums middle "middle;feature.integer;feature.optimization" ${level})
     endforeach()
     cross_target_tests(cross_lane_lists "${CMAKE_SOURCE_DIR}/test/middle/lane_lists.py"
         ARCHS x86_64 aarch64
@@ -20664,6 +20665,11 @@ if(BUILD_TESTING)
                     $<TARGET_FILE:cross_cc> "${named_source}")
         set_tests_properties(cross_x86_64_named_operands_codegen PROPERTIES
             LABELS "check.codegen;arch.x86_64;backend.native;feature.addressing;feature.floating;opt.O2")
+        add_test(NAME cross_x86_64_byte_sums
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/target/x86_64/byte_sums.py"
+                    $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/byte_sums.x")
+        set_tests_properties(cross_x86_64_byte_sums PROPERTIES
+            LABELS "check.codegen;arch.x86_64;backend.native;feature.memory;feature.integer;feature.register-allocation")
         foreach(level O1 O2 O3 Os)
             foreach(named_mode x86-64 x86-64-v3 pic)
                 set(named_test cross_runtime_named_operands_${named_mode}_${level})
