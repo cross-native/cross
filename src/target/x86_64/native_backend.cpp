@@ -29451,6 +29451,8 @@ public:
         policy.full_copy = [&](const auto& op) { return copy(op, Opcode::SimdMovq, 64); };
         policy.extending_copy = [&](const auto& op) { return copy(op, Opcode::SimdMovl, 32); };
         policy.marker = [](const auto& op) { return op.opcode == Opcode::IntrinsicNoop; };
+        // A jump through a table biases or extends its index in place.
+        policy.consumes = [](const auto& op) { return op.kind == machine::InstructionKind::IndirectBranch; };
         policy.barrier = [&](const auto& op) {
             return op.kind == machine::InstructionKind::Target && !policy.marker(op) &&
                 !explicit_simd_form(op.opcode) && !lea_form(op.opcode) && !integer_move_form(op.opcode) &&

@@ -36,6 +36,8 @@ struct PhysicalCopyPolicy {
     MachineInstructionPredicate extending_copy{};
     // Writes nothing: its defs only name what its registers hold.
     MachineInstructionPredicate marker{};
+    // Its expansion also overwrites the registers it reads.
+    MachineInstructionPredicate consumes{};
     // Drops a repeated copy. Without it the copy's use becomes its def,
     // which lowers to zero words.
     std::function<void(machine::Instruction&)> elide{};

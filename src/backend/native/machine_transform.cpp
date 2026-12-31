@@ -47,13 +47,17 @@ void elide_redundant_physical_copies(machine::Function& function, const Physical
         pending.pop_back();
         const auto invalidate = [&](const machine::Instruction& instruction) {
             if (values.empty()) return;
-            for (const auto* writes : {&instruction.defs, &instruction.clobbers})
-                for (const auto reg : *writes) {
+            const auto forget = [&](const auto& registers) {
+                for (const auto reg : registers) {
                     const auto unit = reg.kind == machine::RegisterKind::Physical
                         ? std::optional(machine::PhysicalRegisterId{reg.id})
                         : machine::storage_register(function, reg.id);
                     if (unit && unit->value < unit_count) values[unit->value] = next++;
                 }
+            };
+            forget(instruction.defs);
+            forget(instruction.clobbers);
+            if (policy.consumes && policy.consumes(instruction)) forget(instruction.uses);
         };
         // A fixed frame transfer does not affect unrelated copies.
         // Forget just its writes, as if the words were already here.

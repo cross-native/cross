@@ -19114,6 +19114,8 @@ if(BUILD_TESTING)
         ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(narrow_reload narrow-reload backend/native
         "feature.optimization;feature.register-allocation;feature.calls")
+    add_native_matrix_runtime(table_selector table-selector backend/native
+        "feature.optimization;feature.register-allocation;feature.branch")
     add_native_matrix_runtime(unread_result unread-result backend/native
         "feature.register-allocation;feature.frame" -fno-register-allocation -fcheck-machine-writes)
     foreach(level O2 Os)
