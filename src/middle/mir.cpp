@@ -17097,7 +17097,11 @@ void narrow_converted_tests(ManagedFunction& function, const hir::Module& hir_mo
     };
     // The same operations on the `bool`s, placed at POSITION of BLOCK.
     const auto as_bool = [&](auto& self, ValueId id, ManagedBlock& block, std::size_t& position) -> ValueId {
-        while (const auto source = kept_integer(function, hir_module, id)) id = *source;
+        // A `bool` can itself be a view of another integer: stop there.
+        while (const auto source = kept_integer(function, hir_module, id)) {
+            if (boolean(id) && !boolean(*source)) break;
+            id = *source;
+        }
         if (boolean(id)) return id;
         auto narrow = function.values[id.value];
         for (auto& operand : narrow.operands) operand = self(self, operand, block, position);
