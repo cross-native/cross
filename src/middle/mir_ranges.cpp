@@ -74,7 +74,11 @@ bool exact(const Bounds& bounds) { return bounds.umin == bounds.umax; }
 // remains.
 bool normalize(Bounds& bounds) {
     const auto top = static_cast<std::uint64_t>(signed_max(bounds.bits));
-    for (int round = 0; round < 2; ++round) {
+    // If the unsigned interval already fixes the sign, both orders
+    // agree. Otherwise narrowing it can make a second pass useful.
+    const int rounds = bounds.umin <= top && bounds.umax > top &&
+                       (bounds.smin >= 0 || bounds.smax < 0) ? 2 : 1;
+    for (int round = 0; round < rounds; ++round) {
         if (bounds.umin > bounds.umax || bounds.smin > bounds.smax) {
             return false;
         }
@@ -378,8 +382,7 @@ bool add_or_subtract(const ManagedValue& value) {
            (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract);
 }
 
-unsigned range_integer_bits(const hir::Module& module, hir::TypeId id) {
-    const auto& type = module.type(id);
+unsigned range_integer_bits(const hir::Module& module, const hir::Type& type) {
     if (type.kind != hir::Type::Kind::Builtin) return 0;
     switch (type.builtin) {
     case BuiltinType::Bool:
@@ -396,6 +399,10 @@ unsigned range_integer_bits(const hir::Module& module, hir::TypeId id) {
         return module.address_bits <= 64 ? module.address_bits : 0;
     default: return 0;
     }
+}
+
+unsigned range_integer_bits(const hir::Module& module, hir::TypeId id) {
+    return range_integer_bits(module, module.type(id));
 }
 
 using ArgumentBounds = std::unordered_map<std::uint32_t, Bounds>;
@@ -747,7 +754,7 @@ public:
             x.type != y.type || x.operands.front() != y.operands.front()) return false;
         const auto& pointer = module_.type(x.type);
         if (!pointer.pointee) return false;
-        const auto bits = range_integer_bits(module_, *pointer.pointee);
+        const auto bits = range_integer_bits(module_, module_.type(*pointer.pointee));
         if (!bits || !module_.address_bits || module_.address_bits > 64) return false;
         const auto left = x.operands[1];
         const auto right = y.operands[1];
@@ -792,7 +799,7 @@ private:
     // Pointers compare as unsigned addresses.
     unsigned integer_bits(hir::TypeId id) const {
         const auto& type = module_.type(id);
-        if (type.kind != hir::Type::Kind::Pointer) return range_integer_bits(module_, id);
+        if (type.kind != hir::Type::Kind::Pointer) return range_integer_bits(module_, type);
         const auto bits = hir::pointer_bits(module_, type.address_space);
         return bits <= 64 ? bits : 0;
     }
@@ -805,7 +812,10 @@ private:
     // A path can refine several guards in sequence. Invalidate earlier
     // answers while retaining the storage for the SSA names it revisits.
     void invalidate_bounds() {
-        if (++generation_ == 0) memo_.clear();
+        if (++generation_ == 0) {
+            memo_.clear();
+            indexed_.clear();
+        }
     }
 
     std::optional<Bounds> evaluate(ValueId id, unsigned depth) {
@@ -824,7 +834,7 @@ private:
         }
         // Recursive queries can rehash the table, but references stay
         // valid. A new path changes the bounds, never the SSA type.
-        auto& memo = memo_[id.value];
+        auto& memo = id.value < indexed_.size() ? indexed_[id.value] : memo_[id.value];
         if (memo.bounds.bits && memo.generation == generation_) return memo.bounds;
         const auto& value = function_.values[id.value];
         const auto bits = memo.bounds.bits ? memo.bounds.bits : integer_bits(value.type);
@@ -838,7 +848,11 @@ private:
         }
         const auto type = type_bounds(value.type, bits);
         auto result = depth < depth_limit ? compute(id, bits, depth, memo) : type;
-        if (const auto narrowed = meet(result, type)) result = *narrowed;
+        // Arithmetic already returns normalized bounds of the operation's
+        // width. Only bool occupies a strict subset of its storage type.
+        if (result.bits != bits || (bool_type_ && value.type == *bool_type_)) {
+            if (const auto narrowed = meet(result, type)) result = *narrowed;
+        }
         if (const auto known = known_.find(id.value); known != known_.end()) {
             if (const auto narrowed = meet(result, known->second)) {
                 result = *narrowed;
@@ -1678,16 +1692,18 @@ private:
     unsigned short_circuit_budget_{};
     std::uint64_t generation_{};
     std::unordered_map<std::uint32_t, Memo> memo_;
+    std::vector<Memo> indexed_;
     bool infeasible_{};
     std::unique_ptr<RangeContext> plain_;
 
 public:
-    // Peeling can leave many paths with the same seven outer guards.
+    // Paths through nearby branches often share their outer guards.
     // A threading path starts without phi choices or offset guards.
     // The last assume() invalidates memoized bounds. Only the constraints
     // on the preceding edges can carry over to that final query.
     struct Prefix {
         std::array<EdgeFacts::Fact, EdgeFacts::limit - 1> facts;
+        std::size_t count{};
         decltype(known_) known;
         decltype(relations_) relations;
         bool infeasible;
@@ -1695,10 +1711,14 @@ public:
 
     void seed(const EdgeFacts& path, std::vector<Prefix>& prefixes) {
         reset_path();
-        if (path.count < EdgeFacts::limit) return path.assume(*this);
+        // A threader queries most of the function. Index by value,
+        // retaining the sparse table for short-lived edge contexts.
+        if (indexed_.size() < function_.values.size()) indexed_.resize(function_.values.size());
+        if (path.count < 4) return path.assume(*this);
         const auto& facts = path.facts;
         const auto saved = std::ranges::find_if(prefixes, [&](const Prefix& prefix) {
-            return std::equal(prefix.facts.begin(), prefix.facts.end(), facts.begin() + 1);
+            return prefix.count == path.count - 1 &&
+                   std::equal(prefix.facts.begin(), prefix.facts.begin() + prefix.count, facts.begin() + 1);
         });
         if (saved != prefixes.end()) {
             known_ = saved->known;
@@ -1712,7 +1732,8 @@ public:
                 // Keep a bounded window of recent paths, independent of CFG size.
                 if (prefixes.size() == 4) prefixes.erase(prefixes.begin());
                 auto& prefix = prefixes.emplace_back();
-                std::copy(facts.begin() + 1, facts.end(), prefix.facts.begin());
+                prefix.count = path.count - 1;
+                std::copy_n(facts.begin() + 1, prefix.count, prefix.facts.begin());
                 prefix.known = known_;
                 prefix.relations = relations_;
                 prefix.infeasible = infeasible_;

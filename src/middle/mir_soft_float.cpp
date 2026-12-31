@@ -52,13 +52,18 @@ std::optional<Format> format(const hir::Module& module, hir::TypeId id) {
     }
 }
 
-bool expands(const ManagedFunction& function, const hir::Module& module, SoftwareFloatExpansion mode, const ManagedValue& v) {
+bool arithmetic(const ManagedValue& v) {
     using Op = IntrinsicOperation;
     if (v.operands.empty() || (v.kind != ValueKind::Binary && v.kind != ValueKind::Unary &&
         v.kind != ValueKind::Select && v.kind != ValueKind::Intrinsic &&
         (v.kind != ValueKind::Cast || v.cast == Cast::Reinterpret))) return false;
     if (v.kind == ValueKind::Intrinsic && v.intrinsic != Op::Sqrt && v.intrinsic != Op::Fabs &&
         v.intrinsic != Op::Copysign && v.intrinsic != Op::Fmin && v.intrinsic != Op::Fmax) return false;
+    return true;
+}
+
+bool expands(const ManagedFunction& function, const hir::Module& module, SoftwareFloatExpansion mode, const ManagedValue& v) {
+    if (!arithmetic(v)) return false;
     const auto software = [&](hir::TypeId id) {
         const auto f = format(module, id);
         return f && software_float_width(mode, f->bits);
@@ -2408,12 +2413,16 @@ void combine_arithmetic(ManagedModule& module, const hir::Module& hir, const Sha
 
 std::size_t software_float_instructions(const ManagedFunction& function, const hir::Module& module,
                                         const Subtarget& subtarget, const ManagedValue& v) {
+    // Pricing visits every value. Only query the processor's software
+    // formats for an operation that actually involves floating point.
     const auto query = subtarget.target().software_float_expansion;
-    const auto mode = query ? query(subtarget, true) : SoftwareFloatExpansion::None;
-    if (mode == SoftwareFloatExpansion::None ||
-        !expands(function, module, mode, v)) return 0;
+    if (!query || !arithmetic(v)) return 0;
     const auto from = format(module, function.values[v.operands.front().value].type);
     const auto to = format(module, v.type);
+    if (!from && !to) return 0;
+    const auto mode = query(subtarget, true);
+    if ((!from || !software_float_width(mode, from->bits)) &&
+        (!to || !software_float_width(mode, to->bits))) return 0;
     // Sizes at -Os, averaged over the targets with 32-bit registers for
     // the first two formats and over those with 64-bit registers for f128.
     const auto pick = [&](std::size_t single, std::size_t twice, std::size_t quad) {

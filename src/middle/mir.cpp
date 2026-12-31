@@ -12608,22 +12608,34 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         result.emplace(cell, load.value);
         return load.value;
     };
-    std::map<std::vector<std::uint64_t>, std::uint32_t> done;
+    // Equivalent operations are visible only within the defining
+    // block's dominator subtree. Push their keys in traversal order so
+    // leaving a block can pop a suffix, without allocating a tree node
+    // and a separate vector for each instruction.
+    struct Entry {
+        std::size_t bucket, previous, start, length;
+        std::uint32_t value;
+    };
+    std::vector<std::size_t> heads(values.size() + 1);
+    std::vector<Entry> done;
+    std::vector<std::uint64_t> words, key;
     const DominatorTree dominators(function);
     std::vector<std::size_t> position(function.blocks.size());
     for (std::size_t index = 0; index < order.size(); ++index) position[order[index]] = index;
     // The operation of a value without effects that only its operands and
     // symbol decide; a constant operand counts by its value.
-    const auto operation = [&](const ManagedValue& value) -> std::optional<std::vector<std::uint64_t>> {
+    const auto operation = [&](const ManagedValue& value) {
+        key.clear();
         const auto kind = static_cast<std::uint64_t>(value.kind);
         std::optional<std::uint64_t> opcode;
         switch (value.kind) {
         case ValueKind::GlobalAddress:
         case ValueKind::FunctionAddress:
         case ValueKind::SlotAddress:
-            return std::vector<std::uint64_t>{kind, value.type.value,
+            key = {kind, value.type.value,
                 value.object ? value.object->value : value.callee ? value.callee->value
                 : value.slot ? value.slot->value : UINT32_MAX};
+            return true;
         case ValueKind::Unary: opcode = static_cast<std::uint64_t>(value.unary); break;
         case ValueKind::Binary: opcode = static_cast<std::uint64_t>(value.binary); break;
         case ValueKind::Cast: opcode = static_cast<std::uint64_t>(value.cast); break;
@@ -12632,10 +12644,9 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         case ValueKind::Splat:
         case ValueKind::ExtractElement:
         case ValueKind::InsertElement: break;
-        default: return std::nullopt;
+        default: return false;
         }
-        if (is_effectful_value(value)) return std::nullopt;
-        std::vector<std::uint64_t> key;
+        if (is_effectful_value(value)) return false;
         key.reserve(3 + 5 * value.operands.size());
         key.push_back(kind);
         key.push_back(value.type.value);
@@ -12650,32 +12661,36 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                 key.insert(key.end(), {0, canonical(operand.value)});
             }
         }
-        return key;
+        return true;
     };
     std::size_t total = 0;
     // A block to enter, or, with `leave`, the operations to drop with its
     // subtree.
     struct Visit {
         std::uint32_t block{};
-        bool leave{};
+        std::optional<std::size_t> leave;
     };
-    std::vector<std::vector<decltype(done)::iterator>> added(function.blocks.size());
-    std::vector<Visit> visits{{function.entry.value, false}};
+    std::vector<Visit> visits{{function.entry.value, {}}};
     while (!visits.empty()) {
         const auto [index, leave] = visits.back();
         visits.pop_back();
         if (leave) {
-            for (const auto entry : added[index]) done.erase(entry);
+            while (done.size() > *leave) {
+                const auto& entry = done.back();
+                heads[entry.bucket] = entry.previous;
+                words.resize(entry.start);
+                done.pop_back();
+            }
             continue;
         }
-        visits.push_back({index, true});
+        visits.push_back({index, done.size()});
         std::vector<std::uint32_t> children;
         for (const auto child : dominators.children(BlockId{index}))
             if (live[child.value]) children.push_back(child.value);
         std::sort(children.begin(), children.end(), [&](std::uint32_t left, std::uint32_t right) {
             return position[left] > position[right];
         });
-        for (const auto child : children) visits.push_back({child, false});
+        for (const auto child : children) visits.push_back({child, {}});
         const auto& block = function.blocks[index];
         const auto before = total;
         auto& from = reached_from[index];
@@ -12702,13 +12717,24 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
                 }
                 continue;
             }
-            if (auto key = operation(value)) {
-                const auto [found, first] = done.try_emplace(std::move(*key), id.value);
-                if (!first) {
-                    same[id.value] = found->second;
+            if (operation(value)) {
+                std::uint64_t hash = 0;
+                for (auto word : key) hash = (hash ^ word) * 1099511628211ULL;
+                const auto bucket = hash % heads.size();
+                auto at = heads[bucket];
+                while (at) {
+                    const auto& entry = done[at - 1];
+                    if (entry.length == key.size() &&
+                        std::equal(key.begin(), key.end(), words.data() + entry.start)) break;
+                    at = entry.previous;
+                }
+                if (at) {
+                    same[id.value] = done[at - 1].value;
                     continue;
                 }
-                added[index].push_back(found);
+                done.push_back({bucket, heads[bucket], words.size(), key.size(), id.value});
+                heads[bucket] = done.size();
+                words.insert(words.end(), key.begin(), key.end());
                 total += cost(id);
                 continue;
             }

@@ -611,18 +611,19 @@ UseLists::UseLists(const ManagedFunction& function)
       definition_blocks_(function.values.size()) {
     // Count, then record the edges in traversal order in one array.
     // Each write cursor finishes at the start of the next value's uses.
-    const auto walk = [&](bool fill) {
+    const auto names = function.values.size();
+    const auto walk = [&]<bool fill>() {
         const auto record = [&](ValueId used, BlockId block, std::optional<ValueId> user,
                                 UseKind kind, std::size_t index) {
-            if (used.value >= value_count()) return;
+            if (used.value >= names) return;
             auto& next = offsets_[used.value + 1];
-            if (fill) uses_[next] = {block, user, kind, static_cast<std::uint32_t>(index)};
+            if constexpr (fill) uses_[next] = {block, user, kind, static_cast<std::uint32_t>(index)};
             ++next;
         };
         for (const auto& block : function.blocks) {
             for (const auto id : block.values) {
-                if (id.value >= function.values.size()) continue;
-                if (fill) definition_blocks_[id.value] = block.id;
+                if (id.value >= names) continue;
+                if constexpr (fill) definition_blocks_[id.value] = block.id;
                 const auto& value = function.values[id.value];
                 for (std::size_t index = 0; index < value.operands.size(); ++index) {
                     record(value.operands[index], block.id, id,
@@ -647,7 +648,7 @@ UseLists::UseLists(const ManagedFunction& function)
             }
         }
     };
-    walk(false);
+    walk.template operator()<false>();
     std::size_t total = 0;
     for (auto& offset : offsets_) {
         const auto count = offset;
@@ -655,7 +656,7 @@ UseLists::UseLists(const ManagedFunction& function)
         total += count;
     }
     uses_.resize(total);
-    walk(true);
+    walk.template operator()<true>();
 }
 
 std::span<const ValueUse> UseLists::uses(ValueId value) const {
