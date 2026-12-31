@@ -19622,6 +19622,11 @@ if(BUILD_TESTING)
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen middle feature.optimization feature.branch
         ARGS $<TARGET_FILE:cross_cc>)
+    add_native_matrix_runtime(idle_loops idle-loops middle "middle;feature.optimization;feature.loop" O2)
+    cross_target_tests(cross_idle_loops "${CMAKE_SOURCE_DIR}/test/middle/idle_loops.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle feature.optimization feature.loop
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_record_memory "${CMAKE_SOURCE_DIR}/test/backend/native/record_memory.py"
         ARCHS aarch64 arm powerpc
         LABELS check.codegen check.runtime backend.native feature.records feature.calls feature.abi

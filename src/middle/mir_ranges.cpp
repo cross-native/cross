@@ -284,23 +284,6 @@ bool comparison(BinaryOperation operation) {
            operation <= BinaryOperation::UnsignedGreaterEqual;
 }
 
-BinaryOperation negated(BinaryOperation operation) {
-    using B = BinaryOperation;
-    switch (operation) {
-    case B::Equal: return B::NotEqual;
-    case B::NotEqual: return B::Equal;
-    case B::SignedLess: return B::SignedGreaterEqual;
-    case B::SignedLessEqual: return B::SignedGreater;
-    case B::SignedGreater: return B::SignedLessEqual;
-    case B::SignedGreaterEqual: return B::SignedLess;
-    case B::UnsignedLess: return B::UnsignedGreaterEqual;
-    case B::UnsignedLessEqual: return B::UnsignedGreater;
-    case B::UnsignedGreater: return B::UnsignedLessEqual;
-    case B::UnsignedGreaterEqual: return B::UnsignedLess;
-    default: return operation;
-    }
-}
-
 bool implies(BinaryOperation known, BinaryOperation query) {
     using B = BinaryOperation;
     if (known == query) return true;
@@ -1266,7 +1249,7 @@ private:
 
     std::optional<bool> related(BinaryOperation operation, ValueId left,
                                 ValueId right) const {
-        const auto opposite = negated(operation);
+        const auto opposite = negated_comparison(operation);
         bool has_left = false;
         bool has_right = false;
         for (const auto& relation : relations_) {
@@ -1632,7 +1615,7 @@ private:
         if (value.kind == ValueKind::Phi && boolean(value) && assume_short_circuit(value, truth, depth))
             return;
         if (integer_comparison(value)) {
-            const auto operation = truth ? value.binary : negated(value.binary);
+            const auto operation = truth ? value.binary : negated_comparison(value.binary);
             assume_order(operation, value.operands[0], value.operands[1]);
             return;
         }
@@ -1860,7 +1843,7 @@ std::optional<BoundsLoop> bounds_loop(const ManagedFunction& function,
 
     const auto& test = function.values[term.value->value];
     if (test.kind != ValueKind::Binary || test.operands.size() != 2) return std::nullopt;
-    auto order = continues ? test.binary : negated(test.binary);
+    auto order = continues ? test.binary : negated_comparison(test.binary);
     auto index = test.operands[0];
     auto bound = test.operands[1];
     const auto& header_values = function.blocks[natural.header.value].values;
@@ -4814,7 +4797,7 @@ bool simplify_integer_test(ManagedFunction& function, const hir::Module& module,
         // Invert before leaving a dead extension as a second reader.
         if (!*yes && single(source) && predicate.kind == ValueKind::Binary && comparison(predicate.binary) &&
             !predicate.rare->patch_sink && range_integer_bits(module, get(predicate.operands[0]).type)) {
-            op = negated(predicate.binary);
+            op = negated_comparison(predicate.binary);
             return compare_with(predicate.operands[0], predicate.operands[1]);
         }
         if (equality) return false;

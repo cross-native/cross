@@ -592,6 +592,8 @@ void keep_departing_assignment(ManagedFunction& function, BlockId block, ValueId
 // The test in INNER joins the one that OWNER ends with and runs in any case.
 // What INNER assigned is known only behind both tests, in TARGET.
 void join_debug_tests(ManagedFunction& function, BlockId owner, BlockId inner, BlockId target);
+// The code of LOOP goes. What it assigned is unknown behind EXIT, which stays.
+void forget_loop_assignments(ManagedFunction& function, const NaturalLoop& loop, BlockId exit);
 // `sum`, the last value of `block`, replaces `old`: what computes it stands
 // from place `end` on and keeps the source position of `old`. Its variable
 // has no value in between, and the assignments that `old` came before are

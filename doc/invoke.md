@@ -644,7 +644,7 @@ Zero for either prevents cloning.
 | `-ftree-bit-ccp` | Og O1 O2 O3 Os Oz | Track zero bits and sign copies across joins and loops. Remove redundant masks and extensions and carry narrow sums and products in registers when only the low bits matter. Merge the masks, constants and shifts that change one integer, such as updates of its bit fields. |
 | `-ftree-ccp` | Og O1 O2 O3 Os Oz | Propagate constants, fold expressions and branches and resolve known indirect calls. See [Floating point](#floating-point) for identities. |
 | `-ftree-copy-prop` | Og O1 O2 O3 Os Oz | Replace copies by their original values. |
-| `-ftree-dce` | Og O1 O2 O3 Os Oz | Remove unused computations without side effects. |
+| `-ftree-dce` | Og O1 O2 O3 Os Oz | Remove unused computations without side effects, and loops that do nothing else and are certain to end. |
 | `-ftree-dse` | O1 O2 O3 Os Oz | Remove stores whose results cannot be read. |
 | `-ftree-fre` | Og O1 O2 O3 Os Oz | Reuse an expression or load already available on every path. |
 | `-ftree-pre` | O2 O3 | Compute missing values on some paths to avoid repeating work on others. A loop can reload only after a possible write. |

@@ -21957,6 +21957,156 @@ bool fold_idle_branches(ManagedFunction& function, const hir::Module& module,
     return changed;
 }
 
+// Whether a loop leaves by CONDITION after finitely many trips: a counter
+// that steps by one meets any limit that the loop does not change, and one
+// whose overflow is undefined passes it.
+bool counts_to_exit(const ManagedFunction& function, const hir::Module& module, bool wraps,
+                    const NaturalLoop& loop, const UseLists& uses, ValueId condition, bool exits_on_true) {
+    using B = BinaryOperation;
+    const auto* test = &function.values[condition.value];
+    for (; test->kind == ValueKind::Unary && test->unary == UnaryOperation::IsZero; exits_on_true = !exits_on_true)
+        test = &function.values[test->operands.front().value];
+    if (test->kind != ValueKind::Binary || !is_comparison(test->binary)) return false;
+    const auto constant = [&](ValueId id) -> std::optional<std::int64_t> {
+        const auto& value = function.values[id.value];
+        const auto bits = type_bits(module, value.type);
+        if (value.kind != ValueKind::ConstantInteger || !bits || bits > 64) return std::nullopt;
+        return static_cast<std::int64_t>(value.integer << (64U - bits)) >> (64U - bits);
+    };
+    // The value that ID is a constant amount away from, and the amount.
+    const auto offset = [&](ValueId id) -> std::pair<ValueId, std::int64_t> {
+        const auto& value = function.values[id.value];
+        if (value.kind == ValueKind::IndexedAddress && value.operands.size() == 2) {
+            if (const auto amount = constant(value.operands[1])) return {value.operands[0], *amount};
+        } else if (value.kind == ValueKind::Binary && (value.binary == B::Add || value.binary == B::Subtract)) {
+            if (const auto amount = constant(value.operands[1]))
+                return {value.operands[0], value.binary == B::Add ? *amount : -*amount};
+            if (const auto amount = constant(value.operands[0]); amount && value.binary == B::Add)
+                return {value.operands[1], *amount};
+        }
+        return {id, 0};
+    };
+    for (const auto side : {0U, 1U}) {
+        const auto limit = test->operands[1U - side];
+        const auto defined = uses.definition_block(limit);
+        if (!constant(limit) && (!defined || loop.blocks.contains(defined->value))) continue;
+        auto counter = test->operands[side];
+        if (function.values[counter.value].kind != ValueKind::Phi) counter = offset(counter).first;
+        const auto& phi = function.values[counter.value];
+        if (phi.kind != ValueKind::Phi || uses.definition_block(counter) != loop.header) continue;
+        const bool pointer = module.type(phi.type).kind == hir::Type::Kind::Pointer;
+        const auto bits = type_bits(module, phi.type);
+        if (!pointer && (!integer_type(module, phi.type) || !bits || bits > 64)) continue;
+        std::optional<std::int64_t> step;
+        const bool steady = std::ranges::all_of(phi.incoming, [&](const PhiIncoming& edge) {
+            if (!loop.blocks.contains(edge.predecessor.value)) return true;
+            const auto [base, amount] = offset(edge.value);
+            return base == counter && amount && step.value_or(amount) == amount && (step = amount);
+        });
+        if (!steady || !step) continue;
+        const bool undefined = pointer || (signed_type(module, phi.type) && !wraps);
+        auto goes = side ? swapped_comparison(test->binary) : test->binary;
+        if (exits_on_true) goes = negated_comparison(goes);
+        if (goes == B::Equal) return true;
+        if (goes == B::NotEqual) return undefined || *step % 2 != 0;
+        const bool up = goes == B::SignedLess || goes == B::SignedLessEqual ||
+                        goes == B::UnsignedLess || goes == B::UnsignedLessEqual;
+        const bool sign = goes >= B::SignedLess && goes <= B::SignedGreaterEqual;
+        if (up != (*step > 0)) continue;
+        if (undefined && sign != pointer) return true;
+        if (*step != 1 && *step != -1) continue;
+        if (goes == B::SignedLess || goes == B::SignedGreater || goes == B::UnsignedLess || goes == B::UnsignedGreater)
+            return true;
+        // Every value satisfies a comparison that includes the last one.
+        const auto last = constant(limit);
+        const auto top = sign ? std::numeric_limits<std::int64_t>::max() >> (64U - bits) : -1;
+        const auto bottom = sign ? std::numeric_limits<std::int64_t>::min() >> (64U - bits) : 0;
+        if (last && *last != (up ? top : bottom)) return true;
+    }
+    return false;
+}
+
+// A loop without an effect whose results nothing reads goes, once it is
+// certain to end. What is left of its code runs once and is dead.
+bool remove_idle_loops(ManagedFunction& function, const hir::Module& module, const CompilerOptions& options) {
+    bool changed = false;
+    for (;;) {
+        std::vector<bool> idle(function.blocks.size(), true);
+        for (const auto& label : function.labels) idle[label.block.value] = false;
+        for (const auto& block : function.blocks) {
+            const auto kind = block.terminator.kind;
+            idle[block.id.value] = idle[block.id.value] && block.probes.empty() &&
+                (kind == TerminatorKind::Branch || kind == TerminatorKind::ConditionalBranch) &&
+                std::ranges::all_of(block.values, [&](ValueId id) {
+                    const auto& value = function.values[id.value];
+                    return (!is_effectful_value(value) || (load_kind(value.kind) && !value.is_volatile_access) ||
+                            value.kind == ValueKind::LifetimeStart || value.kind == ValueKind::LifetimeEnd) &&
+                        value.kind != ValueKind::PatchValue && value.kind != ValueKind::Call &&
+                        !traps_in_place(value, function, module, options.floating_environment);
+                });
+        }
+        // Most functions have no loop of such blocks.
+        std::vector<unsigned> left(function.blocks.size());
+        std::vector<BlockId> pending;
+        for (const auto& block : function.blocks) {
+            if (!idle[block.id.value]) continue;
+            left[block.id.value] = static_cast<unsigned>(std::ranges::count_if(
+                block.predecessors, [&](BlockId from) { return idle[from.value]; }));
+            if (!left[block.id.value]) pending.push_back(block.id);
+        }
+        while (!pending.empty()) {
+            const auto from = pending.back();
+            pending.pop_back();
+            idle[from.value] = false;
+            for (const auto to : function.blocks[from.value].terminator.successors)
+                if (idle[to.value] && !--left[to.value]) pending.push_back(to);
+        }
+        if (std::ranges::find(idle, true) == idle.end()) break;
+        const DominatorTree dominators(function);
+        const LoopForest forest(function, dominators);
+        const UseLists uses(function);
+        const auto found = std::ranges::find_if(forest.loops(), [&](const NaturalLoop& loop) {
+            std::optional<std::pair<BlockId, bool>> exit;
+            for (const auto id : loop.blocks) {
+                const auto& block = function.blocks[id];
+                if (!idle[id] || !dominators.dominates(loop.header, block.id)) return false;
+                const auto& next = block.terminator.successors;
+                for (std::size_t side = 0; side < next.size(); ++side) {
+                    if (loop.blocks.contains(next[side].value)) continue;
+                    if (std::exchange(exit, std::pair{block.id, side != 0})) return false;
+                }
+                // A join reads its operands at the end of the blocks before it.
+                for (const auto value : block.values)
+                    for (const auto& use : uses.uses(value))
+                        if (!loop.blocks.contains((use.user ? *uses.definition_block(*use.user) : use.block).value))
+                            return false;
+            }
+            // What is inside goes first, or keeps this one too.
+            if (!exit || !loop.children.empty() ||
+                !std::ranges::all_of(loop.latches, [&](BlockId latch) { return dominators.dominates(exit->first, latch); }) ||
+                !counts_to_exit(function, module, options.wrapv, loop, uses,
+                                *function.blocks[exit->first.value].terminator.value, !exit->second)) return false;
+            discard_debug_values(function, [&](ValueId id) {
+                const auto at = uses.definition_block(id);
+                return at && loop.blocks.contains(at->value);
+            });
+            forget_loop_assignments(function, loop, exit->first);
+            keep_successor(function, function.blocks[exit->first.value], exit->second);
+            return true;
+        });
+        if (found == forest.loops().end()) break;
+        eliminate_unreachable_blocks(function);
+        changed = true;
+    }
+    if (changed) eliminate_dead_values(function, module, options.floating_environment);
+    return changed;
+}
+
+bool remove_idle_code(ManagedFunction& function, const hir::Module& module, const CompilerOptions& options) {
+    const bool loops = remove_idle_loops(function, module, options);
+    return fold_idle_branches(function, module, options.floating_environment) || loops;
+}
+
 ValueId append_effectful_value(ManagedFunction& function, BlockId block, ManagedValue value);
 
 // Keep the store after all earlier effects. Both continuations store their
@@ -44394,7 +44544,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::ForwardingBlockElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool idle = options.tree_dce && fold_idle_branches(function, hir_module, options.floating_environment);
+                const bool idle = options.tree_dce && remove_idle_code(function, hir_module, options);
                 const bool forwarded = eliminate_forwarding_blocks(function) || idle;
                 return merge_block_chains(function, ChainMerge::KeepLatches) || forwarded
                     ? PassResult::changed_cfg()
@@ -45200,7 +45350,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         pipeline.add(
             PassId::ForwardingBlockElimination,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {
-                const bool idle = options.tree_dce && fold_idle_branches(function, hir_module, options.floating_environment);
+                const bool idle = options.tree_dce && remove_idle_code(function, hir_module, options);
                 return eliminate_forwarding_blocks(function) || idle
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
@@ -45311,7 +45461,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&, native](ManagedFunction& function, FunctionAnalysisManager&) {
                 // The serializers name a block after its one label.
                 const bool merged = native && merge_label_entries(function);
-                const bool idle = options.tree_dce && fold_idle_branches(function, hir_module, options.floating_environment);
+                const bool idle = options.tree_dce && remove_idle_code(function, hir_module, options);
                 const bool forwarded = eliminate_forwarding_blocks(function) || merged || idle;
                 return merge_block_chains(function, ChainMerge::Tests) || forwarded
                     ? PassResult::changed_cfg()

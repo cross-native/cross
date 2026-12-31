@@ -317,6 +317,23 @@ enum class BinaryOperation : std::uint8_t {
     default: return operation;
     }
 }
+// The comparison that holds where this one does not, for ordered operands.
+[[nodiscard]] constexpr BinaryOperation negated_comparison(BinaryOperation operation) {
+    using B = BinaryOperation;
+    switch (operation) {
+    case B::Equal: return B::NotEqual;
+    case B::NotEqual: return B::Equal;
+    case B::SignedLess: return B::SignedGreaterEqual;
+    case B::SignedLessEqual: return B::SignedGreater;
+    case B::SignedGreater: return B::SignedLessEqual;
+    case B::SignedGreaterEqual: return B::SignedLess;
+    case B::UnsignedLess: return B::UnsignedGreaterEqual;
+    case B::UnsignedLessEqual: return B::UnsignedGreater;
+    case B::UnsignedGreater: return B::UnsignedLessEqual;
+    case B::UnsignedGreaterEqual: return B::UnsignedLess;
+    default: return operation;
+    }
+}
 enum class CastOperation : std::uint8_t {
     SignExtend, ZeroExtend, Truncate, Reinterpret, FloatExtend, FloatTruncate,
     SignedIntegerToFloat, UnsignedIntegerToFloat,

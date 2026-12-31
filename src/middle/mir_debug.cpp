@@ -491,6 +491,30 @@ void join_debug_tests(ManagedFunction& function, BlockId owner, BlockId inner, B
     if (only) bindings.insert(bindings.begin(), std::make_move_iterator(entering.begin()), std::make_move_iterator(entering.end()));
 }
 
+void forget_loop_assignments(ManagedFunction& function, const NaturalLoop& loop, BlockId exit) {
+    std::vector<bool> assigned(function.debug_variables.size());
+    // What a variable is at the header, which runs at least once.
+    std::unordered_map<std::uint32_t, const DebugBinding*> entering;
+    for (const auto& binding : function.debug_bindings)
+        if (binding.block == loop.header) entering.try_emplace(binding.variable.value, &binding);
+    for (const auto& binding : function.debug_bindings) {
+        if (!loop.blocks.contains(binding.block.value)) continue;
+        // It stays where every assignment repeats a value from outside.
+        const auto first = entering.find(binding.variable.value);
+        if (first == entering.end() || (!binding.value && !binding.constant) ||
+            binding.value != first->second->value || binding.constant != first->second->constant)
+            assigned[binding.variable.value] = true;
+    }
+    DebugBinding unknown{{}, {}, exit, {}, {}};
+    const auto& values = function.blocks[exit.value].values;
+    for (auto at = values.rbegin(); at != values.rend() && unknown.after.size() < anchor_count; ++at)
+        if (function.values[at->value].kind != ValueKind::Phi) unknown.after.push_back(*at);
+    for (std::uint32_t id = 0; id < assigned.size(); ++id) {
+        unknown.variable = DebugVariableId{id};
+        if (assigned[id]) function.debug_bindings.push_back(unknown);
+    }
+}
+
 void delay_debug_assignment(ManagedFunction& function, const ManagedBlock& block, std::size_t end,
                             ValueId old, ValueId sum) {
     if (function.debug_bindings.empty()) return;
