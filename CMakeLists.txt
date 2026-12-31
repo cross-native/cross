@@ -10776,6 +10776,13 @@ if(BUILD_TESTING)
             LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.optimization;feature.codegen"
             SKIP_REGULAR_EXPRESSION "skipping:" PROCESSORS 4)
     endforeach()
+    add_test(NAME cross_powerpc_loop_constants
+        COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/programs.py"
+                $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> x O2
+                "${CMAKE_CURRENT_BINARY_DIR}/powerpc/loop-constants" target/powerpc/loop_constants.x)
+    set_tests_properties(cross_powerpc_loop_constants PROPERTIES
+        LABELS "arch.powerpc;check.runtime;endian.big;backend.native;feature.optimization;feature.codegen;opt.O2"
+        SKIP_REGULAR_EXPRESSION "skipping:")
     add_test(NAME cross_powerpc_carried_counts
         COMMAND "${Python3_EXECUTABLE}" -B "${powerpc_tests}/codegen/programs.py"
                 $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> x O2,-fno-tree-copy-prop

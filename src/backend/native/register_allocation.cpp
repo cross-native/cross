@@ -3690,7 +3690,9 @@ protected:
         auto found = waiting_.find(reg.id);
         return found != waiting_.end() && i.uses.size() == 1 && i.uses.front() == found->second;
     }
-    bool color_reload(const AllocationProblem&, unsigned, const DenseSet&, const DenseSet* occupied = nullptr);
+    // STEPS form the value in several instructions that write one register.
+    bool color_reload(const AllocationProblem&, unsigned, const DenseSet&, const DenseSet* occupied = nullptr,
+                      std::span<const Instruction> steps = {});
     bool lend_registers(bool spare);
     // Loans that found no register, by value and loop header. Constants
     // count down from the last number.
@@ -3875,7 +3877,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
 // A longer reload range must fit alongside every existing assignment.
 // Avoid opening a new preserved register for the sake of one load.
 bool RangeSplits::color_reload(const AllocationProblem& problem, unsigned id, const DenseSet& opened,
-                               const DenseSet* occupied) {
+                               const DenseSet* occupied, std::span<const Instruction> steps) {
     const auto model = models_.contains(id) ? models_.at(id) : id;
     const auto& range = problem.values[model];
     if (!range.calls.empty() && !policy_.split_reload_regions) return false;
@@ -3890,7 +3892,12 @@ bool RangeSplits::color_reload(const AllocationProblem& problem, unsigned id, co
     for (const auto color : range.candidates) {
         if (color.count != 1 || !file_.available(color) || file_.intersects(busy, color) ||
             problem.needs_call_split(model, color, function_.virtual_registers[id].bits) ||
-            (own_.preserved_bits[color.first] && !opened.contains(color.first))) continue;
+            (own_.preserved_bits[color.first] && !opened.contains(color.first)) ||
+            std::ranges::any_of(steps, [&](const Instruction& step) {
+                const auto& value = problem.values[step.defs[0].id];
+                return std::ranges::find(value.candidates, color.first, &RegisterCandidate::first) == value.candidates.end() ||
+                    file_.intersects(value.forbidden, color);
+            })) continue;
         colors[id] = machine::PhysicalRegisterId{color.first};
         return true;
     }
@@ -4851,7 +4858,8 @@ bool RangeSplits::lend_registers(bool spare) {
                 for (const auto& [unit, ids] : holders[loan.loop]) if (std::ranges::all_of(ids, own)) busy.erase(unit);
                 busy.unite(fixed[loan.loop]);
             }
-            const bool found = color_reload(direct_ ? *direct_ : *problem, id, opened, direct_ ? &busy : nullptr);
+            const bool found = color_reload(direct_ ? *direct_ : *problem, id, opened, direct_ ? &busy : nullptr,
+                                            direct_ ? std::span<const Instruction>{} : loan.recipe);
             loan.color = colors[id];
             if (direct_) assigned[id] = color;
             if (!found) {
