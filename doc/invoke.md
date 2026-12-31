@@ -1129,8 +1129,9 @@ declarations. Local names and typedefs become visible at their declaration.
   An inline argument can stay visible throughout its scope even when its
   computation disappears. Within inlined code, a value that only the
   caller of the whole function has is reported as optimized out.
-- A scalar parameter passed on the stack stays visible in the caller's
-  argument area, unless a sibling call or another value reuses the area.
+- A parameter passed on the stack stays visible in the caller's argument
+  area, unless a sibling call or another value reuses the area. A record that
+  arrives as an address is visible while a register or slot holds that address.
 - At a call, a variable keeps its location only if the call preserves it.
 
 ### Unwinding

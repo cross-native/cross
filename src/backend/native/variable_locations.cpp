@@ -323,7 +323,9 @@ void DebugBindingSelection::finish(
         const auto bytes = hir::natural_size(module, value.type, target);
         // A value narrowed or widened since it was bound is not the
         // variable's.
-        if (!bytes || bytes != hir::natural_size(module, source_.debug_variables[variable].type, target))
+        const auto& declared = source_.debug_variables[variable];
+        if (!bytes || (bytes != hir::natural_size(module, declared.type, target) &&
+                       !mir::read_through_pointer(source_, declared, module)))
             return std::nullopt;
         machine::DebugValue result;
         result.variable = variable;

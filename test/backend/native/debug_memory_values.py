@@ -84,6 +84,9 @@ for level in ("-O1", "-O2", "-Os"):
     # Where the ends of the arms are shared, neither has a stop.
     assert bool(o.stops("// First end")) == bool(o.stops("// Second end")), level
 
+    # A record argument needs no copy to be seen.
+    assert memory.search(o.at("given", min(o.stops("// Inspect given")))), level
+
     # A shared call tells only what is passed on both paths.
     calls = o.passed("consume")
     constants = sorted(v for call in calls for v in call.values() if "constu" in v)
@@ -106,6 +109,11 @@ for level in ("-O1", "-O2", "-Os"):
         # A narrow argument is in the low bytes of the word that its caller stored.
         pc, _ = o.code("narrow", r"addiu\s+\$sp, \$sp, -")[0]
         assert int(re.search(r"DW_OP_fbreg \+(\d+)", o.at("last", pc))[1]) % 4 == 2, level
+
+if abi := {"aarch64": "aapcs64", "powerpc": "sysv_ppc"}.get(arch):
+    # Nor one that arrives as a pointer.
+    o = Object("-O2", "-mabi=" + abi)
+    assert o.at("given", min(o.stops("// Inspect given"))).startswith("DW_OP_breg")
 
 if arch == "powerpc":
     # A constant is whole after the second of its instructions.

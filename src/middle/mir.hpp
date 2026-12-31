@@ -655,6 +655,11 @@ struct ManagedFunction {
     return variable.slot && function.slots[variable.slot->value].result;
 }
 
+// Whether `variable` is a record argument that the function reads through
+// the pointer that arrived. The variable is bound to that pointer.
+[[nodiscard]] bool read_through_pointer(const ManagedFunction& function, const DebugVariable& variable,
+                                        const hir::Module& module);
+
 struct ObjectOffset {
     hir::ObjectId object;
     std::int64_t bytes;

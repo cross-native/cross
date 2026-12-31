@@ -95,6 +95,14 @@ std::optional<DebugArgument> inline_debug_argument(const ManagedFunction& caller
     return {};
 }
 
+bool read_through_pointer(const ManagedFunction& function, const DebugVariable& variable, const hir::Module& module) {
+    if (variable.slot || !variable.parameter || variable.inline_site || variable.output_channel ||
+        *variable.parameter >= function.parameters.size() ||
+        module.type(variable.type).kind != hir::Type::Kind::Record) return false;
+    const auto& arriving = function.values[function.parameters[*variable.parameter].value];
+    return arriving.parameter_address && !arriving.parameter_stack_address;
+}
+
 std::vector<bool> accessed_slots(const ManagedFunction& function) {
     std::vector<bool> result(function.slots.size());
     for (const auto& value : function.values)

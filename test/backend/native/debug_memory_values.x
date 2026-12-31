@@ -109,6 +109,15 @@ global u32 passes(u32 a, u32 b) {
     return consume(b, 7, b) * 3 + 1;
 }
 
+// The record is read and changed where it arrives.
+struct Block { u32 w[64]; };
+[[noinline]] global u32 in_place(u32 a, struct Block given, u32 i) {
+    observed = a + 2;
+    given.w[1] += a;
+    observed = i; // Inspect given
+    return given.w[i & 63] * 3 + given.w[1];
+}
+
 // Without hardware floating point the constant takes two instructions.
 global volatile f32 kept;
 [[noinline]] static u32 look_real(const f32* p) { return (u32)(i32)*p * 3 + observed; }

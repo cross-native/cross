@@ -894,12 +894,13 @@ void DebugInfo::parameter_layouts(
                     return piece.location.kind == LocationKind::Stack; })) {
                 auto& stacked = stack_interfaces_[id.value];
                 stacked.resize(entity.parameters.size());
-                if (index < stacked.size() && !arg.indirect && entity.parameters[index].mode == ParameterMode::In &&
-                    module_.type(entity.parameters[index].type).kind != hir::Type::Kind::Record)
+                if (index < stacked.size() && !arg.indirect && entity.parameters[index].mode == ParameterMode::In)
                     for (const auto& piece : arg.pieces) {
                         if (piece.location.kind != LocationKind::Stack || piece.value_bit_offset % 8 || piece.value_bits % 8)
                             continue;
+                        // A record has the layout of memory in its carriers.
                         const auto above = big && piece.carrier_bits > piece.value_bits &&
+                                module_.type(entity.parameters[index].type).kind != hir::Type::Kind::Record &&
                                 (whole_carriers || piece.promotion != AbiExtensionKind::None)
                             ? (piece.carrier_bits - piece.value_bits) / 8 : 0U;
                         stacked[index].push_back({piece.value_bit_offset / 8, piece.value_bits / 8,
@@ -1715,9 +1716,10 @@ std::string DebugInfo::finish(std::string assembly) {
         const auto& body = *managed_.find(function.source);
         const auto& declared = body.debug_variables[variable];
         const auto size = hir::natural_size(module_, declared.type, subtarget_.target()).value_or(0);
-        // Without a home, a record built in the caller's storage is bound
-        // to its address.
-        const bool in_result = mir::built_in_result(body, declared) && !function.homes.contains(declared.slot->value);
+        // A record in the caller's storage is bound to its address: the
+        // result, without a home, or an argument read through its pointer.
+        const bool addressed = mir::read_through_pointer(body, declared, module_) ||
+            (mir::built_in_result(body, declared) && !function.homes.contains(declared.slot->value));
         std::optional<DebugLocation> usable;
         if (inlined && fallback) {
             usable = without_entries(*fallback);
@@ -1725,7 +1727,7 @@ std::string DebugInfo::finish(std::string assembly) {
         }
         const auto place = [&](const Range& range, const DebugLocation& held) {
             const auto location = inlined ? without_entries(held) : held;
-            auto bytes = in_result ? pointee_bytes(function, location)
+            auto bytes = addressed ? pointee_bytes(function, location)
                                    : location_bytes(location_bytes, function,
                                                     fallback ? completed(location, *fallback) : location, size);
             if (bytes.empty()) return;
@@ -1786,6 +1788,11 @@ std::string DebugInfo::finish(std::string assembly) {
     };
     // An unmodified by-value parameter can always use its incoming
     // pieces, including where no selected instruction reads it.
+    const auto in_place = [&](const Function& function, std::size_t index) {
+        const auto* body = managed_.find(function.source);
+        return body && index < body->parameters.size() &&
+            body->values[body->parameters[index].value].parameter_stack_address;
+    };
     const auto parameter_entry = [&](const Function& function, unsigned index) -> std::optional<DebugLocation> {
         const auto it = interfaces_.find(function.source.value);
         if (it == interfaces_.end() || index >= it->second.size()) return {};
@@ -1793,13 +1800,19 @@ std::string DebugInfo::finish(std::string assembly) {
             std::uint64_t offset, bytes;
             DebugLocation place;
         };
+        std::vector<StackPiece> stacked;
+        if (const auto found = stack_interfaces_.find(function.source.value);
+            found != stack_interfaces_.end() && function.frame && !function.refills_arguments)
+            stacked = found->second[index];
+        // A record that is read where it arrived is there in one piece.
+        if (in_place(function, index))
+            return stacked.empty() ? std::nullopt : std::optional(DebugLocation{DebugLocation::Kind::Argument, 0,
+                stacked.front().place - static_cast<std::int64_t>(stacked.front().offset)});
         std::vector<Part> pieces;
         for (const auto& part : it->second[index])
             pieces.push_back({part.offset, part.bytes, {DebugLocation::Kind::EntryRegister, part.reg}});
-        if (const auto stacked = stack_interfaces_.find(function.source.value);
-            stacked != stack_interfaces_.end() && function.frame && !function.refills_arguments)
-            for (const auto& part : stacked->second[index])
-                pieces.push_back({part.offset, part.bytes, {DebugLocation::Kind::Argument, 0, part.place}});
+        for (const auto& part : stacked)
+            pieces.push_back({part.offset, part.bytes, {DebugLocation::Kind::Argument, 0, part.place}});
         std::ranges::stable_sort(pieces, {}, &Part::offset);
         const auto& parameter = module_.function(function.source).parameters[index];
         const auto size = parameter.mode == ParameterMode::In
@@ -2221,10 +2234,11 @@ std::string DebugInfo::finish(std::string assembly) {
                         const auto* value = binding.value ? &body->values[binding.value->value] : nullptr;
                         return !value || value->kind != mir::ValueKind::Parameter || value->parameter_index != index;
                     });
-                    const auto fallback = captured || (!var->slot && !assigned)
+                    const bool there = in_place(function, index);
+                    const auto fallback = captured || there || (!var->slot && !assigned)
                         ? parameter_entry(function, static_cast<unsigned>(index)) : std::nullopt;
                     auto ranges = code_ranges(function);
-                    const bool physical_entry = fallback && !function.entry_end.label.empty();
+                    const bool physical_entry = fallback && !there && !function.entry_end.label.empty();
                     if (physical_entry) ranges.front().begin = function.entry_end;
                     (void)add_placements(item, function, *variable, &ranges, fallback ? &*fallback : nullptr,
                                          physical_entry);

@@ -5868,6 +5868,14 @@ bool lower_record_parameters(ManagedFunction& function, hir::Module& module,
             capture.type = module.pointer_to(slot.type);
             capture.parameter_address = true;
             capture.parameter_stack_address = stack;
+            const auto variable = std::ranges::find(function.debug_variables, slot.id, &DebugVariable::slot);
+            if (!stack && variable != function.debug_variables.end()) {
+                // The variable is where the caller's pointer leads.
+                variable->slot.reset();
+                function.debug_bindings.push_back(
+                    {DebugVariableId{static_cast<std::uint32_t>(variable - function.debug_variables.begin())},
+                     parameter, function.entry, {}, {}});
+            }
             for (const auto id : slot_values) {
                 if (removed.contains(id.value)) continue;
                 auto& value = function.values[id.value];
