@@ -55,12 +55,13 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake")
 set(CC_FLAGS -O0 -ffold-memory-operands)
 include("${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake")
 
-# The copy and shift of x6 become a doubling LEA after scheduling.
+# The copy and shift of x6 become a doubling LEA after scheduling, or the
+# scale of the sum with x0.
 function(find_scale)
-    string(REGEX MATCHALL "\tleal\t[(]%[a-z0-9]+,%[a-z0-9]+[)]" sums "${body}")
+    string(REGEX MATCHALL "\tleal\t[(]%[a-z0-9]+,%[a-z0-9]+(,2)?[)]" sums "${body}")
     foreach(sum IN LISTS sums)
-        string(REGEX MATCH "[(](%[a-z0-9]+),(%[a-z0-9]+)[)]" operands "${sum}")
-        if(CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2)
+        string(REGEX MATCH "[(](%[a-z0-9]+),(%[a-z0-9]+)(,2)?[)]" operands "${sum}")
+        if(CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2 OR CMAKE_MATCH_3)
             string(FIND "${body}" "${sum}" position)
             set(scale "${position}" PARENT_SCOPE)
             return()
