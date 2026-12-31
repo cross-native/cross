@@ -31072,6 +31072,275 @@ bool rebase_fixed_columns(ManagedFunction& function, const hir::Module& module, 
     return changed;
 }
 
+// One scaled counter. Unrolling can expose several consecutive uses of
+// (origin +/- i) * factor + bias in the same block. Each is the
+// next value of the same recurrence, not a separate loop-carried value.
+struct CounterProduct {
+    ValueId counter;
+    ValueId factor;
+    std::uint64_t stride{};
+    std::optional<ValueId> origin;
+    std::optional<ValueId> bias;
+    bool reverse{};
+    bool shift{};
+    CastOperation view{CastOperation::Reinterpret};
+    BlockId block;
+    std::vector<ValueId> lanes;
+};
+
+struct IndexInduction {
+    ValueId initial;
+    ValueId update;
+    BlockId latch;
+    std::int64_t step;
+};
+
+// Unrolling can share i + lane between the product and another index
+// base + (i + lane). Once the product is carried, share base + i instead.
+// Only reassociate unsigned sums, and only reuse an earlier definition.
+void share_counter_base(ManagedFunction& function, const CounterProduct& product,
+                        hir::TypeId type) {
+    std::optional<std::pair<ValueId, ValueId>> anchor;
+    const auto other = [](const ManagedValue& add, ValueId id) -> std::optional<ValueId> {
+        if (add.operands[0] == id) return add.operands[1];
+        if (add.operands[1] == id) return add.operands[0];
+        return {};
+    };
+    const auto sum = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::Binary && value.binary == BinaryOperation::Add && value.type == type;
+    };
+    for (const auto id : function.blocks[product.block.value].values) {
+        auto& add = function.values[id.value];
+        if (!sum(add)) continue;
+        if (!anchor) {
+            if (const auto base = other(add, product.counter)) anchor = {*base, id};
+            continue;
+        }
+        const auto term = other(add, anchor->first);
+        if (!term) continue;
+        const auto& input = function.values[term->value];
+        if (!sum(input)) continue;
+        if (const auto lane = other(input, product.counter);
+            lane && function.values[lane->value].kind == ValueKind::ConstantInteger)
+            add.operands = {anchor->second, *lane};
+    }
+}
+
+// Compute both the starting value and the increment in the unsigned
+// representation. Even in a signed loop the increment or the value one
+// past the last use need not be representable in the source type.
+ValueId carry_counter_product(ManagedFunction& function, const hir::Module& module,
+                           const CanonicalLoop& loop, const IndexInduction& index,
+                           const CounterProduct& product, hir::TypeId type,
+                           std::optional<ValueId> previous, std::optional<ValueId> end,
+                           const BytePointers& byte_pointers,
+                           const std::vector<std::optional<BlockId>>& definitions) {
+    using B = BinaryOperation;
+    const auto location = function.values[product.lanes.front().value].location;
+    const auto bits = type_bits(module, type);
+    auto& before = function.blocks[loop.preheader.value].values;
+    auto& header = function.blocks[loop.header.value].values;
+    auto& body = function.blocks[product.block.value].values;
+    const auto append = [&](ManagedValue value) {
+        value.location = location;
+        value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
+        const auto id = value.id;
+        function.values.push_back(std::move(value));
+        return id;
+    };
+    const auto setup = [&](ManagedValue value) {
+        const auto id = append(std::move(value));
+        before.push_back(id);
+        return id;
+    };
+    const auto constant = [&](std::uint64_t n) {
+        ManagedValue value;
+        value.type = type;
+        make_integer_constant(value, mask_to(UInt128{n}, bits));
+        return setup(std::move(value));
+    };
+    const auto convert = [&](ValueId id, CastOperation view = CastOperation::Reinterpret) {
+        const auto& value = function.values[id.value];
+        // A constant may have been defined inside the loop.
+        if (value.type == type && value.kind != ValueKind::ConstantInteger) return id;
+        return setup(make_cast(function, module, type, view, id));
+    };
+    const auto binary = [&](B op, ValueId left, ValueId right) {
+        ManagedValue value;
+        value.type = type;
+        value.kind = ValueKind::Binary;
+        value.binary = op;
+        value.operands = {left, right};
+        return value;
+    };
+    const auto combine = [&](B op, ValueId left, ValueId right) {
+        const auto& a = function.values[left.value];
+        if (op == B::Add && constant_integer(a, UInt128{})) return right;
+        if (op == B::Multiply && constant_integer(a, UInt128{1})) return right;
+        if ((op == B::Multiply || op == B::ShiftLeft) && constant_integer(a, UInt128{})) return left;
+        return setup(binary(op, left, right));
+    };
+    const auto factor = product.stride ? constant(product.stride) : convert(product.factor);
+    const auto apply = [&](ValueId value) {
+        return combine(product.shift ? B::ShiftLeft : B::Multiply, value, factor);
+    };
+    auto start = previous ? *previous : convert(index.initial, product.view);
+    if (product.origin || product.reverse) {
+        const auto origin = product.origin ? convert(*product.origin) : constant(0);
+        start = combine(product.reverse ? B::Subtract : B::Add, origin, start);
+    }
+    if (!previous) {
+        start = apply(start);
+        if (product.bias) start = combine(B::Add, start, convert(*product.bias));
+    }
+    const auto step = product.stride ? index.step : index.step / static_cast<std::int64_t>(product.lanes.size());
+    const auto delta = apply(constant(static_cast<std::uint64_t>(std::abs(step))));
+    const auto advance = (step < 0) != product.reverse ? B::Subtract : B::Add;
+    ManagedValue phi;
+    phi.type = type;
+    phi.kind = ValueKind::Phi;
+    const auto offset = append(std::move(phi));
+    header.insert(header.begin(), offset);
+    auto current = offset;
+    for (const auto id : product.lanes) {
+        if (product.stride) {
+            const auto base = function.values[id.value].operands.front();
+            const auto& ptr = module.type(function.values[base.value].type);
+            const auto byte = byte_pointers.at(ptr.address_space);
+            const auto bytes = append(make_cast(function, module, byte, CastOperation::Reinterpret, base));
+            ManagedValue shifted;
+            shifted.kind = ValueKind::IndexedAddress;
+            shifted.type = byte;
+            shifted.operands = {bytes, offset};
+            const auto position = append(std::move(shifted));
+            auto& values = function.blocks[definitions[id.value]->value].values;
+            values.insert(std::ranges::find(values, id), {bytes, position});
+            current = position;
+        } else if (id != product.lanes.front()) {
+            current = append(binary(advance, current, delta));
+            body.insert(std::ranges::find(body, id), current);
+        }
+        auto& value = function.values[id.value];
+        value.kind = ValueKind::Cast;
+        value.cast = CastOperation::Reinterpret;
+        value.operands = {current};
+    }
+    if (end) {
+        auto limit = apply(convert(*end, product.view));
+        if (product.bias) limit = combine(B::Add, limit, convert(*product.bias));
+        const auto condition = *function.blocks[loop.header.value].terminator.value;
+        auto& test = function.values[condition.value];
+        test.binary = B::NotEqual;
+        test.operands = {offset, limit};
+    }
+    const auto next = append(binary(advance, product.stride ? offset : current, delta));
+    function.blocks[index.latch.value].values.push_back(next);
+    function.values[offset.value].incoming = {{loop.preheader, start}, {index.latch, next}};
+    return offset;
+}
+
+// Start at the multiply, then absorb a private invariant bias.
+// A second user still needs the original product, so stop at that point.
+std::optional<CounterProduct> match_counter_product(
+    const ManagedFunction& function, const hir::Module& module, const CanonicalLoop& loop,
+    const DominatorTree& dom, const std::vector<std::optional<BlockId>>& definitions,
+    BlockId block, ValueId id, std::optional<UseLists>& uses, const BytePointers& byte_pointers,
+    const TargetInfo& target, const CompilerOptions& options, bool indexed_calls) {
+    using B = BinaryOperation;
+    const auto& product = function.values[id.value];
+    if (product.kind == ValueKind::IndexedAddress) {
+        // A call can change rows in p->rows[i]. Keep the load exactly
+        // where it was and carry only the byte offset. Fixed bases are
+        // considered separately for pointer recurrences below.
+        if (!options.combine_addresses || product.operands.size() != 2) return {};
+        const auto base = product.operands.front();
+        const auto& ptr = module.type(function.values[base.value].type);
+        if (!ptr.pointee || !byte_pointers.contains(ptr.address_space)) return {};
+        const auto stride = storage_size(module, *ptr.pointee, target);
+        if (!stride || stride > 32767) return {};
+        const auto indexed = target.cost_model.indexed_displacement;
+        if (indexed && indexed(stride, 0)) return {};
+        CounterProduct plan;
+        plan.block = block;
+        plan.stride = stride;
+        plan.counter = product.operands.back();
+        const auto& view = function.values[plan.counter.value];
+        if (view.kind == ValueKind::Cast &&
+            (view.cast == CastOperation::SignExtend || view.cast == CastOperation::ZeroExtend ||
+             view.cast == CastOperation::Reinterpret)) {
+            plan.view = view.cast;
+            plan.counter = view.operands.front();
+        }
+        const auto& counter = function.values[plan.counter.value];
+        if (counter.kind != ValueKind::Phi || definitions[plan.counter.value] != loop.header ||
+            type_bits(module, view.type) != module.address_bits) return {};
+        if (!indexed_calls || plan.view != CastOperation::SignExtend) {
+            if (std::has_single_bit(stride) || function.values[base.value].kind != ValueKind::PointerLoad ||
+                !definitions[base.value] || !loop.blocks.contains(definitions[base.value]->value)) return {};
+        }
+        plan.lanes.push_back(id);
+        return plan;
+    }
+    const auto type = product.type;
+    const auto bits = type_bits(module, type);
+    if ((bits != 32 && bits != 64) || !integer_type(module, type) || is_effectful_value(product))
+        return std::nullopt;
+    const auto fixed = [&](ValueId x) {
+        return function.values[x.value].kind == ValueKind::ConstantInteger ||
+               (definitions[x.value] && dom.dominates(*definitions[x.value], loop.preheader));
+    };
+    auto variable = product.operands[0];
+    CounterProduct plan;
+    plan.block = block;
+    plan.factor = product.operands[1];
+    plan.shift = product.binary == B::ShiftLeft;
+    if (!plan.shift && fixed(variable)) std::swap(variable, plan.factor);
+    if (!fixed(plan.factor) || fixed(variable)) return std::nullopt;
+    if (plan.shift) {
+        const auto amount = folded_integer_constant(function, module, plan.factor);
+        if (!amount || amount->high || !amount->low || amount->low >= bits) return std::nullopt;
+    }
+    const auto& input = function.values[variable.value];
+    if (input.kind == ValueKind::Unary && input.unary == UnaryOperation::Negate) {
+        plan.reverse = true;
+        variable = input.operands[0];
+    } else if (input.kind == ValueKind::Binary &&
+               (input.binary == B::Add || input.binary == B::Subtract)) {
+        plan.reverse = input.binary == B::Subtract;
+        auto origin = input.operands[0];
+        variable = input.operands[1];
+        if (!plan.reverse && !fixed(origin)) std::swap(origin, variable);
+        if (!fixed(origin)) return std::nullopt;
+        plan.origin = origin;
+    }
+    const auto& view = function.values[variable.value];
+    if (view.kind == ValueKind::Cast &&
+        (view.cast == CastOperation::Reinterpret || view.cast == CastOperation::SignExtend ||
+         view.cast == CastOperation::ZeroExtend)) {
+        plan.view = view.cast;
+        variable = view.operands[0];
+    }
+    if (definitions[variable.value] != loop.header || function.values[variable.value].kind != ValueKind::Phi)
+        return std::nullopt;
+    plan.counter = variable;
+    if (!uses) uses.emplace(function);
+    const auto absorb_bias = [&]() -> std::optional<ValueId> {
+        const auto reads = uses->uses(id);
+        if (reads.size() != 1 || !reads.front().user || reads.front().block != block) return {};
+        const auto user = *reads.front().user;
+        const auto& value = function.values[user.value];
+        if (value.kind != ValueKind::Binary || value.binary != B::Add || value.type != type ||
+            is_effectful_value(value)) return {};
+        const auto other = value.operands[value.operands[0] == id ? 1 : 0];
+        if (!fixed(other)) return {};
+        id = user;
+        return other;
+    };
+    plan.bias = absorb_bias();
+    plan.lanes.push_back(id);
+    return plan;
+}
+
 bool reduce_affine_address_inductions(
     ManagedFunction& function, const hir::Module& hir_module,
     const Subtarget& subtarget, const CompilerOptions& options,
@@ -31689,12 +31958,6 @@ bool reduce_affine_address_inductions(
                     added <= before + growth * (before_pass - chosen));
         };
 
-    struct IndexInduction {
-        ValueId initial;
-        ValueId update;
-        BlockId latch;
-        std::int64_t step;
-    };
     const auto index_induction = [&](const CanonicalLoop& loop, ValueId id)
         -> std::optional<IndexInduction> {
         const auto& phi = function.values[id.value];
@@ -31910,92 +32173,236 @@ bool reduce_affine_address_inductions(
             }
         }
     }
-    // An unknown call can change the base. Carry just the byte offset
-    // when both widening and scaling would otherwise recur. In particular
-    // the address still uses the load on this iteration, even after a call.
-    const auto indexed = target.cost_model.indexed_displacement;
-    if (indexed && options.optimize_for == OptimizationGoal::Speed &&
-        options.combine_addresses && options.tree_slsr && !options.wrapv) {
-        const auto word = *hir_module.builtin(BuiltinType::Uptr);
-        for (const auto& loop : forest.canonical_loops()) {
-            if (loop_call_abis(function, hir_module, target, loop.blocks).empty()) continue;
-            std::map<std::pair<std::uint32_t, std::uint64_t>, ValueId> offsets;
+    // The vectorizer needs the original strides. After unrolling, match
+    // whole runs of lanes, before choosing addresses and exit tests.
+    if (options.tree_slsr && options.optimize_for == OptimizationGoal::Speed) {
+        std::optional<UseLists> users;
+        std::optional<RegisterBudget> budget;
+        std::optional<BlockLiveness> live;
+        struct ExitProduct {
+            BlockId successor;
+            ValueId limit;
+            ValueId factor;
+            std::optional<ValueId> bias;
+            ValueId product;
+        };
+        std::vector<ExitProduct> exits;
+        for (const auto& loop : loops) {
+            const auto indexed = target.cost_model.indexed_displacement;
+            const bool indexed_calls = indexed && indexed(1, 0) && !options.wrapv && options.combine_addresses &&
+                !loop_call_abis(function, hir_module, target, loop.blocks).empty();
+            std::vector<CounterProduct> products;
             for (const auto block : loop.blocks) {
-                auto& values = function.blocks[block].values;
-                for (std::size_t i = 0; i < values.size(); ++i) {
-                    const auto id = values[i];
-                    const auto& address = function.values[id.value];
-                    if (address.kind != ValueKind::IndexedAddress || address.operands.size() != 2)
+                for (const auto id : function.blocks[block].values) {
+                    const auto& value = function.values[id.value];
+                    if (value.kind != ValueKind::IndexedAddress &&
+                        (value.kind != ValueKind::Binary ||
+                         (value.binary != BinaryOperation::Multiply && value.binary != BinaryOperation::ShiftLeft)))
                         continue;
-                    const auto base = address.operands.front();
-                    const auto& extension = function.values[address.operands.back().value];
-                    if (extension.kind != ValueKind::Cast || extension.cast != CastOperation::SignExtend ||
-                        extension.operands.size() != 1) continue;
-                    const auto index = extension.operands.front();
-                    const auto& counter = function.values[index.value];
-                    if (!signed_type(hir_module, counter.type) ||
-                        definition_blocks[index.value] != loop.header) continue;
-                    const auto induction = index_induction(loop, index);
-                    if (!induction || induction->step != 1 || integer_constant(induction->initial) != 0 ||
-                        function.values[induction->update.value].kind != ValueKind::Binary ||
-                        function.values[induction->update.value].type != counter.type ||
-                        !dominators.dominates({block}, induction->latch)) continue;
-                    const auto& ptr = hir_module.type(function.values[base.value].type);
-                    if (!ptr.pointee || !byte_pointers.contains(ptr.address_space)) continue;
-                    const auto stride = storage_size(hir_module, *ptr.pointee, target);
-                    if (!stride || indexed(stride, 0) || !indexed(1, 0) || stride > 32767) continue;
-                    const auto byte = byte_pointers.at(ptr.address_space);
-                    const auto location = address.location;
-                    const auto emit = [&](ManagedValue value) {
-                        value.location = location;
-                        return append(std::move(value));
-                    };
-                    auto [it, fresh] = offsets.try_emplace({index.value, stride});
-                    if (fresh) {
-                        ManagedValue constant;
-                        constant.type = word;
-                        constant.kind = ValueKind::ConstantInteger;
-                        auto& before = function.blocks[loop.preheader.value].values;
-                        const auto zero = emit(constant);
-                        before.push_back(zero);
-                        constant.integer = stride;
-                        const auto delta = emit(constant);
-                        before.push_back(delta);
-                        ManagedValue phi;
-                        phi.type = word;
-                        phi.kind = ValueKind::Phi;
-                        const auto offset = emit(std::move(phi));
-                        ManagedValue step;
-                        step.type = word;
-                        step.kind = ValueKind::Binary;
-                        step.binary = BinaryOperation::Add;
-                        step.operands = {offset, delta};
-                        const auto next = emit(std::move(step));
-                        function.blocks[induction->latch.value].values.push_back(next);
-                        function.values[offset.value].incoming = {
-                            {loop.preheader, zero}, {induction->latch, next}};
-                        auto& header = function.blocks[loop.header.value].values;
-                        header.insert(header.begin(), offset);
-                        if (block == loop.header.value) ++i;
-                        it->second = offset;
-                    }
-                    const auto bytes = emit(make_cast(function, hir_module, byte,
-                                                      CastOperation::Reinterpret, base));
-                    ManagedValue shifted;
-                    shifted.kind = ValueKind::IndexedAddress;
-                    shifted.type = byte;
-                    shifted.operands = {bytes, it->second};
-                    const auto position = emit(std::move(shifted));
-                    auto& result = function.values[id.value];
-                    result.kind = ValueKind::Cast;
-                    result.cast = CastOperation::Reinterpret;
-                    result.operands = {position};
-                    values.insert(values.begin() + static_cast<std::ptrdiff_t>(i), {bytes, position});
-                    i += 2;
-                    changed = true;
+                    auto product = match_counter_product(function, hir_module, loop, dominators,
+                                                         definition_blocks, {block}, id, users,
+                                                         byte_pointers, target, options, indexed_calls);
+                    if (product) products.push_back(std::move(*product));
                 }
             }
-            if (!offsets.empty()) definition_blocks = value_definition_blocks(function);
+            if (products.empty()) continue;
+            // Keep the order of evaluation within each block.
+            std::stable_sort(products.begin(), products.end(), [](const auto& a, const auto& b) {
+                return a.block.value < b.block.value;
+            });
+            std::optional<LoopPressure> pressure;
+            unsigned available = 0;
+            for (std::size_t i = 0; i < products.size(); ++i) {
+                auto& product = products[i];
+                if (product.lanes.empty()) continue;
+                const auto counter = product.counter;
+                const auto index = index_induction(loop, counter);
+                if (!index || !dominators.dominates(product.block, index->latch)) continue;
+                const bool folds_offset = indexed_calls && product.stride && product.view == CastOperation::SignExtend;
+                if (product.stride && (index->step != 1 || integer_constant(index->initial) != 0 ||
+                    function.values[index->update.value].kind != ValueKind::Binary ||
+                    function.values[index->update.value].type != function.values[counter.value].type)) continue;
+                const auto type = product.stride ? hir_module.builtin(BuiltinType::Uptr)
+                    : modular_multiply_type(hir_module, function.values[product.lanes[0].value].type);
+                if (!type) continue;
+                const auto bits = type_bits(hir_module, *type);
+                if (bits > subtarget.selected_integer_bits()) continue;
+                // Arithmetic in one width commutes with wrap. Across an
+                // extension, prove every update exact at the narrower width.
+                if (product.view != CastOperation::Reinterpret) {
+                    if ((product.view == CastOperation::SignExtend) !=
+                            signed_type(hir_module, function.values[counter.value].type) ||
+                        (!folds_offset && !bounded_index(loop, counter, index->initial, index->step))) continue;
+                }
+                const auto literal = product.stride ? std::optional{UInt128{product.stride}}
+                    : folded_integer_constant(function, hir_module, product.factor);
+                // With an unsigned unit counter from zero, equality with
+                // the scaled endpoint ends exactly the same iteration if
+                // the period of the product exceeds the greatest bound.
+                // For example, multiplying by 24 loses three high bits.
+                std::optional<ValueId> end;
+                const auto condition = function.blocks[loop.header.value].terminator.value;
+                if (condition && literal && !product.reverse &&
+                    !product.origin && index->step == 1 && integer_constant(index->initial) == 0 &&
+                    unsigned_integer_type(hir_module, function.values[counter.value].type)) {
+                    const auto factor = product.shift ? std::uint64_t{1} << literal->low : literal->low;
+                    const auto bound = bounded_index(loop, counter, index->initial, 1);
+                    const auto& test = function.values[condition->value];
+                    if (bound && factor &&
+                        (test.binary == BinaryOperation::NotEqual || test.binary == BinaryOperation::UnsignedLess) &&
+                        test.operands[0] == counter && test.operands[1] == bound->bound &&
+                        function.values[bound->bound.value].type == function.values[counter.value].type) {
+                        const auto width = type_bits(hir_module, function.values[counter.value].type);
+                        const auto lost = static_cast<unsigned>(std::countr_zero(factor));
+                        const auto limit = folded_integer_constant(function, hir_module, bound->bound);
+                        if (lost < bits && (width <= bits - lost || (limit && limit->low >> (bits - lost) == 0)) &&
+                            !read_elsewhere(counter, {index->update, *condition, product.lanes.front()}) &&
+                            !read_elsewhere(index->update, {counter}))
+                            end = bound->bound;
+                    }
+                }
+                using O = CostedIntegerOperation;
+                const auto op = product.shift ? O::ShiftLeft : O::Multiply;
+                const auto latency = subtarget.integer_operation_cost(op,
+                    {bits, false, literal ? std::optional{literal->low} : std::nullopt, true});
+                const auto add = subtarget.integer_operation_cost(O::Add, {bits, false, {}, true});
+                if (!folds_offset && (!add || !latency || (!end && *latency <= *add &&
+                    (!product.bias || target.cost_model.multiply_add || target.cost_model.indexed_address))))
+                    continue;
+                // An ordinary indexed add (e.g. base + 2*i) is not a
+                // multiply. Don't trade it for another loop-carried value.
+                if (!end && indexed && literal &&
+                    indexed(product.shift ? std::uint64_t{1} << literal->low : literal->low, 0))
+                    continue;
+                // If a byte address accepts a shifted register, x + (x << k)
+                // also costs one shifted add. Keep it off the back edge.
+                const auto address_cost = target.cost_model.indexed_address;
+                if (!end && !product.bias && !product.shift && literal && literal->low > 2 &&
+                    std::has_single_bit(literal->low - 1) && address_cost &&
+                    !address_cost(subtarget, literal->low - 1, 1)) continue;
+                // Without register indexing, leave a widened sum of
+                // product and bias for address rebasing below. A word
+                // multiply may already produce a sign-extended result,
+                // whereas the carried sum needs extending on every trip.
+                if (product.bias && bits < hir_module.address_bits &&
+                    !target.cost_model.indexed_address && !target.cost_model.indexed_displacement) {
+                    const auto reads = users->uses(product.lanes.front());
+                    if (reads.size() == 1 && reads.front().user) {
+                        const auto& view = function.values[reads.front().user->value];
+                        if (view.kind == ValueKind::Cast && view.cast == CastOperation::SignExtend)
+                            continue;
+                    }
+                }
+                // Unroll copies use i, i+1, ... i+step-1. Never buy one
+                // register per lane. Leave incomplete runs alone.
+                // With a reversed input, lane - i is not -(i + lane).
+                if (index->step > 1 && !product.origin && !product.reverse) {
+                    for (auto j = i + 1; j < products.size() && products[j].block == product.block; ++j) {
+                        auto& lane = products[j];
+                        if (lane.lanes.empty() || lane.counter != counter || lane.factor != product.factor ||
+                            lane.bias != product.bias ||
+                            lane.reverse != product.reverse ||
+                            lane.view != product.view || lane.shift != product.shift || !lane.origin ||
+                            integer_constant(*lane.origin) != static_cast<std::int64_t>(product.lanes.size()))
+                            continue;
+                        product.lanes.push_back(lane.lanes.front());
+                        lane.lanes.clear();
+                        if (product.lanes.size() == static_cast<std::size_t>(index->step)) break;
+                    }
+                    if (product.lanes.size() != 1 &&
+                        product.lanes.size() != static_cast<std::size_t>(index->step)) continue;
+                }
+                if (!budget) budget.emplace(function, hir_module, subtarget, options);
+                if (budget->modeled() && !end && !folds_offset) {
+                    if (!live) live = block_liveness(function);
+                    // A private base term or bias dies on loop entry when
+                    // its only read moves there. Do not credit one which
+                    // an enclosing loop will need again on the next turn.
+                    const auto released = [&](std::optional<ValueId> id) {
+                        if (!id || function.values[id->value].kind == ValueKind::ConstantInteger ||
+                            users->uses(*id).size() != 1) return false;
+                        for (const auto block : loop.blocks)
+                            for (const auto dest : function.blocks[block].terminator.successors)
+                                if (!loop.blocks.contains(dest.value) && live->live_in[dest.value].contains(id->value))
+                                    return false;
+                        return true;
+                    };
+                    unsigned extra = 1;
+                    if (std::abs(index->step) != static_cast<std::int64_t>(product.lanes.size())) {
+                        if (!literal && !released(product.factor)) ++extra;
+                    }
+                    if (released(product.origin)) --extra;
+                    if (extra && released(product.bias)) --extra;
+                    const auto operands = target.cost_model.integer_operand_registers;
+                    const auto restricted = operands ? operands(subtarget) : 0U;
+                    if ((extra || restricted) && !pressure) {
+                        pressure = loop_pressure(function, *budget, *live, loop.blocks, {}, true);
+                        const auto calls = loop_call_abis(function, hir_module, target, loop.blocks);
+                        const auto spare = [&](unsigned capacity, unsigned peak) {
+                            if (product.lanes.size() > 1)
+                                capacity += capacity * std::min(options.risc_cisc_balance, 100U) / 100U;
+                            return capacity > peak ? capacity - peak : 0U;
+                        };
+                        available = spare(budget->capacity().front(), pressure->peak.front());
+                        if (!calls.empty())
+                            available = std::min(available,
+                                spare(budget->capacity(calls).front(), pressure->across.front()));
+                    }
+                    // A saved invariant can live outside the subset used
+                    // by ALU and address operands (e.g. Thumb-1 high
+                    // registers). Its replacement needs an update in that
+                    // subset on every trip. Don't credit it under pressure.
+                    if (extra > available || (restricted && pressure->across.front() > restricted)) continue;
+                    available -= extra;
+                }
+                if (product.stride) {
+                    for (auto j = i + 1; j < products.size(); ++j) {
+                        auto& other = products[j];
+                        if (other.stride == product.stride && other.counter == counter && other.view == product.view) {
+                            product.lanes.insert(product.lanes.end(), other.lanes.begin(), other.lanes.end());
+                            other.lanes.clear();
+                        }
+                    }
+                } else if (product.lanes.size() > 1) {
+                    share_counter_base(function, product, *type);
+                }
+                // The final value of an unrolled walk starts its scalar
+                // remainder. A zero-trip walk leaves its initial value.
+                const bool simple = !product.stride && !product.origin &&
+                    !product.reverse && !product.shift && product.view == CastOperation::Reinterpret;
+                std::optional<ValueId> start;
+                if (simple && index->step == 1) {
+                    for (const auto& exit : exits) {
+                        if (exit.limit == index->initial && exit.factor == product.factor &&
+                            exit.bias == product.bias && function.values[exit.product.value].type == *type &&
+                            dominators.dominates(exit.successor, loop.preheader)) start = exit.product;
+                    }
+                }
+                const auto phi = carry_counter_product(function, hir_module, loop, *index, product, *type,
+                                                       start, end, byte_pointers, definition_blocks);
+                if (simple && product.lanes.size() > 1 && integer_constant(index->initial) == 0 &&
+                    unsigned_integer_type(hir_module, function.values[counter.value].type) &&
+                    std::ranges::all_of(loop.blocks, [&](std::uint32_t block) {
+                        const auto& edges = function.blocks[block].terminator.successors;
+                        return block == loop.header.value || std::ranges::all_of(edges,
+                            [&](BlockId next) { return loop.blocks.contains(next.value); });
+                    })) {
+                    if (const auto bound = bounded_index(loop, counter, index->initial, index->step)) {
+                        const auto dest = function.blocks[loop.header.value].terminator.successors[1];
+                        const auto& test = function.values[condition->value];
+                        if (function.blocks[dest.value].predecessors.size() == 1 && test.operands[0] == counter &&
+                            test.operands[1] == bound->bound)
+                            exits.push_back({dest, bound->bound, product.factor, product.bias, phi});
+                    }
+                }
+                changed = true;
+            }
+            if (definition_blocks.size() != function.values.size()) {
+                definition_blocks = value_definition_blocks(function);
+                users.reset();
+                budget.reset();
+                live.reset();
+            }
         }
     }
     // A new live range needs a preserved register at a call. Use the

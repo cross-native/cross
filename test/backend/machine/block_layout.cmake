@@ -147,6 +147,10 @@ set(exit_work_hoisted FALSE)
 foreach(line IN LISTS o3_nested_lines)
     if(line MATCHES "^[.]Lcross[.]machine[.][^:]+:$")
         set(exit_work_in_block FALSE)
+    # Strength reduction can carry outer * 5 as a second counter.
+    elseif(line MATCHES "addq[\t ]+[$]5, ")
+        set(exit_work_seen TRUE)
+        set(exit_work_in_block TRUE)
     elseif(line MATCHES "leaq[\t ]+[(]%([a-z0-9]+),%([a-z0-9]+),4[)]" AND
            CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2)
         set(exit_work_seen TRUE)

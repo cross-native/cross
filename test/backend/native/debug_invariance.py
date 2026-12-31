@@ -158,7 +158,7 @@ def main():
              "middle/private_objects.x", "middle/member_ranges.x", "middle/access_merge.x",
              "middle/capture_availability.x", "middle/inline_numbering.x", "middle/inline_context.x",
              "middle/branch_hints.x", "middle/load_pre_edges.x", "middle/load_pre_room.x", "middle/range_tests.x",
-             "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x",
+             "middle/span_limit.x", "middle/guarded_read.x", "middle/unroll_pressure.x", "middle/counter_products.x",
              "backend/native/debug_info_inline_values.x", "backend/native/debug_invariance.x",
              "backend/native/shrink_wrap/cold_calls.x", "backend/native/variadic/next.x",
              "backend/native/merge_strings_first.x", "backend/native/record_boundaries_codegen.x"]

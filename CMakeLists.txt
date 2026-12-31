@@ -19469,6 +19469,13 @@ if(BUILD_TESTING)
         ARCHS arm powerpc
         LABELS check.codegen backend.native feature.frame
         ARGS $<TARGET_FILE:cross_cc>)
+    foreach(level O2 O3)
+        add_native_matrix_runtime(counter_products counter-products middle "middle;feature.optimization;feature.loop" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_counter_products "${CMAKE_SOURCE_DIR}/test/middle/counter_products.py"
+        ARCHS x86_64 aarch64 mips powerpc
+        LABELS check.codegen middle feature.optimization feature.loop
+        ARGS $<TARGET_FILE:cross_cc>)
     foreach(level O2 Os)
         add_native_matrix_runtime(fixed_columns fixed-columns middle "middle;feature.optimization;feature.loop" ${level} -fno-eval-calls)
     endforeach()
