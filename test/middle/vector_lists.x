@@ -23,6 +23,12 @@ static i32 calls;
 [[noinline]] static i32 next(void) { return ++calls; }
 [[noinline]] static void twice(word4 *v) { *v = *v + *v; }
 
+// Every lane of these lists is alike, wherever the index comes from.
+[[noinline]] static i32 lane(i32 n) {
+    const word4 none = {}, same = {7, 7, 7, 7};
+    return none[n & 3] + same[n & 3];
+}
+
 [[noinline]] static i32 digits(const struct line *l) {
     i32 result = l->tag;
     for (i32 i = 0; i < 4; ++i) result = result * 10 + l->v[i];
@@ -56,6 +62,7 @@ global i32 test_main() {
     if ((*literal)[0] != 2 || (*literal)[3] != 6) return 10;
     const word4 table[3] = {[0 ... 1] = {7, [3] = 8}, {next()}};
     if (table[1][0] != 7 || table[1][3] != 8 || table[0][3] != 8) return 11;
+    if (lane(calls) != 7) return 13;
     return table[2][0] == 7 && table[2][1] == 0 ? 0 : 12;
 }
 

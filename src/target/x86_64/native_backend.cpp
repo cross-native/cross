@@ -14788,7 +14788,12 @@ private:
 
     void select_rematerialization() {
         select_boundary_homes();
-        const auto homes = native::required_allocation_homes(current_);
+        auto homes = native::required_allocation_homes(current_);
+        // A lane at a variable index is read from the vector's home.
+        for (const auto& block : current_.blocks)
+            for (const auto& instruction : block.instructions)
+                if (instruction.opcode == Opcode::Vextract && instruction.uses.size() == 2)
+                    homes.insert(instruction.uses.front().id);
         // An all-zero vector is a target zero idiom, not a value that needs a
         // long-lived register or spill home.  In particular, reductions often
         // feed this value through a phi once per outer-loop iteration; keeping

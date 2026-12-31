@@ -799,12 +799,35 @@ bool use_scalar_lanes(const ManagedFunction& function, const hir::Module& module
 
 bool combine_vector_fills(ManagedFunction& function, const hir::Module& module) {
     bool changed = false;
+    ValueReplacements lanes;
     for (auto& v : function.values)
-        if (v.kind == K::InsertElement && fixed(module, v.type))
+        if (v.kind == K::InsertElement && fixed(module, v.type)) {
             changed |= filled_vector(function, module, v);
-        else if (v.kind == K::Binary && v.binary == B::BitXor && fixed(module, v.type))
+        } else if (v.kind == K::Binary && v.binary == B::BitXor && fixed(module, v.type)) {
             changed |= complementary_masks(function, v);
-    return changed;
+        } else if (v.kind == K::ExtractElement) {
+            // Every lane of a splat is its scalar.
+            const auto* from = &function.values[v.operands[0].value];
+            while (from->kind == K::Cast && from->cast == C::Reinterpret) {
+                const auto& input = function.values[from->operands[0].value];
+                if (!fixed(module, input.type) ||
+                    module.type(input.type).lanes != module.type(from->type).lanes) break;
+                from = &input;
+            }
+            if (from->kind != K::Splat) continue;
+            const auto scalar = from->operands[0];
+            if (function.values[scalar.value].type == v.type) {
+                lanes.add(v.id, scalar);
+            } else {
+                v.kind = K::Cast;
+                v.cast = C::Reinterpret;
+                v.operands = {scalar};
+                changed = true;
+            }
+        }
+    if (lanes.empty()) return changed;
+    lanes.apply(function);
+    return true;
 }
 
 void split_vector_channels(ManagedFunction& function, hir::Module& module,
