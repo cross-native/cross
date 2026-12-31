@@ -124,9 +124,9 @@ void mir_fields(Archive& archive, T&& node) {
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::CallArgument>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count]
+    auto&& [value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count, prepared]
         = node;
-    archive(value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count);
+    archive(value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count, prepared);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::EffectIncoming>
 void mir_fields(Archive& archive, T&& node) {

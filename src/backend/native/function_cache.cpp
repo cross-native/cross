@@ -189,9 +189,9 @@ public:
         fields(predecessor, value);
     }
     void put(const mir::CallArgument& node) {
-        const auto& [value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count]
+        const auto& [value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count, prepared]
             = node;
-        fields(value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count);
+        fields(value, cell, type, unnamed, in_memory, memory_alignment, native_piece_count, prepared);
     }
     void put(const mir::EffectIncoming& node) {
         const auto& [predecessor, effect] = node;

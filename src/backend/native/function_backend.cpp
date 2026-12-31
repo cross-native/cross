@@ -443,6 +443,7 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
             changed |= mir::lower_record_parameters(function, module, cpu, options,
                                                      layout->call.arguments, bank, {});
         changed = mir::pack_records(function, module, cpu, options, returns) || changed;
+        changed |= mir::prepare_record_arguments(function, module, cpu, options, call_layout);
     }
     if (changed && !mir::verify(managed, module, diagnostics)) return false;
     (void)plan_dynamic_interfaces(managed, module, subtarget, options);

@@ -9360,8 +9360,12 @@ private:
                 }
                 const bool x87 = argument.value.mode.kind == ScalarKind::Floating &&
                                  argument.value.mode.bits == 80;
-                for (const auto& piece : argument.pieces)
-                    prepare_piece(piece, address, argument.indirect, pieces_at_call[index], x87);
+                for (const auto& piece : argument.pieces) {
+                    if (original.prepared && !argument.indirect && piece.location.kind == LocationKind::Stack)
+                        pieces_at_call[index].push_back({&piece, {}, {}, false});
+                    else
+                        prepare_piece(piece, address, argument.indirect, pieces_at_call[index], x87);
+                }
                 for (const auto& piece : argument.shadows)
                     prepare_piece(piece, address, argument.indirect, pieces_at_call[index], x87);
             }
@@ -11845,6 +11849,8 @@ private:
             auto instruction = target_instruction(value.kind == ValueKind::ReturnAddress
                 ? Opcode::ReturnAddress : Opcode::ReadStackPointer, value.location);
             instruction.defs = {reg(value.id)};
+            if (value.kind == ValueKind::StackAddress)
+                instruction.uses = {manual_register(*find_register_view("rsp"), 64)};
             instruction.has_side_effects = true;
             append_fixed_clobber(instruction, "rax", machine::i64);
             return instruction;
@@ -13500,7 +13506,8 @@ private:
                 instruction.inline_site = managed_value.inline_site;
                 std::optional<SignatureLayout> call_layout;
                 if (instruction.kind == machine::InstructionKind::Call) {
-                    instruction.may_access_frame = frame_addresses[value.value];
+                    instruction.may_access_frame = frame_addresses[value.value] ||
+                        std::ranges::any_of(managed_value.call_arguments, &mir::CallArgument::prepared);
                     (void)call_outgoing_area(instruction, &call_layout, false);
                     promote_call_arguments(managed_value, instruction,
                                            call_layout, target.instructions);
@@ -37187,11 +37194,13 @@ bool lower_register_record_arguments(mir::ManagedFunction& function, hir::Module
 
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {
-    return mir::lower_record_parameter_storage(function, module, subtarget, options,
+    const bool changed = mir::lower_record_parameter_storage(function, module, subtarget, options,
         [&](const hir::Function& entity) { return stable_function_layout(module, entity, subtarget); },
         record_piece_bank, [&](const mir::ManagedValue& call, std::size_t index) {
             return record_argument_in_memory(module, subtarget, call, index);
         });
+    return mir::prepare_record_arguments(function, module, subtarget, options,
+        [&](const mir::ManagedValue& call) { return record_call_layout(module, subtarget, call); }) || changed;
 }
 
 machine::Module lower_managed_machine(const mir::ManagedModule& managed,

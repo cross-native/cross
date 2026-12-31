@@ -599,6 +599,13 @@ bool wrap_frame_regions(Function& function, std::vector<bool> needs,
             (slot.kind == StackSlotKind::Spill &&
              (!slot.spill_for || !storage_register(function, slot.spill_for->value)))) return false;
     }
+    // So can the address of the outgoing arguments.
+    const auto& sp = frame.program->stack_pointer;
+    for (const auto& block : function.blocks)
+        for (const auto& op : block.instructions)
+            if (op.kind != InstructionKind::Call && !op.frame_effect && !op.may_load && !op.defs.empty() &&
+                std::ranges::any_of(op.uses, [&](const Register& reg) { return reg.kind == sp.kind && reg.id == sp.id; }))
+                return false;
 
     const auto count = function.blocks.size();
     const auto tree = dominance(function);

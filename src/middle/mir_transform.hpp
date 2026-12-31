@@ -508,6 +508,13 @@ RecordResultCaptures record_result_captures(const ManagedFunction& function);
 // Whether a target reads record argument `index` of a call from memory.
 using RecordArgumentFilter = std::function<bool(const ManagedValue& call, std::size_t index)>;
 
+// Fill contiguous stack arguments and caller-owned indirect copies before
+// selection. The selector still places the remaining register pieces.
+using RecordCallLayout = std::function<std::optional<SignatureLayout>(const ManagedValue&)>;
+bool prepare_record_arguments(ManagedFunction& function, hir::Module& module,
+                              const Subtarget& subtarget, const CompilerOptions& options,
+                              const RecordCallLayout& classify);
+
 // Integer-register pieces a target can pass without a record's memory image.
 using RecordArgumentPieces =
     std::function<std::vector<ValuePiece>(const ManagedValue& call, std::size_t index)>;

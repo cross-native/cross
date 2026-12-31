@@ -3022,6 +3022,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
         }
     }
     const bool sibling = !manual && !(callee && callee->naked) && !item.must_tail && sibling_candidate_ == item.id &&
+        std::ranges::none_of(item.call_arguments, &mir::CallArgument::prepared) &&
         can_sibling_call(item, *signature, *abi, layout, kept);
     const bool tail = item.must_tail || sibling;
     std::optional<machine::StackSlotId> argument_area;
@@ -3528,7 +3529,7 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
     const auto alignment = !argument.in_memory ? 16U
         : argument.memory_alignment ? argument.memory_alignment : aggregate_alignment(argument.type);
     if (!call.must_tail && whole_indirect(assignment, size * 8U) &&
-        assignment.pieces.front().callee_copies && alignment >= aggregate_alignment(argument.type)) {
+        (argument.prepared || assignment.pieces.front().callee_copies) && alignment >= aggregate_alignment(argument.type)) {
         const auto pointer = address_register(source);
         for (const auto* piece : argument_pieces(assignment)) placements.push_back({pointer, piece});
         return true;
@@ -3573,6 +3574,7 @@ bool FunctionSelector::aggregate_argument(const mir::ManagedValue& call, const m
             continue;
         }
         if (piece.location.kind == LocationKind::Stack) {
+            if (argument.prepared) continue;
             copy_bytes(Address::in_slot(*argument_area,
                                         static_cast<std::int64_t>(piece.location.stack_offset)),
                        advanced(source, offset, 8), (piece.value_bits + 7U) / 8U,

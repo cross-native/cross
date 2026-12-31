@@ -5104,6 +5104,8 @@ private:
                         if (reg && reg->value.kind == machine::RegisterKind::Virtual &&
                             aggregate_homes_.contains(reg->value.id)) record = frame_record(aggregate_homes_.at(reg->value.id));
                     }
+                    const bool prepared = call.debug_call &&
+                        source_->values[call.debug_call->value].call_arguments[i].prepared;
                     const auto start = stores.size();
                     counts.push_back(static_cast<std::uint16_t>(pieces.size()));
                     const auto publish = [&](const ValuePiece& piece, std::size_t j) -> machine::Operand {
@@ -5150,6 +5152,8 @@ private:
                             ? hir_.address_bits : type_bits(hir_, call.call_argument_types[i]);
                         if (forwarded_channel && !manual_cell(i))
                             return send_pointer(*forwarded_channel, 0, piece, location, stores, copies);
+                        if (prepared && !piece.indirect_value_bits && piece.location.kind == LocationKind::Stack)
+                            return immediate_operand(piece.location.stack_offset, 0, machine::i32);
                         if (record && piece.indirect_value_bits) {
                             auto object = *record;
                             unsigned at = piece.value_bit_offset / 8U;
@@ -5180,7 +5184,7 @@ private:
                                 } else {
                                     reject("a by-address argument has no surviving copy storage");
                                 }
-                            } else if (!piece.callee_copies && !manual_cell(i)) {
+                            } else if (!piece.callee_copies && !prepared && !manual_cell(i)) {
                                 const auto alignment = record_alignment(call.call_argument_types[i]);
                                 snapshot_size = ((snapshot_size + alignment - 1U) / alignment) * alignment;
                                 const auto bytes = piece.indirect_value_bits / 8U;
@@ -6494,7 +6498,9 @@ private:
             const auto* entity =
                 value.callee ? &hir_.function(*value.callee) : nullptr;
             result.direct_callee = value.callee;
-            if (options_.debug_info && options_.debug_info->variables) result.debug_call = value.id;
+            if ((options_.debug_info && options_.debug_info->variables) ||
+                std::ranges::any_of(value.call_arguments, &mir::CallArgument::prepared))
+                result.debug_call = value.id;
             result.call_signature = value.call_signature;
             result.must_tail = value.must_tail;
             result.noreturn_call = entity && entity->noreturn();
@@ -29294,12 +29300,23 @@ static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece, const Sub
 
 bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module& module,
                                      const Subtarget& subtarget, const CompilerOptions& options) {
-    return mir::lower_record_parameter_storage(function, module, subtarget, options,
+    const bool changed = mir::lower_record_parameter_storage(function, module, subtarget, options,
         [&](const hir::Function& entity) {
             const auto* abi = managed_abi_model(module, entity, subtarget, options);
             return abi ? classify_managed_interface(module, entity, subtarget, *abi)
                        : std::nullopt;
         }, [&](const ValuePiece& piece) { return record_piece_bank(piece, subtarget); });
+    return mir::prepare_record_arguments(function, module, subtarget, options,
+        [&](const mir::ManagedValue& call) -> std::optional<SignatureLayout> {
+            machine::Instruction site;
+            site.direct_callee = call.callee;
+            site.call_signature = call.call_signature;
+            for (const auto& argument : call.call_arguments)
+                site.call_argument_types.push_back(argument.type);
+            auto layout = classify_call_site(module, subtarget, options, site);
+            if (!layout) return std::nullopt;
+            return std::move(layout->second);
+        }) || changed;
 }
 
 static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece, const Subtarget& subtarget) {

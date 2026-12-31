@@ -361,6 +361,9 @@ struct CallArgument {
     // the remaining carriers in the call's ordinary operands, in ABI order.
     // Zero keeps the source value. Created after ordinary optimization.
     unsigned native_piece_count{};
+    // The argument's stack pieces have already been written at the
+    // outgoing SP, or its indirect operand is the private copy.
+    bool prepared{};
 };
 
 struct PatchSink {

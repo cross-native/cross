@@ -371,9 +371,9 @@ Key body_key(const ManagedFunction& f, const hir::Module& h, bool omit_result) {
             add(incoming.size());
             for (const auto& [predecessor, value] : incoming) add(predecessor.value, number(value));
             add(call_arguments.size());
-            for (const auto& [value, cell, arg_type, unnamed, in_memory, alignment, pieces] : call_arguments)
+            for (const auto& [value, cell, arg_type, unnamed, in_memory, alignment, pieces, prepared] : call_arguments)
                 add(value ? number(*value) : 0, optional(cell), type(arg_type), unnamed,
-                    in_memory, alignment, pieces);
+                    in_memory, alignment, pieces, prepared);
         }
         add(0);
     }

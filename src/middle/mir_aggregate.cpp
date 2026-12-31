@@ -336,6 +336,72 @@ public:
         return true;
     }
 
+    bool prepare_arguments(const RecordCallLayout& classify) {
+        const auto limits = budget();
+        for (const auto& call : function_.values) {
+            // A mandatory tail transfer writes into the incoming area. Its
+            // sources must all be captured before any of those writes.
+            if (call.kind != ValueKind::Call || call.must_tail ||
+                std::ranges::none_of(call.call_arguments, &CallArgument::in_memory)) continue;
+            const auto layout = classify(call);
+            if (!layout || layout->call.arguments.size() != call.call_arguments.size()) continue;
+            for (std::size_t i = 0; i < call.call_arguments.size(); ++i) {
+                const auto& arg = call.call_arguments[i];
+                if (!arg.in_memory || arg.prepared || !copied_record(module_, arg.type)) continue;
+                const auto& assignment = layout->call.arguments[i];
+                if (assignment.pieces.empty() || !assignment.shadows.empty()) continue;
+                const auto size = module_.record(*module_.type(arg.type).record).size;
+                const auto alignment = natural_alignment_of(module_, arg.type, target_);
+                const auto source = arg.memory_alignment ? arg.memory_alignment : alignment;
+                ArgumentCopy plan;
+                plan.index = i;
+                plan.destination_alignment = alignment;
+                auto bytes = size;
+                if (assignment.indirect) {
+                    const auto& piece = assignment.pieces.front();
+                    if (assignment.pieces.size() != 1 || piece.value_bit_offset ||
+                        piece.indirect_value_bits != size * 8 || (piece.callee_copies && source >= alignment))
+                        continue;
+                } else {
+                    // ABI words may describe one contiguous stack suffix.
+                    const auto& pieces = assignment.pieces;
+                    const auto first = std::ranges::find_if(pieces, [](const ValuePiece& piece) {
+                        return piece.location.kind == LocationKind::Stack;
+                    });
+                    if (first == pieces.end()) continue;
+                    plan.stack = first->location.stack_offset;
+                    plan.offset = first->value_bit_offset / 8;
+                    auto next = plan.offset;
+                    for (auto it = first; it != pieces.end(); ++it) {
+                        if (it->location.kind != LocationKind::Stack || it->indirect_value_bits ||
+                            it->value_bit_offset != next * 8 || it->value_bits % 8 ||
+                            it->location.stack_offset != *plan.stack + next - plan.offset) break;
+                        next += it->value_bits / 8;
+                    }
+                    if (next != size) continue;
+                    bytes -= plan.offset;
+                    plan.destination_alignment = aligned_at(
+                        static_cast<unsigned>(layout->call.outgoing_area_alignment), *plan.stack);
+                }
+                plan.source_alignment = aligned_at(source, plan.offset);
+                plan.copy.units = plan_memory_units(bytes, plan.source_alignment,
+                    plan.destination_alignment, subtarget_, options_);
+                plan.copy.large = large_copy(plan.copy, limits);
+                // Small straight-line copies already use stack offsets
+                // directly. Keep the grouped vector transfers for pairing.
+                const bool grouped = !plan.copy.units.empty() && plan.copy.units.front().vector &&
+                    plan.copy.units.size() >= straight_unit_limit(options_);
+                if (!grouped && (!plan.copy.large || plan.copy.units.size() <= straight_unit_limit(options_)))
+                    continue;
+                arguments_[call.id.value].push_back(std::move(plan));
+            }
+        }
+        if (arguments_.empty()) return false;
+        rebuild();
+        chain_effects(function_);
+        return true;
+    }
+
     bool run_memory(std::span<const sample::BlockCount> counts) {
         if (std::ranges::none_of(function_.values, [&](const auto& value) {
                 return expand_memory_operation(value);
@@ -400,6 +466,21 @@ private:
         bool large{};
         bool price_unit_accesses{};
     };
+
+    struct ArgumentCopy {
+        std::size_t index{};
+        std::optional<std::size_t> stack;
+        std::uint64_t offset{};
+        unsigned source_alignment{}, destination_alignment{};
+        Copy copy;
+    };
+    std::unordered_map<std::uint32_t, std::vector<ArgumentCopy>> arguments_;
+
+    static bool large_copy(const Copy& copy, const std::array<unsigned, 2>& limits) {
+        std::array<unsigned, 2> counts{};
+        for (const auto& unit : copy.units) ++counts[unit.vector || unit.floating ? 1U : 0U];
+        return counts[0] > limits[0] || counts[1] > limits[1];
+    }
 
     // Whether a value converts only the qualifiers of a record.
     bool converts_qualifiers(const ManagedValue& value) const {
@@ -1525,9 +1606,7 @@ private:
                 });
                 prefer_floating_units(copy, fields, load_alignment, store_alignment);
             }
-            std::array<unsigned, 2> counts{};
-            for (const auto& unit : copy.units) ++counts[unit.vector || unit.floating ? 1U : 0U];
-            copy.large = !split && !recent && (counts[0] > limits[0] || counts[1] > limits[1]);
+            copy.large = !split && !recent && large_copy(copy, limits);
             // Gather matching loads before a possibly aliasing store
             // so that it cannot hide the other fields from forwarding.
             if (!recent && forward(copy, value, source, analysis)) {
@@ -1778,10 +1857,10 @@ private:
 
     // Runs `body(source, destination)` `count` times in a loop of its own
     // block, with two unit pointers that start at `source` and `destination`
-    // and move `step` units down after each pass.
+    // and move by `step` units after each pass.
     template <typename Body>
-    void loop_down(std::uint64_t count, ValueId source, ValueId destination,
-                   std::uint64_t step, const Body& body) {
+    void pointer_loop(std::uint64_t count, ValueId source, ValueId destination,
+                      std::uint64_t step, bool descending, const Body& body) {
         const auto head = block_;
         const auto start = constant(0);
         const auto after = split();
@@ -1801,10 +1880,10 @@ private:
         const auto to = phi(function_.values[destination.value].type, destination);
         body(from, to);
         const auto bits = module_.address_bits;
-        const auto back = constant((0 - step) & (bits >= 64 ? ~std::uint64_t{0}
-                                                            : (std::uint64_t{1} << bits) - 1U));
-        const auto next_from = indexed(from, back);
-        const auto next_to = indexed(to, back);
+        const auto delta = constant((descending ? 0 - step : step) &
+            (bits >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bits) - 1U));
+        const auto next_from = indexed(from, delta);
+        const auto next_to = indexed(to, delta);
         const auto next = binary(BinaryOperation::Add, uptr_, index, constant(1));
         const auto more = binary(BinaryOperation::NotEqual, *module_.builtin(BuiltinType::Bool),
                                  next, constant(count));
@@ -1900,14 +1979,14 @@ private:
             }
             const auto passes = count / pass_units;
             const auto rest = count % pass_units;
-            if (descending) {
-                // The units no whole pass takes first, then the passes from
-                // the last, through pointers that move down.
-                straight(passes * pass_units, rest);
-                const auto last = unit.offset + (passes - 1) * pass_units * unit.bytes;
-                const auto source_last = unit_pointer(source, last, type);
-                const auto destination_last = unit_pointer(destination, last, type);
-                loop_down(passes, source_last, destination_last, pass_units,
+            // Call placement runs after induction variable optimization.
+            // Give each unrolled group constant displacements directly.
+            if (descending || (!arguments_.empty() && pass_units > 1)) {
+                if (descending) straight(passes * pass_units, rest);
+                const auto start = unit.offset + (descending ? (passes - 1) * pass_units * unit.bytes : 0);
+                const auto source_start = unit_pointer(source, start, type);
+                const auto destination_start = unit_pointer(destination, start, type);
+                pointer_loop(passes, source_start, destination_start, pass_units, descending,
                           [&](ValueId from_pass, ValueId to_pass) {
                     std::vector<ValueId> values;
                     for (std::uint64_t step = 0; step < pass_units; ++step) {
@@ -1919,6 +1998,7 @@ private:
                                    values[step], to);
                     }
                 });
+                if (!descending) straight(passes * pass_units, rest);
                 continue;
             }
             const auto source_run = unit_pointer(source, unit.offset, type);
@@ -2181,6 +2261,45 @@ private:
                          [&] { move(direct, source_alignment, destination_alignment); });
     }
 
+    void prepare_argument(const ManagedValue& call, const ArgumentCopy& plan) {
+        const auto& arg = call.call_arguments[plan.index];
+        auto source = reinterpret(*arg.value, pointer(byte_, function_.values[arg.value->value].type));
+        if (plan.offset) source = indexed(source, constant(plan.offset));
+        ValueId destination;
+        ManagedValue base;
+        if (plan.stack) {
+            base.kind = ValueKind::StackAddress;
+            base.type = uptr_;
+            destination = reinterpret(chained(std::move(base)), module_.pointer_to(byte_));
+            if (*plan.stack) destination = indexed(destination, constant(*plan.stack));
+        } else {
+            auto& slot = function_.slots.emplace_back();
+            slot.id = SlotId{static_cast<std::uint32_t>(function_.slots.size() - 1)};
+            slot.type = arg.type;
+            slot.name = "$argument.copy";
+            slot.location = location_;
+            slot.address_taken = true;
+            base.kind = ValueKind::SlotAddress;
+            base.type = module_.pointer_to(slot.type);
+            base.slot = slot.id;
+            const auto address = add(std::move(base));
+            auto& updated = function_.values[call.id.value];
+            auto operand = call.call_signature ? 1U : 0U;
+            for (unsigned i = 0; i < plan.index; ++i)
+                if (call.call_arguments[i].value) operand += std::max(1U, call.call_arguments[i].native_piece_count);
+            updated.operands[operand] = address;
+            updated.call_arguments[plan.index].value = address;
+            updated.call_arguments[plan.index].memory_alignment = plan.destination_alignment;
+            destination = reinterpret(address, module_.pointer_to(byte_));
+        }
+        ManagedValue load, store;
+        load.type = arg.type;
+        load.memory_alignment = plan.source_alignment;
+        store.memory_alignment = plan.destination_alignment;
+        move_units(plan.copy, load, source, store, destination, options_);
+        function_.values[call.id.value].call_arguments[plan.index].prepared = true;
+    }
+
     void expand_load(const ManagedValue& value, const Copy& copy) {
         const auto bytes = record_bytes(value);
         auto& units = unit_values_[value.id.value];
@@ -2263,7 +2382,10 @@ private:
                 const auto value = function_.values[id.value];
                 location_ = value.location;
                 inline_site_ = value.inline_site;
-                if (expand_memory_operation(value)) {
+                if (!arguments_.empty()) {
+                    if (const auto found = arguments_.find(id.value); found != arguments_.end())
+                        for (const auto& plan : found->second) prepare_argument(value, plan);
+                } else if (expand_memory_operation(value)) {
                     expand_memory(value, original_block, position, memory_options(index));
                     finish(value);
                     continue;
@@ -2907,6 +3029,16 @@ bool joins_records(const ManagedFunction& function, const hir::Module& module) {
 bool copy_records_by_units(ManagedFunction& function, const ManagedModule& managed, hir::Module& module,
                            const Subtarget& subtarget, const CompilerOptions& options) {
     return AggregateCopyExpansion(function, module, subtarget, options).run(managed);
+}
+
+bool prepare_record_arguments(ManagedFunction& function, hir::Module& module,
+                              const Subtarget& subtarget, const CompilerOptions& options,
+                              const RecordCallLayout& classify) {
+    if (!options.tree_sra || !options.register_allocation ||
+        std::ranges::none_of(function.values, [](const auto& call) {
+            return std::ranges::any_of(call.call_arguments, &CallArgument::in_memory);
+        })) return false;
+    return AggregateCopyExpansion(function, module, subtarget, options).prepare_arguments(classify);
 }
 
 bool split_record_arguments(ManagedFunction& function, hir::Module& module,
