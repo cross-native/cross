@@ -457,6 +457,20 @@ static const struct segment path[3] = { [0 ... 2] = base, [1].to = { .y = 5 } };
 static const struct segment route[2] = { [0 ... 1] = { .to.x = 6 }, [1].from.y = 7 };
 ```
 
+A brace list initializes a fixed vector as it would an array of the vector's
+lanes: entries fill successive lanes from lane 0, index and range designators
+select lanes, the remaining lanes are zero, and a first entry of the vector's
+own type is the list's base. A later entry may also replace a lane of a vector
+that an earlier entry initialized from a value. A scalable vector has no brace
+list.
+
+```x
+typedef i32 word4 [[vector_size(16)]];
+static const word4 steps = { 0, 1, 2, 3 };
+static const word4 moved = { steps, [3] = 9 };       // 0, 1, 2, 9
+word4 tail(word4 x) { return x * (word4){ [1 ... 3] = 1 }; }
+```
+
 Braces may also enclose an initializer that is one expression, at the top
 level or as an entry. `{ value }` initializes a scalar, an object of a scalar
 keyword, pointer, `label`, enumeration, or target-registered scalar type, as

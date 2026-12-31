@@ -79,9 +79,9 @@ if(TEST_ARCH STREQUAL "x86_64")
     reject(member_string_fit 2:38 "${fit}" "${text}global u32 f() { struct text t = { { \"abc\" } }; return t.bytes[0]; }")
     reject(literal_string_fit 1:35 "${fit}" "global u32 f() { return ((u8[3]){ \"abc\" })[0]; }")
 
-    # A vector is neither an aggregate nor a scalar.
-    reject(vector 2:25 "brace initializer requires an aggregate or scalar destination"
-        "typedef u32 v4 [[vector_size(16)]];\nglobal u32 f() { v4 v = { 1u32 }; return v[0]; }")
+    # A scalable vector has no lanes to list.
+    reject(vector 2:26 "brace initializer requires an aggregate or scalar destination"
+        "typedef u32 v4 [[scalable_vector(4)]];\nglobal void f() { v4 v = { 1u32 }; }")
 
     # A braced value of a raw register object in a naked x86-64 function.
     compile(raw_register [=[

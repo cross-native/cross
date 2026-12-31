@@ -443,6 +443,17 @@ Each record, union, or array member or element takes its own brace list or a
 value of its type: C's brace elision, which spreads one flat list over nested
 aggregates, is not supported.
 
+A brace list fills a vector's lanes like the elements of an array, with the
+same designators and base:
+
+```x
+typedef f32 vec4 [[vector_size(16)]];
+
+global vec4 homogeneous(vec4 point) {
+    return (vec4){ point, [3] = 1 } * (vec4){ 2, 2, 2, 1 };
+}
+```
+
 Local storage can be constrained: `register T x;` has no address and never
 spills, `stack T x;` always gets an addressable frame slot of its own, which
 objects with disjoint lifetimes otherwise may share (`-fstack-reuse`), and

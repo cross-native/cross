@@ -4641,8 +4641,9 @@ private:
                 continue;
             }
             if (index < folded.size() && folded[index]) continue;
+            const bool vector = vector_type(hir_, item.type);
             if (item.whole) {
-                if (uses[item.expression] == 1) {
+                if (uses[item.expression] == 1 && !vector) {
                     (void)copy_initializer_value(base, object_volatile, item,
                                                  index == 0 ? first_source : std::nullopt);
                     continue;
@@ -4660,12 +4661,18 @@ private:
                     (void)lifetime(ValueKind::LifetimeStart, slot, location);
                     const LocalBinding temporary{slot, type, std::nullopt, std::nullopt};
                     const auto address = slot_address(temporary, location);
-                    auto snapshot = item;
-                    snapshot.offset = 0;
-                    snapshot.alignment = alignment;
-                    snapshot.regions = {{0, hir::layout_size(hir_, type, target_).value_or(0),
-                                         std::nullopt, 1, 0}};
-                    if (!copy_initializer_value(address, false, snapshot)) continue;
+                    if (vector) {
+                        const auto value = lower_expression(*item.expression, type);
+                        if (!value) { failed_ = true; continue; }
+                        (void)store_slot(temporary, *value, location);
+                    } else {
+                        auto snapshot = item;
+                        snapshot.offset = 0;
+                        snapshot.alignment = alignment;
+                        snapshot.regions = {{0, hir::layout_size(hir_, type, target_).value_or(0),
+                                             std::nullopt, 1, 0}};
+                        if (!copy_initializer_value(address, false, snapshot)) continue;
+                    }
                     found = aggregates.emplace(item.expression,
                         DesignatorAddress{address, type, alignment}).first;
                 }
@@ -4809,6 +4816,44 @@ private:
         return initialize_aggregate_items(base, byte, object_volatile, plan);
     }
 
+    // The value of a brace list for a vector: the entries in their lanes, in
+    // the base value or in zeros. Constant lanes come first and form one
+    // constant.
+    std::optional<ValueId> vector_of_lanes(hir::TypeId type, const initializer::Plan& plan,
+                                           SourceLocation location) {
+        const auto vector = hir_.unqualified(type);
+        const auto lane = *hir_.type(vector).element;
+        const auto lane_size = hir::layout_size(hir_, lane, target_).value_or(1);
+        std::optional<ValueId> result, value;
+        const Expr* evaluated{};
+        std::vector<std::pair<const initializer::Item*, ValueId>> lanes;
+        for (const auto& item : plan.items) {
+            // The entries of a range share one evaluation.
+            if (!item.expression || (item.expression != evaluated &&
+                !(value = lower_expression(*item.expression, item.whole ? vector : lane)))) {
+                failed_ = true;
+                return std::nullopt;
+            }
+            evaluated = item.expression;
+            if (item.whole) result = value;
+            else if (!item.replaced) lanes.emplace_back(&item, *value);
+        }
+        if (!result) result = cast(constant(0, *hir_.builtin(BuiltinType::I32), location), vector, location);
+        std::ranges::stable_partition(lanes, [&](const auto& entry) {
+            const auto* source = &current_.values[entry.second.value];
+            while (source->kind == ValueKind::Cast) source = &current_.values[source->operands.front().value];
+            return source->kind == ValueKind::ConstantInteger || source->kind == ValueKind::ConstantFloating;
+        });
+        for (const auto& [item, entry] : lanes) {
+            const auto index = constant(item->offset / lane_size, *hir_.builtin(BuiltinType::Uptr),
+                                        item->expression->location);
+            const auto inserted = add_value(ValueKind::InsertElement, vector, item->expression->location);
+            current_.values[inserted.value].operands = {*result, index, entry};
+            result = inserted;
+        }
+        return result;
+    }
+
     bool initialize_aggregate(const LocalBinding& binding,
                               const Expr& source) {
         const auto plan = initializer::build(
@@ -4822,6 +4867,11 @@ private:
             diagnostics_.error(source.location,
                                "aggregate initializer has no fixed storage size");
             failed_ = true;
+            return true;
+        }
+        if (hir_.type(binding.type).kind == hir::Type::Kind::Vector) {
+            if (const auto value = vector_of_lanes(binding.type, plan, source.location))
+                (void)store_slot(binding, *value, source.location);
             return true;
         }
         const auto uptr = *hir_.builtin(BuiltinType::Uptr);
@@ -5870,6 +5920,13 @@ private:
             if (expression.left) result = co_await lower_expression_async(*expression.left);
             break;
         case Expr::Kind::CompoundLiteral: {
+            if (const auto type = expression.type ? hir_.intern_type(expression.type) : hir::TypeId{};
+                expression.type && expression.left && expression.left->kind == Expr::Kind::AggregateInitializer &&
+                hir_.type(type).kind == hir::Type::Kind::Vector && managed_object_type(hir_, type)) {
+                const auto plan = initializer::build(*expression.left, type, hir_, target_, diagnostics_);
+                if (plan.valid) result = vector_of_lanes(type, plan, expression.location);
+                break;
+            }
             const auto designator = co_await lower_designator_address_async(expression);
             if (!designator) break;
             result = array_type(hir_, designator->type)
@@ -7196,7 +7253,7 @@ private:
         // have been evaluated, provided those entries cannot change it.
         // Copy regions must be ordered and must not need to merge bits.
         if (copies && (hir_.type(literal_type).is_volatile || hir_.type(literal_type).is_atomic ||
-            whole != plan.items.begin() || whole->replaced ||
+            whole != plan.items.begin() || whole->replaced || vector_type(hir_, whole->type) ||
             std::ranges::any_of(whole->regions, [](const auto& region) {
                 return region.mask || region.count != 1;
             }) ||

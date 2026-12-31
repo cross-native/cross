@@ -47,6 +47,12 @@ bool aggregate(const hir::Module& module, hir::TypeId type) {
            kind == hir::Type::Kind::Record;
 }
 
+// A brace list enters the lanes of a fixed vector like an array's elements.
+bool has_elements(const hir::Type& type) {
+    return (type.kind == hir::Type::Kind::Array ||
+            (type.kind == hir::Type::Kind::Vector && !type.scalable)) && type.element;
+}
+
 // The destinations of an initializer's entries as a prefix tree of path
 // steps, in which the node of a nested brace list's destination holds those
 // of the list's own entries. An entry that initializes an aggregate from a
@@ -332,7 +338,7 @@ private:
                                    SourceLocation location) {
         const auto& type = module_.type(parent);
         const auto index = concrete(position);
-        if (type.kind == hir::Type::Kind::Array && type.element) {
+        if (has_elements(type)) {
             const bool dynamic = dynamic_outer_ && path.empty() &&
                                  type.lanes == 0;
             const bool pending = types_only_ &&
@@ -345,8 +351,9 @@ private:
             const auto minimum_index = index ? *index : std::get<DeferredPosition>(position).displacement;
             if ((!dynamic && !pending && (type.lanes == 0 || minimum_index >= type.lanes)) ||
                 ((dynamic || pending) && minimum_index >= maximum_count)) {
-                error(location,
-                                   "array initializer designator is out of range");
+                error(location, type.kind == hir::Type::Kind::Vector
+                                    ? "vector initializer has no such lane"
+                                    : "array initializer designator is out of range");
                 result_.valid = false;
                 return std::nullopt;
             }
@@ -412,7 +419,7 @@ private:
         const Expr::InitializerDesignator& designator) {
         const auto& type = module_.type(parent);
         if (designator.kind == Expr::InitializerDesignator::Kind::Index) {
-            if (type.kind != hir::Type::Kind::Array || !designator.index) {
+            if (!has_elements(type) || !designator.index) {
                 error(
                     designator.location,
                     "array designator requires an array destination");
@@ -479,7 +486,7 @@ private:
         auto type = root_;
         for (const auto& position : path) {
             const auto& current = module_.type(type);
-            if (current.kind == hir::Type::Kind::Array) {
+            if (has_elements(current)) {
                 result.push_back(false);
                 type = *current.element;
             } else {
@@ -618,7 +625,7 @@ private:
             return;
         }
         const auto& current = module_.type(type);
-        if (current.kind == hir::Type::Kind::Array && current.element) {
+        if (has_elements(current)) {
             const auto stride = hir::layout_size(module_, *current.element, target_).value_or(0);
             std::uint64_t next = 0;
             for (const auto& [index, child] : destinations.children(node)) {
@@ -699,8 +706,8 @@ private:
     }
 
     // Marks the items whose destinations later entries replaced, and gives
-    // each aggregate value, and each string that later entries entered, the
-    // regions it supplies.
+    // each aggregate value, and each string or vector that later entries
+    // entered, the regions it supplies.
     void finish() {
         if (types_only_ || !deferred_indices_.empty()) return;
         for (std::size_t index = 0; index < result_.items.size(); ++index) {
@@ -710,9 +717,12 @@ private:
                 item.replaced = true;
                 continue;
             }
-            if (!item.whole && (item.expression->kind != Expr::Kind::String ||
-                                !aggregate(module_, item.type) || destinations_.childless(node)))
+            const bool vector = module_.type(item.type).kind == hir::Type::Kind::Vector;
+            if (!item.whole && (destinations_.childless(node) ||
+                                (!vector && (item.expression->kind != Expr::Kind::String ||
+                                             !aggregate(module_, item.type)))))
                 continue;
+            item.whole |= vector;
             value_regions(destinations_, node, item.type, 0, item.regions);
             merge_regions(item.regions);
             if (!item.whole && item.regions.empty()) item.replaced = true;
@@ -721,7 +731,7 @@ private:
 
     void list(const Expr& source, hir::TypeId type, std::optional<std::uint64_t> offset,
               Path path, std::uint32_t start) {
-        if (!aggregate(module_, type)) {
+        if (!aggregate(module_, type) && !has_elements(module_.type(type))) {
             error(source.location,
                                "brace initializer requires an aggregate or scalar destination");
             result_.valid = false;
@@ -788,7 +798,7 @@ private:
                             continue;
                         }
                         const auto& array = module_.type(parent.type);
-                        if (array.kind != hir::Type::Kind::Array || !designator.index) {
+                        if (!has_elements(array) || !designator.index) {
                             error(designator.location, "array range designator requires an array destination");
                             continue;
                         }
@@ -835,10 +845,11 @@ private:
                 }
                 const bool nested = value == entry.value.get() && value->kind == Expr::Kind::AggregateInitializer;
                 const bool aggregate_value = !nested && aggregate(module_, selection.type);
+                const bool parts = !nested && (aggregate_value || has_elements(module_.type(selection.type)));
                 if (first_union_entry) union_whole = aggregate_value;
                 std::uint32_t node{};
                 if (overlaps(start, path.size(), selection.path, entry.location,
-                             {list_id, aggregate_value, range}, node))
+                             {list_id, parts, range}, node))
                     continue;
                 // A nested list initializes its whole destination, so its own
                 // entries need only be distinct from each other.

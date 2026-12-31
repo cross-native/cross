@@ -1207,8 +1207,9 @@ bool lower_initializer(Object& result, const hir::Module& module,
         place_bytes(expression.rare->string_value);
         return true;
     }
+    const bool lanes = type.kind == hir::Type::Kind::Vector && expression.kind == Expr::Kind::AggregateInitializer;
     if (type.kind != hir::Type::Kind::Array &&
-        type.kind != hir::Type::Kind::Record) {
+        type.kind != hir::Type::Kind::Record && !lanes) {
         if (expression.kind == Expr::Kind::AggregateInitializer) {
             diagnostics.error(expression.location,
                               "brace initializer requires an aggregate or scalar object");

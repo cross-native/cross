@@ -85,6 +85,29 @@ static const struct other o = { p, .l = 1 };")
         "struct row { i32 v[3]; };\nglobal i32 f() { i32 a[2] = { 1, 2 }; struct row r = { .v = a }; return r.v[0]; }")
     reject(array_declaration_value 1:47 "aggregate initializer requires a brace list"
         "global i32 f() { i32 a[4] = { 1 }; i32 b[4] = a; return b[0]; }")
+
+    # A vector's list follows the rules of an array of its lanes.
+    set(lanes "typedef i32 word4 [[vector_size(16)]];\nstruct line { i32 n; word4 v; };\n")
+    accept(vector_lists "${lanes}static const word4 k = { 1, 2, [3] = 4 };
+global i32 f(in word4 x) {
+    struct line l = { 1, .v = x, .v[2] = 3 };
+    const word4 y = { k, [0 ... 1] = l.n };
+    return y[0] + l.v[2];
+}")
+    reject(vector_excess 3:48 "vector initializer has no such lane"
+        "${lanes}global word4 f() { return (word4){ 1, 2, 3, 4, 5 }; }")
+    reject(vector_outside 3:36 "vector initializer has no such lane"
+        "${lanes}global word4 f() { return (word4){ [4] = 1 }; }")
+    reject(vector_lane_twice 3:45 "${duplicate}"
+        "${lanes}global word4 f() { return (word4){ [1] = 1, [1] = 2 }; }")
+    reject(vector_member 3:36 "member designator requires a record destination"
+        "${lanes}global word4 f() { return (word4){ .x = 1 }; }")
+    reject(vector_pointer 3:42 "implicit conversion from pointer 'void *' to integer 'i32' requires an explicit cast"
+        "${lanes}global word4 f(in void *p) { word4 v = { p }; return v; }")
+    reject(vector_positional_after_base 3:49 "excess entry in aggregate initializer"
+        "${lanes}global word4 f(in word4 x) { return (word4){ x, 1 }; }")
+    reject(vector_static_runtime 3:47 "runtime local or parameter is not a translation-time value"
+        "${lanes}global word4 f(in i32 n) { static word4 v = { n }; return v; }")
 endif()
 set(targets_x86_64 x86_64-unknown-linux-gnu)
 set(targets_mips mips-unknown-elf)

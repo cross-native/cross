@@ -5906,7 +5906,8 @@ template<class TypeOf>
 void mark_initializer_bases(Expr& initializer, const TypePtr& destination, const Program& program,
                             const TypeOf& type_of) {
     visit_initializer_lists(initializer, destination, program, [&](Expr& list, const TypePtr& type) {
-        if ((type->kind != Type::Kind::Record && type->kind != Type::Kind::Array) ||
+        if ((type->kind != Type::Kind::Record && type->kind != Type::Kind::Array &&
+             type->kind != Type::Kind::Vector) ||
             list.initializer_entries.empty()) return;
         auto& entry = list.initializer_entries.front();
         if (!entry.value || !entry.designators.empty() ||
@@ -13331,7 +13332,7 @@ private:
                     if (!activate_union_member(*value->extra().object, member, item.expression->location))
                         co_return std::nullopt;
             if (item.whole) {
-                if (uses[item.expression] == 1) {
+                if (uses[item.expression] == 1 && !is_vector(item.type)) {
                     if (!(co_await copy_initializer_value_async(*value, item))) co_return std::nullopt;
                     continue;
                 }
@@ -20740,7 +20741,7 @@ TypePtr initializer_child_type(const Program& program, const TypePtr& parent,
                                const Expr::InitializerDesignator* designator,
                                std::size_t position) {
     if (!parent) return {};
-    if (parent->kind == Type::Kind::Array) {
+    if (parent->kind == Type::Kind::Array || parent->kind == Type::Kind::Vector) {
         if (designator && designator->kind !=
                               Expr::InitializerDesignator::Kind::Index) {
             return {};
