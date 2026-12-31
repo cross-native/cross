@@ -201,43 +201,22 @@ DenseSet required_allocation_homes(const machine::Function& function) {
     return result;
 }
 
-AllocationProblem build_allocation_problem(const machine::Function& function,
+static AllocationProblem allocation_problem(const machine::Function& function,
     const RegisterFile& file, const AllocationPolicy& policy,
     const std::vector<bool>& spilled, const std::vector<bool>& unspillable,
-    std::span<const std::uint64_t> frequencies) {
+    std::span<const std::uint64_t> frequencies, const DenseSet* reloads) {
     AllocationProblem result;
     const auto count = function.virtual_registers.size();
     result.live = compute_liveness(function, count, [&](Register reg) -> std::optional<std::size_t> {
         if (!virtual_reg(reg) || (reg.id < spilled.size() && spilled[reg.id])) return std::nullopt;
         return reg.id;
     }, policy.is_phi);
-    // A fixed operand can occupy several consecutive units. Expose all
-    // of them to the ordinary backwards walk, including call boundaries.
-    machine::Function units;
-    if (file.part_bits) for (const auto& block : function.blocks) {
-        auto& span = units.blocks.emplace_back();
-        span.id = block.id;
-        span.predecessors = block.predecessors;
-        span.successors = block.successors;
-        for (const auto& i : block.instructions) {
-            auto& dest = span.instructions.emplace_back();
-            dest.opcode = i.opcode;
-            dest.kind = i.kind;
-            if (policy.is_phi(i)) dest.operands = i.operands;
-            const auto expand = [&](const auto& in, auto& out) {
-                for (auto reg : in) if (!virtual_reg(reg)) {
-                    file.each_unit(file.view(reg.id, reg.mode.bits), [&](unsigned id) {
-                        out.push_back(Register::physical_register({id}, {file.part_bits}));
-                    });
-                }
-            };
-            expand(i.defs, dest.defs);
-            expand(i.uses, dest.uses);
-            expand(i.clobbers, dest.clobbers);
-        }
-    }
-    const auto& fixed_function = file.part_bits ? units : function;
-    const auto physical = unit_liveness(fixed_function, file.units.size(), policy.is_phi);
+    // Expand fixed operands to their units as we visit them. PHI
+    // inputs already name their unit on the incoming edge.
+    const auto physical = compute_liveness(function, file.units.size(),
+        [](Register reg) -> std::optional<std::size_t> {
+            return virtual_reg(reg) ? std::nullopt : std::optional<std::size_t>(reg.id);
+        }, policy.is_phi, false, false, {}, file.part_bits ? &file : nullptr);
     const bool weighted = policy.priority == AllocationPriority::Weight;
     // At a hinted fork, uses at the same loop depth can differ greatly
     // in cost. Count enough entries to distinguish a rare arm from a join.
@@ -280,6 +259,13 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         if (a.kind == b.kind && a.id == b.id) return;
         if (virtual_reg(a) && virtual_reg(b)) {
             if (!stack_homes && (!uses_register[a.id] || !uses_register[b.id])) return;
+            // A reload trial only unions the colors of the neighbors
+            // of its proposed reloads. Record just those rows directly.
+            if (reloads) {
+                if (reloads->contains(a.id)) result.values[a.id].neighbors.push_back(b.id);
+                if (reloads->contains(b.id)) result.values[b.id].neighbors.push_back(a.id);
+                return;
+            }
             // Record each interference only at the later value.
             result.values[std::max(a.id, b.id)].neighbors.push_back(std::min(a.id, b.id));
         } else {
@@ -385,12 +371,8 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             if (virtual_reg(reg)) return {reg.id, 0};
             return {std::nullopt, reg.id};
         };
-        std::vector<DenseSet> physical_after(block.instructions.size(), DenseSet(file.units.size()));
-        walk_liveness(fixed_function.blocks[b], physical.blocks[b], [](Register reg) -> std::optional<std::size_t> {
-            return !virtual_reg(reg) ? std::optional<std::size_t>(reg.id) : std::nullopt;
-        }, policy.is_phi, [&](std::size_t i, const LiveSet&, const LiveSet& after) {
-            after.each([&](std::size_t unit) { physical_after[i].insert(unit); });
-        });
+        DenseSet physical_after(file.units.size());
+        physical.blocks[b].out.each([&](std::size_t unit) { physical_after.insert(unit); });
         // Each incoming edge writes all of a block's PHI results at once,
         // so they need distinct locations even when nothing reads one.
         std::vector<Register> phi_defs;
@@ -442,7 +424,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     else result.values[reg.id].active = true;
                 if (!phi || !price_phi_splits)
                     for (auto reg : instruction.uses) charge(reg, true, weights[b]);
-                if (weighted || policy.prioritize_spill_cost)
+                if (!reloads && (weighted || policy.prioritize_spill_cost))
                     before.each([&](std::size_t id) { ++result.values[id].length; });
                 if (!phi) for (std::size_t i = 0; i < instruction.uses.size(); ++i) {
                     const auto left = instruction.uses[i];
@@ -497,7 +479,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     }
                     if (virtual_reg(def)) {
                         across.erase(def.id);
-                        physical_after[index].each([&](std::size_t unit) {
+                        physical_after.each([&](std::size_t unit) {
                             if (!source || virtual_reg(*source) || source->id != unit) result.values[def.id].forbidden.insert(unit);
                         });
                     }
@@ -545,7 +527,7 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                     across.each([&](std::size_t id) {
                         result.values[id].calls.push_back(call);
                         if (weighted) result.values[id].call_weight += weights[b];
-                        result.values[id].forbidden.unite(physical_after[index]);
+                        result.values[id].forbidden.unite(physical_after);
                     });
                 } else {
                     for (auto clobber : instruction.clobbers) {
@@ -608,6 +590,12 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
                         });
                     }
                 }
+                // Walk the fixed live range alongside the virtual ones.
+                for (const auto* writes : {&instruction.defs, &instruction.clobbers})
+                    for (auto reg : *writes) if (!virtual_reg(reg))
+                        file.each_unit(file.view(reg.id, reg.mode.bits), [&](unsigned unit) { physical_after.erase(unit); });
+                if (!phi) for (auto reg : instruction.uses) if (!virtual_reg(reg))
+                    file.insert_units(physical_after, file.view(reg.id, reg.mode.bits));
             });
         for (auto& [from, moves] : copies) {
             const auto successors = function.blocks[from].successors.size();
@@ -626,6 +614,9 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
             result.copies.push_back(std::move(moves));
         }
     }
+    // color_reload needs no ranking or affinities and is insensitive
+    // to the order and multiplicity of interference edges.
+    if (reloads) return result;
     // A computed jump can merge targets loaded by many handlers. The
     // table base and the stack cursor then have few uses in the jump
     // block itself. Count distinct blocks reading an address, ignoring
@@ -691,6 +682,13 @@ AllocationProblem build_allocation_problem(const machine::Function& function,
         value.unspillable |= weighted && value.active && value.length <= 1 && !value.candidates.empty();
     }
     return result;
+}
+
+AllocationProblem build_allocation_problem(const machine::Function& function,
+    const RegisterFile& file, const AllocationPolicy& policy,
+    const std::vector<bool>& spilled, const std::vector<bool>& unspillable,
+    std::span<const std::uint64_t> frequencies) {
+    return allocation_problem(function, file, policy, spilled, unspillable, frequencies, nullptr);
 }
 
 static bool allow_call_split(const AllocationPolicy& policy, const AllocationValue& value) {
@@ -3690,6 +3688,10 @@ protected:
         auto found = waiting_.find(reg.id);
         return found != waiting_.end() && i.uses.size() == 1 && i.uses.front() == found->second;
     }
+    unsigned reload_model(unsigned id) const {
+        const auto it = models_.find(id);
+        return it == models_.end() ? id : it->second;
+    }
     // STEPS form the value in several instructions that write one register.
     bool color_reload(const AllocationProblem&, unsigned, const DenseSet&, const DenseSet* occupied = nullptr,
                       std::span<const Instruction> steps = {});
@@ -3878,7 +3880,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
 // Avoid opening a new preserved register for the sake of one load.
 bool RangeSplits::color_reload(const AllocationProblem& problem, unsigned id, const DenseSet& opened,
                                const DenseSet* occupied, std::span<const Instruction> steps) {
-    const auto model = models_.contains(id) ? models_.at(id) : id;
+    const auto model = reload_model(id);
     const auto& range = problem.values[model];
     if (!range.calls.empty() && !policy_.split_reload_regions) return false;
     auto& colors = function_.virtual_register_assignments;
@@ -4140,7 +4142,9 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
         if (!trials--) break;
         auto trial = function_;
         merge(trial, round);
-        const auto problem = build_allocation_problem(trial, file_, policy_, spilled_, unspillable_);
+        DenseSet reloads(trial.virtual_registers.size());
+        for (const auto* item : round) reloads.insert(reload_model(item->first.id));
+        const auto problem = allocation_problem(trial, file_, policy_, spilled_, unspillable_, {}, &reloads);
         std::vector<ReloadGroup*> accepted;
         for (auto* item : round) {
             auto& group = *item;

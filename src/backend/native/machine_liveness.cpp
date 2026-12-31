@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/machine_liveness.hpp"
+#include "backend/native/register_file.hpp"
 
 namespace cross::native {
 
@@ -27,7 +28,7 @@ std::size_t DenseSet::count() const {
 
 MachineLiveness compute_liveness(const machine::Function& function, std::size_t identities,
     const LivenessIdentity& identity, const InstructionPredicate& is_phi, bool include_call_inputs,
-    bool debug_copies, machine::TargetOpcodeId debug_anchor) {
+    bool debug_copies, machine::TargetOpcodeId debug_anchor, const RegisterFile* parts) {
     MachineLiveness result;
     result.size = identities;
     result.blocks.reserve(function.blocks.size());
@@ -36,21 +37,38 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
         result.block_indices.emplace(function.blocks[b].id.value, b);
         result.blocks.emplace_back();
         auto& live = result.blocks.back();
-        for (const auto& instruction : function.blocks[b].instructions) {
+        // Spill rewriting interleaves new temporaries with the original
+        // definitions. Avoid inserting each into the middle of a long list.
+        const auto& instructions = function.blocks[b].instructions;
+        const bool dense = instructions.size() > 256 && identities / 64 <= instructions.size();
+        DenseSet defined(dense ? identities : 0);
+        const auto each = [&](machine::Register reg, auto visit) {
+            if (auto id = identity(reg)) {
+                if (parts) parts->each_unit(parts->view(reg.id, reg.mode.bits), visit);
+                else visit(*id);
+            }
+        };
+        for (const auto& instruction : instructions) {
             // Anchors describe when a debug location ends. They have
             // no physical writes, even if they carry a definition.
             if (!debug_anchor.empty() && instruction.opcode == debug_anchor) continue;
             const auto read = [&](machine::Register use) {
-                if (auto id = identity(use); id && !live.defs.contains(*id)) live.uses.insert(*id);
+                each(use, [&](std::size_t id) {
+                    if (!(dense ? defined.contains(id) : live.defs.contains(id))) live.uses.insert(id);
+                });
             };
             if (!is_phi(instruction)) for (auto use : instruction.uses) read(use);
             if (include_call_inputs) for (auto use : instruction.live_across_call) read(use);
             for (const auto* writes : {&instruction.defs, &instruction.clobbers}) {
                 for (auto def : *writes) {
-                    if (auto id = identity(def)) live.defs.insert(*id);
+                    each(def, [&](std::size_t id) {
+                        if (dense) defined.insert(id);
+                        else live.defs.insert(id);
+                    });
                 }
             }
         }
+        if (dense) defined.each([&](std::size_t id) { live.defs.insert(id); });
     }
     std::vector<LiveSet> edge_uses(function.blocks.size());
     for (const auto& block : function.blocks) for (const auto& phi : block.instructions) {

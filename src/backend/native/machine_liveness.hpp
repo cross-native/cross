@@ -13,6 +13,8 @@
 
 namespace cross::native {
 
+struct RegisterFile;
+
 class DenseSet {
 public:
     explicit DenseSet(std::size_t bits = 0) : words_((bits + 63) / 64) {}
@@ -45,6 +47,7 @@ class LiveSet {
 public:
     LiveSet() = default;
     void insert(std::size_t id) {
+        if (items_.empty() || items_.back() < id) { items_.push_back(id); return; }
         const auto at = std::lower_bound(items_.begin(), items_.end(), id);
         if (at == items_.end() || *at != id) items_.insert(at, id);
     }
@@ -134,7 +137,8 @@ struct MachineLiveness {
 // Late rewrites can also count the allocator's call-split inputs as reads.
 [[nodiscard]] MachineLiveness compute_liveness(const machine::Function& function,
     std::size_t identities, const LivenessIdentity& identity, const InstructionPredicate& is_phi,
-    bool include_call_inputs = false, bool debug_copies = false, machine::TargetOpcodeId debug_anchor = {});
+    bool include_call_inputs = false, bool debug_copies = false, machine::TargetOpcodeId debug_anchor = {},
+    const RegisterFile* parts = nullptr);
 [[nodiscard]] MachineLiveness virtual_liveness(const machine::Function& function,
     const InstructionPredicate& is_phi, bool debug_copies = false);
 [[nodiscard]] MachineLiveness unit_liveness(const machine::Function& function,
