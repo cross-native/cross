@@ -5213,6 +5213,58 @@ std::optional<EvalValue> parse_floating_value(const Expr& expression,
 
 IntegerType evaluation_integer_type(const TypePtr& type, unsigned address_bits);
 
+// An integer or floating type, for deciding which values a conversion keeps.
+struct Arithmetic {
+    bool floating{};
+    IntegerType integer;
+    floating::Format format{};
+    unsigned rank{};
+    unsigned precision{};
+};
+
+std::optional<Arithmetic> arithmetic_type(const TypePtr& type, unsigned address_bits) {
+    if (!type || type->kind != Type::Kind::Builtin) return std::nullopt;
+    auto builtin = type->builtin;
+    if (builtin == BuiltinType::Fptr)
+        builtin = address_bits == 32 ? BuiltinType::F32 : BuiltinType::F64;
+    switch (builtin) {
+    case BuiltinType::Void: case BuiltinType::Label: return std::nullopt;
+    case BuiltinType::F32: return Arithmetic{true, {}, floating::Format::Binary32, 1, 24};
+    case BuiltinType::F64: return Arithmetic{true, {}, floating::Format::Binary64, 2, 53};
+    case BuiltinType::F80: return Arithmetic{true, {}, floating::Format::Extended80, 3, 64};
+    case BuiltinType::F128: return Arithmetic{true, {}, floating::Format::Binary128, 4, 113};
+    default: return Arithmetic{false, evaluation_integer_type(type, address_bits)};
+    }
+}
+
+// Whether converting the constant `value` to `target` keeps it.
+bool constant_fits(const EvalValue& value, const Arithmetic& target, const Program& program) {
+    const auto source = arithmetic_type(value.type, program.address_bits);
+    if (!source) return false;
+    if (!source->floating && !target.floating) {
+        const auto bits = mask_to(value.integer, source->integer.bits);
+        const auto converted = convert_integer(bits, source->integer, target.integer);
+        return convert_integer(converted, target.integer, source->integer) == bits &&
+            integer_negative(converted, target.integer) == integer_negative(bits, source->integer);
+    }
+    floating::ExceptionSet raised{};
+    const auto inexact = floating::exception_set(floating::Exception::Inexact) |
+        floating::exception_set(floating::Exception::Overflow) |
+        floating::exception_set(floating::Exception::Underflow);
+    if (!source->floating) {
+        (void)floating::from_integer(mask_to(value.integer, source->integer.bits), source->integer.bits,
+                                     source->integer.is_signed, target.format, &raised);
+        return !(raised & inexact);
+    }
+    if (!value.floating) return false;
+    if (target.floating) {
+        (void)floating::convert(*value.floating, target.format, program.evaluation_layout.nan_encoding, &raised);
+        return !(raised & inexact);
+    }
+    return floating::to_integer(*value.floating, target.integer.bits, target.integer.is_signed, &raised) &&
+        !(raised & inexact);
+}
+
 // The value of an integer literal, or none when its type cannot represent
 // it: a suffix names the type, and an unsuffixed literal takes the first
 // type of its list that represents it.
@@ -5494,9 +5546,14 @@ TypePtr infer_generic_actual_step(const Expr& expression,
             return common_scalar_numeric(left, right);
         if (left_vector && right_vector && !compatible_vector_shape(left, right)) return {};
         const auto& shape = deferred_vector_extent(right) ? right : left_vector ? left : right;
-        const auto element = common_scalar_numeric(
-            left_vector ? left->element : left,
-            right_vector ? right->element : right);
+        // Lanes keep their type, and a scalar takes it.
+        const auto& a = left_vector ? left->element : left;
+        const auto& b = right_vector ? right->element : right;
+        auto element = common_scalar_numeric(a, b);
+        if (element && !left_vector) element = clone_type(b);
+        else if (element && !right_vector) element = clone_type(a);
+        else if (element && is_integer(element))
+            element = integer_result(common_lane_type(integer_shape(a), integer_shape(b)), a, b);
         return element ? vector_result_type(element, shape)
                        : TypePtr{};
     };
@@ -5657,10 +5714,12 @@ TypePtr infer_generic_actual_step(const Expr& expression,
         if ((expression.text == "<<" || expression.text == ">>") &&
             integer_or_integer_vector(left) &&
             integer_or_integer_vector(right))
-            return is_integer(left)
-                ? integer_result(promote_integer(integer_shape(left)),
-                                 left, {})
-                : vector_result_type(clone_type(left->element), left);
+            return left->kind == Type::Kind::Vector
+                ? vector_result_type(clone_type(left->element), left)
+                : right->kind == Type::Kind::Vector
+                ? vector_result_type(clone_type(right->element), right)
+                : integer_result(promote_integer(integer_shape(left)),
+                                 left, {});
         if ((expression.text == "%" || expression.text == "&" ||
              expression.text == "|" || expression.text == "^") &&
             (!integer_or_integer_vector(left) ||
@@ -8306,6 +8365,50 @@ private:
                     }))
                 if (!deferred) error(node.location, reason);
         }
+        if (valid_) co_await lane_scalar_async(node);
+    }
+
+    // A scalar beside a vector takes the type of the lanes, so it must be
+    // known to keep its value there, whatever the sign of an integer. A
+    // shift count only selects the shift.
+    EvaluationTask<void> lane_scalar_async(const Expr& node) {
+        const bool conditional = node.kind == Expr::Kind::Conditional;
+        const bool compound = node.kind == Expr::Kind::Assign && node.text != "=";
+        if ((!conditional && !compound && node.kind != Expr::Kind::Binary) || node.text == "index" ||
+            node.text == "member" || node.text == "pointer_member") co_return;
+        const auto* first = conditional ? node.right.get() : node.left.get();
+        const auto* second = conditional ? node.third.get() : node.right.get();
+        if (!first || !second) co_return;
+        const auto left = type(*first), right = type(*second);
+        if (is_vector(left) == is_vector(right) ||
+            (is_vector(left) && (node.text.starts_with("<<") || node.text.starts_with(">>")))) co_return;
+        const auto& scalar = is_vector(left) ? *second : *first;
+        const auto& from = is_vector(left) ? right : left;
+        const auto& element = (is_vector(left) ? left : right)->element;
+        const auto source = arithmetic_type(from, program_.address_bits);
+        const auto lane = arithmetic_type(element, program_.address_bits);
+        if (!source || !lane) co_return;
+        const auto bits = source->integer.bits - source->integer.is_signed;
+        if (source->floating ? lane->floating && source->rank <= lane->rank
+                : lane->floating ? bits <= lane->precision : source->integer.bits <= lane->integer.bits) co_return;
+        std::optional<EvalValue> value;
+        if (!source->floating) {
+            const auto probe = co_await probe_(scalar, types_.local_types);
+            if (probe.needs_invocation_context) co_return;
+            if (probe.value) value = EvalValue{probe.value->value, builtin_type(probe.value->type)};
+        } else if (lane->floating) {
+            const auto* literal = &scalar;
+            while (literal->left && (literal->kind == Expr::Kind::Parenthesized ||
+                   (literal->kind == Expr::Kind::Unary && (literal->text == "-" || literal->text == "+"))))
+                literal = literal->left.get();
+            if (literal->kind == Expr::Kind::Floating) value = parse_floating_value(*literal, program_.address_bits);
+        }
+        auto other = *lane;
+        other.integer.is_signed = !other.integer.is_signed;
+        if (value && (constant_fits(*value, *lane, program_) || constant_fits(*value, other, program_))) co_return;
+        const auto name = type_name(element);
+        error(scalar.location, "a scalar of type '" + type_name(from) + "' may not keep its value in lanes of type '" +
+            name + "'; cast it to '" + name + "'");
     }
 
     bool invocation_dependent_case(const Expr& node) {
@@ -13187,10 +13290,10 @@ private:
         if ((is_floating(a) || is_floating(b)) &&
             (shift || operation == "%" || operation == "&" || operation == "|" || operation == "^")) return {};
         if (shift && (!is_integer(a) || !is_integer(b))) return {};
-        const auto element = is_floating(a) || is_floating(b)
-            ? common_floating_type(a, b)
-            : arithmetic_integer_result(shift ? promote_integer(integer_type(a))
-                : common_integer_type(integer_type(a), integer_type(b)), a, shift ? TypePtr{} : b);
+        // Lanes keep their type, and a scalar takes it.
+        const auto element = !is_vector(left) ? b : shift || !is_vector(right) ? a
+            : is_floating(a) || is_floating(b) ? common_floating_type(a, b)
+            : arithmetic_integer_result(common_lane_type(integer_type(a), integer_type(b)), a, b);
         return vector_result_type(element, shape);
     }
 
@@ -13213,6 +13316,13 @@ private:
             operation == "<=" || operation == ">" || operation == ">=";
         auto result = (co_await new_object_async(comparison ? vector_mask_type(common) : common, location));
         if (!result) co_return std::nullopt;
+        // A result keeps the low bits that fit its lane. In 32 bits of the
+        // same sign no operation on narrower lanes overflows, except a shift
+        // of a negative value.
+        const auto lane_type = is_integer(common->element) ? integer_type(common->element) : IntegerType{};
+        const auto work = lane_type.bits && lane_type.bits < 32
+            ? builtin_integer({32, lane_type.is_signed && operation != "<<"}) : common->element;
+        const bool shift = operation == "<<" || operation == ">>";
         for (std::size_t lane = 0; lane < common->lanes; ++lane) {
             if (!step(location)) co_return std::nullopt;
             std::optional<EvalValue> a = left, b = right;
@@ -13222,7 +13332,15 @@ private:
                 b = co_await read_meta_pointer_async(co_await vector_lane_pointer_async(right, lane), location);
             if (!a || !b) co_return std::nullopt;
             a = (co_await convert_async(*a, common->element, location));
-            if (operation != "<<" && operation != ">>") b = (co_await convert_async(*b, common->element, location));
+            if (a) a = (co_await convert_async(*a, work, location));
+            if (!shift) {
+                b = (co_await convert_async(*b, common->element, location));
+                if (b) b = (co_await convert_async(*b, work, location));
+            } else if (is_integer(b->type) && (integer_negative(b->integer, integer_type(b->type)) ||
+                                              b->integer.high || b->integer.low >= lane_type.bits)) {
+                fail(location, "translation-time shift count is not below the width of the lane");
+                co_return std::nullopt;
+            }
             if (!a || !b) co_return std::nullopt;
             auto value = (co_await scalar_binary_values_async(operation, *a, *b, location));
             if (!value) co_return std::nullopt;
@@ -22193,27 +22311,8 @@ private:
 
     // --- Arithmetic types ---
 
-    struct Arithmetic {
-        bool floating{};
-        IntegerType integer;
-        floating::Format format{};
-        unsigned rank{};
-        unsigned precision{};
-    };
-
     std::optional<Arithmetic> arithmetic(const TypePtr& type) const {
-        if (!type || type->kind != Type::Kind::Builtin) return std::nullopt;
-        auto builtin = type->builtin;
-        if (builtin == BuiltinType::Fptr)
-            builtin = program_.address_bits == 32 ? BuiltinType::F32 : BuiltinType::F64;
-        switch (builtin) {
-        case BuiltinType::Void: case BuiltinType::Label: return std::nullopt;
-        case BuiltinType::F32: return Arithmetic{true, {}, floating::Format::Binary32, 1, 24};
-        case BuiltinType::F64: return Arithmetic{true, {}, floating::Format::Binary64, 2, 53};
-        case BuiltinType::F80: return Arithmetic{true, {}, floating::Format::Extended80, 3, 64};
-        case BuiltinType::F128: return Arithmetic{true, {}, floating::Format::Binary128, 4, 113};
-        default: return Arithmetic{false, evaluation_integer_type(type, program_.address_bits)};
-        }
+        return arithmetic_type(type, program_.address_bits);
     }
 
     // Whether every value of `source` is a value of `destination`.
@@ -22238,32 +22337,8 @@ private:
         return Warning::FloatConversion;
     }
 
-    // Whether converting the constant `value` to `target` keeps it.
-    bool constant_fits(const EvalValue& value, const Arithmetic& target) {
-        const auto source = arithmetic(value.type);
-        if (!source) return false;
-        if (!source->floating && !target.floating) {
-            const auto bits = mask_to(value.integer, source->integer.bits);
-            const auto converted = convert_integer(bits, source->integer, target.integer);
-            return convert_integer(converted, target.integer, source->integer) == bits &&
-                integer_negative(converted, target.integer) == integer_negative(bits, source->integer);
-        }
-        floating::ExceptionSet raised{};
-        const auto inexact = floating::exception_set(floating::Exception::Inexact) |
-            floating::exception_set(floating::Exception::Overflow) |
-            floating::exception_set(floating::Exception::Underflow);
-        if (!source->floating) {
-            (void)floating::from_integer(mask_to(value.integer, source->integer.bits), source->integer.bits,
-                                         source->integer.is_signed, target.format, &raised);
-            return !(raised & inexact);
-        }
-        if (!value.floating) return false;
-        if (target.floating) {
-            (void)floating::convert(*value.floating, target.format, program_.evaluation_layout.nan_encoding, &raised);
-            return !(raised & inexact);
-        }
-        return floating::to_integer(*value.floating, target.integer.bits, target.integer.is_signed, &raised) &&
-            !(raised & inexact);
+    bool constant_fits(const EvalValue& value, const Arithmetic& target) const {
+        return cross::constant_fits(value, target, program_);
     }
 
     // The warning, if any, for converting `expression` to `target`, as GCC's

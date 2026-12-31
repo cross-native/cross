@@ -19589,6 +19589,7 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(lane_lists lane-lists middle "middle;feature.vector;feature.optimization" ${level})
         add_native_matrix_runtime(byte_sums byte-sums middle "middle;feature.integer;feature.optimization" ${level})
         add_native_matrix_runtime(large_objects large-objects middle/data "middle;feature.object" ${level})
+        add_native_matrix_runtime(narrow_lanes narrow-lanes middle "middle;feature.vector;feature.evaluation" ${level})
     endforeach()
     add_native_matrix_runtime(undefined_lanes undefined-lanes middle "middle;feature.vector;feature.optimization"
         -Os -fno-tree-ccp -fpeel-loops)

@@ -50,11 +50,11 @@ global volatile words saved;
 [[noinline]] global batch increment(in batch a) { return a + 3u32; }
 [[noinline]] global void write_guarded(in volatile packed_five *p, in five v) { *p = v; }
 [[noinline]] global five read_guarded(in const volatile packed_five *p) { return *p; }
-[[noinline]] global ints wide_compare(in bytes a, in bytes b) { return (a + b) < 256; }
+[[noinline]] global ints wide_compare(in bytes a, in bytes b) { return ((ints)a + (ints)b) < 256; }
 [[noinline]] global words cross_call(in words a, in words b, in words c) {
     return (a ^ b) + c;
 }
-[[noinline]] global ints promoted(in bytes a, in bytes b) { return a + b; }
+[[noinline]] global ints promoted(in bytes a, in bytes b) { return (ints)a + (ints)b; }
 [[noinline]] global longs quotient(in longs a, in longs b) { return a / b + a % b; }
 [[noinline]] global words rotate_values(in words a, in words b, in u32 n) {
     for (u32 i = 0; i < n; ++i) {

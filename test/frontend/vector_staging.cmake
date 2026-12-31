@@ -63,7 +63,7 @@ check_body(compatible pass pass "${vector} typedef u32 V [[ext_vector_type(4)]];
 check_body(incompatible_extent pass "redeclared with a different type" "${vector} typedef u32 V [[ext_vector_type(2)]];")
 check_body(incompatible_element "redeclared with a different type" "redeclared with a different type" "${vector} typedef u16 V [[ext_vector_type(4)]];")
 check_body(operations pass pass "${vector} V value = 7u32; u32 [[ext_vector_type(4)]] fixed = 3u32; V sum = value + fixed; V select = 1u32 ? value : fixed; $::static_assert(sizeof(value + fixed) == 16uptr, \"derived shape\"); if (sum[2] != 10u32 || select[2] != 7u32 || (value > fixed)[2] != -1i32) return $::quote {wrong};")
-check_body(promoted_bytes pass pass "typedef u8 V [[vector_size(${four})]]; V value = 3u8; $::static_assert(sizeof(value + 1u32) == 16uptr, \"promoted lanes\"); if ((value + 1u32)[3] != 4u32) return $::quote {wrong};")
+check_body(byte_lanes pass pass "typedef u8 V [[vector_size(${four})]]; V value = 3u8; $::static_assert(sizeof(value + 254) == 4uptr, \"byte lanes\"); if ((value + 254)[3] != 1u8) return $::quote {wrong};")
 check_body(pointer_mask pass pass "typedef uptr V [[ext_vector_type(${four})]]; V value = 7uptr; $::static_assert(sizeof(value == value) == sizeof(V), \"target mask width\"); if ((value == value)[3] != -1iptr) return $::quote {wrong};")
 check_body(type_operand pass pass "if (0u32) { sizeof(u32 [[ext_vector_type(${four})]]); $::alignof(u32 [[ext_vector_type(${four})]]); }")
 check_body(callable pass pass "${vector} typedef V (*F)(in V value); typedef V (*F)(in u32 [[ext_vector_type(4)]] value);")

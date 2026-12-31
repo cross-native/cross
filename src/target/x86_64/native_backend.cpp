@@ -5283,9 +5283,12 @@ private:
     }
 
     bool integer_lane_fallback(const VectorShape& shape) const {
-        if (shape.floating || value_.uses.size() != 2 || value_.defs.size() != 1) return false;
         const auto op = value_.opcode;
-        const bool supported = op == Op::Vshl || op == Op::VshrS || op == Op::VshrU ||
+        // A uniform constant count is an immediate.
+        const bool shift = op == Op::Vshl || op == Op::VshrS || op == Op::VshrU;
+        if (shape.floating || value_.defs.size() != 1 ||
+            (value_.uses.size() != 2 && (value_.uses.size() != 1 || !shift))) return false;
+        const bool supported = shift ||
             op == Op::Vsdiv || op == Op::Vudiv || op == Op::Vsrem || op == Op::Vurem ||
             op == Op::Vadd || op == Op::Vsub || op == Op::Vmul ||
             op == Op::Vand || op == Op::Vor || op == Op::Vxor;
@@ -5310,10 +5313,12 @@ private:
         for (unsigned lane = 0; lane < shape.lanes; ++lane) {
             load_integer_lane(value_.uses[0], bits, lane, left, signed_left);
             if (shift) {
-                load_integer_lane(value_.uses[1], bits, lane, count, false);
                 const auto opcode = op == Op::Vshl ? Op::SimdShlq :
                                     op == Op::VshrS ? Op::SimdSarq : Op::SimdShrq;
-                form(opcode, {r(view(count, 8))}, r(left), true).clobbers = {flags()};
+                auto amount = r(view(count, 8));
+                if (value_.uses.size() == 1) amount = imm(std::get<machine::ImmediateOperand>(value_.operands[1]).value);
+                else load_integer_lane(value_.uses[1], bits, lane, count, false);
+                form(opcode, {amount}, r(left), true).clobbers = {flags()};
             } else if (divide) {
                 load_integer_lane(value_.uses[1], bits, lane, right, signed_divide);
                 if (signed_divide) {

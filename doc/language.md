@@ -454,6 +454,22 @@ global vec4 homogeneous(vec4 point) {
 }
 ```
 
+Operators work lane by lane as in GCC and Clang. Lanes are not promoted: a sum
+of `u8` lanes has `u8` lanes and wraps, and a cast to wider lanes keeps the
+carry. A scalar beside a vector takes the type of the lanes; one that may not
+fit, such as an `i32` variable beside `u8` lanes, needs a cast. A comparison
+gives lanes of all ones or all zeros.
+
+```x
+typedef u8 u8x8 [[vector_size(8)]];
+typedef u16 u16x8 [[vector_size(16)]];
+
+global u8x8 average(u8x8 a, u8x8 b, i32 bias) {
+    const u16x8 sum = (u16x8)a + (u16x8)b;      // no lane overflows
+    return (u8x8)(sum >> 1) + (u8)bias;
+}
+```
+
 Local storage can be constrained: `register T x;` has no address and never
 spills, `stack T x;` always gets an addressable frame slot of its own, which
 objects with disjoint lifetimes otherwise may share (`-fstack-reuse`), and

@@ -63,7 +63,7 @@ inline bool compatible_vector_shape(const TypePtr& left, const TypePtr& right) {
 }
 
 // A derived numeric/mask type keeps the unknown shape, not the original byte
-// bound: promotions can change element size without changing the lane count.
+// bound: wider lanes can change element size without changing the lane count.
 inline TypePtr vector_result_type(TypePtr element, const TypePtr& shape) {
     auto result = vector_type(std::move(element), shape->lanes, shape->scalable);
     result->vector_extent_dependency = shape->vector_extent_dependency;

@@ -1609,12 +1609,31 @@ the resulting size must be representable on the target. A fixed vector
 can span multiple registers or use scalar lanes. It has ordinary object
 size and alignment. A vector's lane type carries
 no `aligned` request; a vector's alignment is its natural one unless the vector
-type itself is declared with `aligned`. Arithmetic, bitwise, shift,
-and comparison operators apply lane-wise when meaningful for the element
-type. A comparison lane contains all zero bits for false and all one bits for
-true. Scalar-to-vector conversion splats the scalar only when the conversion
-is otherwise permitted by the scalar rules. A scalar beside a vector operand
-fills the lanes, also as the left operand of a shift. Assigning or casting
+type itself is declared with `aligned`.
+
+Arithmetic, bitwise, shift, and comparison operators apply lane-wise when
+meaningful for the element type. Lanes are not promoted: the operators keep
+the lane type, so the sum of two vectors of `u8` has `u8` lanes. An integer
+lane narrower than 32 bits computes like `i32`, or like `u32` if it is
+unsigned, and keeps the low bits of the result. Two vectors whose lanes differ
+in type meet in the common floating type by the scalar rules if either is
+floating; otherwise in the wider lane type, and in the unsigned one if both
+have the same width. A shift has the lane type of its left operand. Its count
+may be a scalar or vector of any integer type; a count that is negative or not
+below the width of a lane has undefined behavior. A comparison gives signed
+integer lanes of the operands' width, with all zero bits for false and all one
+bits for true.
+
+A scalar beside a vector, also as the left operand of a shift or as an arm of
+`?:`, takes the type of the lanes and fills them. It must be known to keep its
+value there. An integer does in an integer lane of at least its width, whatever
+the signs, and in a floating lane whose significand holds every value of its
+type; a floating scalar does in a floating lane of at least its precision. An
+integer constant expression whose value the lane type, or the integer type of
+its width with the other sign, represents and a floating literal that converts
+exactly are accepted too. Any other scalar requires a cast. Scalar-to-vector
+conversion otherwise splats the scalar only when the conversion is permitted
+by the scalar rules. Assigning or casting
 one fixed vector to another converts corresponding lanes. The lane counts
 must match even when the two vectors occupy different numbers of bytes.
 

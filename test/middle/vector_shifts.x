@@ -11,7 +11,7 @@ $::static_assert((3u32 << (word4)2)[3] == 12, "a scalar by a vector");
 $::static_assert((-16 >> (pair)2)[1] == -4, "a scalar by a vector");
 
 [[noinline]] static void halves(half8 *to, i32 value, const half8 *count) {
-    *to = value << *count;
+    *to = (i16)value << *count;
 }
 
 [[noinline]] static void words(word4 *to, u32 value, const word4 *count) {

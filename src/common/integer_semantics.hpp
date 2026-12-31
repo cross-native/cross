@@ -26,6 +26,13 @@ inline IntegerType common_integer_type(IntegerType left, IntegerType right) {
     return signed_type.bits > unsigned_type.bits ? signed_type : unsigned_type;
 }
 
+// Lanes are not promoted. Two lane types meet in the wider one, and in the
+// unsigned one if both have the same width.
+inline IntegerType common_lane_type(IntegerType left, IntegerType right) {
+    if (left.bits != right.bits) return left.bits > right.bits ? left : right;
+    return left.is_signed ? right : left;
+}
+
 inline bool integer_negative(UInt128 value, IntegerType type) {
     return type.is_signed && type.bits != 0 && bit(value, type.bits - 1);
 }

@@ -300,7 +300,7 @@ namespace MetaPrivateVectorBounds {
         if (sizeof(V) != 4uptr * sizeof(uptr) ||
             size(&inferred) != 2uptr * sizeof(uptr) || inferred[sizeof(inferred) - 1uptr] != 17u8 ||
             sizeof(original.vector == copied.vector) != sizeof(V) ||
-            sizeof(narrow + 1u32) != 16uptr || (narrow + 1u32)[3] != 4u32 ||
+            sizeof(narrow + 254) != 4uptr || (narrow + 254)[3] != 1u8 ||
             (original.vector == copied.vector)[0] != -1iptr ||
             (original.vector == copied.vector)[3] != 0iptr ||
             generic_copy[3] != 11uptr || pointer->vector[3] != 11uptr || original.vector[3] != 7uptr)

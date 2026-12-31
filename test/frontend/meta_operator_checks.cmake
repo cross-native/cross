@@ -55,6 +55,17 @@ reject_body(pointer_function "pointer arithmetic requires a complete pointed-to 
 reject_body(pointer_array "pointer arithmetic requires a complete pointed-to object type" "u32 (*p)[]; p + 1u32;")
 reject_body(vector_shape "vector operator requires matching lane counts"
     "typedef u32 A [[ext_vector_type(4)]]; typedef u32 B [[ext_vector_type(2)]]; A a = 1u32; B b = 2u32; a + b;")
+# A scalar beside a vector takes the type of the lanes, so it must fit them.
+set(lanes "typedef u8 Bytes [[ext_vector_type(4)]]; typedef f32 Floats [[ext_vector_type(4)]]; Bytes a = 1u8; Floats f = 1.0f32; i32 n = 5;")
+foreach(case "sum|a + n" "reversed|n * a" "compound|a += n" "arm|1u32 ? a : n" "constant|a + 300" "negative|a - -200" "nested|(a + a) < 256")
+    string(REPLACE "|" ";" case "${case}")
+    list(POP_FRONT case name)
+    reject_body(lane_${name} "a scalar of type 'i32' may not keep its value in lanes of type 'u8'. cast it to 'u8'"
+        "${lanes} ${case};")
+endforeach()
+reject_body(lane_wide_float "a scalar of type 'f64' may not keep its value in lanes of type 'f32'" "${lanes} f64 d = 1.0; f * d;")
+reject_body(lane_inexact "a scalar of type 'f64' may not keep its value in lanes of type 'f32'" "${lanes} f * 0.1;")
+reject_body(lane_fraction "a scalar of type 'f32' may not keep its value in lanes of type 'u8'" "${lanes} a + 1.5f32;")
 reject_body(label_update "scalar operator requires numeric operands" "label value = (label)0uptr; ++value;")
 reject_body(unevaluated "operator requires integer operands" "sizeof(1.5f64 & 1u32);")
 reject(required_unevaluated "operator requires integer operands"

@@ -5332,12 +5332,21 @@ private:
     }
 
     // A shift has the left operand's promoted type. A scalar that a vector
-    // shifts fills the lanes.
+    // shifts takes the type of the lanes and fills them.
     std::optional<hir::TypeId> shift_type(hir::TypeId left, hir::TypeId right) {
-        const auto type = promote(left);
-        if (!type || vector_type(hir_, left) || !vector_type(hir_, right)) return type;
-        const auto lanes = hir_.type(right).lanes;
-        return hir_.vector_of(*type, lanes, hir_.type(right).scalable);
+        if (vector_type(hir_, left) || !vector_type(hir_, right)) return promote(left);
+        if (!integer_type(hir_, left) || !vector_integer_type(hir_, right)) return std::nullopt;
+        const auto& shape = hir_.type(right);
+        return hir_.vector_of(*shape.element, shape.lanes, shape.scalable);
+    }
+
+    // Two lane types meet without a promotion.
+    std::optional<hir::TypeId> common_lane(hir::TypeId left, hir::TypeId right) {
+        if (left == right) return left;
+        if (!integer_type(hir_, left) || !integer_type(hir_, right)) return common_type(left, right);
+        const IntegerType a{type_bits(hir_, left), signed_type(hir_, left)};
+        const auto common = common_lane_type(a, {type_bits(hir_, right), signed_type(hir_, right)});
+        return common.bits == a.bits && common.is_signed == a.is_signed ? left : right;
     }
 
     // A null pointer constant arm takes the other pointer arm's type; source
@@ -5380,8 +5389,7 @@ private:
                     !other.element) {
                     return std::nullopt;
                 }
-                const auto element = common_type(*shape.element,
-                                                 *other.element);
+                const auto element = common_lane(*shape.element, *other.element);
                 return element
                            ? std::optional<hir::TypeId>(
                                  hir_.vector_of(*element, shape.lanes,
@@ -5393,12 +5401,8 @@ private:
                  !floating_type(hir_, scalar))) {
                 return std::nullopt;
             }
-            const auto element = common_type(*shape.element, scalar);
-            return element
-                       ? std::optional<hir::TypeId>(
-                             hir_.vector_of(*element, shape.lanes,
-                                            shape.scalable))
-                       : std::nullopt;
+            // The scalar takes the type of the lanes.
+            return hir_.vector_of(*shape.element, shape.lanes, shape.scalable);
         }
         if (pointer_type(hir_, left) && pointer_type(hir_, right))
             return hir_.common_pointer_type(left, right);
@@ -6696,14 +6700,20 @@ private:
         if (floating && shift) {
             co_return std::nullopt;
         }
-        const auto common = shift ? shift_type(*left_type, *right_type)
-                                  : common_type(*left_type, *right_type);
+        auto common = shift ? shift_type(*left_type, *right_type)
+                            : common_type(*left_type, *right_type);
         if (!common) co_return std::nullopt;
         auto left = co_await lower_expression_async(*expression.left, *common);
         std::optional<ValueId> right;
         if (shift) right = co_await lower_expression_async(*expression.right);
         else right = co_await lower_expression_async(*expression.right, *common);
         if (!left || !right) co_return std::nullopt;
+        const auto lanes = *common;
+        if (const auto wide = division_type(expression.text, lanes)) {
+            left = cast(*left, *wide, expression.location);
+            right = cast(*right, *wide, expression.location);
+            common = wide;
+        }
         if (shift) {
             const auto right_promoted = promote(current_.values[right->value].type);
             if (!right_promoted) co_return std::nullopt;
@@ -6780,7 +6790,7 @@ private:
         else if (expression.text == ">=") value.binary = sign || floating
             ? BinaryOperation::SignedGreaterEqual : BinaryOperation::UnsignedGreaterEqual;
         else co_return std::nullopt;
-        co_return result;
+        co_return *common == lanes ? result : cast(result, lanes, expression.location);
     }
 
     std::optional<ValueId> lower_binary(const Expr& expression) {
@@ -6939,6 +6949,15 @@ private:
         return std::nullopt;
     }
 
+    // Lanes narrower than `i32` divide in it, where the quotient of the
+    // least value and -1 exists, and keep the low bits of the result.
+    std::optional<hir::TypeId> division_type(std::string_view operation, hir::TypeId common) {
+        const auto& shape = hir_.type(common);
+        if ((operation != "/" && operation != "%") || !vector_integer_type(hir_, common) ||
+            type_bits(hir_, *shape.element) >= 32) return std::nullopt;
+        return hir_.vector_of(*hir_.builtin(BuiltinType::I32), shape.lanes, shape.scalable);
+    }
+
     std::optional<ValueId> compound_value(std::string_view spelling,
                                            ValueId left, ValueId right,
                                            hir::TypeId destination,
@@ -6948,9 +6967,14 @@ private:
         const bool shift = spelling == "<<=" || spelling == ">>=";
         if (shift && (!integer_type(hir_, right_type) &&
                       !vector_integer_type(hir_, right_type))) return std::nullopt;
-        const auto common = shift ? promote(left_type)
-                                  : common_type(left_type, right_type);
+        auto common = shift ? promote(left_type)
+                            : common_type(left_type, right_type);
         if (!common) return std::nullopt;
+        if (const auto wide = division_type(spelling.substr(0, spelling.size() - 1), *common)) {
+            left = cast(left, *common, location);
+            right = cast(right, *common, location);
+            common = wide;
+        }
         const auto operation = compound_operation(spelling, *common, location);
         if (!operation) return std::nullopt;
         left = cast(left, *common, location);
