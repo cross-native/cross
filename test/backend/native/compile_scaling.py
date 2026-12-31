@@ -87,6 +87,13 @@ def ranked_calls(n):
             + "x = step(x, y);\n" * n + "return x;\n}\n")
 
 
+def record_argument(n):
+    # A record is asked for each of its bytes, but not for pairs of them.
+    return (f"struct Large {{ u8 bytes[{n}]; }};\n"
+            "[[noinline]] static u32 take(struct Large r, u32 at) { return r.bytes[at]; }\n"
+            "global u32 pass(const struct Large *r, u32 at) { return take(*r, at) + take(*r, at + 1u32); }\n")
+
+
 def dot(n):
     # ARMv4T lowers each soft-float operation to code that includes
     # several small loops to count leading zeroes.
@@ -124,6 +131,10 @@ def main(cc, *args):
             check(qemu, plugin, cc, ["powerpc-unknown-linux-gnu"], wide_lanes, 32, 2.35, "-O0", jobs=3)
         else:
             check(qemu, plugin, cc, ["arm-linux-gnueabihf"], wide_lanes, 32, 2.35, jobs=3)
+        return 0
+    if cases == ["records"]:
+        target = {"aarch64": "aarch64-unknown-linux-gnu", "powerpc": "powerpc-unknown-linux-gnu"}[arch]
+        check(qemu, plugin, cc, [target], record_argument, 8192, 2.4, jobs=3)
         return 0
     if cases == ["reloads"]:
         check(qemu, plugin, cc, ["arm-linux-gnueabihf"], reloads, 16, 2.7, jobs=3)

@@ -386,17 +386,11 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
         if ((value.mode.kind == ScalarKind::Array || value.mode.kind == ScalarKind::Vector) &&
             value.element_count > value.elements.size() &&
             value.elements.size() == 1) {
-            const auto element = value.elements.front();
+            const auto first = result.pieces;
             for (std::uint32_t index = 1;
                  index < value.element_count; ++index) {
-                auto child =
-                    lower_value(abi, element, use, features,
-                                allocation, argument_index, depth + 1);
-                if (!child || child->force_stack || child->indirect) {
-                    return std::nullopt;
-                }
-                const auto offset = index * element.mode.bits;
-                for (auto piece : child->pieces) {
+                const auto offset = index * value.elements.front().mode.bits;
+                for (auto piece : first) {
                     piece.value_bit_offset += offset;
                     result.pieces.push_back(std::move(piece));
                 }
@@ -413,7 +407,9 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                         return member.value_bit_offset ==
                                piece.value_bit_offset;
                     });
-                if (same == members.end()) members.push_back(piece);
+                if (same != members.end()) continue;
+                if (members.size() == rule->max_members) return std::nullopt;
+                members.push_back(piece);
             }
             std::sort(members.begin(), members.end(),
                       [](const PieceRequest& left, const PieceRequest& right) {

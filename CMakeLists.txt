@@ -2616,6 +2616,11 @@ if(BUILD_TESTING)
             LABELS check.compile feature.compile_time feature.register_allocation backend.native opt.O2
             ARGS $<TARGET_FILE:cross_cc> reloads)
         set_tests_properties(cross_compile_reloads_arm PROPERTIES PROCESSORS 3)
+        cross_target_tests(cross_compile_records "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
+            ARCHS aarch64 powerpc SKIP_RETURN_CODE 77
+            LABELS check.compile feature.compile_time feature.records feature.abi backend.native opt.O2
+            ARGS $<TARGET_FILE:cross_cc> records)
+        set_tests_properties(cross_compile_records_aarch64 cross_compile_records_powerpc PROPERTIES PROCESSORS 3)
         cross_target_tests(cross_compile_lanes "${CMAKE_SOURCE_DIR}/test/backend/native/compile_scaling.py"
             ARCHS arm mips powerpc SKIP_RETURN_CODE 77
             LABELS check.compile feature.compile_time feature.register_allocation backend.native
