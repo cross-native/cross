@@ -358,6 +358,29 @@ bool FunctionBackend::plan_dynamic_interfaces(const mir::ManagedModule& managed,
     return changed;
 }
 
+// The alignment of a record argument once the frame has put its register
+// words directly below the entry SP. Only whole words followed by an
+// unbroken stack image have that layout; zero for any other argument.
+static unsigned split_stack_alignment(const TargetFacts& facts, const AbiEntry& abi, const ArgumentAssignment& arg) {
+    if (!facts.completes_split_records || !abi.writable_stack_arguments || abi.return_address_bytes ||
+        arg.indirect || arg.value.transport != ValueTransport::Direct ||
+        arg.value.mode.kind != ScalarKind::Aggregate || !arg.shadows.empty()) return 0;
+    unsigned prefix = 0, bytes = 0;
+    for (const auto& piece : arg.pieces) {
+        if (piece.indirect_value_bits || piece.value_bit_offset != bytes * 8 || piece.value_bits % 8) return 0;
+        if (piece.location.kind == LocationKind::Register) {
+            if (prefix != bytes || piece.value_bits != facts.word_bits || piece.carrier_bits != facts.word_bits)
+                return 0;
+            prefix += facts.word_bits / 8;
+        } else if (piece.location.stack_offset != bytes - prefix) return 0;
+        bytes += piece.value_bits / 8;
+    }
+    // Each return steps over the register words. A copy of a few words
+    // costs less.
+    if (!prefix || bytes - prefix <= 4 * facts.word_bits / 8 || bytes * 8 != arg.value.mode.bits) return 0;
+    return std::min(abi.stack_alignment, prefix & (0U - prefix));
+}
+
 bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
                                       const CompilerOptions& options, Diagnostics& diagnostics) const {
     check_data_base_calls(managed, module, subtarget, options, diagnostics);
@@ -376,6 +399,8 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
         // address escapes and its type requires more.
         for (std::size_t index = 0; index < entity.parameters.size(); ++index) {
             auto& arg = layout->call.arguments[index];
+            if (!arg.stack_object_alignment)
+                arg.stack_object_alignment = split_stack_alignment(facts_, *abi, arg);
             if (arg.indirect && hir::natural_alignment(module, entity.parameters[index].type,
                                                        subtarget.target()).value_or(1) > abi->stack_alignment) {
                 for (auto& piece : arg.pieces) piece.callee_copies = true;

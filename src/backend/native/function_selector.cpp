@@ -2673,6 +2673,22 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
         if (assignment.indirect) {
             const auto address = incoming_piece(first, word_bits_, item.location);
             if (address) copy(reg(item.id), *address);
+        } else if (first.location.kind == LocationKind::Register) {
+            // The frame reserves just the register prefix immediately below
+            // the incoming stack words. All later accesses use one address.
+            const auto stack = std::ranges::find_if(assignment.pieces, [](const ValuePiece& piece) {
+                return piece.location.kind == LocationKind::Stack;
+            });
+            const auto bytes = stack->value_bit_offset / 8U;
+            const auto slot = temporary_slot(bytes, std::min(facts_.stack_alignment, offset_alignment(bytes)),
+                                             "$record.home", item.location);
+            result_.function.stack_slots[slot.value].kind = machine::StackSlotKind::IncomingArgument;
+            for (auto part = assignment.pieces.begin(); part != stack; ++part) {
+                const auto data = incoming_piece(*part, word_bits_, item.location);
+                if (!data) return;
+                store(*data, Address::in_slot(slot, part->value_bit_offset / 8U), word_bits_ / 8U);
+            }
+            copy(reg(item.id), slot_address(slot, 0));
         } else {
             const auto slot = incoming_slot(static_cast<unsigned>(callee_stack_offset(first, *abi_)),
                                             aggregate_bytes(entity.parameters[item.parameter_index].type), item.location);

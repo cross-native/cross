@@ -132,6 +132,9 @@ bool frame(native::FunctionLowering& lowering) {
     }
     if (link) save(lr);
     if (frame.has_frame_pointer) save(fp);
+    const auto register_home = [](const machine::StackSlot& slot) {
+        return slot.name == "$variadic.home" || slot.name == "$record.home";
+    };
     // An odd number of core saves needs one padding word. Include
     // another preserved register in the push and pop. Prefer the
     // link when an interworking pop into PC can replace the return.
@@ -139,7 +142,7 @@ bool frame(native::FunctionLowering& lowering) {
         (thumb_size || (!t16 && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
         unsigned words = 0;
         for (const auto& slot : f.stack_slots) {
-            if (slot.elided || (slot.kind == Kind::IncomingArgument && slot.name != "$variadic.home")) continue;
+            if (slot.elided || (slot.kind == Kind::IncomingArgument && !register_home(slot))) continue;
             if (slot.kind != Kind::CalleeSave) {
                 words = 0;
                 break;
@@ -167,7 +170,7 @@ bool frame(native::FunctionLowering& lowering) {
     for (auto& s : f.stack_slots) {
         if (s.elided) continue;
         if (s.kind == Kind::IncomingArgument) {
-            if (s.name == "$variadic.home") home = &s;
+            if (register_home(s)) home = &s;
             continue;
         }
         if (s.kind == Kind::CalleeSave) {

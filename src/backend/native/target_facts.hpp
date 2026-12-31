@@ -34,6 +34,9 @@ struct TargetFacts {
     // Stack allocation overwrites two general temporaries, followed by
     // any fixed clobbers, in addition to SP and its result.
     std::vector<std::uint32_t> allocation_scratch;
+    // Whether the frame can hold the register words of a record argument
+    // directly below its words on the stack.
+    bool completes_split_records{};
     // Registers in which a function can return the final cells of its
     // parameters, best first.
     std::vector<std::string_view> cell_registers;
