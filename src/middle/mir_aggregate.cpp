@@ -4757,6 +4757,8 @@ bool promote_call_fields(ManagedFunction& function, const ManagedModule& managed
             for (auto id : field.ops) {
                 auto& op = function.values[id.value];
                 const auto store = store_kind(op.kind);
+                if (store && module.type(slot.type).kind != hir::Type::Kind::Record)
+                    keep_departing_assignment(function, *uses->definition_block(id), id, slot.id, field.bytes == size);
                 ManagedValue scalar;
                 scalar.id = id;
                 scalar.kind = store ? K::Store : K::Load;

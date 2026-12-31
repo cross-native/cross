@@ -2907,7 +2907,7 @@ bool select_integer_branches(machine::Function& function, bool duplicated = fals
                     op.opcode = word;
                     op.location = branch.location;
                     op.inline_site = branch.inline_site;
-                    op.debug_state = branch.debug_state;
+                    op.take_debug_place(branch);
                     op.defs = {dst};
                     op.uses = uses;
                     if (field) op.operands.emplace_back(machine::ImmediateOperand{
@@ -4510,7 +4510,7 @@ private:
                         part.parameter_byte_offset = value.parameter_byte_offset;
                         part.parameter_memory = value.parameter_memory;
                     }
-                    part.debug_state = value.debug_state;
+                    part.take_debug_place(value);
                     part.inline_site = value.inline_site;
                     (part.kind == machine::InstructionKind::Copy ? captures : code).push_back(std::move(part));
                 }
@@ -4609,7 +4609,7 @@ private:
             for (auto& copy : copies) code.push_back(std::move(copy));
             for (auto& part : code) {
                 part.inline_site = ret.inline_site;
-                part.debug_state = ret.debug_state;
+                part.take_debug_place(ret);
             }
             block.instructions.insert(block.instructions.end() - 1, std::make_move_iterator(code.begin()),
                                       std::make_move_iterator(code.end()));
@@ -4758,7 +4758,7 @@ private:
                 });
                 for (auto& part : after) {
                     part.inline_site = call.inline_site;
-                    part.debug_state = call.debug_state;
+                    part.take_debug_place(call);
                     if (part.kind == machine::InstructionKind::Copy) fixed.push_back(part.uses.front());
                 }
                 const bool stack_result = std::any_of(after.begin(), after.end(), [](const auto& part) {
@@ -5263,7 +5263,7 @@ private:
                 }
                 for (std::size_t k = first; k < code.size(); ++k) {
                     code[k].inline_site = call.inline_site;
-                    code[k].debug_state = call.debug_state;
+                    code[k].take_debug_place(call);
                 }
                 call.fixed_arguments = true;
                 call.operands = std::move(operands);
@@ -10964,7 +10964,7 @@ private:
         value.inline_site = near.inline_site;
         // A reload can be scheduled before an earlier source assignment.
         // Keep the state belonging to its own source position.
-        value.debug_state = near.debug_state;
+        value.take_debug_place(near);
         value.spill_value = owner;
         value.operands = {stack_operand(home, mode)};
         if (load) {
@@ -11301,7 +11301,7 @@ private:
                 }
                 recipe.location = near.location;
                 recipe.inline_site = near.inline_site;
-                recipe.debug_state = near.debug_state;
+                recipe.take_debug_place(near);
                 return recipe;
             }
             if (machine::home_register(function, old.id)) {
@@ -11314,7 +11314,7 @@ private:
                                         : (old.mode.bits > 32 ? Opcode::Dmfc1 : Opcode::Mfc1);
                 auto move = target_instruction(opcode, near.location);
                 move.inline_site = near.inline_site;
-                move.debug_state = near.debug_state;
+                move.take_debug_place(near);
                 move.defs = {dest};
                 move.uses = {src};
                 return move;
@@ -11418,7 +11418,7 @@ private:
                         formed.defs = instruction.defs;
                         formed.inline_site = instruction.inline_site;
                         formed.location = instruction.location;
-                        formed.debug_state = instruction.debug_state;
+                        formed.take_debug_place(instruction);
                         code.push_back(std::move(formed));
                         changed = true;
                         continue;
@@ -11452,7 +11452,7 @@ private:
                         fp == (function.virtual_register_classes[memory.id] == machine::VirtualRegisterClass::Floating) &&
                         (fp || reg.mode.bits <= subtarget_.selected_integer_bits())) {
                         auto transfer = spill_access(*homes[memory.id], reg, fp, load, instruction, {memory.id});
-                        transfer.debug_state = instruction.debug_state;
+                        transfer.take_debug_place(instruction);
                         if (!load) describe_capture(transfer, instruction);
                         code.push_back(std::move(transfer));
                         changed = true;
@@ -13934,7 +13934,7 @@ private:
                     const bool floating = storage->value >= fpr_physical_base;
                     const auto transfer = [&](bool load) {
                         auto access = spill_access(*homes[value.id], load ? restored_name(value) : reg, floating, load, call, {value.id});
-                        access.debug_state = call.debug_state;
+                        access.take_debug_place(call);
                         return access;
                     };
                     if (saved.insert(value.id).second) code.push_back(transfer(false));
@@ -13978,7 +13978,7 @@ private:
                 !versions.contains(root(wide.id))) continue;
             auto view = target_instruction(Opcode::Reinterpret, op.location);
             view.inline_site = op.inline_site;
-            view.debug_state = op.debug_state;
+            view.take_debug_place(op);
             view.defs = {narrow};
             views[root(wide.id)].try_emplace(root(narrow.id), std::move(view));
         }
@@ -14702,7 +14702,7 @@ private:
                     const auto& address = block.instructions[position];
                     shift.inline_site = address.inline_site;
                     if (shift.inline_site || address.location.inline_origin) shift.location = address.location;
-                    shift.debug_state = address.debug_state;
+                    shift.take_debug_place(address);
                     shift.operands = {
                         machine::RegisterOperand{group.index},
                         machine::ImmediateOperand{
@@ -15383,7 +15383,7 @@ private:
                 // Address preparation can move ahead of earlier
                 // assignments, even out of the loop. Step at the access.
                 if (!lui.inline_site && !lui.location.inline_origin) lui.location = {};
-                lui.debug_state = value.debug_state;
+                lui.take_debug_place(value);
                 lui.operands = {low};
                 lui.defs = {high};
                 rewritten.push_back(std::move(lui));
@@ -15597,7 +15597,7 @@ private:
             const auto emit = [&](machine::Block& part, machine::Instruction insn) {
                 insn.location = op.location;
                 insn.inline_site = op.inline_site;
-                insn.debug_state = op.debug_state;
+                insn.take_debug_place(op);
                 part.instructions.push_back(std::move(insn));
             };
             join.successors = block.successors;
@@ -15732,7 +15732,7 @@ private:
                 changed = true;
                 for (auto i = before; i < code.size(); ++i) {
                     code[i].inline_site = value.inline_site;
-                    code[i].debug_state = value.debug_state;
+                    code[i].take_debug_place(value);
                 }
             }
             block.instructions = std::move(code);
@@ -15793,7 +15793,7 @@ private:
             for (auto& copy : copies) code.push_back(std::move(copy));
             for (auto& part : code) {
                 part.inline_site = ret.inline_site;
-                part.debug_state = ret.debug_state;
+                part.take_debug_place(ret);
             }
             block.instructions.insert(block.instructions.end() - 1,
                 std::make_move_iterator(code.begin()), std::make_move_iterator(code.end()));
@@ -16985,7 +16985,7 @@ private:
                 for (const auto input : inputs) acquire(input);
                 auto value = target_instruction(opcode, like.location);
                 value.inline_site = like.inline_site;
-                value.debug_state = like.debug_state;
+                value.take_debug_place(like);
                 value.operands = std::move(operands);
                 value.uses = std::move(inputs);
                 value.defs = {result};
@@ -17113,7 +17113,7 @@ private:
             const auto result = create_integer_temporary(
                 function, mode, like.location, "narrow");
             computed.inline_site = like.inline_site;
-            computed.debug_state = like.debug_state;
+            computed.take_debug_place(like);
             computed.defs = {result};
             added.push_back(std::move(computed));
             return result;
@@ -18527,7 +18527,8 @@ private:
                 auto right = shift_instruction(Opcode::ShrS, instruction.defs.front(),
                                                shifted, amount, instruction.location);
                 left.inline_site = right.inline_site = instruction.inline_site;
-                left.debug_state = right.debug_state = instruction.debug_state;
+                left.take_debug_place(instruction);
+                right.take_debug_place(instruction);
                 // The first shift is preparation. It can fill a delay
                 // before earlier statements have updated their variables.
                 if (!left.inline_site && !left.location.inline_origin) left.location = {};
@@ -20568,7 +20569,7 @@ private:
             });
             auto op = target_instruction(Opcode::Machine, around.location);
             op.inline_site = around.inline_site;
-            op.debug_state = around.debug_state;
+            op.take_debug_place(around);
             op.has_side_effects = true;
             op.operands.push_back(immediate_operand(
                 instruction_form_id(target, **selected).value, 0, machine::i32));
@@ -20822,7 +20823,7 @@ private:
                         const auto& add = code[end - (high ? 1 : 4)];
                         auto read = target_instruction(high ? Opcode::MoveFromHi : Opcode::MoveFromLo, add.location);
                         read.inline_site = add.inline_site;
-                        read.debug_state = add.debug_state;
+                        read.take_debug_place(add);
                         read.defs = add.defs;
                         emit(std::move(read));
                     }
@@ -20853,7 +20854,7 @@ private:
                     const auto results = instruction.defs;
                     const auto location = instruction.location;
                     const auto inline_site = instruction.inline_site;
-                    const auto state = instruction.debug_state;
+                    const auto state = instruction.debug_state, order = instruction.debug_order;
                     auto token = create_hilo_dependency(function);
                     instruction.opcode = split->start;
                     instruction.defs = {token};
@@ -20871,6 +20872,7 @@ private:
                             location);
                         read.inline_site = inline_site;
                         read.debug_state = state;
+                        read.debug_order = order;
                         read.uses.push_back(token);
                         token = create_hilo_dependency(function);
                         read.defs = {results[result++], token};
@@ -21940,7 +21942,7 @@ private:
                         opcode == Opcode::Sitofp ? Opcode::Sext : Opcode::Zext,
                         location);
                     extend.inline_site = instruction.inline_site;
-                    extend.debug_state = instruction.debug_state;
+                    extend.take_debug_place(instruction);
                     extend.uses = {source};
                     source = create_integer_temporary(function, machine::i32,
                                                       location, "convert");
@@ -21950,7 +21952,7 @@ private:
                 auto transfer = target_instruction(Opcode::Freinterpret,
                                                    location);
                 transfer.inline_site = instruction.inline_site;
-                transfer.debug_state = instruction.debug_state;
+                transfer.take_debug_place(instruction);
                 transfer.uses = {source};
                 const auto word =
                     create_floating_temporary(function, location, "convert");
@@ -22333,7 +22335,7 @@ private:
             const auto& product = at(reduction.product);
             auto accumulate = target_instruction(reduction.operation, sum.location);
             accumulate.inline_site = sum.inline_site;
-            accumulate.debug_state = sum.debug_state;
+            accumulate.take_debug_place(sum);
             accumulate.uses = {product.uses[0], product.uses[1]};
             accumulate.operands = {register_operand(product.uses[0]),
                                    register_operand(product.uses[1])};
@@ -22387,6 +22389,7 @@ private:
         }
         changed = split_hilo_operations(function) || changed;
         changed = split_fpu_transfers(function) || changed;
+        native::hold_states(function);
         schedule_fallback_.reset();
         ordered_stores_ = false;
         latency_schedules_ = false;
@@ -23459,6 +23462,7 @@ private:
         const auto placed = placed_store_blocks(function);
         std::optional<RenameState> renaming;
         if (!bound && options_.rename_registers) renaming.emplace(rename_state(function));
+        native::hold_states(function);
         bool changed = false;
         for (auto& block : function.blocks) {
             auto& code = block.instructions;
@@ -23466,8 +23470,6 @@ private:
                 renaming->block.reset();
                 renaming->last_reads.reset();
             }
-            std::vector<std::uint32_t> held;
-            std::uint32_t unavailable = 0;
             const bool ordered_stores = !placed[block.id.value];
             const auto barrier = [&](std::size_t at) {
                 return (bound && bound->pinned[block.id.value][at]) ||
@@ -23521,23 +23523,7 @@ private:
                     if (!function.debug_states.empty()) {
                         std::vector<std::span<machine::Instruction>> run;
                         run.reserve(plan->order.size());
-                        if (held.empty()) held = native::held_states(function, block);
-                        for (std::size_t at = begin; at < end; ++at) {
-                            if (!code[at].debug_state) {
-                                // Zero normally inherits the next instruction's
-                                // state. If it was unknown here, moving the
-                                // reload must not make it known elsewhere.
-                                if (!held[at] && !unavailable) {
-                                    function.debug_states.emplace_back();
-                                    if (!function.debug_origins.empty())
-                                        function.debug_origins.push_back(block.origins.empty()
-                                            ? mir::BlockId{} : block.origins.front());
-                                    unavailable = static_cast<std::uint32_t>(function.debug_states.size());
-                                }
-                                code[at].debug_state = held[at] ? held[at] : unavailable;
-                            }
-                            run.emplace_back(&code[at], 1);
-                        }
+                        for (std::size_t at = begin; at < end; ++at) run.emplace_back(&code[at], 1);
                         const std::vector<unsigned> order(plan->order.begin(), plan->order.end());
                         native::restrict_locations(function, run, order);
                     }
@@ -25352,7 +25338,7 @@ private:
                 const auto mode = result.mode;
                 const auto emit = [&](machine::Instruction instruction) {
                     instruction.inline_site = select.inline_site;
-                    instruction.debug_state = select.debug_state;
+                    instruction.take_debug_place(select);
                     rewritten.push_back(std::move(instruction));
                 };
                 const auto temporary = [&](machine::IntegerMode width) {
@@ -27259,7 +27245,7 @@ private:
             auto address = target_instruction(indexed ? Opcode::IndexedAddress : Opcode::GlobalAddress,
                                               op.location);
             address.inline_site = op.inline_site;
-            address.debug_state = op.debug_state;
+            address.take_debug_place(op);
             address.defs = {base};
             address.clobbers = op.clobbers;
             if (indexed) {
@@ -27314,7 +27300,7 @@ private:
                 auto insn = target_instruction(cell ? (load ? Opcode::LoadUnsigned : Opcode::Store)
                                                     : (load ? Opcode::PointerLoadUnsigned : Opcode::PointerStore),
                                                op.location);
-                insn.debug_state = op.debug_state;
+                insn.take_debug_place(op);
                 insn.inline_site = op.inline_site;
                 insn.may_trap = op.may_trap;
                 insn.has_side_effects = op.has_side_effects;
@@ -27373,7 +27359,7 @@ private:
         const auto word = [&](Opcode opcode, R result, std::vector<R> uses) -> machine::Instruction& {
             auto& insn = words.emplace_back(target_instruction(opcode, value.location));
             insn.inline_site = value.inline_site;
-            insn.debug_state = value.debug_state;
+            insn.take_debug_place(value);
             insn.defs = {result};
             insn.uses = std::move(uses);
             return insn;
@@ -27388,7 +27374,7 @@ private:
                 compare.uses.resize(2);
                 compare.operands.resize(2);
             }
-            compare.debug_state = value.debug_state;
+            compare.take_debug_place(value);
             condition = compare.defs.front();
             positive = compare.condition_predicate != Opcode::FcmpNe;
             words.push_back(std::move(compare));
@@ -27489,7 +27475,7 @@ private:
         const auto append = [&](Opcode word, std::vector<R> defs, std::vector<R> uses,
                                 std::optional<std::int64_t> imm = {}) {
             auto insn = target_instruction(word, op.location);
-            insn.debug_state = op.debug_state;
+            insn.take_debug_place(op);
             insn.inline_site = op.inline_site;
             insn.defs = std::move(defs);
             insn.uses = std::move(uses);
@@ -27541,7 +27527,7 @@ private:
             const auto byte = naked_ ? scratch(machine::i32) : R::physical_register({1}, machine::i32);
             const auto stack = [&](Opcode word, R value, unsigned displacement, machine::IntegerMode mode, bool read) {
                 auto insn = target_instruction(word, op.location);
-                insn.debug_state = op.debug_state;
+                insn.take_debug_place(op);
                 insn.inline_site = op.inline_site;
                 insn.operands = {machine::StackSlotOperand{cell->id, static_cast<std::int32_t>(displacement), mode}};
                 if (read) {
@@ -27643,7 +27629,7 @@ private:
             part.defs = {destination};
             part.uses = std::move(sources);
             part.operands = std::move(operands);
-            part.debug_state = value.debug_state;
+            part.take_debug_place(value);
             words.push_back(std::move(part));
         };
         const auto append_immediate = [&](Opcode op, R dest,
@@ -28057,7 +28043,7 @@ private:
                             recipe.clobbers.clear();
                             // This materialization can be far from the
                             // definition. It serves the current use.
-                            recipe.debug_state = value.debug_state;
+                            recipe.take_debug_place(value);
                             recipe.location = value.location;
                             recipe.inline_site = value.inline_site;
                             instructions.push_back(recipe);
@@ -29029,7 +29015,7 @@ private:
             machine::share_frame_slots(
                 current_, mir::slot_conflicts(source, hir_, options_.stack_reuse));
         }
-        native::DebugBindingSelection debug(source, current_);
+        native::DebugBindingSelection debug(hir_, subtarget_.target(), options_, source, current_);
         debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
         expose_indirect_phi_edges(current_);

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/debug_info.hpp"
+#include "middle/machine_ir.hpp"
 #include "middle/mir_share.hpp"
 
 #include "model/model.hpp"
@@ -706,18 +707,6 @@ void write_die(std::ostringstream& output, const Die& die,
     output << "\t.byte 0\n";
 }
 
-// The slots that MIR still accesses, so that their homes hold the variables.
-std::vector<bool> used_slots(const mir::ManagedFunction& function) {
-    std::vector<bool> result(function.slots.size());
-    for (const auto& value : function.values) {
-        if (value.slot && value.slot->value < result.size() &&
-            value.kind != mir::ValueKind::LifetimeStart &&
-            value.kind != mir::ValueKind::LifetimeEnd)
-            result[value.slot->value] = true;
-    }
-    return result;
-}
-
 std::string group_unit(const CompilerOptions& options) {
     for (std::size_t index = 0; index < options.inputs.size(); ++index) {
         if (index < options.input_groups.size() && options.input_groups[index] == options.group)
@@ -837,6 +826,20 @@ std::vector<std::uint8_t> indirect_cfa_expression(unsigned reg, std::int64_t dis
     return bytes;
 }
 
+void DebugInfo::begin_function(const machine::Function& function) {
+    begin_function(function.source, function.debug_fragments);
+    for (const auto& [kept, merged] : function.merged_calls) merged_calls_[kept.value].push_back(merged);
+    // Other values can follow an argument in its cell of the caller's frame.
+    const auto& slots = function.stack_slots;
+    refills_arguments_ = std::ranges::any_of(slots, [&](const machine::StackSlot& cell) {
+        if (!cell.frame_offset || cell.elided) return false;
+        if (!cell.arrives) return cell.kind == machine::StackSlotKind::IncomingArgument && cell.spill_for;
+        return std::ranges::any_of(slots, [&](const machine::StackSlot& other) {
+            return other.id != cell.id && !other.elided && other.frame_offset == cell.frame_offset;
+        });
+    });
+}
+
 void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::DebugFragment> fragments) {
     last_row_.reset();
     last_site_.reset();
@@ -857,6 +860,7 @@ void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::De
     entry_end_ = {};
     at_entry_ = false;
     refills_arguments_ = false;
+    merged_calls_.clear();
     body_ = managed_.find(function);
     machine_fragments_ = fragments;
     has_fragments_ = !fragments.empty() || (body_ &&
@@ -871,7 +875,7 @@ void DebugInfo::begin_function(hir::FunctionId function, std::span<const mir::De
 
 void DebugInfo::parameter_layouts(
     const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
-    const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg) {
+    const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg, bool whole_carriers) {
     if (!variables() || !body_ || format_ == ObjectFormat::MachO) return;
     const auto record = [&](hir::FunctionId id) {
         const auto [it, inserted] = interfaces_.try_emplace(id.value);
@@ -895,7 +899,8 @@ void DebugInfo::parameter_layouts(
                     for (const auto& piece : arg.pieces) {
                         if (piece.location.kind != LocationKind::Stack || piece.value_bit_offset % 8 || piece.value_bits % 8)
                             continue;
-                        const auto above = big && piece.promotion != AbiExtensionKind::None && piece.carrier_bits > piece.value_bits
+                        const auto above = big && piece.carrier_bits > piece.value_bits &&
+                                (whole_carriers || piece.promotion != AbiExtensionKind::None)
                             ? (piece.carrier_bits - piece.value_bits) / 8 : 0U;
                         stacked[index].push_back({piece.value_bit_offset / 8, piece.value_bits / 8,
                                                   static_cast<std::int64_t>(piece.location.stack_offset + above)});
@@ -948,7 +953,26 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
     const auto& call = body_->values[id->value];
     if (call.kind != mir::ValueKind::Call || !call.callee) return;
     site.callee = call.callee;
-    if (!interfaces_.contains(call.callee->value)) return;
+    site.arguments = passed_arguments(call, surviving);
+    std::vector<mir::ValueId> merged{*id};
+    for (std::size_t i = 0; i < merged.size() && !site.arguments.empty(); ++i) {
+        const auto found = merged_calls_.find(merged[i].value);
+        if (found == merged_calls_.end()) continue;
+        for (const auto other : found->second) {
+            if (std::ranges::find(merged, other) != merged.end()) continue;
+            merged.push_back(other);
+            const auto passed = passed_arguments(body_->values[other.value], surviving);
+            std::erase_if(site.arguments, [&](const auto& argument) {
+                return std::ranges::find(passed, argument) == passed.end();
+            });
+        }
+    }
+}
+
+auto DebugInfo::passed_arguments(const mir::ManagedValue& call, const LocationState& surviving) const
+    -> std::vector<std::pair<unsigned, CallValue>> {
+    std::vector<std::pair<unsigned, CallValue>> arguments;
+    if (!call.callee || !interfaces_.contains(call.callee->value)) return arguments;
     const auto& parameters = interfaces_.at(call.callee->value);
     const auto stored = [&](mir::ValueId source_id) -> DebugLocation {
         const auto& source = body_->values[source_id.value];
@@ -1026,6 +1050,7 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
                 if (piece.bytes < 8) bits &= (std::uint64_t{1} << (8 * piece.bytes)) - 1;
                 value = {DebugLocation::Kind::Constant, 0, static_cast<std::int64_t>(bits)};
             } else if (value.kind == DebugLocation::Kind::None && source.kind == mir::ValueKind::Parameter &&
+                       !call.inline_site && // as for the variables of an inlined function
                        !source.parameter_address &&
                        !source.parameter_memory && !source.parameter_byte_offset && !source.parameter_fields) {
                 const auto& incoming = interfaces_.at(body_->source.value);
@@ -1039,7 +1064,7 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
                 value.bytes = piece.bytes;
                 CallValue code;
                 code.emplace_back(std::move(value));
-                site.arguments.emplace_back(piece.reg, std::move(code));
+                arguments.emplace_back(piece.reg, std::move(code));
             } else if (whole && !surviving.empty() && source.kind == mir::ValueKind::Binary) {
                 const auto& type = module_.type(source.type);
                 if (type.kind != hir::Type::Kind::Builtin) continue;
@@ -1062,10 +1087,11 @@ void DebugInfo::call_site(std::ostream& out, std::optional<mir::ValueId> id, boo
                         static_cast<std::int64_t>((std::uint64_t{1} << (bytes * 8U)) - 1U)});
                     code.emplace_back(static_cast<std::uint8_t>(dw::op_and));
                 }
-                site.arguments.emplace_back(piece.reg, std::move(code));
+                arguments.emplace_back(piece.reg, std::move(code));
             }
         }
     }
+    return arguments;
 }
 
 std::optional<DebugInfo::Position> DebugInfo::position(SourceLocation location) {
@@ -1073,7 +1099,7 @@ std::optional<DebugInfo::Position> DebugInfo::position(SourceLocation location) 
     if (!place.valid() || place.line == 0) return std::nullopt;
     const auto path = mapped_source_path(options_, *place.file);
     return Position{files_.number(path),
-                    place.line, place.column, location.discriminator};
+                    place.line, place.column, location.discriminator, location.moved != 0};
 }
 
 DebugFiles::DebugFiles(const CompilerOptions& options, bool multiple_units, bool separate_program)
@@ -1116,8 +1142,8 @@ std::string DebugFiles::directives() const {
         const auto index = std::to_string(i);
         header += ".file " + index + ' ' + assembly_string(paths_[i]) + '\n';
         if (!keys_[i].empty())
-            header += ".macro " + keys_[i] + " op line column flag arg value\n"
-                      "\\op " + index + " \\line \\column \\flag \\arg \\value\n.endm\n";
+            header += ".macro " + keys_[i] + " op line column a b c d e\n"
+                      "\\op " + index + " \\line \\column \\a \\b \\c \\d \\e\n.endm\n";
     }
     // A line program starts in file 1. Like GCC, name the only file there too:
     // GNU tools report a table without it as mangled.
@@ -1173,7 +1199,7 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
     auto current = position(location);
     if (!current && (!last_row_ || last_site_ != site)) {
         const auto start = last_row_ ? last_row_ : position(function_location_);
-        current = Position{start ? start->file : 0, 0, 0, 0};
+        current = Position{start ? start->file : 0, 0, 0, 0, false};
     }
     last_site_ = site;
     if (!current || current == last_row_) return;
@@ -1183,12 +1209,14 @@ void DebugInfo::row(std::ostream& output, SourceLocation location,
             return place.file == current->file && place.line == current->line &&
                    place.column == current->column;
         });
-    const bool end_prologue = prologue_end_ && current->line && !parameter;
+    const bool end_prologue = prologue_end_ && current->line && !parameter && !current->moved;
     if (files_.separate_program()) {
         line_rows_.push_back({place_label(output).label, *current, end_prologue});
     } else {
         output << files_.directive(".loc", current->file) << ' ' << current->line << ' '
                << current->column << (end_prologue ? " prologue_end" : "");
+        if (current->moved != moved_rows_) output << " is_stmt " << (current->moved ? 0 : 1);
+        moved_rows_ = current->moved;
         if (current->discriminator != 0) output << " discriminator " << current->discriminator;
         output << '\n';
     }
@@ -1394,7 +1422,7 @@ void DebugInfo::write_line_program(std::ostream& out, const std::string& label,
     if (files_.paths().size() == 1) out << "\t.asciz " << assembly_string(files_.paths().front()) << '\n';
     out << label << ".program:\n";
     for (const auto& sequence : line_sequences_) {
-        Position state{1, 1, 0, 0};
+        Position state{1, 1, 0, 0, false};
         std::string previous;
         const auto advance = [&](const std::string& next) {
             if (previous.empty()) {
@@ -1413,6 +1441,7 @@ void DebugInfo::write_line_program(std::ostream& out, const std::string& label,
             if (state.line != p.line)
                 out << "\t.byte 3\n\t.sleb128 " << static_cast<std::int64_t>(p.line) - state.line << '\n';
             if (state.column != p.column) out << "\t.byte 5\n\t.uleb128 " << p.column << '\n';
+            if (state.moved != p.moved) out << "\t.byte 6\n"; // DW_LNS_negate_stmt
             if (row.prologue_end) out << "\t.byte 10\n";
             if (p.discriminator) {
                 unsigned size = 2; // DW_LNE_set_discriminator and its ULEB operand
@@ -1664,12 +1693,23 @@ std::string DebugInfo::finish(std::string assembly) {
         for (auto& piece : place.pieces) arrive(piece);
         return place;
     };
+    // GDB looks for an entry value inside an inlined function in the wrong
+    // caller, where another value can be in the register.
+    const auto without_entries = [](DebugLocation place) {
+        const auto drop = [](DebugLocation& part) {
+            if (part.kind == DebugLocation::Kind::EntryRegister) part.kind = DebugLocation::Kind::None;
+        };
+        drop(place);
+        for (auto& piece : place.pieces) drop(piece);
+        return place;
+    };
     // A variable whose place changes has a list in .debug_loclists.
     std::vector<std::pair<std::string, std::vector<std::pair<Range, std::vector<std::uint8_t>>>>>
         location_lists;
     const auto add_placements = [&](Die& die, const Function& function, std::uint32_t variable,
                                     const std::vector<Range>* scope = nullptr,
-                                    const DebugLocation* fallback = nullptr, bool physical_entry = false) {
+                                    const DebugLocation* fallback = nullptr, bool physical_entry = false,
+                                    bool inlined = false) {
         const auto found = function.placements.find(variable);
         std::vector<std::pair<Range, std::vector<std::uint8_t>>> entries;
         const auto& body = *managed_.find(function.source);
@@ -1678,7 +1718,13 @@ std::string DebugInfo::finish(std::string assembly) {
         // Without a home, a record built in the caller's storage is bound
         // to its address.
         const bool in_result = mir::built_in_result(body, declared) && !function.homes.contains(declared.slot->value);
-        const auto place = [&](const Range& range, const DebugLocation& location) {
+        std::optional<DebugLocation> usable;
+        if (inlined && fallback) {
+            usable = without_entries(*fallback);
+            fallback = usable->kind == DebugLocation::Kind::None ? nullptr : &*usable;
+        }
+        const auto place = [&](const Range& range, const DebugLocation& held) {
+            const auto location = inlined ? without_entries(held) : held;
             auto bytes = in_result ? pointee_bytes(function, location)
                                    : location_bytes(location_bytes, function,
                                                     fallback ? completed(location, *fallback) : location, size);
@@ -1935,7 +1981,8 @@ std::string DebugInfo::finish(std::string assembly) {
     // A split function can have one concrete instance in each part.
     const auto add_scopes = [&](Die& die, const Function& function, const mir::ManagedFunction& body) {
         const auto& tree = function.scopes;
-        const auto used = used_slots(body);
+        const auto used = mir::accessed_slots(body);
+        const auto traced = mir::traced_variables(body, module_, options_);
         for (bool cold : {false, true}) {
             if (cold && function.cold_start.empty()) break;
             std::vector<std::optional<Die>> nodes(tree.nodes.size());
@@ -1999,13 +2046,16 @@ std::string DebugInfo::finish(std::string assembly) {
                     child.attributes.push_back({dw::at_location, dw::form_exprloc,
                         udata(1 + writer.address_bytes()) + "\t.byte " +
                             std::to_string(dw::op_addr) + '\n' + writer.address(address)});
+                } else if (traced[index]) {
+                    (void)add_placements(child, function, index, ranges, nullptr, false, var.inline_site.has_value());
                 } else if (var.slot && used[var.slot->value]) {
                     // Forwarding can leave only a later lane update in a
                     // vector's slot. Its initial value lives in the register
                     // or spill that supplied that update.
                     const auto& slot = body.slots[var.slot->value];
                     if (module_.type(var.type).kind != hir::Type::Kind::Vector ||
-                        slot.address_taken || slot.is_volatile || !add_placements(child, function, index, ranges))
+                        slot.address_taken || slot.is_volatile ||
+                        !add_placements(child, function, index, ranges, nullptr, false, var.inline_site.has_value()))
                         add_home(child, function, slot, index, ranges);
                 } else if (var.argument) {
                     auto variable = index;
@@ -2029,8 +2079,8 @@ std::string DebugInfo::finish(std::string assembly) {
                             }
                         }
                     }
-                    (void)add_placements(child, function, variable, ranges, fallback ? &*fallback : nullptr);
-                } else (void)add_placements(child, function, index, ranges);
+                    (void)add_placements(child, function, variable, ranges, fallback ? &*fallback : nullptr, false, true);
+                } else (void)add_placements(child, function, index, ranges, nullptr, false, var.inline_site.has_value());
                 (node ? *nodes[node] : die).children.push_back(std::move(child));
             }
             for (auto id = nodes.size(); id-- > 1;) {
@@ -2112,7 +2162,8 @@ std::string DebugInfo::finish(std::string assembly) {
             // Parameters, then the locals with source names. A variable whose
             // slot MIR no longer accesses, or that has no home, has no
             // location; one whose cell was promoted is where its values are.
-            const auto used = body ? used_slots(*body) : std::vector<bool>{};
+            const auto used = body ? mir::accessed_slots(*body) : std::vector<bool>{};
+            const auto traced = body ? mir::traced_variables(*body, module_, options_) : std::vector<bool>{};
             const auto* variables = body ? &body->debug_variables : nullptr;
             std::vector<std::optional<std::uint32_t>> parameter_variables(entity.parameters.size());
             for (std::uint32_t index = 0; variables && index < variables->size(); ++index) {
@@ -2153,7 +2204,9 @@ std::string DebugInfo::finish(std::string assembly) {
                 }
                 const bool captured = body && index < body->parameters.size() &&
                     body->values[body->parameters[index].value].parameter_fields;
-                if (cell && !captured) {
+                if (cell && variable && traced[*variable]) {
+                    (void)add_placements(item, function, *variable);
+                } else if (cell && !captured) {
                     add_home(item, function, *cell, variable);
                 } else if (const auto found = function.parameter_homes.find(index);
                            !captured && parameter.mode == ParameterMode::In &&
@@ -2163,7 +2216,8 @@ std::string DebugInfo::finish(std::string assembly) {
                     // A scalarized record only has reads of its original value.
                     // A cell that is gone tells nothing about assignments.
                     const bool assigned = std::ranges::any_of(body->debug_bindings, [&](const mir::DebugBinding& binding) {
-                        if (binding.variable.value != *variable) return false;
+                        const auto& part = body->debug_variables[binding.variable.value].fragment;
+                        if ((part ? part->variable : binding.variable).value != *variable) return false;
                         const auto* value = binding.value ? &body->values[binding.value->value] : nullptr;
                         return !value || value->kind != mir::ValueKind::Parameter || value->parameter_index != index;
                     });

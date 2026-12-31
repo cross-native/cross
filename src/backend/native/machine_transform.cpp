@@ -187,7 +187,7 @@ void fold_frame_offsets(machine::Function& function, machine::TargetOpcodeId add
             base.defs = sum.defs;
             base.location = sum.location;
             base.inline_site = sum.inline_site;
-            base.debug_state = sum.debug_state;
+            base.take_debug_place(sum);
             base.debug_definition = sum.debug_definition;
             sum = std::move(base);
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(i));
@@ -391,7 +391,7 @@ bool forward_spill_loads(machine::Function& function,
             copy.kind = machine::InstructionKind::Copy;
             copy.location = instruction.location;
             copy.inline_site = instruction.inline_site;
-            copy.debug_state = instruction.debug_state;
+            copy.take_debug_place(instruction);
             copy.defs = {access->value};
             copy.uses = {*source};
             instruction = std::move(copy);
@@ -1050,6 +1050,52 @@ bool same_allocated_instruction(const AllocatedStorage& storage, machine::Instru
         left.noreturn_call == right.noreturn_call && left.fixed_arguments == right.fixed_arguments;
 }
 
+// What the debugger sees in code that two paths share: what the variables
+// hold and the calls pass on both, and no place to stop where the paths come
+// from different statements.
+class SharedDebugStates {
+public:
+    SharedDebugStates(machine::Function& function, const AllocatedStorage& storage)
+        : function_(function), storage_(storage) {}
+
+    void operator()(machine::Instruction& kept, const machine::Instruction& other) {
+        auto& location = kept.location;
+        if (other.location.moved || location.file != other.location.file || location.line != other.location.line)
+            location.moved = true;
+        if (kept.debug_call && other.debug_call && kept.debug_call != other.debug_call)
+            function_.merged_calls.emplace_back(*kept.debug_call, *other.debug_call);
+        auto& state = kept.debug_state;
+        if (state == other.debug_state) return;
+        // A state of its own would hide that of the next instruction.
+        if (!state || !other.debug_state) {
+            state = 0;
+            return;
+        }
+        const auto [found, fresh] = common_.try_emplace({state, other.debug_state});
+        if (fresh) {
+            auto values = function_.debug_states[state - 1];
+            const auto& others = function_.debug_states[other.debug_state - 1];
+            std::erase_if(values, [&](const machine::DebugValue& value) {
+                return std::ranges::none_of(others, [&](machine::DebugValue match) {
+                    if (match.value && value.value && storage_(*match.value) == storage_(*value.value))
+                        match.value = value.value;
+                    return match == value;
+                });
+            });
+            function_.debug_states.push_back(std::move(values));
+            if (!function_.debug_origins.empty())
+                function_.debug_origins.push_back(function_.debug_origins[state - 1]);
+            found->second = static_cast<std::uint32_t>(function_.debug_states.size());
+        }
+        state = found->second;
+    }
+
+private:
+    machine::Function& function_;
+    const AllocatedStorage& storage_;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> common_;
+};
+
 } // namespace
 
 void share_rare_tails(CrossjumpPolicy& policy, const machine::Function& function) {
@@ -1085,6 +1131,7 @@ bool crossjump_final_tails(machine::Function& function, CrossjumpPolicy policy,
 bool crossjump_allocated_tails(machine::Function& function,
                                const CrossjumpPolicy& policy) {
     const AllocatedStorage storage(function, policy.final_storage);
+    SharedDebugStates share_state(function, storage);
     std::unordered_set<std::uint32_t> address_taken;
     // Whole-block redirection must keep the destinations of lowered
     // edge copies. Their blocks may still branch to a shared tail.
@@ -1116,7 +1163,7 @@ bool crossjump_allocated_tails(machine::Function& function,
         // including on copies before the first selected instruction.
         for (const auto& old : replaced) {
             if (!old.debug_state) continue;
-            branch.debug_state = old.debug_state;
+            branch.take_debug_place(old);
             break;
         }
         return branch;
@@ -1356,6 +1403,7 @@ bool crossjump_allocated_tails(machine::Function& function,
             ReplacementMap replacements;
             auto& kept = function.blocks[host_index].instructions;
             const auto& removed = function.blocks[other_index].instructions;
+            auto entering = branch_to(host, std::span(kept).last(length));
             std::vector<std::size_t> ambiguous_calls;
             for (std::size_t i = 0; i < length; ++i) {
                 auto& x = kept[kept.size() - length + i];
@@ -1364,6 +1412,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                 x.may_trap |= y.may_trap;
                 x.is_volatile_access |= y.is_volatile_access;
                 x.may_be_unaligned |= y.may_be_unaligned;
+                share_state(x, y);
                 if (x.call_probe && (x.call_probe != y.call_probe ||
                     x.inline_site != y.inline_site || x.probe_callee != y.probe_callee))
                     ambiguous_calls.push_back(i);
@@ -1388,7 +1437,7 @@ bool crossjump_allocated_tails(machine::Function& function,
                 auto& head = function.blocks[host_index].instructions;
                 tail.instructions.assign(head.end() - static_cast<std::ptrdiff_t>(length), head.end());
                 head.resize(head.size() - length);
-                head.push_back(branch_to(host, tail.instructions));
+                head.push_back(std::move(entering));
                 function.blocks[host_index].successors = {host};
                 function.blocks[host_index].prediction.reset();
                 function.blocks.push_back(std::move(tail));
@@ -4308,6 +4357,7 @@ bool merge_branch_tails(machine::Function& function,
         for (auto& instruction : tail.instructions) {
             head.instructions.push_back(std::move(instruction));
         }
+        head.origins.insert(head.origins.end(), tail.origins.begin(), tail.origins.end());
         head.successors = tail.successors;
         head.prediction = std::exchange(tail.prediction, std::nullopt);
         for (const auto successor : tail.successors) {

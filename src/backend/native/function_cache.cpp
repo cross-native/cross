@@ -111,8 +111,7 @@ public:
             failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
             array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
             parameter_address, parameter_stack_address, parameter_memory, parameter_unused,
-            parameter_fields, moved_expression] = node;
-        (void)moved_expression; // Only debug information needs the original loop boundary.
+            parameter_fields] = node;
         // These markers are only read by the MIR optimizer.
         (void)bound;
         (void)keep_in_loop;
@@ -145,8 +144,7 @@ public:
     }
     void put(const mir::ManagedTerminator& node) {
         const auto& [kind, location, value, successors, effect, inline_site, in_memory,
-            memory_alignment, naked_must_tail, implicit_join] = node;
-        (void)implicit_join; // Only debug information needs the branch position.
+            memory_alignment, naked_must_tail] = node;
         fields(kind, location, value, successors, effect, inline_site, in_memory,
             memory_alignment, naked_must_tail);
     }

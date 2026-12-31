@@ -46,7 +46,7 @@ def check_fill(text, source, name, ops, tokens, locations):
         if [row for _, row, _ in group] == expect:
             if locations:
                 # A variable or scope range starts or ends at the integer donor.
-                assert any(text.count(label + "\n") or ("-" + label) in text
+                assert any(label + "\n" in text or label + "-" in text
                            for label in group[1][2]), (name, group)
             return
     raise AssertionError((name, ops, tokens, issued))

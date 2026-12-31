@@ -21,6 +21,10 @@
 #include <variant>
 #include <vector>
 
+namespace cross::machine {
+struct Function;
+}
+
 namespace cross::native {
 
 inline bool returns_parameter_cell(const hir::Function& function, std::size_t index) {
@@ -97,9 +101,13 @@ public:
     // last row of the previous function.
     void shared_entry(hir::FunctionId function);
     void begin_function(hir::FunctionId function, std::span<const mir::DebugFragment> fragments = {});
-    // Record the actual ABI of this function and of its direct callees.
+    void begin_function(const machine::Function& function);
+    // Record the actual ABI of this function and of its direct callees. A
+    // backend with `whole_carriers` stores a narrow stack argument as part of
+    // its carrier even where the ABI does not extend it.
     void parameter_layouts(const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
-                           const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg);
+                           const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg,
+                           bool whole_carriers = false);
     using LocationState = std::vector<std::pair<std::uint32_t, DebugLocation>>;
     // Some call sequences contain a local stub after the return PC.
     void mark_call_return(std::ostream& output) {
@@ -170,6 +178,8 @@ private:
         unsigned line{};
         unsigned column{};
         unsigned discriminator{};
+        // Not a place to stop: the statement runs elsewhere.
+        bool moved{};
         friend bool operator==(const Position&, const Position&) = default;
     };
     struct LineRow {
@@ -237,7 +247,8 @@ private:
     // The parts of scalar `in` parameters on the stack, by function.
     // Functions with any argument there are in the map.
     std::unordered_map<std::uint32_t, std::vector<std::vector<StackPiece>>> stack_interfaces_;
-    // A sibling call of the function being emitted fills the area again.
+    // The function being emitted fills the area again, for a sibling call or
+    // with values of its own.
     bool refills_arguments_{};
     using CallValue = std::vector<std::variant<DebugLocation, std::uint8_t>>;
     struct CallSite {
@@ -248,6 +259,12 @@ private:
     };
     std::vector<CallSite> calls_;
     std::string return_label_;
+    // What a call of the body passes to its callee, as far as `surviving`
+    // tells.
+    std::vector<std::pair<unsigned, CallValue>> passed_arguments(const mir::ManagedValue& call,
+                                                                 const LocationState& surviving) const;
+    // machine::Function::merged_calls by the call that is left.
+    std::unordered_map<std::uint32_t, std::vector<mir::ValueId>> merged_calls_;
     // Variables bound to one SSA value, usable as a witness at a call.
     std::vector<std::optional<mir::ValueId>> single_values_;
     struct Function {
@@ -307,6 +324,8 @@ private:
     std::vector<std::size_t> open_scopes_;
     void prepare_scopes(hir::FunctionId function);
     std::optional<Position> last_row_;
+    // The assembler keeps `is_stmt` from one row to the next.
+    bool moved_rows_{};
     SourceLocation function_location_;
     std::optional<mir::InlineSiteId> last_site_;
     // Where the hot part of the function being emitted ends and its cold

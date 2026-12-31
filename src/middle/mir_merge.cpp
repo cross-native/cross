@@ -338,12 +338,11 @@ Key body_key(const ManagedFunction& f, const hir::Module& h, bool omit_result) {
                 is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
                 array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
                 parameter_address, parameter_stack_address, parameter_memory, parameter_unused,
-                parameter_fields, moved_expression] = f.values[id.value];
+                parameter_fields] = f.values[id.value];
             (void)location;
             (void)inline_site;
             (void)call_probe;
             (void)keep_in_loop;
-            (void)moved_expression;
             const auto& [patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24]
                 = *std::to_address(rare);
             // eligible() excludes patches and mandatory tail calls.

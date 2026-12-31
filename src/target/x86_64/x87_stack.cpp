@@ -428,7 +428,7 @@ private:
         inst.opcode = op;
         inst.location = base_->location;
         inst.inline_site = base_->inline_site;
-        inst.debug_state = base_->debug_state;
+        inst.take_debug_place(*base_);
         for (const auto i : operands) inst.operands.emplace_back(machine::RegisterOperand{st(i)});
         return inst;
     }
@@ -502,7 +502,7 @@ private:
         load.defs = {st(0)};
         load.location = base_->location;
         load.inline_site = base_->inline_site;
-        load.debug_state = base_->debug_state;
+        load.take_debug_place(*base_);
         load.may_trap = base_->may_trap;
         load.has_side_effects = base_->has_side_effects;
         stack_.erase(stack_.begin());

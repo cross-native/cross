@@ -286,7 +286,7 @@ if(NOT first STREQUAL second)
 endif()
 
 # The local of a shrink-wrapped frame is described from the CFA, which the
-# call-frame information follows into and out of the frame.
+# call-frame information follows into and out of the frame, while there is one.
 foreach(target "${linux}" x86_64-apple-darwin aarch64-none-elf)
     compile(shrunk-${target}.o -g -O2 -target ${target} "${FRAMES}")
     verify(shrunk-${target}.o)
@@ -305,7 +305,7 @@ foreach(target "${linux}" x86_64-apple-darwin aarch64-none-elf)
     string(FIND "${stdout}" "\"shrunk\"" shrunk)
     string(SUBSTRING "${stdout}" ${shrunk} -1 shrunk_info)
     expect("shrink-wrapped homes" "${shrunk_info}"
-        "DW_TAG_lexical_block" "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
+        "DW_TAG_lexical_block" "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]0x[0-9a-f]+: *\n[^\n]*: DW_OP_fbreg -[0-9]+[)]")
 endforeach()
 
 # COFF keeps debug frames beside SEH records. Mach-O uses __DWARF.

@@ -513,6 +513,14 @@ struct Instruction {
     // the variables hold before the instruction; zero for an instruction
     // that a pass adds. Nothing else reads it.
     std::uint32_t debug_state{};
+    // With -g, the place of a selected instruction in their original order;
+    // zero for one that a pass adds.
+    std::uint32_t debug_order{};
+    // This instruction does a part of `source`, or all of it, in its place.
+    void take_debug_place(const Instruction& source) {
+        debug_state = source.debug_state;
+        debug_order = source.debug_order;
+    }
     // The source call whose arguments describe this transfer's return PC.
     OptionalId<mir::ValueId> debug_call;
     // End of a selected sequence delivering a virtual result in its color.
@@ -710,6 +718,7 @@ struct DebugValue {
     std::optional<Register> entry_register{};
     // A local within its lifetime, or a candidate spill home checked after scheduling.
     std::optional<StackSlotId> spill{};
+    friend bool operator==(const DebugValue&, const DebugValue&) = default;
 };
 
 // A table of blocks that an indirect branch dispatches through, which the
@@ -800,6 +809,10 @@ struct Function {
     // without origins every state holds anywhere.
     std::vector<std::vector<DebugValue>> debug_states;
     std::vector<mir::BlockId> debug_origins;
+    // With -g, the first Instruction::debug_order of each selected block.
+    std::vector<std::uint32_t> debug_starts;
+    // With -g, the calls (second) whose code an equal call (first) took over.
+    std::vector<std::pair<mir::ValueId, mir::ValueId>> merged_calls;
 };
 
 struct Module {

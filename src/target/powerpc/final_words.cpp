@@ -288,7 +288,7 @@ private:
                     // The tied input replaces the old destination one
                     // instruction before the insert or builtin writes it.
                     if (i.debug_state) {
-                        move.debug_state = i.debug_state;
+                        move.take_debug_place(i);
                         move.debug_continuation = false;
                         const std::span run(&i, 1);
                         native::restrict_locations(function_, {&run, 1});

@@ -120,7 +120,6 @@ public:
                 if (needs_expansion(original)) {
                     location_ = original.location;
                     site_ = original.inline_site;
-                    moved_ = original.moved_expression;
                     if (traps_where_speculated(original, function_, module_, environment_)) {
                         diagnostics.error(location_, "software floating-point operation cannot implement "
                                                      "the enabled floating-point traps");
@@ -207,7 +206,6 @@ private:
         node.id = {static_cast<std::uint32_t>(function_.values.size())};
         node.location = location_;
         node.inline_site = site_;
-        node.moved_expression = moved_;
         const auto id = node.id;
         function_.blocks[block_.value].values.push_back(id);
         function_.values.push_back(std::move(node));
@@ -2387,7 +2385,6 @@ private:
     hir::TypeId wide_, word_, count_, bool_, work_;
     SourceLocation location_;
     std::optional<InlineSiteId> site_;
-    bool moved_{};
     BlockId block_;
     EffectId effect_;
 };

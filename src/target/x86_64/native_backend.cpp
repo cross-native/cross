@@ -1674,7 +1674,7 @@ void append_location_move(std::vector<machine::Instruction>& code,
     move.opcode = opcode;
     move.location = branch.location;
     move.inline_site = branch.inline_site;
-    move.debug_state = branch.debug_state;
+    move.take_debug_place(branch);
     if (const auto* reg = std::get_if<machine::RegisterOperand>(&source))
         move.uses.push_back(reg->value);
     else move.may_load = std::holds_alternative<machine::StackSlotOperand>(source);
@@ -1740,7 +1740,7 @@ machine::Instruction layout_step(const machine::Instruction& source, Opcode opco
     selected.opcode = opcode;
     selected.location = source.location;
     selected.inline_site = source.inline_site;
-    selected.debug_state = source.debug_state;
+    selected.take_debug_place(source);
     return selected;
 }
 
@@ -4318,7 +4318,7 @@ private:
         inst.opcode = opcode;
         inst.location = value_.location;
         inst.inline_site = value_.inline_site;
-        inst.debug_state = value_.debug_state;
+        inst.take_debug_place(value_);
         inst.is_volatile_access = value_.is_volatile_access;
         inst.abi_copy_endpoints = value_.abi_copy_endpoints;
         return code_.emplace_back(std::move(inst));
@@ -9675,7 +9675,7 @@ private:
             code.back().defs = value.defs;
             for (auto& capture : std::span(code).subspan(first)) {
                 capture.source_parameter = index;
-                capture.debug_state = value.debug_state;
+                capture.take_debug_place(value);
             }
         };
         for (unsigned position = 0; position < plan.x87.input_depth; ++position) {
@@ -10292,7 +10292,7 @@ private:
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 auto& value = block.instructions[index];
                 const auto first = code.size();
-                const auto debug_state = value.debug_state;
+                const auto debug_state = value.debug_state, debug_order = value.debug_order;
                 if (own && parameter_instruction(value)) {
                     select_manual_parameter(*own, value, code);
                 } else if (value.kind == machine::InstructionKind::Call &&
@@ -10330,8 +10330,10 @@ private:
                 } else {
                     code.push_back(std::move(value));
                 }
-                for (auto& selected : std::span(code).subspan(first))
+                for (auto& selected : std::span(code).subspan(first)) {
                     selected.debug_state = debug_state;
+                    selected.debug_order = debug_order;
+                }
             }
             block.instructions = std::move(code);
         }
@@ -17191,7 +17193,7 @@ private:
                 const auto emit = [&](Opcode opcode, Reg dst, Reg src, std::uint64_t n) {
                     auto step = target_instruction(opcode, op.location);
                     step.inline_site = op.inline_site;
-                    step.debug_state = op.debug_state;
+                    step.take_debug_place(op);
                     step.defs = {dst};
                     step.uses = {src};
                     step.operands = {register_operand(src), immediate_operand(n, 0, x.mode)};
@@ -17283,7 +17285,7 @@ private:
                 if (pack.uses.size() < 3) continue;
                 const auto result = integer_temporary(machine::i32, op.location);
                 pack.inline_site = op.inline_site;
-                pack.debug_state = op.debug_state;
+                pack.take_debug_place(op);
                 pack.defs = {result};
                 append_fixed_clobber(pack, "rax", machine::i64);
                 for (const auto name : {"xmm0", "xmm1", "xmm2"})
@@ -20706,7 +20708,7 @@ private:
                 for (auto& op : block.instructions) {
                     if (conversion(op)) {
                         auto zero = target_instruction(Opcode::ScalarClearFloat, op.location);
-                        zero.debug_state = op.debug_state;
+                        zero.take_debug_place(op);
                         zero.inline_site = op.inline_site;
                         const auto reg = scalar_temporary(machine::i32, op.location,
                                                           machine::VirtualRegisterClass::Floating);
@@ -21365,7 +21367,7 @@ private:
                                       std::optional<std::uint64_t> immediate = {}) {
                     auto step = target_instruction(opcode, op.location);
                     step.inline_site = op.inline_site;
-                    step.debug_state = op.debug_state;
+                    step.take_debug_place(op);
                     step.defs = {result};
                     step.uses = uses;
                     if (opcode == Opcode::ShldImm || opcode == Opcode::ShrdImm) {
@@ -21378,7 +21380,7 @@ private:
                 };
                 const auto copy = [&](Reg to, Reg from) {
                     auto step = boundary_copy(to, from, op, false);
-                    step.debug_state = op.debug_state;
+                    step.take_debug_place(op);
                     code.push_back(std::move(step));
                 };
                 if (const auto word = home_word(op)) {
@@ -21504,7 +21506,7 @@ private:
                         opcode == Opcode::ShrS ? Opcode::PairShrS : opcode == Opcode::ShrU ? Opcode::PairShrU :
                         opcode == Opcode::Add ? Opcode::PairAdd : Opcode::PairSub, op.location);
                     step.inline_site = op.inline_site;
-                    step.debug_state = op.debug_state;
+                    step.take_debug_place(op);
                     step.defs = {dst[0], dst[1]};
                     step.uses = {left[0], left[1]};
                     step.operands = {register_operand(left[0]), register_operand(left[1])};
@@ -21774,7 +21776,7 @@ private:
                                       std::optional<std::uint64_t> immediate_value = {}) {
                     auto step = target_instruction(opcode, op.location);
                     step.inline_site = op.inline_site;
-                    step.debug_state = op.debug_state;
+                    step.take_debug_place(op);
                     step.defs = {result};
                     step.uses = uses;
                     for (auto reg : uses) step.operands.push_back(register_operand(reg));
@@ -22347,7 +22349,7 @@ private:
                                               machine::Register to, machine::Register from,
                                               bool prefer_endpoint = false) {
         auto result = boundary_copy(to, from, near, false);
-        result.debug_state = near.debug_state;
+        result.take_debug_place(near);
         if (!prefer_endpoint) {
             result.kind = machine::InstructionKind::Target;
             result.opcode = Opcode::ScalarMove;
@@ -22378,7 +22380,7 @@ private:
                                              std::optional<machine::Register> other = std::nullopt) {
                         auto fix = target_instruction(Opcode::PairDivSign, operation.location);
                         fix.inline_site = operation.inline_site;
-                        fix.debug_state = operation.debug_state;
+                        fix.take_debug_place(operation);
                         fix.defs = {low, high};
                         fix.uses = {low, high, sign};
                         fix.ties = {{0, 0}, {1, 1}};
@@ -22402,7 +22404,7 @@ private:
                         quotient_sign = integer_temporary(machine::i64, operation.location);
                         auto combine = target_instruction(Opcode::Xor, operation.location);
                         combine.inline_site = operation.inline_site;
-                        combine.debug_state = operation.debug_state;
+                        combine.take_debug_place(operation);
                         combine.uses = {left_sign, right_sign};
                         combine.defs = {*quotient_sign};
                         combine.operands = {register_operand(left_sign), register_operand(right_sign)};
@@ -22490,7 +22492,7 @@ private:
                     if (repeat) {
                         auto direction = target_instruction(Opcode::DirectionClear, operation.location);
                         direction.inline_site = operation.inline_site;
-                        direction.debug_state = operation.debug_state;
+                        direction.take_debug_place(operation);
                         direction.clobbers = {flags};
                         selected.push_back(std::move(direction));
                         operation.opcode = copy ? Opcode::StringCopy : Opcode::StringFill;
@@ -22556,7 +22558,7 @@ private:
                 const auto prepare = [&](Opcode opcode) {
                     auto result = target_instruction(opcode, operation.location);
                     result.inline_site = operation.inline_site;
-                    result.debug_state = operation.debug_state;
+                    result.take_debug_place(operation);
                     return result;
                 };
                 const bool widening = operation.opcode == Opcode::WideningMultiply ||
@@ -22597,11 +22599,11 @@ private:
                 if (widening && operation.defs.size() == 1) {
                     auto address = value_home(operation.defs.front());
                     auto store_low = boundary_access(operation, address, low, 64, false);
-                    store_low.debug_state = operation.debug_state;
+                    store_low.take_debug_place(operation);
                     selected.push_back(std::move(store_low));
                     address.offset += 8;
                     auto store_high = boundary_access(operation, address, high, 64, false);
-                    store_high.debug_state = operation.debug_state;
+                    store_high.take_debug_place(operation);
                     store_high.defs = operation.defs;
                     selected.push_back(std::move(store_high));
                 } else if (operation.defs.size() == 2) {
@@ -23245,7 +23247,7 @@ private:
                 if (narrow(op)) {
                     auto extension = target_instruction(
                         op.opcode == Opcode::Sitofp ? Opcode::Sext : Opcode::Zext, op.location);
-                    extension.debug_state = op.debug_state;
+                    extension.take_debug_place(op);
                     extension.inline_site = op.inline_site;
                     extension.uses = op.uses;
                     extension.operands = op.operands;
@@ -23342,7 +23344,7 @@ private:
                     recipe.defs = {near};
                     recipe.location = op.location;
                     recipe.inline_site = op.inline_site;
-                    recipe.debug_state = op.debug_state;
+                    recipe.take_debug_place(op);
                     recipe.debug_definition.reset();
                     for (auto& operand : op.operands)
                         if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == use)
@@ -25615,7 +25617,7 @@ private:
         auto transfer = target_instruction(reload ? Opcode::SpillRestore : Opcode::SpillSave,
                                            near.location);
         transfer.inline_site = near.inline_site;
-        transfer.debug_state = near.debug_state;
+        transfer.take_debug_place(near);
         transfer.operands = {slot};
         if (reload) {
             transfer.defs = {reg};
@@ -25748,7 +25750,7 @@ private:
                 if (zero) {
                     auto literal = target_instruction(Opcode::PackedZero, operation.location);
                     literal.inline_site = operation.inline_site;
-                    literal.debug_state = operation.debug_state;
+                    literal.take_debug_place(operation);
                     literal.defs = {scratch};
                     code.push_back(std::move(literal));
                 } else if (!resident) {
@@ -25787,7 +25789,7 @@ private:
         }
         auto arithmetic = target_instruction(opcode, operation.location);
         arithmetic.inline_site = operation.inline_site;
-        arithmetic.debug_state = operation.debug_state;
+        arithmetic.take_debug_place(operation);
         arithmetic.may_trap = operation.may_trap;
         arithmetic.has_side_effects = operation.has_side_effects;
         arithmetic.defs = {st0};
@@ -26040,7 +26042,7 @@ private:
                     };
                     const auto step = [&](Opcode op) {
                         auto result = target_instruction(op, operation.location);
-                        result.debug_state = operation.debug_state;
+                        result.take_debug_place(operation);
                         result.inline_site = operation.inline_site;
                         return result;
                     };
@@ -26364,7 +26366,7 @@ private:
                     if (!assigned(value)) {
                         if (const auto* immediate = literal(value)) {
                             auto form = target_instruction(Opcode::PhiLiteral, operation.location);
-                            form.debug_state = operation.debug_state;
+                            form.take_debug_place(operation);
                             form.inline_site = operation.inline_site;
                             form.defs = {scratch};
                             form.operands = {*immediate, register_operand(scratch)};
@@ -26389,7 +26391,7 @@ private:
                 };
                 const auto make = [&](Opcode opcode) {
                     auto form = target_instruction(opcode, operation.location);
-                    form.debug_state = operation.debug_state;
+                    form.take_debug_place(operation);
                     form.inline_site = operation.inline_site;
                     return form;
                 };
@@ -27128,7 +27130,7 @@ private:
                         const auto scratch = load_into(index, fixed_gpr("rcx", index.mode));
                         auto scale_index = target_instruction(Opcode::ScaleIndex, operation.location);
                         scale_index.inline_site = operation.inline_site;
-                        scale_index.debug_state = operation.debug_state;
+                        scale_index.take_debug_place(operation);
                         scale_index.defs = {rcx};
                         scale_index.uses = {rcx};
                         scale_index.operands = {scale};
@@ -28095,7 +28097,7 @@ private:
         if (!entity.naked) {
             machine::share_frame_slots(current_, mir::slot_conflicts(source, hir_, options_.stack_reuse));
         }
-        native::DebugBindingSelection debug(source, current_);
+        native::DebugBindingSelection debug(hir_, subtarget_.target(), options_, source, current_);
         debug_selection_ = debug.active() ? &debug : nullptr;
         lower_blocks(source);
         select_manual_boundaries();
@@ -29669,6 +29671,8 @@ public:
                                value.kind != machine::InstructionKind::Target) {
                         select_block_transfer(function, owner, value, next, homes, depths, dispatches, code,
                                               stubs, next_label, framed[owner.id.value], wide);
+                        // The words of a table jump can overwrite its selector.
+                        if (native::jump_table_index(value)) value.uses = code.back().uses;
                         code.push_back(std::move(value));
                     } else {
                         code.push_back(std::move(value));
@@ -30466,7 +30470,7 @@ private:
         }
         for (auto index = first; index < code.size(); ++index) {
             code[index].inline_site = value.inline_site;
-            code[index].debug_state = value.debug_state;
+            code[index].take_debug_place(value);
         }
     }
 
@@ -30476,7 +30480,7 @@ private:
         auto load = frame_form(Opcode::SimdMovq, call.location,
             {local_address(*function.frame.program, *slot->frame_offset), register_operand(anchor)}, anchor, true);
         load.inline_site = call.inline_site;
-        load.debug_state = call.debug_state;
+        load.take_debug_place(call);
         return load;
     }
 
@@ -30742,7 +30746,7 @@ private:
         machine::Instruction result;
         result.location = branch.location;
         result.inline_site = branch.inline_site;
-        result.debug_state = branch.debug_state;
+        result.take_debug_place(branch);
         result.opcode = restore ? (mode.bits == 32 ? Opcode::SimdSubl : Opcode::SimdSubq)
                                 : (mode.bits == 32 ? Opcode::SimdAddl : Opcode::SimdAddq);
         result.defs = {index};
@@ -30910,7 +30914,7 @@ private:
                     auto& hoisted = code.emplace_back(*test);
                     hoisted.location = operation.location;
                     hoisted.inline_site = operation.inline_site;
-                    hoisted.debug_state = operation.debug_state;
+                    hoisted.take_debug_place(operation);
                 }
                 if (moved[index] || fused_integer_add_outputs_.contains(&operation) ||
                     (index + 1 < block.instructions.size() && offsets.contains(&block.instructions[index + 1])))
@@ -35872,9 +35876,10 @@ private:
     // A shrink-wrapped exit that runs before the prologue has no frame.
     void emit_frame_exit(const machine::Function& function) {
         // The teardown keeps what is in registers the function does not
-        // restore.
+        // restore, and the frame until it moves the stack pointer.
+        native::DebugInfo::LocationState kept;
         if (locations_) {
-            debug_->variable_locations(output_, locations_->leaving({emitting_block_}, emitting_index_,
+            kept = locations_->leaving({emitting_block_}, emitting_index_,
                 [&](unsigned reg) {
                     return reg != 6 && reg != 7 &&
                            std::none_of(function.callee_saved_registers.begin(),
@@ -35883,10 +35888,15 @@ private:
                                             const auto* view = canonical_storage_view(saved);
                                             return view && dwarf_register(view->storage_name) == reg;
                                         });
-                }));
+                });
+            debug_->variable_locations(output_, kept);
         }
-        for (const auto& instruction : function.frame.program->epilogue)
+        for (const auto& instruction : function.frame.program->epilogue) {
             emit_frame_instruction(function, instruction);
+            if (std::erase_if(kept, [](const auto& entry) {
+                    return entry.second.kind == native::DebugLocation::Kind::LocalSlot;
+                })) debug_->variable_locations(output_, kept);
+        }
         frame_active_ = false;
     }
 
@@ -36538,10 +36548,15 @@ private:
                 pending_location_ = value.instructions.front().location;
                 pending_site_ = value.instructions.front().inline_site;
             }
+            if (locations_) debug_->variable_locations(output_, locations_->entering(value.id));
             for (const auto& instruction : function.frame.program->prologue) {
                 emit_frame_instruction(function, instruction);
             }
         }
+        // The copies of an edge have the position of its branch, but no
+        // statement and no locations of their own.
+        const bool stub = is_edge_stub(value);
+        if (locations_ && stub) debug_->variable_locations(output_, {});
         for (std::size_t index = 0; index < value.instructions.size();
              ++index) {
             const auto& instruction_value = value.instructions[index];
@@ -36560,12 +36575,13 @@ private:
                 break;
             }
             pending_location_ = instruction_value.location;
+            if (stub || (locations_ && locations_->displaced(value.id, index))) pending_location_.moved = true;
             pending_site_ = instruction_value.inline_site;
             emitting_block_ = value.id.value;
             emitting_index_ = index;
             // A selected jump after LayoutFrameExit keeps the locations
             // left by teardown. The body's homes no longer exist.
-            if (locations_ && !is_edge_stub(value) && (frame_active_ || !framed_[value.id.value])) {
+            if (locations_ && !stub && (frame_active_ || !framed_[value.id.value])) {
                 debug_->variable_locations(output_, locations_->before(value.id, index),
                                            &locations_->writing(value.id, index));
             }
@@ -36786,7 +36802,7 @@ private:
         }
 
         if (debug_) {
-            debug_->begin_function(function.source, function.debug_fragments);
+            debug_->begin_function(function);
             debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
                 if (const auto* plan = dynamic_plans_.find(callee.id)) return plan->call;
                 if (manual_plans_.find(callee.id)) return {};

@@ -159,7 +159,7 @@ void scaled_pair(machine::Function& f, std::vector<machine::Instruction>& out,
         auto& i = out.emplace_back();
         i.location = product.location;
         i.inline_site = product.inline_site;
-        i.debug_state = product.debug_state;
+        i.take_debug_place(product);
         i.opcode = op;
         i.defs = {dest};
         i.uses = {src};
@@ -287,7 +287,7 @@ bool scale_words(machine::Function& f, machine::Block& block, const Subtarget& c
                     auto& word = out.emplace_back();
                     word.location = i.location;
                     word.inline_site = i.inline_site;
-                    word.debug_state = i.debug_state;
+                    word.take_debug_place(i);
                     word.opcode = op;
                     word.defs = {dest};
                     word.uses = {src};
@@ -1619,6 +1619,7 @@ private:
         policy.call_split = [speed](const native::CallSplitCosts& c) {
             return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
         };
+        native::hold_states(f);
         if (state.t16 && options.schedule_insns && options.register_allocation && !lowering.entity.naked)
             schedule_thumb1(f, lowering.file, speed);
         if (!state.t16 && speed && options.schedule_insns && options.register_allocation && !lowering.entity.naked)

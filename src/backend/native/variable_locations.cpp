@@ -11,19 +11,14 @@
 
 namespace cross::native {
 
-DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
+DebugBindingSelection::DebugBindingSelection(const hir::Module& module, const TargetInfo& info,
+                                             const CompilerOptions& options, const mir::ManagedFunction& source,
                                              machine::Function& target,
                                              std::optional<machine::Register> result_address)
     : source_(source), target_(target), result_address_(result_address),
       active_(!source.debug_bindings.empty()) {
-    for (std::uint32_t id = 0; id < source.debug_variables.size(); ++id) {
-        const auto slot = source.debug_variables[id].slot;
-        active_ |= result_address && mir::built_in_result(source, source.debug_variables[id]);
-        if (slot && slot->value < target.stack_slots.size() && target.stack_slots[slot->value].frame_color)
-            shared_locals_.emplace(slot->value, id);
-    }
-    active_ |= !shared_locals_.empty();
-    if (!active_) return;
+    for (const auto& variable : source.debug_variables)
+        active_ |= result_address && mir::built_in_result(source, variable);
     constexpr auto none = std::numeric_limits<std::uint32_t>::max();
     std::vector<std::uint32_t> blocks(source.values.size(), none);
     std::vector<std::uint32_t> positions(source.values.size());
@@ -64,6 +59,9 @@ DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
         auto& list = start ? starts_[binding.block.value] : after_[anchor->value];
         list.push_back({binding.variable.value, held});
     }
+    follow_memory(module, info, options);
+    active_ |= !memory_.empty();
+    if (!active_) return;
 
     // What each variable holds on entry to each block: what every
     // predecessor leaves it holding.
@@ -78,6 +76,7 @@ DebugBindingSelection::DebugBindingSelection(const mir::ManagedFunction& source,
         entries_.assign(source.blocks.size(), State(count));
         std::vector<State> exits(source.blocks.size(), State(count));
         for (auto& held : entries_[source.entry.value]) held.kind = Held::Kind::None;
+        for (const auto variable : arriving_) entries_[source.entry.value][variable].kind = Held::Kind::Local;
         std::optional<std::vector<State>> checkpoint;
         for (std::size_t span = 1, remaining = 1;;) {
             bool changed = false;
@@ -171,19 +170,95 @@ void DebugBindingSelection::begin_block(const mir::ManagedBlock& block, machine:
     if (!active_) return;
     block_ = block.id;
     target.origins = {block.id};
+    target_.debug_starts.push_back(order_ + 1);
     current_ = entries_[block.id.value];
     if (const auto found = starts_.find(block.id.value); found != starts_.end())
         apply(found->second, current_);
 }
 
+// A slot is where its variable is, unless another can be in its frame range
+// or the variable has assignments that no store makes any more.
+void DebugBindingSelection::follow_memory(const hir::Module& module, const TargetInfo& info,
+                                          const CompilerOptions& options) {
+    const auto traced = mir::traced_variables(source_, module, options);
+    std::unordered_map<std::uint32_t, std::uint32_t> variables;
+    std::vector<std::pair<std::uint32_t, mir::MemoryAccess>> cells;
+    std::optional<mir::AccessAnalysis> analysis;
+    for (std::uint32_t id = 0; id < source_.debug_variables.size(); ++id) {
+        const auto& variable = source_.debug_variables[id];
+        if (!variable.slot || variable.slot->value >= target_.stack_slots.size() ||
+            (!traced[id] && !target_.stack_slots[variable.slot->value].frame_color)) continue;
+        variables.emplace(variable.slot->value, id);
+        if (!traced[id]) continue;
+        if (!analysis) analysis.emplace(source_, module, info);
+        auto& cell = cells.emplace_back(id, mir::MemoryAccess{}).second;
+        cell.address.base = mir::MemoryAddress::Base::Slot;
+        cell.address.id = variable.slot->value;
+        cell.address.addressed = analysis->addressed(*variable.slot);
+        cell.address.escaped = analysis->escaped(*variable.slot);
+        cell.size = hir::natural_size(module, variable.type, info).value_or(0);
+    }
+    if (variables.empty()) return;
+    using Event = MemoryEvent::Kind;
+    using Kind = mir::ValueKind;
+    std::vector<bool> begins(source_.debug_variables.size());
+    // The bytes of each variable that stores of a block wrote since a binding.
+    std::unordered_map<std::uint32_t, std::uint64_t> written;
+    const auto follow = [&](mir::ValueId id) {
+        const auto& value = source_.values[id.value];
+        if (value.kind == Kind::LifetimeStart || value.kind == Kind::LifetimeEnd) {
+            const auto at = value.slot ? variables.find(value.slot->value) : variables.end();
+            if (at == variables.end()) return;
+            const bool start = value.kind == Kind::LifetimeStart;
+            // A cell that shares its memory with no other keeps its value.
+            if (!start && !target_.stack_slots[value.slot->value].frame_color) return;
+            begins[at->second] = begins[at->second] || start;
+            written.erase(at->second);
+            memory_[id.value].push_back({at->second, start ? Event::Begins : Event::Ends});
+            return;
+        }
+        if (!value.effect_output || value.kind == Kind::Load || value.kind == Kind::GlobalLoad ||
+            value.kind == Kind::PointerLoad || value.kind == Kind::IndexedLoad) return;
+        const bool store = value.kind == Kind::Store || value.kind == Kind::GlobalStore || value.kind == Kind::PointerStore;
+        const auto access = store && !cells.empty() ? analysis->access(value) : std::nullopt;
+        for (const auto& [variable, cell] : cells) {
+            // A target can store a value in parts.
+            if (access && access->address.base == cell.address.base && access->address.id == cell.address.id &&
+                !access->address.index && access->address.offset >= 0 && access->size <= cell.size &&
+                static_cast<std::uint64_t>(access->address.offset) <= cell.size - access->size && cell.size < 64) {
+                auto& bytes = written[variable];
+                bytes |= ((std::uint64_t{1} << access->size) - 1) << access->address.offset;
+                const bool whole = bytes == (std::uint64_t{1} << cell.size) - 1;
+                if (whole) bytes = 0;
+                memory_[id.value].push_back({variable, whole ? Event::Written : Event::Touched});
+            } else if (access ? analysis->may_touch(*source_.debug_variables[variable].slot, *access)
+                            : value.kind != Kind::Call || analysis->call_may_write(value, cell))
+                memory_[id.value].push_back({variable, Event::Touched});
+        }
+    };
+    for (const auto& block : source_.blocks) {
+        written.clear();
+        for (const auto id : block.values) {
+            follow(id);
+            if (const auto bound = after_.find(id.value); bound != after_.end())
+                for (const auto& binding : bound->second) written.erase(binding.variable);
+        }
+    }
+    for (const auto& [variable, cell] : cells) if (!begins[variable]) arriving_.push_back(variable);
+}
+
 void DebugBindingSelection::advance(mir::ValueId id, State& state) const {
+    if (const auto found = memory_.find(id.value); found != memory_.end()) {
+        for (const auto [variable, kind] : found->second) {
+            auto& held = state[variable];
+            // Something else that may write a stale cell leaves it unknown.
+            if (kind == MemoryEvent::Kind::Touched && held.kind == Held::Kind::Local) continue;
+            held = Held{kind == MemoryEvent::Kind::Begins || kind == MemoryEvent::Kind::Written ? Held::Kind::Local
+                                                                                                : Held::Kind::None};
+        }
+    }
     if (const auto found = after_.find(id.value); found != after_.end())
         apply(found->second, state);
-    const auto& value = source_.values[id.value];
-    if (value.slot && (value.kind == mir::ValueKind::LifetimeStart || value.kind == mir::ValueKind::LifetimeEnd)) {
-        if (const auto at = shared_locals_.find(value.slot->value); at != shared_locals_.end())
-            state[at->second] = Held{value.kind == mir::ValueKind::LifetimeStart ? Held::Kind::Local : Held::Kind::None};
-    }
 }
 
 void DebugBindingSelection::after_value(mir::ValueId value) {
@@ -197,34 +272,26 @@ void DebugBindingSelection::mark(std::vector<machine::Instruction>& instructions
     // a sunk initializer after the last. Neither stops at the original
     // statement with the variable values at that point.
     const auto& end = source_.blocks[block_.value].terminator;
-    const bool moved = value ? source_.values[value->value].moved_expression : end.implicit_join;
-    // A synthesized operation such as a join address can carry its
-    // inline chain in the position alone. Keep such a position so the
-    // instruction stays in the body of its inline frame.
-    if (moved) {
-        for (auto index = first; index < instructions.size(); ++index) {
-            auto& instruction = instructions[index];
-            if (!instruction.location.inline_origin && !instruction.inline_site) instruction.location = {};
-        }
-    }
+    bool moved = value ? source_.values[value->value].location.moved : end.location.moved;
     // A constant can move behind the assignment that first named it. A stop
     // on the line of that assignment would then show it done.
     if (value && source_.values[value->value].kind == mir::ValueKind::ConstantInteger) {
         const Held constant{Held::Kind::Value, *value};
         const auto& entry = entries_[block_.value];
-        for (std::size_t variable = 0; variable < current_.size(); ++variable) {
-            if (current_[variable] != constant || entry[variable] == constant) continue;
-            for (auto index = first; index < instructions.size(); ++index) instructions[index].location = {};
-            break;
-        }
+        for (std::size_t variable = 0; variable < current_.size(); ++variable)
+            moved |= current_[variable] == constant && entry[variable] != constant;
     }
+    if (moved)
+        for (auto index = first; index < instructions.size(); ++index) instructions[index].location.moved = true;
     if (states_.empty() || states_.back() != current_ || origins_.back() != block_) {
         states_.push_back(current_);
         origins_.push_back(block_);
     }
     for (auto index = first; index < instructions.size(); ++index) {
-        if (instructions[index].debug_state == 0)
-            instructions[index].debug_state = static_cast<std::uint32_t>(states_.size());
+        auto& instruction = instructions[index];
+        if (instruction.debug_state != 0) continue;
+        instruction.debug_state = static_cast<std::uint32_t>(states_.size());
+        instruction.debug_order = ++order_;
     }
 }
 
@@ -433,6 +500,32 @@ std::vector<std::uint32_t> held_states(const machine::Function& function,
         if (state == nothing) state = 0;
     }
     return held;
+}
+
+void hold_states(machine::Function& function) {
+    if (function.debug_states.empty()) return;
+    std::uint32_t unknown = 0;
+    for (auto& block : function.blocks) {
+        const auto place = [order = 0U](machine::Instruction& instruction) mutable {
+            if (instruction.debug_order) order = instruction.debug_order;
+            else instruction.debug_order = order;
+        };
+        std::for_each(block.instructions.rbegin(), block.instructions.rend(), place);
+        std::ranges::for_each(block.instructions, place);
+        const auto held = held_states(function, block);
+        for (std::size_t index = 0; index < held.size(); ++index) {
+            auto& state = block.instructions[index].debug_state;
+            if (state) continue;
+            state = held[index];
+            if (state) continue;
+            if (!unknown) {
+                function.debug_states.emplace_back();
+                if (!function.debug_origins.empty()) function.debug_origins.emplace_back();
+                unknown = static_cast<std::uint32_t>(function.debug_states.size());
+            }
+            state = unknown;
+        }
+    }
 }
 
 namespace {
@@ -767,7 +860,107 @@ private:
     std::unordered_map<std::uint32_t, State> entries_;
 };
 
+// The writes to memory that an instruction and they moved past each other,
+// by the index of the instruction in its block. Only those that came from
+// the same selected block count.
+std::unordered_map<std::size_t, std::vector<const machine::Instruction*>> passed_writes(
+    const machine::Function& function, const machine::Block& block) {
+    const auto& code = block.instructions;
+    const auto writes = [](const machine::Instruction& instruction) {
+        return instruction.debug_order && !instruction.spill_value &&
+            (instruction.may_store || instruction.kind == machine::InstructionKind::Call);
+    };
+    // The first of them in the original order that runs from each index on.
+    constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+    std::vector<std::uint32_t> rest(code.size() + 1, none);
+    std::vector<std::size_t> places;
+    for (auto at = code.size(); at-- > 0;) {
+        rest[at] = rest[at + 1];
+        if (!writes(code[at])) continue;
+        rest[at] = std::min(rest[at], code[at].debug_order);
+        places.push_back(at);
+    }
+    std::unordered_map<std::size_t, std::vector<const machine::Instruction*>> result;
+    const auto& starts = function.debug_starts;
+    std::uint32_t last = 0;
+    for (std::size_t at = 0; at < code.size(); ++at) {
+        const auto order = code[at].debug_order;
+        if (order && (last > order || rest[at + 1] < order)) {
+            const auto end = std::ranges::upper_bound(starts, order);
+            for (const auto place : places) {
+                const auto other = code[place].debug_order;
+                if (other != order && (place < at) != (other < order) && other >= *std::prev(end) &&
+                    (end == starts.end() || other < *end)) result[at].push_back(&code[place]);
+            }
+        }
+        if (writes(code[at])) last = std::max(last, order);
+    }
+    return result;
+}
+
+// Whether an instruction can write to a local slot.
+bool may_write(const machine::Function& function, const machine::Instruction& instruction,
+               machine::StackSlotId slot) {
+    using Base = mir::MemoryAddress::Base;
+    if (instruction.kind == machine::InstructionKind::Call) return true;
+    bool named = false;
+    for (const auto& operand : instruction.operands)
+        if (const auto* stack = std::get_if<machine::StackSlotOperand>(&operand)) {
+            if (stack->slot == slot) return true;
+            named = true;
+        }
+    if (named && !instruction.may_load) return false;
+    if (!instruction.memory || instruction.memory->address.base == Base::Value) return true;
+    // An access names one of the slots that share a place in the frame.
+    if (instruction.memory->address.base != Base::Slot) return false;
+    const auto& own = function.stack_slots[slot.value];
+    const auto& other = function.stack_slots[instruction.memory->address.id];
+    return own.id == other.id || (own.frame_color && own.frame_color == other.frame_color);
+}
+
+// Which instructions of a block passed a write of another statement, if
+// others of their own statement did not.
+std::vector<bool> displaced_instructions(
+    const machine::Block& block,
+    const std::unordered_map<std::size_t, std::vector<const machine::Instruction*>>& passed) {
+    const auto& code = block.instructions;
+    std::vector<bool> result;
+    if (passed.empty()) return result;
+    const auto together = [](const machine::Instruction& a, const machine::Instruction& b) {
+        return a.location.file == b.location.file && a.location.line == b.location.line &&
+               a.inline_site == b.inline_site;
+    };
+    std::vector<std::size_t> original;
+    for (std::size_t at = 0; at < code.size(); ++at)
+        if (code[at].debug_order && code[at].location.valid() && !code[at].location.moved) original.push_back(at);
+    std::ranges::stable_sort(original, {}, [&](std::size_t at) { return code[at].debug_order; });
+    result.resize(code.size());
+    for (auto first = original.begin(); first != original.end();) {
+        const auto end = std::find_if(first, original.end(), [&](std::size_t at) {
+            return !together(code[at], code[*first]);
+        });
+        const auto stays = [&](std::size_t at) {
+            const auto found = passed.find(at);
+            return found == passed.end() || std::ranges::all_of(found->second,
+                [&](const machine::Instruction* write) { return together(*write, code[at]); });
+        };
+        if (std::any_of(first, end, stays))
+            for (auto at = first; at != end; ++at) result[*at] = !stays(*at);
+        first = end;
+    }
+    return result;
+}
+
 } // namespace
+
+// A frame that is not set up holds nothing.
+static void remove_homes(VariableLocations::State& state) {
+    std::erase_if(state, [](const auto& entry) {
+        const auto kind = entry.second.kind;
+        return kind == DebugLocation::Kind::Memory || kind == DebugLocation::Kind::LocalSlot ||
+               kind == DebugLocation::Kind::Composite;
+    });
+}
 
 VariableLocations::VariableLocations(const machine::Function& function, Target given)
     : function_(function), target_(std::move(given)), active_(!function.debug_states.empty()) {
@@ -790,13 +983,13 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
     // particular a home valid at the end of a split call is gone
     // once the enclosing frame has been released.
     const auto framed = function.frame.regional() ? machine::framed_blocks(function) : std::vector<bool>{};
-    const auto remove_homes = [](State& state) {
-        std::erase_if(state, [](const auto& entry) {
-            const auto kind = entry.second.kind;
-            return kind == DebugLocation::Kind::Memory || kind == DebugLocation::Kind::LocalSlot ||
-                   kind == DebugLocation::Kind::Composite;
-        });
+    std::unordered_map<std::size_t, std::vector<const machine::Instruction*>> passed;
+    const auto settled = [&](std::size_t index, machine::StackSlotId slot) {
+        const auto writes = passed.find(index);
+        return writes == passed.end() || std::ranges::none_of(writes->second,
+            [&](const machine::Instruction* write) { return may_write(function, *write, slot); });
     };
+    displaced_.resize(block_count);
     if (target.resolved) {
         states_.resize(block_count);
         writing_.resize(block_count);
@@ -804,6 +997,8 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         calls_.resize(block_count);
         for (std::size_t block = 0; block < block_count; ++block) {
             held_[block] = held_states(function.blocks[block]);
+            passed = passed_writes(function, function.blocks[block]);
+            displaced_[block] = displaced_instructions(function.blocks[block], passed);
             for (std::size_t index = 0; index < held_[block].size(); ++index) {
                 const auto held = held_[block][index];
                 const auto written = this->written(function.blocks[block].instructions[index]);
@@ -811,9 +1006,10 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
                 if (held != 0 && held <= function.debug_states.size()) {
                     for (const auto& value : function.debug_states[held - 1]) {
                         std::optional<DebugLocation> location;
-                        if (value.spill && function.stack_slots[value.spill->value].kind == machine::StackSlotKind::Local)
-                            location = DebugLocation{DebugLocation::Kind::LocalSlot, value.spill->value};
-                        else if (value.spill) location = target.spill_location(*value.spill);
+                        if (value.spill && function.stack_slots[value.spill->value].kind == machine::StackSlotKind::Local) {
+                            if (settled(index, *value.spill))
+                                location = DebugLocation{DebugLocation::Kind::LocalSlot, value.spill->value};
+                        } else if (value.spill) location = target.spill_location(*value.spill);
                         else if (value.constant) location = constant_location(*value.constant);
                         else if (value.value) {
                             if (const auto reg = target.reg(*value.value))
@@ -900,7 +1096,8 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
         for (const auto& value : values) {
             std::optional<DebugLocation> location;
             if (value.spill) {
-                location = DebugLocation{DebugLocation::Kind::LocalSlot, value.spill->value};
+                if (settled(at, *value.spill))
+                    location = DebugLocation{DebugLocation::Kind::LocalSlot, value.spill->value};
             } else if (value.constant) {
                 location = constant_location(*value.constant);
             } else if (const auto index = value.value ? dense(*value.value) : std::nullopt) {
@@ -944,6 +1141,8 @@ VariableLocations::VariableLocations(const machine::Function& function, Target g
     for (std::size_t block = 0; block < block_count; ++block) {
         const auto& source = function.blocks[block];
         const auto count = source.instructions.size();
+        passed = passed_writes(function, source);
+        displaced_[block] = displaced_instructions(source, passed);
         // A local read still witnesses the value up to and including
         // the word that reads and replaces it. PHI operands are edge uses.
         last_read.assign(tracked_count, no_read);
@@ -1029,11 +1228,15 @@ bool VariableLocations::overwritten(machine::Register value, const std::vector<D
 
 std::vector<DebugLocation> VariableLocations::written(const machine::Instruction& instruction) const {
     std::vector<DebugLocation> result;
-    if (instruction.may_store && !target_.saved_slots.empty()) {
+    if (instruction.may_store) {
         for (const auto& operand : instruction.operands) {
             const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
-            if (stack && function_.stack_slots[stack->slot.value].spill_for) {
-                if (const auto location = target_.spill_location(stack->slot)) result.push_back(*location);
+            if (!stack) continue;
+            const auto& slot = function_.stack_slots[stack->slot.value];
+            if (slot.kind == machine::StackSlotKind::Local) {
+                result.push_back({DebugLocation::Kind::LocalSlot, slot.id.value});
+            } else if (slot.spill_for && !target_.saved_slots.empty()) {
+                if (const auto location = target_.spill_location(slot.id)) result.push_back(*location);
             }
         }
     }
@@ -1064,17 +1267,25 @@ VariableLocations::State VariableLocations::leaving(
     machine::BlockId block, std::size_t index, const std::function<bool(unsigned)>& kept) const {
     State state;
     for (const auto& entry : writing(block, index)) {
-        if (entry.second.kind == DebugLocation::Kind::Constant ||
+        if (entry.second.kind == DebugLocation::Kind::Constant || entry.second.kind == DebugLocation::Kind::LocalSlot ||
             (entry.second.kind == DebugLocation::Kind::Register && kept(entry.second.reg)))
             state.push_back(entry);
     }
     return state;
 }
 
+VariableLocations::State VariableLocations::entering(machine::BlockId block) const {
+    auto state = before(block, 0);
+    remove_homes(state);
+    return state;
+}
+
 VariableLocations::State VariableLocations::at_exit(const std::function<bool(unsigned)>& kept) const {
     if (!active_) return {};
     std::optional<State> result;
+    const auto framed = machine::framed_blocks(function_);
     for (const auto& block : function_.blocks) {
+        if (!framed[block.id.value]) continue;
         for (std::size_t index = 0; index < block.instructions.size(); ++index) {
             if (block.instructions[index].kind != machine::InstructionKind::Return) continue;
             auto state = leaving(block.id, index, kept);
@@ -1134,16 +1345,7 @@ void VariableLocations::resolve(machine::Function& function) const {
                 if (value.spill || value.constant || value.value || value.entry_register)
                     values.push_back(value);
             }
-            const auto same = [&](const std::vector<machine::DebugValue>& other) {
-                return other.size() == values.size() &&
-                       std::equal(other.begin(), other.end(), values.begin(),
-                                  [](const machine::DebugValue& a, const machine::DebugValue& b) {
-                                      return a.variable == b.variable && a.value == b.value &&
-                                             a.constant == b.constant && a.entry_register == b.entry_register &&
-                                             a.spill == b.spill;
-                                  });
-            };
-            if (resolved.empty() || !same(resolved.back())) resolved.push_back(std::move(values));
+            if (resolved.empty() || resolved.back() != values) resolved.push_back(std::move(values));
             instructions[index].debug_state = static_cast<std::uint32_t>(resolved.size());
         }
     }
@@ -1261,6 +1463,30 @@ void settle_resolved_locations(machine::Function& function) {
     function.debug_states = std::move(states);
 }
 
+void move_store_locations(machine::Function& function, std::span<machine::Instruction> passed,
+                          const machine::Instruction& store) {
+    if (function.debug_states.empty()) return;
+    std::unordered_map<std::uint32_t, std::uint32_t> reduced;
+    for (auto& instruction : passed) {
+        auto& state = instruction.debug_state;
+        if (!state) continue;
+        const auto [found, fresh] = reduced.try_emplace(state, state);
+        if (fresh) {
+            auto values = function.debug_states[state - 1];
+            if (std::erase_if(values, [&](const machine::DebugValue& value) {
+                    return value.spill && may_write(function, store, *value.spill) &&
+                           function.stack_slots[value.spill->value].kind == machine::StackSlotKind::Local;
+                })) {
+                function.debug_states.push_back(std::move(values));
+                if (!function.debug_origins.empty())
+                    function.debug_origins.push_back(function.debug_origins[state - 1]);
+                found->second = static_cast<std::uint32_t>(function.debug_states.size());
+            }
+        }
+        state = found->second;
+    }
+}
+
 void restrict_locations(machine::Function& function, std::span<const std::span<machine::Instruction>> run,
                         std::span<const unsigned> order) {
     constexpr auto live_in = std::numeric_limits<unsigned>::max();
@@ -1326,6 +1552,12 @@ const VariableLocations::State& VariableLocations::before(machine::BlockId block
     if (!active_ || found == blocks_.end() || index >= states_[found->second].size())
         return empty_;
     return states_[found->second][index];
+}
+
+bool VariableLocations::displaced(machine::BlockId block, std::size_t index) const {
+    const auto found = blocks_.find(block.value);
+    return active_ && found != blocks_.end() && index < displaced_[found->second].size() &&
+           displaced_[found->second][index];
 }
 
 VariableLocations::State VariableLocations::during_call(machine::BlockId block,

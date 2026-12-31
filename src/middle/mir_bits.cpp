@@ -64,7 +64,6 @@ public:
                 const auto source = function_.values[id.value];
                 location_ = source.location;
                 inline_site_ = source.inline_site;
-                moved_ = source.moved_expression;
                 emitted_ = &rewritten;
                 const auto x = as_type(source.operands.front(),
                                        unsigned_type(bits));
@@ -484,7 +483,6 @@ private:
         value.id = {static_cast<std::uint32_t>(function_.values.size())};
         value.location = location_;
         value.inline_site = inline_site_;
-        value.moved_expression = moved_;
         const auto id = value.id;
         function_.values.push_back(std::move(value));
         emitted_->push_back(id);
@@ -559,7 +557,6 @@ private:
     unsigned cost_{};
     SourceLocation location_;
     std::optional<InlineSiteId> inline_site_;
-    bool moved_{};
     std::vector<ValueId>* emitted_{};
 };
 

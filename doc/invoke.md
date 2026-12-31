@@ -1102,9 +1102,15 @@ the caller's frame. Copies and out-of-line code refer to the same source
 declarations. Local names and typedefs become visible at their declaration.
 
 - At `-O0`, locals have frame slots. At higher levels addressable locals
-  keep their slots. Shared slots describe each object during its lifetime.
+  keep their slots. While an assignment has not reached the slot, or needs
+  no store at all, the location names the register or constant instead.
+  Shared slots describe each object during its lifetime.
   Global and register-bound objects have locations too. ELF thread-local
   locations refer to the selected thread.
+- The line table marks where a debugger stops at a statement (`is_stmt`).
+  Code that runs ahead of its statement keeps its line without that mark,
+  for example a calculation that left a loop or that precedes the store of
+  an earlier statement. So does code that several statements share.
 - `.debug_loclists` follows a value through registers, stack slots and
   constants. A location can remain valid across calls, last uses and
   control-flow joins. Copied iterations and branches describe their own
@@ -1121,9 +1127,10 @@ declarations. Local names and typedefs become visible at their declaration.
   can describe incoming values up to address width with constants,
   arguments, preserved registers or frame slots and integer expressions.
   An inline argument can stay visible throughout its scope even when its
-  computation disappears.
+  computation disappears. Within inlined code, a value that only the
+  caller of the whole function has is reported as optimized out.
 - A scalar parameter passed on the stack stays visible in the caller's
-  argument area, unless a sibling call reuses the area.
+  argument area, unless a sibling call or another value reuses the area.
 - At a call, a variable keeps its location only if the call preserves it.
 
 ### Unwinding

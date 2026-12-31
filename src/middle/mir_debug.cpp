@@ -95,6 +95,28 @@ std::optional<DebugArgument> inline_debug_argument(const ManagedFunction& caller
     return {};
 }
 
+std::vector<bool> accessed_slots(const ManagedFunction& function) {
+    std::vector<bool> result(function.slots.size());
+    for (const auto& value : function.values)
+        if (value.slot && value.slot->value < result.size() && value.kind != ValueKind::LifetimeStart &&
+            value.kind != ValueKind::LifetimeEnd)
+            result[value.slot->value] = true;
+    return result;
+}
+
+std::vector<bool> traced_variables(const ManagedFunction& function, const hir::Module& module,
+                                   const CompilerOptions& options) {
+    std::vector<bool> result(function.debug_variables.size());
+    if (function.debug_bindings.empty() || !promotes_slots(options)) return result;
+    const auto accessed = accessed_slots(function);
+    for (std::size_t id = 0; id < result.size(); ++id) {
+        const auto& variable = function.debug_variables[id];
+        result[id] = variable.slot && variable.slot->value < accessed.size() && accessed[variable.slot->value] &&
+            !variable.output_channel && scalar_variable(module, variable.type);
+    }
+    return result;
+}
+
 void refresh_debug_bindings(ManagedFunction& function) {
     if (function.debug_bindings.empty()) return;
     constexpr auto none = std::numeric_limits<std::uint32_t>::max();
@@ -211,14 +233,22 @@ CopyKey copy_key(const ManagedValue& value) {
             operation, value.integer};
 }
 
+// The value that a copy of an assignment's code copies as well: the one
+// assigned, or the one before a literal that is no value of its own.
+std::optional<CopyKey> assignment_key(const ManagedFunction& function, const DebugBinding& binding) {
+    auto id = binding.value;
+    if (!id && binding.constant && !binding.after.empty()) id = binding.after.front();
+    if (!id || id->value >= function.values.size()) return std::nullopt;
+    return copy_key(function.values[id->value]);
+}
+
 } // namespace
 
 DebugCopyCounts count_debug_copies(const ManagedFunction& function) {
     DebugCopyCounts counts;
     for (const auto& binding : function.debug_bindings) {
-        if (!binding.value || binding.value->value >= function.values.size()) continue;
-        const auto& value = function.values[binding.value->value];
-        if (value.kind != ValueKind::Phi) counts.emplace(copy_key(value), 0);
+        const auto key = assignment_key(function, binding);
+        if (key && std::get<ValueKind>(*key) != ValueKind::Phi) counts.emplace(*key, 0);
     }
     if (counts.empty()) return counts;
     for (const auto& block : function.blocks) {
@@ -238,11 +268,11 @@ void lose_copied_variables(ManagedFunction& function, const DebugCopyCounts& bef
     // variable has no known value anywhere.
     std::vector<bool> lost(function.debug_variables.size());
     for (const auto& binding : function.debug_bindings) {
-        if (!binding.value || binding.value->value >= function.values.size()) continue;
-        const auto key = copy_key(function.values[binding.value->value]);
+        const auto key = assignment_key(function, binding);
+        if (!key) continue;
         // A value that replaced the bound one is no copy of it.
-        const auto old = before.find(key);
-        const auto now = after.find(key);
+        const auto old = before.find(*key);
+        const auto now = after.find(*key);
         if (old != before.end() && now != after.end() && now->second > old->second)
             lost[binding.variable.value] = true;
     }
@@ -354,7 +384,11 @@ void preserve_debug_positions(ManagedFunction& function,
             return key(a) < key(b);
         });
     }
-    std::vector<std::optional<ValueId>> previous;
+    struct Place {
+        bool found{};
+        std::optional<ValueId> kept;
+    };
+    std::vector<Place> previous;
     for (auto& binding : bindings) {
         if (binding.after.empty() || !removed(binding.after.front())) continue;
         if (previous.empty()) {
@@ -362,7 +396,7 @@ void preserve_debug_positions(ManagedFunction& function,
             for (const auto& block : function.blocks) {
                 std::optional<ValueId> kept;
                 for (auto id : block.values) {
-                    if (removed(id)) previous[id.value] = kept;
+                    if (removed(id)) previous[id.value] = {true, kept};
                     else kept = id;
                 }
             }
@@ -372,7 +406,10 @@ void preserve_debug_positions(ManagedFunction& function,
         // Prefer the actual predecessor, e.g. a call in that gap.
         // Re-anchor now. A second deletion (e.g. of lifetime markers)
         // must not sort a detached assignment behind a later one.
-        const auto kept = previous[binding.after.front().value];
+        const auto& [found, kept] = previous[binding.after.front().value];
+        // Where another value already stands in its place, the anchors on
+        // the other side still tell where that is.
+        if (!found) continue;
         binding.after.clear();
         if (kept) binding.after.push_back(*kept);
     }
@@ -402,6 +439,98 @@ void discard_debug_values(ManagedFunction& function,
             binding.value.reset();
             binding.constant.reset();
         }
+    }
+}
+
+void keep_departing_assignment(ManagedFunction& function, BlockId block, ValueId store, SlotId slot, bool whole) {
+    const auto variable = std::ranges::find(function.debug_variables, slot, &DebugVariable::slot);
+    if (variable == function.debug_variables.end()) return;
+    DebugBinding binding{DebugVariableId{static_cast<std::uint32_t>(variable - function.debug_variables.begin())},
+                         {}, block, {}, {}};
+    const auto stored = function.values[store.value].operands.back();
+    if (whole && function.values[stored.value].type == variable->type) binding.value = stored;
+    const auto& values = function.blocks[block.value].values;
+    const auto at = std::ranges::find(values, store);
+    for (auto next = at; next != values.begin() && binding.after.size() < anchor_count;)
+        if (function.values[(--next)->value].kind != ValueKind::Phi) binding.after.push_back(*next);
+    for (auto next = at + 1; next != values.end() && binding.before.size() < anchor_count; ++next)
+        binding.before.push_back(*next);
+    function.debug_bindings.push_back(std::move(binding));
+}
+
+void join_debug_tests(ManagedFunction& function, BlockId owner, BlockId inner, BlockId target) {
+    auto& bindings = function.debug_bindings;
+    if (std::ranges::find(bindings, inner, &DebugBinding::block) == bindings.end()) return;
+    std::unordered_map<std::uint32_t, std::size_t> places;
+    for (const auto id : function.blocks[inner.value].values) places.emplace(id.value, places.size() + 1);
+    // The last assignment to each variable.
+    std::map<std::uint32_t, std::pair<std::size_t, DebugBinding>> last;
+    for (const auto& binding : bindings) {
+        if (binding.block != inner) continue;
+        std::size_t place = 0;
+        for (auto at = binding.after.begin(); at != binding.after.end() && !place; ++at)
+            if (const auto found = places.find(at->value); found != places.end()) place = found->second;
+        auto& [known, held] = last.try_emplace(binding.variable.value, place, binding).first->second;
+        if (place >= known) known = place, held = binding;
+    }
+    std::erase_if(bindings, [&](const DebugBinding& binding) { return binding.block == inner; });
+    const bool only = function.blocks[target.value].predecessors == std::vector<BlockId>{inner};
+    std::vector<DebugBinding> entering;
+    for (auto& [variable, assignment] : last) {
+        auto& binding = assignment.second;
+        const auto& values = function.blocks[owner.value].values;
+        DebugBinding unknown{binding.variable, {}, owner, {}, {}};
+        if (!values.empty()) unknown.after.push_back(values.back());
+        bindings.push_back(std::move(unknown));
+        binding.block = target;
+        binding.after.clear();
+        binding.before.clear();
+        entering.push_back(std::move(binding));
+    }
+    // Those of the block itself follow at the same place.
+    if (only) bindings.insert(bindings.begin(), std::make_move_iterator(entering.begin()), std::make_move_iterator(entering.end()));
+}
+
+void delay_debug_assignment(ManagedFunction& function, const ManagedBlock& block, std::size_t end,
+                            ValueId old, ValueId sum) {
+    if (function.debug_bindings.empty()) return;
+    std::unordered_map<std::uint32_t, std::size_t> places;
+    for (std::size_t at = 0; at < block.values.size(); ++at) places.emplace(block.values[at].value, at + 1);
+    const auto place = [&](const DebugBinding& binding) {
+        for (const auto id : binding.after)
+            if (const auto at = places.find(id.value); at != places.end()) return at->second;
+        return std::size_t{};
+    };
+    const auto from = places.at(old.value);
+    // The last assignment to each variable on either side of `old`.
+    struct Last { std::size_t place{}; std::optional<DebugBinding> binding; };
+    std::map<std::uint32_t, std::array<Last, 2>> variables;
+    for (auto& binding : function.debug_bindings) {
+        const bool replaced = binding.value == old;
+        if (replaced) binding.value = sum;
+        if (binding.block != block.id) continue;
+        const auto at = place(binding);
+        if (from == end && at == end) {
+            binding.after = {sum};
+            continue;
+        }
+        auto& last = variables[binding.variable.value][at >= from];
+        if (at >= last.place) last = {at, binding};
+        if (replaced) binding.value.reset();
+    }
+    if (from == end) return;
+    for (auto& [variable, last] : variables) {
+        auto& [before, after] = last;
+        if (!after.binding) continue;
+        function.debug_bindings.push_back({DebugVariableId{variable}, {}, block.id, {block.values[end - 1]},
+                                           {block.values[end]}});
+        if (before.binding) {
+            function.debug_bindings.back().value = before.binding->value;
+            function.debug_bindings.back().constant = before.binding->constant;
+        }
+        after.binding->after = {sum};
+        after.binding->before.clear();
+        function.debug_bindings.push_back(std::move(*after.binding));
     }
 }
 
@@ -465,11 +594,20 @@ void forward_debug_bindings(ManagedFunction& function, BlockId from, BlockId to,
 }
 
 void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, BlockId next) {
-    for (auto& binding : function.debug_bindings) {
-        if (binding.block != next) continue;
+    // Several assignments can be at the end of the head. These come last.
+    auto& bindings = function.debug_bindings;
+    const auto moved = std::stable_partition(bindings.begin(), bindings.end(),
+        [&](const DebugBinding& binding) { return binding.block != next; });
+    if (moved == bindings.end()) return;
+    std::unordered_set<std::uint32_t> anchors;
+    for (const auto id : function.blocks[next.value].values)
+        if (function.values[id.value].kind != ValueKind::Phi) anchors.insert(id.value);
+    for (auto& binding : std::span(moved, bindings.end())) {
         binding.block = head.id;
-        if (binding.after.empty() && !head.values.empty())
-            binding.after.push_back(head.values.back());
+        // A phi in front of the assignment goes, and so does its place.
+        if (std::ranges::any_of(binding.after, [&](ValueId id) { return anchors.contains(id.value); })) continue;
+        binding.after.clear();
+        if (!head.values.empty()) binding.after.push_back(head.values.back());
     }
 }
 

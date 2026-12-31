@@ -581,7 +581,7 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
                     anchor.opcode = Op::DebugAnchor;
                     anchor.location = i.location;
                     anchor.inline_site = i.inline_site;
-                    anchor.debug_state = i.debug_state;
+                    anchor.take_debug_place(i);
                     anchor.defs = i.defs;
                     anchor.clobbers = i.clobbers;
                     i.debug_continuation = true;

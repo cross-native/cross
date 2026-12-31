@@ -195,15 +195,15 @@ string(REGEX MATCH "\naligned:\n.*\n[.]end aligned\n" aligned "${assembly}")
 expect("over-aligned local" "${aligned}" "\n\tli\t[$][a-z0-9]+,-64\n\tand\t")
 reject("over-aligned local" "${aligned}" "[.]cfi_def_cfa_register" "[$]fp")
 
-# A shrink-wrapped frame's local is described from the CFA, and so is an
-# over-aligned local, at its home's address rounded up.
+# A shrink-wrapped frame's local is described from the CFA while there is a
+# frame, and so is an over-aligned local, at its home's address rounded up.
 set(object "${OUTPUT}/frames.o")
 run("cc frames" "${CC}" -c -g -O2 -target mips-unknown-elf -mabi=o32 "${FRAMES}" -o "${object}")
 verify("${object}")
 run("frame homes" "${LLVM_DWARFDUMP}" --debug-info "${object}")
 string(REGEX MATCH "DW_AT_name\t[(]\"shrunk\"[)].*" shrunk "${stdout}")
 expect("shrink-wrapped home" "${shrunk}"
-    "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+[)]")
+    "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]0x[0-9a-f]+: *\n[^\n]*: DW_OP_fbreg -[0-9]+[)]")
 string(REGEX MATCH "DW_AT_name\t[(]\"aligned\"[)].*" aligned "${stdout}")
 expect("rounded home" "${aligned}"
     "DW_TAG_variable\n[^\n]*DW_AT_name\t[(]\"cell\"[)]\n[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*DW_AT_location\t[(]DW_OP_fbreg -[0-9]+, DW_OP_consts -64, DW_OP_and[)]")

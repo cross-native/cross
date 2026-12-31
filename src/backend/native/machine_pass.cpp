@@ -3,6 +3,7 @@
 
 #include "backend/native/machine_pass.hpp"
 
+#include "backend/native/variable_locations.hpp"
 #include "common/control_flow.hpp"
 
 #include <algorithm>
@@ -135,8 +136,12 @@ bool MachineFunctionPassManager::run(
     if (observe) observer.begin(infos_, function);
     if (verify && !check("selection")) return false;
     const auto run_passes = [&]<bool Check>() {
-        bool any_changed = false;
+        bool any_changed = false, moving = false;
         for (std::size_t index = 0; index < passes_.size(); ++index) {
+            if (!moving && infos_[index].stage == MachineStage::Scheduling) {
+                hold_states(function);
+                moving = true;
+            }
             const bool changed = passes_[index](function);
             any_changed = any_changed || changed;
             if (observe) {

@@ -585,6 +585,19 @@ void remap_debug_values(ManagedFunction& function,
 void replace_debug_value(ManagedFunction& function, ValueId from, ValueId to);
 // Move the bindings of a single-predecessor successor along with its code.
 void append_debug_bindings(ManagedFunction& function, const ManagedBlock& head, BlockId next);
+
+// A store to `slot` leaves its place in `block`. A variable that the slot
+// holds has the stored value from there on, where the store wrote all of it.
+void keep_departing_assignment(ManagedFunction& function, BlockId block, ValueId store, SlotId slot, bool whole);
+// The test in INNER joins the one that OWNER ends with and runs in any case.
+// What INNER assigned is known only behind both tests, in TARGET.
+void join_debug_tests(ManagedFunction& function, BlockId owner, BlockId inner, BlockId target);
+// `sum`, the last value of `block`, replaces `old`: what computes it stands
+// from place `end` on and keeps the source position of `old`. Its variable
+// has no value in between, and the assignments that `old` came before are
+// not made where the sum runs.
+void delay_debug_assignment(ManagedFunction& function, const ManagedBlock& block, std::size_t end,
+                            ValueId old, ValueId sum);
 // A bypassed block may still have source assignments. Their values hold in TO
 // if every path into it ran FROM; PARTIAL says that one before TO's own
 // predecessors did not.

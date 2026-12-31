@@ -23,7 +23,8 @@ public:
     // `result_address` addresses the caller's storage for the result. The
     // variable built there is bound to its address, where the backend keeps
     // no frame home for it.
-    DebugBindingSelection(const mir::ManagedFunction& source, machine::Function& target,
+    DebugBindingSelection(const hir::Module& module, const TargetInfo& info, const CompilerOptions& options,
+                          const mir::ManagedFunction& source, machine::Function& target,
                           std::optional<machine::Register> result_address = {});
 
     [[nodiscard]] bool active() const { return active_; }
@@ -61,7 +62,17 @@ private:
     };
     static void apply(const std::vector<Assignment>& bindings, State& state);
     void advance(mir::ValueId id, State& state) const;
-    std::unordered_map<std::uint32_t, std::uint32_t> shared_locals_;
+    void follow_memory(const hir::Module& module, const TargetInfo& info, const CompilerOptions& options);
+    // What a MIR value does to a variable whose place in memory does not
+    // always hold it.
+    struct MemoryEvent {
+        enum class Kind : std::uint8_t { Begins, Ends, Written, Touched };
+        std::uint32_t variable;
+        Kind kind;
+    };
+    std::unordered_map<std::uint32_t, std::vector<MemoryEvent>> memory_;
+    // Variables that are in memory from the function's entry on.
+    std::vector<std::uint32_t> arriving_;
 
     const mir::ManagedFunction& source_;
     machine::Function& target_;
@@ -77,6 +88,7 @@ private:
     // The states instructions carry, and the block of each.
     std::vector<State> states_;
     std::vector<mir::BlockId> origins_;
+    std::uint32_t order_{};
 };
 
 // The incoming ABI piece of a scalar parameter that occupies one register.
@@ -130,6 +142,11 @@ public:
     // its code has begun to write its registers.
     [[nodiscard]] const State& before(machine::BlockId block, std::size_t index) const;
     [[nodiscard]] const State& writing(machine::BlockId block, std::size_t index) const;
+    // Whether the instruction is no place to stop at its statement: memory
+    // there is not as the statements before it leave it, because the
+    // instruction and a store moved past each other, and others of the
+    // statement stayed.
+    [[nodiscard]] bool displaced(machine::BlockId block, std::size_t index) const;
     // The locations while a call at `index` runs, after it has stored the
     // values it splits to their homes.
     [[nodiscard]] State during_call(machine::BlockId block, std::size_t index) const;
@@ -140,11 +157,14 @@ public:
     [[nodiscard]] const std::vector<machine::DebugValue>* bindings(machine::BlockId block,
                                                                    std::size_t index) const;
     // The locations before instruction `index` of block `block` that a
-    // frame teardown keeping only the registers `kept` names leaves.
+    // frame teardown keeping only the registers `kept` names leaves. The
+    // variables' own cells stay readable from the CFA.
     [[nodiscard]] State leaving(machine::BlockId block, std::size_t index,
                                 const std::function<bool(unsigned)>& kept) const;
-    // The locations every return leaves the same before a teardown shared
-    // by the returns.
+    // The locations where the prologue of a frame that `block` sets up runs.
+    [[nodiscard]] State entering(machine::BlockId block) const;
+    // The locations every return with a frame leaves the same before a
+    // teardown shared by them.
     [[nodiscard]] State at_exit(const std::function<bool(unsigned)>& kept) const;
     // Rewrites the function's debug states into what holds the variables
     // before each instruction, the values in their registers and constants,
@@ -165,6 +185,7 @@ private:
     // The index in debug_states of what each instruction holds, plus one.
     std::vector<std::vector<std::uint32_t>> held_;
     std::vector<std::unordered_map<std::size_t, State>> calls_;
+    std::vector<std::vector<bool>> displaced_;
     State empty_;
 };
 
@@ -173,10 +194,19 @@ private:
 [[nodiscard]] std::vector<std::uint32_t> held_states(const machine::Function& function,
                                                      const machine::Block& block);
 
+// Gives each instruction that a pass added the state it holds and its place
+// in the original order, to keep where a later pass moves it.
+void hold_states(machine::Function& function);
+
 // After passes move or add instructions of a function with resolved debug
 // states: a variable leaves a register that an instruction of its block
 // writes after its location there began.
 void settle_resolved_locations(machine::Function& function);
+
+// STORE moved to or from the other side of the instructions in PASSED. The
+// locals that it writes are not in memory there.
+void move_store_locations(machine::Function& function, std::span<machine::Instruction> passed,
+                          const machine::Instruction& store);
 
 // Once locations are resolved, a word that a scheduler moves within RUN can
 // describe a register where another value is in it. Removes the locations in

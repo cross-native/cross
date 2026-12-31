@@ -824,7 +824,7 @@ void fold_bank_move(const machine::Function& f, Encoding encoding, Instruction& 
     if (!load) {
         const auto slot = *at;
         access.operands = {register_operand(data), slot};
-        access.debug_state = first.debug_state;
+        access.take_debug_place(first);
     }
     move = {};
 }

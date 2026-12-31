@@ -90,7 +90,9 @@ machine::Instruction& WordSelector::word(machine::TargetOpcodeId opcode, std::in
     instruction.opcode = opcode;
     instruction.location = near_->location;
     instruction.inline_site = near_->inline_site;
+    // Until the last word has run, the instruction has no effect to show.
     instruction.debug_continuation = true;
+    instruction.take_debug_place(*near_);
     instruction.defs = defs;
     instruction.uses = uses;
     instruction.operands = operands;
@@ -101,7 +103,6 @@ void WordSelector::debug_anchor(machine::TargetOpcodeId opcode) {
     if (!debug_) return;
     auto& anchor = word(opcode, {}, {}, {});
     anchor.debug_continuation = false;
-    anchor.debug_state = near_->debug_state;
     // A sibling transfer has no returning call clobbers.
     if (opcode == facts_.debug_exit && near_->tail_transfer) return;
     anchor.defs = near_->defs;

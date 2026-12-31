@@ -17849,6 +17849,12 @@ if(BUILD_TESTING)
         X86_64_LABELS endian.little opt.Os
         SKIP_RETURN_CODE 77
         ARGS $<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_debug_memory_values "${CMAKE_SOURCE_DIR}/test/backend/native/debug_memory_values.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.compile backend.native feature.debug feature.abi opt.O0 opt.O1 opt.O2 opt.Os
+        MIPS_LABELS endian.big
+        SKIP_RETURN_CODE 77
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_debug_info_locations "${CMAKE_SOURCE_DIR}/test/backend/native/debug_info_locations.cmake"
         ARCHS mips x86_64 aarch64
         LABELS check.compile backend.native feature.debug endian.little opt.Og opt.O2

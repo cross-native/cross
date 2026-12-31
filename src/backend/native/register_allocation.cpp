@@ -3294,7 +3294,7 @@ std::optional<Instruction> CallSplitRecipes::restore(
     restore.defs = {destination};
     restore.location = call.location;
     restore.inline_site = call.inline_site;
-    restore.debug_state = call.debug_state;
+    restore.take_debug_place(call);
     return restore;
 }
 
@@ -3789,7 +3789,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                 if (selected(to) && (!virtual_reg(source) || (!selected(source) && to.mode == source.mode &&
                         function_.virtual_register_classes[to.id] == function_.virtual_register_classes[source.id]))) {
                     code.push_back(access(false, whole(instruction.uses[0], instruction.defs[0]), instruction.defs[0], instruction));
-                    code.back().debug_state = instruction.debug_state;
+                    code.back().take_debug_place(instruction);
                     continue;
                 }
                 if (selected(instruction.uses[0]) && !virtual_reg(instruction.defs[0])) {
@@ -3798,7 +3798,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                     const auto recipe = recipes_.find(use.id);
                     if (recipe == recipes_.end()) {
                         code.push_back(access(true, whole(dest, use), use, instruction));
-                        code.back().debug_state = instruction.debug_state;
+                        code.back().take_debug_place(instruction);
                         continue;
                     }
                     // A reserved argument register is writable here, but a
@@ -3815,7 +3815,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                             replace(form, use, dest, true);
                             form.location = instruction.location;
                             form.inline_site = instruction.inline_site;
-                            form.debug_state = instruction.debug_state;
+                            form.take_debug_place(instruction);
                             code.push_back(std::move(form));
                             continue;
                         }
@@ -3838,7 +3838,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                         steps[i].inline_site = instruction.inline_site;
                         // The recipe can predate assignments between
                         // the original definition and this use.
-                        steps[i].debug_state = instruction.debug_state;
+                        steps[i].take_debug_place(instruction);
                         code.push_back(std::move(steps[i]));
                     }
                 } else code.push_back(access(true, reload, use, instruction));
@@ -4267,7 +4267,7 @@ void Allocator::hoist_reloads(const AllocationProblem& original) {
             // The reload now precedes even the first loop test.
             load.location = {};
             load.inline_site = code.back().inline_site;
-            load.debug_state = code.back().debug_state;
+            load.take_debug_place(code.back());
             code.insert(code.end() - 1, std::move(load));
         }
     };
@@ -5705,6 +5705,8 @@ bool materialize_phi_copies(machine::Function& function, const RegisterFile& fil
                 if (swaps.empty()) join_part_copies(file, code);
             }
             if (!verify_parallel_copies(function, parallel, code, swaps, diagnostics, temporaries, storage)) return false;
+            // The code of the next block can follow without a branch later.
+            for (auto& copy : code) copy.take_debug_place(near);
             std::erase_if(from.instructions, [](const auto& instruction) { return instruction.kind == InstructionKind::Scratch; });
             from.instructions.insert(from.instructions.end() - 1, std::make_move_iterator(code.begin()), std::make_move_iterator(code.end()));
         }

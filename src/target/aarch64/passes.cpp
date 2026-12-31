@@ -646,6 +646,13 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
     } while (changed);
 
     bool removed = false;
+    // The values whose unread bits change, at first those defined here. A
+    // variable would read wrong in them.
+    std::vector<bool> affected(demand.size());
+    const auto affects = [&](Register r) {
+        if (affected[r.id] || demand[r.id] >= r.mode.bits) return false;
+        return static_cast<bool>(affected[r.id] = true);
+    };
     for (auto& block : function.blocks) for (auto& i : block.instructions) {
         if (i.defs.size() != 1 || !virtual_register(i.defs[0])) continue;
         const auto bits = demand[i.defs[0].id];
@@ -658,6 +665,7 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
                 std::get<machine::ImmediateOperand>(i.operands[1]).value *= lane_bits / needed;
                 lane_bits = needed;
                 narrowed_extract = true;
+                (void)affects(i.defs[0]);
             }
         }
         // When the minuend is zero modulo every observed bit, SUB is NEG.
@@ -668,6 +676,7 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
             i.operands.erase(i.operands.begin());
             i.uses.erase(i.uses.begin());
             removed = true;
+            (void)affects(i.defs[0]);
         }
         // Like a zero extension, a mask leaves a low field unchanged.
         // All consumers, including other arms and PHIs, must ignore
@@ -681,6 +690,16 @@ bool discard_unused_extensions(machine::Function& function, bool& narrowed_extra
         i.opcode = {};
         i.operands.clear();
         removed = true;
+        (void)affects(i.defs[0]);
+    }
+    if ((removed || narrowed_extract) && !function.debug_states.empty()) {
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const auto& block : function.blocks) for (const auto& i : block.instructions)
+                if (std::ranges::any_of(i.uses, [&](auto r) { return virtual_register(r) && affected[r.id]; }))
+                    for (const auto r : i.defs) grew |= virtual_register(r) && affects(r);
+        }
+        native::discard_debug_values(function, affected);
     }
     return removed;
 }
@@ -2074,7 +2093,7 @@ Instruction paired(const PairCandidate& low, const PairCandidate& high, const In
     result.kind = machine::InstructionKind::Target;
     result.location = located.location;
     result.inline_site = located.inline_site;
-    result.debug_state = located.debug_state;
+    result.take_debug_place(located);
     if (low.load) {
         result.opcode = machine_opcode(low.bytes == 4   ? (low.sign ? Opcode::LoadPairS32 : Opcode::LoadPair32)
                                        : low.bytes == 8 ? Opcode::LoadPair64
@@ -2452,6 +2471,9 @@ bool pair_accesses(machine::Function& function) {
         // Use the source position and bindings at the chosen endpoint.
         // The next instruction can already see another assignment.
         const bool hoist = up && (first.load || !down);
+        if (!first.load)
+            native::move_store_locations(function, std::span(code).subspan(index + 1, at - index - hoist),
+                                         code[hoist ? at : index]);
         const auto& place = code[hoist ? index : at];
         auto merged = ascending ? paired(first, second, code[index], place)
                                 : paired(second, first, code[at], place);
@@ -2832,7 +2854,7 @@ bool shorten_call_arguments(machine::Function& function) {
                 !std::ranges::all_of(op->uses, available) ||
                 !std::ranges::any_of(op->uses, frees_argument)) continue;
             auto moved = std::move(*op);
-            moved.debug_state = setup->debug_state;
+            moved.take_debug_place(*setup);
             if (tail.id == entry.id) {
                 *op = std::move(moved);
                 std::rotate(setup, op, std::next(op));

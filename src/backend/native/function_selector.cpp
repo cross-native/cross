@@ -95,7 +95,7 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
         });
         if (fold_homes_) fold_record_homes();
     }
-    DebugBindingSelection debug(source, function, result_addresses_.empty()
+    DebugBindingSelection debug(hir_, target_, options_, source, function, result_addresses_.empty()
         ? std::optional<Register>{} : result_addresses_.front().first);
     debug_selection_ = debug.active() ? &debug : nullptr;
     for (const auto& block : source.blocks) lower_block(block);

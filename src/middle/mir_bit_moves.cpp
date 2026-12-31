@@ -30,8 +30,7 @@ class Emitter {
 public:
     Emitter(ManagedFunction& function, const hir::Module& module, std::vector<ValueId>& to, ValueId root)
         : function_(function), module_(module), to_(to), location_(function.values[root.value].location),
-          inline_site_(function.values[root.value].inline_site),
-          moved_(function.values[root.value].moved_expression) {}
+          inline_site_(function.values[root.value].inline_site) {}
 
     hir::TypeId unsigned_type(unsigned bits) const {
         return *module_.builtin(bits == 8 ? BuiltinType::U8 : bits == 16 ? BuiltinType::U16
@@ -82,7 +81,6 @@ private:
         value.id = ValueId{static_cast<std::uint32_t>(function_.values.size())};
         value.location = location_;
         value.inline_site = inline_site_;
-        value.moved_expression = moved_;
         function_.values.push_back(std::move(value));
         to_.push_back(function_.values.back().id);
         return to_.back();
@@ -93,7 +91,6 @@ private:
     std::vector<ValueId>& to_;
     SourceLocation location_;
     std::optional<InlineSiteId> inline_site_;
-    bool moved_;
 };
 
 // Replaces the values that MATCH plans for, the later ones of a block first,

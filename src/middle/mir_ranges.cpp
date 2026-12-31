@@ -3305,6 +3305,7 @@ private:
                 ManagedValue literal;
                 literal.kind = ValueKind::ConstantInteger;
                 literal.location = phi.location;
+                literal.location.moved = true;
                 literal.type = type;
                 literal.integer = i;
                 constants[i] = append_value(std::move(literal));
@@ -3658,28 +3659,20 @@ private:
         for (const auto block : path.blocks) path_blocks.insert(block.value);
         for (const auto block : clones) path_blocks.insert(block.value);
         const auto reachable = reachable_blocks();
-        // A binding beyond the path can no longer name a definition that
-        // reaches it on only one arm. Debug uses must never create phis.
-        if (!function_.debug_bindings.empty()) {
-            const DominatorTree dom(function_);
-            std::unordered_map<std::uint32_t, BlockId> definitions;
-            for (const auto block : path.blocks)
-                for (const auto id : function_.blocks[block.value].values)
-                    definitions.emplace(id.value, block);
-            for (auto& binding : function_.debug_bindings) {
-                if (!binding.value) continue;
-                const auto definition = definitions.find(binding.value->value);
-                if (definition != definitions.end() && !dom.dominates(definition->second, binding.block))
-                    binding.value.reset();
-            }
-        }
+        std::unordered_set<std::uint32_t> bound;
+        for (const auto& binding : function_.debug_bindings)
+            if (binding.value) bound.insert(binding.value->value);
         for (std::size_t index = 0; index < path.blocks.size(); ++index) {
             const auto original = path.blocks[index];
             for (const auto id : function_.blocks[original.value].values) {
                 const auto copy = copies.find(id.value);
-                if (copy == copies.end()) continue;
-                repair(id, original, copy->second, clones[index], path_blocks,
-                       reachable, mode != Copy::Path);
+                std::unordered_map<std::uint32_t, ValueId> starts;
+                if (copy != copies.end())
+                    repair(id, original, copy->second, clones[index], path_blocks,
+                           reachable, mode != Copy::Path, starts);
+                if (bound.contains(id.value))
+                    rebind(id, original, copy == copies.end() ? std::nullopt : std::optional{copy->second},
+                           clones[index], reachable, starts);
             }
         }
         if (mode == Copy::Path) {
@@ -3717,7 +3710,8 @@ private:
     // SSAUpdater).
     void repair(ValueId original, BlockId block, ValueId copy, BlockId clone,
                 const std::unordered_set<std::uint32_t>& path_blocks,
-                const std::vector<bool>& reachable, bool loop_copy) {
+                const std::vector<bool>& reachable, bool loop_copy,
+                std::unordered_map<std::uint32_t, ValueId>& at_start) {
         struct Use {
             BlockId block;
             std::optional<ValueId> user;
@@ -3755,7 +3749,6 @@ private:
             }
         }
         if (outside.empty()) return;
-        std::unordered_map<std::uint32_t, ValueId> at_start;
         const auto type = function_.values[original.value].type;
         const auto location = function_.values[original.value].location;
         std::function<ValueId(BlockId)> start;
@@ -3822,6 +3815,40 @@ private:
             case UseKind::PhiIncoming: break;
             }
         }
+    }
+
+    // Bindings of ORIGINAL elsewhere name what reaches them on every path:
+    // ORIGINAL, its COPY, or a phi that a use needed (`starts`), and nothing
+    // where those differ. Debug uses never create phis.
+    void rebind(ValueId original, BlockId block, std::optional<ValueId> copy, BlockId clone,
+                const std::vector<bool>& reachable,
+                const std::unordered_map<std::uint32_t, ValueId>& starts) {
+        using Version = std::optional<ValueId>;
+        std::vector<std::optional<Version>> versions(function_.blocks.size());
+        versions[block.value] = original;
+        versions[clone.value] = copy;
+        std::vector<BlockId> pending{block, clone};
+        while (!pending.empty()) {
+            const auto from = pending.back();
+            pending.pop_back();
+            for (const auto at : function_.blocks[from.value].terminator.successors) {
+                if (at == block || at == clone) continue;
+                std::optional<Version> version;
+                if (const auto found = starts.find(at.value); found != starts.end()) version = found->second;
+                else for (const auto predecessor : function_.blocks[at.value].predecessors) {
+                    const auto& incoming = versions[predecessor.value];
+                    if (!reachable[predecessor.value] || !incoming) continue;
+                    if (!version) version = incoming;
+                    else if (*version != *incoming) version = Version{};
+                }
+                if (version == versions[at.value]) continue;
+                versions[at.value] = version;
+                pending.push_back(at);
+            }
+        }
+        for (auto& binding : function_.debug_bindings)
+            if (binding.value == original && binding.block != clone && versions[binding.block.value])
+                binding.value = *versions[binding.block.value];
     }
 
     ManagedFunction& function_;

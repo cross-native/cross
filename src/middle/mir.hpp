@@ -472,9 +472,6 @@ struct ManagedValue {
     bool parameter_unused{};
     // The record's fields were captured, so it has no whole-record home.
     bool parameter_fields{};
-    // A hoisted or sunk computation no longer marks execution of its
-    // original statement. Keep the position for diagnostics.
-    bool moved_expression{};
 
     // Machine instructions omit inputs fixed to a zero register by the
     // selected form. Each bit names the position in the form.
@@ -579,8 +576,6 @@ struct ManagedTerminator {
     // The arguments of a naked musttail are already in place. Its direct
     // transfer still has to satisfy the calling convention's stack rules.
     bool naked_must_tail{};
-    // An implicit transfer out of an if arm does not repeat the test.
-    bool implicit_join{};
 };
 
 struct ManagedBlock {
@@ -718,6 +713,16 @@ std::optional<DebugArgument> inline_debug_argument(const ManagedFunction& caller
     const ManagedValue& call, const DebugVariable& variable);
 std::uint64_t estimated_body_bytes(const ManagedFunction& function, const hir::Module& module,
                                    const Subtarget& subtarget, const CompilerOptions& options);
+// The slots that a function still accesses, which hold their variables.
+[[nodiscard]] std::vector<bool> accessed_slots(const ManagedFunction& function);
+// Whether scalar locals leave their slots for values.
+[[nodiscard]] inline bool promotes_slots(const CompilerOptions& options) {
+    return options.tree_copy_prop || options.tree_sra;
+}
+// The scalar variables in such slots of an optimized function. A store can
+// go or wait: a binding says what one holds until its next store.
+[[nodiscard]] std::vector<bool> traced_variables(const ManagedFunction& function, const hir::Module& module,
+                                                 const CompilerOptions& options);
 // Moves each debug binding after the nearest value before it that its block
 // still holds; a pass that changes a function's values calls it after.
 void refresh_debug_bindings(ManagedFunction& function);

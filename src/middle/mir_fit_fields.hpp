@@ -37,8 +37,7 @@ void mir_fields(Archive& archive, T&& node) {
         failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
         array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
         parameter_address, parameter_stack_address, parameter_memory, parameter_unused,
-        parameter_fields, moved_expression] = node;
-    (void)moved_expression; // The fit cache only handles builds without debug information.
+        parameter_fields] = node;
     archive(id, type, kind, unary, binary, cast, intrinsic, atomic, memory_order,
         failure_order, is_volatile_access, must_tail, bound, undefines_memory, keep_in_loop,
         array_bounds_trap, partial_update_read, copy_out_read, aggregate_initializer_store,
@@ -72,8 +71,7 @@ void mir_fields(Archive& archive, T&& node) {
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedTerminator>
 void mir_fields(Archive& archive, T&& node) {
     auto&& [kind, location, value, successors, effect, inline_site, in_memory,
-        memory_alignment, naked_must_tail, implicit_join] = node;
-    (void)implicit_join; // Debug positions are not cached.
+        memory_alignment, naked_must_tail] = node;
     archive(kind, location, value, successors, effect, inline_site, in_memory,
         memory_alignment, naked_must_tail);
 }

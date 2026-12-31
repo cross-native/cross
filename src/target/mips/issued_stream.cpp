@@ -1273,8 +1273,9 @@ void FunctionPlanner::defer_locations(const machine::Function& function, native:
             owner->instructions[index].kind != machine::InstructionKind::Call) {
             std::erase_if(state, [&](const auto& entry) { return !same_binding(entry.first); });
         }
+        // Its own state says where a local in memory is current.
         for (const auto& entry : plan_.locations->before({deferred.source_block}, deferred.source)) {
-            if (!same_binding(entry.first) || stale(entry.second) ||
+            if (entry.second.kind == Kind::LocalSlot || !same_binding(entry.first) || stale(entry.second) ||
                 overwritten(between, entry.second) ||
                 std::any_of(state.begin(), state.end(),
                             [&](const auto& held) { return held.first == entry.first; }))
@@ -2137,7 +2138,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         }
     }
     if (debug_) {
-        debug_->begin_function(function.source, function.debug_fragments);
+        debug_->begin_function(function);
         debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
             const auto* abi = managed_abi_model(hir_, callee, subtarget_, options_);
             auto interface = abi ? classify_managed_interface(hir_, callee, subtarget_, *abi) : std::nullopt;
@@ -2146,7 +2147,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
         }, [](const std::string& name) -> std::optional<unsigned> {
             if (const auto reg = physical_register_id(name); reg && reg->value < 64) return reg->value;
             return {};
-        });
+        }, true);
     }
     plan_.pending_location = function.location;
     plan_.pending_site.reset();
@@ -2315,6 +2316,17 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
             emit_frame_entry(function, *found);
             emit_gp_frame_entry(function);
         }
+        // The slot of a branch to this block can run its first words. A stop
+        // at the statement that they begin still comes before it.
+        const auto body = static_cast<std::size_t>(
+            std::ranges::find_if_not(found->instructions, phi_instruction) - found->instructions.begin());
+        const auto done = [&](std::size_t index) {
+            const auto moved = planned.moved.find(index);
+            return moved != planned.moved.end() ? !moved->second
+                                                : resume && resume->elide_original && resume->instruction == index;
+        };
+        auto ahead = body;
+        while (done(ahead)) ++ahead;
         for (std::size_t index = 0;
              index < found->instructions.size(); ++index) {
             const auto& value = found->instructions[index];
@@ -2341,8 +2353,27 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
             plan_.pending_site = value.inline_site;
             plan_.emitting_index = index;
             if (plan_.locations) {
+                if (plan_.locations->displaced(found->id, index)) plan_.pending_location.moved = true;
                 auto state = plan_.locations->before(found->id, index);
                 auto writing = plan_.locations->writing(found->id, index);
+                if (ahead != body && index == ahead) {
+                    const auto write = [&](std::size_t at) {
+                        const auto places = plan_.locations->written(found->instructions[at]);
+                        std::erase_if(writing, [&](const auto& entry) {
+                            return std::ranges::find(places, entry.second) != places.end();
+                        });
+                    };
+                    auto first = index;
+                    for (; first > body; --first) {
+                        const auto& word = found->instructions[first - 1];
+                        if (word.location.file != value.location.file || word.location.line != value.location.line ||
+                            word.inline_site != value.inline_site) break;
+                    }
+                    writing = plan_.locations->before(found->id, first);
+                    for (auto at = first; at < ahead; ++at) write(at);
+                    state = writing;
+                    write(index);
+                }
                 // A group of selects is emitted together.
                 if (options_.compare_select_fusion && value.kind == machine::InstructionKind::Target &&
                     decode_opcode(value.opcode) == Opcode::Select) {

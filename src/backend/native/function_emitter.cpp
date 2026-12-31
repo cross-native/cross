@@ -244,7 +244,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
         }
     }
     if (debug_) {
-        debug_->begin_function(function.source, function.debug_fragments);
+        debug_->begin_function(function);
         debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
             const auto* abi = abi_model(callee.abi, subtarget_.target());
             auto layout = abi ? classify_function(hir_, callee, subtarget_, *abi) : std::nullopt;
@@ -399,7 +399,11 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
                     debug_->variable_locations(out_, call ? locations_->during_call(id, at) : locations_->before(id, at),
                                                &locations_->writing(id, at));
                 }
-                if (debug_) debug_->row(out_, instruction.location, instruction.inline_site);
+                if (debug_) {
+                    auto location = instruction.location;
+                    if (locations_ && locations_->displaced(id, at)) location.moved = true;
+                    debug_->row(out_, location, instruction.inline_site);
+                }
             }
             emitted_ = &instruction;
             if (instruction.opcode == facts_.label ||

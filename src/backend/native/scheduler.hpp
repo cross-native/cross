@@ -353,12 +353,9 @@ void words(machine::Function& f, unsigned maximum, Marker marker, Select select,
     std::array<Bundle, Graph::capacity> words;
     std::vector<Word> scratch;
     const bool debug = !f.debug_states.empty();
+    hold_states(f);
     for (auto& block : f.blocks) {
         auto code = Bundle(block.instructions);
-        if (debug) {
-            const auto states = held_states(f, block);
-            for (std::size_t i = 0; i < code.size(); ++i) code[i].debug_state = states[i];
-        }
         unsigned count = 0;
         const auto flush = [&](const Word* end, bool consumer) {
             if (count >= 2) {

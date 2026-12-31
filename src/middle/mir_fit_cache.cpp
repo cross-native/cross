@@ -347,7 +347,9 @@ private:
         const auto ordinal = number();
         if (ordinal > anchors_.size()) valid_ = false;
         else if (ordinal) loc.file = anchors_[ordinal - 1];
-        (*this)(loc.offset, loc.line, loc.column, loc.discriminator, loc.inline_origin);
+        unsigned discriminator{};
+        (*this)(loc.offset, loc.line, loc.column, discriminator, loc.inline_origin);
+        loc.discriminator = discriminator & ~(1U << 31);
     }
     void get(InterfaceRegisters&) {}
 

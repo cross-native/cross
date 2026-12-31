@@ -504,7 +504,7 @@ static void number_lines(Function& function, Set set) {
 
 void assign_discriminators(ManagedFunction& function) {
     number_lines(function, [](SourceLocation& location, std::size_t, unsigned discriminator) {
-        location.discriminator = discriminator;
+        location.discriminator = discriminator & ~(1U << 31);
     });
 }
 

@@ -435,8 +435,8 @@ private:
                 removed_.insert(other.value);
                 // A shared suffix has no single source statement.
                 // Stopping at one arm here would show its later assignments.
-                if (same.moved_expression || op.location.file != same.location.file ||
-                    op.location.line != same.location.line) op.moved_expression = true;
+                if (same.location.moved || op.location.file != same.location.file ||
+                    op.location.line != same.location.line) op.location.moved = true;
                 if (op.inline_site != same.inline_site) op.inline_site.reset();
                 if (op.type_classes != same.type_classes || op.access_record != same.access_record ||
                     op.access_offset != same.access_offset || op.access_begin != same.access_begin ||

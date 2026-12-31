@@ -62,7 +62,7 @@ def stops(level, statement, case, target=arch):
     line, = [n for n, s in enumerate(case.read_text().splitlines(), 1) if statement in s]
     obj = f"{case.stem}-{target}{level}.o"
     rows = subprocess.check_output([dump, "--debug-line", obj], text=True)
-    return [int(pc, 16) for pc in re.findall(rf"(?m)^(0x\w+)\s+{line}\s", rows)]
+    return [int(pc, 16) for pc in re.findall(rf"(?m)^(0x\w+)\s+{line}\s.*\bis_stmt\b", rows)]
 
 
 assignments = source.with_name("debug_info_assignments.x")
@@ -117,6 +117,13 @@ if arch == "arm":
     param = variable(info, "b")
     changed = at(param, min(stops("-Og", "return check(h", boundaries)))
     assert changed and at(param, min(stops("-Og", "h = h * 31", boundaries))) != changed
+
+    # On a 32-bit target only the halves of a 64-bit argument are
+    # assigned. Its cell keeps the value that the caller passed.
+    versions = source.with_name("debug_info_versions.x")
+    _, detail = compile_case(arch, "-O2", versions)
+    after = min(stops("-O2", "observed = h + 2", versions))
+    assert not any("DW_OP_fbreg" in e for e in at(variable(detail, "wide"), after))
 
     # On ARMv4T the BL in an indirect call returns to the branch
     # over the local stub, four bytes before the end of the sequence.
@@ -449,3 +456,55 @@ if arch == "x86_64":
     _, detail = compile_case(arch, "-O2", flags)
     pc = min(stops("-O2", "sum += items", flags))
     assert not any("DW_OP_stack_value" in expr for expr in at(variable(detail, "outer"), pc))
+
+versions = source.with_name("debug_info_versions.x")
+if arch == "x86_64":
+    # What a loop computes in place of a sum runs after the assignments
+    # that follow it. At the last one the new value is not there yet.
+    _, detail = compile_case(arch, "-O3", versions, ["-fno-unroll-loops"])
+    assert not at(variable(detail, "first"), min(stops("-O3", "second = table", versions)))
+    # A selector does not survive the jump through a table.
+    _, detail = compile_case(arch, "-Og", versions)
+    selector = at(variable(detail, "selector"), min(stops("-Og", "return x * scale", versions)))
+    assert not any(e.startswith("DW_OP_reg") for e in selector), selector
+
+    text, detail = compile_case(arch, "-O2", versions)
+
+    def held(name, statement, which=min):
+        return at(variable(detail, name), which(stops("-O2", statement, versions)))
+
+    # The initial value ends where a dead store through a pointer was, and
+    # on the way around a loop whose first test was copied.
+    assert not any("DW_OP_constu" in e for e in held("low", "state += low"))
+    assert not any("DW_OP_constu" in e for e in held("trip", "observed = trip"))
+    # The code in front of a prologue inside the function has places too.
+    pc, _ = instruction(text, "framed_arm", r"subq\s+\$0x8, %rsp")
+    assert pc == min(stops("-O2", "observed = mix(sum", versions))
+    framed = detail.split('("framed_arm")')[1]
+    assert not any(e.startswith("DW_OP_reg") for e in at(variable(framed, "b"), pc)), framed
+    # A stack argument's cell can be used again.
+    assert not any("DW_OP_fbreg" in e for e in held("last", "observed = h + 1"))
+    # GDB looks for the entry value of an inlined function's argument in
+    # the function that contains it.
+    for scope in detail.split("DW_TAG_inlined_subroutine")[1:]:
+        assert "DW_OP_entry_value" not in scope.split("DW_TAG_subprogram")[0], scope
+    # Neither arm is a place to stop where both run.
+    assert not stops("-O2", "return x + (u32)p->set", versions)
+    # Before the store that moved, the variable is where the value was.
+    (value,), (memory,) = held("local", "if (y & 4)"), held("local", "*p ^= 9")
+    assert value.startswith("DW_OP_reg") and "RSP" in memory, (value, memory)
+    # Code hoisted out of an inlined loop keeps its scope, not its stop.
+    product, _ = instruction(text, "hoisted", r"imull\s")
+    assert product not in stops("-O2", "acc ^= table", versions)
+
+if arch == "aarch64":
+    _, detail = compile_case(arch, "-O1", versions)
+    assert not at(variable(detail, "partial"), min(stops("-O1", "partial = partial * 31 + b", versions)))
+
+if arch == "mips":
+    # A pass made the shift. It keeps the state of the place it was made
+    # for when the scheduler moves it.
+    _, detail = compile_case("mips64", "-O2", versions)
+    hash_value = variable(detail, "hash")
+    earlier = at(hash_value, min(stops("-O2", "hash = hash * 31 + v4", versions, "mips64")))
+    assert earlier and at(hash_value, min(stops("-O2", "(wide >> 32)", versions, "mips64"))) != earlier

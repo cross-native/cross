@@ -1931,7 +1931,13 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
               });
 
     std::unordered_set<std::uint32_t> removed;
-    for (const auto& store : sunk) removed.insert(store.value.value);
+    for (const auto& store : sunk) {
+        const auto& address = store.access.address;
+        if (address.base == Address::Base::Slot)
+            keep_departing_assignment(function, store.block, store.value, SlotId{address.id},
+                                      !address.index && !address.offset);
+        removed.insert(store.value.value);
+    }
     for (const auto& [from, to] : exits) {
         ManagedBlock block;
         block.id = BlockId{static_cast<std::uint32_t>(function.blocks.size())};
@@ -1951,7 +1957,7 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
             auto copy = function.values[store.value.value];
             // Like a promoted store flushed at the exit, this write
             // sees the final counter, not a value from the loop body.
-            copy.moved_expression = true;
+            copy.location.moved = true;
             copy.id =
                 ValueId{static_cast<std::uint32_t>(function.values.size())};
             ManagedEffect output;
@@ -2516,7 +2522,7 @@ bool forward_memory_values(ManagedFunction& function,
                 if (address) copy.operands.front() = *address;
                 // The predecessor has not executed the statements
                 // leading up to this load in the join block.
-                copy.moved_expression = true;
+                copy.location.moved = true;
                 auto& predecessor = function.blocks[missing->value];
                 ManagedEffect output;
                 output.id = EffectId{static_cast<std::uint32_t>(function.effects.size())};
@@ -2581,7 +2587,6 @@ bool forward_memory_values(ManagedFunction& function,
         }
         value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
         value.location = view.location;
-        value.moved_expression = function.values[view.load.value].moved_expression;
         auto& values = function.blocks[view.block.value].values;
         values.insert(std::find(values.begin(), values.end(), view.load), value.id);
         function.values.push_back(std::move(value));
@@ -2674,6 +2679,14 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
         }
     }
     if (removed.empty()) return false;
+    if (!function.debug_variables.empty())
+        for (const auto& block : function.blocks) for (const auto id : block.values) {
+            if (!removed.contains(id.value)) continue;
+            const auto address = analysis.access(function.values[id.value])->address;
+            if (address.base == Address::Base::Slot)
+                keep_departing_assignment(function, block.id, id, SlotId{address.id},
+                                          !address.index && !address.offset);
+        }
     remove_effectful_values(function, removed);
     return true;
 }
@@ -3075,7 +3088,7 @@ std::optional<ValueId> form_address_again(ManagedFunction& function, ValueId add
         }
         again.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
         formed.add(step, again.id);
-        again.moved_expression = true;
+        again.location.moved = true;
         values.insert(values.begin() + static_cast<std::ptrdiff_t>(position++), again.id);
         function.values.push_back(std::move(again));
     }
@@ -3327,12 +3340,18 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
                 if (!labeled[at.value] && !empty_latch(at)) best = at;
             }
             move_to_block_start(function, id, from, best);
-            function.values[id.value].moved_expression = true;
+            function.values[id.value].location.moved = true;
             block_of[id.value] = best;
             moved[id.value] = true;
             changed = true;
         }
     }
+    // The place of each binding in its block.
+    std::vector<std::size_t> positions(function.values.size()), places;
+    for (const auto& values : original)
+        for (std::size_t index = 0; index < values.size(); ++index) positions[values[index].value] = index + 1;
+    for (const auto& binding : function.debug_bindings)
+        places.push_back(binding.after.empty() ? 0 : positions[binding.after.front().value]);
     // A binding stays behind the nearest value before it that did not move.
     for (auto& binding : function.debug_bindings) {
         if (binding.after.empty() || !moved[binding.after.front().value]) continue;
@@ -3363,7 +3382,7 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
             bindings[binding.variable.value], [&](std::size_t other) {
                 const auto block = before[other].block;
                 if (before[other].value == binding.value) return true;
-                if (block == binding.block) return other < index;
+                if (block == binding.block) return std::pair{places[other], other} < std::pair{places[index], index};
                 return at == binding.block || dominators.dominates(block, binding.block) ||
                        (block != at && dominators.dominates(at, block));
             });
