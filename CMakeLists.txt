@@ -19575,6 +19575,9 @@ if(BUILD_TESTING)
         LABELS check.codegen middle feature.optimization feature.branch
         ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(bool_views bool-views middle "middle;feature.optimization;feature.branch" O2)
+    foreach(level O0 O2)
+        add_native_matrix_runtime(vector_shifts vector-shifts middle "middle;feature.vector;feature.evaluation" ${level})
+    endforeach()
     add_native_matrix_runtime(idle_branches idle-branches middle "middle;feature.optimization;feature.branch" O2)
     cross_target_tests(cross_idle_branches "${CMAKE_SOURCE_DIR}/test/middle/idle_branches.py"
         ARCHS x86_64 aarch64 arm mips powerpc

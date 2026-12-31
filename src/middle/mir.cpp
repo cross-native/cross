@@ -5157,7 +5157,7 @@ private:
                            : hir_.builtin(BuiltinType::Bool);
             }
             if (expression.text == "<<" || expression.text == ">>") {
-                return promote(*left);
+                return shift_type(*left, *right);
             }
             return common_type(*left, *right);
         }
@@ -5279,6 +5279,15 @@ private:
         if (!integer_type(hir_, type)) return std::nullopt;
         return type_bits(hir_, type) < 32 ? hir_.builtin(BuiltinType::I32)
                                           : std::optional<hir::TypeId>(type);
+    }
+
+    // A shift has the left operand's promoted type. A scalar that a vector
+    // shifts fills the lanes.
+    std::optional<hir::TypeId> shift_type(hir::TypeId left, hir::TypeId right) {
+        const auto type = promote(left);
+        if (!type || vector_type(hir_, left) || !vector_type(hir_, right)) return type;
+        const auto lanes = hir_.type(right).lanes;
+        return hir_.vector_of(*type, lanes, hir_.type(right).scalable);
     }
 
     // A null pointer constant arm takes the other pointer arm's type; source
@@ -6630,7 +6639,7 @@ private:
         if (floating && shift) {
             co_return std::nullopt;
         }
-        const auto common = shift ? promote(*left_type)
+        const auto common = shift ? shift_type(*left_type, *right_type)
                                   : common_type(*left_type, *right_type);
         if (!common) co_return std::nullopt;
         auto left = co_await lower_expression_async(*expression.left, *common);

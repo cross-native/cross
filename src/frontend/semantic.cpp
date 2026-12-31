@@ -13185,7 +13185,7 @@ private:
         const bool shift = operation == "<<" || operation == ">>";
         if ((is_floating(a) || is_floating(b)) &&
             (shift || operation == "%" || operation == "&" || operation == "|" || operation == "^")) return {};
-        if (shift && (!is_vector(left) || !is_integer(a) || !is_integer(b))) return {};
+        if (shift && (!is_integer(a) || !is_integer(b))) return {};
         const auto element = is_floating(a) || is_floating(b)
             ? common_floating_type(a, b)
             : arithmetic_integer_result(shift ? promote_integer(integer_type(a))
