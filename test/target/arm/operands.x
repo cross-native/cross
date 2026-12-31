@@ -52,6 +52,12 @@
     return first + last + (u32)lower;
 }
 
+[[noinline]] global i32 extended_shift(u32 x) { return (i32)(i8)x >> 3; }
+[[noinline]] global i32 kept_shift(u32 x, i32 *low) {
+    *low = (i8)x;
+    return (i8)(*low >> 2);
+}
+
 [[noinline]] global i32 half_load(const i16 *p) { return *p; }
 [[noinline]] global i32 byte_load(const i8 *p) { return *p; }
 global i16 signed_half = -1234;
@@ -90,5 +96,8 @@ global i32 test_main() {
     low_parts(bytes, &part, x, 0x101);
     if (bytes[0] != 0x79 || bytes[1] != 0x56 || part != 0x5577) return 18;
     if (carry(0xffffffffu64) != 0x100000000u64) return 19;
+    i32 low;
+    if (extended_shift(x) != 15 || extended_shift(~x) != -16) return 20;
+    if (kept_shift(x, &low) != 30 || low != 0x78 || kept_shift(~x, &low) != -31 || low != -0x79) return 21;
     return different(x, x) != 2 || different(x, 0) != 17;
 }

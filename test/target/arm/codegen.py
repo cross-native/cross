@@ -128,6 +128,10 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             for name, op in (("wide", "movt"), ("half", "movw"), ("extract", "ubfx"),
                              ("signed_field", "sbfx"), ("insert", "bfi")):
                 assert ("\t" + op + " " in body_of(name)) == (target == "armv7"), (name, target)
+            # A shift of an extended byte is a field, and its own extension.
+            if target == "armv7":
+                assert "\tsbfx " in body_of("extended_shift") and "\tsxtb " not in body_of("extended_shift")
+                assert body_of("kept_shift").count("\tsxtb ") == 1 and "bfx " not in body_of("kept_shift")
             if target in ("armv6k", "armv7"):
                 assert "uxtb " in body_of("byte") and ",ror #8" in body_of("byte")
                 assert "uxtah " in body_of("add_half")

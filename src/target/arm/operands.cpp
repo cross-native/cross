@@ -98,13 +98,43 @@ class Operands {
         }
         return false;
     }
+    struct Field {
+        Register from;
+        unsigned start, width;
+        bool sign;
+    };
+    // The bits that an extension or an extract with no other reader keeps.
+    std::optional<Field> field(Register r) const {
+        const auto* i = source(r);
+        if (!i || uses[r.id] != 1) return {};
+        const bool sign = i->opcode == Op::Sxtb || i->opcode == Op::Sxth || i->opcode == Op::Sbfx;
+        const bool byte = i->opcode == Op::Sxtb || i->opcode == Op::Uxtb, half = i->opcode == Op::Sxth || i->opcode == Op::Uxth;
+        if (!byte && !half && i->opcode != Op::Sbfx && i->opcode != Op::Ubfx) return {};
+        const auto at = [&](unsigned n) {
+            return static_cast<unsigned>(std::get<machine::ImmediateOperand>(i->operands[n]).value);
+        };
+        const unsigned start = i->operands.size() > 1 ? at(1) : 0, width = byte ? 8 : half ? 16 : at(2);
+        return start + width <= 32 ? std::optional(Field{i->uses[0], start, width, sign}) : std::nullopt;
+    }
+    // The width that an extension or an extending load gave a value.
+    std::optional<std::pair<unsigned, bool>> extent(Register r) const {
+        const auto* i = source(r);
+        if (!i) return {};
+        for (const bool sign : {false, true})
+            for (unsigned bytes : {1U, 2U})
+                if (i->opcode == access(true, bytes, sign) ||
+                    i->opcode == (sign ? (bytes == 1 ? Op::Sxtb : Op::Sxth) : bytes == 1 ? Op::Uxtb : Op::Uxth))
+                    return std::pair{8 * bytes, sign};
+        return {};
+    }
     bool extract(Instruction& i) const {
         if (!extend || i.uses.empty()) return false;
         const auto* src = source(i.uses[0]);
         const auto m = mask(i);
         unsigned width, start = 0;
-        const bool sign = i.opcode == Op::Asr || i.opcode == Op::Sxtb || i.opcode == Op::Sxth;
-        if (m || i.opcode == Op::Sxtb || i.opcode == Op::Sxth) {
+        bool sign = i.opcode == Op::Asr || i.opcode == Op::Sxtb || i.opcode == Op::Sxth, shift = false;
+        const bool extension = m || i.opcode == Op::Sxtb || i.opcode == Op::Sxth;
+        if (extension) {
             if (m && (!*m || (*m & (*m + 1)))) return false;
             width = m ? static_cast<unsigned>(std::countr_one(*m)) : i.opcode == Op::Sxtb ? 8 : 16;
             if (src && (src->opcode == Op::Lsr || src->opcode == Op::Asr) && immediate(*src))
@@ -114,23 +144,55 @@ class Operands {
                    immediate(*src) && *immediate(i) >= *immediate(*src) && *immediate(i) < 32) {
             width = 32 - *immediate(i);
             start = *immediate(i) - *immediate(*src);
+        } else if ((i.opcode == Op::Lsr || sign) && immediate(i) && *immediate(i) && *immediate(i) < 32 &&
+                   field(i.uses[0])) {
+            shift = true;
+            start = *immediate(i);
+            width = 32 - start;
         } else return false;
-        const auto x = start || i.opcode == Op::Lsr || i.opcode == Op::Asr ? src->uses[0] : i.uses[0];
-        if ((width == 8 || width == 16) && start % 8 == 0) {
-            const auto op = sign ? (width == 8 ? Op::Sxtb : Op::Sxth) : (width == 8 ? Op::Uxtb : Op::Uxth);
-            const auto load = access(true, width / 8, sign);
-            if (!start && src && (src->opcode == load || src->opcode == op || src->opcode == Op::Boolean)) {
-                i.kind = machine::InstructionKind::Copy;
-                i.opcode = {};
-                i.uses = {x};
-                i.operands.clear();
-                return true;
+        auto x = !shift && (start || i.opcode == Op::Lsr || i.opcode == Op::Asr) ? src->uses[0] : i.uses[0];
+        const auto named = [&] {
+            return sign ? (width == 8 ? Op::Sxtb : Op::Sxth) : (width == 8 ? Op::Uxtb : Op::Uxth);
+        };
+        const auto copy = [&] {
+            i.kind = machine::InstructionKind::Copy;
+            i.opcode = {};
+            i.uses.resize(1);
+            i.operands.clear();
+            return true;
+        };
+        if ((width == 8 || width == 16) && !start && src &&
+            (src->opcode == access(true, width / 8, sign) || src->opcode == named() || src->opcode == Op::Boolean))
+            return copy();
+        // Part of a field, or its upper bits and what extends them.
+        const auto inner = field(x);
+        const bool within = inner && start + width <= inner->width;
+        if (inner && uses[i.uses[0].id] == 1 && start < inner->width && (within || sign || !inner->sign)) {
+            if (!within) {
+                width = inner->width - start;
+                sign = inner->sign;
             }
-            if (i.opcode == op && !start) return false;
+            start += inner->start;
+            x = inner->from;
+        } else if (shift) {
+            return false;
+        } else if (const auto from = extension && start ? extent(x) : std::nullopt;
+                   from && (from->second ? sign && src->opcode == Op::Asr && from->first <= start + width
+                                         : from->first <= start + width - sign)) {
+            // The shift of an extended value is one itself.
+            return copy();
+        }
+        if ((width == 8 || width == 16) && start % 8 == 0) {
+            const auto op = named();
+            if (i.opcode == op && !start && x == i.uses[0]) return false;
             replace(i, op, x);
             if (start) i.operands.push_back(immediate_operand(start));
+        } else if (!start && m && i.uses.size() == 1 && *m >> width == 0) {
+            if (x == i.uses[0]) return false;
+            i.uses[0] = x;
+            i.operands[0] = register_operand(x);
         } else {
-            if (!fields || (!start && m && i.uses.size() == 1)) return false;
+            if (!fields) return false;
             replace(i, sign ? Op::Sbfx : Op::Ubfx, x);
             i.operands.push_back(immediate_operand(start));
             i.operands.push_back(immediate_operand(width));
