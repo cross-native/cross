@@ -18,20 +18,29 @@ using detail::integer_bits;
 using detail::incoming_from;
 using detail::LoopBuilder;
 
-// A top-tested induction with one back edge and an unsigned, exclusive limit.
+// A top-tested induction with one back edge and an exclusive limit.
 struct OutputInduction {
     ValueId index, zero, bound;
     BlockId latch, body, exit;
 };
 
-std::optional<OutputInduction> output_induction(const ManagedFunction& f, const CanonicalLoop& loop) {
+std::optional<OutputInduction> output_induction(const ManagedFunction& f, const hir::Module& module,
+                                                const CanonicalLoop& loop) {
     const auto& header = f.blocks[loop.header.value];
     const auto& t = header.terminator;
     if (header.predecessors.size() != 2 || t.kind != TerminatorKind::ConditionalBranch ||
         !t.value || !loop.blocks.contains(t.successors[0].value) ||
         loop.blocks.contains(t.successors[1].value)) return {};
     const auto& test = f.values[t.value->value];
-    if (test.kind != ValueKind::Binary || test.binary != BinaryOperation::UnsignedLess) return {};
+    if (test.kind != ValueKind::Binary) return {};
+    if (test.binary == BinaryOperation::SignedLess) {
+        // The packed loops compare unsigned. Starting at zero, a positive
+        // constant limit keeps both comparisons on the same side of zero.
+        const auto& bound = f.values[test.operands[1].value];
+        const auto bits = integer_bits(module, bound.type);
+        if (bound.kind != ValueKind::ConstantInteger || !bits || !bound.integer || bound.integer_high ||
+            bound.integer >> (bits - 1)) return {};
+    } else if (test.binary != BinaryOperation::UnsignedLess) return {};
     const auto index = test.operands[0];
     const auto& phi = f.values[index.value];
     if (phi.kind != ValueKind::Phi || phi.incoming.size() != 2) return {};
@@ -57,10 +66,11 @@ struct OutputNest {
     std::unordered_map<std::uint32_t, ValueId> unchanged;
 };
 
-std::optional<OutputNest> output_nest(const ManagedFunction& f, const CanonicalLoop& outer,
+std::optional<OutputNest> output_nest(const ManagedFunction& f, const hir::Module& module,
+                                      const CanonicalLoop& outer,
                                       const CanonicalLoop& inner, const UseLists& uses) {
-    const auto outputs = output_induction(f, outer);
-    const auto terms = output_induction(f, inner);
+    const auto outputs = output_induction(f, module, outer);
+    const auto terms = output_induction(f, module, inner);
     if (!outputs || !terms || !outer.blocks.contains(inner.preheader.value)) return {};
     const auto& count = f.values[terms->bound.value];
     if (count.kind != ValueKind::ConstantInteger || count.integer_high ||
@@ -78,10 +88,10 @@ std::optional<OutputNest> output_nest(const ManagedFunction& f, const CanonicalL
     if (!chain(outputs->body, inner.header) || !chain(terms->body, inner.header) ||
         !chain(terms->exit, outer.header) || seen.size() != outer.blocks.size()) return {};
     for (const auto& label : f.labels) if (seen.contains(label.block.value)) return {};
-    std::optional<ValueId> acc, initial, update, store;
+    std::optional<ValueId> acc, initial, update, store, seed, writeback;
     std::unordered_map<std::uint32_t, ValueId> unchanged;
     // Visit in function order. The only observable operations may be reads
-    // in the term body and one store after all terms.
+    // in the term body and stores of a single result.
     for (const auto& block : f.blocks) {
         if (!seen.contains(block.id.value)) continue;
         for (const auto id : block.values) {
@@ -110,8 +120,12 @@ std::optional<OutputNest> output_nest(const ManagedFunction& f, const CanonicalL
                     v.is_volatile_access || v.bit_field_region) return {};
                 break;
             case ValueKind::PointerStore:
-                if (store || block.id != terms->exit || v.is_volatile_access || v.bit_field_region) return {};
-                store = id;
+                if (v.is_volatile_access || v.bit_field_region) return {};
+                if (block.id == terms->exit && !store) store = id;
+                else if (block.id == inner.preheader && !seed) seed = id;
+                else if (inner.blocks.contains(block.id.value) && block.id != inner.header && !writeback)
+                    writeback = id;
+                else return {};
                 break;
             case ValueKind::ConstantInteger: case ValueKind::ConstantFloating:
             case ValueKind::GlobalAddress: case ValueKind::SlotAddress:
@@ -122,7 +136,20 @@ std::optional<OutputNest> output_nest(const ManagedFunction& f, const CanonicalL
             }
         }
     }
-    if (!acc || !store) return {};
+    if (!acc) return {};
+    if (seed || writeback) {
+        // Forwarding can leave a store of the initial sum and a store
+        // after each term. The address dominates the inner loop and the
+        // term count is positive. The normal disjointness checks below
+        // protect every read, so only the final sum is observable.
+        if (store || !seed || !writeback) return {};
+        const auto& first = f.values[seed->value];
+        const auto& last = f.values[writeback->value];
+        if (first.operands[0] != last.operands[0] || first.operands[1] != *initial ||
+            last.operands[1] != *update) return {};
+        store = writeback;
+    }
+    if (!store) return {};
     const auto& next = f.values[update->value];
     if (next.kind != ValueKind::Binary || (next.binary != BinaryOperation::Add &&
         next.binary != BinaryOperation::Subtract) || std::ranges::find(next.operands, *acc) == next.operands.end())
@@ -194,7 +221,9 @@ public:
         return t.kind == hir::Type::Kind::Builtin &&
                (t.builtin == BuiltinType::F32 || t.builtin == BuiltinType::F64);
     }
-    hir::TypeId packed(hir::TypeId type) { return module.vector_of(module.unqualified(type), lanes); }
+    hir::TypeId packed(hir::TypeId type) {
+        return lanes == 1 ? type : module.vector_of(module.unqualified(type), lanes);
+    }
 
     bool native_shape(hir::TypeId type) const {
         const auto width = bits(type);
@@ -221,6 +250,12 @@ public:
         if (!inside(id)) {
             const auto range = unsigned_bounds_on_entry(source, module, dom, use, id);
             return OutputSubscript{0, range ? range->second : max, 0, range ? range->first : 0};
+        }
+        if (v.kind == ValueKind::Cast && v.cast == CastOperation::SignExtend) {
+            const auto from = integer_bits(module, source.values[v.operands[0].value].type);
+            const auto sub = subscript(v.operands[0], use, at_zero);
+            if (!from || !sub || sub->maximum >> (from - 1)) return {};
+            return sub;
         }
         if (v.kind == ValueKind::Cast &&
             (v.cast == CastOperation::ZeroExtend || v.cast == CastOperation::Reinterpret) &&
@@ -328,14 +363,40 @@ public:
         const auto& v = source.values[address.value];
         if (v.kind != ValueKind::IndexedAddress) return {};
         const auto& ptr = module.type(v.type);
-        if (ptr.kind != hir::Type::Kind::Pointer || ptr.address_space || !ptr.pointee ||
-            hir::layout_size(module, *ptr.pointee, target.target()) != bits(type) / 8 ||
+        const auto bytes = bits(type) / 8;
+        if (!bytes || ptr.kind != hir::Type::Kind::Pointer || ptr.address_space || !ptr.pointee ||
+            hir::layout_size(module, *ptr.pointee, target.target()) != bytes ||
             module.type(*ptr.pointee).is_atomic) return {};
         auto index = subscript(v.operands[1], use, at_zero);
         if (!index || !inside(v.operands[0])) return index;
-        // Address factoring can put the output index in the base and the
-        // term index in a second, equally scaled address.
-        const auto base = address_subscript(v.operands[0], type, use, at_zero);
+        // A[k][j] indexes rows first, then elements. Express the row
+        // displacement in elements for both the overlap guard and any
+        // peeled copies. Only the element subscript may vary across lanes.
+        auto parent = v.operands[0];
+        const auto& cast = source.values[parent.value];
+        if (cast.kind == ValueKind::Cast && cast.cast == CastOperation::Reinterpret &&
+            module.type(source.values[cast.operands[0].value].type).kind == hir::Type::Kind::Pointer) {
+            parent = cast.operands[0];
+            if (!inside(parent)) return index;
+        }
+        const auto& row = source.values[parent.value];
+        if (row.kind != ValueKind::IndexedAddress) return {};
+        const auto& pointer = module.type(row.type);
+        if (!pointer.pointee || pointer.address_space) return {};
+        const auto size = hir::layout_size(module, *pointer.pointee, target.target());
+        if (!size || !*size || *size % bytes) return {};
+        const auto scale = *size / bytes;
+        std::optional<OutputSubscript> base;
+        if (scale == 1) {
+            base = address_subscript(parent, type, use, at_zero);
+        } else {
+            if (inside(row.operands[0])) return {};
+            base = subscript(row.operands[1], use, at_zero);
+            if (!base || base->stride || base->maximum > UINT64_MAX / scale) return {};
+            base->minimum *= scale;
+            base->maximum *= scale;
+            if (base->term_step) *base->term_step *= scale;
+        }
         if (!base || base->stride + index->stride > 1 ||
             base->maximum > UINT64_MAX - index->maximum) return {};
         index->stride += base->stride;
@@ -453,11 +514,19 @@ public:
         const auto pointer = read_address(addr, *sub, bytes * (stride ? count : 1), first_lane);
         if (!pointer) return {};
         const auto alignment = v.memory_alignment ? v.memory_alignment : bytes;
-        const auto cost = memory_cost(bytes * (stride ? count : 1), alignment, false, stride != 0 && !scalar_carrier);
+        const auto cost = memory_cost(bytes * (stride ? count : 1), alignment, false,
+                                      stride != 0 && !scalar_carrier && lanes > 1);
         if (!cost) return {};
-        packed_cost += cost + !stride;
+        packed_cost += cost + (!stride && lanes > 1);
         scalar_cost += target.memory_access_instructions(options, {bytes, alignment, false, false});
         reads.insert(id.value);
+        if (lanes == 1) {
+            v.operands[0] = *pointer;
+            v.access_offset.reset();
+            v.access_record.reset();
+            varying_load |= stride != 0;
+            return b.operation(at, std::move(v), effect);
+        }
         if (stride) {
             v.type = module.vector_of(module.unqualified(v.type), count);
             const auto ptr = module.pointer_to(v.type);
@@ -541,6 +610,7 @@ public:
     std::optional<ValueId> vector(ValueId id, bool widening_input = false) {
         if (const auto it = vectors.find(id.value); it != vectors.end()) return it->second;
         if (const auto it = uniform_vectors.find(id.value); it != uniform_vectors.end()) {
+            if (lanes == 1) ++scalar_cost;
             shared_uniform |= stream != 0;
             return it->second;
         }
@@ -549,14 +619,14 @@ public:
         if (!width) return {};
         const auto piece = lanes * width;
         if (piece > native_bits) return {};
-        const bool supported = native_shape(v.type);
+        const bool supported = lanes == 1 || native_shape(v.type);
         // A target can extend a sub-register load directly into native lanes.
         if (!supported && !(widening_input && v.kind == ValueKind::PointerLoad &&
                             piece * 2 == native_bits)) return {};
         std::optional<ValueId> result;
         if (!inside(id) || v.kind == ValueKind::ConstantInteger || v.kind == ValueKind::ConstantFloating) {
             const auto x = scalar(id);
-            if (x) result = splat(*x);
+            if (x) result = lanes == 1 ? *x : splat(*x);
         } else if (v.kind == ValueKind::PointerLoad) {
             const auto address = v.operands[0];
             result = load(id, std::move(v), !supported, lanes, lanes * stream);
@@ -564,6 +634,22 @@ public:
                 const auto sub = address_subscript(address, source.values[id.value].type, *uses.definition_block(id));
                 if (sub && !sub->stride) uniform_vectors.emplace(id.value, *result);
             }
+        } else if (lanes == 1) {
+            if (v.kind != ValueKind::Binary || floating(v.type)) return {};
+            using O = CostedIntegerOperation;
+            const auto op = v.binary;
+            if (op != BinaryOperation::Add && op != BinaryOperation::Subtract &&
+                op != BinaryOperation::Multiply) return {};
+            const auto kind = op == BinaryOperation::Add ? O::Add :
+                op == BinaryOperation::Subtract ? O::Subtract : O::Multiply;
+            const auto cost = target.integer_operation_instructions(kind, {width, false, {}, true});
+            if (!cost) return {};
+            const auto a = vector(v.operands[0]);
+            const auto c = vector(v.operands[1]);
+            if (!a || !c) return {};
+            result = b.binary(at, v.type, op, *a, *c);
+            packed_cost += *cost;
+            scalar_cost += *cost;
         } else if (v.kind == ValueKind::Cast &&
                    (v.cast == CastOperation::Reinterpret || v.cast == CastOperation::SignExtend ||
                     v.cast == CastOperation::ZeroExtend)) {
@@ -816,14 +902,15 @@ bool build_output_groups(ManagedFunction& trial, const ManagedFunction& original
         (!g.shared_uniform || original.values[original_bound.value].kind != ValueKind::ConstantInteger))
         return false;
     const auto alignment = source_store.memory_alignment ? source_store.memory_alignment : bytes;
-    const auto store_cost = g.memory_cost(bytes * lanes, alignment, true, true);
+    const auto store_cost = g.memory_cost(bytes * lanes, alignment, true, lanes > 1);
     if (!store_cost) return false;
     const auto ptr = module.pointer_to(g.packed(output_type));
     auto first_output_cost = body_cost;
     for (unsigned i = 0; i < streams; ++i) {
         g.stream = i;
         g.vectors = {{nest.accumulator.value, sums[i]}};
-        const auto result = g.vector(source_store.operands[1]);
+        const auto result = source_store.operands[1] == nest.update
+            ? std::optional{sums[i]} : g.vector(source_store.operands[1]);
         const auto base = g.scalar(source_store.operands[0]);
         if (!result || !base) return false;
         auto address = *base;
@@ -944,7 +1031,7 @@ bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
         if (function.blocks[outer.header.value].copies_priced) continue;
         for (const auto& inner : loops) {
             if (outer.header == inner.header || !outer.blocks.contains(inner.header.value)) continue;
-            const auto nest = output_nest(function, outer, inner, uses);
+            const auto nest = output_nest(function, module, outer, inner, uses);
             if (!nest) continue;
             const auto type = function.values[nest->accumulator.value].type;
             const auto& t = module.type(type);
@@ -958,8 +1045,14 @@ bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
             // A logical pack split into multiple native registers can force
             // every intermediate through a stack home in the backend.
             // Try smaller native widths when an operand cannot be widened.
-            for (unsigned candidate = width; candidate >= bits * 2; candidate /= 2) {
+            // If a packed multiply expands to many instructions, adjacent
+            // scalar sums can still share their common input. Try a pair
+            // only after every native width has been rejected.
+            for (unsigned candidate = width; candidate >= bits; candidate /= 2) {
                 const auto lanes = candidate / bits;
+                if (lanes == 1 && (fp || bits > target.selected_integer_bits() ||
+                    count.kind != ValueKind::ConstantInteger || count.integer < 2 || !options.peel_loops ||
+                    !options.peel_limit || options.peel_times < 2)) continue;
                 if (!std::has_single_bit(lanes) ||
                     (count.kind == ValueKind::ConstantInteger && count.integer < lanes)) continue;
                 std::vector<unsigned> factors{1};
@@ -972,11 +1065,11 @@ bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,
                         if (q > d && q <= limit) factors.push_back(q);
                     }
                 }
-                std::vector<unsigned> groups{1};
+                std::vector<unsigned> groups{lanes == 1 ? 2U : 1U};
                 const bool fixed = count.kind == ValueKind::ConstantInteger;
-                const auto pair = target.vector_operation({CostedVectorOperation::PairedWideningMultiply,
-                                                           bits, candidate, fp});
-                if (options.peel_loops && options.peel_limit && options.peel_times > 1) {
+                if (lanes > 1 && options.peel_loops && options.peel_limit && options.peel_times > 1) {
+                    const auto pair = target.vector_operation({CostedVectorOperation::PairedWideningMultiply,
+                                                               bits, candidate, fp});
                     if (!fixed && pair && !pair->empty()) groups.push_back(2);
                     if (fixed) {
                         const auto packs = count.integer / lanes;

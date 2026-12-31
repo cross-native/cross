@@ -229,7 +229,69 @@ static volatile f32 registers[40];
     return 0.0f32 HELD(SUM);
 }
 
+typedef i64 Row[23];
+
+[[noinline, runtime_only]] global void row_products(i64 *outp, const Row *table, const i64 *coeff) {
+    for (i32 j = 0; j < 21; ++j) {
+        outp[j] = 5;
+        for (i32 k = 0; k < 20; ++k)
+            outp[j] += coeff[k] * table[k][j];
+    }
+}
+
+static Row cells[20];
+static i64 factors[20];
+static i64 sums[23];
+
+[[noinline]] global void scalar_pair() {
+    for (i32 j = 0; j < 21; ++j) {
+        sums[j] = 5;
+        for (i32 k = 0; k < 20; ++k)
+            sums[j] += factors[k] * cells[k][j];
+    }
+}
+
+[[noinline]] global void single_column() {
+    for (i32 j = 0; j < 1; ++j) {
+        sums[j] = 3;
+        for (i32 k = 0; k < 20; ++k)
+            sums[j] += factors[k] * cells[k][j];
+    }
+}
+
+static i32 check_rows() {
+    for (i32 k = 0; k < 20; ++k) {
+        factors[k] = (k & 1) ? -1 : 1;
+        for (i32 j = 0; j < 23; ++j) cells[k][j] = j * (k + 1) + 2;
+    }
+    sums[1] = 117;
+    single_column();
+    if (sums[0] != 3 || sums[1] != 117) return 27;
+    sums[21] = 117;
+    scalar_pair();
+    for (i32 j = 0; j < 21; ++j)
+        if (sums[j] != 5 - 10 * j) return 21;
+    if (sums[21] != 117) return 22;
+    row_products(sums, cells, factors);
+    for (i32 j = 0; j < 21; ++j)
+        if (sums[j] != 5 - 10 * j) return 23;
+    if (sums[21] != 117) return 24;
+    // A result supplies the following column's input on the last row.
+    row_products(cells[19] + 1, cells, factors);
+    i64 last = 2;
+    for (i32 j = 0; j < 21; ++j) {
+        last = 5 - 10 * j + (20 * j + 2) - last;
+        if (cells[19][j + 1] != last) return 25;
+    }
+    // The seed overwrites an input before any product reads it.
+    row_products(cells[0], cells, factors);
+    if (cells[0][0] != 8) return 26;
+    return 0;
+}
+
 global i32 test_main() {
+    const i32 rows = check_rows();
+    if (rows != 0) return rows;
     for (u32 j = 0; j < ORDERED_TERMS; ++j) {
         scales[j] = j % 2u32 == 0u32 ? -1.0f32 : 1.0f32;
         for (u32 i = 0; i < 40u32; ++i) {
