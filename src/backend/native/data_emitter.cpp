@@ -434,6 +434,32 @@ private:
         return result;
     }
 
+    // A long run of zeros is one directive, so that the text of a mostly
+    // empty table or buffer does not grow with its size.
+    void emit_bytes(const data::Object& object, std::size_t begin, std::size_t limit) {
+        constexpr std::size_t row = 16;
+        const auto zeros = [&](std::size_t from) {
+            const auto first = object.bytes.begin() + static_cast<std::ptrdiff_t>(from);
+            const auto last = object.bytes.begin() + static_cast<std::ptrdiff_t>(limit);
+            return static_cast<std::size_t>(std::find_if(first, last, [](auto byte) { return byte != 0; }) - first);
+        };
+        while (begin < limit) {
+            if (const auto run = zeros(begin); run >= 2 * row) {
+                out_ << "\t.zero " << run << '\n';
+                begin += run;
+                continue;
+            }
+            const auto end = std::min(begin + row, limit);
+            out_ << "\t.byte ";
+            for (auto index = begin; index < end; ++index) {
+                if (index != begin) out_ << ',';
+                out_ << static_cast<unsigned>(object.bytes[index]);
+            }
+            out_ << '\n';
+            begin = end;
+        }
+    }
+
     void emit_initializer(const data::Object& object) {
         std::vector<const mir::AssemblyBundle::PatchRelocation*> patches;
         for (const auto& patch :
@@ -486,22 +512,9 @@ private:
             return;
         case data::InitializerKind::Bytes:
         case data::InitializerKind::Aggregate: {
-            const auto emit_bytes = [&](std::size_t begin,
-                                        std::size_t limit) {
-                for (auto offset = begin; offset < limit;) {
-                    out_ << "\t.byte ";
-                    const auto end = std::min(offset + 16, limit);
-                    for (auto index = offset; index < end; ++index) {
-                        if (index != offset) out_ << ',';
-                        out_ << static_cast<unsigned>(object.bytes[index]);
-                    }
-                    out_ << '\n';
-                    offset = end;
-                }
-            };
             std::size_t offset{};
             for (const auto& relocation : object.relocations) {
-                emit_bytes(offset, relocation.offset);
+                emit_bytes(object, offset, relocation.offset);
                 if (relocation.size == 4) {
                     out_ << "\t.long " << address(relocation.address) << '\n';
                 } else if (relocation.size == 8) {
@@ -513,7 +526,7 @@ private:
                 }
                 offset = relocation.offset + relocation.size;
             }
-            emit_bytes(offset, object.bytes.size());
+            emit_bytes(object, offset, object.bytes.size());
             return;
         }
         }
@@ -535,22 +548,10 @@ private:
             [](const mir::AssemblyBundle::PatchRelocation* patch) {
                 return patch->sink.offset;
             });
-        const auto emit_bytes = [&](std::size_t begin, std::size_t limit) {
+        const auto emit_part = [&](std::size_t begin, std::size_t limit) {
             if (begin == limit) return;
-            if (object.initializer == data::InitializerKind::Zero) {
-                out_ << "\t.zero " << limit - begin << '\n';
-                return;
-            }
-            for (auto offset = begin; offset < limit;) {
-                out_ << "\t.byte ";
-                const auto end = std::min(offset + 16, limit);
-                for (auto index = offset; index < end; ++index) {
-                    if (index != offset) out_ << ',';
-                    out_ << static_cast<unsigned>(object.bytes[index]);
-                }
-                out_ << '\n';
-                offset = end;
-            }
+            if (object.initializer == data::InitializerKind::Zero) out_ << "\t.zero " << limit - begin << '\n';
+            else emit_bytes(object, begin, limit);
         };
         struct Event {
             std::uint64_t offset{};
@@ -585,8 +586,8 @@ private:
                     "$::patch sink relocation overlaps initialized data or exceeds its object");
                 return;
             }
-            emit_bytes(static_cast<std::size_t>(offset),
-                       static_cast<std::size_t>(event.offset));
+            emit_part(static_cast<std::size_t>(offset),
+                      static_cast<std::size_t>(event.offset));
             if (event.patch) {
                 if (event.size == 4) {
                     out_ << "\t.long ";
@@ -612,7 +613,7 @@ private:
             }
             offset = event.offset + event.size;
         }
-        emit_bytes(static_cast<std::size_t>(offset), object.size);
+        emit_part(static_cast<std::size_t>(offset), object.size);
     }
 
     void emit_object(const data::Object& object) {

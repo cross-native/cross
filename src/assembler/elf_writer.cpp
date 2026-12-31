@@ -123,9 +123,10 @@ std::vector<std::uint8_t> write_elf(const ObjectInfo& object,
         if (section.offset) {
             offset = *section.offset;
         } else {
-            if (section.alignment > 1) {
-                offset = (offset + section.alignment - 1) / section.alignment * section.alignment;
-            }
+            // The alignment concerns the address. The file follows it up to
+            // a page, so that a large one does not fill the file.
+            const auto alignment = std::min<std::uint64_t>(section.alignment, 4096);
+            if (alignment > 1) offset = (offset + alignment - 1) / alignment * alignment;
             end = offset;
         }
         offsets[index] = offset;

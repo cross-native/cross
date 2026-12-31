@@ -19581,7 +19581,12 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(vector_shifts vector-shifts middle "middle;feature.vector;feature.evaluation" ${level})
         add_native_matrix_runtime(lane_lists lane-lists middle "middle;feature.vector;feature.optimization" ${level})
         add_native_matrix_runtime(byte_sums byte-sums middle "middle;feature.integer;feature.optimization" ${level})
+        add_native_matrix_runtime(large_objects large-objects middle/data "middle;feature.object" ${level})
     endforeach()
+    cross_target_tests(cross_large_objects "${CMAKE_SOURCE_DIR}/test/middle/data/large_objects.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.codegen middle feature.object feature.assembler
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_lane_lists "${CMAKE_SOURCE_DIR}/test/middle/lane_lists.py"
         ARCHS x86_64 aarch64
         LABELS check.codegen middle feature.optimization feature.vector

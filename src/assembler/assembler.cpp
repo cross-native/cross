@@ -2979,10 +2979,13 @@ void Assembler::Impl::reserve(Statement& statement, bool zero) {
         if (current.zero_fill && fill_byte != 0) {
             as.error(location, "a NOBITS section cannot hold nonzero data");
         }
-        if (current.fragments.back().kind != Fragment::Kind::Data) append_fragment(current);
-        auto& bytes = current.fragments.back().bytes;
-        bytes.insert(bytes.end(), static_cast<std::size_t>(*value), fill_byte);
-        return;
+        // A buffer takes no memory here, only its size.
+        if (*value < 4096) {
+            if (current.fragments.back().kind != Fragment::Kind::Data) append_fragment(current);
+            auto& bytes = current.fragments.back().bytes;
+            bytes.insert(bytes.end(), static_cast<std::size_t>(*value), fill_byte);
+            return;
+        }
     }
     Fragment fragment;
     fragment.kind = Fragment::Kind::Fill;
