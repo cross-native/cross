@@ -465,7 +465,8 @@ protected:
             return {};
         };
         policy.preferred_uses = [&](const machine::Instruction& instruction) -> std::vector<std::size_t> {
-            if (overwrites_first(instruction)) return {0};
+            // A pair of scalars can stay where its first lane is.
+            if (overwrites_first(instruction) || instruction.opcode == Opcode::VectorZip1) return {0};
             return {};
         };
         policy.save_cost = [](const native::DenseSet& saved, std::uint16_t unit) {
