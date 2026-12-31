@@ -371,6 +371,9 @@ TargetInfo make_target() {
         return model;
     };
     result.cost_model.cheaper_zero_branch = true;
+    result.cost_model.shifted_operand = [](const Subtarget& cpu) {
+        return arm::Encoding(cpu).shift_operand(false);
+    };
     result.cost_model.integer_operation = integer_operation;
     result.cost_model.bit_operation = [](const Subtarget& cpu, CostedBitOperation op, unsigned bits) {
         std::vector<InstructionCostId> path;

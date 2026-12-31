@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_loop_builder.hpp"
+#include "middle/mir_share.hpp"
 #include "middle/mir_transform.hpp"
 #include "target/subtarget.hpp"
 
@@ -71,14 +72,21 @@ public:
                 tree_.clear();
                 pieces_.clear();
                 if (!collect(block.id, root, root, 0, std::numeric_limits<unsigned>::max())) continue;
-                if (const auto wide = widen_loads(block, i)) {
+                const auto bits = load_width();
+                if (!bits) continue;
+                if (const auto wide = widen_loads(block, i, bits)) {
                     for (const auto id : tree_)
                         if (id != root) joined[id.value] = true;
                     widened[wide->value] = true;
+                } else if (store_bytes(block.id, root)) {
+                    for (const auto id : tree_) joined[id.value] = true;
                 }
             }
         }
-        if (std::ranges::none_of(widened, [](bool value) { return value; })) return false;
+        if (!before_.empty()) {
+            insert_before();
+            chain_effects(function_);
+        } else if (std::ranges::none_of(widened, [](bool value) { return value; })) return false;
         // The low piece's value now holds the bytes of the others too.
         discard_debug_values(function_, [&](ValueId id) { return id.value < widened.size() && widened[id.value]; });
         return true;
@@ -139,6 +147,13 @@ public:
             for (auto& run : runs_) close(run);
         }
         if (removed_.empty()) return false;
+        insert_before();
+        remove_effectful_values(function_, removed_);
+        return true;
+    }
+
+private:
+    void insert_before() {
         for (auto& block : function_.blocks) {
             std::vector<ValueId> values;
             for (const auto id : block.values) {
@@ -148,11 +163,8 @@ public:
             }
             block.values = std::move(values);
         }
-        remove_effectful_values(function_, removed_);
-        return true;
     }
 
-private:
     struct Run {
         // The integer whose pieces the run stores; none for constants.
         std::optional<ValueId> source;
@@ -456,17 +468,93 @@ private:
         return make_cast(function_, module_, module_.pointer_to(type), C::Reinterpret, address);
     }
 
-    std::optional<ValueId> widen_loads(ManagedBlock& block, std::size_t at) {
-        if (pieces_.size() < 2) return std::nullopt;
-        for (auto& piece : pieces_)
-            if (!same_storage(piece.memory.address, pieces_.front().memory.address)) return std::nullopt;
-        order(pieces_);
-        unsigned bits = 0, old = static_cast<unsigned>(pieces_.size() - 1);
-        for (const auto& piece : pieces_) {
-            bits += piece.bits;
-            old += access_cost(piece, piece.bits, false);
+    // A shift and a join per additional byte serve no purpose when the
+    // assembled integer only feeds a store. If the wide load was too
+    // expensive, let the byte displacements encode the order. Keep all
+    // reads where they were, even when the input and output overlap.
+    bool store_bytes(BlockId block, ValueId root) {
+        if (options_.optimize_for != OptimizationGoal::Speed ||
+            (pieces_.size() != 2 && pieces_.size() != 4)) return false;
+        const auto bits = static_cast<unsigned>(pieces_.size() * 8);
+        const auto reader = [&](ValueId v) -> std::optional<ValueId> {
+            const auto edges = uses().uses(v);
+            if (edges.size() != 1 || edges[0].block != block ||
+                edges[0].kind != UseKind::Operand) return std::nullopt;
+            return edges[0].user;
+        };
+        auto sink = reader(root);
+        if (!sink) return false;
+        const auto& conversion = function_.values[sink->value];
+        if (conversion.kind == K::Cast && conversion.cast == C::Truncate) sink = reader(*sink);
+        if (!sink) return false;
+        const auto store = function_.values[sink->value];
+        if (store.kind != K::PointerStore ||
+            integer_bits(module_, function_.values[store.operands[1].value].type) != bits) return false;
+        const auto dest = piece(*sink, bits);
+        if (!dest) return false;
+        const auto byte = unsigned_type(8);
+        std::array<ValueId, 4> bytes;
+        unsigned filled = 0;
+        for (const auto& part : pieces_) {
+            if (part.bits != 8 || part.shift >= bits) return false;
+            const auto index = (little_ ? part.shift : bits - 8 - part.shift) / 8;
+            bytes[index] = part.access;
+            filled |= 1U << index;
         }
-        if (!std::has_single_bit(bits) || bits > 64 || adjacent(pieces_, 0, bits) != pieces_.size()) return std::nullopt;
+        if (filled != (1U << pieces_.size()) - 1) return false;
+        // Compare the extra stores with the shifts and joins they
+        // replace. A shifted operand saves the shift already. A store
+        // that occupies two issue cycles can erase the entire saving.
+        const auto& costs = subtarget_.target().cost_model;
+        const auto issue = costs.byte_store ? subtarget_.instruction_cost(*costs.byte_store).issue : 1U;
+        const auto join = costs.shifted_operand && costs.shifted_operand(subtarget_) ? 1U : 2U;
+        const auto unit = access_cost(*dest, 8, true);
+        if (!unit || unit * pieces_.size() * issue >=
+            access_cost(*dest, bits, true) * issue + join * (pieces_.size() - 1)) return false;
+
+        auto& before = before_[sink->value];
+        const auto base = append(before, wide_address(store.operands.front(), byte), store);
+        for (unsigned i = 0; i < pieces_.size(); ++i) {
+            auto address = base;
+            if (i) {
+                const auto offset = append(before, integer(*module_.builtin(BuiltinType::Iptr), i), store);
+                ManagedValue at;
+                at.kind = K::IndexedAddress;
+                at.type = function_.values[base.value].type;
+                at.operands = {base, offset};
+                address = append(before, std::move(at), store);
+            }
+            auto write = store;
+            widen(write, address, 1);
+            write.operands[1] = function_.values[bytes[i].value].type == byte ? bytes[i] :
+                append(before, make_cast(function_, module_, byte, C::Reinterpret, bytes[i]), store);
+            if (i + 1 == pieces_.size()) function_.values[sink->value] = std::move(write);
+            else {
+                write.effect_input.reset();
+                write.effect_output.reset();
+                append(before, std::move(write), store);
+            }
+        }
+        return true;
+    }
+
+    // Require one contiguous input for either transformation. Holding
+    // independent reads until the store can extend several live ranges.
+    unsigned load_width() {
+        if (pieces_.size() < 2) return 0;
+        unsigned bits = 0;
+        for (const auto& part : pieces_) {
+            if (!same_storage(part.memory.address, pieces_.front().memory.address)) return 0;
+            bits += part.bits;
+        }
+        order(pieces_);
+        if (!std::has_single_bit(bits) || bits > 64 || adjacent(pieces_, 0, bits) != pieces_.size()) return 0;
+        return bits;
+    }
+
+    std::optional<ValueId> widen_loads(ManagedBlock& block, std::size_t at, unsigned bits) {
+        unsigned old = static_cast<unsigned>(pieces_.size() - 1);
+        for (const auto& part : pieces_) old += access_cost(part, part.bits, false);
         const auto form = arrange(pieces_);
         const auto low = pieces_.front();
         const auto cost = access_cost(low, bits, false);

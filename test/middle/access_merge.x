@@ -212,11 +212,53 @@ struct Frame { u32 stamp; struct Channels values; };
     write_channels(p, &temp);
 }
 
+// With a byte-aligned source, the original reads must still precede
+// every write, including a write back into the same bytes.
+[[noinline]] global void sample(u16 *dst, const u8 *p) {
+    *dst = (u16)(p[0] << 8 | p[1]);
+}
+[[noinline]] global void sample4(u32 *dst, const u8 *p) {
+    *dst = ((u32)p[3] << 24) | ((u32)p[0] << 16) | ((u32)p[1] << 8) | p[2];
+}
+[[noinline]] global void sample_sparse(u16 *dst, const u8 *p) {
+    *dst = (u16)(p[0] << 8 | p[2]);
+}
+[[noinline]] global void sample_volatile(volatile u16 *dst, const u8 *p) {
+    *dst = (u16)(p[0] << 8 | p[1]);
+}
+[[noinline]] global u16 sample_used(u16 *dst, const u8 *p) {
+    u16 value = (u16)(p[0] << 8 | p[1]);
+    *dst = value;
+    return value;
+}
+
 static u32 failures;
 
 static void expect(bool condition) { if (!condition) ++failures; }
 
 global u32 test_main() {
+    u16 pair;
+    u8 *p = (u8 *)&pair;
+    p[0] = 0x31;
+    p[1] = 0x76;
+    sample(&pair, p);
+    expect(pair == 0x3176);
+    u32 word;
+    u8 *q = (u8 *)&word;
+    q[0] = 0x31;
+    q[1] = 0x76;
+    q[2] = 0x29;
+    q[3] = 0x14;
+    sample4(&word, q);
+    expect(word == 0x14317629u32);
+    const u8 unaligned[4] = {0, 19, 23, 7};
+    sample(&pair, unaligned + 1);
+    expect(pair == 0x1317);
+    sample_sparse(&pair, unaligned + 1);
+    expect(pair == 0x1307);
+    sample_volatile(&pair, unaligned + 2);
+    expect(pair == 0x1707);
+    expect(sample_used(&pair, unaligned + 1) == 0x1317 && pair == 0x1317);
     struct Message src = { 1, { { 5, 6, 7, 8 } } };
     struct Message dst = { 2 };
     copy_field(&dst, &src);

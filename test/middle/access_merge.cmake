@@ -53,6 +53,12 @@ endif()
 if(ARCH STREQUAL "mips")
     # A big-endian CPU without a byte swap, whose unaligned word takes two
     # instructions.
+    # Two cycles per store cancel the saved shifts and joins on VR4300.
+    check("" sample 2 1 sample4 4 1)
+    set(target -target mips-unknown-linux-gnu -march=mips32r2)
+    check("" sample 2 2 sample4 4 4 sample_sparse 2 1 sample_volatile 2 1 sample_used 2 1)
+    check("-fno-store-merging" sample 2 1 sample4 4 1)
+    set(target -mprofile=vr4300-o32)
     check("" ${kept} read_be32 2 0 read_be64 2 0 read_halves 2 0 read_le32 4 0 read_be16 2 0
           write_be32 0 2 write_be64 0 2 write_le32 0 4 write_be16 0 2 start 0 6
           copy_field 1 1 copy_packed 2 2 write_pair 0 1 duplicate_pair 0 2 write_index 0 2

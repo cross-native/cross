@@ -1111,6 +1111,10 @@ struct TargetCostModel {
     // address operands (zero means no additional restriction).
     unsigned (*integer_operand_registers)(const Subtarget&){};
     MemoryAccessInstructions memory_access{};
+    // Issue cost of an extra byte store and whether an ALU operation
+    // can include an immediate shift of its second operand.
+    std::optional<InstructionCostId> byte_store{};
+    bool (*shifted_operand)(const Subtarget&){};
     struct PolynomialByteInstruction {
         InstructionFormId form;
         unsigned latency;

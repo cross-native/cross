@@ -847,6 +847,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.cost_model.equality_branch = true;
     result.cost_model.register_pressure = register_pressure;
     result.cost_model.memory_access = memory_access_instructions;
+    result.cost_model.byte_store = mips::Instruction::Sb;
     result.cost_model.immediate_store = [](unsigned, std::uint64_t value) { return value == 0; };
     result.cost_model.shifted_mask = mips::shifted_mask_instructions;
     result.cost_model.immediate_bit_set = [](unsigned bits, std::uint64_t bit) { return bits >= 32 && bit <= 0xffff; };
