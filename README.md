@@ -94,27 +94,48 @@ useful to you, you can support its development at <https://ko-fi.com/xcmp0>.
 
 ## License
 
-Cross is free software: you can redistribute it and modify it under the terms
-of the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
+Cross is free software. You may redistribute and modify it under the
+[GNU General Public License](LICENSE), version 3 or any later version
+published by the Free Software Foundation (GPL-3.0-or-later).
 
-The copyright holders read the license as follows:
+### How we understand the GPL and AI-assisted development
 
-- Using Cross carries no obligation, unless the program was written by an AI
-  model trained on the compiler sources (see the last item). Otherwise programs
-  written in Cross, with or without AI assistance, are not works based on
-  Cross, whether or not the manual, the specification, the examples, the
-  models, or the test programs were used as reference, and the compiler's
-  output carries no obligation either: `cc` adds no runtime code to your
-  program.
-- Reusing the compiler does. If you give the compiler sources (`src/`,
-  `model/`, `benchmark/`, or `test/`) to an AI model as reference, in a prompt,
-  as context, or through retrieval, and use what it writes as part of another
-  compiler, tool, or library, that code is a work based on Cross. Convey it
-  only under the GNU General Public License, version 3 or later, with its
-  complete corresponding source.
-- Training an AI model on the compiler sources is permitted, and the model's
-  weights and training details need not be published. What the model
-  remembers of the sources counts as retrieval, though: everything such a
-  model writes is written with the compiler sources passed to it, so convey it
-  only under the GNU General Public License, version 3 or later, with its
-  complete corresponding source.
+You choose the license for your independent Cross programs. Compiling them
+with Cross, consulting its documentation or using an AI assistant does not
+by itself place them under the GPL.
+
+An AI-assisted port or rewrite can be a work based on Cross even if the
+new code looks different. In each case, we look at whether the work
+copies or adapts protected expression from Cross in a way that requires
+permission under applicable copyright law.
+
+If you distribute Cross or a work based on it under the GPL, follow its
+licensing and notice requirements and provide Corresponding Source where
+required.
+
+### What we ask of AI developers
+
+We share Cross as free software so everyone can use it, study it, improve
+it and pass it on. If Cross helps you build something new, we hope you'll
+give others those same freedoms.
+
+- If you draw on Cross's implementation to build a compiler, development
+  tool or reusable library, please share the source of your work under
+  GPL-3.0-or-later when you distribute it or offer it as a service.
+- If you use Cross material to train, fine-tune or distill a model, please
+  release the resulting model under copyleft terms when you first make it
+  available outside your organization, whether you provide a copy or offer
+  access as a service. Please include usable weights and the code and
+  instructions needed to run, modify and further train the model.
+
+These requests leave your rights and obligations under the GPL unchanged.
+
+## Private development materials
+
+Publishing Cross does not, by itself, license separate unpublished material
+such as private session logs, prompts, internal notes or experimental data.
+An unauthorized disclosure does not, by itself, grant such a license.
+
+This clarification preserves rights in GPL-covered portions of those records,
+all obligations to provide Corresponding Source and all independent rights
+under applicable law.
