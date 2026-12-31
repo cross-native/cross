@@ -44,7 +44,7 @@ inline bool thumb_commutes(Op op) {
     return op == Op::Adds || op == Op::Adcs || op == Op::Muls || op == Op::Ands || op == Op::Orrs || op == Op::Eors;
 }
 void schedule_values(machine::Function&, const Subtarget&, const native::RegisterFile&, const native::CallPreservation&);
-void schedule_words(machine::Function&, const Subtarget&);
+void schedule_words(machine::Function&, const Subtarget&, bool rename);
 void schedule_thumb1(machine::Function&, const native::RegisterFile&, bool speed);
 void constrain_thumb1(machine::Function&, native::AllocationPolicy&);
 void thumb_homes(machine::Function&, const native::RegisterFile&, OptimizationGoal, bool invariants, unsigned scratch,

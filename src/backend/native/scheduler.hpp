@@ -155,6 +155,68 @@ Plan plan_words(const Model& model, std::span<const Op> ops, unsigned count, Sco
     return best;
 }
 
+// A single-use temporary can take its reader's destination. The
+// target checks register classes, operand forms and implicit effects.
+// A later overwrite proves the temporary dead even at indirect exits.
+template<class Op, class Eligible>
+Mask reuse_destinations(std::span<Bundle> code, std::span<Op> ops, Eligible eligible) {
+    Mask changed = 0;
+    for (unsigned i = 0; i + 1 < code.size(); ++i) {
+        auto& a = ops[i];
+        auto& b = ops[i + 1];
+        if (!std::has_single_bit(a.writes) || !std::has_single_bit(b.writes) ||
+            !(a.writes & b.reads) || (b.writes & (b.reads | a.reads)) ||
+            !eligible(a, b, code[i].back(), code[i + 1].back())) continue;
+        for (auto j = i + 2; j < code.size(); ++j) {
+            if (ops[j].reads & a.writes) break;
+            if (!(ops[j].writes & a.writes)) continue;
+            b.reads = (b.reads & ~a.writes) | b.writes;
+            a.writes = b.writes;
+            changed |= Mask{1} << i;
+            ++i;
+            break;
+        }
+    }
+    return changed;
+}
+
+// Both targets number the eligible scalar units by physical register id.
+template<class Op>
+void apply_names(std::span<Bundle> code, std::span<Op> ops, Mask changed) {
+    for (; changed; changed &= changed - 1) {
+        const auto i = static_cast<unsigned>(std::countr_zero(changed));
+        auto& defs = code[i].back().defs;
+        const unsigned old = defs.front().id;
+        const auto to = static_cast<unsigned>(std::countr_zero(ops[i].writes));
+        defs.front().id = to;
+        auto& user = code[i + 1].back();
+        for (auto& reg : user.uses) if (reg.id == old) reg.id = to;
+        for (auto& operand : user.operands) {
+            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value.id == old)
+                reg->value.id = to;
+        }
+    }
+}
+
+template<class Op, class Model, class Eligible>
+bool schedule_run(machine::Function& function, std::span<Bundle> code, std::span<Op> ops,
+                  const Model& model, Score original, bool rename, Eligible eligible, Sequence& order) {
+    const auto count = static_cast<unsigned>(code.size());
+    const std::span<const Op> run = ops;
+    auto best = plan_words(model, run, count, original);
+    if (const auto changed = rename ? reuse_destinations(code, ops, eligible) : 0) {
+        const auto alternative = plan(model, run, count, Order::PreserveMemory);
+        if (alternative.score.improves(original) && alternative.score.cycles < best.score.cycles) {
+            if (!function.debug_states.empty()) restrict_locations(function, code);
+            apply_names(code, ops, changed);
+            best = alternative;
+        }
+    }
+    if (best.score.cycles == original.cycles) return false;
+    order = best.order;
+    return true;
+}
+
 struct Member {
     bool movable{};
     bool producer{};

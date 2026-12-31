@@ -273,7 +273,7 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
                           [](const auto&) { return false; }, schedule);
 }
 
-void schedule_words(machine::Function& f, const Subtarget& cpu) {
+void schedule_words(machine::Function& f, const Subtarget& cpu, bool rename) {
     const Model model(cpu);
     if (!model.enabled()) return;
     const auto marker = [](const Word& word) { return word.opcode == Op::DebugAnchor; };
@@ -297,10 +297,14 @@ void schedule_words(machine::Function& f, const Subtarget& cpu) {
         const std::span<const Effect> run = ops;
         const auto original = sched::plan(model, run, count, sched::Order::Original).score;
         if (!original.data_wait && !original.address_wait) return false;
-        const auto best = sched::plan_words(model, run, count, original);
-        if (!best.score.improves(original)) return false;
-        order = best.order;
-        return true;
+        const auto eligible = [](const Effect& a, const Effect& b, const Word& load, const Word& user) {
+            // No writeback, implicit destinations, flags or shifted input
+            // whose forwarding information would refer to the old name.
+            return a.load && !a.wide && !a.multiple && load.defs.size() == 1 &&
+                   b.pipe == Pipe::Integer && user.opcode != Op::Mov && user.ties.empty() &&
+                   !((a.writes | b.writes) >> sp) && !(a.writes & b.shifted);
+        };
+        return sched::schedule_run(f, words, ops, model, original, rename, eligible, order);
     };
     sched::words<Effect>(f, 16, marker, select, schedule);
 }

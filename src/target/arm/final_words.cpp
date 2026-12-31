@@ -1599,7 +1599,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     if (options.peephole2 && options.compare_branch_fusion && options.register_allocation && !naked)
         ZeroTests(f, encoding).run();
     if (!naked && options.optimize_for == OptimizationGoal::Speed && options.schedule_insns2 && options.register_allocation)
-        schedule_words(f, cpu);
+        schedule_words(f, cpu, options.rename_registers);
     if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent);
     if (encoding.thumb) {

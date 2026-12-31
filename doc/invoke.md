@@ -814,7 +814,7 @@ with `-ffixed-REG` leaves fewer available.
 | `-fpeephole2` | O1 O2 O3 Os Oz | Simplify short instruction sequences, including [bit operations](targets.md#bit-intrinsics). |
 | `-fregister-allocation` | Og O1 O2 O3 Os Oz | Keep local values in registers. With this off, managed code uses frame slots for values between operations. |
 | `-frematerialize` | O2 O3 Os Oz | Recompute cheap constants and addresses to save spill traffic. On x86-64 this includes restoring them after calls at size goals. |
-| `-frename-registers` | O2 O3 Os Oz | Use a different free register to break false dependencies after allocation, notably on MIPS and AArch64. |
+| `-frename-registers` | O2 O3 Os Oz | Use a different free register to break false dependencies after allocation, notably on MIPS, ARM and AArch64. |
 | `-fschedule-insns` | O2 O3 Os Oz | Reorder instructions before register allocation to overlap independent work. On AArch64 this also groups memory accesses for pairing. |
 | `-fschedule-insns2` | O2 O3 Os Oz | Reorder instructions after allocation to reduce stalls using the tuning CPU's instruction costs. |
 | `-fspill-to-registers` | O1 O2 O3 Os Oz | On MIPS, spill to a free register of another bank when cheaper than a stack slot. Other targets use stack slots. |

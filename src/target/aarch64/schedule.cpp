@@ -452,67 +452,12 @@ Op selected_op(const Word& word, bool simd, bool store) {
     }
 }
 
-// Give an adjacent load or shift the destination of its only reader.
-// The destination is dead on entry to the pair. A later overwrite proves
-// the old temporary dead on exit, even at a block with indirect successors.
-bool reuse_destinations(std::span<Bundle> code, std::span<Op> ops) {
-    bool changed = false;
-    for (unsigned i = 0; i + 1 < code.size(); ++i) {
-        auto& a = ops[i];
-        auto& b = ops[i + 1];
-        // An insertion keeps the rest of its destination.
-        const auto opcode = decode_opcode(code[i].back().opcode);
-        if ((a.kind != Kind::Shift && a.kind != Kind::Load) || opcode == Opcode::Bfi || opcode == Opcode::Bfxil ||
-            (b.kind != Kind::Shift && b.kind != Kind::Simple) ||
-            !std::has_single_bit(a.writes) || ((a.writes | b.writes) >> frame_pointer) ||
-            code[i + 1].back().opcode == Opcode::Mov || !std::has_single_bit(b.writes) ||
-            (b.writes & (unit(flags) | b.reads | a.reads)) || !(a.writes & b.reads)) continue;
-        for (auto j = i + 2; j < code.size(); ++j) {
-            if (ops[j].reads & a.writes) break;
-            if (!(ops[j].writes & a.writes)) continue;
-            b.reads = (b.reads & ~a.writes) | b.writes;
-            a.writes = b.writes;
-            changed = true;
-            ++i;
-            break;
-        }
-    }
-    return changed;
-}
-
-void apply_names(std::span<Bundle> code, std::span<const Op> ops) {
-    for (unsigned i = 0; i + 1 < code.size(); ++i) {
-        auto& defs = code[i].back().defs;
-        if (defs.size() != 1 || unit(defs.front().id) == ops[i].writes) continue;
-        const unsigned old = defs.front().id;
-        const auto to = static_cast<unsigned>(std::countr_zero(ops[i].writes));
-        defs.front().id = to;
-        auto& user = code[i + 1].back();
-        for (auto& reg : user.uses) if (reg.id == old) reg.id = to;
-        for (auto& operand : user.operands) {
-            if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value.id == old)
-                reg->value.id = to;
-        }
-    }
-}
-
-bool schedule_run(machine::Function& function, std::span<Bundle> code,
-                  std::span<Op> ops, Costs costs, bool rename, sched::Sequence& order) {
-    const auto count = static_cast<unsigned>(code.size());
-    const auto original = plan(costs, ops, count, Order::Original).score;
-    auto best = sched::plan_words(Model{costs}, std::span<const Op>(ops), count, original);
-    if (rename && reuse_destinations(code, ops)) {
-        const auto alternative = plan(costs, ops, count, Order::PreserveMemory);
-        if (alternative.score.improves(original) && alternative.score.cycles < best.score.cycles) {
-            // A renamed destination no longer holds the old locations.
-            if (!function.debug_states.empty()) native::restrict_locations(function, code);
-            apply_names(code, ops);
-            best = alternative;
-        }
-    }
-    if (best.score.cycles == original.cycles) return false;
-    order = best.order;
-    return true;
+bool can_rename(const Op& a, const Op& b, const Word& producer, const Word& user) {
+    // An insertion keeps the rest of its destination.
+    const auto opcode = decode_opcode(producer.opcode);
+    return (a.kind == Kind::Shift || a.kind == Kind::Load) && opcode != Opcode::Bfi && opcode != Opcode::Bfxil &&
+           (b.kind == Kind::Shift || b.kind == Kind::Simple) && user.opcode != Opcode::Mov &&
+           !((a.writes | b.writes) >> frame_pointer);
 }
 
 bool marker(const Word& word) { return word.opcode == Opcode::DebugAnchor; }
@@ -608,12 +553,12 @@ void schedule_counter(machine::Function& function, machine::Block& tail, Costs c
 } // namespace
 
 unsigned reload_latency(const Subtarget& subtarget, unsigned fallback) {
-    const auto costs = subtarget.schedule();
+    const Costs costs = subtarget.schedule();
     return costs.empty() ? fallback : costs[Load];
 }
 
 RangeSelect range_select(const Subtarget& subtarget) {
-    const auto costs = subtarget.schedule();
+    const Costs costs = subtarget.schedule();
     if (subtarget.issue_width() < 2 || costs.empty() || costs[Alu] != 1) return RangeSelect::Separate;
     // Allow the mask to issue alongside the comparison when its
     // latency fits within the original compare-to-select chain.
@@ -727,7 +672,10 @@ void schedule_words(machine::Function& function, const Subtarget& subtarget, con
     };
     sched::words<Op>(function, Graph::capacity - 1, marker, select,
         [&](std::span<Bundle> code, std::span<Op> ops, const Word*, sched::Sequence& order) {
-            return schedule_run(function, code, ops, subtarget.schedule(), options.rename_registers, order);
+            const Costs costs = subtarget.schedule();
+            const auto original = plan(costs, ops, static_cast<unsigned>(code.size()), Order::Original).score;
+            return sched::schedule_run(function, code, ops, Model{costs}, original,
+                                       options.rename_registers, can_rename, order);
         });
     // The next iteration's address use lies outside the window even on
     // dual-issue cores. Break ties early when that use costs extra.

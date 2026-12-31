@@ -393,6 +393,14 @@ for mode in ("-marm", "-mthumb"):
 
     pre = scheduled("-fno-schedule-insns2")
     post = scheduled("-fno-schedule-insns")
+    # The temporary for the first load is overwritten by the second.
+    # Reusing the add's destination lets both loads start first.
+    def spaced(assembly):
+        body = assembly.split("\nspaced:")[1].split(".size")[0]
+        return re.findall(r"\t(ldr|adds?) ", body)[:2]
+
+    assert spaced(post) == ["ldr", "ldr"]
+    assert spaced(scheduled("-fno-schedule-insns", "-fno-rename-registers"))[1].startswith("add")
     # Independent byte streams have different destinations before
     # allocation. Later name reuse can introduce a false dependency.
     for name in ("streams", "direct"):
