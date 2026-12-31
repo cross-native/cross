@@ -107,6 +107,10 @@ global void other_updates(u32 [[atomic]] *p, u32 v) {
 }
 
 global u32 scaled_pair(u64 a, u32 b) { return ((u32)a << 2) + (b << 3); }
+global u32 scaled_sum(u32 a, u32 b) { return a + b * 4; }
+global u64 scaled_long(u64 a, u64 b) { return (a << 3) + b; }
+global u32 scaled_twice(u32 a, u32 b, u32 *p) { const u32 s = b * 8; *p = s; return a + s; }
+global u32 scaled_carry(u32 a, u32 b) { const u32 c = a + b * 2; return c < a ? 1 : c; }
 global u32 shifted_low(u64 x, u32 *p) { *p = (u32)x << 3; return (u32)(x >> 32); }
 global u32 next_low(u64 x, u32 *p) { *p = (u32)x + 1; return (u32)(x >> 32); }
 global u32 live_carry(u32 a, u32 b) { u32 c = a + 1; if (c < a) return b; return c ^ a; }

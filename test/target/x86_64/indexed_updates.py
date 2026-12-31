@@ -51,7 +51,10 @@ for opts in (["-O2"], ["-Os"], ["-O3", *few], ["-Os", *few], ["-O2", "-fno-fold-
             assert update(name, op), (opts, body(name))
         assert body("left_pair").count("shll") == 2 and "movl\t(" not in body("left_pair")
     if opts == ["-O2"]:
-        assert body("scaled_pair").count("leal") == 2, body("scaled_pair")
+        for name in ("scaled_pair", "scaled_sum", "scaled_long"):
+            assert re.search(r"\tlea[lq]\s+\(%\w+,%\w+,[48]\), %", body(name)) and "add" not in body(name), body(name)
+        # The product has a reader of its own.
+        assert not re.search(r"\tleal\s+\(%\w+,%\w+,8\)", body("scaled_twice")), body("scaled_twice")
         assert "shll" not in body("shifted_low"), body("shifted_low")
         assert "andl" in body("flag_pair") and "movzwl" not in body("flag_pair"), body("flag_pair")
         for name, op in (("cmp_value", "cmpl"), ("cmp_zero", "cmpl"), ("cmp_less", "cmpl"),

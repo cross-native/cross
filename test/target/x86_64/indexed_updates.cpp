@@ -8,6 +8,10 @@ struct Cells { uint32_t prefix[53], data[12]; };
 extern "C" {
 uint64_t double_bits(double);
 uint32_t scaled_pair(uint64_t, uint32_t);
+uint32_t scaled_sum(uint32_t, uint32_t);
+uint64_t scaled_long(uint64_t, uint64_t);
+uint32_t scaled_twice(uint32_t, uint32_t, uint32_t*);
+uint32_t scaled_carry(uint32_t, uint32_t);
 uint32_t shifted_low(uint64_t, uint32_t*);
 uint32_t next_low(uint64_t, uint32_t*);
 uint32_t live_carry(uint32_t, uint32_t);
@@ -80,6 +84,9 @@ int main() {
     const uint64_t x = 0x12000000ffffffffULL;
     uint32_t low = 0;
     assert(scaled_pair(x, 12) == 92);
+    assert(scaled_sum(5, 0xc0000001) == 9 && scaled_long(x, 7) == 0x90000007ffffffffULL);
+    assert(scaled_twice(3, 5, &low) == 43 && low == 40);
+    assert(scaled_carry(0x80000000, 0x40000000) == 1 && scaled_carry(7, 8) == 23);
     assert(shifted_low(x, &low) == x >> 32 && low == 0xfffffff8);
     assert(next_low(x, &low) == x >> 32 && low == 0);
     assert(live_carry(UINT32_MAX, 13) == 13 && live_carry(15, 13) == 31);

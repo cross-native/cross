@@ -15629,25 +15629,37 @@ private:
         if (!options_.machine_combine) return;
         // Count executable uses. The location tracker checks which virtual
         // values survive the folds and which registers actually hold them.
-        if (options_.combine_addresses && options_.optimize_for == OptimizationGoal::Speed) {
+        if (options_.combine_addresses) {
             // A scaled summand carried into a block occupies a register for
-            // its whole live range. Absorb single-use doublings into the SIB.
+            // its whole live range. Absorb single-use shifts and, for speed,
+            // doublings into the SIB.
             const auto count = current_.virtual_registers.size();
-            struct Doubling {
+            struct Scaling {
                 machine::Register source;
                 machine::BlockId block;
+                unsigned factor, reads;
             };
-            std::vector<std::optional<Doubling>> doubled(count);
+            std::vector<std::optional<Scaling>> scaled(count);
             std::optional<std::vector<unsigned>> depths;
             std::vector<unsigned> reads(count);
             for (const auto& block : current_.blocks) {
                 for (const auto& op : block.instructions) {
                     for (const auto r : op.uses)
                         if (r.kind == machine::RegisterKind::Virtual) ++reads[r.id];
-                    if (op.opcode == Opcode::Add && op.defs.size() == 1 && op.uses.size() == 2 &&
-                        op.uses[0] == op.uses[1] && op.uses[0].kind == machine::RegisterKind::Virtual &&
-                        op.defs[0].kind == machine::RegisterKind::Virtual && !op.patch && !op.has_side_effects)
-                        doubled[op.defs[0].id] = Doubling{op.uses[0], block.id};
+                    if (op.defs.size() != 1 || op.uses.empty() || op.patch || op.has_side_effects ||
+                        op.uses[0].kind != machine::RegisterKind::Virtual ||
+                        op.defs[0].kind != machine::RegisterKind::Virtual) continue;
+                    if (op.opcode == Opcode::Add && op.uses.size() == 2 && op.uses[0] == op.uses[1] &&
+                        options_.optimize_for == OptimizationGoal::Speed)
+                        scaled[op.defs[0].id] = Scaling{op.uses[0], block.id, 2, 2};
+                    if ((op.opcode == Opcode::ShlImm || op.opcode == Opcode::MulImm) && op.uses.size() == 1 &&
+                        op.operands.size() == 2) {
+                        const auto* by = std::get_if<machine::ImmediateOperand>(&op.operands[1]);
+                        const auto factor = !by || by->high ? 0 : op.opcode == Opcode::MulImm ? by->value :
+                            by->value <= 3 ? std::uint64_t{1} << by->value : 0;
+                        if (factor == 2 || factor == 4 || factor == 8)
+                            scaled[op.defs[0].id] = Scaling{op.uses[0], block.id, static_cast<unsigned>(factor), 1};
+                    }
                 }
             }
             for (auto& block : current_.blocks) {
@@ -15658,18 +15670,19 @@ private:
                     for (unsigned i = 0; i < 2; ++i) {
                         auto index = op.uses[i];
                         if (index.kind != machine::RegisterKind::Virtual || reads[index.id] != 1) continue;
-                        unsigned scale = 1;
-                        while (scale < 8 && doubled[index.id] &&
-                               (scale == 1 || reads[index.id] == 2)) {
-                            const auto& twice = *doubled[index.id];
+                        unsigned scale = 1, expected = 1;
+                        while (index.kind == machine::RegisterKind::Virtual && scaled[index.id] &&
+                               scale * scaled[index.id]->factor <= 8 && reads[index.id] == expected) {
+                            const auto& step = *scaled[index.id];
                             // Folding an outer addition into an inner SIB can
                             // spend an address-generation port each iteration.
-                            if (twice.block != block.id) {
+                            if (step.block != block.id) {
                                 if (!depths) depths = native::loop_depths(current_);
-                                if ((*depths)[twice.block.value] < (*depths)[block.id.value]) break;
+                                if ((*depths)[step.block.value] < (*depths)[block.id.value]) break;
                             }
-                            index = twice.source;
-                            scale *= 2;
+                            index = step.source;
+                            scale *= step.factor;
+                            expected = step.reads;
                         }
                         if (scale == 1 || index.mode != op.defs[0].mode) continue;
                         const auto base = op.uses[1 - i];
