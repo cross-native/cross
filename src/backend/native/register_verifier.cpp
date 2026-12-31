@@ -577,6 +577,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         std::vector<std::size_t> all(values.size());
         std::iota(all.begin(), all.end(), std::size_t{0});
+        // Narrower names that this block has reloaded since the last call.
+        std::vector<std::uint32_t> fresh;
         // The values in their registers, then the places that hold theirs.
         const auto step = [&](const machine::Instruction& i, DenseSet& state, bool check) {
             const auto held = [&](std::uint32_t id) {
@@ -587,6 +589,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             const auto t = transfer(i);
             const bool call = i.kind == machine::InstructionKind::Call;
             const auto preservation = call ? instruction_preservation(file, i) : CallPreservation{};
+            if (call) fresh.clear();
             std::vector<std::size_t> touched;
             if (!call) for (const auto* regs : {&i.defs, &i.uses, &i.clobbers}) for (auto reg : *regs) {
                 if (const auto color = assigned(reg)) file.each_unit(*color, [&](unsigned unit) {
@@ -602,7 +605,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 const auto id = values[v];
                 const auto value = Register::virtual_register({id}, function.virtual_registers[id]);
                 if (check && !is_phi(i) && !state.contains(v)) for (auto use : i.uses)
-                    if (use.kind == RegisterKind::Virtual && same_name(use.id, id) && overlap(use, value))
+                    if (use.kind == RegisterKind::Virtual && same_name(use.id, id) && overlap(use, value) &&
+                        std::ranges::find(fresh, use.id) == fresh.end())
                         fail(i.location, "a value is read behind a call that overwrites it");
                 if (check && call && std::ranges::find(split.at(id), &i) != split.at(id).end() && !held(id))
                     fail(i.location, "a call overwrites a value that is not in its home");
@@ -619,8 +623,12 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                         // split value. A wholly spilled source is defined by
                         // its stores or PHIs, checked by memory liveness below.
                         const auto owner = home_of(*t->place);
-                        if (again && owner && !virtual_colors[owner->value] && !home_colors[owner->value] && moves(*t, id))
-                            state.insert(v);
+                        if (again && owner && !virtual_colors[owner->value] && !home_colors[owner->value]) {
+                            if (moves(*t, id)) state.insert(v);
+                            // A copy makes the wider value of a narrower one.
+                            else if (t->place->offset == 0 && t->reg.mode.bits >= function.virtual_registers[owner->value].bits)
+                                fresh.push_back(def.id);
+                        }
                         for (std::size_t p = 0; p < places.size(); ++p)
                             if (places[p].value == id && places[p].slot == t->place->slot && moves(*t, id) && state.contains(values.size() + p)) state.insert(v);
                     } else if (again) {
@@ -655,6 +663,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             again = false;
             for (std::size_t b = 0; b < function.blocks.size(); ++b) {
                 auto state = entering(function.blocks[b]);
+                fresh.clear();
                 for (const auto& i : function.blocks[b].instructions) step(i, state, false);
                 if (state == out[b]) continue;
                 out[b] = std::move(state);
@@ -663,6 +672,7 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         for (const auto& block : function.blocks) {
             auto state = entering(block);
+            fresh.clear();
             for (const auto& i : block.instructions) step(i, state, true);
         }
     }
