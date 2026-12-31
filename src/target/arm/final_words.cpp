@@ -1192,6 +1192,8 @@ public:
     ZeroTests(machine::Function& f, Encoding encoding) : f_(f), encoding_(encoding) {}
 
     void run() {
+        next_.resize(f_.blocks.size());
+        for (std::size_t n = 1; n < f_.layout.size(); ++n) next_[f_.layout[n - 1].value] = f_.layout[n];
         for (auto& block : f_.blocks) move_to_predecessors(block);
         for (auto& block : f_.blocks) {
             auto& code = block.instructions;
@@ -1214,6 +1216,7 @@ private:
     machine::Function& f_;
     const Encoding encoding_;
     const Register flags = hard(apsr);
+    std::vector<std::optional<machine::BlockId>> next_;
 
     static bool copy(const Instruction& i) {
         return i.opcode == Op::Mov && i.operands.size() == 1 && i.uses.size() == 1;
@@ -1255,7 +1258,8 @@ private:
         return true;
     }
     // A loop's test stands behind its body. Where all but one of the ways to
-    // a test have its flags for free, each brings its own.
+    // a test have its flags for free, each brings its own. A predicated arm
+    // runs on into the arm behind it, whatever its edge says.
     void move_to_predecessors(machine::Block& block) {
         auto& code = block.instructions;
         std::size_t k = 0;
@@ -1269,7 +1273,8 @@ private:
         for (const auto id : block.predecessors) {
             const auto& from = f_.blocks[id.value];
             if (id == block.id || from.cold != block.cold || from.instructions.empty() ||
-                from.instructions.back().kind != machine::InstructionKind::Branch) return;
+                from.instructions.back().kind != machine::InstructionKind::Branch ||
+                (from.instructions.back().opcode != Op::B && next_[id.value] != block.id)) return;
             const auto n = source(from.instructions, from.instructions.size() - 1, input);
             others += !n || (!zero && !copy(from.instructions[*n]));
         }

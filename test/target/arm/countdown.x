@@ -60,9 +60,37 @@ struct link { struct link *next; u32 value; };
     return s > 0 ? 5 : 9;
 }
 
+struct entry { const u8 *name; u32 weight; };
+
+[[noinline]] global u32 length(const u8 *text) {
+    u32 n = 0;
+    while (text[n]) ++n;
+    return n;
+}
+
+// Two ways to choose the name run one after the other under opposite
+// conditions. No test of the first may stand in front of the second.
+[[noinline]] global u32 lengths(const struct entry *entries, const i16 *order, u32 count, const u8 *other) {
+    u32 sum = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const i32 at = order[i];
+        const u8 *name;
+        if (at == -2) name = other;
+        else if (at == -1) name = "row";
+        else name = entries[at].name;
+        const u32 n = name ? length(name) : 9;
+        sum = sum * 16 + n;
+    }
+    return sum;
+}
+
 global volatile u32 initial = 7;
 
 global i32 test_main() {
+    const struct entry entries[3] = {{"id", 1}, {0, 2}, {"count", 3}};
+    const i16 order[6] = {-1, 2, -2, 0, 1, -1};
+    if (lengths(entries, order, initial - 1, "other") != 0x355293) return 14;
+    if (lengths(entries, order, initial - 1, 0) != 0x359293) return 15;
     if (up(initial, 0) != 7 || up(initial, 4) != (7 ^ (7 << 12))) return 1;
     if (mask(8, initial) != 31 || mask(initial, 5) != 7) return 2;
     if (carry(initial, 7, 0xffffffffu64, 3) != 0x300000006u64) return 3;
