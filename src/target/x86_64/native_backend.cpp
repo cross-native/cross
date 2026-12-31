@@ -29557,6 +29557,67 @@ public:
         }
     }
 
+    // At a scalar call boundary the callee takes over with clean upper
+    // lanes and is expected to return that way. Keep the first clear on
+    // entry, and one after any path that may have used a wide vector.
+    // Work on the selected transfers so edge copies count too. Only
+    // LayoutVzeroupper is ours, never a source instruction.
+    void elide_upper_clears(machine::Function& function) const {
+        enum class State : std::uint8_t { Incoming, Clean, Dirty };
+        const auto wide = [](machine::Register reg) { return reg.mode.bits > 128; };
+        const auto scan = [&](machine::Block& block, State state, bool prune) {
+            auto& code = block.instructions;
+            std::size_t kept = 0;
+            bool wide_result = false;
+            for (std::size_t i = 0; i < code.size(); ++i) {
+                const auto& op = code[i];
+                bool redundant = false;
+                if (op.opcode == Opcode::LayoutVzeroupper) {
+                    redundant = state == State::Clean;
+                    state = wide_result ? State::Dirty : State::Clean;
+                    wide_result = false;
+                } else if (op.kind == machine::InstructionKind::Call) {
+                    // Call metadata precedes the clear and the actual transfer.
+                    wide_result = std::ranges::any_of(op.defs, wide);
+                    // A transfer that passes wide arguments or preserves
+                    // upper lanes has no ordinary clean boundary.
+                    if (i + 1 == code.size() || code[i + 1].opcode != Opcode::LayoutVzeroupper) {
+                        state = State::Dirty;
+                        wide_result = false;
+                    }
+                } else if (std::ranges::any_of(op.uses, wide) || std::ranges::any_of(op.defs, wide)) {
+                    state = State::Dirty;
+                }
+                if (!prune || redundant) continue;
+                if (kept != i) code[kept] = std::move(code[i]);
+                ++kept;
+            }
+            if (prune) code.resize(kept);
+            return state;
+        };
+        std::vector<State> exit(function.blocks.size());
+        std::vector<bool> dirty(function.blocks.size());
+        std::vector<machine::BlockId> work;
+        for (auto& block : function.blocks) {
+            const auto id = block.id.value;
+            exit[id] = scan(block, State::Incoming, false);
+            dirty[id] = block.id == function.entry || block.predecessors.empty();
+            if (exit[id] == State::Dirty || (dirty[id] && exit[id] == State::Incoming))
+                work.push_back(block.id);
+        }
+        while (!work.empty()) {
+            const auto id = work.back();
+            work.pop_back();
+            for (const auto next : function.blocks[id.value].successors) {
+                if (dirty[next.value]) continue;
+                dirty[next.value] = true;
+                if (exit[next.value] == State::Incoming) work.push_back(next);
+            }
+        }
+        for (auto& block : function.blocks)
+            scan(block, dirty[block.id.value] ? State::Dirty : State::Clean, true);
+    }
+
     void prepare_control() {
         for (auto& function : module_.functions) {
             active_ = function.target_override;
@@ -29616,6 +29677,9 @@ public:
                 owner.instructions = std::move(code);
             }
             place_edge_stubs(function, stubs);
+            if (wide && !manual && function.labels.empty() && options_.peephole2 &&
+                options_.optimize_for == OptimizationGoal::Speed)
+                elide_upper_clears(function);
             select_empty_body_trap(function);
             if (options_.peephole2) reuse_register_extensions(function);
             duplicate_dispatch(function);

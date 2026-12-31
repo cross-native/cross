@@ -86,7 +86,26 @@ static u64 constant_product_reduction(in const u64 *values, in uptr count) {
     return result;
 }
 
+// The first scalar call can be followed by packed work on just one arm.
+// Both arms reach the next call. The last call is in a scalar loop.
+[[noinline, used, link_name("scalar_boundaries")]]
+static u64 scalar_boundaries(u64 *values, uptr count, uptr rounds, i32 update) {
+    u64 result = optimized_reduction(values, count);
+    if (update) {
+        for (uptr i = 0; i < count; ++i) values[i] += 7;
+    }
+    result += optimized_reduction(values, count);
+    while (rounds) {
+        result += optimized_reduction(values, rounds);
+        --rounds;
+    }
+    return result;
+}
+
 global i32 vector_loop_entry() {
+    u64 data[32] = {0};
+    if (scalar_boundaries(data, 32, 2, 1) != 245 ||
+        scalar_boundaries(data, 32, 2, 0) != 469) return -1;
     uptr index = 0;
     while (index < 13) {
         reduction_values[index] = index + 1;

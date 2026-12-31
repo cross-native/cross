@@ -48,6 +48,15 @@ foreach(opcode vpaddq vmulpd vdivpd vzeroupper)
     endif()
 endforeach()
 
+# Keep a clear at the join reached from the wide update. No wide
+# operation can reach the third call or the return without crossing it.
+extract_function("${assembly}" scalar_boundaries boundaries)
+string(REGEX MATCHALL "vzeroupper|\tcall" transfers "${boundaries}")
+if(NOT boundaries MATCHES "vpaddq" OR
+   NOT "${transfers}" STREQUAL "vzeroupper;\tcall;vzeroupper;\tcall;\tcall")
+    message(FATAL_ERROR "unexpected upper vector clears at scalar calls\n${boundaries}")
+endif()
+
 # Each reduction folds the four main loads and the one-vector remainder
 # into packed adds at the O2 preset ceiling.
 string(REGEX MATCH "[a-zA-Z0-9_]+_optimized_reduction:" local_reduction "${assembly}")
