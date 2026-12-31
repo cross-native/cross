@@ -215,6 +215,9 @@ bool place_implicit_defs(machine::Function& function, const MachineInstructionPr
     std::unordered_set<std::uint32_t> placed;
     for (auto& block : function.blocks) {
         std::vector<Instruction> code;
+        // The instructions of an expansion must all read the same bits.
+        // Only a call ends what they share.
+        std::unordered_map<std::uint32_t, Register> shared;
         for (auto& op : block.instructions) {
             if (op.kind == InstructionKind::ImplicitDef) continue;
             if (is_phi(op)) {
@@ -229,18 +232,22 @@ bool place_implicit_defs(machine::Function& function, const MachineInstructionPr
                 const auto uses = op.uses;
                 for (auto it = uses.begin(); it != uses.end(); ++it) {
                     if (!implicit(*it) || std::find(uses.begin(), it, *it) != it) continue;
-                    auto value = *it;
-                    // Every instruction after the first takes a register of its own.
-                    if (!placed.insert(value.id).second) {
-                        value = clone_register(function, *it);
-                        std::ranges::replace(op.uses, *it, value);
-                        for (auto& operand : op.operands)
-                            if (auto* reg = std::get_if<RegisterOperand>(&operand); reg && reg->value == *it)
-                                reg->value = value;
+                    const auto [at, added] = shared.try_emplace(it->id, *it);
+                    if (added) {
+                        at->second.mode = function.virtual_registers[it->id];
+                        if (!placed.insert(it->id).second) at->second = clone_register(function, at->second);
+                        code.push_back(implicit_def(at->second, op.location));
                     }
-                    code.push_back(implicit_def(value, op.location));
+                    if (at->second.id == it->id) continue;
+                    auto value = at->second;
+                    value.mode = it->mode;
+                    std::ranges::replace(op.uses, *it, value);
+                    for (auto& operand : op.operands)
+                        if (auto* reg = std::get_if<RegisterOperand>(&operand); reg && reg->value == *it)
+                            reg->value = value;
                 }
             }
+            if (op.kind == InstructionKind::Call) shared.clear();
             code.push_back(std::move(op));
         }
         block.instructions = std::move(code);

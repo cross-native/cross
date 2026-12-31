@@ -19583,6 +19583,8 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(byte_sums byte-sums middle "middle;feature.integer;feature.optimization" ${level})
         add_native_matrix_runtime(large_objects large-objects middle/data "middle;feature.object" ${level})
     endforeach()
+    add_native_matrix_runtime(undefined_lanes undefined-lanes middle "middle;feature.vector;feature.optimization"
+        -Os -fno-tree-ccp -fpeel-loops)
     cross_target_tests(cross_large_objects "${CMAKE_SOURCE_DIR}/test/middle/data/large_objects.py"
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen middle feature.object feature.assembler

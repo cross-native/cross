@@ -16140,10 +16140,11 @@ void propagate_trivial_copies(ManagedFunction& function, const hir::Module& modu
                    function.values[value.operands.front().value].type ==
                        value.type) {
             replacement = value.operands.front();
-        } else if (value.kind == ValueKind::Select &&
-                   value.operands.size() == 3 &&
-                   value.operands[1] == value.operands[2]) {
-            replacement = value.operands[1];
+        } else if (value.kind == ValueKind::Select && value.operands.size() == 3) {
+            // An undefined arm may be the other one.
+            const auto undefined = [&](ValueId id) { return function.values[id.value].kind == ValueKind::Undefined; };
+            if (value.operands[1] == value.operands[2] || undefined(value.operands[2])) replacement = value.operands[1];
+            else if (undefined(value.operands[1])) replacement = value.operands[2];
         }
         if (!replacement) continue;
         replacements.add(value.id, *replacement);
