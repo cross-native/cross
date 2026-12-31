@@ -45174,8 +45174,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     // initial vector lowering pass.
     if (native && options.vector_combine && options.tree_dce) {
         for (auto& function : module.functions) {
-            if (function.processor(subtarget).vector_widths().empty() ||
-                !combine_vector_fills(function, hir_context)) continue;
+            const auto& cpu = function.processor(subtarget);
+            if (cpu.vector_widths().empty()) continue;
+            const bool filled = combine_vector_fills(function, hir_context);
+            if (!combine_lane_lists(function, hir_context, cpu, options) && !filled) continue;
             eliminate_dead_values(function, hir_context, options.floating_environment);
             refresh_debug_bindings(function);
         }

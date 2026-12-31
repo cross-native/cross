@@ -3822,7 +3822,11 @@ private:
                     return;
                 }
             }
-            if (shape.floating) {
+            if (*lane == 0 && base.kind == mir::ValueKind::Undefined) {
+                // No one reads the other lanes.
+                if (shape.floating) copy(to, reg(scalar));
+                else define(Opcode::VectorDup, to, {zero_or_register(scalar)}, {shape.arrangement()});
+            } else if (shape.floating) {
                 define(Opcode::VectorInsertLane, to, {vector, reg(scalar)}, {*lane, 0, shape.element_bits});
             } else {
                 define(Opcode::VectorInsert, to, {vector, zero_or_register(scalar)},

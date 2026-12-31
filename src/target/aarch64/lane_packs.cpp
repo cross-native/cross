@@ -96,8 +96,9 @@ struct LaneRead {
     }
 };
 
-// A column is a private splat of the first word with the second
-// inserted in lane one. Both integer and floating lanes have this form.
+// A column is a private splat of the first word, or a vector with it in
+// lane zero, with the second inserted in lane one. Both integer and
+// floating lanes have this form.
 struct Column {
     unsigned splat, insert;
     unsigned low, high;
@@ -317,8 +318,12 @@ bool fold_pair_construction(machine::Function& fn, const LanePacking& policy) {
         for (unsigned at = 0; at < code.size(); ++at) {
             const auto& i = code[at];
             if (i.kind == machine::InstructionKind::Call || !i.clobbers.empty()) splats.clear();
-            const bool floating = i.opcode == Opcode::VectorDupLane && immediate(i, 1) == 0 &&
-                (immediate(i, 2) == 4 || immediate(i, 2) == 5);
+            const bool low = i.kind == machine::InstructionKind::Copy && i.defs.size() == 1 && i.uses.size() == 1 &&
+                i.defs[0].mode.bits >= 64 && i.uses[0].mode.bits == 32 && !i.may_load && !i.may_store &&
+                is_virtual(i.uses[0]) &&
+                fn.virtual_register_classes[i.uses[0].id] == machine::VirtualRegisterClass::Floating;
+            const bool floating = low || (i.opcode == Opcode::VectorDupLane && immediate(i, 1) == 0 &&
+                (immediate(i, 2) == 4 || immediate(i, 2) == 5));
             const bool integer = !policy.strict && i.opcode == Opcode::VectorDup && immediate(i, 1) == 4;
             if ((floating || integer) && is_virtual(i.defs[0]) && defs[i.defs[0].id] == 1 &&
                 is_virtual(i.uses[0]) && defs[i.uses[0].id] == 1 && uses[i.defs[0].id] == 1)
@@ -330,7 +335,7 @@ bool fold_pair_construction(machine::Function& fn, const LanePacking& policy) {
             if (pos == splats.end()) continue;
             const auto op = code[pos->second].opcode;
             if (i.opcode == Opcode::VectorInsertLane ?
-                op == Opcode::VectorDupLane && immediate(i, 3) == 0 && immediate(i, 4) == 32 :
+                op != Opcode::VectorDup && immediate(i, 3) == 0 && immediate(i, 4) == 32 :
                 op == Opcode::VectorDup && immediate(i, 3) == 32)
                 pairs.emplace(at, pos->second);
         }

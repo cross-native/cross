@@ -321,6 +321,7 @@ add_library(cross_middle
     src/middle/mir_transform.cpp
     src/middle/mir_wide.cpp
     src/middle/mir_vector_lowering.cpp
+    src/middle/mir_lane_lists.cpp
     src/middle/mir_share.cpp
     src/middle/mir_soft_float.cpp
     src/middle/mir_tails.cpp
@@ -19578,7 +19579,12 @@ if(BUILD_TESTING)
     foreach(level O0 O2)
         add_native_matrix_runtime(vector_lists vector-lists middle "middle;feature.vector;feature.initializer" ${level})
         add_native_matrix_runtime(vector_shifts vector-shifts middle "middle;feature.vector;feature.evaluation" ${level})
+        add_native_matrix_runtime(lane_lists lane-lists middle "middle;feature.vector;feature.optimization" ${level})
     endforeach()
+    cross_target_tests(cross_lane_lists "${CMAKE_SOURCE_DIR}/test/middle/lane_lists.py"
+        ARCHS x86_64 aarch64
+        LABELS check.codegen middle feature.optimization feature.vector
+        ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(idle_branches idle-branches middle "middle;feature.optimization;feature.branch" O2)
     cross_target_tests(cross_idle_branches "${CMAKE_SOURCE_DIR}/test/middle/idle_branches.py"
         ARCHS x86_64 aarch64 arm mips powerpc

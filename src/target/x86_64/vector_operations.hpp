@@ -277,6 +277,14 @@ inline std::vector<InstructionCostId> vector_operation_instructions(
         default: return {};
         }
     }
+    if (query.operation == O::InsertInteger) {
+        // PINSRW moves a general register into its lane, as PINSRB, PINSRD
+        // and PINSRQ do from SSE4.1 on. SSE2 rotates the lane to the front,
+        // replaces it with MOVSS, and rotates it back.
+        if (query.element_bits == 16 || subtarget.has_feature(Feature::Sse41)) return {I::Movd};
+        if (query.element_bits == 64) return {I::Movd, I::Shufps};
+        return {I::Movd, I::Shufps, I::Shufps, I::Shufps};
+    }
     if (query.element_bits == 8 && query.vector_bits == 128 &&
         (query.operation == O::ShiftLeft || query.operation == O::ShiftRightLogical)) {
         const auto shift = query.operation == O::ShiftLeft ? I::Psllw : I::Psrlw;

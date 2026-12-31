@@ -956,6 +956,8 @@ enum class CostedVectorOperation {
     AlternatingSubtractAdd,
     MultiplyByElement,
     InsertFloatLoad,
+    // A general register into a lane.
+    InsertInteger,
 };
 
 // A lane index addresses the concatenation of one or two equal vectors.

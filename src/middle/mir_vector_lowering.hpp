@@ -3,6 +3,7 @@
 #pragma once
 
 #include "middle/mir.hpp"
+#include "target/subtarget.hpp"
 
 #include <set>
 #include <unordered_set>
@@ -19,6 +20,11 @@ struct VectorChannels {
 };
 
 bool combine_vector_fills(ManagedFunction& function, const hir::Module& module);
+
+// Builds a vector that inserts fill lane by lane from fewer instructions.
+// The values that this leaves unread stay for the caller to remove.
+bool combine_lane_lists(ManagedFunction& function, hir::Module& module, const Subtarget& target,
+                        const CompilerOptions& options);
 
 void split_vector_channels(ManagedFunction& function, hir::Module& module,
                            const Subtarget& target, const VectorChannels& channels);

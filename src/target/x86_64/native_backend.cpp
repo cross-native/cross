@@ -4823,7 +4823,9 @@ private:
                      {r(view(integer, bits == 64 ? 64 : 32))}, r(scalar));
             }
             // VBROADCASTSD has no 128-bit form.
-            if (wide || (subtarget_.has_feature(Feature::Avx2) && !(shape.floating && bits == 64))) {
+            if (value_.operands.size() == 3) {
+                // Only lane 0 is read.
+            } else if (wide || (subtarget_.has_feature(Feature::Avx2) && !(shape.floating && bits == 64))) {
                 form(broadcast_opcode(shape), {r(scalar)}, r(destination));
             } else if (shape.floating) {
                 if (bits == 32) form(Op::SimdShufps, {imm(0), r(scalar)}, r(scalar), true);
@@ -11372,65 +11374,6 @@ private:
         return result;
     }
 
-    // Integer lane insertion uses a frame home. When every inserted lane is
-    // the splatted base plus a constant, a packed add applies all offsets.
-    std::optional<machine::Instruction> select_lane_offsets(
-        const mir::ManagedValue& value, std::vector<machine::Instruction>& before) {
-        using mir::ValueKind;
-        const auto& type = hir_.type(value.type);
-        const auto width = type_bits(hir_, value.type);
-        const auto bits = type_bits(hir_, *type.element);
-        if (!options_.vector_combine || options_.optimize_for != OptimizationGoal::Speed ||
-            options_.code_model == CodeModel::Medium || options_.code_model == CodeModel::Large ||
-            vector_is_floating(hir_, value.type) || type.scalable ||
-            (bits != 8 && bits != 16 && bits != 32 && bits != 64) ||
-            (width != 128 && width != 256 && width != 512) ||
-            !packed_integer_operation(subtarget_, CostedVectorOperation::Add, bits, width, false))
-            return std::nullopt;
-
-        const machine::IntegerMode mode{static_cast<std::uint16_t>(bits)};
-        std::vector<machine::Operand> offsets(type.lanes, immediate_operand(0, 0, mode));
-        std::uint64_t filled = 0;
-        std::optional<mir::ValueId> base;
-        const auto* node = &value;
-        while (node->kind == ValueKind::InsertElement) {
-            const auto& index = source_->values[node->operands[1].value];
-            const auto& sum = source_->values[node->operands[2].value];
-            if (index.kind != ValueKind::ConstantInteger || index.integer_high ||
-                index.integer >= type.lanes || sum.kind != ValueKind::Binary ||
-                sum.binary != mir::BinaryOperation::Add) return std::nullopt;
-            const auto bit = std::uint64_t{1} << index.integer;
-            if (filled & bit) return std::nullopt;
-            filled |= bit;
-            auto scalar = sum.operands[0];
-            auto offset = sum.operands[1];
-            if (source_->values[scalar.value].kind == ValueKind::ConstantInteger)
-                std::swap(scalar, offset);
-            const auto& constant = source_->values[offset.value];
-            if (constant.kind != ValueKind::ConstantInteger || (base && *base != scalar))
-                return std::nullopt;
-            base = scalar;
-            offsets[index.integer] = immediate_operand(constant.integer, 0, mode);
-            node = &source_->values[node->operands.front().value];
-        }
-        if (node->kind != ValueKind::Splat || node->operands.front() != *base)
-            return std::nullopt;
-        const auto splat = reg(node->id);
-        const auto delta = scalar_temporary(splat.mode, value.location, machine::VirtualRegisterClass::Vector);
-        const auto shape = vector_metadata(value.type);
-        auto literal = target_instruction(Opcode::Vconstant, value.location);
-        literal.defs = {delta};
-        literal.operands = std::move(offsets);
-        literal.operands.push_back(shape);
-        before.push_back(std::move(literal));
-
-        auto add = target_instruction(Opcode::Vadd, value.location);
-        add.uses = {splat, delta};
-        add.defs = {reg(value.id)};
-        add.operands = {register_operand(splat), register_operand(delta), shape};
-        return add;
-    }
-
     // A mask has the same value in all unrolled copies. Share its
     // definition in the block so loop motion sees just one candidate.
     using LiteralKey = std::pair<unsigned, std::array<std::uint8_t, 64>>;
@@ -12894,7 +12837,20 @@ private:
                 }
             }
             if (auto packed = select_four_singles(value)) return *packed;
-            if (auto add = select_lane_offsets(value, before)) return *add;
+            // Over an undefined vector lane 0 is the scalar register itself:
+            // a splat whose other lanes, by its second operand, no one reads.
+            if (const auto& lane = source_->values[value.operands[1].value];
+                source_->values[value.operands[0].value].kind == ValueKind::Undefined &&
+                type_bits(hir_, value.type) == 128 && lane.kind == ValueKind::ConstantInteger &&
+                !lane.integer && !lane.integer_high) {
+                auto low = target_instruction(Opcode::Vsplat, value.location);
+                const auto scalar = reg(value.operands[2]);
+                low.uses = {scalar};
+                low.defs = {reg(value.id)};
+                low.operands = {register_operand(scalar), immediate_operand(1, 0, machine::i64),
+                                vector_metadata(value.type)};
+                return low;
+            }
             auto instruction = target_instruction(Opcode::Vinsert, value.location);
             if (!subtarget_.has_feature(Feature::Sse41) && type_bits(hir_, *hir_.type(value.type).element) == 8) {
                 append_fixed_clobber(instruction, "rax", machine::i64);
@@ -19058,7 +19014,7 @@ private:
                 }
                 if (instruction.opcode == Opcode::Vsplat &&
                     instruction.defs.size() == 1 &&
-                    instruction.uses.size() == 1) {
+                    instruction.uses.size() == 1 && instruction.operands.size() == 2) {
                     const auto shape = vector_shape(instruction);
                     const auto bits = instruction.defs.front().mode.bits;
                     auto* load = defining(instruction.uses.front());
@@ -24026,6 +23982,7 @@ private:
                     instruction.opcode == Opcode::VsignMask ||
                     instruction.opcode == Opcode::Vsplat ||
                     instruction.opcode == Opcode::Vconstant ||
+                    instruction.opcode == Opcode::VpermuteLanes ||
                     instruction.opcode == Opcode::VindexedLoad ||
                     instruction.opcode == Opcode::VindexedStore ||
                     instruction.opcode == Opcode::VinsertIndexed ||
@@ -24067,8 +24024,10 @@ private:
                                          static_cast<unsigned>(shape->value),
                                          128, false));
                 }
-                // A variable lane is read through RCX into RAX.
-                if (instruction.opcode == Opcode::Vextract) {
+                // A variable lane is read through RCX into RAX and written
+                // through both. A byte without PINSRB declares them.
+                if (instruction.opcode == Opcode::Vextract ||
+                    (instruction.opcode == Opcode::Vinsert && instruction.defs.front().mode.bits == 128)) {
                     return instruction.operands.size() >= 2 &&
                            std::holds_alternative<machine::ImmediateOperand>(
                                instruction.operands[1]);

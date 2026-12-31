@@ -92,7 +92,8 @@ bool eliminate_dead_definitions(machine::Function& function) {
             const auto before = block.instructions.size();
             std::erase_if(block.instructions, [&](const Instruction& instruction) {
                 const bool removable =
-                    (instruction.kind == machine::InstructionKind::Target || plain_copy(instruction)) &&
+                    (instruction.kind == machine::InstructionKind::Target ||
+                     instruction.kind == machine::InstructionKind::ImplicitDef || plain_copy(instruction)) &&
                     !instruction.may_load && !instruction.may_store && !instruction.has_side_effects &&
                     !instruction.patch && !instruction.defs.empty();
                 return removable &&
