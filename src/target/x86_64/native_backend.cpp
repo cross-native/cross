@@ -25079,7 +25079,7 @@ private:
                 const auto to = operation.defs.front().mode.bits;
                 // A truncation can keep its low bits in the input register.
                 // A widening MOVZX normally writes either register.
-                if ((for_size && base == Opcode::Trunc) ||
+                if (base == Opcode::Trunc ||
                     (base == Opcode::Zext && std::ranges::any_of(operation.allocation_operands,
                      [](const auto& operand) {
                          return operand.kind == machine::AllocationOperand::Kind::PreserveLowBits;
