@@ -32269,7 +32269,7 @@ private:
             auto& op = code[at];
             if (removed[at]) continue;
             if (op.kind == K::ConditionalBranch || op.opcode == O::SimdTestb) break;
-            if (op.patch || writes(op)) return std::nullopt;
+            if (op.patch || writes(op) || (zero && std::ranges::find(op.uses, flags) != op.uses.end())) return std::nullopt;
             if (flag_effect(op) == native::FlagEffect::Preserve) continue;
             if (zero || op.opcode != O::SimdXorl || op.operands.size() != 2 || op.operands[0] != op.operands[1])
                 return std::nullopt;

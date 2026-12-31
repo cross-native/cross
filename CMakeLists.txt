@@ -19695,6 +19695,8 @@ if(BUILD_TESTING)
     foreach(level O0 O2 Os)
         add_native_matrix_runtime(later_conditions later-conditions target/x86_64 "feature.branch;feature.optimization" ${level})
     endforeach()
+    add_native_matrix_runtime(later_conditions later-conditions target/x86_64 "feature.branch;feature.optimization"
+        -fno-tree-ccp -fno-thread-jumps -fno-tree-fre -fno-peel-loops)
     cross_target_tests(cross_later_conditions_codegen "${CMAKE_SOURCE_DIR}/test/target/x86_64/later_conditions.py"
         ARCHS x86_64
         LABELS check.codegen backend.native feature.branch feature.optimization

@@ -31,6 +31,14 @@
     return same ? 11u32 : 12u32;
 }
 
+// A zero whose own flags are read stays an XOR.
+[[noinline]] global u32 matching(const u8 *text, in u32 count, in u32 key) {
+    i32 same = 0i32;
+    u32 i = 0u32;
+    for (; same && i < count; ++i) same = text[i] == (u8)key ? 1i32 : 0i32;
+    return same ? i : count + 7u32;
+}
+
 global u32 test_entry() {
     i32 told = 9i32;
     if (stored(1i32, 2i32, &told) != 3u32 || told != 1i32) return 1u32;
@@ -46,6 +54,8 @@ global u32 test_entry() {
     const f64 nan = zero / zero;
     if (selected(nan) != 9u32 || unordered(nan, nan, &told) != 12u32 || told != 0i32) return 9u32;
     if (unordered(1.0f64, 1.0f64, &told) != 11u32 || told != 1i32) return 10u32;
+    const u8 text[2] = {3u8, 3u8};
+    if (matching(text, 2u32, 3u32) != 9u32) return 11u32;
     return 0u32;
 }
 
