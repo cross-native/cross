@@ -313,7 +313,7 @@ private:
                 c.kind = Column::Linear;
                 if (!c.multiplier || c.offset) column += unit;
                 if (c.multiplier > 1) {
-                    const IntegerOperationCostQuery query{bits, false, c.multiplier};
+                    const IntegerOperationCostQuery query{std::max(bits, 32U), false, c.multiplier};
                     column += size_ ? unit * target_.integer_operation_instructions(
                         CostedIntegerOperation::Multiply, query).value_or(2)
                         : target_.integer_operation_cost(CostedIntegerOperation::Multiply, query).value_or(3);
@@ -460,10 +460,15 @@ private:
             return convert(builder, b, value, c.type);
         }
         if (!c.multiplier) return builder.constant(b, c.type, c.offset);
-        const auto type = unsigned_type(width(hir_, c.type));
+        // Selectors multiply words, not bytes or halfwords. A step down
+        // stays a small negative factor there.
+        const auto narrow = width(hir_, c.type);
+        const auto bits = std::max(narrow, 32U);
+        const auto type = unsigned_type(bits);
         auto value = convert(builder, b, index, type);
         if (c.multiplier != 1) {
-            const auto scale = builder.constant(b, type, c.multiplier);
+            const auto down = narrow < bits && c.multiplier >> (narrow - 1) & 1;
+            const auto scale = builder.constant(b, type, down ? (c.multiplier | ~mask(narrow)) & mask(bits) : c.multiplier);
             value = builder.binary(b, type, Bin::Multiply, value, scale);
         }
         if (c.offset) {

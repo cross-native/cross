@@ -141,11 +141,53 @@ static i32 normalize(in i32 x) {
     }
 }
 
+// Bytes and halfwords in equal steps, which wrap in the last function.
+[[noinline]] global u8 steps_up(u32 x) {
+    u8 result = 1;
+    switch (x) {
+    case 3: result = 1; break;
+    case 4: result = 9; break;
+    case 5: result = 17; break;
+    case 6: result = 25; break;
+    case 7: result = 33; break;
+    case 8: result = 41; break;
+    }
+    return result;
+}
+
+[[noinline]] global i16 steps_down(u32 x) {
+    switch (x) {
+    case 0: return 300;
+    case 1: return 265;
+    case 2: return 230;
+    case 3: return 195;
+    case 4: return 160;
+    case 5: return 125;
+    default: return 0;
+    }
+}
+
+[[noinline]] global u8 steps_around(u32 x) {
+    switch (x) {
+    case 10: return 5;
+    case 11: return 82;
+    case 12: return 159;
+    case 13: return 236;
+    case 14: return 57;
+    case 15: return 134;
+    default: return 3;
+    }
+}
+
 global i32 test_entry() {
     visits = 0;
     u32 expected = 0;
     for (i32 i = -128; i <= 127; ++i) {
         if (cascade(i, 20, 3) != (i == 1 ? 17 : 23)) return 13;
+        const u32 step = (u32)i;
+        if (steps_up(step) != (step >= 3 && step <= 8 ? 8 * step - 23 : 1)) return 14;
+        if (steps_down(step) != (step <= 5 ? 300 - 35 * i : 0)) return 15;
+        if (steps_around(step) != (step >= 10 && step <= 15 ? (u8)(5 + 77 * (step - 10)) : 3)) return 16;
         if (squares((i8)i) != (i >= -4 && i <= 4 && i != 2 ? i * i : 19)) return 1;
         const u32 j = (u32)i;
         const u32 y = j + 138;
