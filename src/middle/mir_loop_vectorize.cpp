@@ -2784,7 +2784,8 @@ struct Prices {
                     const auto n = map.parts(step.bits);
                     if (step.bits > r.from) {
                         const bool sign = step.op == LaneOp::SignExtendLow;
-                        if (map.gathered(r.input)) return charge_lanes(lane_cost(step.op), step.bits, 1);
+                        if (map.gathered(r.input) && step.bits <= map.bits)
+                            return charge_lanes(lane_cost(step.op), step.bits, 1);
                         if (step.bits == map.group_bits) {
                             const auto op = step.bits == 4 * r.from
                                 ? (sign ? O::SignExtendQuarterWidth : O::ZeroExtendQuarterWidth)
@@ -4017,7 +4018,7 @@ struct Emit {
             if (step.bits > r.from) {
                 const bool sign = step.op == LaneOp::SignExtendLow;
                 for (auto x : inputs) {
-                    if (map.gathered(r.input)) {
+                    if (map.gathered(r.input) && step.bits <= map.bits) {
                         outputs.push_back(packed_op(body, type, step.op, x));
                     } else if (step.bits == map.group_bits) {
                         outputs.push_back(b.cast(body, type, sign ? C::SignExtend : C::ZeroExtend, x));

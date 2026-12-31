@@ -1544,7 +1544,34 @@ static i32 check_planes() {
     return 0;
 }
 
+// Separate reads fill a register at the output's width. The arithmetic
+// in words needs both of its halves.
+[[noinline]] global void half_reads(u16 *restrict to, const u16 *restrict from) {
+    for (i32 i = 0; i < 19; ++i) to[i] = (u16)(from[i * 2] >> 2);
+}
+
+[[noinline]] global void half_reads_signed(i16 *restrict to, const i16 *restrict from) {
+    for (i32 i = 0; i < 16; ++i) to[i] = (i16)((from[i * 3 + 1] >> 3) - 5);
+}
+
+static i32 check_wide_reads() {
+    u16 from[48], to[20];
+    i16 signed_from[52], signed_to[17];
+    for (i32 i = 0; i < 48; ++i) from[i] = (u16)(i * 4099 + 7);
+    for (i32 i = 0; i < 52; ++i) signed_from[i] = (i16)(i * 4099 - 30000);
+    to[19] = 1;
+    signed_to[16] = 1;
+    half_reads(to, from);
+    half_reads_signed(signed_to, signed_from);
+    for (i32 i = 0; i < 19; ++i) if (to[i] != (u16)(i * 8198 + 7) >> 2) return 221;
+    for (i32 i = 0; i < 16; ++i)
+        if (signed_to[i] != ((i16)(i * 12297 - 25901) >> 3) - 5) return 222;
+    return to[19] == 1 && signed_to[16] == 1 ? 0 : 223;
+}
+
 global i32 test_main() {
+    i32 wide_reads = check_wide_reads();
+    if (wide_reads) return wide_reads;
     i32 planes = check_planes();
     if (planes) return planes;
     i32 wide_products = check_wide_products();
