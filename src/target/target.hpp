@@ -293,9 +293,10 @@ struct AbiEntry {
     // Nonzero marks a private-call convention candidate for subtargets whose
     // native integer registers have this width.
     unsigned private_carrier_bits{};
-    // The largest natural alignment of a scalar in compilations with this
-    // ABI, in bytes; zero keeps the target's.
+    // The largest natural alignment of a scalar and of a fixed vector in
+    // compilations with this ABI, in bytes; zero keeps the target's.
     unsigned natural_alignment_limit{};
+    unsigned vector_alignment_limit{};
     std::vector<AbiRegisterBank> banks;
     std::vector<AbiRule> rules;
     std::vector<std::string> call_clobbers;
@@ -774,6 +775,9 @@ struct TargetDataLayout {
     floating::NanEncoding nan2008_encoding{};
     // Whether unnamed bit-fields count for the alignment of their structure.
     bool unnamed_bit_field_alignment{};
+    // The largest natural alignment of a fixed vector; zero aligns every
+    // vector to its size.
+    unsigned vector_alignment_limit{};
 };
 
 // Target-independent optimizations describe the value they need priced;

@@ -1606,8 +1606,9 @@ typedef u32 scalable_u32 [[scalable_vector(4)]];
 `ext_vector_type(N)` creates a fixed vector of `N` elements. The element type
 must be a non-atomic integer, floating, or target-supported scalar type, and
 the resulting size must be representable on the target. A fixed vector
-can span multiple registers or use scalar lanes. It has ordinary object
-size and alignment. A vector's lane type carries
+can span multiple registers or use scalar lanes. Its size is that of its
+lanes, and its natural alignment is the largest power of two that divides the
+size, up to the limit of the target or the ABI model. A vector's lane type carries
 no `aligned` request; a vector's alignment is its natural one unless the vector
 type itself is declared with `aligned`.
 

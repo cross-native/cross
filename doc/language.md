@@ -470,6 +470,9 @@ global u8x8 average(u8x8 a, u8x8 b, i32 bias) {
 }
 ```
 
+A vector is aligned to its size, but to at most 16 bytes on AArch64 and 8 on
+ARM.
+
 Local storage can be constrained: `register T x;` has no address and never
 spills, `stack T x;` always gets an addressable frame slot of its own, which
 objects with disjoint lifetimes otherwise may share (`-fstack-reuse`), and

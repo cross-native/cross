@@ -388,6 +388,7 @@ abi "example-regs" {
 | `features` | list | `[]` | no |
 | `private_carrier_bits` | integer | none | no |
 | `natural_alignment_limit` | integer | the target's | no |
+| `vector_alignment_limit` | integer | the target's | no |
 | `llvm_calling_convention` | text | `""` | no |
 | `gcc_calling_attribute` | text | `""` | no |
 | `type.NAME` | text | none | no |
@@ -555,7 +556,9 @@ that a scalar type has by its size in compilations with the entry as their
 ABI; records, arrays, and alignment requests follow from it. Without it the
 target's applies: 8 on MIPS and 16 on x86-64 and AArch64. The shipped
 `n64` and `x64` set 16, so `i128` and `u128` have the 16-byte alignment of
-GCC's `__int128`.
+GCC's `__int128`. `vector_alignment_limit` is the same for fixed vectors.
+Without it the target's applies: 16 on AArch64, 8 on ARM, and none elsewhere,
+where a vector is aligned to its size.
 
 On MIPS, every entry with 64-bit addresses, shipped or user-defined, produces
 ELF64 objects as described in [targets.md](targets.md#mips).

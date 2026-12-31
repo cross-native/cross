@@ -317,6 +317,8 @@ public:
                                    : 64U;
         module_.natural_alignment_limit =
             abi ? abi->natural_alignment_limit : 0U;
+        module_.vector_alignment_limit =
+            abi ? abi->vector_alignment_limit : 0U;
         module_.has_sample_profile = !options_.profile_sample_use.empty();
         if (options_.group_sections) module_.first_patch_identity = options_.group_sections->unique << 20;
         for (unsigned kind = static_cast<unsigned>(BuiltinType::Void);
@@ -4438,12 +4440,13 @@ std::string type_name(const Module& module, TypeId id) {
 
 namespace {
 
-// The largest natural alignment of a scalar: the compilation ABI's, else
-// the target's.
-unsigned scalar_alignment_limit(const Module& module, const TargetInfo& target) {
-    return module.natural_alignment_limit != 0
-               ? module.natural_alignment_limit
-               : target.data_layout.natural_alignment_limit;
+// The largest natural alignment of a scalar or a vector: the compilation
+// ABI's, else the target's.
+unsigned alignment_limit(const Module& module, const TargetInfo& target, bool vector) {
+    const auto& layout = target.data_layout;
+    if (!vector) return module.natural_alignment_limit ? module.natural_alignment_limit : layout.natural_alignment_limit;
+    const auto limit = module.vector_alignment_limit ? module.vector_alignment_limit : layout.vector_alignment_limit;
+    return limit ? limit : std::numeric_limits<unsigned>::max();
 }
 
 std::optional<std::uint64_t> source_alignment(const Module& module, const TypePtr& type,
@@ -4484,7 +4487,7 @@ std::optional<std::uint64_t> source_alignment(const Module& module, const TypePt
     } else if (const auto size = source_natural_size(module, type, target)) {
         natural = natural_storage_alignment(*size,
             type->kind == cross::Type::Kind::Builtin && type->builtin == BuiltinType::F80,
-            scalar_alignment_limit(module, target), target.data_layout.f80_alignment);
+            alignment_limit(module, target, type->kind == cross::Type::Kind::Vector), target.data_layout.f80_alignment);
     }
     if (!natural) return {};
     // A typedef request is the type's alignment, even below the natural one.
@@ -4673,7 +4676,7 @@ std::optional<std::uint64_t> natural_alignment(
     if (!size) return std::nullopt;
     return natural_storage_alignment(*size,
         type.kind == Type::Kind::Builtin && type.builtin == BuiltinType::F80,
-        scalar_alignment_limit(module, target), target.data_layout.f80_alignment);
+        alignment_limit(module, target, type.kind == Type::Kind::Vector), target.data_layout.f80_alignment);
 }
 
 std::optional<std::uint64_t> layout_size(const Module& module, TypeId id,

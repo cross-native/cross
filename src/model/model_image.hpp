@@ -159,7 +159,7 @@ private:
     RECORD(AbiEntry, id, canonical_name, source, aliases, architecture, address_bits,
            address_bits_from_triple, llvm_calling_convention, gcc_calling_attribute,
            compilation_selectable, function_selectable, elf_abi_tag, bare_elf_traditional_format,
-           features, private_carrier_bits, natural_alignment_limit, banks, rules, call_clobbers,
+           features, private_carrier_bits, natural_alignment_limit, vector_alignment_limit, banks, rules, call_clobbers,
            pic_call_clobbers, call_preserved_views, reserved_registers, argument_register_failure,
            result_register_failure, stack_layout, argument_stack_base, link_word, back_chain,
            stack_alignment, stack_slot_bytes, return_address_bytes, stack_order, variadic_supported,

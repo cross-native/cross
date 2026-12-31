@@ -367,7 +367,7 @@ FunctionCache::FunctionCache(const hir::Module& hir, const Subtarget& target,
     out.number(registry.abis().size());
     for (const auto& abi : registry.abis()) out.fields(abi.id, abi.canonical_name);
     out.fields(target.target().address_spaces, registry.address_spaces());
-    out.fields(hir.address_bits, hir.natural_alignment_limit, hir.default_abi, hir.first_patch_identity);
+    out.fields(hir.address_bits, hir.natural_alignment_limit, hir.vector_alignment_limit, hir.default_abi, hir.first_patch_identity);
     out.number(hir.retained_code_sections.size());
     for (const auto& section : hir.retained_code_sections) out.put(section);
     // Whole-group layout is needed for record containment, including records

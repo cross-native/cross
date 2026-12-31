@@ -551,9 +551,10 @@ public:
     // the selected ABI width on HIR prevents the middle end from silently
     // assuming x86-64 when a 32-bit or capability-oriented target is added.
     unsigned address_bits{64};
-    // The compilation ABI's limit on the natural alignment of scalars, in
-    // bytes; zero keeps the target's.
+    // The compilation ABI's limits on the natural alignment of scalars and
+    // of vectors, in bytes; zero keeps the target's.
     unsigned natural_alignment_limit{};
+    unsigned vector_alignment_limit{};
     // Group-wide, even when an individual function has no matching samples.
     bool has_sample_profile{};
     // Private layout facts may be reused only in this exact prepared graph.

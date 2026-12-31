@@ -1837,7 +1837,7 @@ private:
                  "llvm_calling_convention", "gcc_calling_attribute",
                  "compilation_selectable", "function_selectable",
                  "elf_abi_tag", "bare_elf_traditional_format", "features", "private_carrier_bits",
-                 "natural_alignment_limit",
+                 "natural_alignment_limit", "vector_alignment_limit",
                  "call_clobbers", "pic_call_clobbers",
                  "call_preserved_views", "reserved_registers", "argument_register_failure",
                  "result_register_failure", "stack_layout",
@@ -1943,13 +1943,15 @@ private:
             }
             result.private_carrier_bits = *value;
         }
-        if (const auto value =
-                unsigned_property(properties, "natural_alignment_limit")) {
-            if (*value == 0 || (*value & (*value - 1U)) != 0) {
-                fail(line, "ABI natural_alignment_limit must be a power of two");
+        for (const auto& [property, limit] : {std::pair{"natural_alignment_limit", &result.natural_alignment_limit},
+                                              std::pair{"vector_alignment_limit", &result.vector_alignment_limit}}) {
+            const auto value = unsigned_property(properties, property);
+            if (!value) continue;
+            if (!std::has_single_bit(*value)) {
+                fail(line, "ABI " + std::string(property) + " must be a power of two");
                 return std::nullopt;
             }
-            result.natural_alignment_limit = *value;
+            *limit = *value;
         }
         if (const auto value = list_property(properties, "reserved_registers")) {
             result.reserved_registers = *value;

@@ -299,6 +299,7 @@ TargetInfo make_target() {
                               {"thumbv7m-", 32}, {"thumbv7em-", 32}};
     result.data_layout = {ByteOrder::Little, 8, 16, 8, BitFieldOrder::LeastSignificantFirst,
                           CodeAddressRepresentation::Flat, {}};
+    result.data_layout.vector_alignment_limit = 8;
     result.registers = registers();
     result.options = {
         {"m.tls-dialect", {}, OptionValueKind::Enumeration, std::string("gnu2"), {"gnu2"}, 0, 0,

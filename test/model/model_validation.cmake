@@ -297,6 +297,18 @@ abi "a" {
     rule "integer" { match = ["integer"]; action = "direct"; bank = "integer"; }
 }
 ]=])
+expect_rejected(abi-vector-alignment-limit 1
+    "ABI vector_alignment_limit must be a power of two" [=[
+abi "a" {
+    architecture = "x86-64";
+    address_bits = 64;
+    vector_alignment_limit = 0;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    bank "integer" { class = "integer"; register_bits = 64; arguments = ["rdi"]; results = ["rax"]; }
+    rule "integer" { match = ["integer"]; action = "direct"; bank = "integer"; }
+}
+]=])
 expect_accepted(abi-member-rules [=[
 abi "a" {
     architecture = "x86-64";

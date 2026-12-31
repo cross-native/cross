@@ -19590,6 +19590,8 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(byte_sums byte-sums middle "middle;feature.integer;feature.optimization" ${level})
         add_native_matrix_runtime(large_objects large-objects middle/data "middle;feature.object" ${level})
         add_native_matrix_runtime(narrow_lanes narrow-lanes middle "middle;feature.vector;feature.evaluation" ${level})
+        add_native_matrix_runtime(vector_alignment vector-alignment middle
+            "middle;feature.vector;feature.records;feature.abi" ${level})
     endforeach()
     add_native_matrix_runtime(undefined_lanes undefined-lanes middle "middle;feature.vector;feature.optimization"
         -Os -fno-tree-ccp -fpeel-loops)
@@ -19597,6 +19599,10 @@ if(BUILD_TESTING)
         ARCHS x86_64 aarch64
         LABELS check.codegen middle feature.optimization feature.vector
         ARGS $<TARGET_FILE:cross_cc>)
+    cross_target_tests(cross_vector_alignment "${CMAKE_SOURCE_DIR}/test/middle/vector_alignment.py"
+        ARCHS x86_64 aarch64 arm mips powerpc
+        LABELS check.compile middle feature.vector feature.records feature.abi feature.model
+        ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/middle/vector_alignment.x")
     cross_target_tests(cross_large_objects "${CMAKE_SOURCE_DIR}/test/middle/data/large_objects.py"
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen middle feature.object feature.assembler

@@ -171,7 +171,7 @@ struct KeyWriter {
 };
 
 void layout_facts(KeyWriter& out, const hir::Module& hir) {
-    out(hir.address_bits, hir.natural_alignment_limit, hir.default_abi, hir.types.size());
+    out(hir.address_bits, hir.natural_alignment_limit, hir.vector_alignment_limit, hir.default_abi, hir.types.size());
     for (const auto& type : hir.types) {
         out.nominal(type.nominal_key(), type.nominal_identity.get(), type.nominal_arguments.get());
         out(type.kind, type.builtin, type.pointee, type.is_const, type.is_volatile, type.nominal_name,
