@@ -49,3 +49,10 @@ for function, variable in (("unrolled", "total"), ("unrolled", "step"),
 threaded = compile_variables(source.parents[2] / "middle/jump_threading_codegen.x",
                              work / "threaded.o", ["-O2", "-fthread-jumps-limit=64"])
 assert "DW_AT_location" in threaded["release"]["pick"]
+
+line = 1 + source.read_text().split("\n").index("        sum += step * scale;")
+text = subprocess.check_output([cc, "-S", "-g", "-O2", "-fno-unroll-loops", *target[arch], source, "-o", "-"], text=True)
+body = re.search(r"^carried:\n(.*?)^\.(size|end)\s+carried\b", text, re.M | re.S)[1]
+rows = re.split(r"^\s*\.loc\s+\d+\s+(\d+).*$", body, flags=re.M)
+code = [row for at, row in zip(rows[1::2], rows[2::2]) if int(at) == line for row in re.findall(r"^\t[a-z].*", row, re.M)]
+assert len(code) == 1, code

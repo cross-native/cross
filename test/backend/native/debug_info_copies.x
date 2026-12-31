@@ -40,3 +40,14 @@ global u32 samples[64];
 global u32 entry(in u32 seed) {
     return peeled(seed) + unrolled(seed, 7) + packed(19) + threaded(seed, 3);
 }
+
+// The product is carried from pass to pass, and its step runs beside the
+// counter's, where the product's line would show the next counter.
+global u32 carried(const u32 *p, u32 n, u32 scale) {
+    u32 sum = 0;
+    for (u32 step = 1; step != n; step += 1) {
+        sum ^= p[step & 3];
+        sum += step * scale;
+    }
+    return sum;
+}

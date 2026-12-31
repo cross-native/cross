@@ -31206,13 +31206,18 @@ ValueId carry_counter_product(ManagedFunction& function, const hir::Module& modu
                            const BytePointers& byte_pointers,
                            const std::vector<std::optional<BlockId>>& definitions) {
     using B = BinaryOperation;
-    const auto location = function.values[product.lanes.front().value].location;
+    // The start and the step belong to the line of the counter. A debugger
+    // that stops on the product's would find the next pass's counter there.
+    const auto belongs = [&](ManagedValue& value, ValueId owner) {
+        value.location = function.values[owner.value].location;
+        value.inline_site = function.values[owner.value].inline_site;
+    };
     const auto bits = type_bits(module, type);
     auto& before = function.blocks[loop.preheader.value].values;
     auto& header = function.blocks[loop.header.value].values;
     auto& body = function.blocks[product.block.value].values;
     const auto append = [&](ManagedValue value) {
-        value.location = location;
+        belongs(value, product.lanes.front());
         value.id = ValueId{static_cast<std::uint32_t>(function.values.size())};
         const auto id = value.id;
         function.values.push_back(std::move(value));
@@ -31220,6 +31225,7 @@ ValueId carry_counter_product(ManagedFunction& function, const hir::Module& modu
     };
     const auto setup = [&](ManagedValue value) {
         const auto id = append(std::move(value));
+        belongs(function.values[id.value], product.counter);
         before.push_back(id);
         return id;
     };
@@ -31304,6 +31310,7 @@ ValueId carry_counter_product(ManagedFunction& function, const hir::Module& modu
         test.operands = {offset, limit};
     }
     const auto next = append(binary(advance, product.stride ? offset : current, delta));
+    belongs(function.values[next.value], index.update);
     function.blocks[index.latch.value].values.push_back(next);
     function.values[offset.value].incoming = {{loop.preheader, start}, {index.latch, next}};
     return offset;
