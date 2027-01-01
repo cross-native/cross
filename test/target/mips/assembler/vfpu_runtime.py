@@ -50,6 +50,9 @@ typedef f32 quad [[ext_vector_type(4)]];
     if (sum[0] != 6.0f32 || sum[1] != 8.0f32 || sum[2] != 10.0f32 || sum[3] != 12.0f32) return 4;
     quad high = *a > *b ? *a : *b;
     if (high[0] != 5.0f32 || high[1] != 6.0f32 || high[2] != 7.0f32 || high[3] != 8.0f32) return 5;
+    quad change = *a - *b;
+    quad gain = change > 0.0f32 ? change : 0.0f32;
+    if (gain[0] != 0.0f32 || gain[1] != 4.0f32 || gain[2] != 0.0f32 || gain[3] != 4.0f32) return 6;
     quad p = *a * *b;
     return p[0] + p[1] + p[2] + p[3] != 70.0f32;
 }

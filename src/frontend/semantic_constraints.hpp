@@ -22,9 +22,12 @@
 namespace cross {
 
 inline bool vector_conditional(const TypePtr& selector, const TypePtr& yes, const TypePtr& no) {
-    return is_vector(selector) && !selector->scalable && is_integer(selector->element) &&
-           is_vector(yes) && !yes->scalable && yes->lanes == selector->lanes &&
-           is_vector(no) && !no->scalable && no->lanes == selector->lanes;
+    if (!is_vector(selector) || selector->scalable || !is_integer(selector->element)) return false;
+    const auto matches = [&](const TypePtr& arm) {
+        return is_vector(arm) ? !arm->scalable && arm->lanes == selector->lanes
+                              : is_integer(arm) || is_floating(arm);
+    };
+    return (is_vector(yes) || is_vector(no)) && matches(yes) && matches(no);
 }
 
 // Source object designators are independent of whether their effects may be

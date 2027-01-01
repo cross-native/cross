@@ -14,6 +14,8 @@ typedef f32 quad [[ext_vector_type(4)]];
 typedef i32 mask [[ext_vector_type(4)]];
 global void larger(in quad *a, in quad *b, in quad *c) { *c = *a > *b ? *a : *b; }
 global void choose(in mask *m, in quad *a, in quad *b, in quad *c) { *c = *m ? *a : *b; }
+global void positive(in quad *a, in quad *c) { *c = *a > 0.0f32 ? *a : 0.0f32; }
+global void fill(in mask *m, in quad *a, in f32 b, in quad *c) { *c = *m ? b : *a; }
 """
 args = [cc, '-target', triple, '-fcheck-machine-writes', '-c', 'select.x', '-o', 'select.o']
 Path('select.x').write_text(program)

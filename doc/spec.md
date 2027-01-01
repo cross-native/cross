@@ -1626,9 +1626,10 @@ integer lanes of the operands' width, with all zero bits for false and all one
 bits for true.
 
 A fixed integer vector can select between two fixed vectors with `?:`.
-All three have the same lane count, and the selector and the result
-have the same lane width. The selector and both arms are evaluated in
-order. Each nonzero lane chooses the first arm, each zero the second.
+One arm may be a scalar that fills the lanes of the other arm. The
+selector and result have the same lane count and lane width. Evaluate
+the selector and both arms in order. Each nonzero lane chooses the
+first arm, each zero the second.
 For example, `a > b ? a : b` selects the larger of each pair.
 
 A scalar beside a vector, also as the left operand of a shift or as an arm of
