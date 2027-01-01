@@ -106,6 +106,10 @@ std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
     }
     const auto& divisor = function.values[id.value];
     if (divisor.kind == ValueKind::ConstantInteger) {
+        // Keep a constant visible to reciprocal multiplication when
+        // the upper product is one instruction. Sharing would hide it.
+        if (width == word && target.integer_operation_instructions(CostedIntegerOperation::MultiplyHigh,
+                {word, is_signed_integer(hir, v.type)}) == 1) return 0;
         auto low = divisor.integer, high = divisor.integer_high;
         if (std::popcount(low) + std::popcount(high) <= 1) return 0;
         if (high >> 63U && is_signed_integer(hir, v.type)) {

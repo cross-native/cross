@@ -227,3 +227,9 @@ global NUM right(NUM a, NUM b) { return (a % b) - (a / b); }
                 assert sysv.count("\n__cross_divmod_" + ty + ":") == 1
         assert "__cross_divmod_" not in compile_source("-O2")
         assert "__cross_divmod_" not in compile_source("-Os", "-fno-share-operations")
+
+if arch == "arm":
+    # Preserve the reciprocal multiply when the high product is native.
+    source.write_text("global u32 scale(u32 x, u32 y) { return x / 3 + y / 5; }\n")
+    text = compile_source("-Os", "-march=armv5te")
+    assert "__cross_div_u32" not in text and text.count("umull ") == 2
