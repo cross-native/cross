@@ -167,9 +167,19 @@ bool fold_fields(machine::Function& f) {
             const bool busy = pending;
             if (std::ranges::find(i.uses, cr()) != i.uses.end()) pending = false;
             if (std::ranges::find(i.defs, cr()) != i.defs.end()) pending = true;
+            const auto op = decode_opcode(i.opcode);
+            if ((op == Opcode::Stb || op == Opcode::Sth || op == Opcode::Sthbrx) && virt(i.uses.front())) {
+                const auto& field = fields[i.uses.front().id];
+                const auto bits = op == Opcode::Stb ? 8U : 16U;
+                if (field && !field->rotation && std::countr_one(field->mask) >= static_cast<int>(bits)) {
+                    i.uses.front() = field->source;
+                    i.operands.front() = register_operand(field->source);
+                    changed = true;
+                }
+                continue;
+            }
             if (i.defs.size() != 1 || !virt(i.defs[0]) || !std::ranges::all_of(i.uses, virt)) continue;
             const auto id = i.defs[0].id;
-            const auto op = decode_opcode(i.opcode);
             if (op == Opcode::MovImmediate) constants[id] = imm(i, 0);
             // Joining the halves of a register pair ORs each with zero.
             if (op == Opcode::Or || op == Opcode::Xor || op == Opcode::And) {

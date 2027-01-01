@@ -13,6 +13,11 @@ global u32 word = 0xa1b2c3d4u32;
 [[noinline]] global u32 load_at(in const u32 *p, i32 n) { return $::bswap(p[n]); }
 [[noinline]] global u32 half_at(in const u16 *p, u32 n) { return $::bswap(p[n]); }
 [[noinline]] global void store_word(u32 *p, u32 x) { *p = $::bswap(x); }
+[[noinline]] global void narrow_sum(u8 *p, u16 *q, i32 a, i32 b) {
+    *p = (u8)((a + b) & 255);
+    *q = (u16)((a - b) & 65535);
+}
+[[noinline]] global void masked_sum(u8 *p, i32 a, i32 b) { *p = (u8)((a + b) & 127); }
 [[noinline]] global void store_half(u16 *p, u32 x) { *p = $::bswap((u16)x); }
 [[noinline]] global void store_at(u32 *p, u32 n, u32 x) { p[n] = $::bswap(x); }
 [[noinline]] global u32 swap_word(u32 x) { return $::bswap(x) + 1u32; }
@@ -190,5 +195,11 @@ global i32 test() {
     if (marks[0] != 0u8 || marks[1] != 0u8 || marks[2] != 1u8 || marks[3] != 0u8 || marks[4] != 0u8) return 26;
     far_write(distant + 16385, 0x1234abcdu32);
     if (far_read(distant) != 0x1234abcdu32 || distant[8192] != 0x1234abcdu32) return 27;
+    u8 byte = 0;
+    u16 half = 0;
+    narrow_sum(&byte, &half, 0x1234fe, 3);
+    if (byte != 1 || half != 0x34fb) return 28;
+    masked_sum(&byte, 125, 4);
+    if (byte != 1) return 29;
     return 0;
 }
