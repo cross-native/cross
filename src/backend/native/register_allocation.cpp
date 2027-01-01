@@ -4679,10 +4679,12 @@ bool RangeSplits::lend_registers(bool spare) {
             }
             if (!whole) continue;
             const bool written = joins[owner] ? loop.members[*definition[owner]] : std::ranges::any_of(traffic.stores, inside);
-            const bool local = written && !joins[owner] && !traffic.other && traffic.stores.size() == 1 && within(owner) &&
-                within(traffic.stores.front().second.id) && std::ranges::all_of(traffic.loads, inside);
+            // A PHI stores its value on each way in.
+            const bool stored = joins[owner] ? !direct_ && traffic.stores.empty() :
+                traffic.stores.size() == 1 && within(traffic.stores.front().second.id);
+            const bool local = written && stored && !traffic.other && within(owner) && std::ranges::all_of(traffic.loads, inside);
             if (written && !local) continue;
-            if (local) cycles += runs[traffic.stores.front().first] * costs_.store;
+            if (local) cycles += runs[joins[owner] ? *definition[owner] : traffic.stores.front().first] * costs_.store;
             else if (cycles <= runs[*before] * costs_.load) continue;
             else cycles -= runs[*before] * costs_.load;
             wanted.push_back({owner, l, local, 0, cycles, true});
