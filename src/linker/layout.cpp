@@ -341,8 +341,35 @@ bool Link::place_sections() {
             }
             placement->items.push_back(std::move(entry));
         }
-        steps_.push_back({&command, placement.get()});
-        placements_.push_back(std::move(placement));
+        if (statement->by_name) {
+            if (statement->format_name || placement->items.size() != 1 ||
+                !std::holds_alternative<script::InputPattern>(statement->items.front())) {
+                diagnostics_.error(statement->location, "by_name requires one input description and no name");
+                return false;
+            }
+            std::map<std::string, std::vector<InputSection*>> parts;
+            for (auto* input : placement->items.front().sections) parts[input->name].push_back(input);
+            outputs_.pop_back();
+            for (auto& [name, sections] : parts) {
+                auto output = std::make_unique<OutputSection>();
+                output->image = image;
+                output->name = statement->name + "." + name;
+                output->format_name = name;
+                auto part = std::make_unique<Placement>();
+                part->statement = statement;
+                part->output = output.get();
+                part->keep = placement->keep;
+                auto& item = part->items.emplace_back();
+                item.item = &statement->items.front();
+                item.sections = std::move(sections);
+                steps_.push_back({&command, part.get()});
+                outputs_.push_back(std::move(output));
+                placements_.push_back(std::move(part));
+            }
+        } else {
+            steps_.push_back({&command, placement.get()});
+            placements_.push_back(std::move(placement));
+        }
     }
     resolve_inserts();
     if (diagnostics_.errors() != 0) return false;
@@ -754,6 +781,7 @@ std::optional<Link::Value> Link::format_field(const script::Image& image, const 
     if (const auto it = parameters->second.find(expr.name); it != parameters->second.end()) return it->second;
     if (!expr.name.starts_with("image.")) return {};
     if (expr.name == "image.big_endian") return Value{object_.big_endian};
+    if (expr.name == "image.strip_all") return Value{options_.strip_all};
     if (expr.name == "image.flags") return Value{target_->output_flags()};
     if (expr.name == "image.bits") return Value{object_.elf64 ? 64U : 32U};
     if (expr.name == "image.machine") return Value{input_machine_.value_or(object_.machine)};

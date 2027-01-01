@@ -204,7 +204,13 @@ std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes, std::s
         const auto section = static_cast<std::uint32_t>(in.u16(at + 12));
         const auto index = i;
         i += 1 + aux;
-        if (storage == coff::sym_class_file || section == 0xfffe) continue;
+        if (storage == coff::sym_class_file) {
+            entry.type = elf::stt_file;
+            entry.shndx = shn_abs;
+            entry.name = field(bytes.subspan(at + 18, 18 * aux));
+            continue;
+        }
+        if (section == 0xfffe) continue;
         if (section > count && section != 0xffff) return fail("invalid COFF symbol section");
         entry.name = in.u32(at) ? field(bytes.subspan(at, 8)) : name_at(in.u32(at + 4));
         if (entry.name.empty()) return fail("invalid COFF symbol name");

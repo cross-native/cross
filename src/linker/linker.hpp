@@ -584,6 +584,7 @@ struct Options {
     // `--eh-frame-hdr`: a .eh_frame_hdr section and PT_GNU_EH_FRAME.
     bool eh_frame_header{};
     bool strip_all{};
+    bool strip_debug{};
     bool fatal_warnings{};
     // `--sample-profile`: the function counts that order the hot code
     // sections for the instruction cache; `--print-section-order`, where to

@@ -35,7 +35,15 @@ def image(name):
     nt, = struct.unpack_from('<I', data, 60)
     assert data[:2] == b'MZ' and data[nt:nt + 4] == b'PE\0\0'
     machine, count, timestamp, symbols, entries, length, flags = struct.unpack_from('<HHIIIHH', data, nt + 4)
-    assert (machine, timestamp, symbols, entries, length) == (0x8664, 0, 0, 0, 240)
+    assert (machine, timestamp, length) == (0x8664, 0, 240)
+    strings = symbols + 18 * entries
+    if symbols:
+        assert strings + struct.unpack_from('<I', data, strings)[0] == len(data)
+    good = bytearray(data)
+    checksum, = struct.unpack_from('<I', good, nt + 88)
+    good[nt + 88:nt + 92] = bytes(4)
+    total = sum(good[::2]) + 256 * sum(good[1::2])
+    assert checksum == len(data) + ((total - 1) % 65535 + 1)
     opt = data[nt + 24:nt + 24 + length]
     assert struct.unpack_from('<H', opt) == (0x20b,)
     assert struct.unpack_from('<II', opt, 104) == (0, 16)
@@ -45,6 +53,8 @@ def image(name):
         at = nt + 24 + length + i * 40
         label, size, address, length_on_disk, offset = struct.unpack_from('<8sIIII', data, at)
         label = label.rstrip(b'\0').decode()
+        if label.startswith('/'):
+            label = data[strings + int(label[1:]):].split(b'\0', 1)[0].decode()
         assert address == end and size and label not in parts
         end += (size + 4095) & ~4095
         assert offset == (raw if length_on_disk else 0)
@@ -54,7 +64,7 @@ def image(name):
             assert not any(data[offset + size:raw])
         attributes, = struct.unpack_from('<I', data, at + 36)
         parts[label] = (address, data[offset:offset + size] if offset else b'', attributes)
-    assert raw == len(data) and struct.unpack_from('<I', opt, 56) == (end,)
+    assert raw == (symbols or len(data)) and struct.unpack_from('<I', opt, 56) == (end,)
     return flags, opt, parts
 
 
@@ -152,7 +162,8 @@ image tool [[format(pe, dynamic_base = 0, subsystem = PE_SUBSYSTEM), entry(boot)
     _, opt, parts = image('tool.exe')
     assert list(parts) == ['.code', 'data'] and struct.unpack_from('<H', opt, 68) == (2,)
     link(custom.replace('align(4096)', 'align(16384)'), 'must be adjacent')
-    link(custom.replace('.code', 'long_name'), 'exceeds eight bytes')
+    link(custom.replace('.code', 'long_name'))
+    assert 'long_name' in image('tool.exe')[2]
     link('format pe() {}\n' + custom, 'requires [[replaces]]')
 
 
@@ -355,7 +366,48 @@ callbacks: .quad 0
             run(wine, exe, env=env, status=3 if name == 'callback' else 0)
 
 
-if family == 'format':
+def debug():
+    gcc = find('x86_64-w64-mingw32-gcc')
+    reference = find('x86_64-w64-mingw32-ld')
+    verify = llvm_tool('llvm-dwarfdump')
+    gdb = find('gdb-multiarch')
+    (root / 'sample.x').write_text("""global i32 cross_function(in i32 arg) {
+    i32 result = arg + 3;
+    return result;
+}
+""")
+    (root / 'example.c').write_text("""int cross_function(int);
+int mainCRTStartup(void) {
+    int local = 5;
+    return cross_function(local);
+}
+""")
+    run(cc, '-target', target, '-g', '-c', 'sample.x', '-o', 'sample.o')
+    run(gcc, '-g', '-c', 'example.c', '-o', 'example.o')
+    for tool, name in [(ld, 'cross.exe'), (reference, 'gnu.exe')]:
+        run(tool, '-e', 'mainCRTStartup', 'sample.o', 'example.o', '-o', name)
+        run(verify, '--verify', name)
+        for symbol, source, local in [('mainCRTStartup', 'example.c', 'local'),
+                                      ('cross_function', 'sample.x', 'result')]:
+            info = run(gdb, '-nx', '-batch', name, '-ex', 'info line ' + symbol,
+                       '-ex', 'ptype ' + symbol, '-ex', 'info scope ' + symbol)
+            assert source in info and 'type =' in info and 'Symbol ' + local in info, info
+    for flags, symbols, debug_info in [([], True, True), (['-S'], True, False),
+                                        (['-s'], False, False)]:
+        run(ld, *flags, '--gc-sections', 'sample.o', 'example.o', '-o', 'stripped.exe')
+        _, opt, parts = image('stripped.exe')
+        assert ('.debug_info' in parts) == debug_info
+        if debug_info:
+            assert all(flags & 0x02000000 for key, (_, _, flags) in parts.items()
+                       if key.startswith('.debug_'))
+        report = run(llvm_tool('llvm-readobj'), '--symbols', 'stripped.exe')
+        for label in ['Name: cross_function', 'ComplexType: Function', 'StorageClass: File']:
+            assert (label in report) == symbols, label
+
+
+if family == 'debug':
+    debug()
+elif family == 'format':
     check_format()
 elif family == 'imports':
     mixed_imports()

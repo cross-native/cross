@@ -142,7 +142,8 @@ void print_help() {
   -z dead-reloc-in-nonalloc=GLOB=VALUE
                           store VALUE in matching non-allocated sections for
                           addresses of removed code (default: DWARF tombstones)
-  -s, --strip-all         omit the symbol table
+  -s, --strip-all         omit symbols and debug sections
+  -S, --strip-debug       omit debug sections
   --fatal-warnings        treat warnings as errors
   --start-group, --end-group
                           accepted; archives are searched in any order
@@ -326,6 +327,9 @@ public:
                 options.link_paths.push_back(*value);
             } else if (argument == "-s" || argument == "--strip-all") {
                 options.strip_all = true;
+                options.strip_debug = true;
+            } else if (argument == "-S" || argument == "--strip-debug") {
+                options.strip_debug = true;
             } else if (argument == "--gc-sections") {
                 options.gc_sections = true;
             } else if (argument == "--no-gc-sections") {

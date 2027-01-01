@@ -241,6 +241,7 @@ output cartridge {
 - `text(STRING[, LIMIT])` writes bytes from a literal or a record's
   `name`. The optional limit truncates in bytes. Strings support `\n`,
   `\r`, `\t`, `\0`, `\"`, and `\\`. No terminator is added.
+  `length(STRING)` gives the byte length before truncation.
   `decimal(EXPR)` and `hex(EXPR[, DIGITS])` write unsigned numbers in
   ASCII. Hexadecimal numbers use lowercase digits, an optional minimum
   width padded with zeros, and no `0x` prefix.
@@ -269,7 +270,8 @@ output cartridge {
   `sections` statement appends its own range at the next byte.
 - `checksum(ALGORITHM, BEGIN, END)` in an integer field computes over
   the half-open range of file offsets `[BEGIN, END)`. Algorithms are
-  `sum32` (byte sum modulo 2^32), `crc16_modbus` (reflected polynomial
+  `sum32` (byte sum modulo 2^32), `sum16le` (ones’ complement sum of
+  little-endian 16-bit words with a final odd byte zero-extended), `crc16_modbus` (reflected polynomial
   `0xa001`, initial value `0xffff`, no final XOR), `crc32` (CRC-32/ISO-HDLC as used by
   ZIP), and `n64_6102` (CIC-6102 over a word-aligned 1 MiB range of
   big-endian words, with CRC1 in the upper 32 bits and CRC2 in the lower
@@ -326,7 +328,8 @@ output index {
 
 - `defined` is the default. `undefined` selects undefined symbols.
   By default the source is the linked symbol table, including local
-  symbols and excluding file and section records. `[[inputs]]` reads
+  symbols and excluding file and section records. Add `files` to include
+  named file records (type 4). `[[inputs]]` reads
   the regular symbol tables of ELF objects, ELF executables and ordinary
   AMD64 COFF objects on the command line. It uses the address or section
   offset recorded in each file. A stripped
@@ -353,7 +356,10 @@ output index {
 - `records(TABLE[, STRIDE]) { ... }` runs its statements for each row
   or every STRIDE-th row, starting at index zero. The integer fields
   are `address`, `size`, `binding`, `type`, and `index`. Binding and
-  type are the ELF symbol codes. A table supplies `.count`, `.first`,
+  type are the ELF symbol codes. `section_index` counts nonempty sections
+  from one in each image, or gives the original section number with
+  `inputs`. It is zero without a section. `section_offset` gives the
+  section-relative value, or the symbol value without a section. A table supplies `.count`, `.first`,
   and `.last` (row count and first and last address, or zero
   addresses when empty). A mark in a record is indexed by row and is
   referenced as `NAME[index]`. `prefix(BLOCK, LIMIT)` gives the common
@@ -412,7 +418,8 @@ is the machine number recorded by the inputs (ELF `e_machine` or COFF
 `Machine`). The inputs must agree. `image.bits` is the object
 class in bits (32 or 64) and `image.big_endian` is one for big-endian
 inputs and zero otherwise. `image.flags` gives the target's combined
-ELF header flags. The format's file statements work like
+ELF header flags. `image.strip_all` is one when the link uses `-s`.
+The format's file statements work like
 an `output` block,
 including `.p` for the file offset and `sections(image)` for the loaded
 image. Parameters, table names and marks are local to the application and
@@ -466,6 +473,11 @@ and `executable` are zero or one. In a section row, `contents();` copies
 the relocated bytes at the current position. A `[[noload]]` section
 contributes no bytes. An explicit name also applies to a named ELF image.
 The combined ELF keeps the qualified names.
+
+Use `[[by_name]]` on a section with one input description and no `name`
+attribute to create a separate output section for each distinct input
+section name, in bytewise order. Each takes the input name as its recorded
+name. Its qualified name is `IMAGE.SECTION.INPUT`.
 
 Add `inputs` to a `sections` declaration to visit the input sections of
 each matching output section in placement order. The `section` filter

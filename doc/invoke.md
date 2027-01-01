@@ -1447,7 +1447,8 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
 | `--print-gc-sections` | List sections removed by garbage collection. |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
-| `-s`, `--strip-all` | Omit the symbol table. |
+| `-s`, `--strip-all` | Omit the final symbol table and debug sections. |
+| `-S`, `--strip-debug` | Omit debug sections and keep symbols. |
 | `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Replace [removed addresses](#debugging-data-of-removed-code) in matching nonallocated inputs with the low bytes of a nonnegative integer. Last match wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64 and ARM, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 
@@ -1665,6 +1666,15 @@ empty sections from the file.
 - The format appends `.reloc` for absolute 64-bit address fixups, grouped
   by 4 KiB page, with a zero padding entry for an odd count.
 
+- Each distinct `.debug_*` name gets a discardable section after the base
+  relocations. Compile with `cc -g -c` and open the linked image with a
+  PE-capable GDB. DWARF lives in these sections without a debug directory.
+
+The file ends with COFF symbols and a string table. Section names over
+eight bytes use a slash and a decimal offset into that table. Use `-S`
+to leave out debug sections or `-s` to leave out symbols as well. The
+checksum covers the entire file.
+
 For a custom layout, use `[[format(pe)]]` with AMD64 COFF inputs, define
 `global __ImageBase` and supply the directory bounds above when applicable.
 The format uses the section named `.pdata` for the exception directory.
@@ -1682,9 +1692,7 @@ names in lowercase without `PE_`, for example `dynamic_base` and
 
 For PE, the linker writes only AMD64 executables. It does not produce DLLs,
 exports, delay imports or runtime pseudo-relocations. Auto-import is an
-error. The checksum is zero. The file has no debug directory, debugging
-sections or COFF symbol table. Section names are limited to eight bytes.
-There is no AArch64 PE support or COFF relocatable writer for `ld -r`.
+error. There is no AArch64 PE support or COFF relocatable writer for `ld -r`.
 
 ### ELF thread-local storage
 

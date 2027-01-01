@@ -12,6 +12,7 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
           major_subsystem_version = 5, minor_subsystem_version = 2, timestamp = 0) {
     fixups rebase [[from(image), where(dynamic_base)]];
     sections all [[from(image), where(size != 0)]];
+    symbols syms [[from(image), files, where(!image.strip_all && (type == 4 || section_index))]];
     sections code [[from(image), where(size && executable)]];
     sections init [[from(image), where(loaded && !executable)]];
     sections uninit [[from(image), where(!loaded)]];
@@ -32,6 +33,8 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
         }
     };
 
+    [[by_name, align(section_align), readonly]] debug { *:*(.debug_*) };
+
     assert(image.machine == 0x8664, "PE32+ requires AMD64 COFF input");
     assert((base & 0xffff) == 0, "PE image base must be 64 KiB aligned");
     assert(file_align >= 512 && file_align <= 65536 && !(file_align & (file_align - 1)),
@@ -43,7 +46,8 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
 
     text("MZ"); pad(0x3c); u32le(nt);
     mark(nt); text("PE\0\0");
-    u16le(image.machine); u16le(all.count); u32le(timestamp); fill(8);
+    u16le(image.machine); u16le(all.count); u32le(timestamp);
+    u32le(end != symtab ? symtab : 0); u32le((strings - symtab) / 18);
     u16le(opt_end - opt); u16le(dynamic_base ? 0x22 : 0x23);
 
     mark(opt);
@@ -58,7 +62,7 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
     u16le(major_os_version); u16le(minor_os_version); u32le(0);
     u16le(major_subsystem_version); u16le(minor_subsystem_version); u32le(0);
     u32le(align(image.v, section_align) - base); u32le(headers);
-    u32le(0); u16le(subsystem);
+    u32le(checksum(sum16le, 0, end) + end); u16le(subsystem);
     u16le(0x8000 | (nx_compat ? 0x100 : 0) | (dynamic_base ? 0x40 : 0) |
           (dynamic_base && high_entropy_va ? 0x20 : 0));
     u64le(stack_reserve); u64le(stack_commit);
@@ -84,18 +88,46 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
     records(all) {
         assert(!index || address == next[index - 1], "PE sections must be adjacent");
         mark(next, align(address + size, section_align));
-        mark(field); text(name);
-        assert(.p - field[index] <= 8, "PE section name exceeds eight bytes");
+        mark(field);
+        mark(strpos, index ? strend[index - 1] : 4);
+        mark(strend, strpos[index] + (length(name) > 8 ? length(name) + 1 : 0));
+        when(length(name) > 8) { text("/"); decimal(strpos[index]); }
+        when(length(name) <= 8) { text(name); }
         pad(field[index] + 8);
         u32le(size); u32le(address - base);
         u32le(loaded ? align(size, file_align) : 0); u32le(loaded ? raw[index] : 0);
         fill(12);
         u32le((executable ? 0x60000020 : loaded ? 0x40000040 : 0x40000080) |
-              (writable ? 0x80000000 : 0) | (matches(".reloc") ? 0x02000000 : 0));
+              (writable ? 0x80000000 : 0) | ((matches(".reloc") || matches(".debug_*")) ? 0x02000000 : 0));
     }
     pad(align(.p, file_align)); mark(headers);
     assert(all.first == base + align(headers, section_align), "PE sections must follow the headers");
     records(all) { mark(raw); contents(); pad(align(.p, file_align)); }
+
+    mark(symtab);
+    records(syms) {
+        mark(sym);
+        when(type == 4) {
+            text(".file"); fill(7); u16le(0xfffe); u16le(0); u8(103);
+            u8((length(name) + 17) / 18); text(name);
+            pad(sym[index] + 18 * (1 + (length(name) + 17) / 18));
+        }
+        when(type != 4) {
+            when(length(name) <= 8) { text(name); pad(sym[index] + 8); }
+            when(length(name) > 8) { u32le(0); u32le(symname[index] - strings); }
+            u32le(section_offset & 0xffffffff); u16le(section_index);
+            u16le(type == 2 ? 0x20 : 0); u8(binding ? 2 : 3); u8(0);
+        }
+    }
+    mark(strings);
+    when(syms.count || strend[all.count - 1] > 4) {
+        u32le(end - strings);
+        records(all) { when(length(name) > 8) { text(name); u8(0); } }
+        records(syms) {
+            when(type != 4 && length(name) > 8) { mark(symname); text(name); u8(0); }
+        }
+    }
+    mark(end);
 }
 
 // Nintendo executable. Partition each directory into consecutive runs,

@@ -17512,7 +17512,7 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/aarch64-dynamic")
     set_tests_properties(cross_aarch64_linker_dynamic PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.compile;arch.aarch64;feature.linker;feature.pic;feature.tls;feature.interop")
-    foreach(family format imports runtime tls)
+    foreach(family format imports runtime tls debug)
         add_test(NAME cross_x86_64_linker_pe_${family}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/pe.py"
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CROSS_LLVM_MC}"

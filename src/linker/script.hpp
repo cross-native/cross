@@ -129,6 +129,7 @@ struct OutputSection {
     // (NOLOAD) gives zero-filled space; (DSECT), (COPY), (INFO), and
     // (OVERLAY) give a section without memory.
     enum class Kind : std::uint8_t { Normal, NoLoad, NoAlloc } kind{};
+    bool by_name{};
     bool readonly{};
     // (TYPE = ...): the section type.
     ExpressionPtr type;
@@ -204,6 +205,7 @@ struct SymbolTable {
     Order sort{};
     Order unique{};
     bool inputs{};
+    bool files{};
     bool undefined{};
     bool code{};
     SourceLocation location;

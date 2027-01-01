@@ -64,6 +64,8 @@ struct Link::OutputState {
         std::uint64_t order{};
         bool later{};
         const InputSection* input{};
+        std::uint64_t section_index{};
+        std::uint64_t section_offset{};
 
         std::span<const std::uint8_t> data() const {
             if (section->nobits() || !size) return {};
@@ -215,6 +217,12 @@ struct Link::OutputState {
         if (lo->value < base() || lo->value > hi->value || hi->value - base() > bytes.size())
             return bad(expression, "checksum range is outside the output");
         const auto data = std::span<const std::uint8_t>(bytes).subspan(lo->value - base(), hi->value - lo->value);
+        if (algorithm.name == "sum16le") {
+            std::uint64_t total = 0;
+            for (std::size_t i = 0; i < data.size(); ++i) total += data[i] << ((i & 1) * 8);
+            while (total >> 16) total = (total & 0xffff) + (total >> 16);
+            return Value{total};
+        }
         if (algorithm.name == "crc16_modbus") {
             std::uint32_t crc = 0xffff;
             for (const auto byte : data) {
@@ -270,6 +278,11 @@ struct Link::OutputState {
                 }
                 cursor = saved;
                 return Value{total};
+            }
+            if (name == "length") {
+                const auto text = string(*expr.operands[0]);
+                if (!text) return {};
+                return Value{text->size()};
             }
             if (name == "matches") {
                 const auto pattern = string(*expr.operands[0]);
@@ -333,6 +346,8 @@ struct Link::OutputState {
                         return Value{crc32(row->data())};
                     }
                 } else {
+                    if (name == "section_index") return Value{row->section_index};
+                    if (name == "section_offset") return Value{row->section_offset};
                     if (name == "binding") return Value{row->binding};
                     if (name == "type") return Value{row->type};
                 }
@@ -548,13 +563,15 @@ struct Link::OutputState {
         Rows rows;
         const auto add = [&](std::string_view name, std::uint64_t value, std::uint64_t size,
                              unsigned binding, unsigned type, bool undefined, std::string_view section,
-                             std::uint64_t flags) {
-            if (name.empty() || type == elf::stt_file || type == elf::stt_section ||
+                             std::uint64_t flags, std::uint64_t index, std::uint64_t offset) {
+            if (name.empty() || (!table.files && type == elf::stt_file) || type == elf::stt_section ||
                 table.undefined != undefined || value < low->value || (table.high && value >= high->value) ||
                 (table.code && !(flags & elf::shf_execinstr)) ||
                 !selected(table.sections, section) || !selected(table.include, name) ||
                 matches_any(table.exclude, name)) return;
             Row row{std::string(name), value, size, binding, type};
+            row.section_index = index;
+            row.section_offset = offset;
             if (table.where) {
                 cursor.candidate = &row;
                 const auto include = eval(*table.where);
@@ -566,7 +583,8 @@ struct Link::OutputState {
         if (table.inputs) {
             if (!link.read_input_symbols(table, [&](const FileSymbol& entry, const InputSection* section) {
                 add(entry.name, entry.value, entry.size, entry.binding, entry.type, entry.shndx == 0,
-                    section ? std::string_view(section->name) : std::string_view{}, section ? section->flags : 0);
+                    section ? std::string_view(section->name) : std::string_view{}, section ? section->flags : 0,
+                    section ? entry.shndx : 0, entry.value);
             })) return false;
         } else {
             std::set<const OutputSection*> later;
@@ -588,16 +606,22 @@ struct Link::OutputState {
             }
             const auto linked = [&](Link& source, bool select_image) {
                 const auto sections = source.emitted_sections();
+                std::map<const OutputSection*, unsigned> indices;
+                std::map<std::string, unsigned> counts;
+                for (const auto* section : sections)
+                    if (section->size) indices[section] = ++counts[section->image];
                 std::uint32_t first_global = 0;
                 for (const auto& entry : source.executable_symbols(sections, first_global)) {
                     const auto* section = entry.section > 0 && entry.section <= sections.size() ?
                                           sections[entry.section - 1] : nullptr;
-                    if (select_image && !from(table, section ? std::string_view(section->image) :
+                    if (select_image && !(table.files && entry.type == elf::stt_file) &&
+                        !from(table, section ? std::string_view(section->image) :
                                                                         std::string_view{})) continue;
                     if (container && container->output == section) continue;
                     const auto before = rows.size();
                     add(entry.name, entry.value, entry.size, entry.binding, entry.type, entry.section == 0,
-                        section ? std::string_view(section->name) : std::string_view{}, section ? section->flags : 0);
+                        section ? std::string_view(section->name) : std::string_view{}, section ? section->flags : 0,
+                        indices[section], section ? entry.value - section->address : entry.value);
                     if (section && rows.size() != before && later.contains(section)) {
                         fail(table.location, "table '" + table.name + "' includes later section '" + section->name + "'");
                         return;

@@ -45,7 +45,7 @@ public:
     }
     void absolute(std::uint64_t offset, unsigned width, const SymbolValue& symbol,
                   std::uint64_t value) const override {
-        if (!record_ || symbol.absolute || symbol.undefined || symbol.removed) return;
+        if (!record_ || !section_.alloc() || symbol.absolute || symbol.undefined || symbol.removed) return;
         auto& fixup = section_.output->fixups.emplace_back();
         fixup.offset = section_.offset + offset;
         fixup.width = width;

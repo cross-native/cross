@@ -410,6 +410,10 @@ bool Link::add_file(std::unique_ptr<InputFile> file) {
             }
         }
     }
+    if (options_.strip_debug) {
+        for (auto& section : file->sections)
+            if (section && !section->alloc() && debugging_section(section->name)) section->discarded = true;
+    }
     auto& added = *file;
     files_.push_back(std::move(file));
     add_symbols(added);

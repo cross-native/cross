@@ -1636,6 +1636,7 @@ private:
                     output_expression_ = false;
                     if (!key || !expect(")")) return false;
                 } else if (keyword("inputs")) table.inputs = true;
+                else if (keyword("files")) table.files = true;
                 else if (keyword("undefined")) table.undefined = true;
                 else if (keyword("defined")) table.undefined = false;
                 else if (keyword("code")) table.code = true;
@@ -1800,6 +1801,8 @@ private:
                     if (!expect("(")) return false;
                     section.format_name = output_string(true);
                     if (!expect(")")) return false;
+                } else if (keyword("by_name")) {
+                    section.by_name = true;
                 } else if (keyword("sort_entries")) {
                     if (section.sort_key) { error(start, "duplicate sort_entries attribute"); return false; }
                     if (!expect("(")) return false;
@@ -2261,7 +2264,7 @@ private:
         if (output_expression_) {
             unsigned count = 0;
             if (fn == "align" || fn == "prefix" || fn == "sum" || fn == "locate" || fn == "substr") count = 2;
-            else if (fn == "matches") count = 1;
+            else if (fn == "matches" || fn == "length") count = 1;
             else if (fn == "checksum") { count = 3; script_.uses_checksum = true; }
             if (count != 0) {
                 if (!output_arguments(result->operands, count, count)) return nullptr;
@@ -2459,7 +2462,7 @@ bool resolve_formats(Script& script, std::string_view shipped, SourceManager& ma
         for (auto& format : library.formats) script.formats.push_back(std::move(format));
         for (auto& fold : library.folds) script.folds.push_back(std::move(fold));
     }
-    std::set<std::string_view> algorithms{"crc32", "crc16_modbus"};
+    std::set<std::string_view> algorithms{"crc32", "crc16_modbus", "sum16le"};
     for (const auto& fold : script.folds) {
         if (!algorithms.insert(fold.name).second) {
             diagnostics.error(fold.location, "duplicate checksum algorithm '" + fold.name + "'");
