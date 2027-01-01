@@ -69,15 +69,17 @@ for option in ("-fdiv-by-constant", "-fno-div-by-constant"):
     assert "divwu " in text.split("\ndivrem:\n")[1].split(".size")[0]
 
 # The live-across-call cases below execute both return paths with up
-# to 18 saved registers. Check how a run of seven is transferred.
+# to 18 saved registers. Check both sides of an instruction line.
 for level in ("-O2", "-Os"):
     text = subprocess.check_output([cc, *target, f"-mabi={abi}", level, "-S", root / "frames.x",
                                     "-o", "-"], text=True)
-    saves = text.split("\nsave7:\n")[1].split(".size")[0]
+    long_run = text.split("\nsave9:\n")[1].split(".size")[0]
+    assert "\tstmw " in long_run and "\tlmw " in long_run, long_run
+    saves = text.split("\nsave8:\n")[1].split(".size")[0]
     assert ("\tstmw " in saves) == (level == "-Os")
     assert ("\tlmw " in saves) == (level == "-Os")
     if level == "-O2":
-        assert saves.count("\tstw ") >= 7
+        assert saves.count("\tstw ") >= 8
 
 for combine in ("-fmachine-combine", "-fno-machine-combine"):
     text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", combine, "-S", root / "floating.x",

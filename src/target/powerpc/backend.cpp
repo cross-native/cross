@@ -151,6 +151,11 @@ protected:
         };
         if (!plan_frame_registers(function, file, lowering.diagnostics)) return std::nullopt;
         native::place_implicit_defs(function, policy.is_phi);
+        unsigned scalar_saves = 0;
+        if (speed) for (const auto& cache : lowering.subtarget.caches()) {
+            if (cache.level == 1 && cache.kind == CacheKind::Instruction)
+                scalar_saves = static_cast<unsigned>(cache.line / 4);
+        }
         auto original = selected;
         bool scratch = false;
         for (;;) {
@@ -158,7 +163,7 @@ protected:
                 return std::nullopt;
             reserve_exchange_slot(function, file, lowering.own);
             lowering.printer.print(native::MachinePoint::Allocation, function);
-            if (!finalize_frame(selected, entity, lowering.abi, lowering.own, options.optimize_for,
+            if (!finalize_frame(selected, entity, lowering.abi, lowering.own, scalar_saves,
                                 lowering.diagnostics, scratch))
                 return std::nullopt;
             const auto address = frame_scratch(function);

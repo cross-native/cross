@@ -78,7 +78,8 @@ unsigned slot_base(const machine::Function& function, const machine::StackSlot& 
 }
 
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi,
-                    const native::CallPreservation& own, OptimizationGoal goal, Diagnostics& diagnostics, bool& needs_scratch) {
+                    const native::CallPreservation& own, unsigned scalar_saves,
+                    Diagnostics& diagnostics, bool& needs_scratch) {
     const bool reserved_scratch = needs_scratch;
     needs_scratch = false;
     if (entity.naked) {
@@ -292,8 +293,8 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         };
         // Both multiple transfers serialize execution on the 750. Scalar
         // saves let the first instructions issue while stores complete.
-        // Keep the multiple form if splitting needs a new high half.
-        if (goal == OptimizationGoal::Speed && count > 1 && fits(offset + 4 * (count - 1))) {
+        // Limit each sequence to one instruction line and one high half.
+        if (count > 1 && count <= scalar_saves && fits(offset + 4 * (count - 1))) {
             const auto registers = std::move(effect.transfers);
             for (const auto& item : registers) {
                 effect.transfers = {item};
@@ -313,7 +314,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             while (i + run < saves.size() && saves[i + run].id == 31 - run) ++run;
         }
         // Keep short sequences independently issuable at speed goals.
-        if (run < (goal == OptimizationGoal::Speed ? 4U : 3U)) run = 1;
+        if (run < (scalar_saves ? 4U : 3U)) run = 1;
         i += run - 1;
         save(saves[i], size - depths[i], run);
     }
