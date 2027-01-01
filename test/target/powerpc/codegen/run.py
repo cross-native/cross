@@ -84,6 +84,9 @@ for combine in ("-fmachine-combine", "-fno-machine-combine"):
     assert "stfiwx " in put and ("lwz " not in put) == (combine == "-fmachine-combine"), put
     total = text.split("\nsum_words:\n")[1].split(".size")[0]
     assert total.count("\tlfd ") == 3, total
+    assert total.count("\tstw ") == (3 if combine == "-fmachine-combine" else 4), total
+    small = text.split("\nas_float:\n")[1].split(".size")[0]
+    assert ("frsp " not in small) == (combine == "-fmachine-combine"), small
 
 model = root.parents[2] / "middle/floating_environment/environments.xm"
 text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", f"--model={model}", "-mprofile=trapping-fp",

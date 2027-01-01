@@ -222,7 +222,11 @@ private:
         call.uses.push_back(field);
         return true;
     }
+    // Conversions in one block can share the exponent word until
+    // something else uses the private transfer slot.
+    std::optional<machine::BlockId> exponent_block_;
     Address transfer_slot() {
+        exponent_block_.reset();
         if (!transfer_) transfer_ = temporary_slot(8, 8, "$transfer", location_);
         return Address::in_slot(*transfer_);
     }
@@ -252,8 +256,11 @@ private:
         load.operands.push_back(pool);
     }
     void join_pair(Register to, Register low, Register high) override {
+        load_pair(to, low, high);
+    }
+    void load_pair(Register to, Register low, std::optional<Register> high) {
         const auto slot = transfer_slot();
-        store(high, slot, 4);
+        if (high) store(*high, slot, 4);
         store(low, advanced(slot, 4, 4), 4);
         load_bytes(to, slot, 8, false, false);
     }
@@ -1437,15 +1444,18 @@ private:
         floating_constant(r, std::bit_cast<std::uint64_t>(number));
         return r;
     }
-    Register from_int(Register from, bool sign, bool upper = false) {
+    Register from_int(Register from, bool sign, bool upper = false, unsigned width = 64) {
         // The low fraction word counts units of one at 2^52, or 2^32
         // at 2^84 for the upper half of a register pair.
         if (sign) from = compute(Opcode::Xoris, 32, {from}, {0x8000});
-        const auto exponent = constant(32, upper ? 0x45300000 : 0x43300000);
+        std::optional<Register> exponent;
+        if (upper || !options_.machine_combine || exponent_block_ != block_->id)
+            exponent = constant(32, upper ? 0x45300000 : 0x43300000);
         const auto bits = new_floating(64);
-        join_pair(bits, from, exponent);
+        load_pair(bits, from, exponent);
+        if (!upper) exponent_block_ = block_->id;
         const auto bias = literal((sign ? 0x1p52 + 0x1p31 : 0x1p52) * (upper ? 0x1p32 : 1.0));
-        return compute_floating(Opcode::Fsub, 64, {bits, bias});
+        return compute_floating(Opcode::Fsub, width, {bits, bias});
     }
     Register signed_word(Register from) {
         const auto converted = compute_floating(Opcode::Fctiwz, 64, {from});
@@ -1494,8 +1504,10 @@ private:
         case C::FloatTruncate: define(Opcode::Frsp, to, {from}); return;
         case C::SignedIntegerToFloat: case C::UnsignedIntegerToFloat: {
             const bool sign = item.cast == C::SignedIntegerToFloat;
-            const auto result = from_int(promoted(id, sign), sign);
-            if (to.mode.bits == 32) define(Opcode::Frsp, to, {result});
+            // Every integer of up to 24 bits is exactly representable in a float.
+            const bool exact = options_.machine_combine && bits_of(id) <= 24;
+            const auto result = from_int(promoted(id, sign), sign, false, exact ? to.mode.bits : 64);
+            if (to.mode.bits == 32 && !exact) define(Opcode::Frsp, to, {result});
             else copy(to, result);
             return;
         }
