@@ -3,6 +3,7 @@
 """RSP instruction fields, including both notations for elements."""
 from pathlib import Path
 import struct
+import sys
 
 from units import assembler, run
 
@@ -78,6 +79,16 @@ offset, = [s[4] for s in sections if data.startswith(b'.text\0', sections[string
 for i, word in enumerate(expected):
     got, = struct.unpack_from('>I', data, offset + 4*i)
     assert got == word, (program[i], hex(got), hex(word))
+
+Path('imem').write_bytes(data[offset:offset+4*len(expected)])
+listing = run(sys.executable, Path(__file__).with_name('rsp_disasm.py'), 'imem').splitlines()[2:]
+assert len(listing) == len(expected)
+assert not any(line.startswith('.word') for line in listing)
+assert 'mfc0 $4,$sp.status' in listing and 'cfc2 $4,$vcc' in listing
+assert 'vmulf $v31,$v01,$v03[0q]' in listing and 'lqv $v31[3],0($4)' in listing
+assemble(listing)
+assert Path('rsp.o').read_bytes()[offset:offset+4*len(listing)] == Path('imem').read_bytes()
+
 for bad in ['mult $4,$5', 'div $0,$4,$5', 'mflo $2', 'mthi $3', 'lwl $2,0($3)',
             'swl $4,0($5)', 'syscall', 'rfe', 'tlbp', 'lwc1 $f0,0($2)', 'mfc0 $2,$16',
             'vadd $v32,$v0,$v1', 'vxor $v0,$v1,$v2[8]', 'vmov $v1[8],$v3[0]',

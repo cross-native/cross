@@ -1318,6 +1318,11 @@ cfc2 $6,$vcc
 sqv $v05[0],0($7)
 ```
 
+To disassemble a raw IMEM image with the instruction tables in the
+source tree, run `python3 test/target/mips/assembler/rsp_disasm.py code.bin`.
+The listing uses numbered scalar registers and names the SP, DPC and
+flag registers. Unknown words appear as `.word`.
+
 Displacements are bytes. The signed seven-bit field counts units of
 1, 2, 4 or 8 bytes for byte, short, long or double transfers, 8 for
 packed transfers (`pv`, `uv`), and 16 for the rest.
