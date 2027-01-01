@@ -490,6 +490,41 @@ add_library(cross_native_backend
     src/target/mips/issued_stream.cpp
     src/target/mips/machine_description.cpp
     src/target/mips/native_backend.cpp
+    src/target/mips/abi.cpp
+    src/target/mips/addresses.cpp
+    src/target/mips/allocated_schedule.cpp
+    src/target/mips/allocation.cpp
+    src/target/mips/bit_fields.cpp
+    src/target/mips/block_layout_costs.cpp
+    src/target/mips/call_selection.cpp
+    src/target/mips/comparisons.cpp
+    src/target/mips/dynamic_abi_plan.cpp
+    src/target/mips/edge_copies.cpp
+    src/target/mips/extensions.cpp
+    src/target/mips/final_words.cpp
+    src/target/mips/frame.cpp
+    src/target/mips/hard_registers.cpp
+    src/target/mips/hilo.cpp
+    src/target/mips/home_allocation.cpp
+    src/target/mips/jump_tables.cpp
+    src/target/mips/literals.cpp
+    src/target/mips/load_gaps.cpp
+    src/target/mips/lowering.cpp
+    src/target/mips/machine.cpp
+    src/target/mips/operand_selection.cpp
+    src/target/mips/operands.cpp
+    src/target/mips/passes.cpp
+    src/target/mips/piece_selection.cpp
+    src/target/mips/private_registers.cpp
+    src/target/mips/register_banks.cpp
+    src/target/mips/registers.cpp
+    src/target/mips/schedule.cpp
+    src/target/mips/schedule_costs.cpp
+    src/target/mips/scratch_registers.cpp
+    src/target/mips/selection.cpp
+    src/target/mips/spills.cpp
+    src/target/mips/symbols.cpp
+    src/target/mips/wide_selection.cpp
     src/target/mips/relaxation.cpp
     src/target/mips/transfer_selection.cpp
     src/target/mips/word_selection.cpp

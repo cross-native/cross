@@ -1,0 +1,43 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "target/mips/native_backend.hpp"
+#include "target/mips/function_plan.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <unordered_set>
+
+namespace cross::mips {
+
+namespace detail {
+
+machine::Operand register_operand(machine::Register value);
+
+machine::Operand immediate_operand(std::uint64_t low, std::uint64_t high,
+                                   machine::IntegerMode mode,
+                                   bool is_signed = false);
+
+machine::Operand stack_operand(machine::StackSlotId slot,
+                               machine::IntegerMode mode);
+
+machine::Operand block_operand(machine::BlockId block);
+
+machine::TargetOpcodeId integer_binary_opcode(
+    mir::BinaryOperation operation);
+
+std::optional<std::uint32_t> home_store_value(
+    const machine::Function& function, const machine::Instruction& instruction);
+
+std::unordered_set<std::uint32_t> stored_homes(const machine::Function& function);
+
+Opcode swapped_comparison(Opcode predicate);
+
+std::optional<Opcode> zero_branches(Opcode predicate, std::uint64_t field = 0);
+
+bool select_integer_branches(machine::Function& function, bool duplicated = false);
+
+} // namespace detail
+
+} // namespace cross::mips
