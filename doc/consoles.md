@@ -369,6 +369,40 @@ uses only the listed, unreserved groups and saves live lanes before
 calls. In a custom ABI leave a group out of `call_clobbers` to keep it
 untouched by ordinary vector selection.
 
+## PlayStation 2
+
+Use `-mprofile=ps2-ee` for little-endian R5900 ELF with the o32 ABI.
+The default uses software floating point. For programs that accept the
+Emotion Engine's arithmetic, pass `-mnon-ieee-float` to all compilations
+and assembly steps, or put `m.non-ieee-float = true;` in a derived profile.
+This selects the single-precision hardware ABI. Keep the software ABI
+for code that needs IEEE arithmetic. Use matching libraries for each ABI.
+
+The FPU has 32 single-precision registers and a separate accumulator.
+It rounds toward zero, treats subnormals as zero and has no infinities
+or NaNs. Exponent 255 represents finite numbers. Avoid depending on
+IEEE special values, signed zero handling or exact agreement between
+translation-time evaluation and FPU instructions. Wider arithmetic
+still uses software. The integer conversion `cvt.w.s` truncates. The
+assembler also accepts `trunc.w.s` for this operation.
+
+```text
+global f32 dot2(in f32 x, in f32 y, in f32 u, in f32 v) {
+    f32 result;
+    $::_mula_s(x, u);
+    $::_madd_s(result, y, v);
+    return result;
+}
+```
+
+The built-ins `$::_adda_s`, `$::_suba_s` and `$::_mula_s` write the
+accumulator. `$::_madda_s` and `$::_msuba_s` add or subtract a product
+there. `$::_madd_s` and `$::_msub_s` write the sum or difference to a
+register and leave the accumulator alone. Keep a chain together within
+a function, with no intervening calls. For minimum and maximum use
+`$::_min_s` and `$::_max_s`. The EE form of `rsqrt.s` divides the first
+source by the square root of the second. `sqrt.s` reads the `ft` field.
+
 ## Nintendo Switch
 
 Use `-mprofile=switch` for position-independent AArch64 code. Save the

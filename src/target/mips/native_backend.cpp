@@ -7796,9 +7796,10 @@ private:
         using mir::IntrinsicOperation;
         using mir::ValueKind;
         std::unordered_map<std::uint32_t, FloatingForm> replacements;
-        const bool contract = options_.register_allocation && floating_contraction(options_);
-        const bool minmax = options_.finite_math_only && !options_.signed_zeros;
-        if (naked_ || !release6(subtarget_) || !options_.machine_combine ||
+        const bool ee = subtarget_.has_feature(Feature::EeFpu) && subtarget_.has_feature(Feature::NonIeeeFloat);
+        const bool contract = release6(subtarget_) && options_.register_allocation && floating_contraction(options_);
+        const bool minmax = ee || (options_.finite_math_only && !options_.signed_zeros);
+        if (naked_ || (!release6(subtarget_) && !ee) || !options_.machine_combine ||
             (!contract && !minmax) || options_.floating_environment.traps != 0 ||
             options_.floating_environment.behavior != floating::ExceptionBehavior::Ignore)
             return replacements;

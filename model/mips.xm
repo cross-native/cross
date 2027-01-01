@@ -2234,8 +2234,8 @@ cpu "loongson2f" {
 # compares, and HI/LO. A loop of six instructions or fewer may run only once
 # or twice unless the branch that ends it has a NOP in its delay slot. Its
 # single-precision FPU does not follow IEEE 754 (it has no infinities, NaNs,
-# or denormals, and rounds toward zero), which Cross does not model, so the
-# entry has no FPU. The EE Core User's Manual, section 2.12, specifies
+# or denormals, and rounds toward zero). Select it with non-ieee-float.
+# The EE Core User's Manual, section 2.12, specifies
 # the integer multiply pipeline latencies and issue intervals.
 cpu "r5900" {
     architecture = "mips";
@@ -2246,7 +2246,22 @@ cpu "r5900" {
     inherits = "isa-mips3";
     features = ["mips3", "soft-float", "branch-likely", "cond-move",
                 "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult"];
+                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "ee-fpu"];
+    instruction "sqrt.s" { latency = 8; }
+    instruction "div.s" { latency = 8; }
+    instruction "rsqrt.s" { latency = 14; }
+    instruction "add.s" { latency = 4; }
+    instruction "sub.s" { latency = 4; }
+    instruction "mul.s" { latency = 4; }
+    instruction "adda.s" { latency = 4; }
+    instruction "suba.s" { latency = 4; }
+    instruction "mula.s" { latency = 4; }
+    instruction "madd.s" { latency = 4; }
+    instruction "msub.s" { latency = 4; }
+    instruction "madda.s" { latency = 4; }
+    instruction "msuba.s" { latency = 4; }
+    instruction "min.s" { latency = 4; }
+    instruction "max.s" { latency = 4; }
     instruction "dmult" { available = false; }
     instruction "dmultu" { available = false; }
     instruction "ddiv" { available = false; }
@@ -2998,6 +3013,14 @@ profile "n64" {
     fp_traps = ["invalid"];
     fp_denormal_operand = "trap";
     fp_denormal_result = "flush";
+}
+
+profile "ps2-ee" {
+    default_for = [];
+    inherits = "mipsel-elf";
+    abi = "o32";
+    m.arch = "r5900";
+    m.tune = "r5900";
 }
 
 profile "psp-allegrex" {

@@ -1143,6 +1143,7 @@ MIPS16 and microMIPS remain available only in assembly.
 | `-msingle-float` | off | Restrict the FPU to single precision. |
 | `-msoft-float` | off | Use integer registers and integer arithmetic for software floating point. |
 | `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
+| `-mnon-ieee-float` | off | Accept the EE FPU's floating-point semantics on the R5900. |
 | `-mvfpu` | off | Enable Allegrex [VFPU instructions](consoles.md#using-the-vfpu). |
 
 #### MIPS CPUs
@@ -1164,10 +1165,10 @@ cores, the XLR, and the Octeon before Octeon III, use `-msoft-float`; the
 R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
 `r5900` entry (the PlayStation 2's Emotion Engine) has no LL/SC and no
 doubleword multiply or divide. The compiler expands doubleword arithmetic
-that needs those instructions into inline word operations. The entry has no
-FPU: the R5900's single-precision FPU, which has no infinities, NaNs, or
-denormals and rounds toward zero, is not modeled. `-mhard-float` asserts
-that an FPU is available. It does not change the arithmetic. MIPS-3D, MSA, MDMX,
+that needs those instructions into inline word operations. It uses software
+floating point by default. On this CPU `-mnon-ieee-float` accepts the
+[Emotion Engine's arithmetic](consoles.md#playstation-2) and selects its
+single-precision FPU. `-mhard-float` on its own does not grant that permission. MIPS-3D, MSA, MDMX,
 paired single, and SmartMIPS are not modeled. Release 3 and 5 CPUs
 produce Release 2 code and objects.
 

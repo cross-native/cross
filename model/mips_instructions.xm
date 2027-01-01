@@ -1446,6 +1446,7 @@ instruction "div.d" {
 
 instruction "sqrt.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr32", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 000100";
     features = ["mips2"];
@@ -1554,6 +1555,7 @@ instruction "cvt.d.w" {
 
 instruction "cvt.s.l" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr32", "fs:fpr64"];
     encoding = "010001 10101 00000 fs:5 fd:5 100000";
     features = ["mips3", "mips32r2"];
@@ -1574,6 +1576,7 @@ instruction "cvt.d.l" {
 
 instruction "trunc.w.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr32", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001101";
     features = ["mips2"];
@@ -1594,6 +1597,7 @@ instruction "trunc.w.d" {
 
 instruction "trunc.l.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr64", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001001";
     features = ["mips3", "mips32r2"];
@@ -1660,7 +1664,7 @@ instruction "c.lt.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111100";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -1704,7 +1708,7 @@ instruction "c.le.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111110";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -1748,7 +1752,7 @@ instruction "c.olt.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 110100";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -1792,7 +1796,7 @@ instruction "c.un.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 110001";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3456,6 +3460,7 @@ instruction "cvt.w.d" {
 
 instruction "cvt.l.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr64", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 100101";
     features = ["mips3", "mips32r2"];
@@ -3476,6 +3481,7 @@ instruction "cvt.l.d" {
 
 instruction "round.w.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr32", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001100";
     features = ["mips2"];
@@ -3496,6 +3502,7 @@ instruction "round.w.d" {
 
 instruction "ceil.w.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr32", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001110";
     features = ["mips2"];
@@ -3516,6 +3523,7 @@ instruction "ceil.w.d" {
 
 instruction "floor.w.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr32", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001111";
     features = ["mips2"];
@@ -3536,6 +3544,7 @@ instruction "floor.w.d" {
 
 instruction "round.l.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr64", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001000";
     features = ["mips3", "mips32r2"];
@@ -3556,6 +3565,7 @@ instruction "round.l.d" {
 
 instruction "ceil.l.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr64", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001010";
     features = ["mips3", "mips32r2"];
@@ -3576,6 +3586,7 @@ instruction "ceil.l.d" {
 
 instruction "floor.l.s" {
     architecture = "mips";
+    excludes = ["ee-fpu"];
     operands = ["fd:fpr64", "fs:fpr32"];
     encoding = "010001 10000 00000 fs:5 fd:5 001011";
     features = ["mips3", "mips32r2"];
@@ -3642,7 +3653,7 @@ instruction "c.ueq.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 110011";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3686,7 +3697,7 @@ instruction "c.ult.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 110101";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3730,7 +3741,7 @@ instruction "c.ole.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 110110";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3774,7 +3785,7 @@ instruction "c.ule.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 110111";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3818,7 +3829,7 @@ instruction "c.sf.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111000";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3862,7 +3873,7 @@ instruction "c.ngle.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111001";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3906,7 +3917,7 @@ instruction "c.seq.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111010";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3950,7 +3961,7 @@ instruction "c.ngl.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111011";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -3994,7 +4005,7 @@ instruction "c.nge.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111101";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -4038,7 +4049,7 @@ instruction "c.ngt.s" {
     architecture = "mips";
     operands = ["fs:fpr32", "ft:fpr32"];
     encoding = "010001 10000 ft:5 fs:5 00000 111111";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["ee-fpu", "mips32r6", "mips64r6"];
     reads = ["fs", "ft"];
     writes = ["fcsr"];
     hazards = ["condition-write"];
@@ -18724,4 +18735,156 @@ instruction "nmsub.d/loongson" {
     reads = ["fd", "fs", "ft", "fcsr"];
     writes = ["fd", "fcsr"];
     mnemonic = "nmsub.d";
+}
+
+# Emotion Engine single-precision operations.
+
+instruction "ee/sqrt.s" {
+    architecture = "mips";
+    mnemonic = "sqrt.s";
+    features = ["ee-fpu"];
+    operands = ["fd:fpr32", "fs:fpr32"];
+    encoding = "010001 10000 fs:5 00000 fd:5 000100";
+    reads = ["fs"];
+    writes = ["fd"];
+    builtin = "sqrt";
+}
+
+instruction "ee/rsqrt.s" {
+    architecture = "mips";
+    mnemonic = "rsqrt.s";
+    features = ["ee-fpu"];
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 fd:5 010110";
+    reads = ["fs", "ft"];
+    writes = ["fd"];
+}
+
+instruction "ee/trunc.w.s" {
+    architecture = "mips";
+    mnemonic = "trunc.w.s";
+    features = ["ee-fpu"];
+    operands = ["fd:fpr32", "fs:fpr32"];
+    encoding = "010001 10000 00000 fs:5 fd:5 100100";
+    reads = ["fs"];
+    writes = ["fd"];
+}
+
+instruction "ee/c.lt.s" {
+    architecture = "mips";
+    mnemonic = "c.lt.s";
+    features = ["ee-fpu"];
+    operands = ["fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 00000 110100";
+    reads = ["fs", "ft"];
+    writes = ["fcsr"];
+    hazards = ["condition-write"];
+}
+
+instruction "ee/c.le.s" {
+    architecture = "mips";
+    mnemonic = "c.le.s";
+    features = ["ee-fpu"];
+    operands = ["fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 00000 110110";
+    reads = ["fs", "ft"];
+    writes = ["fcsr"];
+    hazards = ["condition-write"];
+}
+
+instruction "ee/adda.s" {
+    architecture = "mips";
+    mnemonic = "adda.s";
+    features = ["ee-fpu"];
+    operands = ["fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 00000 011000";
+    reads = ["fs", "ft"];
+    writes = ["facc"];
+    volatile = true;
+}
+
+instruction "ee/suba.s" {
+    architecture = "mips";
+    mnemonic = "suba.s";
+    features = ["ee-fpu"];
+    operands = ["fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 00000 011001";
+    reads = ["fs", "ft"];
+    writes = ["facc"];
+    volatile = true;
+}
+
+instruction "ee/mula.s" {
+    architecture = "mips";
+    mnemonic = "mula.s";
+    features = ["ee-fpu"];
+    operands = ["fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 00000 011010";
+    reads = ["fs", "ft"];
+    writes = ["facc"];
+    volatile = true;
+}
+
+instruction "ee/madd.s" {
+    architecture = "mips";
+    mnemonic = "madd.s";
+    features = ["ee-fpu"];
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 fd:5 011100";
+    reads = ["fs", "ft", "facc"];
+    writes = ["fd"];
+    volatile = true;
+}
+
+instruction "ee/msub.s" {
+    architecture = "mips";
+    mnemonic = "msub.s";
+    features = ["ee-fpu"];
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 fd:5 011101";
+    reads = ["fs", "ft", "facc"];
+    writes = ["fd"];
+    volatile = true;
+}
+
+instruction "ee/madda.s" {
+    architecture = "mips";
+    mnemonic = "madda.s";
+    features = ["ee-fpu"];
+    operands = ["fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 00000 011110";
+    reads = ["fs", "ft", "facc"];
+    writes = ["facc"];
+    volatile = true;
+}
+
+instruction "ee/msuba.s" {
+    architecture = "mips";
+    mnemonic = "msuba.s";
+    features = ["ee-fpu"];
+    operands = ["fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 00000 011111";
+    reads = ["fs", "ft", "facc"];
+    writes = ["facc"];
+    volatile = true;
+}
+
+instruction "ee/max.s" {
+    architecture = "mips";
+    mnemonic = "max.s";
+    features = ["ee-fpu"];
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 fd:5 101000";
+    reads = ["fs", "ft"];
+    writes = ["fd"];
+}
+
+instruction "ee/min.s" {
+    architecture = "mips";
+    mnemonic = "min.s";
+    features = ["ee-fpu"];
+    operands = ["fd:fpr32", "fs:fpr32", "ft:fpr32"];
+    encoding = "010001 10000 ft:5 fs:5 fd:5 101001";
+    reads = ["fs", "ft"];
+    writes = ["fd"];
 }

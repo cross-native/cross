@@ -203,6 +203,8 @@ for name, state in extensions().items():
     if arch == "mips":
         if name in ("fp64", "nan2008"):
             opts = ["-march=mips32r2"]
+        if name == "non-ieee-float":
+            opts = ["-march=r5900"]
         if name == "vfpu":
             opts = ["-march=allegrex"]
         if name == "fix-r10000":

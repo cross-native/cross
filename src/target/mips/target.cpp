@@ -520,6 +520,9 @@ const SubtargetTable subtargets{
         {"vr54-macc", false, false, {"mips4"}, {}},
         {"loongson-int", false, false, {"mips3"}, {}},
         {"loongson-fma", false, false, {"mips3", "hard-float"}, {}},
+        {"ee-fpu", false, false, {"mips3"}, {}},
+        {"non-ieee-float", false, true, {"hard-float", "fp32", "odd-spreg", "single-float"},
+         {}, {{"ee-fpu"}}, {}, {"hard-float"}},
     },
 };
 
@@ -563,6 +566,7 @@ std::vector<OptionDefinition> target_options() {
     boolean("mips64", false, "enable the MIPS64 ISA");
     boolean("mips64r2", false, "enable the MIPS64 Release 2 ISA");
     boolean("hard-float", true, "use hardware floating-point ABI endpoints");
+    boolean("non-ieee-float", false, "accept the CPU's non-IEEE floating-point arithmetic");
     boolean("soft-float", false, "use integer floating-point ABI endpoints");
     boolean("fp32", true, "use the paired 32-bit FPR convention");
     boolean("fp64", false, "use 64-bit floating-point registers");

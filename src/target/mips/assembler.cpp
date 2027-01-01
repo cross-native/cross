@@ -437,7 +437,7 @@ Architecture with_level(const SubtargetTable& table, const Architecture& archite
             bit(Feature::Octeon) | bit(Feature::OcteonPlus) | bit(Feature::Octeon2) |
             bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Dsp64) | bit(Feature::Mt) |
             bit(Feature::Mcu) | bit(Feature::Crc) | bit(Feature::Ginv) |
-            bit(Feature::GprMult) | bit(Feature::R5900Mult) |
+            bit(Feature::GprMult) | bit(Feature::R5900Mult) | bit(Feature::EeFpu) |
             bit(Feature::Vr41Macc) | bit(Feature::Vr4181Madd) |
             bit(Feature::Vr54Macc) | bit(Feature::LoongsonInt) | bit(Feature::LoongsonFma);
         features &= ~cpu_extensions;
@@ -1098,6 +1098,8 @@ private:
     // Whether the current architecture has the form.
     [[nodiscard]] bool available(const Form& form) const {
         const auto features = options_.architecture.features;
+        if ((features & bit(Feature::EeFpu)) && std::ranges::any_of(form.entry->operands,
+                [](const auto& op) { return wide_type(type_id(op)); })) return false;
         return (form.features == 0 || (form.features & features) != 0) &&
                (form.excludes & features) == 0;
     }

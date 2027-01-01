@@ -688,6 +688,10 @@ if(BUILD_TESTING)
             ARCHS x86_64 arm aarch64 powerpc mips
             LABELS feature.vectors feature.codegen check.compile check.diagnostic
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_ee_fpu "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/ee_fpu.py"
+            ARCHS mips
+            LABELS feature.assembler feature.codegen feature.model feature.floating isa.r5900 check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
         cross_target_tests(cross_vfpu "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vfpu.py"
             ARCHS mips
             LABELS feature.assembler feature.codegen feature.model feature.hazards isa.allegrex check.compile

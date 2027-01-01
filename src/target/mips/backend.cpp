@@ -240,6 +240,9 @@ public:
                 "' ABI needs the 64-bit MIPS III register file; select a "
                 "MIPS III or later CPU");
         }
+        if (subtarget.has_feature(Feature::EeFpu) && subtarget.has_feature(Feature::HardFloat) &&
+            !subtarget.has_feature(Feature::NonIeeeFloat))
+            diagnostics.command_error("the EE FPU requires -mnon-ieee-float");
         if (wide_abi && subtarget.has_feature(Feature::SingleFloat)) {
             diagnostics.command_error(
                 "the MIPS '" + std::string(subtarget.abi()) +
