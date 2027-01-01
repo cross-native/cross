@@ -30,10 +30,11 @@ struct BranchTests {
 // Where a jump to a block that only compares and branches may take a copy of
 // that test: where the copy falls through to one of its destinations, or
 // from an entry to a deeper loop.
-enum class TestPlacement { Fallthrough, NestedEntry };
+enum class TestPlacement { Fallthrough, NestedEntry, NestedEntryWithCompare };
 
-// Copies such tests: each copy is one instruction longer than its jump and
-// runs one fewer.
+// A copy that falls through saves a jump. At nested entries a separate
+// branch gives the first test its own prediction history. Allow a second
+// extra word only when the target opts in to copying the comparison too.
 bool duplicate_tests(machine::Function& function, TestPlacement placement, const BranchTests& tests);
 
 // Moves blocks so that more branches fall through, and with `speed` turns

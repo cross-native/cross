@@ -983,7 +983,7 @@ void optimize_allocated(machine::Function& function, const CompilerOptions& opti
     }, [](machine::Instruction& i) { std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 4; }};
     if (speed) (void)native::duplicate_tests(function, native::TestPlacement::Fallthrough, tests);
     native::improve_fallthroughs(function, speed, tests);
-    if (speed) (void)native::duplicate_tests(function, native::TestPlacement::NestedEntry, tests);
+    if (speed) (void)native::duplicate_tests(function, native::TestPlacement::NestedEntryWithCompare, tests);
 }
 
 void elide_copies(machine::Function& f) {

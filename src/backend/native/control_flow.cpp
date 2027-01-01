@@ -127,7 +127,7 @@ void copy_branch_test(machine::Function& function, machine::Block& from,
 } // namespace
 
 bool duplicate_tests(machine::Function& function, TestPlacement placement, const BranchTests& tests) {
-    const bool nested_entry = placement == TestPlacement::NestedEntry;
+    const bool nested_entry = placement != TestPlacement::Fallthrough;
     std::vector<std::optional<machine::BlockId>> following;
     if (nested_entry) {
         following.resize(function.blocks.size());
@@ -158,9 +158,9 @@ bool duplicate_tests(machine::Function& function, TestPlacement placement, const
         if (separate != nested_entry) continue;
         if (nested_entry) {
             const auto direct = following[tested_id.value];
-            if (tested.instructions.size() != 1 || !direct ||
-                std::ranges::find(targets, *direct) == targets.end()) continue;
-            // Reserve the extra word for repeated entries to a deeper loop.
+            if (placement == TestPlacement::NestedEntry && tested.instructions.size() != 1) continue;
+            if (!direct || std::ranges::find(targets, *direct) == targets.end()) continue;
+            // Reserve the extra code for repeated entries to a deeper loop.
             if (depths.empty()) depths = loop_depths(function);
             if (!depths[from.id.value] || depths[tested_id.value] <= depths[from.id.value]) continue;
         }
