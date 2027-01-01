@@ -107,6 +107,7 @@ std::vector<PreprocessingLine> preprocessing_lines(SourceFile& file,
     bool block_comment = false;
     SourceLocation comment_location;
     for (auto& item : result) {
+        if (!block_comment && item.runs.empty() && item.text.find('/') == std::string::npos) continue;
         const auto raw = std::move(item.text);
         const auto raw_runs = std::move(item.runs);
         item.text.clear();
@@ -889,7 +890,7 @@ std::vector<Preprocessor::Token> Preprocessor::expand_tokens(
         ++i;
     };
     for (std::size_t i = 0; i < tokens.size();) {
-        const auto token = tokens[i];
+        const auto& token = tokens[i];
         if (!token.identifier && token.text != "::") { advance(i); continue; }
         const bool defined = condition && token.text == "defined";
         auto end = defined ? i + 1 : i;
@@ -1017,12 +1018,17 @@ std::string Preprocessor::expand_text(std::string_view text,
     }
     const auto tokens = expand_tokens(std::move(input), scope, 0, condition, origin, open_invocation);
     std::string output;
+    output.reserve(text.size());
+    if (origins) origins->reserve(text.size());
     const Token* previous{};
     for (const auto& token : tokens) {
-        // Preserve token boundaries even when expansion removes whitespace.
+        // Only new neighbors need another lexical check. A comment
+        // opener must stay separated even when both tokens were written.
         if (previous && !previous->space && !token.space &&
-            (tokenize(previous->text + token.text).size() != 2 ||
-             (previous->text == "/" && (token.text == "*" || token.text == "/")))) {
+            ((previous->text == "/" && (token.text == "*" || token.text == "/")) ||
+             ((previous->origin.expansion || token.origin.expansion ||
+               previous->origin.input + previous->text.size() != token.origin.input) &&
+              tokenize(previous->text + token.text).size() != 2))) {
             output += ' ';
             if (origins) origins->push_back(token.origin);
         }
