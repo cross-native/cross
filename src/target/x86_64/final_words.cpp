@@ -2053,6 +2053,11 @@ void AssemblyEmitter::prepare_control() {
                     allowed.insert(machine_register_view(*slot.hard_register)->storage_id);
             machine::for_each_instruction(function, [&](const machine::Instruction& op) {
                 if (op.fixed_form || op.opcode == Opcode::IntrinsicNoop) return;
+                for (const auto& operand : op.operands) {
+                    const auto* home = std::get_if<machine::StackSlotOperand>(&operand);
+                    if (home && !function.stack_slots[home->slot.value].hard_register)
+                        diagnostics_.error(op.location, "a naked function cannot use a spill slot");
+                }
                 for (const auto def : op.defs) {
                     if (def.kind != machine::RegisterKind::Physical || def.id == flags_storage.value ||
                         allowed.contains(def.id)) continue;

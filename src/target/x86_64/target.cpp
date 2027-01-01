@@ -60,7 +60,6 @@ std::vector<RegisterEntry> target_registers() {
                           view.storage_name == "rsp" ||
                               view.storage_name == "rbp"});
         auto& entry = result.back();
-        entry.instruction_writable = view.storage_name != "rsp";
         entry.instruction_vector_values = view.register_class == x86_64::RegisterClass::simd;
         if (view.register_class == x86_64::RegisterClass::simd)
             entry.instruction_scalar_modes = {{32, true}, {64, true}};
@@ -424,6 +423,7 @@ const InstructionModel instruction_model = [] {
     model.two_register_popcount = true;
     model.track_implicit_reads = true;
     model.arithmetic_flags = "flags";
+    model.stack_pointer = {"rsp", "$::_add", "$::_sub", "$::_lea"};
     model.entry_resources = {"rsp", "memory"};
     model.ordered_register_class = "x87";
     for (const auto& view : x86_64::register_views())

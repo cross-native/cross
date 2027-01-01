@@ -647,7 +647,6 @@ struct ManagedFunction {
     // Immutable entry and direct-call bounds during scalar optimization.
     std::shared_ptr<const PrivateCallRanges> private_call_ranges;
     std::uint64_t estimated_inline_bytes{};
-    std::uint64_t naked_stack_bytes{};
     hir::FunctionId source;
     SourceLocation location;
     hir::TypeId result_type;

@@ -979,6 +979,7 @@ const InstructionModel instruction_model{
 #include "target/mips/instructions.def"
 #undef X
     },
+    {}, 0, {"r29", "$::_addiu"},
 };
 
 TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {

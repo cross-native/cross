@@ -301,7 +301,8 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_instruction_error_as
             if (source->text.starts_with("$::reg::")) {
                 facts.kind = Kind::Register;
                 facts.fixed_register = source->text.substr(8);
-                facts.writable = true;
+                facts.writable = (caller && caller->attribute("naked")) ||
+                    !program.managed_read_only_register || !program.managed_read_only_register(facts.fixed_register);
                 continue;
             }
             const auto object = source_object_declaration(*source, program, caller);

@@ -55,7 +55,7 @@ CallPreservation preserved_by_function(const RegisterFile& file, const Subtarget
 bool naked_writable(const hir::Function& entity, std::span<const std::uint32_t> results, std::uint32_t unit,
                     const TargetFacts& facts) {
     const auto matches = [&](std::string_view name) { return facts.unit(name) == unit; };
-    return std::ranges::any_of(entity.clobbers, matches) ||
+    return unit == facts.stack_pointer || std::ranges::any_of(entity.clobbers, matches) ||
            std::ranges::find(results, unit) != results.end() ||
            std::ranges::any_of(entity.parameters, [&](const hir::Parameter& parameter) {
                return parameter.mode != ParameterMode::In && parameter.physical_location &&
@@ -67,7 +67,8 @@ void constrain_naked_registers(RegisterFile& file, const hir::Function& entity,
                                std::span<const std::uint32_t> results, const TargetFacts& facts) {
     if (!entity.naked) return;
     for (std::uint32_t unit = 0; unit < file.units.size(); ++unit)
-        if (!naked_writable(entity, results, unit, facts)) file.reserved.insert(unit);
+        if (unit == facts.stack_pointer || !naked_writable(entity, results, unit, facts))
+            file.reserved.insert(unit);
 }
 
 } // namespace cross::native

@@ -89,7 +89,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
                        {}, name[0] == 'u' ? 0 : -limit, limit - 1, 0, 0, 0, 0, name[0] != 'b'};
 }
 
-const InstructionModel instructions{32, operand_type, reg_number, {}, {}, {}, {}, {}, 16};
+const InstructionModel instructions{32, operand_type, reg_number, {}, {}, {}, {}, {}, 16, {"x2", "$::_addi"}};
 
 TargetInfo make_target() {
     TargetInfo t;

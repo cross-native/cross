@@ -11,7 +11,8 @@ namespace cross::native {
 
 std::string stack_usage_report(const hir::Module& module,
                                const CompilerOptions& options,
-                               std::span<const mir::FunctionAssembly> functions) {
+                               std::span<const mir::FunctionAssembly> functions,
+                               const std::unordered_map<std::uint32_t, mir::StackUsage>& naked_stack) {
     std::vector<const mir::FunctionAssembly*> order;
     for (const auto& function : functions) order.push_back(&function);
     std::ranges::sort(order, [&](const auto* left, const auto* right) {
@@ -26,8 +27,13 @@ std::string stack_usage_report(const hir::Module& module,
                       std::to_string(place.line) + ':' +
                       std::to_string(place.column) + ':';
         }
-        report += entity.link_symbol + '\t' + std::to_string(function->stack.bytes) +
-                  (function->stack.dynamic ? "\tdynamic\n" : "\tstatic\n");
+        auto usage = function->stack;
+        if (const auto it = naked_stack.find(function->function.value); it != naked_stack.end()) {
+            usage.bytes += it->second.bytes;
+            usage.dynamic |= it->second.dynamic;
+        }
+        report += entity.link_symbol + '\t' + std::to_string(usage.bytes) +
+                  (usage.dynamic ? "\tdynamic\n" : "\tstatic\n");
     }
     return report;
 }

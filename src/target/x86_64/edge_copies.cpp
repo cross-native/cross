@@ -378,6 +378,7 @@ std::vector<machine::Instruction> AssemblyEmitter::lower_edge_copies(machine::Fu
         copy.moves = expand_phi_copy(function, copy, branch);
     }
     if (copies.empty()) return code;
+    const auto& entity = hir_.function(function.source);
 
     // Only live-through registers and completed results survive every
     // remaining transfer. Pending sources (including a parked cycle) also
@@ -402,6 +403,14 @@ std::vector<machine::Instruction> AssemblyEmitter::lower_edge_copies(machine::Fu
                 std::ranges::any_of(function.stack_slots, [&](const auto& slot) {
                     return slot.hard_register && machine_register_view(*slot.hard_register)->storage_id == reg->storage_id;
                 })) return false;
+            // A naked body has no frame in which to park a borrowed
+            // register, even if an edge happens to precede a stack switch.
+            if (entity.naked)
+                return !borrow && !blocked(reg->storage_id) &&
+                    std::ranges::any_of(entity.clobbers, [&](const auto& name) {
+                        const auto* view = find_register_view(name);
+                        return view && view->storage_id == reg->storage_id;
+                    });
             return borrow || (!blocked(reg->storage_id) &&
                 (([&] {
                      const auto range = preserved_register_range(hir_, dynamic_plans_, function.source, std::nullopt, *reg);
@@ -520,6 +529,9 @@ std::vector<machine::Instruction> AssemblyEmitter::lower_edge_copies(machine::Fu
         if (scratch) {
             save.to = register_operand(machine::Register::physical_register({scratch->storage_id}, save.mode));
             save.target = {CopyLocation::Kind::Physical, scratch->storage_id};
+        } else if (entity.naked) {
+            diagnostics_.error(branch.location, "naked register cycle requires another clobbered register");
+            return code;
         } else {
             save.to = edge_home(function, "$edge.parallel", save.mode);
             save.target = {CopyLocation::Kind::Temporary};

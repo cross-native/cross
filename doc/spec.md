@@ -4372,6 +4372,15 @@ checks every resulting join and back edge. It may not use ordinary automatic or
 reachable exit must be an explicit target control-transfer built-in, a
 `goto` to an external entry, or a `[[musttail]]` return.
 
+A naked function can read and write a local bound to the stack pointer,
+including as an instruction operand, and the compiler keeps live values
+in registers across a change of stack. Adding or subtracting a constant
+from the current stack pointer adjusts the tracked depth by that many
+bytes, including when an instruction forms the new address. Any other
+write makes the depth unknown on that path and at subsequent joins, so
+the compiler stops checking that depth and reports the known peak with
+the dynamic stack usage flag.
+
 In a naked function, `[[musttail]] return callee(arguments);` jumps to
 `callee`'s entry and moves no value. `callee` is named directly, its
 parameters are all `in`, and the call passes no unnamed arguments. Each

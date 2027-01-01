@@ -33,8 +33,9 @@ foreach(intrinsic return_address stack_address)
 endforeach()
 reject(naked_return "[[naked]] global void probe() { register uptr value \"rax\" = $::return_address(); $::_ret(); }"
     "return_address requires managed entry state")
-reject(naked_rsp "[[naked]] global void probe() { register uptr sp \"rsp\"; $::_ret(); }"
-    "cannot bind a local to 'rsp', use [$]::stack_address[(][)] to read it")
+reject(managed_rsp "[[raw_inline]] static void adjust() { register uptr sp \"rsp\"; $::_sub(sp, 8); }
+    [[naked]] global void probe() { adjust(); $::_ret(); }"
+    "cannot write read-only register 'rsp'")
 file(WRITE "${OUTPUT}/naked.x" "[[naked]] global void probe() { register uptr value \"rax\" = $::stack_address(); $::_ret(); }")
 execute_process(COMMAND "${CC}" -S -O2 -target x86_64-unknown-linux-gnu "${OUTPUT}/naked.x"
     -o "${OUTPUT}/naked.s" RESULT_VARIABLE status ERROR_VARIABLE stderr)

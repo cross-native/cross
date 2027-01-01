@@ -1,0 +1,27 @@
+# Copyright (C) 2027 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+
+set(root "${OUTPUT}")
+set(ENTRY switch_entry)
+set(EXPECTED 0)
+set(SOURCE "${CMAKE_CURRENT_LIST_DIR}/stack_switch.x")
+set(RUNNER "${CMAKE_CURRENT_LIST_DIR}/../../support/native_entry.cpp")
+if(WIN32)
+    set(HOST_ABI ms_abi)
+else()
+    set(HOST_ABI sysv_abi)
+endif()
+foreach(abi sysv_abi ms_abi)
+    if(abi STREQUAL "ms_abi")
+        set(ms 1)
+    else()
+        set(ms 0)
+    endif()
+    foreach(level O0 O2 Os)
+        set(OUTPUT "${root}-${abi}-${level}")
+        set(CC_FLAGS -${level} -fno-eval-calls -fcheck-machine-writes
+            "-DHOST_ABI=\"${HOST_ABI}\"" "-DSWITCH_ABI=\"${abi}\"" "-DMS=${ms}")
+        include("${CMAKE_CURRENT_LIST_DIR}/../../support/run_native.cmake")
+    endforeach()
+endforeach()

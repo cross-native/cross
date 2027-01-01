@@ -1,6 +1,8 @@
 // Copyright (C) 2027 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/naked.hpp"
+#include "common/integer_semantics.hpp"
+#include "middle/mir_fold.hpp"
 #include "middle/mir_types.hpp"
 
 #include <algorithm>
@@ -12,16 +14,93 @@ namespace cross::native {
 namespace {
 
 struct State {
-    std::int64_t bytes{};
+    std::optional<std::uint64_t> bytes{0};
     int depth{};
     std::set<std::string_view> defined;
 };
 
+// A pointer replacement abandons the entry stack. Only a full-width
+// adjustment of the current pointer preserves a known displacement.
+std::optional<std::int64_t> stack_adjustment(const mir::ManagedFunction& body, const hir::Module& hir,
+    const TargetInfo& target, const mir::ManagedValue& value, const InstructionEntry* form) {
+    const auto& sp = target.instruction_model->stack_pointer;
+    const auto ordinary = form ? form->stack_delta : 0;
+    if (sp.storage.empty()) return ordinary;
+    const auto displacement = [&](std::uint64_t bits) -> std::int64_t {
+        return hir.address_bits == 32 ? static_cast<std::int32_t>(bits) : static_cast<std::int64_t>(bits);
+    };
+    const auto constant = [&](mir::ValueId id, bool subtract) -> std::optional<std::int64_t> {
+        const auto amount = mir::folded_integer_constant(body, hir, id);
+        if (!amount) return {};
+        const auto type = body.values[id.value].type;
+        const auto bytes = convert_integer(*amount, {hir::type_bits(hir, type), mir::signed_type(hir, type)},
+                                           {hir.address_bits, true}).low;
+        return displacement(subtract ? 0 - bytes : bytes);
+    };
+    if (form) {
+        const auto& fields = value.rare->fixed_operands;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const auto& field = fields[i];
+            if (field.memory || !field.reg || form->operands[i].role == InstructionOperandRole::Input) continue;
+            const auto& dest = target.registers[*field.reg];
+            if (dest.storage != sp.storage) continue;
+            if (dest.bits != hir.address_bits || i != 0 || fields.size() != 2) return {};
+            if (form->name == sp.address) {
+                const auto& address = fields[1];
+                if (address.memory && address.reg && !address.index &&
+                    target.registers[*address.reg].storage == sp.storage) return address.displacement;
+            } else if ((form->name == sp.add || form->name == sp.subtract) && value.operands.size() == 1) {
+                return constant(value.operands.front(), form->name == sp.subtract);
+            }
+            return {};
+        }
+        return ordinary;
+    }
+    const auto binding = [&](const mir::ManagedValue& access) -> const RegisterEntry* {
+        if (!access.slot) return nullptr;
+        const auto& name = body.slots[access.slot->value].physical_location;
+        return name ? find_register(target, *name) : nullptr;
+    };
+    const auto* dest = binding(value);
+    if (!dest || dest->storage != sp.storage) return 0;
+    if (mir::storage_size(hir, body.slots[value.slot->value].type, target) * 8 < hir.address_bits) return {};
+    const auto unwrap = [&](mir::ValueId id) -> const mir::ManagedValue& {
+        while (body.values[id.value].kind == mir::ValueKind::Cast &&
+               body.values[id.value].cast == mir::CastOperation::Reinterpret)
+            id = body.values[id.value].operands.front();
+        return body.values[id.value];
+    };
+    const auto current = [&](const mir::ManagedValue& input) {
+        return input.kind == mir::ValueKind::StackAddress ||
+               (input.kind == mir::ValueKind::Load && binding(input) == dest);
+    };
+    const auto& source = unwrap(value.operands.front());
+    if (current(source)) return 0;
+    if (source.kind == mir::ValueKind::Binary &&
+        (source.binary == mir::BinaryOperation::Add || source.binary == mir::BinaryOperation::Subtract)) {
+        const auto left = source.operands[0], right = source.operands[1];
+        if (current(unwrap(left))) return constant(right, source.binary == mir::BinaryOperation::Subtract);
+        if (source.binary == mir::BinaryOperation::Add && current(unwrap(right))) return constant(left, false);
+    }
+    if (source.kind == mir::ValueKind::MachineInstruction && source.operands.size() == 2 &&
+        current(unwrap(source.operands.front()))) {
+        const auto name = instruction_form(target, source.instruction_form).name;
+        if (name == sp.add || name == sp.subtract) return constant(source.operands.back(), name == sp.subtract);
+    }
+    if (source.kind == mir::ValueKind::IndexedAddress && current(unwrap(source.operands.front()))) {
+        const auto index = mir::folded_integer_constant(body, hir, source.operands[1]);
+        const auto element = hir.type(source.type).pointee;
+        if (index && element)
+            return displacement(index->low * mir::storage_size(hir, *element, target));
+    }
+    return {};
+}
+
 } // namespace
 
-std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& hir, const TargetInfo& target,
+mir::StackUsage verify_naked(const mir::ManagedFunction& body, const hir::Module& hir, const TargetInfo& target,
                            const mir::EndpointRegisters& endpoints, Diagnostics& diagnostics) {
-    if (body.blocks.empty() || !target.instruction_model) return 0;
+    if (body.blocks.empty() || !target.instruction_model) return {};
     const auto& model = *target.instruction_model;
     const auto& entity = hir.function(body.source);
     const auto& stack = model.ordered_registers;
@@ -46,7 +125,11 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
         if (mode != ParameterMode::In) result_depth = std::max(result_depth, depth);
     }
 
-    std::uint64_t peak = 0;
+    // A later edge may bring an unknown stack to a join. Delay ordinary
+    // depth diagnostics and peak accounting until all such edges arrive.
+    mir::StackUsage usage;
+    std::vector<std::uint64_t> peaks(body.blocks.size());
+    std::vector<std::tuple<mir::BlockId, SourceLocation, std::string>> pending;
     std::vector<std::optional<State>> incoming(body.blocks.size());
     std::vector<const hir::Label*> labels(body.blocks.size());
     std::deque<mir::BlockId> work;
@@ -70,9 +153,24 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
         work.pop_front();
         auto state = *incoming[id.value];
         const auto& block = body.blocks[id.value];
+        const auto adjust = [&](const mir::ManagedValue& value, const InstructionEntry* form) {
+            if (!state.bytes) return;
+            const auto delta = stack_adjustment(body, hir, target, value, form);
+            if (!delta) {
+                usage.dynamic = true;
+                state.bytes.reset();
+            } else if (*delta > 0 && static_cast<std::uint64_t>(*delta) > *state.bytes) {
+                pending.emplace_back(id, value.location, "raw stack instruction reads above the entry stack baseline");
+                state.bytes = 0;
+            } else {
+                *state.bytes -= static_cast<std::uint64_t>(*delta);
+                peaks[id.value] = std::max(peaks[id.value], *state.bytes);
+            }
+        };
         for (const auto value_id : block.values) {
             const auto& value = body.values[value_id.value];
             if (value.kind != mir::ValueKind::MachineInstruction) {
+                if (value.kind == mir::ValueKind::Store) adjust(value, nullptr);
                 if (model.arithmetic_flags.empty()) continue;
                 const bool binary = value.kind == mir::ValueKind::Binary &&
                     (mir::is_comparison(value.binary) || mir::integer_type(hir, value.type));
@@ -111,12 +209,7 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
                 if (fields[i].reg && !fields[i].memory && form.operands[i].role != InstructionOperandRole::Input)
                     state.defined.insert(target.registers[*fields[i].reg].storage);
             for (const auto name : form.implicit_writes) state.defined.insert(name);
-            state.bytes -= form.stack_delta;
-            if (state.bytes < 0) {
-                report(at, "raw stack instruction reads above the entry stack baseline");
-                state.bytes = 0;
-            }
-            peak = std::max(peak, static_cast<std::uint64_t>(state.bytes));
+            adjust(value, &form);
             state.depth = form.ordered_stack_reset ? 0 : state.depth + form.ordered_stack_delta;
             if (state.depth < 0) {
                 report(at, "raw " + bank + " instruction pops above the empty stack baseline");
@@ -127,8 +220,9 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
             }
             if (form.control == InstructionControlEffect::RawReturn) {
                 const auto where = " at " + std::string(form.name);
-                if (state.bytes)
-                    report(at, "raw stack depth is " + std::to_string(state.bytes) + " bytes" + where + "; expected 0");
+                if (state.bytes.value_or(0))
+                    pending.emplace_back(id, at, "raw stack depth is " + std::to_string(*state.bytes) +
+                                                  " bytes" + where + "; expected 0");
                 if (state.depth != result_depth)
                     report(at, "raw " + bank + " stack depth is " + std::to_string(state.depth) +
                                where + "; interface requires " + std::to_string(result_depth));
@@ -136,13 +230,15 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
         }
         const auto& term = block.terminator;
         if (term.kind == mir::TerminatorKind::IndirectBranch && term.successors.empty() && term.value &&
-            (state.bytes || state.depth != entry.depth)) {
+            (state.bytes.value_or(0) || state.depth != entry.depth)) {
             const auto& address = body.values[term.value->value];
-            if (address.kind == mir::ValueKind::FunctionAddress || address.kind == mir::ValueKind::LabelAddress)
-                report(term.location, state.bytes
-                    ? "restore the entry stack depth before a cross-function goto (" + std::to_string(state.bytes) +
-                          " bytes still pushed)"
-                    : "restore the entry " + bank + " stack depth before a cross-function goto");
+            if (address.kind == mir::ValueKind::FunctionAddress || address.kind == mir::ValueKind::LabelAddress) {
+                if (state.bytes.value_or(0))
+                    pending.emplace_back(id, term.location, "restore the entry stack depth before a cross-function goto (" +
+                                         std::to_string(*state.bytes) + " bytes still pushed)");
+                if (state.depth != entry.depth)
+                    report(term.location, "restore the entry " + bank + " stack depth before a cross-function goto");
+            }
         }
         for (const auto next : term.successors) {
             auto& previous = incoming[next.value];
@@ -151,7 +247,10 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
                 work.push_back(next);
                 continue;
             }
-            if (previous->bytes != state.bytes || previous->depth != state.depth) {
+            const bool lost_depth = previous->bytes && !state.bytes;
+            if (lost_depth) previous->bytes.reset();
+            const bool mismatch = previous->bytes && state.bytes && previous->bytes != state.bytes;
+            if (mismatch || previous->depth != state.depth) {
                 // Non-addressed branch labels have left the entry list.
                 const auto at = body.blocks[next.value].location;
                 for (const auto label : entity.labels) {
@@ -163,17 +262,21 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
             const auto* label = labels[next.value];
             const auto where = label ? "label '" + label->source_name + "'" : "control-flow join";
             const auto at = label ? label->location : body.blocks[next.value].location;
-            if (previous->bytes != state.bytes)
-                report(at, "inconsistent raw stack depth at " + where + ": " +
-                           std::to_string(previous->bytes) + " bytes versus " + std::to_string(state.bytes) + " bytes");
+            if (mismatch)
+                pending.emplace_back(next, at, "inconsistent raw stack depth at " + where + ": " +
+                    std::to_string(*previous->bytes) + " bytes versus " + std::to_string(*state.bytes) + " bytes");
             if (previous->depth != state.depth)
                 report(at, "inconsistent raw " + bank + " stack depth at " + where + ": " +
                            std::to_string(previous->depth) + " entries versus " + std::to_string(state.depth));
-            if (std::erase_if(previous->defined, [&](auto name) { return !state.defined.contains(name); }))
+            if (std::erase_if(previous->defined, [&](auto name) { return !state.defined.contains(name); }) || lost_depth)
                 work.push_back(next);
         }
     }
-    return peak;
+    for (auto& [block, location, message] : pending)
+        if (incoming[block.value]->bytes) report(location, std::move(message));
+    for (std::size_t i = 0; i < incoming.size(); ++i)
+        if (incoming[i] && incoming[i]->bytes) usage.bytes = std::max(usage.bytes, peaks[i]);
+    return usage;
 }
 
 } // namespace cross::native

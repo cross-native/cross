@@ -11308,6 +11308,10 @@ if(BUILD_TESTING)
                 -P "${CMAKE_SOURCE_DIR}/test/backend/machine/machine_builtins.cmake")
     set_tests_properties(cross_machine_builtin_semantics PROPERTIES
         LABELS "check.compile;arch.x86_64;backend.native;feature.raw")
+    cross_target_tests(cross_raw_stack_switch "${CMAKE_SOURCE_DIR}/test/backend/raw/stack_switch.cmake"
+        ARCHS x86_64
+        LABELS feature.raw feature.abi backend.native check.runtime opt.O0 opt.O2 opt.Os
+        ARGS -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER})
     add_test(NAME cross_raw_naked
         COMMAND "${CMAKE_COMMAND}"
                 -DCC=$<TARGET_FILE:cross_cc>
@@ -19434,6 +19438,10 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(loop_homes loop-homes backend/native
             "feature.register-allocation;feature.optimization" ${level} -fno-eval-calls)
     endforeach()
+    cross_target_tests(cross_naked_stack_pointer "${CMAKE_SOURCE_DIR}/test/backend/native/naked_stack_pointer.py"
+        ARCHS x86_64 aarch64 arm mips powerpc riscv
+        LABELS feature.raw feature.stack_usage backend.native check.codegen diagnostics
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_naked_labels "${CMAKE_SOURCE_DIR}/test/backend/native/naked_labels.py"
         ARCHS x86_64 aarch64 arm mips powerpc riscv
         LABELS feature.raw feature.labels check.compile

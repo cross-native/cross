@@ -1342,6 +1342,10 @@ struct InstructionModel {
     // Encoded forms that the backend prices separately from their mnemonic.
     std::vector<std::string_view> costed_forms{};
     unsigned short_instruction_bits{};
+    // Physical storage and the built-ins that adjust it by a constant.
+    struct StackPointer {
+        std::string_view storage{}, add{}, subtract{}, address{};
+    } stack_pointer{};
     // Architectural state visible to explicit instructions in a naked body.
     bool fixed_operands{};
     bool two_register_popcount{};

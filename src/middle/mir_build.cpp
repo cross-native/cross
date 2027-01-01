@@ -1742,7 +1742,7 @@ void ManagedLowerer::lower_statement(const Statement& statement) {
             physical_location = *declaration.location_name;
             // Keep observations of compiler state ordered with calls and
             // dynamic stack changes. A zero register never changes.
-            observe_register = !naked_ && view->compiler_owned;
+            observe_register = view->compiler_owned;
         } else if (naked_ && !declaration.storage_static) {
             diagnostics_.error(
                 declaration.location,
@@ -2648,7 +2648,13 @@ ManagedModule lower_managed(hir::Module& hir_module,
         hir_module, subtarget, options, diagnostics, abi_endpoints).run(release);
     run_jobs(module.functions.size(), options.jobs, [&](std::size_t index) {
         auto& function = module.functions[index];
-        if (has_memory_intrinsics(function))
+        // Stack verification needs the byte count even at -O0 when a
+        // naked body adjusts its stack by a constant expression.
+        const bool bound_stack = hir_module.function(function.source).naked &&
+            std::ranges::any_of(function.slots, [](const auto& slot) {
+                return slot.is_volatile && slot.physical_location;
+            });
+        if (bound_stack || has_memory_intrinsics(function))
             (void)fold_constants(function, hir_module, options.floating_environment,
                                  subtarget.nan_encoding());
         narrow_indirect_branches(function, hir_module);

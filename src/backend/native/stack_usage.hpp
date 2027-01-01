@@ -8,6 +8,7 @@
 
 #include <span>
 #include <string>
+#include <unordered_map>
 
 namespace cross::native {
 
@@ -16,6 +17,7 @@ namespace cross::native {
 // emission order.
 [[nodiscard]] std::string stack_usage_report(
     const hir::Module& module, const CompilerOptions& options,
-    std::span<const mir::FunctionAssembly> functions);
+    std::span<const mir::FunctionAssembly> functions,
+    const std::unordered_map<std::uint32_t, mir::StackUsage>& naked_stack);
 
 } // namespace cross::native

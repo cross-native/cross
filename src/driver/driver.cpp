@@ -1401,6 +1401,9 @@ int run_cpp(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& op
 struct LoweredGroup {
     data::Module data;
     mir::ManagedModule managed;
+    // Explicit stack changes have no frame slots. Keep their contribution
+    // to -fstack-usage separate from frame layout and the optimization IR.
+    std::unordered_map<std::uint32_t, mir::StackUsage> naked_stack;
 };
 
 // One compilation group of a cc command and what compiling it builds. The
@@ -1677,7 +1680,8 @@ void internalize_whole_program(
     // functions that their own group never uses.
     for (const auto& group : groups) {
         auto& module = *group->hir;
-        auto& [data, managed] = *group->lowered;
+        auto& data = group->lowered->data;
+        auto& managed = group->lowered->managed;
         mir::discard_unreferenced_functions(managed, module, data);
         const auto reference = [&](const auto& entity) {
             if ((!entity.definition && entity.linkage != Linkage::Static) ||
@@ -2378,12 +2382,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics, abi_endpoints, release_bodies(group));
+        std::unordered_map<std::uint32_t, mir::StackUsage> naked_stack;
         if (target->instruction_model) {
-            for (auto& body : managed_mir.functions) {
+            for (const auto& body : managed_mir.functions) {
                 const auto& entity = hir_module.function(body.source);
-                if (entity.naked)
-                    body.naked_stack_bytes = native::verify_naked(body, hir_module, *target,
-                        mir::naked_endpoints(entity, abi_endpoints(entity)), diagnostics);
+                if (!entity.naked) continue;
+                const auto stack = native::verify_naked(body, hir_module, *target,
+                    mir::naked_endpoints(entity, abi_endpoints(entity)), diagnostics);
+                if (group_options.stack_usage) naked_stack.emplace(body.source.value, stack);
             }
         }
         if (diagnostics.errors() != 0) return false;
@@ -2396,7 +2402,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         mir::match_stale_probes(managed_mir);
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
         group.lowered.emplace(LoweredGroup{std::move(data_module),
-                                           std::move(managed_mir)});
+                                           std::move(managed_mir), std::move(naked_stack)});
         if (options.whole_program || group_options.debug_info) release_unused_memory();
         return true;
     };
@@ -2482,7 +2488,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (group_options.jobs != 1)
             hir_module.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
         hir_module.index_names();
-        auto [data_module, managed_mir] = std::move(*group.lowered);
+        auto [data_module, managed_mir, naked_stack] = std::move(*group.lowered);
         group.lowered.reset();
         managed_mir.fit_cache = fit_cache;
         for (auto& function : managed_mir.functions)
@@ -2621,7 +2627,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             }
         }
         if (group_options.stack_usage && messages.errors() == 0)
-            output.stack_usage = native::stack_usage_report(hir_module, group_options, functions);
+            output.stack_usage = native::stack_usage_report(hir_module, group_options, functions, naked_stack);
         if (subtarget->object_format() == ObjectFormat::Elf &&
             resolved_bool(group_options, "f.emit-source-names")) {
             const auto record = [&](std::string_view link, std::string_view source, bool comdat = false) {

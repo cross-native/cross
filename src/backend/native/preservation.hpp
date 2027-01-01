@@ -25,8 +25,8 @@ namespace cross::native {
                                                      const CompilerOptions& options, const hir::Module& module,
                                                      const hir::Function& entity, const TargetFacts& facts);
 
-// A naked body writes only the registers that it declares, `results` among
-// them; the allocator may not use the others.
+// A naked body can write its declared registers and the stack pointer.
+// The latter remains unavailable for automatic allocation.
 [[nodiscard]] bool naked_writable(const hir::Function& entity, std::span<const std::uint32_t> results,
                                   std::uint32_t unit, const TargetFacts& facts);
 void constrain_naked_registers(RegisterFile& file, const hir::Function& entity,

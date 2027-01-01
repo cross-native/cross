@@ -113,7 +113,7 @@ std::optional<unsigned> register_number(std::string_view name) {
     return (numbered && value < 32) || (kind == "cr" && value < 8) ? std::optional{value} : std::nullopt;
 }
 
-const InstructionModel instruction_model{32, powerpc::operand_type, register_number, {}, {}, {}, {}};
+const InstructionModel instruction_model{32, powerpc::operand_type, register_number, {}, {}, {}, {}, {}, 0, {"r1"}};
 
 TargetInfo make_target() {
     TargetInfo result;

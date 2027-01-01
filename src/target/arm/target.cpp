@@ -78,7 +78,7 @@ const SubtargetTable subtargets{
 };
 #undef LIST
 
-const InstructionModel instructions{32, arm::operand_type, arm::register_number, {}, {}, {}, {}};
+const InstructionModel instructions{32, arm::operand_type, arm::register_number, {}, {}, {}, {}, {}, 0, {"r13"}};
 
 std::vector<InstructionCostId> integer_operation(const Subtarget& cpu, CostedIntegerOperation op,
                                                  const IntegerOperationCostQuery& query) {

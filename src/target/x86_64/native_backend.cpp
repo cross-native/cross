@@ -381,7 +381,6 @@ std::optional<machine::Function> MachineLowerer::lower_function(const mir::Manag
         eliminate_dead_machine_values();
         select_fixed_scalar_operands();
         allocate_naked();
-        current_.frame.local_size = static_cast<std::uint32_t>(source.naked_stack_bytes);
         return std::move(current_);
     }
 

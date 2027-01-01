@@ -1354,21 +1354,40 @@ it to change a register the naked function promises to keep, the compiler
 warns under `-Wnaked-tail-clobbers`. For registers listed by the ABI,
 the warning considers only those available to the caller's target.
 
-On x86-64 a naked function cannot bind a local to `"rsp"`. Read the
-stack pointer into another register with `$::stack_address()`.
+A naked function can read and write the stack pointer. This x86-64 System V
+context switch saves the preserved integer registers on the current stack
+and stores its new top through `save`. It then resumes the call that saved
+the stack at `next`. The two stacks must use the same register order and
+each must have a return address above the saved registers.
 
 ```x
-[[naked]]
-global uptr entry_sp() -> "rax" {
-    register uptr sp "rax" = $::stack_address();
+[[naked, abi("sysv_abi"), clobber("memory")]]
+global void swap_stack(uptr *save, uptr next) {
+    register uptr sp "rsp", bp "rbp", bx "rbx";
+    register uptr a "r12", b "r13", c "r14", d "r15";
+    $::_push(bp);
+    $::_push(bx);
+    $::_push(a);
+    $::_push(b);
+    $::_push(c);
+    $::_push(d);
+    *save = sp;
+    sp = next;
+    $::_pop(d);
+    $::_pop(c);
+    $::_pop(b);
+    $::_pop(a);
+    $::_pop(bx);
+    $::_pop(bp);
     $::_ret();
 }
 ```
 
 A naked function cannot make an ordinary call. A `goto` to another
 function pushes no return address. Restore the entry stack depth before
-the jump, just as for `$::_ret()`. To switch stacks, write a separate
-[assembly function](assembly.md#x86-64-assembly).
+the jump, just as for `$::_ret()`. The compiler tracks constant adjustments
+to the stack pointer. After a switch, you are responsible for the contents
+and alignment of the new stack.
 
 A parameter or result without a location, or with `"auto"`, uses the
 function's registered ABI. An input that fits one register in a mode of

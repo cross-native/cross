@@ -87,10 +87,8 @@ std::vector<RegisterEntry> target_registers() {
     }
     result.push_back({"sp", "sp", 64, "integer", "aarch64", true, {}, true,
                       {{64, false}}});
-    result.back().instruction_writable = false;
     result.push_back({"wsp", "sp", 32, "integer", "aarch64", false, {}, true,
                       {{32, false}}});
-    result.back().instruction_writable = false;
     // The zero register reads as zero and discards writes.
     result.push_back({"xzr", "xzr", 64, "integer", "aarch64", false, {},
                       false, {{64, false}}, false, false, true});
@@ -217,6 +215,7 @@ const InstructionModel instruction_model{
      "fmls/d", "fmla/acc", "faddp/d", "scvtf/v", "ucvtf/v", "fcvtzs/v", "fcvtzu/v",
      "scvtf/4s", "ucvtf/4s", "fcvtzs/4s", "fcvtzu/4s", "frint/4s",
      "madd/w", "madd/x", "madd/w-acc", "madd/x-acc"},
+    0, {"sp"},
 };
 
 TargetInfo make_target() {
