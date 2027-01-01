@@ -421,6 +421,21 @@ cannot prove quadword alignment, with merge loads or stores for an
 unaligned doubleword. Interrupt functions save the full GPRs they
 change and preserve both accumulator pairs and SA.
 
+On little-endian R5900, 16-byte integer vectors can use the same
+instructions directly. For example, `*dst = *left + *right;` in the
+example above selects `paddb` and wraps each byte. The selector handles
+packed comparisons, masks, signed halfword and word minima and maxima,
+constant shifts, word shifts by lane, halfword and word products,
+extensions, truncations and some permutations and sums. Unsupported
+expressions and vector interfaces still use the ordinary scalar or
+memory representation.
+
+Use `-mno-mmi-vectors` when an external interrupt or context switch
+can lose the high doublewords. The ps2sdk handler API does not promise
+to preserve them. Its `ExitHandler()` issues `sync` and `ei`. The handler
+and the surrounding context save must protect live state. Explicit
+instruction built-ins remain available with this option.
+
 The FPU has 32 single-precision registers and a separate accumulator.
 It rounds toward zero, treats subnormals as zero and has no infinities
 or NaNs. Exponent 255 represents finite numbers. Avoid depending on

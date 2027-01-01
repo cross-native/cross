@@ -287,8 +287,9 @@ bool loop_pressure_fits(const ManagedFunction& function,
     const RegisterBudget budget(function, module, subtarget, options, packed_piece_bits,
                                 integer_bits);
     if (!budget.modeled() && !packed_piece_bits) return true;
+    const auto vectors = budget.vector_bank();
     auto capacity = budget.capacity();
-    if (!budget.modeled() || packed_piece_bits) capacity[1] = budget.vector_capacity();
+    if (!budget.modeled() || packed_piece_bits) capacity[vectors] = budget.vector_capacity();
     // Toward CISC, spills fold into memory operands and cost less than
     // the loop overhead unrolling removes; tolerate up to twice the colors.
     for (auto& colors : capacity) {
@@ -298,13 +299,13 @@ bool loop_pressure_fits(const ManagedFunction& function,
     // output loop. A memory operand cannot supply a lane broadcast on
     // all targets, so use the native palette for these lifetimes.
     if (invariant_vectors)
-        capacity[1] = budget.vector_capacity();
+        capacity[vectors] = budget.vector_capacity();
     // Plans that price saves explicitly must fit physical vector colors,
     // including the preserved part of the palette, without spill credit.
     const auto volatile_vectors = saved_vectors ? budget.volatile_vector_capacity() : 0U;
     if (saved_vectors) {
         *saved_vectors = 0;
-        capacity[1] = budget.capacity()[1];
+        capacity[vectors] = budget.capacity()[vectors];
     }
     // Integer literals fold into instructions or are rematerialized.
     const auto weight = [&](ValueId id) {
@@ -314,7 +315,9 @@ bool loop_pressure_fits(const ManagedFunction& function,
             return std::array<unsigned, 2>{0, 1};
         if (packed_piece_bits && vector_type(module, value.type)) {
             const auto bits = type_bits(module, value.type);
-            return std::array<unsigned, 2>{0, (bits + packed_piece_bits - 1) / packed_piece_bits};
+            std::array<unsigned, 2> units{};
+            units[vectors] = (bits + packed_piece_bits - 1) / packed_piece_bits;
+            return units;
         }
         return budget.weight(id);
     };
@@ -324,7 +327,8 @@ bool loop_pressure_fits(const ManagedFunction& function,
     const auto& live_out = liveness.live_out;
     const auto used = budget.spills_around_loops() ? values_used_in(function, blocks) : LiveSet{};
     const auto fits = [&](const LiveSet& live) {
-        std::array<unsigned, 2> pressure{extra_integer, invariant_vectors};
+        std::array<unsigned, 2> pressure{extra_integer, 0};
+        pressure[vectors] += invariant_vectors;
         for (const auto id : live) {
             if (budget.spills_around_loops() && !used.contains(id)) continue;
             const auto units = weight(ValueId{id});
@@ -334,8 +338,8 @@ bool loop_pressure_fits(const ManagedFunction& function,
                 }
             }
         }
-        if (saved_vectors && pressure[1] > volatile_vectors)
-            *saved_vectors = std::max(*saved_vectors, pressure[1] - volatile_vectors);
+        if (saved_vectors && pressure[vectors] > volatile_vectors)
+            *saved_vectors = std::max(*saved_vectors, pressure[vectors] - volatile_vectors);
         return pressure[0] <= capacity[0] && pressure[1] <= capacity[1];
     };
     for (const auto block_id : blocks) {

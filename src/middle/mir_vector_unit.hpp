@@ -36,6 +36,11 @@ public:
     virtual void flush() = 0;
 };
 
+// Also select the packed operations introduced by the vectorizers,
+// after source-level vectors and their ABI interfaces have been lowered.
+void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const Subtarget& target,
+                          const CompilerOptions& options);
+bool packed_vector_unit(const Subtarget& target);
 bool vector_unit_instruction(const InstructionEntry& form);
 std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, const ManagedFunction& function,
                                      hir::Module& module, const Subtarget& target);

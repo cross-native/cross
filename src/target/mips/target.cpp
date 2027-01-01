@@ -141,6 +141,11 @@ std::vector<RegisterEntry> target_registers() {
     return result;
 }
 
+bool mmi_vectors(const Subtarget& cpu) {
+    return cpu.has_feature(mips::Feature::Mmi) && cpu.has_feature("mmi-vectors") &&
+           cpu.target().data_layout.byte_order == ByteOrder::Little;
+}
+
 RegisterPressureModel register_pressure(
     const Subtarget& subtarget, const CompilerOptions& options,
     const RegisterPressureQuery& query) {
@@ -150,6 +155,7 @@ RegisterPressureModel register_pressure(
     auto& integer = result.integer;
     integer.register_class = "integer";
     integer.register_bits = subtarget.integer_register_bits();
+    if (mmi_vectors(subtarget)) integer.vector_bits = 128;
     integer.registers = {"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"};
     if (!pairs) {
         const std::vector<std::string_view> ordinary{
@@ -385,8 +391,122 @@ unsigned integer_register_bits(const Subtarget& subtarget) {
 
 // An under-aligned word or doubleword is an LWL/LWR-style pair before
 // Release 6, and a halfword two byte accesses with a shift.
+std::optional<PermutationRecipe> mmi_permutation(const Subtarget& cpu, const LanePermutation& q) {
+    if (!mmi_vectors(cpu) || q.floating || q.bits() != 128 || q.element_bits < 8) return {};
+    const auto mask = q.lanes;
+    const auto lanes = q.count();
+    const auto size = q.element_bits / 8;
+    const bool single = std::ranges::all_of(mask, [&](auto i) { return i < lanes; });
+    PermutationRecipe result;
+    const auto step = [&](std::string_view name, unsigned left, unsigned right, unsigned imm = 0) {
+        const auto id = find_instruction_cost(cpu.target(), name);
+        if (!id) return false;
+        result.steps.push_back({*id, left, right, imm, q.element_bits});
+        result.issue += cpu.instruction_cost(*id).issue;
+        return true;
+    };
+    // Test a permutation of units in memory order, including a
+    // reinterpretation in smaller source elements.
+    const auto match = [&](unsigned bytes, std::initializer_list<unsigned> units) {
+        if (bytes % size) return false;
+        unsigned i = 0;
+        for (auto unit : units)
+            for (unsigned j = 0; j < bytes / size; ++j)
+                if (mask[i++] != unit * (bytes / size) + j) return false;
+        return i == lanes;
+    };
+    if (single) {
+        std::string op;
+        if (match(2, {3,2,1,0,7,6,5,4})) op = "prevh";
+        if (match(2, {0,2,1,3,4,6,5,7})) op = "pexch";
+        if (match(2, {2,1,0,3,6,5,4,7})) op = "pexeh";
+        if (match(2, {0,0,0,0,4,4,4,4})) op = "pcpyh";
+        if (match(4, {0,2,1,3})) op = "pexcw";
+        if (match(4, {2,1,0,3})) op = "pexew";
+        if (match(4, {1,2,0,3})) op = "prot3w";
+        if (!op.empty() && step(op, 0, 0)) return result;
+    }
+    const auto first = mask[0], middle = mask[lanes / 2];
+    const auto n = single ? lanes : 2 * lanes;
+    bool halves = true, funnel = true;
+    for (unsigned i = 0; i < lanes; ++i) {
+        halves &= mask[i] == (i < lanes / 2 ? first : middle) + i % (lanes / 2);
+        funnel &= mask[i] == (first + i) % n;
+    }
+    const auto a = first / lanes, b = middle / lanes;
+    if (halves && first % (lanes / 2) == 0 && first % lanes == middle % lanes) {
+        if (first % lanes == 0 ? step("pcpyld", b, a) : step("pcpyud", a, b)) return result;
+    }
+    if (funnel && step("mtsab", 0, 0, first % lanes * size) && step("qfsrv", single ? a : 1 - a, a))
+        return result;
+    return {};
+}
+
+std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const VectorOperationCostQuery& q) {
+    using O = CostedVectorOperation;
+    if (!mmi_vectors(cpu) || q.floating || q.vector_bits != 128) return {};
+    const auto bits = q.element_bits;
+    if (bits != 8 && bits != 16 && bits != 32) return {};
+    const std::string lane = bits == 8 ? "b" : bits == 16 ? "h" : "w";
+    const auto path = [&](std::initializer_list<std::string_view> names) {
+        std::vector<InstructionCostId> result;
+        for (auto name : names) {
+            const auto id = find_instruction_cost(cpu.target(), name);
+            if (!id) return std::vector<InstructionCostId>{};
+            result.push_back(*id);
+        }
+        return result;
+    };
+    switch (q.operation) {
+    case O::Add: return path({"padd" + lane});
+    case O::Subtract: return path({"psub" + lane});
+    case O::BitAnd: return path({"pand"});
+    case O::BitOr: return path({"por"});
+    case O::BitXor: return path({"pxor"});
+    case O::Multiply:
+        if (bits == 16) return path({"pmulth", "pmfhl.lh"});
+        if (bits == 32)
+            return path({"pextlw", "pextlw", "pmultw", "pextuw", "pextuw", "pmultw", "ppacw"});
+        break;
+    case O::ShiftLeft: case O::ShiftRightArithmetic: case O::ShiftRightLogical: {
+        const std::string shift = q.operation == O::ShiftLeft ? "psll" :
+                                  q.operation == O::ShiftRightArithmetic ? "psra" : "psrl";
+        if (q.uniform_shift && bits >= 16) return path({shift + lane});
+        if (bits == 32)
+            return path({"pextlw", "pextlw", shift + "vw", "pextuw", "pextuw", shift + "vw", "ppacw"});
+        break;
+    }
+    case O::Compare:
+        if (!q.unsigned_order) return path({"pcgt" + lane});
+        if (bits == 8) return path({"pnor", "psllh", "ppacb", "pxor", "pxor", "pcgtb"});
+        return path({"pnor", "psll" + lane, "pxor", "pxor", "pcgt" + lane});
+    case O::Select: return path({"pxor", "pand", "pxor"});
+    case O::Extremum:
+        if (!q.unsigned_order && bits >= 16) return path({"pmin" + lane});
+        break;
+    case O::UnsignedSaturatingAdd: return path({"paddu" + lane});
+    case O::TruncateLanes: return path({"ppac" + lane});
+    case O::SignExtendLow: case O::SignExtendHigh:
+    case O::ZeroExtendLow: case O::ZeroExtendHigh: {
+        const bool high = q.operation == O::SignExtendHigh || q.operation == O::ZeroExtendHigh;
+        if (bits < 16) return {};
+        const std::string source = bits == 16 ? "b" : "h";
+        const auto op = (high ? "pextu" : "pextl") + source;
+        if (q.operation == O::SignExtendHigh || q.operation == O::SignExtendLow)
+            return path({"pcgt" + source, op});
+        return path({op});
+    }
+    default: break;
+    }
+    return {};
+}
+
 unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
+    if (query.vector && query.bytes == 16 && mmi_vectors(subtarget)) {
+        if (query.alignment >= 16) return 1;
+        return (query.alignment >= 8 ? 2U : 4U) + (query.store ? 3U : 1U);
+    }
     if (query.vector || query.bytes == 0 ||
         query.bytes * 8U > integer_register_bits(subtarget)) return 0;
     if (query.alignment >= query.bytes ||
@@ -537,6 +657,7 @@ const SubtargetTable subtargets{
         {"ee-fpu", false, false, {"mips3"}, {}},
         {"non-ieee-float", false, true, {"hard-float", "fp32", "odd-spreg", "single-float"},
          {}, {{"ee-fpu"}}, {}, {"hard-float"}},
+        {"mmi-vectors", false, true, {}, {}, {{"mmi"}}},
     },
 };
 
@@ -621,6 +742,7 @@ std::vector<OptionDefinition> target_options() {
             "limit hardware floating point to single precision");
     boolean("cond-move", false, "enable conditional-move selection");
     boolean("rotate", false, "enable native variable rotates");
+    boolean("mmi-vectors", false, "select R5900 multimedia instructions for integer vectors");
     boolean("vfpu", false, "enable the Allegrex VFPU extension");
     return result;
 }
@@ -896,6 +1018,10 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.instruction_model = &instruction_model;
     result.cost_model.equality_branch = true;
     result.cost_model.register_pressure = register_pressure;
+    result.native_vector_widths = {{128, "mmi-vectors", "", 32, true, 0}};
+    result.native_vectors_available = mmi_vectors;
+    result.cost_model.vector_operation = vector_operation;
+    result.cost_model.lane_permutation = mmi_permutation;
     result.cost_model.memory_access = memory_access_instructions;
     result.cost_model.byte_store = mips::Instruction::Sb;
     result.cost_model.immediate_store = [](unsigned, std::uint64_t value) { return value == 0; };

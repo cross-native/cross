@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir.hpp"
+#include "middle/mir_vector_unit.hpp"
 #include "common/floating_semantics.hpp"
 #include "common/sample_profile.hpp"
 #include "common/workers.hpp"
@@ -1716,6 +1717,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (packs_bytes(function) && keep_packed_byte_division(function, hir_context, function.processor(subtarget)))
                 refresh_debug_bindings(function);
         });
+    }
+    if (native && subtarget.target().select_vector && !subtarget.target().native_vector_widths.empty()) {
+        for (auto& function : module.functions) {
+            const auto& cpu = function.processor(subtarget);
+            if (packed_vector_unit(cpu))
+                lower_packed_vectors(function, hir_context, cpu, options);
+        }
     }
     if (!options.tree_dce)
         for (auto& function : module.functions) compact_managed_values(function);

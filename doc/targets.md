@@ -1153,6 +1153,7 @@ MIPS16 and microMIPS remain available only in assembly.
 | `-msoft-float` | off | Use integer registers and integer arithmetic for software floating point. |
 | `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
 | `-mnon-ieee-float` | off | Accept the EE FPU's floating-point semantics on the R5900. |
+| `-mmmi-vectors` | little-endian R5900 | Select [MMI instructions](consoles.md#playstation-2) for integer vectors. Disable with `-mno-mmi-vectors` when context switches lose the upper halves. |
 | `-mvfpu` | off | Enable Allegrex [VFPU instructions](consoles.md#using-the-vfpu). Ordinary vectors use them with `-ffast-math`. |
 
 #### MIPS CPUs
@@ -1584,7 +1585,7 @@ computed goto, `$::patch` values, LL/SC atomics, variadic functions,
 `-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Register endpoints are available on naked functions and on
-managed scalar interfaces. Fixed vectors use scalar lanes. MIPS16 and
+managed scalar interfaces. Fixed vectors can use the R5900 MMI or the Allegrex VFPU. MIPS16 and
 microMIPS are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
 caller’s incoming area for stack arguments. Its result pieces, including
 those of 128-bit integers, must agree at both boundaries. The callee is

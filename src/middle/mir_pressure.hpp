@@ -134,12 +134,15 @@ public:
         return count > scratch ? count - scratch : 0U;
     }
 
-    [[nodiscard]] unsigned volatile_vector_capacity() const { return volatile_capacity(1); }
+    // On whole-GPR vector targets, scalar addresses and packed lanes
+    // compete for the same colors.
+    [[nodiscard]] unsigned vector_bank() const { return banks_[0].vector_bits ? 0U : 1U; }
+    [[nodiscard]] unsigned volatile_vector_capacity() const { return volatile_capacity(vector_bank()); }
 
     // The registers of a packed loop whose plan does not price saves. Where
     // the allocator spills around loops these are the volatile ones.
     [[nodiscard]] unsigned vector_capacity() const {
-        return modeled_ && !spills_around_loops_ ? capacity()[1] : volatile_vector_capacity();
+        return modeled_ && !spills_around_loops_ ? capacity()[vector_bank()] : volatile_vector_capacity();
     }
 
     // The colors of each bank, integer and floating, less its scratch
@@ -178,9 +181,10 @@ public:
         const auto scalar = [&](const RegisterPressureBank& b) { return b.part_bits ? b.part_bits : b.register_bits; };
         unsigned width = scalar(banks_[bank]);
         if (type.kind == hir::Type::Kind::Vector && type.element) {
-            if (banks_[1].vector_bits != 0 && bits <= banks_[1].vector_bits) {
-                bank = 1;
-                width = banks_[1].part_bits ? banks_[1].part_bits : banks_[1].vector_bits;
+            const auto packed = vector_bank();
+            if (banks_[packed].vector_bits != 0 && bits <= banks_[packed].vector_bits) {
+                bank = packed;
+                width = banks_[bank].part_bits ? banks_[bank].part_bits : banks_[bank].vector_bits;
             } else {
                 bank = floating_type(module_, *type.element) &&
                        banks_[1].register_bits != 0 ? 1U : 0U;

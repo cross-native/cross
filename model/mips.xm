@@ -2246,7 +2246,7 @@ cpu "r5900" {
     inherits = "isa-mips3";
     features = ["mips3", "soft-float", "branch-likely", "cond-move",
                 "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "mmi", "ee-fpu"];
+                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "mmi", "mmi-vectors", "ee-fpu"];
     instruction "sqrt.s" { latency = 8; }
     instruction "div.s" { latency = 8; }
     instruction "rsqrt.s" { latency = 14; }

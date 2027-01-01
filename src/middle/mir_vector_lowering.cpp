@@ -63,13 +63,15 @@ public:
         : f_(f), m_(m), target_(target), index_(*m.builtin(BuiltinType::Uptr)),
           bool_(*m.builtin(BuiltinType::Bool)), parts_(f.values.size()) {}
 
-    void run(const VectorChannels* channels = nullptr, bool scalar = false) {
+    void run(const VectorChannels* channels = nullptr, bool scalar = false, bool packed = false) {
         channels_ = channels;
+        auto unit = channels_ ? nullptr : vector_unit_for(*this, f_, m_, target_);
+        if (packed && !unit) return;
         // Reserve typed forward references, including loop backedges, before
         // visiting any blocks. A native value is its own only part.
         for (unsigned i = 0; i < parts_.size(); ++i) {
             const auto type = f_.values[i].type;
-            if (!fixed(m_, type)) continue;
+            if (!fixed(m_, type) || (packed && f_.values[i].kind == K::MachineInstruction)) continue;
             if (channels ? type_bits(m_, type) <= channels->bits : !scalar && !split(m_, target_, type)) {
                 parts_[i].push_back({0, m_.type(type).lanes, type, {i}});
                 continue;
@@ -81,7 +83,7 @@ public:
                 unsigned count = 1;
                 if (channels) {
                     count = channels->bits / bits;
-                } else if (!scalar) for (const auto& width : target_.vector_widths()) {
+                } else if (!scalar && !unit) for (const auto& width : target_.vector_widths()) {
                     const auto n = width.bits / bits;
                     if (n > count && n <= lanes - first &&
                         (width.supports(target_, is_floating(m_, element), bits) ||
@@ -103,12 +105,15 @@ public:
             split_transfers(transport);
             channels_ = &transport;
         }
-        auto unit = channels_ ? nullptr : vector_unit_for(*this, f_, m_, target_);
         for (auto& block : f_.blocks) {
             auto original = std::exchange(block.values, {});
             current_ = &block.values;
             effect_ = block.effect;
             for (auto id : original) {
+                if (packed && f_.values[id.value].kind == K::MachineInstruction) {
+                    keep(id);
+                    continue;
+                }
                 if (unit) {
                     location_ = f_.values[id.value].location;
                     site_ = f_.values[id.value].inline_site;
@@ -995,6 +1000,18 @@ void split_vector_channels(ManagedFunction& function, hir::Module& module,
     VectorLowering(function, module, target).run(&channels);
 }
 
+void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const Subtarget& target,
+                          const CompilerOptions& options) {
+    if (!std::ranges::any_of(function.values, [&](const ManagedValue& v) {
+            return fixed(module, v.type) && (v.kind == K::Binary || v.kind == K::Unary ||
+                v.kind == K::Splat || v.kind == K::Intrinsic || v.kind == K::InsertElement ||
+                v.kind == K::Select || load_kind(v.kind));
+        })) return;
+    VectorLowering(function, module, target).run(nullptr, true, true);
+    if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);
+    refresh_debug_bindings(function);
+}
+
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
     const bool scalar = use_scalar_lanes(function, module, subtarget, options);
@@ -1036,6 +1053,9 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                 split(module, subtarget, slot.type)) cells.push_back(slot.id);
         if (!cells.empty()) promote_scalar_slots(function, module, cells);
     }
+    if (options.vector_combine && options.tree_dce && packed_vector_unit(subtarget) &&
+        combine_lane_lists(function, module, subtarget, options))
+        remove_dead_values(function, module, options.floating_environment);
     VectorLowering(function, module, subtarget).run(nullptr, scalar);
 }
 
