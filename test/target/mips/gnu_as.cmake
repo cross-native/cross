@@ -165,8 +165,10 @@ foreach(profile IN LISTS profiles)
                 set(abi -mabi=32)
             endif()
             if(profile STREQUAL "n64-rsp")
-                # GNU as knows the common scalar subset as MIPS I.
+                # GNU as knows the common scalar subset as MIPS I. It fills
+                # a section to the alignment of its functions.
                 set(arch_${profile} mips1)
+                list(APPEND abi -no-pad-sections)
                 file(READ "${base}.s" scalar)
                 string(REPLACE ".set arch=rsp" ".set arch=mips1" scalar "${scalar}")
                 file(WRITE "${base}.s" "${scalar}")

@@ -10,7 +10,8 @@ import subprocess
 
 from units import assembler, cc, run
 
-profile = '-mprofile=ps2-ee'
+# GNU ld links the objects of o32 alone.
+profile = '-mprofile=ps2-o32'
 source = """
 typedef u8 V [[vector_size(16)]];
 global void destroy();

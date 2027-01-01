@@ -9,7 +9,8 @@ import subprocess
 
 from units import assembler, cc, run, words
 
-profile = '-mprofile=ps2-ee'
+# GNU ld links the objects of o32 alone.
+profile = '-mprofile=ps2-o32'
 rng = random.Random(1580003)
 source = ''
 checks = ''

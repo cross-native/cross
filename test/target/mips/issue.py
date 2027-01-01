@@ -77,7 +77,7 @@ assert sorted(original) == sorted(scheduled) and original != scheduled
 assert body(option, '-mtune=plain') == original
 model.write_text(resolved.replace('pipe.alu=3', 'pipe.alu=1'))
 assert body(option, tune) == original
-assert body(arch=['-mprofile=ps2-ee']) == scheduled
+assert body(arch=['-mprofile=ps2-o32']) == scheduled
 for goal in ('-Os', '-Oz'):
     assert sorted(body(tune, level=goal)) == sorted(body(tune, '-fno-schedule-insns2', level=goal))
 

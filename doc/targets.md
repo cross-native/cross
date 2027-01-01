@@ -1366,7 +1366,7 @@ Use the ordinary integer operators `+`, `-`, `*`, `&`, `|`, `^`, `~`, unary
 `-`, shifts, comparisons and `?:` on these vectors. Sums, differences and
 products keep the low 16 bits. A comparison produces either zero or all
 ones per lane. For a minimum write `a < b ? a : b`. For an absolute value
-write `x < 0 ? -x : x`. The magnitude of -32768 wraps to -32768. A shift
+write `x < 0 ? -x : x`. The lowest value, 0x8000, is its own magnitude. A shift
 count can vary by lane and must be in 0 through 15. Constant shifts use
 a product with a power of two. A varying count can take four successive
 products and selections.

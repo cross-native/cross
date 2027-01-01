@@ -8,7 +8,8 @@ import subprocess
 
 from units import assembler, cc, run
 
-profile = '-mprofile=ps2-ee'
+# GNU ld links the objects of o32 alone.
+profile = '-mprofile=ps2-o32'
 flags = [profile, '-mnon-ieee-float', '-ffast-math', '-fcheck-machine-writes']
 source = """
 typedef f32 V [[ext_vector_type(4)]];

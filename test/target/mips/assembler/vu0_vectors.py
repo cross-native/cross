@@ -9,7 +9,8 @@ import subprocess
 
 from units import assembler, cc, run, words
 
-profile = '-mprofile=ps2-ee'
+# GNU ld links the objects of o32 alone.
+profile = '-mprofile=ps2-o32'
 flags = [profile, '-mnon-ieee-float', '-ffast-math', '-fno-eval-calls', '-fcheck-machine-writes']
 start = """
 .set noreorder
@@ -82,6 +83,8 @@ for program, check in [('vu0_vectors', check_vectors), ('vu0_kernels', check_ker
             opts.append('-ffunction-sections')
         run(cc, *opts, '-S', '-o', name + '.s')
         check(Path(name + '.s').read_text())
+        run(cc, '-mprofile=ps2-ee', *opts[1:], '-S', '-o', 'n32.s')
+        check(Path('n32.s').read_text())
         run(cc, *opts, '-c', '-o', name + '.o')
         run(cc, *opts, '-g', '-c', '-o', 'debug.o')
         assert words('debug.o') == words(name + '.o')

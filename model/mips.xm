@@ -1107,6 +1107,12 @@ abi "n32" {
     variadic_va_list_bytes = 4;
     variadic_va_list_alignment = 4;
     call_clobbers = [
+        "vf1", "vf2", "vf3", "vf4", "vf5", "vf6", "vf7", "vf8",
+        "vf9", "vf10", "vf11", "vf12", "vf13", "vf14", "vf15", "vf16",
+        "vf17", "vf18", "vf19", "vf20", "vf21", "vf22", "vf23", "vf24",
+        "vf25", "vf26", "vf27", "vf28", "vf29", "vf30", "vf31", "vi1",
+        "vi2", "vi3", "vi4", "vi5", "vi6", "vi7", "vi8", "vi9",
+        "vi10", "vi11", "vi12", "vi13", "vi14", "vi15",
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
         "t8", "t9", "k0", "k1", "ra", "hi", "lo", "hi1", "lo1", "sa",
