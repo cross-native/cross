@@ -274,6 +274,31 @@ add_library(cross_frontend
     src/frontend/preprocessor_expression.cpp
     src/frontend/procedural.cpp
     src/frontend/semantic.cpp
+    src/frontend/semantic_attributes.cpp
+    src/frontend/semantic_clone.cpp
+    src/frontend/semantic_constants.cpp
+    src/frontend/semantic_constraints.cpp
+    src/frontend/semantic_enums.cpp
+    src/frontend/semantic_eval_init.cpp
+    src/frontend/semantic_eval_intrinsics.cpp
+    src/frontend/semantic_eval_tokens.cpp
+    src/frontend/semantic_eval_types.cpp
+    src/frontend/semantic_evaluate.cpp
+    src/frontend/semantic_expand.cpp
+    src/frontend/semantic_generics.cpp
+    src/frontend/semantic_inference.cpp
+    src/frontend/semantic_initializer.cpp
+    src/frontend/semantic_labels.cpp
+    src/frontend/semantic_lift.cpp
+    src/frontend/semantic_literals.cpp
+    src/frontend/semantic_lookup.cpp
+    src/frontend/semantic_objects.cpp
+    src/frontend/semantic_pointers.cpp
+    src/frontend/semantic_prepare.cpp
+    src/frontend/semantic_rewrite.cpp
+    src/frontend/semantic_static.cpp
+    src/frontend/semantic_validate.cpp
+    src/frontend/semantic_warnings.cpp
     src/frontend/syntax.cpp
     src/frontend/syntax_tree.cpp
     src/frontend/token_tree.cpp
