@@ -1693,6 +1693,98 @@ void place_short_choices(machine::Function& f) {
     if (order.size() == f.layout.size()) f.layout.swap(order);
 }
 
+// LDMIA and STMIA of a single word advance their base past it. A walk over
+// consecutive words needs no step of its own in Thumb-1 then.
+void walk_words(machine::Function& f) {
+    std::vector<std::size_t> words;
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            const auto& step = code[n];
+            if ((step.opcode != Op::Add && step.opcode != Op::Adds) || !straight_line(step) || step.uses.size() != 1 ||
+                step.defs.front() != step.uses.front() || step.operands.size() != 2) continue;
+            const auto base = step.uses.front();
+            const auto* bytes = std::get_if<machine::ImmediateOperand>(&step.operands[1]);
+            if (base.id >= 8 || !bytes || !bytes->value || bytes->value % 4) continue;
+            // The writeback sets no flags for an addition with carry.
+            const auto reader = std::find_if(code.begin() + static_cast<std::ptrdiff_t>(n) + 1, code.end(), [](const auto& i) {
+                return mentions(i.uses, hard(apsr)) || mentions(i.defs, hard(apsr));
+            });
+            if (reader != code.end() && mentions(reader->uses, hard(apsr))) continue;
+            auto left = bytes->value;
+            words.clear();
+            for (auto k = n; left && k--;) {
+                const auto& i = code[k];
+                if (i.opcode == Op::DebugAnchor) continue;
+                if (!straight_line(i)) break;
+                if (!mentions(i.defs, base) && !mentions(i.uses, base)) continue;
+                const auto at = i.opcode == Op::Ldr ? 0U : 1U;
+                if ((at && i.opcode != Op::Str) || i.may_be_unaligned || i.uses.size() != at + 1 ||
+                    i.operands.size() != at + 2 || i.uses[at] != base) break;
+                const auto data = at ? i.uses.front() : i.defs.front();
+                const auto* offset = std::get_if<machine::ImmediateOperand>(&i.operands.back());
+                if (data.id >= 8 || data == base || !offset || offset->value + 4 != left) break;
+                left -= 4;
+                words.push_back(k);
+            }
+            if (left) continue;
+            restrict_range(f, code, words.back(), n);
+            for (const auto k : words) {
+                auto& i = code[k];
+                i.opcode = i.opcode == Op::Ldr ? Op::Ldm : Op::Stm;
+                i.operands = {register_operand(base), imm(0), imm(1)};
+                i.defs.push_back(base);
+            }
+            code[n] = {};
+        }
+        std::erase_if(code, [](const auto& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
+}
+
+// All arithmetic on low registers sets the flags in Thumb-1. What the branch
+// compares with zero moves behind the other operations of its block, where
+// its flags are the last ones and replace the comparison.
+void sink_tested(machine::Function& f) {
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        if (code.empty() || code.back().kind != machine::InstructionKind::ConditionalBranch) continue;
+        auto test = code.size() - 1;
+        while (test && code[test - 1].opcode == Op::DebugAnchor) --test;
+        if (test < 2) continue;
+        const auto& cmp = code[--test];
+        if (cmp.opcode != Op::Cmp || cmp.uses.size() != 1 || cmp.patch) continue;
+        const auto* zero = std::get_if<machine::ImmediateOperand>(&cmp.operands[1]);
+        if (!zero || zero->value) continue;
+        const auto tested = cmp.uses.front();
+        unsigned written = 0;
+        bool arithmetic = false;
+        for (auto k = test; k--;) {
+            const auto& i = code[k];
+            if (i.opcode == Op::DebugAnchor) continue;
+            if (!straight_line(i)) break;
+            if (!mentions(i.defs, tested)) {
+                if (mentions(i.uses, tested) || mentions(i.uses, hard(apsr))) break;
+                for (const auto r : i.defs) written |= 1U << r.id % 32;
+                arithmetic |= !i.may_load && !i.may_store;
+                continue;
+            }
+            const auto op = opcode(i.opcode);
+            if (arithmetic && i.defs.front() == tested && !i.uses.empty() &&
+                (op == Op::Add || op == Op::Adds || op == Op::Sub || op == Op::Subs || op == Op::Lsl || op == Op::Lsls ||
+                 op == Op::Lsr || op == Op::Lsrs || op == Op::Asr || op == Op::Asrs || op == Op::And || op == Op::Ands ||
+                 op == Op::Orr || op == Op::Orrs || op == Op::Eor || op == Op::Eors) &&
+                std::ranges::all_of(i.uses, [&](auto r) { return r.id < 8 && !(written & (1U << r.id)); })) {
+                restrict_range(f, code, k, test);
+                const auto at = code.begin() + static_cast<std::ptrdiff_t>(k);
+                std::rotate(at, at + 1, code.begin() + static_cast<std::ptrdiff_t>(test));
+            }
+            break;
+        }
+    }
+}
+
 } // namespace
 
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options,
@@ -1717,6 +1809,19 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         if (options.peephole2 && options.register_allocation) {
             skip_reloads(f);
             group_words(f, cpu, options);
+            walk_words(f);
+            if (options.compare_branch_fusion) {
+                // Flags never cross a block boundary here: a loop's test
+                // has to stand in the block that ends its body.
+                if (reorder && options.optimize_for == OptimizationGoal::Speed && !f.frame.regional() &&
+                    f.frame.components.empty()) {
+                    copy_tests(f);
+                    (void)native::merge_linear_blocks(f, [](const auto&) { return false; }, [&](auto id) {
+                        return std::ranges::any_of(f.labels, [&](const auto& label) { return label.block == id; });
+                    });
+                }
+                sink_tested(f);
+            }
         }
         return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);

@@ -453,7 +453,9 @@ TargetInfo make_target() {
         const arm::Encoding state(cpu);
         if (cpu.has_feature("neon") && options.peephole2 && options.register_allocation &&
             (bytes == 8 || bytes == 16) && !offset && step == static_cast<std::int64_t>(bytes)) return true;
-        return !state.t16 && options.peephole2 && options.register_allocation && bytes <= 4 && step &&
+        // LDMIA and STMIA of one register advance their base by a word.
+        if (state.t16) return options.peephole2 && options.register_allocation && bytes == 4 && !offset && step == 4;
+        return options.peephole2 && options.register_allocation && bytes <= 4 && step &&
                state.update(bytes == 4 ? arm::Op::Ldr : arm::Op::Ldrh, step) && (!offset || offset == step);
     };
     result.native_vector_widths = {{64, "neon", "neon", 32}, {128, "neon", "neon", 64, true, 32}};

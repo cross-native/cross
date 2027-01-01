@@ -2636,12 +2636,17 @@ bool reduce_affine_address_inductions(
                 return static_cast<unsigned>(storage_size(hir_module, type, target));
             };
             // An access may take no scaled index where others do, as A32's
-            // halfwords. Its address is an instruction of its own.
+            // halfwords, or where none does and the general price leaves a
+            // tie, as in Thumb-1. Its address is an instruction of its own.
+            const auto word_bytes = index_bits / 8;
+            const bool unscaled = target.cost_model.indexed_address &&
+                target.cost_model.indexed_address(subtarget, word_bytes, word_bytes);
             const auto separate_address = [&](const Group& group) {
                 return target.cost_model.indexed_address && options.optimize_for == OptimizationGoal::Speed &&
                        index_bits == hir_module.address_bits && group.scale == 1 && !group.origin &&
                        std::has_single_bit(group.element_size) &&
-                       !target.cost_model.indexed_address(subtarget, group.element_size, index_bits / 8) &&
+                       (unscaled ? 2 * risc_weight * group.accesses.size() <= 100
+                                 : !target.cost_model.indexed_address(subtarget, group.element_size, word_bytes)) &&
                        std::ranges::any_of(group.accesses, [&](const Access& access) {
                            return target.cost_model.indexed_address(subtarget, group.element_size,
                                                                     transfer_bytes(access)) != 0;
