@@ -299,7 +299,12 @@ Use an ordinary function for a callback invoked by the BIOS.
 
 Use `-mprofile=ps1` for little-endian R3000 code with software floating
 point and the `x32` ABI. The `ps1` CPU adds the Geometry Transformation
-Engine (GTE) to the R3000.
+Engine (GTE) to the R3000. With `-mtune=ps1`, the compiler assumes
+integer loads come from main RAM, including stack reloads. They cost
+five cycles each and still have one load delay slot. Stores can enter
+the write queue in one cycle. The compiler does not distinguish
+pointers into the 1 KiB data scratchpad at `0x1f800000`. The instruction
+cache is direct mapped, with 256 lines of 16 bytes each.
 
 Save this as `start.s`. A PS-X EXE loader sets the stack and global
 pointer and can clear the zero range from the header. This entry also

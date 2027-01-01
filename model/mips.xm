@@ -2189,6 +2189,17 @@ cpu "ps1" {
     inherits = "r3000";
     features = ["mips1", "soft-float", "load-merge-forwarding", "gte"];
     hazard_stages = ["cp2-write=4"];
+    cache "l1i" { level = 1; kind = "instruction"; size = 4096; line = 16; ways = 1; }
+    memory "scratchpad" { size = 1024; address = 528482304; holds = ["data"]; }
+    # Main RAM occupies the bus. One independent word still suffices
+    # between a load and its reader.
+    instruction "lb" { latency = 2; issue = 5; }
+    instruction "lbu" { latency = 2; issue = 5; }
+    instruction "lh" { latency = 2; issue = 5; }
+    instruction "lhu" { latency = 2; issue = 5; }
+    instruction "lw" { latency = 2; issue = 5; }
+    instruction "lwl" { latency = 2; issue = 5; }
+    instruction "lwr" { latency = 2; issue = 5; }
     operand_names = [
         "cp2.vxy0=0", "cp2.vz0=1", "cp2.vxy1=2", "cp2.vz1=3",
         "cp2.vxy2=4", "cp2.vz2=5", "cp2.rgbc=6", "cp2.otz=7",
