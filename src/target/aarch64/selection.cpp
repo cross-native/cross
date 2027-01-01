@@ -2032,32 +2032,49 @@ private:
             if (encodable_memory_offset(offset, bytes)) {
                 return Address::at(reg(through_casts(root)), offset);
             }
+            // Put a distant displacement on the base so the access
+            // still absorbs the variable index and its extension.
+            if (options_.combine_addresses && options_.machine_dce &&
+                origin.kind == mir::ValueKind::IndexedAddress &&
+                !phi_addresses_.contains(origin.id.value) &&
+                !constant_of(origin.operands[1]) && address_bias(offset, bytes) == offset) {
+                const auto scale = element_size(origin);
+                if (scale == 1 || scale == bytes) {
+                    const auto adjusted = new_register(64);
+                    add_offset(adjusted, reg(origin.operands[0]), offset);
+                    return register_offset(adjusted, origin.operands[1], scale);
+                }
+            }
             return distant_address(reg(base), offset, bytes);
         } else if (size == bytes || size == 1) {
-            const auto shift = size == 1 ? 0U : static_cast<unsigned>(std::countr_zero(size));
-            // A 32-bit index that a cast extends, which the access extends.
-            bool is_signed = false;
-            const auto source = extension_source(index, is_signed);
-            if (options_.machine_combine && source && bits_of(index) == 64) {
-                const auto& input = value(*source);
-                const auto bits = bits_of(*source);
-                const bool zero_extending_load = !is_signed && !is_signed_integer(hir_, input.type) &&
-                    (bits == 8 || bits == 16) && !extended_loads_.contains(source->value) &&
-                    !cell_loads_.contains(source->value) && !vanishing_values_.contains(source->value) &&
-                    (!input.slot || !hard_slots_.contains(input.slot->value)) &&
-                    (input.kind == mir::ValueKind::Load || input.kind == mir::ValueKind::GlobalLoad ||
-                     input.kind == mir::ValueKind::IndexedLoad ||
-                     (input.kind == mir::ValueKind::PointerLoad &&
-                      !returned_channels_.contains(input.operands.front().value)));
-                if (bits == 32 || zero_extending_load)
-                    return Address::indexed(reg(base), reg(*source), shift,
-                                            is_signed ? IndexExtend::Signed : IndexExtend::Unsigned);
-            }
-            return Address::indexed(reg(base), reg(index), shift);
+            return register_offset(reg(base), index, size);
         }
         const auto address = new_register(64);
         scaled_sum(address, reg(base), index, size);
         return Address::at(address);
+    }
+
+    Address register_offset(Register base, mir::ValueId index, std::uint64_t size) {
+        const auto shift = size == 1 ? 0U : static_cast<unsigned>(std::countr_zero(size));
+        // A 32-bit index that a cast extends, which the access extends.
+        bool is_signed = false;
+        const auto source = extension_source(index, is_signed);
+        if (options_.machine_combine && source && bits_of(index) == 64) {
+            const auto& input = value(*source);
+            const auto bits = bits_of(*source);
+            const bool zero_extending_load = !is_signed && !is_signed_integer(hir_, input.type) &&
+                (bits == 8 || bits == 16) && !extended_loads_.contains(source->value) &&
+                !cell_loads_.contains(source->value) && !vanishing_values_.contains(source->value) &&
+                (!input.slot || !hard_slots_.contains(input.slot->value)) &&
+                (input.kind == mir::ValueKind::Load || input.kind == mir::ValueKind::GlobalLoad ||
+                 input.kind == mir::ValueKind::IndexedLoad ||
+                 (input.kind == mir::ValueKind::PointerLoad &&
+                  !returned_channels_.contains(input.operands.front().value)));
+            if (bits == 32 || zero_extending_load)
+                return Address::indexed(base, reg(*source), shift,
+                                        is_signed ? IndexExtend::Signed : IndexExtend::Unsigned);
+        }
+        return Address::indexed(base, reg(index), shift);
     }
 
     void append_address(Instruction& instruction, const Address& address) {

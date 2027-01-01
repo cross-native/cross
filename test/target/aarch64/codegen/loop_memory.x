@@ -81,6 +81,17 @@ u64 items[8] = {3u64, 5u64, 7u64, 11u64, 13u64, 17u64, 19u64, 23u64};
 volatile uptr passes = 5u64;
 volatile uptr counts[3] = {1u64, 5u64, 8u64};
 
+static u16 pages[8200];
+
+[[noinline]] static void mirror(in u16 *base, in u32 i, in u16 value) {
+    base[i] = value;
+    if (i < 8u32) (base + i)[8192] = value;
+}
+
+[[noinline]] static u16 earlier(in const u16 *base, in i32 i) {
+    return (base + i)[-8192];
+}
+
 global u32 test_main() {
     if (scatter_bytes(offsets[0], store_value) != 238u32) return 1;
     if (scatter_wrapping(offsets[1], store_value) != 238u32) return 2;
@@ -92,5 +103,9 @@ global u32 test_main() {
     if (walk_indices(edges, items, counts[0], passes) != 3u64) return 10;
     if (walk_indices(edges, items, counts[1], passes) != 13u64) return 11;
     if (walk_indices(edges, items, counts[2], passes) != 31u64) return 12;
+    mirror(pages, offsets[0], 71u16);
+    mirror(pages, offsets[0] - 12u32, 73u16);
+    if (pages[17] != 71u16 || pages[5] != 73u16 || pages[8197] != 73u16) return 13;
+    if (earlier(pages + 8199, (i32)offsets[0] - 19) != 73u16) return 14;
     return 0;
 }
