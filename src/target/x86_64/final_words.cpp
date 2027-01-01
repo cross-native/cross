@@ -2007,35 +2007,44 @@ void AssemblyEmitter::prepare_control() {
                         break;
                     }
             }
-            std::vector<machine::Instruction> code;
-            code.reserve(owner.instructions.size());
-            if (!owner.cold && align.contains(owner.id.value))
-                code.emplace_back(layout_step(owner.instructions.front(), Opcode::LayoutAlign)).operands =
-                    {immediate_operand(options_.loop_alignment, 0, machine::i64)};
-            if (wide && owner.id == function.entry)
-                code.push_back(layout_step(owner.instructions.front(), Opcode::LayoutVexEncoding));
-            for (std::size_t offset = 0; offset < owner.instructions.size(); ++offset) {
-                auto& value = owner.instructions[offset];
-                if (value.kind == machine::InstructionKind::Call) {
-                    code.push_back(value);
-                    select_call_transfer(function, value, homes, code, framed[owner.id.value], wide);
-                    if (value.tail_transfer) {
-                        // The tail jump replaces the rest of the block's code.
-                        code.push_back(std::move(owner.instructions.back()));
-                        break;
-                    }
-                } else if (offset + 1 == owner.instructions.size() &&
-                           value.kind != machine::InstructionKind::Target) {
-                    select_block_transfer(function, owner, value, next, homes, depths, dispatches, code,
-                                          stubs, next_label, framed[owner.id.value], wide);
-                    // The words of a table jump can overwrite its selector.
-                    if (native::jump_table_index(value)) value.uses = code.back().uses;
-                    code.push_back(std::move(value));
-                } else {
-                    code.push_back(std::move(value));
+            // Calls insert transfers in the body. With just an exit
+            // transfer, keep the body in place and extend its end.
+            auto& body = owner.instructions;
+            const bool aligned = !owner.cold && align.contains(owner.id.value);
+            const bool vex = wide && owner.id == function.entry;
+            const auto calls = static_cast<std::size_t>(
+                std::ranges::count(body, machine::InstructionKind::Call, &machine::Instruction::kind));
+            if (aligned || vex || calls) {
+                std::vector<machine::Instruction> code;
+                code.reserve(body.size() + calls + aligned + vex + 2);
+                if (aligned)
+                    code.emplace_back(layout_step(body.front(), Opcode::LayoutAlign)).operands =
+                        {immediate_operand(options_.loop_alignment, 0, machine::i64)};
+                if (vex) code.push_back(layout_step(body.front(), Opcode::LayoutVexEncoding));
+                bool tail = false;
+                for (auto& value : body) {
+                    if (value.kind == machine::InstructionKind::Call) {
+                        code.push_back(value);
+                        select_call_transfer(function, value, homes, code, framed[owner.id.value], wide);
+                        if (value.tail_transfer) {
+                            // The tail jump replaces the rest of the block's code.
+                            code.push_back(std::move(body.back()));
+                            tail = true;
+                            break;
+                        }
+                    } else code.push_back(std::move(value));
                 }
+                body = std::move(code);
+                if (tail) continue;
             }
-            owner.instructions = std::move(code);
+            if (body.back().kind == machine::InstructionKind::Target) continue;
+            auto transfer = std::move(body.back());
+            body.pop_back();
+            select_block_transfer(function, owner, transfer, next, homes, depths, dispatches, body,
+                                  stubs, next_label, framed[owner.id.value], wide);
+            // The words of a table jump can overwrite its selector.
+            if (native::jump_table_index(transfer)) transfer.uses = body.back().uses;
+            body.push_back(std::move(transfer));
         }
         place_edge_stubs(function, stubs);
         if (!naked && wide && !manual && function.labels.empty() && options_.peephole2 &&
@@ -2820,7 +2829,8 @@ void AssemblyEmitter::select_residual_scalars(machine::Function& function) {
     const auto homes = spill_slots(function);
     const auto select = [&](std::vector<machine::Instruction>& body, std::vector<SpillCopy>& known) {
         std::vector<machine::Instruction> code;
-        code.reserve(body.size());
+        // Leave room for a frame exit and a transfer in prepare_control.
+        code.reserve(body.size() + 2);
         native::LiveSet zero_upper;
         for (auto& op : body) {
             bool proven = false;

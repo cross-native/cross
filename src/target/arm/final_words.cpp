@@ -1486,9 +1486,13 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
         auto& block = *blocks[id.value];
         const bool shut = !block.instructions.empty() && closed(block.instructions);
         std::vector<Instruction> words;
-        words.reserve(block.instructions.size());
         for (auto& i : block.instructions) {
             const auto insert = [&](Op op, std::initializer_list<machine::Operand> operands) -> Instruction& {
+                if (words.empty()) {
+                    words.reserve(block.instructions.size() + pool.size() + 2);
+                    words.insert(words.end(), std::make_move_iterator(block.instructions.data()),
+                                 std::make_move_iterator(&i));
+                }
                 auto& w = words.emplace_back();
                 w.opcode = op;
                 w.operands = operands;
@@ -1560,10 +1564,10 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
                 set.defs = {hard(lr)};
                 set.uses = {hard(pc)};
             }
-            words.push_back(std::move(i));
+            if (!words.empty()) words.push_back(std::move(i));
             here += width;
         }
-        block.instructions.swap(words);
+        if (!words.empty()) block.instructions.swap(words);
     }
 }
 

@@ -66,9 +66,21 @@ void WordSelector::select_block(machine::Block& block, std::optional<BlockId> ne
             extra_.clear();
             continue;
         }
+        if (!expanded && index + 1 == code.size()) {
+            // A return can be the only expansion in a long block.
+            auto last = std::move(instruction);
+            code.pop_back();
+            code.reserve(code.size() + extra_.size() + keep_);
+            code.insert(code.end(), std::make_move_iterator(extra_.begin()),
+                        std::make_move_iterator(extra_.end()));
+            extra_.clear();
+            if (keep_) code.push_back(std::move(last));
+            return;
+        }
         if (!expanded) {
             expanded = true;
-            words_.reserve(code.size());
+            const auto exits = function_.frame.program ? function_.frame.program->epilogue.size() : 0;
+            words_.reserve(code.size() + extra_.size() + exits);
             words_.insert(words_.end(), std::make_move_iterator(code.begin()),
                           std::make_move_iterator(code.begin() + static_cast<std::ptrdiff_t>(index)));
         }
