@@ -365,12 +365,31 @@ in the same block and computes the remainder with `mls`. Without the
 extension, variable division uses a restoring loop. Constant divisors
 can still use shifts or multiply-high when cheaper.
 
+### ARM exception vectors
+
+On A and R profiles, branch from the vector to an A32 or Thumb-2
+function with no arguments and a void result. Set up the exception
+mode's SP first. A handler can call an ordinary function. The compiler
+saves the banked return address across the call and realigns the stack.
+The return restores CPSR from SPSR.
+
+| Name | Address resumed |
+| --- | --- |
+| `irq`, `fiq`, `abort` (prefetch) | LR minus four |
+| `svc`, `undef` | LR |
+| `data_abort` | LR minus eight |
+
+`fiq` can use banked r8–r12 as scratch. The return offsets for aborts
+retry the faulting instruction. Correct the cause before returning.
+The vector must enter the handler in its compiled instruction state.
+
 ### Cortex-M startup
 
 Cortex-M takes its initial stack pointer and reset address from the first
 two words at address zero. The hardware stacks r0–r3, r12, LR, the return
 PC and xPSR on exception entry. With an eight-byte aligned exception
-stack, an interrupt handler is an ordinary AAPCS function. Its return
+stack, an interrupt handler is an ordinary AAPCS function.
+`[[interrupt("irq")]]` selects this convention. Its return
 through LR completes the exception return. Install a function pointer
 directly in the table. The linker supplies its Thumb bit.
 
@@ -381,7 +400,7 @@ least 4 KiB for the stack. Only reset and SysTick are used. Save this as
 ```text
 typedef void (*Handler)();
 void reset();
-void systick();
+[[interrupt("irq")]] void systick();
 struct Vectors {
     uptr initial_sp;
     Handler start;
@@ -397,7 +416,7 @@ void semihost(u32 operation, uptr argument);
 global volatile u32 ticks;
 global volatile u32 period = 10000;
 
-global void systick() {
+[[interrupt("irq")]] global void systick() {
     ticks += 1;
 }
 
@@ -1043,6 +1062,15 @@ the medium and large code models are errors. Anything that would need a call,
 a spill, or a stack object is an error.
 
 ## MIPS
+
+A vector can jump to a parameterless `[[interrupt("irq")]]` handler.
+Reserve k0 and k1 in interrupted code. The handler uses them for the
+stack and return sequence. It preserves HI and LO across operations
+that change them. On R3000 the handler reads EPC and uses `jr k0`
+with `rfe` in the delay slot. Later processors with exception return
+use `eret`. Select `irq_nested` to save EPC and Status as well. The
+return resumes at EPC, so a synchronous exception that should skip the
+instruction needs a vector that adjusts EPC, accounting for delay slots.
 
 Native MIPS by-value record interfaces support records through 8,191 bytes.
 
@@ -1874,6 +1902,13 @@ linker gives `_gp` before such code runs, and its linker script keeps
 
 ## AArch64
 
+For an EL1 vector, branch to a parameterless `[[interrupt("irq")]]`
+function with a 16-byte aligned SP. The return is `eret`.
+`irq_nested` also saves and restores ELR_EL1 and SPSR_EL1 around the
+body. Select it before allowing another exception to enter the same
+level. Neither entry unmasks interrupts. Enable FP and SIMD access
+before using floating point or calling code that can use it.
+
 AArch64 uses little-endian data, 64-bit pointers and A64 assembly.
 Linux triples select `aarch64-linux`. On Apple Silicon use
 `aarch64-apple-darwin` or `arm64-apple-darwin`. Both accept `macos` in
@@ -2237,6 +2272,14 @@ An indirect return forwards the incoming result address. Variadic state that sav
 requires the `fp` target feature.
 
 ## PowerPC
+
+A parameterless `[[interrupt("irq")]]` function returns with `rfi`.
+Use `irq_nested` to save SRR0 and SRR1 before running the body.
+The handler preserves LR, CR, CTR and XER across changes. Enable
+floating point in the vector before entering a handler that can use
+it. On paired-single targets also enable paired singles and quantized
+transfers. Floating-point saves then include the second lane and the
+quantization registers.
 
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |

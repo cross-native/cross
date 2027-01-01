@@ -383,7 +383,8 @@ void share_epilogues(machine::Module& module, const hir::Module& hir_module, con
     if (span >= (1U << 25)) return;
     for (auto& f : module.functions) {
         const auto& entity = hir_module.function(f.source);
-        if (entity.section || native::own_section(entity, options) || entity.weak || entity.naked) continue;
+        if (entity.section || native::own_section(entity, options) || entity.weak || entity.naked ||
+            (entity.definition && entity.definition->attribute("interrupt"))) continue;
         const auto& frame = *f.frame.program;
         if (!frame.stack_size || !fits(frame.stack_size) || f.frame.has_frame_pointer) continue;
         Key key{static_cast<std::int64_t>(frame.stack_size)};

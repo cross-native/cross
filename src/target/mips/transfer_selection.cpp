@@ -467,7 +467,8 @@ void FunctionPlanner::select_transfer_templates(const machine::Function& functio
             if (next != target && !copies) jump = target;
             const auto* slot = plan.branch_slot == BranchSlot::Ordinary ? exit.delay_slot.get() : nullptr;
             const bool filled = slot && slot->opcode != Opcode::Nop;
-            const auto* returned = inlined_return(function, id, target, filled);
+            const auto* returned = abi_model(function.abi)->interrupt.empty()
+                ? inlined_return(function, id, target, filled) : nullptr;
             if (returned) {
                 plan.returns_on_edge = true;
                 plan.return_edge_copies = copies;

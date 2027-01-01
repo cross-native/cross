@@ -124,12 +124,16 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     program.stack_pointer = sp;
     program.entry_alignment = program.body_alignment = abi.stack_alignment;
     std::vector<machine::StackSlotId> order;
-    std::vector<machine::Register> saves;
+    std::vector<machine::Register> saves, paired;
     unsigned outgoing = link || frame.dynamic_stack ? abi.argument_stack_base : 0;
     for (auto& slot : f.stack_slots) {
         if (slot.elided || slot.kind == StackSlotKind::IncomingArgument) continue;
         if (slot.kind == StackSlotKind::CalleeSave) {
             const auto reg = *slot.saved_register;
+            if (reg.mode.bits == pair_bits && abi.interrupt_return == InterruptReturn::Rfi) {
+                paired.push_back(reg);
+                continue;
+            }
             if (reg.mode.bits == pair_bits) {
                 diagnostics.error(f.location, "PowerPC cannot save a full paired-single register across a call");
                 return false;
@@ -162,6 +166,16 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
     };
     if (link) protect(data);
     if (reserved_scratch) protect(address);
+    // Paired transfers have only a signed twelve-bit displacement.
+    for (auto reg : paired) {
+        outgoing = align_up(outgoing, 16);
+        if (outgoing > 2032) {
+            diagnostics.error(f.location, "paired interrupt save exceeds frame displacement");
+            return false;
+        }
+        early.emplace_back(reg, outgoing);
+        outgoing += 16;
+    }
     const auto locals = machine::place_frame_slots(f, order, outgoing);
     frame.local_size = locals;
     const bool chain = abi.back_chain.has_value();

@@ -1110,6 +1110,14 @@ abi "timer_gate" {
 }
 ```
 
+ARM accepts `["movs", "pc", "lr"]` and `["subs", "pc", "lr", "4"]`
+or `"8"` as the last operand. AArch64 and MIPS use `["eret"]`, older
+MIPS uses `["jr", "k0", "rfe"]` and PowerPC uses `["rfi"]`.
+`save_exception_state = true` requests the saved return PC and status
+registers on AArch64, MIPS and PowerPC. Omit `interrupt_return` when
+the processor implements exception entry with an ordinary calling
+convention, as on Cortex-M. These entries take no arguments.
+
 ### Shipped ABIs
 
 The shipped x86-64 model defines the default Cross ABI `x` and the C ABIs

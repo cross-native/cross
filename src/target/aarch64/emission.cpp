@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "backend/native/interfaces.hpp"
 #include "target/aarch64/emission.hpp"
 
 #include "backend/native/function_emitter.hpp"
@@ -116,7 +117,7 @@ private:
             "ldrb", "ldrsb", "ldrh", "ldrsh", "ldrsw", "ldur", "ldurb", "ldursb", "ldurh", "ldursh",
             "ldursw", "ldar", "ldarb", "ldarh", "ldxr", "ldxrb", "ldxrh", "ldaxr", "ldaxrb", "ldaxrh",
             "stxr", "stxrb", "stxrh", "stlxr", "stlxrb", "stlxrh", "stxp", "stlxp"};
-        constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
+        constexpr std::string_view no_def[] = {"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "ret", "eret", "b", "br", "brk", "nop", "stlr", "stlrb", "stlrh", "clrex", "dmb", "cbz", "cbnz", "tbz", "tbnz"};
         constexpr std::string_view vector_first_def[] = {
             "ext", "tbl", "uzp1", "uzp2", "zip1", "zip2", "trn1", "trn2", "rev64", "rev32", "cnt", "dup", "movi", "ins", "umov", "not",
             "cmeq", "cmgt", "cmge", "cmhi", "cmhs", "cmle", "cmlt",
@@ -387,7 +388,12 @@ private:
         case Opcode::Bl: line("bl " + branch_target(instruction.operands[0])); return;
         case Opcode::Br: line("br " + operand(0, 64)); return;
         case Opcode::Blr: line("blr " + operand(0, 64)); return;
-        case Opcode::Ret: line("ret"); return;
+        case Opcode::Ret:
+            if (interrupt_) {
+                exception_state(true);
+                line("eret");
+            } else line("ret");
+            return;
         case Opcode::ReleaseArguments: {
             const auto bytes = immediate_at(instruction, 0);
             line("add sp, sp, #" + std::to_string(bytes));
@@ -1207,7 +1213,58 @@ private:
 
     // --- Functions ---
 
+    const AbiEntry* interrupt_{};
+    bool save_fp_{};
+
+    void exception_state(bool load) {
+        if (!save_fp_ && !interrupt_->save_exception_state) return;
+        // These pairs live above the ordinary frame, so neither dynamic
+        // allocation nor frame probes can make them unreachable.
+        const auto bytes = save_fp_ && interrupt_->save_exception_state ? 48 : 32;
+        if (!load) {
+            line("stp x16, x17, [sp, #-" + std::to_string(bytes) + "]!", false);
+            if (cfi_) {
+                auto state = cfi_state_;
+                state.cfa_offset = state.stack_offset = bytes;
+                state.saves.emplace_back(16, -bytes);
+                state.saves.emplace_back(17, 8 - bytes);
+                cfi_frame_.transition(out_, cfi_state_, state);
+            }
+        }
+        const auto pair = [&](std::string first, std::string second, unsigned offset) {
+            const auto address = " x16, x17, [sp, #" + std::to_string(offset) + "]";
+            if (load) {
+                line("ldp" + address, false);
+                line("msr " + first + ", x16", false);
+                line("msr " + second + ", x17", false);
+            } else {
+                line("mrs x16, " + first, false);
+                line("mrs x17, " + second, false);
+                line("stp" + address, false);
+            }
+        };
+        if (interrupt_->save_exception_state) pair("elr_el1", "spsr_el1", 16);
+        if (save_fp_) pair("fpcr", "fpsr", bytes - 16);
+        if (!load && std::ranges::any_of(function_->callee_saved_registers,
+                [](auto r) { return r.value == 16 || r.value == 17; }))
+            line("ldp x16, x17, [sp]", false);
+        if (load) {
+            line("ldp x16, x17, [sp], #" + std::to_string(bytes), false);
+            if (cfi_) cfi_frame_.transition(out_, cfi_state_, cfi_frame_.entry());
+        }
+    }
+
+    void emit_entry() override {
+        if (!interrupt_) return;
+        if (cfi_) out_ << ".cfi_signal_frame\n";
+        exception_state(false);
+    }
+
     void begin_function(const machine::Function& function) override {
+        const auto* abi = native::interfaces::abi_model(function.abi, subtarget_.target());
+        interrupt_ = abi->interrupt_return == InterruptReturn::Eret ? abi : nullptr;
+        save_fp_ = interrupt_ && std::ranges::any_of(function.callee_saved_registers,
+            [](auto r) { return vector_register(r.value); });
         compact_tables_ = compact_jump_table_layout(function, subtarget_, options_);
         vla_starts_.clear();
     }

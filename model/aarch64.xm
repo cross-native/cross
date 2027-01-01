@@ -241,6 +241,22 @@ abi "x" {
     }
 }
 
+abi "el1" {
+    architecture = "aarch64";
+    interrupt = ["irq"];
+    interrupt_return = ["eret"];
+    entry_stack_residue = 0;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    call_clobbers = ["nzcv", "memory"];
+}
+
+abi "el1_nested" {
+    inherits = "el1";
+    interrupt = ["irq_nested"];
+    save_exception_state = true;
+}
+
 # The AAPCS64 C ABI of GNU/Linux and ELF systems (lp64 in GCC's -mabi).
 # Named and unnamed arguments travel alike. A homogeneous floating-point or
 # short-vector aggregate (HFA, HVA) of up to four members takes one SIMD and

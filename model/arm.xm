@@ -152,6 +152,41 @@ abi "aapcs" {
     }
 }
 
+abi "arm_irq" {
+    architecture = "arm";
+    interrupt = ["irq", "abort"];
+    forbids_features = ["v6-m"];
+    interrupt_return = ["subs", "pc", "lr", "4"];
+    stack_alignment = 8;
+    stack_slot_bytes = 4;
+    call_clobbers = ["r14", "apsr", "memory"];
+}
+
+abi "arm_fiq" {
+    inherits = "arm_irq";
+    interrupt = ["fiq"];
+    call_clobbers = ["r8", "r9", "r10", "r11", "r12", "r14", "apsr", "memory"];
+}
+
+abi "arm_svc" {
+    inherits = "arm_irq";
+    interrupt = ["svc", "undef"];
+    interrupt_return = ["movs", "pc", "lr"];
+}
+
+abi "arm_data_abort" {
+    inherits = "arm_irq";
+    interrupt = ["data_abort"];
+    interrupt_return = ["subs", "pc", "lr", "8"];
+}
+
+abi "arm_m_irq" {
+    inherits = "aapcs";
+    interrupt = ["irq"];
+    requires_features = ["v6-m"];
+    entry_stack_residue = 0;
+}
+
 abi "aapcs_vfp" {
     architecture = "arm";
     inherits = "aapcs";

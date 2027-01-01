@@ -908,7 +908,9 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
         entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fixed.id});
     }
     const auto align = [&](Register to, Register from, std::uint32_t alignment) {
-        const auto at = Register::physical_register({1}, address_mode);
+        // This runs before the interrupted registers have been saved.
+        const auto scratch = abi_model(function.abi)->interrupt.empty() ? 1U : 27U;
+        const auto at = Register::physical_register({scratch}, address_mode);
         const auto zero = Register::physical_register({0}, address_mode);
         entry.push_back(control_word(Opcode::LateAddiu, {at}, {zero},
                                      control_immediate(-static_cast<std::int64_t>(alignment))));
@@ -1271,7 +1273,11 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     } else {
         plan_.saved_fp_offset = 0;
     }
-    plan_.saves_ra = needs_link && !function.frame.elide_incoming_saves;
+    // A hardware entry preserves the full incoming register. Do not
+    // allocate a second, possibly narrower link slot for the same call.
+    plan_.saves_ra = needs_link && !function.frame.elide_incoming_saves &&
+        std::ranges::find(function.callee_saved_registers, machine::PhysicalRegisterId{31}) ==
+            function.callee_saved_registers.end();
     if (plan_.saves_ra && !ordered(31)) {
         plan_.saved_ra_offset = offset;
         offset += pointer_bytes;

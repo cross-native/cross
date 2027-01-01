@@ -1662,6 +1662,7 @@ private:
         }
         if (lowering.entity.naked) file.reserved.insert(ip);
         else if (!state.t16 && options.register_allocation && !read_link && (link || !tail) &&
+                 lowering.abi.interrupt_return == InterruptReturn::Ordinary &&
                  !register_reserved(lowering.subtarget.target(), options, lowering.abi, "r14")) {
             file.reserved.erase(lr);
             // A leaf must pay for saving the link if it uses this color.

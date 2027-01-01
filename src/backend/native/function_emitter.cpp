@@ -242,13 +242,16 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             (debug_ && debug_->frames())) &&
            assembly_uses_dwarf_cfi(format_);
     cfi_state_ = cfi_frame_.entry();
-    cfi_body_ = cfi_state_;
-    if (function.frame.program) {
-        for (const auto& instruction : function.frame.program->prologue) {
-            if (instruction.frame_effect)
-                cfi_body_ = cfi_frame_.after(cfi_body_, *instruction.frame_effect);
+    const auto body_state = [&] {
+        cfi_body_ = cfi_state_;
+        if (function.frame.program) {
+            for (const auto& instruction : function.frame.program->prologue) {
+                if (instruction.frame_effect)
+                    cfi_body_ = cfi_frame_.after(cfi_body_, *instruction.frame_effect);
+            }
         }
-    }
+    };
+    body_state();
     if (debug_) {
         debug_->begin_function(function);
         debug_->parameter_layouts([&](const hir::Function& callee) -> std::optional<CallLayout> {
@@ -281,7 +284,10 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     start_tables("unwind");
     const bool print_cfi = cfi_ && (!options_.unwind_records || (debug_ && debug_->frames()));
     if (print_cfi) out_ << ".cfi_startproc\n";
+    // A hardware entry can save machine state above the ordinary frame.
+    const auto initial_offset = cfi_state_.stack_offset;
     emit_entry();
+    if (cfi_state_.stack_offset != initial_offset) body_state();
     if (function.frame.program && !function.frame.prologue_block) {
         for (const auto& instruction : function.frame.program->prologue) {
             if (debug_) debug_->row(out_, function.location);

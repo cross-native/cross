@@ -28,6 +28,14 @@ CallPreservation preserved_by_function(const RegisterFile& file, const Subtarget
         for (std::uint32_t unit = 0; unit < file.units.size(); ++unit)
             if (facts.transports(unit)) own.preserved_bits[unit] = file.units[unit].bits;
     }
+    // The link and machine status registers have dedicated interrupt
+    // transfers. Ordinary allocator homes cover the data registers.
+    const auto& abi = *interfaces::abi_model(entity.abi, target);
+    if (abi.interrupt_return != InterruptReturn::Ordinary) {
+        for (unsigned unit = 0; unit < file.units.size(); ++unit)
+            if (!facts.transports(unit) || unit == facts.link_register)
+                own.preserved_bits[unit] = 0;
+    }
     // Frame lowering restores the stack pointer; it has no ordinary
     // callee-save home.
     own.preserved_bits[facts.stack_pointer] = 0;

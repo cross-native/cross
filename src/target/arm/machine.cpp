@@ -72,6 +72,12 @@ native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& 
         file.classes.push_back(std::move(high));
         file.transfers.push_back({0, 1, 32, 1, 1});
     }
+    if (abi.interrupt_return != InterruptReturn::Ordinary) {
+        // Call clobber lists cover the full VFP bank even on cores
+        // without those registers. There is no incoming state there.
+        const unsigned first = !encoding.vfp(cpu) ? 16 : cpu.has_feature("vfpv3") ? apsr : 48;
+        for (unsigned id = first; id < apsr; ++id) file.units[id].bits = 0;
+    }
     if (encoding.vfp(cpu)) {
         file.part_bits = 32;
         file.copies_between_classes = false;

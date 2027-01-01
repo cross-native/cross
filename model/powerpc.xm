@@ -185,6 +185,22 @@ abi "x" {
     }
 }
 
+abi "srr" {
+    architecture = "powerpc";
+    interrupt = ["irq"];
+    interrupt_return = ["rfi"];
+    stack_alignment = 16;
+    stack_slot_bytes = 4;
+    reserved_registers = ["r2", "r13"];
+    call_clobbers = ["memory"];
+}
+
+abi "srr_nested" {
+    inherits = "srr";
+    interrupt = ["irq_nested"];
+    save_exception_state = true;
+}
+
 # The System V ABI of 32-bit GNU/Linux. The two words at the stack pointer
 # belong to the frame chain and to the callee's return address. A 64-bit
 # integer takes a pair of registers that starts at an odd-numbered one, and

@@ -195,6 +195,60 @@ abi "x32" {
     }
 }
 
+abi "cp0" {
+    architecture = "mips";
+    interrupt = ["irq"];
+    requires_features = ["mips3"];
+    interrupt_return = ["eret"];
+    stack_alignment = 16;
+    stack_slot_bytes = 4;
+    call_clobbers = ["k0", "k1", "memory"];
+    reserved_registers = ["k0", "k1"];
+}
+
+abi "cp0_32" {
+    inherits = "cp0";
+    requires_features = ["mips32"];
+}
+
+abi "cp0_allegrex" {
+    inherits = "cp0";
+    requires_features = ["allegrex"];
+    forbids_features = ["mips32", "mips3"];
+}
+
+abi "cp0_rfe" {
+    inherits = "cp0";
+    requires_features = [];
+    forbids_features = ["mips32", "mips3", "allegrex"];
+    interrupt_return = ["jr", "k0", "rfe"];
+}
+
+abi "cp0_nested" {
+    inherits = "cp0";
+    interrupt = ["irq_nested"];
+    save_exception_state = true;
+}
+
+abi "cp0_32_nested" {
+    inherits = "cp0_32";
+    interrupt = ["irq_nested"];
+    save_exception_state = true;
+}
+
+abi "cp0_allegrex_nested" {
+    inherits = "cp0_allegrex";
+    interrupt = ["irq_nested"];
+    save_exception_state = true;
+}
+
+abi "cp0_rfe_nested" {
+    inherits = "cp0_rfe";
+    interrupt = ["irq_nested"];
+    save_exception_state = true;
+}
+
+
 # The Cross ABI with 64-bit registers, for MIPS III and later. It clears
 # address_bits so the triple decides: 32-bit addresses and ELF32 objects for
 # mips and mipsel triples, 64-bit addresses and ELF64 objects for mips64 and

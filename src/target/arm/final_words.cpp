@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "backend/native/interfaces.hpp"
 #include "target/arm/machine.hpp"
 #include "target/subtarget.hpp"
 
@@ -1593,14 +1594,15 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         if (encoding.vfp(cpu) && !Encoding::single_only(cpu)) pair_floating_words(f);
     }
     duplicate_dispatch(f, cpu, options);
-    predicate_arms(f, cpu, options);
+    const bool hardware = native::interfaces::abi_model(f.abi, cpu.target())->interrupt_return != InterruptReturn::Ordinary;
+    if (!hardware) predicate_arms(f, cpu, options);
     if (options.reorder_blocks && options.register_allocation && !naked && options.optimize_for == OptimizationGoal::Speed)
         copy_tests(f);
     if (options.peephole2 && options.compare_branch_fusion && options.register_allocation && !naked)
         ZeroTests(f, encoding).run();
     if (!naked && options.optimize_for == OptimizationGoal::Speed && options.schedule_insns2 && options.register_allocation)
         schedule_words(f, cpu, options.rename_registers);
-    if (options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
+    if (!hardware && options.peephole2 && cpu.has_feature("v5te")) return_from_stack(f);
     place_literals(f, words.next_label, cpu.has_feature("v5te"), encoding, options.position_independent);
     if (encoding.thumb) {
         thumb_branches(f, options);

@@ -663,6 +663,13 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
     endif()
     if(Python3_Interpreter_FOUND)
+        if(CROSS_TEST_CLANG)
+            cross_target_tests(cross_interrupt_risc "${CMAKE_SOURCE_DIR}/test/backend/native/interrupt_risc.py"
+                ARCHS arm aarch64 powerpc mips
+                LABELS feature.attributes feature.abi feature.frame check.runtime check.diagnostic
+                SKIP_RETURN_CODE 77
+                ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
+        endif()
         cross_target_tests(cross_interrupt "${CMAKE_SOURCE_DIR}/test/backend/native/interrupt.py"
             ARCHS x86_64
             LABELS feature.attributes feature.abi feature.frame check.runtime check.diagnostic

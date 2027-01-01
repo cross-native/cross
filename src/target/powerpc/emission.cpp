@@ -15,6 +15,86 @@ public:
     using FunctionEmitter::FunctionEmitter;
 
 private:
+    const AbiEntry* interrupt_{};
+    bool paired_{}, restoring_pairs_{}, fp_{}, cr_{}, ctr_{}, xer_{};
+    void begin_function(const machine::Function& f) override {
+        const auto* abi = native::interfaces::abi_model(f.abi, subtarget_.target());
+        interrupt_ = abi->interrupt_return == InterruptReturn::Rfi ? abi : nullptr;
+        if (!interrupt_) return;
+        fp_ = std::ranges::any_of(f.callee_saved_registers, [](auto r) { return floating(r.value); });
+        paired_ = fp_ && subtarget_.has_feature("paired");
+        restoring_pairs_ = false;
+        cr_ = ctr_ = xer_ = false;
+        machine::for_each_instruction(f, [&](const auto& i) {
+            for (const auto* regs : {&i.defs, &i.clobbers}) for (auto r : *regs) {
+                cr_ |= r.id >= flags && r.id < link_register;
+                ctr_ |= r.id == ctr;
+                xer_ |= r.id == ca || r.id == 75;
+            }
+        });
+    }
+
+    void exception_state(bool load) {
+        if (!cr_ && !ctr_ && !xer_ && !fp_ && !interrupt_->save_exception_state &&
+            !function_->frame.program->stack_size) return;
+        if (!load) {
+            line("stwu %r0,-4(%r1)", false);
+            line("addi %r0,%r1,4", false);
+            line("rlwinm %r1,%r1,0,0,27", false);
+            line("stwu %r0," + std::string(paired_ ? "-80" : fp_ ? "-48" : "-32") + "(%r1)", false);
+            if (cfi_) out_ << ".cfi_offset 1, 0\n";
+        }
+        const auto word = [&](std::string read, std::string write, int at) {
+            const auto mem = " %r0," + std::to_string(at) + "(%r1)";
+            if (load) {
+                line("lwz" + mem, false);
+                line(write, false);
+            } else {
+                line(read, false);
+                line("stw" + mem, false);
+            }
+        };
+        if (cr_) word("mfcr %r0", "mtcrf 255,%r0", 4);
+        if (ctr_) word("mfctr %r0", "mtctr %r0", 8);
+        if (xer_) word("mfxer %r0", "mtxer %r0", 12);
+        if (interrupt_->save_exception_state) {
+            word("mfsrr0 %r0", "mtsrr0 %r0", 16);
+            word("mfsrr1 %r0", "mtsrr1 %r0", 20);
+        }
+        if (fp_) {
+            if (paired_ && !load) {
+                for (int i = 0; i < 8; ++i)
+                    word("mfspr %r0," + std::to_string(912+i), "", 48+4*i);
+                line("li %r0,0", false);
+                line("mtspr 912,%r0", false);
+            }
+            if (load) {
+                line("lfd %f0,32(%r1)", false);
+                line("mtfsf 255,%f0", false);
+                line("lfd %f0,24(%r1)", false);
+                if (paired_)
+                    for (int i = 0; i < 8; ++i)
+                        word("", "mtspr " + std::to_string(912+i) + ",%r0", 48+4*i);
+            } else {
+                line("stfd %f0,24(%r1)", false);
+                line("mffs %f0", false);
+                line("stfd %f0,32(%r1)", false);
+                line("lfd %f0,24(%r1)", false);
+            }
+        }
+        if (load) {
+            line("lwz %r1,0(%r1)", false);
+            line("lwz %r0,-4(%r1)", false);
+            if (cfi_) out_ << ".cfi_restore 1\n";
+        }
+    }
+
+    void emit_entry() override {
+        if (!interrupt_) return;
+        if (cfi_) out_ << ".cfi_signal_frame\n";
+        exception_state(false);
+    }
+
     void begin_endings(const machine::Function& f, unsigned alignment) override {
         endings_.begin(f, hir_.function(f.source), options_, alignment,
                        1U << 25, 4, "\tb\t");
@@ -149,7 +229,14 @@ private:
                  branch_target(i.operands[1]));
             return;
         }
-        case Opcode::Sync: case Opcode::Trap: case Opcode::Nop: case Opcode::Blr: case Opcode::Bctr: case Opcode::Bctrl:
+        case Opcode::Blr:
+            if (interrupt_) {
+                exception_state(true);
+                restoring_pairs_ = false;
+                return line("rfi");
+            }
+            return line(text);
+        case Opcode::Sync: case Opcode::Trap: case Opcode::Nop: case Opcode::Bctr: case Opcode::Bctrl:
             line(text);
             return;
         case Opcode::Mtctr: line("mtctr " + operand(i.operands[0])); return;
@@ -233,6 +320,20 @@ private:
             line("addis " + base + ",%r1," + std::to_string(static_cast<std::int16_t>(high)));
         }
         const auto offset = static_cast<std::int16_t>(transfer.offset);
+        if (transfer.reg.mode.bits == pair_bits) {
+            // LFD replaces PS0 only. Restore PS1 before the full double.
+            const auto lane = data + "," + std::to_string(offset + 8) + "(%r1),0,0";
+            if (load && !restoring_pairs_) {
+                // A callee may have changed GQR0 since the saves.
+                line("li %r0,0", false);
+                line("mtspr 912,%r0", false);
+                restoring_pairs_ = true;
+            }
+            if (load) line("psq_l " + lane);
+            line(std::string(load ? "lfd " : "stfd ") + data + "," + std::to_string(offset) + "(%r1)");
+            if (!load) line("psq_st " + lane);
+            return;
+        }
         const auto op = e.transfers.size() > 1 ? (load ? "lmw" : "stmw")
             : opcode_name(access(load, floating(transfer.reg.id), transfer.reg.mode.bits / 8));
         line(std::string(op) + " " + data + "," + std::to_string(offset) + "(" + base + ")");

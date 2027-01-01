@@ -1567,6 +1567,14 @@ void FunctionPlanner::emit_terminator(
             emit_frame_exit(function, *planned_block.epilogue);
             break;
         case ReturnRoute::Direct:
+            if (!abi_model(function.abi)->interrupt.empty()) {
+                if (const auto& restore = planned_block.exit_word->delay_slot)
+                    emit_frame_instruction(function, *restore, false);
+                else if (delay) emit_delay_slot(function, *delay);
+                interrupt_frame(function, true);
+                break;
+            }
+            [[fallthrough]];
         case ReturnRoute::SharedJump:
             issue_target(function, *planned_block.exit_word);
             if (const auto& restore = planned_block.exit_word->delay_slot)
@@ -1665,6 +1673,68 @@ void FunctionPlanner::emit_terminator(
     // the source contract, whereas the explicit trap intrinsic uses BREAK.
 }
 
+void FunctionPlanner::interrupt_frame(const machine::Function& function, bool load) {
+    const auto& abi = *abi_model(function.abi);
+    const bool wide = subtarget_.has_feature(Feature::Mips3);
+    const bool fp = subtarget_.has_feature(Feature::HardFloat) &&
+        std::ranges::any_of(function.callee_saved_registers, [](auto r) {
+            return r.value >= fpr_physical_base && r.value < fcc0.value;
+        });
+    const bool frame = fp || function.frame.program->stack_size || abi.save_exception_state;
+    const auto reg = [&](unsigned id) {
+        return machine::Register::physical_register({id}, wide ? machine::i64 : machine::i32);
+    };
+    const auto k0 = reg(26), k1 = reg(27), sp = reg(29);
+    const auto word = [&](std::string_view op, std::string args, std::vector<machine::Register> defs,
+                          std::vector<machine::Register> uses) {
+        machine::Instruction inst;
+        inst.location = function.location;
+        inst.defs = std::move(defs);
+        inst.uses = std::move(uses);
+        if (op == "ctc1") inst.clobbers.push_back(machine::Register::physical_register(fcc0, machine::i32));
+        instruction(inst, op, args);
+    };
+    if (!load && plan_.cfi) frame_directives(false, [](auto& out) { out << ".cfi_signal_frame\n"; });
+    if (frame) {
+        if (!load) {
+            word("or", "$k0,$sp,$zero", {k0}, {sp});
+            word(wide ? "daddiu" : "addiu", "$k1,$zero,-16", {k1}, {});
+            word("and", "$sp,$sp,$k1", {sp}, {sp, k1});
+            word(wide ? "daddiu" : "addiu", "$sp,$sp,-32", {sp}, {sp});
+            word(wide ? "sd" : "sw", "$k0,0($sp)", {}, {k0, sp});
+            if (plan_.cfi) frame_directives(false, [](auto& out) { out << ".cfi_offset 29, 0\n"; });
+        }
+        const auto system = [&](std::string_view read, std::string_view write, const std::string& field,
+                                unsigned at, bool full) {
+            const auto mem = "$k0," + std::to_string(at) + "($sp)";
+            if (load) {
+                word(full ? "ld" : "lw", mem, {k0}, {sp});
+                word(write, "$k0," + field, {}, {k0});
+            } else {
+                word(read, "$k0," + field, {k0}, {});
+                word(full ? "sd" : "sw", mem, {}, {k0, sp});
+            }
+        };
+        if (fp) system("cfc1", "ctc1", "$31", 24, false);
+        if (abi.save_exception_state) {
+            system(wide ? "dmfc0" : "mfc0", wide ? "dmtc0" : "mtc0", "$14", 8, wide);
+            system("mfc0", "mtc0", "$12", 16, false);
+        }
+        if (load) {
+            word(wide ? "ld" : "lw", "$sp,0($sp)", {sp}, {sp});
+            if (plan_.cfi) frame_directives(false, [](auto& out) { out << ".cfi_restore 29\n"; });
+            if (abi.save_exception_state)
+                for (unsigned i = 0; i < 3; ++i) instruction({}, "nop");
+        }
+    }
+    if (!load) return;
+    if (abi.interrupt_return == InterruptReturn::Rfe) {
+        word("mfc0", "$k0,$14", {k0}, {});
+        word("jr", "$k0", {}, {k0});
+        instruction({}, "rfe");
+    } else instruction({}, "eret");
+}
+
 void FunctionPlanner::emit_frame_exit(const machine::Function& function, const FrameExit& epilogue) {
     auto restores = epilogue.restores;
     if (epilogue.first_restore) {
@@ -1679,10 +1749,12 @@ void FunctionPlanner::emit_frame_exit(const machine::Function& function, const F
         restores = restores.subspan(1);
     }
     for (const auto& restore : restores) emit_frame_instruction(function, restore);
-    issue_target(function, epilogue.transfer);
+    const bool hardware = !abi_model(function.abi)->interrupt.empty();
+    if (!hardware) issue_target(function, epilogue.transfer);
     const auto& slot = *epilogue.transfer.delay_slot;
     if (slot.frame_effect) emit_frame_instruction(function, slot, false);
-    else issue_target(function, slot);
+    else if (!hardware || slot.opcode != Opcode::Nop) issue_target(function, slot);
+    if (hardware) interrupt_frame(function, true);
 }
 
 void FunctionPlanner::select_compact_transfers() {
@@ -2170,6 +2242,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                 frame_cfi().emit(out, record);
         }
     });
+    if (!abi_model(function.abi)->interrupt.empty()) interrupt_frame(function, false);
     if (function.frame.program) {
         for (const auto& word : function.frame.program->before_prologue) {
             if (word.opcode == Opcode::LateLabel)

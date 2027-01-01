@@ -82,6 +82,8 @@ bool frame(native::FunctionLowering& lowering) {
     // POP into PC interworks from ARMv5T onwards. The link must
     // be restored last, immediately before an ordinary return.
     bool pop_link = compact && (state.blx || lowering.subtarget.has_feature("v6-m"));
+    const bool interrupt = lowering.abi.interrupt_return != InterruptReturn::Ordinary;
+    if (interrupt && t16) return error("an exception return requires ARM or Thumb-2 state");
     bool link = false;
     machine::for_each_instruction(f, [&](const auto& i) {
         if (i.must_tail || i.tail_transfer ||
@@ -124,13 +126,13 @@ bool frame(native::FunctionLowering& lowering) {
     // reader of a D whose halves were loaded apart. Make each touched pair whole.
     if ((lowering.options.unwind_records && lowering.options.unwind_records->format == UnwindFormat::Ehabi) ||
         !Encoding::single_only(lowering.subtarget)) {
-        unsigned mask = 0;
+        std::uint64_t mask = 0;
         for (const auto& slot : f.stack_slots)
             if (slot.saved_register && floating(slot.saved_register->id))
-                mask |= 3U << ((slot.saved_register->id - 16) & ~1U);
-        for (unsigned i = 0; i < 32; ++i) if (mask & (1U << i)) save(i + 16);
+                mask |= 3ULL << ((slot.saved_register->id - 16) & ~1U);
+        for (unsigned i = 0; i < 64; ++i) if (mask & (1ULL << i)) save(i + 16);
     }
-    if (link) save(lr);
+    if (link && !interrupt) save(lr);
     if (frame.has_frame_pointer) save(fp);
     const auto register_home = [](const machine::StackSlot& slot) {
         return slot.name == "$variadic.home" || slot.name == "$record.home";
@@ -138,7 +140,7 @@ bool frame(native::FunctionLowering& lowering) {
     // An odd number of core saves needs one padding word. Include
     // another preserved register in the push and pop. Prefer the
     // link when an interworking pop into PC can replace the return.
-    if (!frame.has_frame_pointer && program.entry_alignment == 8 &&
+    if (!interrupt && !frame.has_frame_pointer && program.entry_alignment == 8 &&
         (thumb_size || (!t16 && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
         unsigned words = 0;
         for (const auto& slot : f.stack_slots) {
@@ -253,7 +255,8 @@ bool frame(native::FunctionLowering& lowering) {
         const bool vfp = floating(saves[begin]->saved_register->id);
         end = begin + 1;
         while (end < saves.size() && same_list(end) && floating(saves[end]->saved_register->id) == vfp &&
-               (!vfp || saves[end]->saved_register->id == saves[end - 1]->saved_register->id + 1)) ++end;
+               (!vfp || (end - begin < 32 && saves[end]->saved_register->id ==
+                                             saves[end - 1]->saved_register->id + 1))) ++end;
         machine::FrameEffect push;
         push.base = hard(sp);
         push.operation = F::Save;

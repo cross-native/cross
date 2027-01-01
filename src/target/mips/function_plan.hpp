@@ -1222,6 +1222,7 @@ private:
                               machine::BlockId predecessor,
                               ExitSlot slot,
                               std::string_view resume_after_compare = {});
+    void interrupt_frame(const machine::Function& function, bool load);
     void emit_frame_exit(const machine::Function& function, const FrameExit& epilogue);
     void relax_function_branches(const machine::Function&);
     void build_issued_stream(const machine::Function& function, const BlockTransfers& layout);

@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "backend/native/interfaces.hpp"
 #include "target/arm/machine.hpp"
 
 #include "backend/native/function_emitter.hpp"
@@ -27,14 +28,50 @@ private:
         return symbol(reference);
     }
     bool thumb_entry{};
+    const AbiEntry* interrupt_{};
+    bool save_fp_{};
+    bool prefix_{};
+    bool banked_ip_{};
     bool tagged_symbol() const override { return encoding.thumb || thumb_entry; }
     void emit_entry() override {
+        if (interrupt_) {
+            if (cfi_) out_ << ".cfi_signal_frame\n";
+            if (!prefix_) return;
+            // Save the original SP above the aligned frame. The return
+            // address in LR is banked, IP only on some entries.
+            if (!encoding.thumb && interrupt_->return_subtract)
+                line("sub lr,lr,#" + std::to_string(interrupt_->return_subtract), false);
+            line(banked_ip_ ? "push {lr}" : "push {r12,lr}", false);
+            line("add r12,sp,#" + std::to_string(banked_ip_ ? 4 : 8), false);
+            line("bic lr,r12,#7", false);
+            line("sub lr,lr,#16", false);
+            line("mov sp,lr", false);
+            line("str r12,[sp]", false);
+            if (cfi_) out_ << ".cfi_offset 13, 0\n";
+            if (save_fp_) {
+                line("vmrs r12,fpscr", false);
+                line("str r12,[sp,#4]", false);
+            }
+            return;
+        }
         if (!thumb_entry) return;
         // Present an ordinary Thumb symbol to callers, including tail
         // branches and ARMv4T callers without BLX. BX reads PC + 4.
         out_ << "\tbx pc\n\tnop\n.arm\n";
     }
     void begin_function(const machine::Function& f) override {
+        const auto* abi = native::interfaces::abi_model(f.abi, subtarget_.target());
+        interrupt_ = abi->interrupt_return == InterruptReturn::Ordinary ? nullptr : abi;
+        if (interrupt_) {
+            banked_ip_ = std::ranges::find(abi->call_clobbers, "r12") != abi->call_clobbers.end();
+            save_fp_ = std::ranges::any_of(f.callee_saved_registers, [](auto reg) { return floating(reg.value); });
+            prefix_ = f.frame.program->stack_size || f.frame.dynamic_stack;
+            machine::for_each_instruction(f, [&](const auto& i) {
+                prefix_ |= i.kind == machine::InstructionKind::Call;
+                for (const auto* regs : {&i.defs, &i.clobbers}) for (auto r : *regs)
+                    prefix_ |= r.id == lr || (!banked_ip_ && r.id == ip);
+            });
+        }
         const Encoding initial(subtarget_.translation());
         thumb_entry = !encoding.thumb && initial.t16 && mir::shared_operation(hir_.function(f.source));
         // Switching to A32 before a Thumb entry would align the preceding
@@ -306,7 +343,22 @@ private:
             return;
         case Op::Bcc: line(std::string("b") + conditions[immediate_at(i, 0)] + " " + branch_target(i.operands[1])); return;
         case Op::ReturnCc: line(text + conditions[immediate_at(i, 0)] + " r14"); return;
-        case Op::Return: line("bx r14"); return;
+        case Op::Return:
+            if (!interrupt_) return line("bx r14");
+            if (prefix_) {
+                if (save_fp_) {
+                    line("ldr r12,[sp,#4]", false);
+                    line("vmsr fpscr,r12", false);
+                }
+                line("ldr r12,[sp]", false);
+                line("mov sp,r12", false);
+                if (cfi_) out_ << ".cfi_restore 13\n";
+                if (!encoding.thumb)
+                    return line(banked_ip_ ? "ldmdb sp,{pc}^" : "ldmdb sp,{r12,pc}^", false);
+                line(banked_ip_ ? "ldr lr,[sp,#-4]" : "ldmdb sp,{r12,lr}", false);
+            }
+            if (!encoding.thumb && !interrupt_->return_subtract) return line("movs pc,lr", false);
+            return line("subs pc,lr,#" + std::to_string(interrupt_->return_subtract), false);
         case Op::Vmov:
             if (high_lane(i.defs[0])) return line("vmov.32 " + lane_name(i.defs[0]) + "," + arg(0));
             if (high_lane(i.uses[0])) return line("vmov.32 " + name(i.defs[0]) + "," + lane_name(i.uses[0]));
