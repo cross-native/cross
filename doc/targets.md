@@ -381,6 +381,7 @@ for its target.
 
 With `-fpeephole2`, the ARM7TDMI tune can use `ldm` and `stm` for pairs
 of aligned words in increasing register order, also at speed goals.
+The transfer can include a pointer update by the length of the list.
 
 With `-fif-conversion`, the compiler can guard short ARM sequences,
 comparisons and returns with condition codes. It weighs the work on the

@@ -1340,7 +1340,7 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
             // word. Later offsets then refer to the advanced base.
             std::int64_t advance = 0;
             if (!plain(i)) {
-                if (!size || !straight_line(i) || i.may_be_unaligned ||
+                if (!straight_line(i) || i.may_be_unaligned ||
                     i.uses.size() != b + 1 || i.operands.size() != b + 3 ||
                     i.defs.size() != (load ? 2U : 1U) || i.defs.back() != i.uses[b] ||
                     !std::holds_alternative<machine::ImmediateOperand>(i.operands[b + 1]) ||

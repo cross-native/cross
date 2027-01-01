@@ -200,7 +200,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             text = (work / "plain.s").read_text()
             assert "\tldmib " in body_of("adjacent") and body_of("adjacent").count("\tldr ") == 1
             assert "],#4" in text and ",#4]!" in text and ",#-4]!" in text
-            if level == "-Os":
+            if level in ("-Os", "-O2"):
                 fills = body_of("fill_pairs") + body_of("reversed_pairs")
                 assert fills.count("stmia ") == 1 and fills.count("!,{") == 1
                 assert "ldmia " in body_of("pairs") or "],#8" in body_of("pairs")
