@@ -148,7 +148,8 @@ bool select_unit_induction_exits(
 // that, the loop can test for equality, on which some targets branch without
 // a comparison and which a count register can take over. Where neither is so,
 // a count down to zero still saves the comparison: the flags of the
-// subtraction tell zero, but the order only if nothing overflowed.
+// subtraction tell zero, but the order only if nothing overflowed. A counter
+// that nothing else reads can run there instead (count_passes_down).
 bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hir_module,
                                 const Subtarget& subtarget, const CompilerOptions& options,
                                 const LoopForest& forest) {
@@ -158,6 +159,7 @@ bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hi
     std::ranges::stable_sort(loops, {}, [](const CanonicalLoop& loop) { return loop.blocks.size(); });
     auto definitions = value_definition_blocks(function);
     DominatorTree dominators(function);
+    const UseLists uses(function);
     bool changed = false;
     for (const auto& loop : loops) {
         const auto test = function.blocks[loop.header.value].terminator;
@@ -190,7 +192,14 @@ bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hi
         if (!stride || *stride != (rises == (step.binary == BinaryOperation::Add) ? UInt128{1} : minus_one)) continue;
         const auto limit = folded_integer_constant(function, hir_module, bound);
         const bool to_zero = !any_bound && !rises && limit == UInt128{};
-        if (!any_bound && !to_zero) continue;
+        const auto read_by = [&](ValueId id, std::initializer_list<ValueId> readers) {
+            return std::ranges::all_of(uses.uses(id), [&](const ValueUse& use) {
+                return use.user && std::ranges::find(readers, *use.user) != readers.end();
+            });
+        };
+        if (!any_bound && !to_zero &&
+            (!options.compare_branch_fusion || !read_by(counter.id, {condition.id, step.id}) ||
+             !read_by(step.id, {counter.id}))) continue;
         // A fixed trip count can count down to zero without a bound
         // register. Keep the immediate comparison if it needs a guard.
         const bool fixed = constant && !costs.count_register && !to_zero;
@@ -267,6 +276,7 @@ bool count_passes_down(ManagedFunction& function,
     std::unordered_set<std::uint32_t> removed;
     bool changed = false;
     std::optional<UseLists> uses;
+    const DominatorTree dominators(function);
     for (const auto& loop : loops) {
         if (loop.header.value >= function.blocks.size() ||
             loop.preheader.value >= function.blocks.size()) {
@@ -356,19 +366,18 @@ bool count_passes_down(ManagedFunction& function,
             obsolete.merge(seen);
             return true;
         };
-        // A PHI on the equality edge can take the bound. This makes a
+        // What the equality edge leads to can take the bound. This makes a
         // zero-test branch profitable even when the tail needs the index.
         const auto equal_exit = [&](const ValueUse& use) {
-            if (!zero_branch || use.kind != UseKind::PhiIncoming ||
-                header.terminator.kind != TerminatorKind::ConditionalBranch ||
+            if (!zero_branch || header.terminator.kind != TerminatorKind::ConditionalBranch ||
                 header.terminator.successors.size() != 2) return false;
             const unsigned edge = condition.binary == BinaryOperation::Equal ? 0U : 1U;
             const auto exit = header.terminator.successors[edge];
             if (loop.blocks.contains(exit.value) || header.terminator.successors[1U - edge] == exit)
                 return false;
-            if (use.block == loop.header) return definition_blocks[use.user->value] == exit;
-            // Loop canonicalization can split the exit edge before a PHI.
-            return use.block == exit && function.blocks[exit.value].predecessors.size() == 1;
+            if (use.kind == UseKind::PhiIncoming && use.block == loop.header)
+                return definition_blocks[use.user->value] == exit;
+            return function.blocks[exit.value].predecessors.size() == 1 && dominators.dominates(exit, use.block);
         };
         const auto read_only_by = [&](ValueId id,
                                       std::initializer_list<ValueId> readers,
@@ -392,8 +401,7 @@ bool count_passes_down(ManagedFunction& function,
         }
 
         for (const auto& use : uses->uses(induction_id)) {
-            if (equal_exit(use))
-                function.values[use.user->value].incoming[use.index].value = bound_id;
+            if (equal_exit(use)) rewrite_recorded_use(function, use, induction_id, bound_id);
         }
 
         // The remaining count starts at `bound - start` in the preheader. A
@@ -650,8 +658,10 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
         UInt128 initial;
         UInt128 step;
         hir::TypeId type;
+        bool private_update;
     };
     std::unordered_set<std::uint32_t> removed;
+    std::optional<DominatorTree> dominators;
     std::vector<unsigned> update_uses;
     // Count the same operand, phi and branch reads in the sparse value table.
     const auto count_reads = [&] {
@@ -717,12 +727,12 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
             if (step.kind != ValueKind::ConstantInteger) continue;
 
             if (update_uses.empty()) count_reads();
-            if (update_uses[update_id->value] != 1) continue;
 
             const Recurrence candidate{
                 id, *update_id,
                 {initial.integer, initial.integer_high},
-                {step.integer, step.integer_high}, phi.type};
+                {step.integer, step.integer_high}, phi.type,
+                update_uses[update_id->value] == 1};
             const auto equivalent = std::find_if(
                 recurrences.begin(), recurrences.end(),
                 [&](const Recurrence& prior) {
@@ -737,7 +747,8 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
                     [&](const Recurrence& prior) {
                         const auto bits =
                             type_bits(hir_module, candidate.type);
-                        return derive_scaled &&
+                        return derive_scaled && prior.private_update &&
+                            candidate.private_update &&
                             prior.initial == UInt128{} &&
                             candidate.initial == candidate.step &&
                             prior.step == candidate.step &&
@@ -855,7 +866,7 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
                 const auto unit = std::find_if(
                     recurrences.begin(), recurrences.end(),
                     [&](const Recurrence& prior) {
-                        return derive_scaled &&
+                        return derive_scaled && candidate.private_update &&
                             candidate.initial == UInt128{} &&
                             prior.initial == UInt128{} &&
                             prior.step == UInt128{1} &&
@@ -900,8 +911,27 @@ void coalesce_equivalent_inductions(ManagedFunction& function,
             phi.operands = {equivalent->phi};
             phi.incoming.clear();
             update_uses.clear();
-            removed.insert(candidate.update.value);
             converted = true;
+            if (candidate.private_update) {
+                removed.insert(candidate.update.value);
+                continue;
+            }
+            // Something else reads this update. The later of the two
+            // takes the value of the earlier one.
+            if (!dominators) dominators.emplace(function);
+            const auto precedes = [&](ValueId a, ValueId b) {
+                const auto from = *definition_blocks[a.value], to = *definition_blocks[b.value];
+                if (from != to) return dominators->dominates(from, to);
+                const auto& values = function.blocks[from.value].values;
+                return std::ranges::find(values, a) < std::ranges::find(values, b);
+            };
+            auto [first, second] = std::pair{candidate.update, equivalent->update};
+            if (!precedes(first, second)) std::swap(first, second);
+            if (!precedes(first, second)) continue;
+            auto& later = function.values[second.value];
+            later.kind = ValueKind::Cast;
+            later.cast = CastOperation::Reinterpret;
+            later.operands = {first};
         }
         if (converted) {
             // Phi definitions are edge values and may be freely ordered at
