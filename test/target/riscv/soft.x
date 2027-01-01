@@ -1,0 +1,18 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+global volatile f32 x = 1.25f32;
+global volatile f64 y = 2.5f64;
+global volatile f128 z = 0x1.0000000000000000000000000001p0f128;
+
+[[noinline]] global f128 mix(f32 a, f64 b, f128 c) {
+    return (f128)a * (f128)b + c;
+}
+
+global i32 test_main() {
+    if (mix(x, y, z) != 4.125f128) return 1;
+    if (z - 1.0f128 != 0x1p-112f128) return 2;
+    if (y / (f64)x != 2.0f64) return 3;
+    if (x + x != (f32)y) return 4;
+    return (i64)(z * (f128)y) != 2i64;
+}

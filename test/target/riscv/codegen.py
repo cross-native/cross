@@ -41,7 +41,7 @@ for isa in ["i", "i_zmmul", "imac_zba_zbb_zbs"] + (["e"] if bits == "32" else []
     number = "t0" if isa == "e" else "a7"
     Path("start.s").write_text(f".text\n.globl _start\n_start:\n call test_main\n li {number},93\n ecall\n")
     run(assembler, *target, "start.s", "-o", "start.o")
-    sources = [root / "integer.x"]
+    sources = [root / "integer.x", root / "soft.x"]
     if "a" in isa:
         sources.append(root / "atomic.x")
     else:
@@ -53,6 +53,11 @@ for isa in ["i", "i_zmmul", "imac_zba_zbb_zbs"] + (["e"] if bits == "32" else []
             run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
             if qemu:
                 run(qemu, "./test")
+
+abi = "lp64d" if bits == "64" else "ilp32d"
+result = subprocess.run([cc, "-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}gc",
+                         "-mabi=" + abi, "-S", root / "soft.x"], capture_output=True, text=True)
+assert result.returncode and "hardware floating-point ABIs" in result.stderr
 
 if not qemu:
     print("missing qemu-riscv" + bits)

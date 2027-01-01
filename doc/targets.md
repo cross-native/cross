@@ -2564,6 +2564,11 @@ registers of the selected width. In a naked function `$::_ret()`
 returns through x1. Declare any scratch registers with `clobber` as
 usual. A naked function cannot require storage on the stack.
 
+The compiler implements `f32`, `f64` and `f128` in software. The integer
+conventions carry floating-point values as bit patterns, including
+unnamed arguments and record members. Selecting F or D in `-march`
+does not change the calling convention or enable hardware arithmetic.
+
 Hardware floating-point conventions are available for layout queries
 and assembly only. The suffixes `f` and `d` select
 `ilp32f`, `ilp32d`, `lp64f` and `lp64d`. Named arguments and results use

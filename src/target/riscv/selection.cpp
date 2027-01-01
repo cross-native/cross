@@ -36,6 +36,7 @@ private:
     bool lives_in_floating(hir::TypeId) const override { return false; }
     bool lives_in_pair(hir::TypeId type) const override { return type_bits(hir_, type) == 2 * word_bits_; }
     std::string_view unsupported_type(hir::TypeId type) const override {
+        if (is_floating(hir_, type) && type_bits(hir_, type) != 80) return {};
         if (is_void(hir_, type) || native::interfaces::is_general_scalar(hir_, type) ||
             native::interfaces::is_aggregate(hir_, type) || wide_integer(type)) return {};
         return "this scalar or vector type";

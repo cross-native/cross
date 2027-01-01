@@ -140,6 +140,9 @@ TargetInfo make_target() {
     t.supports_manual_variadic_parameters = true;
     t.supports_manual_tail_outputs = true;
     t.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
+    t.software_float_expansion = [](const Subtarget&, bool native) {
+        return native ? SoftwareFloatExpansion::Binary32_64_128 : SoftwareFloatExpansion::None;
+    };
     t.selected_integer_bits = [](const Subtarget& cpu) { return cpu.abi_info().address_bits; };
     t.cost_model.integer_register_bits = t.selected_integer_bits;
     t.modular_shift_counts = true;
