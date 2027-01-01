@@ -61,7 +61,29 @@ global u32 tail(const u8 *a, u32 start, u32 stop) {
     return left * 256 + a[start + 3];
 }
 global u8 bytes[5] = {1, 2, 2, 2, 3};
+global volatile u32 out_value;
+[[noinline, runtime_only, weak]]
+global u32 opaque(u32 x) {
+    out_value = x;
+    return x + 1;
+}
+[[always_inline]]
+static void find(const u32 *src, u32 n, u32 *p, u32 *q) {
+    for (u32 i = 0; i < n; i++) {
+        if (src[i] >= *p) {
+            *p = src[i];
+            *q = i;
+        }
+    }
+}
+[[noinline, runtime_only]]
+global u32 pick(const u32 *src, u32 n) {
+    u32 v = 10, w = 7;
+    find(src, n, &v, &w);
+    return opaque(v + w);
+}
 global u32 test_entry() {
+    if (pick(inputs, 26) != 52 || pick(inputs, 0) != 18) return 2;
     if (tail(bytes, 0, 5) != 258 || tail(bytes, 1, 5) != 1027) return 1;
     return ring(inputs, 7) != """ + str(checksum) + 'u32; }',
 ]))
@@ -94,6 +116,18 @@ def first_offset(*options):
 assert first_offset('-mtune=slow') == 3
 assert first_offset('-mtune=r3000') == -1
 assert first_offset('-mtune=slow', '-fno-tree-loop-rotate') == -1
+
+# The two output pointers disappear after inlining. Even though pick
+# calls opaque, repeated loop accesses can pay for a preserved register.
+def uses_frame(*options):
+    asm = run(*flags, *options, '-O2', '-S', source, '-o', '-')
+    body = asm.split('\npick:\n')[1].split('.end pick')[0]
+    return '($sp)' in body
+
+
+assert not uses_frame('-mtune=slow')
+assert uses_frame('-mtune=r3000')
+assert uses_frame('-mtune=slow', '-fno-tree-sra')
 
 qemu = shutil.which('qemu-mipsel')
 if not qemu:

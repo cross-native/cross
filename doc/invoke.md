@@ -663,6 +663,12 @@ Zero for either prevents cloning.
 | `-fshare-operations` | Og O1 O2 O3 Os Oz | Share long software operations in private routines within the object. See [shared operations](targets.md#shared-operations). |
 | `-fwide-digit-division` | O2 O3 Os Oz | Use narrower hardware division for double-width integers. Without a word divide, a native leading-zero count can limit the loop to possible quotient bits except at `-Oz`. On a 32-bit target without either instruction, speed optimization computes a 64-bit quotient one word at a time. |
 
+After inlining, `-ftree-sra` can return a local scalar to a register
+when the only remaining uses of its address read or write the whole
+scalar. In a function with calls, this requires a loop access through
+the address, speed optimization, register allocation and a CPU whose
+word load takes more than one issue cycle.
+
 ### Branches
 
 | Option | Default | Effect |

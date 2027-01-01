@@ -32,7 +32,8 @@ void remove_replaced_values(
     ManagedFunction& function,
     const std::unordered_set<std::uint32_t>& removed);
 
-bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module);
+bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module,
+                          const Subtarget& cpu, const CompilerOptions& options);
 
 bool uncross_cast(ManagedValue& value, const ManagedFunction& function, const hir::Module& module);
 

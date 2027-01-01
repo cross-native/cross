@@ -207,7 +207,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                                             &room);
                 refresh_debug_bindings(function);
             }
-            const bool scalars = recover_scalar_slots(function, hir_context);
+            const bool scalars = recover_scalar_slots(function, hir_context, cpu, options);
             if (scalarize_local_records(function, hir_context, cpu) || scalars) {
                 refresh_debug_bindings(function);
                 promote_scalar_slots(function, hir_context);

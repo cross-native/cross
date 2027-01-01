@@ -11,6 +11,7 @@
 #include "middle/mir_slots.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_types.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -501,7 +502,8 @@ void remove_replaced_values(
 
 // After inlining a pointer parameter, an addressed scalar can be a
 // plain cell again. Check every use of every address of the same cell.
-bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module) {
+bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module,
+                          const Subtarget& cpu, const CompilerOptions& options) {
     std::vector<bool> eligible(function.slots.size());
     bool any = false;
     for (const auto& slot : function.slots) {
@@ -513,7 +515,18 @@ bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module) 
             any = true;
         }
     }
-    if (!any || !allows_local_sra(function, module)) return false;
+    if (!any) return false;
+    const bool need_loop = !allows_local_sra(function, module);
+    if (need_loop) {
+        // A repeated access can pay for an extra save across a call
+        // when a load ties up the processor for several cycles.
+        const auto path = cpu.target().cost_model.integer_operation;
+        if (options.optimize_for != OptimizationGoal::Speed || !options.register_allocation ||
+            !path || !allows_slot_phis(function, module)) return false;
+        const auto load = path(cpu, CostedIntegerOperation::Load,
+                               {cpu.integer_register_bits(), false, {}, true});
+        if (load.size() != 1 || cpu.instruction_cost(load.front()).issue <= 1) return false;
+    }
     const UseLists uses(function);
     for (const auto& value : function.values) {
         for (const auto& argument : value.call_arguments)
@@ -531,6 +544,20 @@ bool recover_scalar_slots(ManagedFunction& function, const hir::Module& module) 
             eligible[value.slot->value] = false;
             break;
         }
+    }
+    if (need_loop) {
+        FunctionAnalysisManager analyses(function);
+        std::vector<bool> repeated(eligible.size());
+        for (const auto& value : function.values) {
+            if (value.kind != ValueKind::SlotAddress || !eligible[value.slot->value]) continue;
+            for (const auto& use : uses.uses(value.id)) {
+                if (analyses.loops().innermost_loop(use.block)) {
+                    repeated[value.slot->value] = true;
+                    break;
+                }
+            }
+        }
+        eligible.swap(repeated);
     }
     std::unordered_set<std::uint32_t> removed;
     for (const auto& address : function.values) {
