@@ -415,6 +415,7 @@ target_link_libraries(cross_raw_backend PUBLIC cross_middle cross_targets
 cross_component(cross_raw_backend)
 
 add_library(cross_native_backend
+    src/backend/native/naked.cpp
     src/backend/native/call_interfaces.cpp
     src/backend/native/control_flow.cpp
     src/backend/native/data_emitter.cpp

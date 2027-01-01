@@ -344,9 +344,10 @@ Key body_key(const ManagedFunction& f, const hir::Module& h, bool omit_result) {
             (void)inline_site;
             (void)call_probe;
             (void)keep_in_loop;
-            const auto& [patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24]
+            const auto& [fixed_operands, patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24]
                 = *std::to_address(rare);
-            // eligible() excludes patches and mandatory tail calls.
+            // eligible() excludes naked functions, patches and mandatory tail calls.
+            (void)fixed_operands;
             (void)patch_sink;
             (void)patch_initial_address;
             (void)patch_id;

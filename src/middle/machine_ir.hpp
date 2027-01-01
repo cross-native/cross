@@ -450,6 +450,11 @@ struct Instruction {
     // around the call; preserved allocations need no emitted move.
     std::vector<Register> live_across_call;
     BoxedOptional<PatchSite> patch;
+    struct FixedForm {
+        const InstructionEntry* form{};
+        std::vector<mir::FixedOperand> fields;
+    };
+    BoxedOptional<FixedForm> fixed_form;
     // Logical source types remain attached to call operands after instruction
     // selection.  Width/register class alone cannot distinguish every
     // variadic floating, vector, pointer, and by-reference boundary value.

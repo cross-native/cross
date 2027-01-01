@@ -1342,6 +1342,12 @@ struct InstructionModel {
     // Encoded forms that the backend prices separately from their mnemonic.
     std::vector<std::string_view> costed_forms{};
     unsigned short_instruction_bits{};
+    // Architectural state visible to explicit instructions in a naked body.
+    bool fixed_operands{};
+    bool track_implicit_reads{};
+    std::vector<std::string_view> entry_resources{};
+    std::string_view ordered_register_class{};
+    std::vector<std::string_view> ordered_registers{};
 };
 
 // A machine instruction built-in name that no form gives, and why: an

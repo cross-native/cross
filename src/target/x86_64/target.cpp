@@ -420,6 +420,13 @@ static_assert(std::size(selected_mnemonics) ==
 
 const InstructionModel instruction_model = [] {
     InstructionModel model;
+    model.fixed_operands = true;
+    model.track_implicit_reads = true;
+    model.entry_resources = {"rsp", "memory"};
+    model.ordered_register_class = "x87";
+    for (const auto& view : x86_64::register_views())
+        if (view.register_class == x86_64::RegisterClass::x87)
+            model.ordered_registers.push_back(view.storage_name);
     for (const auto mnemonic : selected_mnemonics) {
         model.selected.push_back({mnemonic, {}});
     }

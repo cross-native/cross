@@ -17,6 +17,7 @@
 #include "backend/native/machine_pipeline.hpp"
 #include "backend/native/debug_info.hpp"
 #include "backend/native/stack_usage.hpp"
+#include "backend/native/naked.hpp"
 #include "backend/native/shared_endings.hpp"
 #include "backend/native/unwind_records.hpp"
 #include "common/allocation.hpp"
@@ -2397,6 +2398,14 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics, abi_endpoints, release_bodies(group));
+        if (target->instruction_model) {
+            for (auto& body : managed_mir.functions) {
+                const auto& entity = hir_module.function(body.source);
+                if (entity.naked)
+                    body.naked_stack_bytes = native::verify_naked(body, hir_module, *target,
+                        mir::naked_endpoints(entity, abi_endpoints(entity)), diagnostics);
+            }
+        }
         if (diagnostics.errors() != 0) return false;
         if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
                                 group_options.section_group, diagnostics)) return false;

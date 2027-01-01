@@ -375,6 +375,16 @@ struct PatchSink {
     friend bool operator==(const PatchSink&, const PatchSink&) = default;
 };
 
+// Fixed fields of an instruction form. An address keeps both register
+// views. Immediate values and symbol references remain ordinary SSA uses.
+struct FixedOperand {
+    std::optional<std::uint32_t> reg;
+    std::optional<std::uint32_t> index;
+    std::int64_t displacement{};
+    unsigned scale{1};
+    bool memory{};
+};
+
 struct ManagedValue {
     struct BitFieldRegion {
         unsigned width{};
@@ -383,6 +393,7 @@ struct ManagedValue {
 
     struct LaneAccess { std::optional<std::uint32_t> index; };
     struct RareMembers {
+        std::vector<FixedOperand> fixed_operands;
         std::optional<PatchSink> patch_sink;
         std::optional<data::AddressConstant> patch_initial_address;
         // One physical cell per source identity/concrete owner; copied uses can
@@ -636,6 +647,7 @@ struct ManagedFunction {
     // Immutable entry and direct-call bounds during scalar optimization.
     std::shared_ptr<const PrivateCallRanges> private_call_ranges;
     std::uint64_t estimated_inline_bytes{};
+    std::uint64_t naked_stack_bytes{};
     hir::FunctionId source;
     SourceLocation location;
     hir::TypeId result_type;

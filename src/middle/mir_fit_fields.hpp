@@ -10,11 +10,11 @@ namespace cross::mir {
 
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedFunction>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [target_override, interface_registers, private_call_ranges, inline_listing_estimate, source,
+    auto&& [target_override, interface_registers, private_call_ranges, inline_listing_estimate, naked_stack_bytes, source,
         location, result_type, entry, parameters, slots, values, effects, blocks, body_labels,
         inline_sites, debug_variables, debug_bindings] = node;
     // Private call ranges are transient and seeded bodies bypass the fit cache.
-    archive(interface_registers, inline_listing_estimate, source, location, result_type, entry,
+    archive(interface_registers, inline_listing_estimate, naked_stack_bytes, source, location, result_type, entry,
         parameters, slots, values, effects, blocks, body_labels, inline_sites, debug_variables,
         debug_bindings);
 }
@@ -48,10 +48,14 @@ void mir_fields(Archive& archive, T&& node) {
         label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
         bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
 }
+template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::FixedOperand>
+void mir_fields(Archive& archive, T&& node) {
+    archive(node.reg, node.index, node.displacement, node.scale, node.memory);
+}
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedValue::RareMembers>
 void mir_fields(Archive& archive, T&& node) {
-    auto&& [patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24] = node;
-    archive(patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24);
+    auto&& [fixed_operands, patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24] = node;
+    archive(fixed_operands, patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24);
 }
 template<class Archive, class T> requires std::is_same_v<std::remove_cvref_t<T>, mir::ManagedEffect>
 void mir_fields(Archive& archive, T&& node) {

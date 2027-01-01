@@ -82,7 +82,7 @@ public:
         fields(b.name, b.type, b.state, b.fields, b.record_bytes, b.record_alignment);
     }
     void put(const mir::ManagedFunction& node) {
-        const auto& [target_override, interface_registers, private_call_ranges, inline_listing_estimate, source,
+        const auto& [target_override, interface_registers, private_call_ranges, inline_listing_estimate, naked_stack_bytes, source,
             location, result_type, entry, parameters, slots, values, effects, blocks, body_labels,
             inline_sites, debug_variables, debug_bindings] = node;
         // Scalar optimization has already consumed the range seeds.
@@ -90,7 +90,7 @@ public:
         // The inliner estimates body bytes for the driver's listing. Native
         // selection and its side outputs never read that observation.
         (void)inline_listing_estimate;
-        fields(interface_registers, source, location, result_type, entry,
+        fields(interface_registers, naked_stack_bytes, source, location, result_type, entry,
             parameters, slots, values, effects, blocks, body_labels, inline_sites, debug_variables,
             debug_bindings);
     }
@@ -125,9 +125,12 @@ public:
             label, object, memory_alignment, type_classes, access_record, access_offset, access_begin, access_end,
             bit_field_region, lane_access, variadic_state, instruction_form, call_probe, rare);
     }
+    void put(const mir::FixedOperand& node) {
+        fields(node.reg, node.index, node.displacement, node.scale, node.memory);
+    }
     void put(const mir::ManagedValue::RareMembers& node) {
-        const auto& [patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24] = node;
-        fields(patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24);
+        const auto& [fixed_operands, patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24] = node;
+        fields(fixed_operands, patch_sink, patch_initial_address, patch_id, interleave, lanes16, lanes24);
     }
     void put(const mir::ManagedEffect& node) {
         const auto& [id, location, kind, input, operation, incoming] = node;
