@@ -1263,7 +1263,9 @@ MIPS16 and microMIPS remain available only in assembly.
 For speed, the MIPS allocator uses the tuning CPU's `lw` issue cost
 when pricing repeated frame reads, including reloads across calls.
 It weighs rebuilding constants and addresses against that cost.
-The size presets count instructions instead.
+The size presets count instructions instead. Loop optimizations
+estimate the time to consume a reload as its issue cost plus its
+result latency minus one cycle.
 
 `-march=` and `-mtune=` name `cpu` model entries
 ([models.md](models.md#cpu-entries)); `cc --print-cpus` lists the loaded

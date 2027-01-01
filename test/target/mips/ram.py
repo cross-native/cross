@@ -53,12 +53,23 @@ source.write_text('\n'.join([
     '    return ' + ' ^ '.join(names) + ';',
     '}',
     f'global u32 inputs[{count}] = {{' + ', '.join(map(str, initial)) + '};',
-    'global u32 test_entry() { return ring(inputs, 7) != ' + str(checksum) + 'u32; }',
+    """[[noinline, runtime_only]]
+global u32 tail(const u8 *a, u32 start, u32 stop) {
+    if (start >= stop) return 0;
+    u32 left = 4;
+    while (left && a[start + left - 1] == 2u8) --left;
+    return left * 256 + a[start + 3];
+}
+global u8 bytes[5] = {1, 2, 2, 2, 3};
+global u32 test_entry() {
+    if (tail(bytes, 0, 5) != 258 || tail(bytes, 1, 5) != 1027) return 1;
+    return ring(inputs, 7) != """ + str(checksum) + 'u32; }',
 ]))
 
 cpu = Path('ram.xm')
 cpu.write_text('cpu "slow" { architecture = "mips"; inherits = "r3000"; '
-               'instruction "lw" { latency = 2; issue = 5; } }')
+               'instruction "lw" { latency = 2; issue = 5; } '
+               'instruction "lbu" { latency = 2; issue = 5; } }')
 target = ['-target', 'mipsel-unknown-elf', '-march=r3000', '-mabi=o32', '-msoft-float']
 flags = [*target, '--model=' + str(cpu), '-fcheck-machine-writes']
 
@@ -71,6 +82,18 @@ def reloads(tune, level):
 
 assert reloads('slow', '-O2') < reloads('r3000', '-O2')
 assert reloads('slow', '-Os') == reloads('r3000', '-Os')
+
+# Copying the test to the loop entry makes its first read available
+# at the exit. Only the longer reload pays for the extra instructions.
+def first_offset(*options):
+    asm = run(*flags, *options, '-O2', '-S', source, '-o', '-')
+    body = asm.split('\ntail:\n')[1].split('.end tail')[0]
+    return int(body.split('\tlbu\t')[1].split(',')[1].split('(')[0])
+
+
+assert first_offset('-mtune=slow') == 3
+assert first_offset('-mtune=r3000') == -1
+assert first_offset('-mtune=slow', '-fno-tree-loop-rotate') == -1
 
 qemu = shutil.which('qemu-mipsel')
 if not qemu:

@@ -591,7 +591,10 @@ unsigned floating_copy_access(const Subtarget& subtarget, unsigned bytes,
 // is a pair of reloads.
 unsigned integer_reload_latency(const Subtarget& subtarget, unsigned bits) {
     const bool doubleword = bits > 32 && subtarget.has_feature(mips::Feature::Mips3);
-    return subtarget.latency(doubleword ? mips::Instruction::Ld : mips::Instruction::Lw);
+    // The delay to the consumer starts in the last issue cycle.
+    const auto& cost = subtarget.instruction_cost(
+        doubleword ? mips::Instruction::Ld : mips::Instruction::Lw);
+    return cost.issue - 1U + cost.latency;
 }
 
 unsigned integer_constant_materialization_cost(
