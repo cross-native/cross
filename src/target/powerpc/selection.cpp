@@ -110,6 +110,37 @@ private:
     std::unordered_set<std::uint32_t> reversed_;
     std::unordered_map<std::uint32_t, mir::ValueId> swapped_stores_;
 
+    // Keep a word that is only a view of a single in the floating bank.
+    // lfs and stfs need a word boundary even where lwz and stw do not.
+    std::unordered_map<std::uint32_t, mir::ValueId> float_accesses_;
+
+    void find_float_accesses() {
+        for (const auto& item : source_->values) {
+            const bool read = item.kind == K::Cast;
+            if (!read && item.kind != K::PointerStore && item.kind != K::GlobalStore) continue;
+            const auto& view = read ? item : value(item.operands.back());
+            if (view.kind != K::Cast || view.cast != mir::CastOperation::Reinterpret || !registers_[view.id.value] ||
+                view.rare->patch_sink || vanishing_values_.contains(view.id.value) || absorbed(view.id)) continue;
+            const auto& input = value(view.operands.front());
+            const auto& word = read ? input : view;
+            const auto& real = read ? view : input;
+            if (!lives_in_floating(real.type) || bits_of(real.id) != 32 ||
+                !native::interfaces::is_general_scalar(hir_, word.type) || bits_of(word.id) != 32 ||
+                !registers_[input.id.value] || reversed_.contains(input.id.value) ||
+                uses_[word.id.value] != 1) continue;
+            const auto& access = read ? input : item;
+            if (read && access.kind != K::PointerLoad && access.kind != K::IndexedLoad &&
+                access.kind != K::GlobalLoad) continue;
+            if (access.rare->patch_sink || access.copy_out_read || access.partial_update_read ||
+                access.is_volatile_access || cell_loads_.contains(access.id.value) ||
+                vanishing_values_.contains(access.id.value) || access_alignment(access, word.type) < 4 ||
+                ((access.kind == K::PointerLoad || access.kind == K::PointerStore) &&
+                 returned_channels_.contains(access.operands[0].value))) continue;
+            float_accesses_.emplace(access.id.value, real.id);
+            fused_.insert(view.id.value);
+        }
+    }
+
     // A converted word whose sole reader is a store can stay in an FPR.
     std::unordered_map<std::uint32_t, Register> converted_words_;
 
@@ -171,6 +202,8 @@ private:
                 [](const auto&, const auto&, const auto&) { return false; });
         find_fused_comparisons();
         find_indexed_accesses();
+        if (!entity.naked && options_.machine_combine && options_.register_allocation &&
+            subtarget_.has_feature("hard-float")) find_float_accesses();
         if (options_.machine_combine && floating_reassociation(options_) && options_.finite_math_only &&
             !options_.floating_environment.traps && subtarget_.has_feature("fp-graphics"))
             find_inverse_roots();
@@ -1028,6 +1061,8 @@ private:
             define(Opcode::PsMerge11, reg(c.high), {*c.pair, *c.pair});
             return;
         }
+        if (const auto it = float_accesses_.find(item.id.value); it != float_accesses_.end())
+            return load_bytes(reg(it->second), a, 4, false, item.is_volatile_access);
         if (reversed_.contains(item.id.value))
             indexed_access(bytes == 2 ? Opcode::Lhbrx : Opcode::Lwbrx, to, a, item.is_volatile_access);
         else if (floating_register(to) && access_alignment(item, item.type) < 4)
@@ -1040,6 +1075,8 @@ private:
             const auto source = c.pair ? *c.pair : reg(c.scalar);
             return quantized_access(source, a, false, c.gqr, !c.pair, item.is_volatile_access);
         }
+        if (const auto it = float_accesses_.find(item.id.value); it != float_accesses_.end())
+            return store(reg(it->second), a, 4, 4, item.is_volatile_access);
         if (const auto it = converted_words_.find(data.value); it != converted_words_.end())
             return indexed_access(Opcode::Stfiwx, it->second, a, item.is_volatile_access);
         const auto bytes = (bits_of(data) + 7) / 8;

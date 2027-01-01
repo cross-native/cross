@@ -75,6 +75,10 @@ assert all("\t" + op + " " in bodies["duplicate"] for op in ("lbzu", "stbu", "bd
 # The inner loop has separate tests on entry and after each output.
 assert len(re.findall(r"\tcmplwi [^\n]+,7$", bodies["expand"], re.M)) == 2, bodies["expand"]
 assert "rlwinm" not in bodies["narrow_sum"], bodies["narrow_sum"]
+for name, op in (("read_real", "lfs"), ("write_real", "stfs")):
+    assert f"\t{op} " in bodies[name] and "(%r1)" not in bodies[name], bodies[name]
+packed = bodies["exchange_real"]
+assert re.search(r"\tlwz .*?,1\(", packed) and re.search(r"\tstw .*?,1\(", packed), packed
 # The bytes of a value with two readers are exchanged in registers.
 assert "brx" not in bodies["both"] and "cmplw" not in bodies["clamp"], (bodies["both"], bodies["clamp"])
 

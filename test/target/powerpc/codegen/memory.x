@@ -45,6 +45,24 @@ global u32 word = 0xa1b2c3d4u32;
 }
 
 // Floating values keep their bytes apart from their registers.
+[[noinline]] global f32 read_real(u32 *p) {
+    union Word x;
+    x.bits = *p;
+    return x.real;
+}
+[[noinline]] global void write_real(u32 *p, f32 value) {
+    union Word x;
+    x.real = value;
+    *p = x.bits;
+}
+[[packed]] struct PackedReal { u8 pad; u32 bits; };
+[[noinline]] global f32 exchange_real(struct PackedReal *p, f32 value) {
+    union Word old, replacement;
+    old.bits = p->bits;
+    replacement.real = value;
+    p->bits = replacement.bits;
+    return old.real;
+}
 [[noinline]] global f32 swapped_real(in const u32 *p) {
     union Word x;
     x.bits = $::bswap(*p);
@@ -199,6 +217,12 @@ global i32 test() {
     if (words[4] != 0x08070605u32 || words[5] != 0x04030201u32) return 11;
     words[6] = 0x0000803fu32;
     if (swapped_real(words + 6) != 1.0f32) return 12;
+    write_real(words + 7, -0.0f32);
+    if (words[7] != 0x80000000u32 || read_real(words + 7) != 0.0f32) return 33;
+    struct PackedReal packed = { 5, 0xc0000000u32 };
+    if (exchange_real(&packed, 1.5f32) != -2.0f32 || packed.bits != 0x3fc00000u32 || packed.pad != 5) return 34;
+    words[7] = packed.bits;
+    if (read_real(words + 7) != 1.5f32) return 35;
     store_real(words + 7, -2.0f32);
     if (words[7] != 0x000000c0u32) return 13;
     struct Header header = {1u8, {0x78u8, 0x56u8, 0x34u8, 0x12u8}, 9u16};

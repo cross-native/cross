@@ -2423,6 +2423,11 @@ With `-mfp-graphics` and `-fmachine-combine`, a conversion to a signed
 `stfiwx` directly. This avoids a trip through the stack when the store
 is the only use of the result.
 
+With `-mhard-float` and `-fmachine-combine`, a word loaded only to
+reinterpret its bits as `f32` can use `lfs`. The reverse operation can
+use `stfs` when the store is the only reader of the word. Both require
+word alignment and a nonvolatile access.
+
 ### PowerPC small data
 
 `-mdata-bases=ppc-sda,ppc-sda2` selects small data. `ppc-sda` puts writable
