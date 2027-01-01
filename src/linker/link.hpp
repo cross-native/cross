@@ -201,8 +201,8 @@ private:
     std::optional<FileIdentity> file_identity(const std::filesystem::path& path);
     bool read_inputs(const std::set<std::string_view>& scopes);
     bool open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path);
-    std::optional<std::string> find_library(const std::string& name, bool static_libraries);
-    std::optional<std::string> find_script_input(const script::ScriptInput& input, bool static_libraries);
+    std::optional<std::string> find_library(const std::string& name, bool static_libraries, bool windows);
+    std::optional<std::string> find_script_input(const script::ScriptInput& input, bool static_libraries, bool windows);
     void require(const std::string& name, bool forced = false);
     void resolve_externs();
     bool require_archive_sources(const Archive& archive);

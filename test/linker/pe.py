@@ -572,7 +572,24 @@ int main(void) {
     link_windows(gcc, ld, 'a.dll', base, 'a.o', 'a.def', 'seed.a', '--out-implib=a.lib', dll=True)
     link_windows(gcc, ld, 'b.dll', base, 'b.o', 'b.def', 'a.lib', dll=True)
     link_windows(gcc, ld, 'cycle.exe', 'cycle.o', 'a.lib')
-    wine_programs(['client.exe', 'gnu.exe', 'load.exe', 'reverse.exe', 'cycle.exe'])
+    link_windows(gcc, ld, 'direct.exe', 'main.o', 'math.dll')
+    link_windows(gcc, ld, 'direct-gnu.exe', 'main.o', 'reverse.dll')
+    link_windows(gcc, reference, 'direct-ref.exe', 'main.o', 'math.dll')
+    # Remove one candidate at a time. An invalid lower-priority candidate
+    # must not mask the preferred library.
+    files = ['libprobe.dll.a', 'probe.lib', 'libprobe.a', 'probe.dll', 'libprobe.dll']
+    for path in files:
+        (root / path).write_bytes(b'invalid')
+    for path in files:
+        shutil.copyfile(root / ('math.dll' if path.endswith('.dll') else 'libmath.dll.a'), root / path)
+        link_windows(gcc, ld, 'search.exe', 'main.o', '-L.', '-lprobe')
+        report = run(llvm_tool('llvm-readobj'), '--coff-imports', 'search.exe')
+        assert 'math.dll' in report
+        (root / path).unlink()
+    (root / 'broken.dll').write_bytes((root / 'math.dll').read_bytes()[:128])
+    run(ld, 'broken.dll', 'main.o', fail='invalid AMD64 DLL')
+    wine_programs(['client.exe', 'gnu.exe', 'load.exe', 'reverse.exe', 'cycle.exe',
+                   'direct.exe', 'direct-gnu.exe', 'direct-ref.exe', 'search.exe'])
 
 
 

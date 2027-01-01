@@ -104,6 +104,9 @@ struct Archive {
     std::vector<std::pair<std::string, std::size_t>> symbols;
 };
 
+[[nodiscard]] std::optional<Archive> read_dll(std::span<const std::uint8_t> bytes, const std::string& path,
+                                              Diagnostics& diagnostics);
+
 // Reads a GNU or Microsoft archive and its symbol index; nullopt after a
 // diagnostic.
 [[nodiscard]] std::optional<Archive> read_archive(std::vector<std::uint8_t> bytes,

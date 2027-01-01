@@ -1543,7 +1543,7 @@ objects and short import objects, directly or in `ar` archives with GNU
 or Microsoft linker members. Use one object format per link. COFF input
 also works with ELF and binary output and with image scripts. Use
 `-m elf_x86_64` to select the default ELF layout explicitly.
-`ld` does not read bigobj files, DLLs, delay imports or COFF for other
+`ld` does not read bigobj files, delay imports or COFF for other
 machines. The `-r` and `-pie` options require ELF input.
 
 Section names retain their `$` suffixes. For example, `*(.text)` followed
@@ -1578,6 +1578,12 @@ field plus zero through five bytes. `SECTION` writes the one-based output
 section number and `SECREL` the offset within that section. In an image
 using a format definition, section numbers count nonempty sections of
 that image in placement order.
+
+A DLL can itself serve as an input. Its named exports supply imports on
+demand, just like members of an import library. Use an import library for
+an ordinal-only export. With COFF input or `-m i386pep`, `-lfoo` searches
+each `-L` directory for `libfoo.dll.a`, `foo.lib`, `libfoo.a`, `foo.dll`,
+then `libfoo.dll`. With `-Bstatic` it tries `foo.lib` and `libfoo.a`.
 
 For import libraries, reference DLL data through `__imp_NAME`. A direct
 reference requiring auto-import is an error. A short code import also

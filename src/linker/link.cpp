@@ -420,10 +420,28 @@ bool Link::add_file(std::unique_ptr<InputFile> file) {
     return true;
 }
 
-std::optional<std::string> Link::find_library(const std::string& name, bool static_libraries) {
+std::optional<std::string> Link::find_library(const std::string& name, bool static_libraries, bool windows) {
     std::vector<std::filesystem::path> directories = options_.library_paths;
     directories.insert(directories.end(), script_.search_directories.begin(),
                        script_.search_directories.end());
+    if (windows && !name.starts_with(":")) {
+        std::vector<std::string> files;
+        if (!static_libraries) files.push_back("lib" + name + ".dll.a");
+        files.push_back(name + ".lib");
+        files.push_back("lib" + name + ".a");
+        if (!static_libraries) {
+            files.push_back(name + ".dll");
+            files.push_back("lib" + name + ".dll");
+        }
+        for (const auto& directory : directories) {
+            for (const auto& candidate : files) {
+                std::error_code code;
+                if (std::filesystem::is_regular_file(directory / candidate, code))
+                    return (directory / candidate).string();
+            }
+        }
+        return {};
+    }
     const std::string file = name.starts_with(":") ? name.substr(1) : "lib" + name + ".a";
     for (const auto& directory : directories) {
         if (!static_libraries && !name.starts_with(":") &&
@@ -528,6 +546,10 @@ void Link::resolve_externs() {
     }
 }
 
+static bool is_dll(std::span<const std::uint8_t> bytes) {
+    return bytes.size() >= 2 && bytes[0] == 'M' && bytes[1] == 'Z';
+}
+
 bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const std::string& path) {
     if (input.kind == Input::Kind::Binary) {
         auto file = binary_object(std::move(bytes), path, object_);
@@ -546,8 +568,9 @@ bool Link::open_input(const Input& input, std::vector<std::uint8_t> bytes, const
         import_symbols(std::move(file));
         return true;
     }
-    if (is_archive(bytes)) {
-        auto archive = read_archive(std::move(bytes), path, diagnostics_);
+    if (is_archive(bytes) || is_dll(bytes)) {
+        auto archive = is_dll(bytes) ? read_dll(bytes, path, diagnostics_)
+                                     : read_archive(std::move(bytes), path, diagnostics_);
         if (!archive) return false;
         ++next_input_id_;
         archive->group = input.group;
@@ -592,10 +615,10 @@ bool Link::load_object(std::span<const std::uint8_t> bytes, const std::string& p
     return file && add_file(std::move(file));
 }
 
-std::optional<std::string> Link::find_script_input(const script::ScriptInput& input, bool static_libraries) {
+std::optional<std::string> Link::find_script_input(const script::ScriptInput& input, bool static_libraries, bool windows) {
     // GNU ld's search for a file INPUT or GROUP names: the naming script's
     // directory, the current directory, then the library directories.
-    if (input.kind == script::ScriptInput::Kind::Library) return find_library(input.name, static_libraries);
+    if (input.kind == script::ScriptInput::Kind::Library) return find_library(input.name, static_libraries, windows);
     std::vector<std::filesystem::path> candidates;
     const std::filesystem::path name(input.name);
     if (name.is_relative() && !input.directory.empty()) candidates.push_back(input.directory / name);
@@ -697,11 +720,12 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             continue;
         }
         const bool startup = request.named && request.named->kind == script::ScriptInput::Kind::Startup;
+        const bool windows = input_machine == coff_amd64;
         const bool archives_only = request.input.static_libraries ||
-                                   (input_machine && !supports_runtime_linking(*input_machine));
+                                   (!windows && input_machine && !supports_runtime_linking(*input_machine));
         std::string path = request.input.name;
         if (request.named) {
-            const auto found = find_script_input(*request.named, archives_only);
+            const auto found = find_script_input(*request.named, archives_only, windows);
             if (!found) {
                 diagnostics_.error(request.named->location,
                                    "cannot find " + std::string(request.named->kind == script::ScriptInput::Kind::Library ? "-l" : "") +
@@ -711,7 +735,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             }
             path = *found;
         } else if (request.input.kind == Input::Kind::Library) {
-            const auto found = find_library(request.input.name, archives_only);
+            const auto found = find_library(request.input.name, archives_only, windows);
             if (!found) {
                 diagnostics_.command_error("cannot find -l" + request.input.name);
                 ok = false;
@@ -728,7 +752,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         }
         depend(path);
         if ((request.input.kind == Input::Kind::File || request.input.kind == Input::Kind::Library) &&
-            !is_elf(*bytes) && !is_archive(*bytes) && !is_coff(*bytes)) {
+            !is_elf(*bytes) && !is_archive(*bytes) && !is_coff(*bytes) && !is_dll(*bytes)) {
             const auto suffix = std::filesystem::path(path).extension();
             if (suffix == ".def" || suffix == ".DEF") {
                 if (!parse_def(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()), path))
@@ -763,7 +787,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         }
         if (!input_machine && request.input.kind != Input::Kind::Binary && bytes->size() >= 20) {
             if (is_elf(*bytes)) input_machine = elf_object_info(*bytes).machine;
-            else if (is_coff(*bytes)) input_machine = coff_amd64;
+            else if (is_coff(*bytes) || is_dll(*bytes)) input_machine = coff_amd64;
         }
         Loaded file{request.input, std::move(path), std::move(*bytes)};
         if (startup) loaded.insert(loaded.begin(), std::move(file));
@@ -788,7 +812,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         if (item.input.kind == Input::Kind::Binary) continue;
         const auto identify = [&](std::span<const std::uint8_t> bytes) {
             if (is_elf(bytes) && bytes.size() >= 20) first = elf_object_info(bytes);
-            else if (is_coff(bytes)) first = assembler::ObjectInfo{true, false, coff_amd64, true};
+            else if (is_coff(bytes) || is_dll(bytes)) first = assembler::ObjectInfo{true, false, coff_amd64, true};
         };
         if (is_archive(item.bytes)) {
             auto archive = read_archive(item.bytes, item.path, diagnostics_);

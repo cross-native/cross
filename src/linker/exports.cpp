@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "linker/link.hpp"
+#include "linker/reader.hpp"
 #include "assembler/coff_writer.hpp"
 #include "assembler/elf_writer.hpp"
 
@@ -299,6 +300,80 @@ Bytes short_import(const std::string& dll, const std::string& name, bool data, b
     return std::move(out.data());
 }
 } // namespace
+
+
+// Treat the DLL's named exports as lazy short imports. Only archive
+// extraction builds an IAT entry or a thunk.
+std::optional<Archive> read_dll(std::span<const std::uint8_t> bytes, const std::string& path,
+                                Diagnostics& diagnostics) {
+    const Reader in(bytes, false);
+    const auto bad = [&]() -> std::optional<Archive> {
+        diagnostics.command_error(path + ": invalid AMD64 DLL or export directory");
+        return {};
+    };
+    if (!in.contains(0, 64)) return bad();
+    const auto pe = in.u32(60);
+    if (!in.contains(pe, 24) || in.u32(pe) != 0x4550 || in.u16(pe + 4) != coff_amd64 ||
+        !(in.u16(pe + 22) & 0x2000)) return bad();
+    const auto opt = pe + 24;
+    const auto length = in.u16(pe + 20);
+    const auto count = in.u16(pe + 6);
+    if (length < 120 || !in.contains(opt, length + 40 * count) || in.u16(opt) != 0x20b ||
+        !in.u32(opt + 108)) return bad();
+    const auto directory = in.u32(opt + 112);
+    const auto size = in.u32(opt + 116);
+    const auto section = [&](std::uint64_t rva) -> std::uint64_t {
+        for (auto at = opt + length; at < opt + length + 40 * count; at += 40)
+            if (rva - in.u32(at + 12) < std::max(in.u32(at + 8), in.u32(at + 16))) return at;
+        return 0;
+    };
+    const auto offset = [&](std::uint64_t rva, std::uint64_t n) -> std::uint64_t {
+        const auto at = section(rva);
+        if (!at) return 0;
+        const auto delta = rva - in.u32(at + 12);
+        const auto raw = in.u32(at + 20);
+        if (!raw || delta + n > in.u32(at + 16) || !in.contains(raw + delta, n)) return 0;
+        return raw + delta;
+    };
+    const auto string = [&](std::uint64_t rva) -> std::string {
+        const auto at = offset(rva, 1);
+        if (!at) return {};
+        const auto head = section(rva);
+        const auto end = std::min<std::uint64_t>(bytes.size(), in.u32(head + 20) + in.u32(head + 16));
+        auto pos = at;
+        while (pos < end && bytes[pos]) ++pos;
+        if (pos == end) return {};
+        return {reinterpret_cast<const char*>(bytes.data() + at), pos - at};
+    };
+    Archive archive;
+    archive.path = path;
+    if (!directory && !size) return archive;
+    const auto dir = offset(directory, 40);
+    if (!dir || size < 40) return bad();
+    const auto dll = string(in.u32(dir + 12));
+    const auto entries = in.u32(dir + 20);
+    const auto names = in.u32(dir + 24);
+    const auto functions = offset(in.u32(dir + 28), entries * 4);
+    const auto pointers = offset(in.u32(dir + 32), names * 4);
+    const auto ordinals = offset(in.u32(dir + 36), names * 2);
+    if (dll.empty() || names > 65536 || (names && (!functions || !pointers || !ordinals))) return bad();
+    for (unsigned i = 0; i < names; ++i) {
+        const auto name = string(in.u32(pointers + i * 4));
+        const auto index = in.u16(ordinals + i * 2);
+        if (index >= entries || name.empty()) return bad();
+        const auto rva = in.u32(functions + index * 4);
+        const auto home = section(rva);
+        if (!home) return bad();
+        const bool data = rva - directory >= size &&
+            !(in.u32(home + 36) & (coff::scn_mem_execute | coff::scn_cnt_code));
+        auto member = short_import(dll, name, data, false, i);
+        archive.symbols.emplace_back("__imp_" + name, archive.members.size());
+        if (!data) archive.symbols.emplace_back(name, archive.members.size());
+        archive.members.push_back({dll, archive.bytes.size(), member.size()});
+        archive.bytes.insert(archive.bytes.end(), member.begin(), member.end());
+    }
+    return archive;
+}
 
 bool Link::write_coff_exports() {
     const auto fail = [&](const std::filesystem::path& path) {
