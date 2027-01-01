@@ -218,6 +218,9 @@ private:
                     const std::string& member, const std::string& group);
     void select_coff_groups(InputFile& file);
     void finish_coff_symbols();
+    bool parse_def(std::string_view text, const std::string& path);
+    bool collect_coff_exports();
+    bool write_coff_exports();
     void add_symbols(InputFile& file, std::size_t first = 1);
     void resolve_definition(Symbol& target, InputFile& file, const FileSymbol& entry, InputSection* section);
     Symbol& symbol(const std::string& name);
@@ -472,6 +475,19 @@ private:
     std::unordered_map<std::string, Symbol*> symbol_index_;
     std::unordered_set<std::string> comdat_signatures_;
     std::optional<std::uint16_t> input_machine_;
+    struct Export {
+        std::string name;
+        std::string target;
+        std::string location;
+        const Symbol* symbol{};
+        unsigned ordinal{};
+        bool noname{};
+        bool data{};
+        bool private_import{};
+    };
+    std::vector<Export> exports_;
+    std::string module_name_;
+    bool dll_{};
     std::unordered_map<std::string, InputSection*> coff_groups_;
     std::map<std::pair<std::string, std::string>, InputFile*> import_files_;
     // Script references take part in symbol resolution independently of GC.

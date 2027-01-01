@@ -33,7 +33,7 @@ bool decimal(std::string_view text, unsigned& number) {
     return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
-bool align_commons(std::string_view text, InputFile& file) {
+bool directives(std::string_view text, InputFile& file) {
     while (!text.empty()) {
         const auto start = text.find_first_not_of(" \t\r\n");
         if (start == text.npos) break;
@@ -47,12 +47,21 @@ bool align_commons(std::string_view text, InputFile& file) {
             else if (!quoted && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) break;
             else word += c;
         }
-        if (!word.starts_with("-aligncomm:") && !word.starts_with("/aligncomm:")) continue;
+        if (word.empty() || (word.front() != '-' && word.front() != '/')) continue;
+        word.erase(0, 1);
+        for (auto& c : word) {
+            if (c == ':') break;
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        }
+        if (!word.starts_with("aligncomm:")) {
+            file.directives.push_back(std::move(word));
+            continue;
+        }
         auto comma = word.rfind(',');
         unsigned power{};
-        if (quoted || comma == word.npos || comma <= 11 ||
+        if (quoted || comma == word.npos || comma <= 10 ||
             !decimal(std::string_view(word).substr(comma + 1), power) || power > 31) return false;
-        file.common_alignments.emplace_back(word.substr(11, comma - 11), 1U << power);
+        file.common_alignments.emplace_back(word.substr(10, comma - 10), 1U << power);
     }
     return true;
 }
@@ -168,7 +177,7 @@ std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes, std::s
         const bool bss = flags & coff::scn_cnt_uninitialized_data;
         if (!bss && size && (!raw || !in.contains(raw, size))) return fail("invalid COFF section contents");
         if (name == ".drectve") {
-            if (bss || (size && !align_commons(field(bytes.subspan(raw, size)), *file)))
+            if (bss || (size && !directives(field(bytes.subspan(raw, size)), *file)))
                 return fail("invalid -aligncomm: directive");
             continue;
         }

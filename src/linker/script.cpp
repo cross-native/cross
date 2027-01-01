@@ -1601,6 +1601,7 @@ private:
     }
 
     std::optional<SymbolTable::Kind> table_declaration() {
+        if (declaration("exports")) return SymbolTable::Kind::Exports;
         if (declaration("symbols")) return SymbolTable::Kind::Symbols;
         if (declaration("sections")) return SymbolTable::Kind::Sections;
         if (declaration("relocations")) return SymbolTable::Kind::Relocations;
@@ -1627,7 +1628,8 @@ private:
                 } else if (kind == SymbolTable::Kind::Sections && keyword("inputs")) {
                     table.inputs = true;
                 } else if (kind != SymbolTable::Kind::Symbols) {
-                    const bool order = kind == SymbolTable::Kind::Relocations && keyword("sort");
+                    const bool order = (kind == SymbolTable::Kind::Relocations ||
+                                        kind == SymbolTable::Kind::Exports) && keyword("sort");
                     if (!order && !keyword("where")) { error(pos_, "unknown table attribute"); return false; }
                     if (!expect("(")) return false;
                     output_expression_ = true;

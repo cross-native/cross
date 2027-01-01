@@ -120,6 +120,7 @@ cross_component(cross_assembler)
 add_library(cross_linker
     src/linker/aarch64_tls.cpp
     src/linker/coff.cpp
+    src/linker/exports.cpp
     src/linker/properties.cpp
     src/linker/dynamic.cpp
     src/linker/shared.cpp
@@ -17512,7 +17513,7 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_BINARY_DIR}/aarch64-dynamic")
     set_tests_properties(cross_aarch64_linker_dynamic PROPERTIES SKIP_RETURN_CODE 77
         LABELS "check.compile;arch.aarch64;feature.linker;feature.pic;feature.tls;feature.interop")
-    foreach(family format imports runtime tls debug)
+    foreach(family format imports runtime tls debug exports dll)
         add_test(NAME cross_x86_64_linker_pe_${family}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/pe.py"
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CROSS_LLVM_MC}"
@@ -17520,7 +17521,7 @@ if(BUILD_TESTING)
         set_tests_properties(cross_x86_64_linker_pe_${family} PROPERTIES SKIP_RETURN_CODE 77
             LABELS "check.compile;arch.x86_64;feature.linker;feature.object;feature.images;feature.interop")
     endforeach()
-    set_property(TEST cross_x86_64_linker_pe_runtime cross_x86_64_linker_pe_tls
+    set_property(TEST cross_x86_64_linker_pe_runtime cross_x86_64_linker_pe_tls cross_x86_64_linker_pe_dll
         APPEND PROPERTY LABELS "check.runtime")
     set_property(TEST cross_x86_64_linker_pe_tls APPEND PROPERTY LABELS "feature.tls")
     foreach(family cross objects short long mingw)

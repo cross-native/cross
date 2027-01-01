@@ -781,6 +781,7 @@ std::optional<Link::Value> Link::format_field(const script::Image& image, const 
     if (const auto it = parameters->second.find(expr.name); it != parameters->second.end()) return it->second;
     if (!expr.name.starts_with("image.")) return {};
     if (expr.name == "image.big_endian") return Value{object_.big_endian};
+    if (expr.name == "image.shared") return Value{dll_ || options_.shared};
     if (expr.name == "image.strip_all") return Value{options_.strip_all};
     if (expr.name == "image.flags") return Value{target_->output_flags()};
     if (expr.name == "image.bits") return Value{object_.elf64 ? 64U : 32U};

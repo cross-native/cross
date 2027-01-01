@@ -1437,7 +1437,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
-| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64) or PowerPC ELF shared library from PIC objects. |
+| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64) or PowerPC ELF shared library from PIC objects or a Windows DLL from AMD64 COFF. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `prx`, `nro`, `dol` or `rpx`. |
@@ -1538,13 +1538,13 @@ See [Stable code order](#stable-code-order) for reusing a layout.
 
 ### AMD64 COFF input
 
-A static final link accepts ordinary AMD64 COFF
+The linker accepts ordinary AMD64 COFF
 objects and short import objects, directly or in `ar` archives with GNU
 or Microsoft linker members. Use one object format per link. COFF input
 also works with ELF and binary output and with image scripts. Use
 `-m elf_x86_64` to select the default ELF layout explicitly.
 `ld` does not read bigobj files, DLLs, delay imports or COFF for other
-machines. The `-r`, `-pie` and `-shared` options require ELF input.
+machines. The `-r` and `-pie` options require ELF input.
 
 Section names retain their `$` suffixes. For example, `*(.text)` followed
 by `*(SORT(.text$*))` puts the plain text section first and sorts the
@@ -1558,7 +1558,8 @@ finds no definition. Only `SEARCH_LIBRARY` makes that weak reference
 pull a definition from an archive. A common symbol's alignment is its
 size rounded up to a power of two and capped at four bytes. A `.drectve`
 option `-aligncomm:"NAME",N` raises the alignment to at least 2^N bytes.
-Other directives are ignored.
+The linker also reads `-include:`, `-export:` and `-exclude-symbols:`.
+A slash can replace the initial dash. Other directives are ignored.
 
 For a repeated COMDAT key, `ANY` selects the first, `NODUPLICATES`
 diagnoses duplicates, and `SAME_SIZE` checks that the sizes agree.
@@ -1690,9 +1691,58 @@ alignment gaps. Other parameters have the defaults above and the macro
 names in lowercase without `PE_`, for example `dynamic_base` and
 `stack_reserve`. The definition is in `model/formats.ld`.
 
-For PE, the linker writes only AMD64 executables. It does not produce DLLs,
-exports, delay imports or runtime pseudo-relocations. Auto-import is an
-error. There is no AArch64 PE support or COFF relocatable writer for `ld -r`.
+### Windows DLLs
+
+With AMD64 COFF input, `-shared` or `--shared` writes a DLL. The aliases
+`--dll` and `-dll` select Windows explicitly. The default layout uses
+`DllMainCRTStartup` and image base `0x180000000`. Use `-e 0` for no entry.
+Supply the MinGW-w64 startup and libraries as for an executable, replacing
+`crt2.o` by `dllcrt2.o`. For example
+
+```sh
+ld -shared -o math.dll --out-implib libmath.dll.a dllcrt2.o crtbegin.o \
+    math.o --start-group libmingw32.a libgcc.a libmoldname.a libmingwex.a \
+    libmsvcrt.a libkernel32.a --end-group crtend.o
+```
+
+An explicit `[[visibility("default")]]` on a global definition exports it.
+Use `[[visibility("hidden")]]` to exclude a definition from automatic
+exports. An export directive or an input file ending in `.def` can also
+name exports. For example
+
+```text
+LIBRARY math.dll
+EXPORTS
+    square
+    public_name=implementation @7
+    counter DATA
+    internal_number @12 NONAME
+    process_id=KERNEL32.GetCurrentProcessId
+```
+
+Each export occupies one line. A semicolon starts a comment. The optional
+`LIBRARY` or `NAME` gives the module name, which otherwise comes from the
+output filename. An alias may target another DLL's export. Ordinals range
+from 1 through 65535. `NONAME` requires an ordinal and omits the export
+from name lookup. `PRIVATE` omits an export from the import library.
+
+Without explicit exports a DLL exports global definitions automatically,
+excluding startup code, runtime libraries, import symbols and linker
+internals. `--export-all-symbols` adds automatic exports even with an
+explicit list. `--exclude-symbols NAME,...` excludes names from automatic
+export. `--exclude-all-symbols` disables automatic export.
+`--output-def FILE` writes the resulting exports and ordinals.
+`--out-implib FILE` writes a short COFF import library. A client links the
+library and calls functions by their exported names. To read a data
+export such as `counter`, declare its import address cell as a pointer
+
+```text
+i32 *__imp_counter;
+global i32 read_counter() { return *__imp_counter; }
+```
+
+There is no AArch64 PE support, delay loading, runtime pseudo-relocation
+or COFF relocatable writer for `ld -r`.
 
 ### ELF thread-local storage
 

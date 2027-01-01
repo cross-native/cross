@@ -729,6 +729,13 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         depend(path);
         if ((request.input.kind == Input::Kind::File || request.input.kind == Input::Kind::Library) &&
             !is_elf(*bytes) && !is_archive(*bytes) && !is_coff(*bytes)) {
+            const auto suffix = std::filesystem::path(path).extension();
+            if (suffix == ".def" || suffix == ".DEF") {
+                if (!parse_def(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()), path))
+                    return false;
+                input_machine = coff_amd64;
+                continue;
+            }
             // A file that is neither an object nor an archive is an
             // implicit linker script, which augments the main one.
             std::string text(bytes->begin(), bytes->end());
@@ -829,8 +836,12 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             return false;
         }
         object_.machine = em_x86_64; // Target registry and ELF writer.
+        dll_ = options_.shared;
+        options_.shared = false; // ELF runtime linkage is independent of DLL exports.
+        if (module_name_.empty()) module_name_ = options_.image_outputs.empty()
+            ? options_.output.filename().string() : options_.image_outputs.front().second.filename().string();
         if (!options_.script && !script_.images && !options_.binary_output && !options_.relocatable &&
-            !options_.pie && !options_.shared && !options_.windows_layout.empty()) {
+            !options_.pie && !options_.windows_layout.empty()) {
             const auto* source = options_.process_script
                 ? options_.process_script("<default script>", sources_, diagnostics_, std::move(options_.windows_layout))
                 : sources_.add("<default script>", std::move(options_.windows_layout));
@@ -838,7 +849,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
                 !script::resolve_formats(script_, options_.shipped_formats, sources_, diagnostics_)) return false;
             define_script_symbols();
             if (!options_.entry && !script_.entry) {
-                script_.entry = "mainCRTStartup";
+                script_.entry = dll_ ? "DllMainCRTStartup" : "mainCRTStartup";
                 require(*script_.entry);
             }
         }
@@ -1628,7 +1639,13 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         for (const auto& name : script_references_) require(name);
         if (previous == state()) break;
     }
-    if (input_machine_ == coff_amd64) finish_coff_symbols();
+    if (input_machine_ == coff_amd64) {
+        if (!collect_coff_exports()) return false;
+    } else if (options_.import_library || options_.output_def || options_.exclude_all ||
+               options_.export_all || !options_.exclude_symbols.empty() || !exports_.empty()) {
+        diagnostics_.command_error("Windows export options require COFF input");
+        return false;
+    }
     resolve_externs();
     if (!check_shared_undefined()) return false;
     const auto exports = options_.export_list ? collect_exports() : std::set<std::string>{};
@@ -1806,6 +1823,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             if (!write_raw_image(options_.output, std::nullopt)) return false;
         } else if (!write_executable(options_.output)) return false;
     }
+    if (!write_coff_exports()) return false;
     if (options_.map) write_map(*options_.map);
     return diagnostics_.errors() == 0 && write_export_list(exports) &&
            (!finish_section_order || finish_section_order());

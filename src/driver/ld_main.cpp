@@ -99,7 +99,13 @@ void print_help() {
   -pie, --pie             write a position-independent executable
   -no-pie, --no-pie       write an executable for its link addresses (the
                           default)
-  -shared                write an x86-64 or AArch64 ELF shared library
+  -shared                write an ELF shared library or Windows DLL
+  --dll, -dll             write a Windows DLL
+  --out-implib FILE       write a short import library
+  --output-def FILE       write a module definition file
+  --export-all-symbols    export eligible global definitions
+  --exclude-all-symbols   disable automatic exports
+  --exclude-symbols LIST  omit comma-separated names from automatic exports
   --dynamic-linker=PATH   select the dynamic executable's interpreter
   --no-dynamic-linker     omit the interpreter
   -E, --export-dynamic    export executable definitions for dynamic lookup
@@ -297,6 +303,19 @@ public:
                 options.no_pie = true;
             } else if (argument == "-shared" || argument == "--shared") {
                 options.shared = true;
+            } else if (argument == "--dll" || argument == "-dll") {
+                options.shared = true;
+                options.machine = linker::coff_amd64;
+            } else if ((value = take(argument, "--out-implib", {}))) {
+                options.import_library = *value;
+            } else if ((value = take(argument, "--output-def", {}))) {
+                options.output_def = *value;
+            } else if ((value = take(argument, "--exclude-symbols", {}))) {
+                options.exclude_symbols.push_back(*value);
+            } else if (argument == "--export-all-symbols") {
+                options.export_all = true;
+            } else if (argument == "--exclude-all-symbols") {
+                options.exclude_all = true;
             } else if (argument == "-Bstatic" || argument == "-static" || argument == "-dn" ||
                        argument == "-non_shared") {
                 static_libraries_ = true;
@@ -569,6 +588,7 @@ public:
             for (auto& directory : options.library_paths)
                 directory = linker::search_directory(options.sysroot, directory.string());
         }
+        if (options.shared) macros_.push_back({"PE_DLL=1", false});
         options.process_script = [macros = macros_, includes = include_paths_](
                                      const std::filesystem::path& path, SourceManager& sources,
                                      Diagnostics& diagnostics, std::optional<std::string> embedded) -> const SourceFile* {

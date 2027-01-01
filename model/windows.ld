@@ -4,7 +4,11 @@
  * Default AMD64 Windows executable layout.
  */
 #ifndef PE_IMAGE_BASE
+#ifdef PE_DLL
+#define PE_IMAGE_BASE 0x180000000
+#else
 #define PE_IMAGE_BASE 0x140000000
+#endif
 #endif
 #ifndef PE_SUBSYSTEM
 #define PE_SUBSYSTEM 3

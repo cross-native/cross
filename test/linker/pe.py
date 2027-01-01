@@ -418,7 +418,169 @@ int mainCRTStartup(void) {
             assert (label in report) == symbols, label
 
 
-if family == 'debug':
+def exports():
+    gcc = find('x86_64-w64-mingw32-gcc')
+    reference = find('x86_64-w64-mingw32-ld')
+    read = llvm_tool('llvm-readobj')
+    assemble('start', '''
+.text
+.globl DllMainCRTStartup, alpha, beta, delta
+DllMainCRTStartup: movl $1, %eax
+ret
+alpha: ret
+beta: ret
+delta: ret
+.data
+.globl state
+state: .long 12
+''')
+
+    def public(name):
+        text = run(read, '--coff-exports', name)
+        return [(int(n), s) for n, s in re.findall(r'Ordinal: (\d+)\n  Name: (.*)', text)]
+
+    (root / 'api.def').write_text('''LIBRARY sample.dll
+EXPORTS
+    other=beta @9 NONAME
+    renamed=alpha @3
+    state DATA
+    redirect=KERNEL32.GetCurrentProcessId
+    delta PRIVATE
+''')
+    for i, opts in enumerate([[], ['api.def'], ['--exclude-symbols=alpha,beta'],
+                               ['--exclude-all-symbols'], ['--export-all-symbols', 'api.def']]):
+        for tool, name in [(ld, 'mine.dll'), (reference, 'ref.dll')]:
+            run(tool, '-shared', '--gc-sections', 'start.o', *opts, '-o', name)
+        assert public('mine.dll') == public('ref.dll'), (i, public('mine.dll'), public('ref.dll'))
+        flags, opt, parts = image('mine.dll')
+        assert flags & 0x2000 and struct.unpack_from('<I', opt, 16)[0] == parts['.text'][0]
+        ref = (root / 'ref.dll').read_bytes()
+        at = struct.unpack_from('<I', ref, 60)[0] + 48
+        assert opt[24:32] == ref[at:at + 8]
+    for flag in ['-dll', '--dll', '--shared']:
+        run(ld, flag, 'api.def', 'start.o', '--out-implib', 'sample.lib', '--output-def=out.def',
+            '-o', 'sample.dll')
+        run(ld, flag, 'start.o', 'out.def', '-o', 'copy.dll')
+        assert (root / 'sample.dll').read_bytes() == (root / 'copy.dll').read_bytes()
+        lib = (root / 'sample.lib').read_bytes()
+        assert b'__imp_state\0' in lib and b'__imp_delta\0' not in lib
+    for line in ['bad =', 'missing', 'alpha @0', 'alpha @65536', 'alpha @xyz', 'alpha NONAME',
+                 'alpha bogus', 'beta @3', 'beta', '"bad']:
+        (root / 'bad.def').write_text('EXPORTS\n beta @3\n ' + line + '\n')
+        run(ld, '-shared', 'start.o', 'bad.def', '-o', 'bad.dll', fail='bad.def:3')
+    (root / 'api.c').write_text('''__declspec(dllexport) int visible = 8;
+__declspec(dllexport) int get(void) { return visible; }
+int other(void) { return 2; }
+''')
+    run(gcc, '-c', 'api.c', '-o', 'gcc.o')
+    for tool, name in [(ld, 'mine.dll'), (reference, 'ref.dll')]:
+        run(tool, '-shared', 'start.o', 'gcc.o', '-o', name)
+    assert public('mine.dll') == public('ref.dll') == [(1, 'get'), (2, 'visible')]
+
+
+def runtime_files(gcc, dll=False):
+    names = ['dllcrt2.o' if dll else 'crt2.o', 'crtbegin.o', 'libmingw32.a', 'libgcc.a',
+             'libmoldname.a', 'libmingwex.a', 'libmsvcrt.a', 'libkernel32.a', 'crtend.o']
+    files = [run(gcc, '-print-file-name=' + name).strip() for name in names]
+    if not all(Path(f).is_file() for f in files):
+        sys.exit(77)
+    return files
+
+
+def link_windows(gcc, tool, output, *args, dll=False):
+    files = runtime_files(gcc, dll)
+    run(tool, *(['-shared'] if dll else []), '-o', output, *files[:2], *args,
+        '--start-group', *files[2:-1], '--end-group', files[-1])
+
+
+def wine_programs(names):
+    wine = find('wine')
+    with tempfile.TemporaryDirectory(dir=root) as prefix:
+        env = dict(os.environ, WINEDEBUG='-all')
+        env.setdefault('WINEPREFIX', prefix)
+        # Share one Wine session, including first-run setup, across the checks.
+        script = '@echo off\r\n' + ''.join(f'{name}\r\nif errorlevel 1 exit /b 1\r\n' for name in names)
+        (root / 'run.cmd').write_bytes(script.encode())
+        text = run(wine, 'cmd', '/c', 'run.cmd', env=env)
+        assert text.splitlines() == ['ok'] * len(names), text
+
+
+def dll():
+    gcc = find('x86_64-w64-mingw32-gcc')
+    reference = find('x86_64-w64-mingw32-ld')
+    (root / 'math.x').write_text('''
+[[visibility("default")]] global i32 number = 3;
+[[thread_local]] global i32 extra = 7;
+[[constructor]] static void setup() { number = 35; }
+[[visibility("default"), abi("ms_abi")]] global i32 answer() { return number + extra; }
+[[visibility("hidden")]] global i32 secret() { return 0; }
+''')
+    run(cc, '-target', target, '-O2', '-c', 'math.x', '-o', 'math.o')
+    (root / 'api.def').write_text('EXPORTS\n by_number=answer @42 NONAME\n')
+    link_windows(gcc, ld, 'math.dll', 'math.o', 'api.def', '--gc-sections', '--out-implib=libmath.dll.a',
+                 dll=True)
+    report = run(llvm_tool('llvm-readobj'), '--coff-exports', 'math.dll')
+    assert 'answer' in report and 'number' in report and 'secret' not in report and 'Ordinal: 42' in report
+    (root / 'main.c').write_text('''#include <stdio.h>
+__declspec(dllimport) extern int number;
+int answer(void);
+int main(void) {
+    if (number != 35 || answer() != 42) return 1;
+    ++number;
+    if (answer() != 43) return 2;
+    puts("ok"); return 0;
+}
+''')
+    (root / 'load.c').write_text('''#include <windows.h>
+#include <stdio.h>
+int main(void) {
+    HMODULE lib = LoadLibraryA("math.dll");
+    if (!lib) return 1;
+    int (*p)(void) = (void *)GetProcAddress(lib, "answer");
+    int (*q)(void) = (void *)GetProcAddress(lib, MAKEINTRESOURCEA(42));
+    if (!p || !q || p() != 42 || q() != 42) return 2;
+    puts("ok"); return 0;
+}
+''')
+    run(gcc, '-c', 'main.c', 'load.c')
+    link_windows(gcc, ld, 'client.exe', 'main.o', 'libmath.dll.a')
+    link_windows(gcc, reference, 'gnu.exe', 'main.o', 'libmath.dll.a')
+    link_windows(gcc, ld, 'load.exe', 'load.o')
+    link_windows(gcc, reference, 'reverse.dll', 'math.o', '--out-implib=reverse.a', dll=True)
+    link_windows(gcc, ld, 'reverse.exe', 'main.o', 'reverse.a')
+    # Bootstrap the cyclic import from the advertised interface alone.
+    (root / 'a.def').write_text('LIBRARY a.dll\nEXPORTS\n a\n leaf\n forwarded=b.b\n')
+    (root / 'b.def').write_text('LIBRARY b.dll\nEXPORTS\n b\n')
+    (root / 'a.c').write_text('''int b(void);
+int leaf(void) { return 20; }
+int a(void) { return b()+2; }
+''')
+    (root / 'b.c').write_text('''int leaf(void);
+int (*p)(void) = leaf;
+int b(void) { return p()*2; }
+''')
+    (root / 'cycle.c').write_text('''#include <stdio.h>
+int a(void), forwarded(void);
+int main(void) {
+    if (a() != 42 || forwarded() != 40) return 1;
+    puts("ok"); return 0;
+}
+''')
+    run(gcc, '-c', 'a.c', 'b.c', 'cycle.c')
+    run(find('x86_64-w64-mingw32-dlltool'), '-d', 'b.def', '-l', 'seed.a')
+    base = '--image-base=0x183000000'
+    link_windows(gcc, ld, 'a.dll', base, 'a.o', 'a.def', 'seed.a', '--out-implib=a.lib', dll=True)
+    link_windows(gcc, ld, 'b.dll', base, 'b.o', 'b.def', 'a.lib', dll=True)
+    link_windows(gcc, ld, 'cycle.exe', 'cycle.o', 'a.lib')
+    wine_programs(['client.exe', 'gnu.exe', 'load.exe', 'reverse.exe', 'cycle.exe'])
+
+
+
+if family == 'exports':
+    exports()
+elif family == 'dll':
+    dll()
+elif family == 'debug':
     debug()
 elif family == 'format':
     check_format()

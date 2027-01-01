@@ -14,7 +14,6 @@ namespace {
 
 constexpr std::int16_t section_absolute = -1;
 constexpr std::int16_t section_debug = -2;
-constexpr std::uint32_t weak_search_alias = 3;
 constexpr std::uint32_t scn_lnk_nreloc_ovfl = 0x01000000;
 
 // CRC-32 (reflected, polynomial 0xedb88320) from 0 without a final
@@ -33,20 +32,6 @@ std::uint32_t section_checksum(const std::vector<std::uint8_t>& bytes) {
     for (const auto byte : bytes) crc = table[(crc ^ byte) & 0xffU] ^ (crc >> 8U);
     return crc;
 }
-
-struct CoffSymbol {
-    std::string name;
-    std::uint32_t value{};
-    std::int16_t section{};
-    std::uint16_t type{};
-    std::uint8_t storage_class{};
-    // Auxiliary records: raw 18-byte entries.
-    std::vector<std::array<std::uint8_t, 18>> aux;
-    // A section definition's section, or a weak external's default symbol.
-    std::optional<std::size_t> section_definition;
-    std::optional<std::size_t> weak_default;
-    std::uint32_t index{};
-};
 
 } // namespace
 
@@ -219,6 +204,40 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         }
         table.push_back(std::move(entry));
     }
+    std::vector<CoffSection> parts(sections.size());
+    for (std::size_t index = 0; index < sections.size(); ++index) {
+        const auto& section = sections[index];
+        auto& part = parts[index];
+        part.name = section.name;
+        part.characteristics = section.characteristics;
+        part.alignment = section.alignment;
+        part.size = section.size;
+        part.number = number[index];
+        part.selection = section.selection;
+        if (section.selection == coff::comdat_select_associative && section.group) {
+            const auto* base = as.base_symbol(symbols[section.group->value]);
+            if (!base || !base->section) {
+                as.error({}, "cannot make section '" + section.name + "' associative with sectionless symbol '" +
+                                 symbols[section.group->value].name + "'");
+                return {};
+            }
+            part.associated = number[base->section->value];
+        }
+        if (!section.zero_fill) part.data = as.section_contents(SectionId{static_cast<std::uint32_t>(index)});
+        part.relocations = relocations[index];
+        for (auto& rel : part.relocations) {
+            const auto& target = symbols[rel.symbol.value];
+            const auto found = by_symbol.find(rel.symbol.value);
+            rel.symbol.value = static_cast<std::uint32_t>(target.type == elf::stt_section
+                ? section_entry[target.section->value] : found != by_symbol.end() ? found->second : 0);
+        }
+    }
+    return encode_coff(as.object().machine, 0, parts, std::move(table), as.diagnostics());
+}
+
+std::vector<std::uint8_t> encode_coff(std::uint16_t machine, std::uint32_t timestamp,
+                                      const std::vector<CoffSection>& sections,
+                                      std::vector<CoffSymbol> table, Diagnostics& diagnostics) {
     std::uint32_t symbol_count = 0;
     for (auto& entry : table) {
         entry.index = symbol_count;
@@ -238,7 +257,6 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
     // File layout: header, section headers, then each section's data and
     // relocations in creation order, then the symbol and string tables.
     struct Layout {
-        std::vector<std::uint8_t> data;
         std::uint32_t raw_pointer{};
         std::uint32_t relocation_pointer{};
         std::uint32_t checksum{};
@@ -248,24 +266,23 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
     for (std::size_t index = 0; index < sections.size(); ++index) {
         const auto& section = sections[index];
         auto& place = layout[index];
-        if (!section.zero_fill) {
-            place.data = as.section_contents(SectionId{static_cast<std::uint32_t>(index)});
+        if (!(section.characteristics & coff::scn_cnt_uninitialized_data)) {
             place.raw_pointer = offset;
-            offset += static_cast<std::uint32_t>(place.data.size());
+            offset += static_cast<std::uint32_t>(section.data.size());
         }
-        place.checksum = section_checksum(place.data);
-        if (!relocations[index].empty()) {
+        place.checksum = section_checksum(section.data);
+        if (!sections[index].relocations.empty()) {
             place.relocation_pointer = offset;
-            if (relocations[index].size() >= 0xffff) offset += 10;
-            offset += 10 * static_cast<std::uint32_t>(relocations[index].size());
+            if (sections[index].relocations.size() >= 0xffff) offset += 10;
+            offset += 10 * static_cast<std::uint32_t>(sections[index].relocations.size());
         }
     }
     const std::uint32_t symbol_table = offset;
 
     ByteWriter out(false);
-    out.u16(as.object().machine);
+    out.u16(machine);
     out.u16(sections.size());
-    out.u32(0);
+    out.u32(timestamp);
     out.u32(symbol_table);
     out.u32(symbol_count);
     out.u16(0);
@@ -283,21 +300,21 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
     };
     std::vector<std::size_t> header_order(sections.size());
     for (std::size_t index = 0; index < sections.size(); ++index) {
-        header_order[static_cast<std::size_t>(number[index] - 1)] = index;
+        header_order[static_cast<std::size_t>(sections[index].number - 1)] = index;
     }
     for (const auto index : header_order) {
         const auto& section = sections[index];
         const auto& place = layout[index];
         if (section.alignment > 8192) {
-            as.error({}, "section '" + section.name + "' is aligned beyond 8192 bytes, which COFF cannot express");
+            diagnostics.command_error("section '" + section.name + "' is aligned beyond 8192 bytes, which COFF cannot express");
             return {};
         }
         std::uint32_t characteristics = section.characteristics;
         characteristics |= static_cast<std::uint32_t>(std::countr_zero(section.alignment) + 1) << 20U;
-        const auto count = relocations[index].size();
+        const auto count = sections[index].relocations.size();
         if (count >= 0xffff) characteristics |= scn_lnk_nreloc_ovfl;
         if (strings.offset(section.name) > 9999999) {
-            as.error({}, "the COFF string table is too large for section names");
+            diagnostics.command_error("the COFF string table is too large for section names");
             return {};
         }
         write_name(section.name);
@@ -312,8 +329,8 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         out.u32(characteristics);
     }
     for (std::size_t index = 0; index < sections.size(); ++index) {
-        out.bytes(layout[index].data);
-        const auto& entries = relocations[index];
+        out.bytes(sections[index].data);
+        const auto& entries = sections[index].relocations;
         if (entries.empty()) continue;
         if (entries.size() >= 0xffff) {
             out.u32(entries.size() + 1);
@@ -321,15 +338,8 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
             out.u16(0);
         }
         for (const auto& relocation : entries) {
-            std::uint32_t symbol_index = 0;
-            const auto& target = symbols[relocation.symbol.value];
-            if (target.type == elf::stt_section) {
-                symbol_index = table[section_entry[target.section->value]].index;
-            } else if (const auto found = by_symbol.find(relocation.symbol.value); found != by_symbol.end()) {
-                symbol_index = table[found->second].index;
-            }
             out.u32(relocation.offset);
-            out.u32(symbol_index);
+            out.u32(table[relocation.symbol.value].index);
             out.u16(relocation.type);
         }
     }
@@ -349,23 +359,12 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         if (entry.section_definition) {
             const auto index = *entry.section_definition;
             const auto& section = sections[index];
-            const auto count = relocations[index].size();
-            std::uint16_t associated = static_cast<std::uint16_t>(number[index]);
-            if (section.selection == coff::comdat_select_associative && section.group) {
-                const auto* base = as.base_symbol(symbols[section.group->value]);
-                if (!base || !base->section) {
-                    as.error({}, "cannot make section '" + section.name +
-                                     "' associative with sectionless symbol '" +
-                                     symbols[section.group->value].name + "'");
-                    return {};
-                }
-                associated = static_cast<std::uint16_t>(number[base->section->value]);
-            }
+            const auto count = sections[index].relocations.size();
             out.u32(section.size);
             out.u16(count >= 0xffff ? 0xffff : count);
             out.u16(0);
             out.u32(layout[index].checksum);
-            out.u16(associated);
+            out.u16(section.associated ? section.associated : section.number);
             out.u8(section.selection);
             out.u8(0);
             out.u16(0);
@@ -373,7 +372,7 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         }
         if (entry.weak_default) {
             out.u32(table[*entry.weak_default].index);
-            out.u32(weak_search_alias);
+            out.u32(entry.search);
             for (int byte = 0; byte < 10; ++byte) out.u8(0);
             continue;
         }

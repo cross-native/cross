@@ -187,7 +187,7 @@ struct LinkScope {
 };
 
 struct SymbolTable {
-    enum class Kind : std::uint8_t { Symbols, Sections, Fixups, Relocations };
+    enum class Kind : std::uint8_t { Symbols, Sections, Fixups, Relocations, Exports };
     Kind kind{};
     bool from_image{};
     enum class Order : std::uint8_t { Input, Name, Address };

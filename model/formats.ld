@@ -10,6 +10,8 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
           heap_reserve = 0x100000, heap_commit = 0x1000,
           major_os_version = 4, minor_os_version = 0,
           major_subsystem_version = 5, minor_subsystem_version = 2, timestamp = 0) {
+    exports slots [[from(image), sort(ordinal)]];
+    exports named [[from(image), where(!noname)]];
     fixups rebase [[from(image), where(dynamic_base)]];
     sections all [[from(image), where(size != 0)]];
     symbols syms [[from(image), files, where(!image.strip_all && (type == 4 || section_index))]];
@@ -17,6 +19,31 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
     sections init [[from(image), where(loaded && !executable)]];
     sections uninit [[from(image), where(!loaded)]];
     sections pdata [[from(image), where(size && matches(".pdata"))]];
+
+    [[name(".edata"), align(section_align), readonly]] edata {
+        when(slots.count) {
+            mark(directory);
+            records(slots) { mark(number, ordinal); }
+            u32le(0); u32le(timestamp); u32le(0);
+            u32le(module - base); u32le(number[0]);
+            u32le(number[slots.count - 1] - number[0] + 1); u32le(named.count);
+            u32le(functions - base); u32le(names - base); u32le(ordinals - base);
+            mark(functions);
+            records(slots) {
+                pad(functions + (ordinal - number[0]) * 4);
+                u32le((length(forwarder) ? redirect[index] : address) - base);
+            }
+            mark(names);
+            records(named) { u32le(spelling[index] - base); }
+            mark(ordinals);
+            records(named) { u16le(ordinal - number[0]); }
+            mark(module); text(image.module); u8(0);
+            records(named) { mark(spelling); text(name); u8(0); }
+            records(slots) {
+                when(length(forwarder)) { mark(redirect); text(forwarder); u8(0); }
+            }
+        }
+    };
 
     // Each page block ends on a four-byte boundary. A zero entry is ABSOLUTE.
     [[name(".reloc"), align(section_align)]] reloc {
@@ -48,14 +75,14 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
     mark(nt); text("PE\0\0");
     u16le(image.machine); u16le(all.count); u32le(timestamp);
     u32le(end != symtab ? symtab : 0); u32le((strings - symtab) / 18);
-    u16le(opt_end - opt); u16le(dynamic_base ? 0x22 : 0x23);
+    u16le(opt_end - opt); u16le((dynamic_base ? 0x22 : 0x23) | (image.shared ? 0x2000 : 0));
 
     mark(opt);
     u16le(0x20b); u8(1); u8(0);
     u32le(sum(code, align(size, file_align)));
     u32le(sum(init, align(size, file_align)));
     u32le(sum(uninit, align(size, file_align)));
-    mark(entry_rva, image.entry - base);
+    mark(entry_rva, image.entry ? image.entry - base : 0);
     assert(entry_rva < align(image.v, section_align) - base, "PE entry outside the image");
     u32le(entry_rva); u32le(code.count ? code.first - base : 0);
     u64le(base); u32le(section_align); u32le(file_align);
@@ -69,7 +96,7 @@ format pe(base = __ImageBase, section_align = 0x1000, file_align = 0x200,
     u64le(heap_reserve); u64le(heap_commit);
     u32le(0); u32le(16);
 
-    fill(8);                                             // export
+    u32le(image.edata.size ? image.edata.v - base : 0); u32le(image.edata.size);
     u32le(DEFINED(__pe_imports) ? __pe_imports - base : 0);
     u32le(DEFINED(__pe_imports) ? __pe_imports_end - __pe_imports : 0);
     fill(8);                                             // resource

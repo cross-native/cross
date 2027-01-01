@@ -419,6 +419,8 @@ is the machine number recorded by the inputs (ELF `e_machine` or COFF
 class in bits (32 or 64) and `image.big_endian` is one for big-endian
 inputs and zero otherwise. `image.flags` gives the target's combined
 ELF header flags. `image.strip_all` is one when the link uses `-s`.
+`image.shared` tests for shared output. `image.module` is the module
+name supplied by the link.
 The format's file statements work like
 an `output` block,
 including `.p` for the file offset and `sections(image)` for the loaded
@@ -454,7 +456,7 @@ must name a shipped definition. The built-in names `binary`, `elf` and
 Declare these tables at top level before
 use or inside a format. The statement `sections(app)` still writes
 bytes. A declaration such as `sections parts [[from("app")]];` names a
-table. All three kinds of table accept the following filters.
+table. All these tables accept the following filters.
 
 - `from("GLOB", ...)` matches image or link-scope names. In a format,
   `from(image)` selects just the applied image.
@@ -487,6 +489,13 @@ is the CRC-32 of its loaded bytes before encoding, available after layout.
 `contents(zlib_store);` writes those bytes in a zlib stream with stored
 DEFLATE blocks of up to 65535 bytes and an Adler-32 trailer. As with
 `contents();`, a `noload` section writes nothing.
+
+`exports NAME;` lists the public interface in bytewise name order.
+The string fields are `name` and `forwarder`, the latter empty for a
+local definition. `address` gives the definition's run address or zero
+for a forwarder. `ordinal` gives the assigned number. `noname` and `data`
+test for ordinal-only and data exports. Use `sort(ordinal)` to visit
+the exports in numeric order.
 
 `fixups NAME;` lists absolute address fields in increasing run-address
 order. A relocation contributes a row when it writes a 32- or 64-bit

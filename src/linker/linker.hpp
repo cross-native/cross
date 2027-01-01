@@ -123,6 +123,7 @@ struct InputFile {
     std::uint32_t flags{};
     std::uint32_t timestamp{};
     std::vector<std::pair<std::string, std::uint32_t>> common_alignments;
+    std::vector<std::string> directives;
     // Indexed like the file's section headers; null where no section is
     // linked (string tables, relocations, groups).
     std::vector<std::unique_ptr<InputSection>> sections;
@@ -567,6 +568,11 @@ struct Options {
     bool pie{};
     bool no_pie{};
     bool shared{};
+    bool export_all{};
+    bool exclude_all{};
+    std::vector<std::string> exclude_symbols;
+    std::optional<std::filesystem::path> output_def;
+    std::optional<std::filesystem::path> import_library;
     bool bind_now{};
     bool export_dynamic{};
     bool new_dtags{true};

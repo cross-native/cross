@@ -66,6 +66,7 @@ struct Link::OutputState {
         const InputSection* input{};
         std::uint64_t section_index{};
         std::uint64_t section_offset{};
+        const Export* exported{};
 
         std::span<const std::uint8_t> data() const {
             if (section->nobits() || !size) return {};
@@ -146,6 +147,11 @@ struct Link::OutputState {
             if (const auto* row = cursor.row(); row && !row->fixup) return row->name;
         }
         if (expression.kind == Expr::Kind::Symbol && link.active_format_) {
+            if (expression.name == "image.module") return link.module_name_;
+            if (expression.name == "forwarder") {
+                if (const auto* row = cursor.row(); row && row->exported)
+                    return row->exported->symbol ? std::string_view{} : std::string_view(row->exported->target);
+            }
             for (const auto& [name, value] : link.active_format_->arguments)
                 if (name == expression.name && value->kind == Expr::Kind::String) return value->name;
         }
@@ -320,6 +326,11 @@ struct Link::OutputState {
         if (const auto* row = cursor.row()) {
             if (name == "address") return Value{row->address};
             if (name == "index") return Value{cursor.ordinal()};
+            if (row->exported) {
+                if (name == "ordinal") return Value{row->exported->ordinal};
+                if (name == "noname") return Value{row->exported->noname};
+                if (name == "data") return Value{row->exported->data};
+            }
             if (row->fixup) {
                 if (name == "relocation") return Value{row->fixup->relocation};
                 if (name == "partner")
@@ -416,6 +427,18 @@ struct Link::OutputState {
         if (relocations && container) return fail(table.location, "relocations require final output");
         const bool fixups = relocations || table.kind == script::SymbolTable::Kind::Fixups;
         const auto collect = [&](const auto& self, Link& source, bool scope, bool later) -> bool {
+            if (table.kind == script::SymbolTable::Kind::Exports) {
+                for (const auto& item : source.exports_) {
+                    const auto* symbol = item.symbol;
+                    const auto* home = symbol && symbol->section ? symbol->section->output : nullptr;
+                    if (home && (!from(table, home->image) || !selected(table.sections, home->name))) continue;
+                    auto& row = rows.emplace_back();
+                    row.name = item.name;
+                    row.exported = &item;
+                    if (symbol) row.address = source.symbol_address(symbol->name).value_or(0);
+                }
+                return true;
+            }
             for (const auto& step : source.steps_) {
                 if (!scope && step.command) {
                     if (const auto* child = std::get_if<script::LinkScope>(step.command);
