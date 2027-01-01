@@ -18,7 +18,7 @@ if mode == 'execute' and not runner:
     sys.exit(77)
 
 
-def build(source, allow_frame=False, defines=(), data_limit=0):
+def build(source, allow_frame=False, defines=(), data_limit=0, listing=False):
     flags = ['-mprofile=n64-rsp', '-O2', '-Werror', '-fcheck-machine-writes', *defines]
     if not allow_frame:
         flags.append('-Wframe-larger-than=0')
@@ -29,7 +29,7 @@ def build(source, allow_frame=False, defines=(), data_limit=0):
         images.append((Path('imem').read_bytes(), Path('dmem').read_bytes()))
     assert images[0] == images[1], source
     assert 0 < len(images[0][0]) <= 4096 and len(images[0][1]) <= data_limit
-    if defines:
+    if defines or listing:
         run(cc, *flags, '-S', '-fasm-clocks', source, '-o', 'sound.s')
         return Path('sound.s').read_text()
 
@@ -339,9 +339,16 @@ for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
             check('blocks_' + kernel, data, case)
 
 
+def check_mixer_loop(source, budget):
+    asm = build(here / source, data_limit=128, listing=True)
+    # The self-loop listing includes the compulsory taken branch.
+    loop = re.search(r'wait 1 branch\n.*?# block \d+ total (\d+) clocks', asm, re.S)
+    assert loop and int(loop[1]) <= budget, (source, loop and loop[1])
+
+
 # The four bus sums round only after adding both products. Compare
 # the fractional state even when the whole part stops at the target.
-build(here / 'rsp_envelope.x', data_limit=128)
+check_mixer_loop('rsp_envelope.x', 31)
 if mode == 'execute':
     rng = random.Random(0x6406)
     pool = Path('dmem').read_bytes()
@@ -365,7 +372,7 @@ if mode == 'execute':
 
 # Exercise signed gains, including a zero-length command and in-place
 # reads from a destination that is itself scaled by 32767/32768.
-build(here / 'rsp_mix.x', data_limit=16)
+check_mixer_loop('rsp_mix.x', 11)
 if mode == 'execute':
     rng = random.Random(0x6407)
     pool = Path('dmem').read_bytes()
