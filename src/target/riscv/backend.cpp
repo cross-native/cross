@@ -34,11 +34,22 @@ public:
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
                       Diagnostics& diagnostics) const override {
         if (options.position_independent) diagnostics.command_error("RISC-V PIC code generation is unsupported");
+        const auto unsupported = [](const AbiEntry& abi, const Subtarget& processor) -> std::string_view {
+            if (abi.elf_abi_tag == "single" || abi.elf_abi_tag == "double")
+                return "RISC-V hardware floating-point ABIs are unsupported";
+            if (processor.has_feature("e") && abi.elf_abi_tag != "embedded")
+                return "the reduced RISC-V register set requires the ilp32e ABI";
+            return {};
+        };
+        if (const auto reason = unsupported(cpu.abi_info(), cpu); !reason.empty()) {
+            diagnostics.command_error(std::string(reason));
+            return false;
+        }
         for (const auto& f : module.functions) {
             const auto* abi = native::interfaces::abi_model(f.abi, cpu.target());
             if (!abi) continue;
-            if (abi->elf_abi_tag == "single" || abi->elf_abi_tag == "double")
-                diagnostics.error(f.location, "RISC-V hardware floating-point ABIs are unsupported");
+            if (const auto reason = unsupported(*abi, f.processor(cpu)); !reason.empty())
+                diagnostics.error(f.location, std::string(reason));
         }
         native::check_data_base_registers(module, cpu, options, diagnostics);
         validate_interfaces(module, cpu, diagnostics);

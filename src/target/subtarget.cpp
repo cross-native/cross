@@ -846,6 +846,15 @@ bool normalize_subtarget_options(const TargetInfo& target,
         }
     }
 
+    if (!inherited) {
+        for (const auto& variant : table->abi_variants) {
+            if (options.abi == variant.abi && target.address_bits(options.target) == variant.address_bits &&
+                states.at(std::string(variant.feature))) {
+                options.abi = variant.replacement;
+                break;
+            }
+        }
+    }
     options.cpu = arch;
     options.tune = tune;
     options.target_features.clear();

@@ -60,8 +60,13 @@ private:
         const auto x = reg_name(i.uses[0].id), y = reg_name(i.uses[1].id);
         const auto q = reg_name(i.defs[0].id), r = reg_name(i.defs[1].id);
         const auto n = reg_name(i.defs[2].id), bit = reg_name(i.defs[3].id);
+        arithmetic(i.opcode == Opcode::SoftMultiply, x, y, q, r, n, bit);
+    }
+    void arithmetic(bool multiply, const std::string& x, const std::string& y,
+                    const std::string& q, const std::string& r, const std::string& n,
+                    const std::string& bit) {
         const auto loop = label(), skip = label();
-        if (i.opcode == Opcode::SoftMultiply) {
+        if (multiply) {
             line("li " + q + ",0");
             line("mv " + r + "," + x);
             line("mv " + n + "," + y);
@@ -74,7 +79,7 @@ private:
             line("srli " + n + "," + n + ",1");
         } else {
             // After k steps the remainder has at most k bits.
-            line("mv " + q + "," + x);
+            if (q != x) line("mv " + q + "," + x);
             line("li " + r + ",0");
             line("li " + n + "," + std::to_string(facts_.word_bits));
             place(loop);
@@ -152,7 +157,24 @@ private:
                    binary == B::SignedRemainder || binary == B::ShiftRightArithmetic));
         if (cas) line("bne " + dest + "," + reg_name(i.uses.back().id) + "," + failed);
         if (cas || op == A::Exchange) line("mv " + next + "," + rhs);
-        else {
+        else if (i.defs.size() == 6) {
+            const bool sign = binary == B::SignedDivide || binary == B::SignedRemainder;
+            const auto bit = reg_name(i.defs[5].id);
+            const auto shift = std::to_string(facts_.word_bits - 1);
+            if (sign) {
+                line("srai " + bit + "," + dest + "," + shift);
+                line("xor " + next + "," + dest + "," + bit);
+                line("sub " + next + "," + next + "," + bit);
+            }
+            arithmetic(binary == B::Multiply, sign ? next : dest, rhs, next, status, reg_name(i.defs[4].id), bit);
+            const bool remainder = binary == B::SignedRemainder || binary == B::UnsignedRemainder;
+            if (sign) {
+                if (!remainder) line("xor " + bit + "," + dest + "," + reg_name(i.uses.back().id));
+                line("srai " + bit + "," + (remainder ? dest : bit) + "," + shift);
+                line("xor " + next + "," + (remainder ? status : next) + "," + bit);
+                line("sub " + next + "," + next + "," + bit);
+            } else if (remainder) line("mv " + next + "," + status);
+        } else {
             const std::string name = op == A::FetchAnd ? "and" : op == A::FetchOr ? "or" :
                 op == A::FetchXor ? "xor" : op != A::FetchUpdate ? "add" :
                 binary == B::Multiply ? "mul" : binary == B::SignedDivide ? "div" :

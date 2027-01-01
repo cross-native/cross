@@ -2550,8 +2550,9 @@ The C models `ilp32` and `lp64` pass up to eight words in x10 through
 x17, with the remainder on the stack. Results start at x10. A value
 of two words can occupy the last register and the first stack slot.
 Larger integer-convention values travel indirectly. The stack alignment
-is 16 bytes. For RV32E use `-march=rv32e -mabi=ilp32e`. It uses x10
-through x15 and four-byte alignment.
+is 16 bytes. On RV32E the default `x` selects `ilp32e` with x10
+through x15 and four-byte alignment. Select that convention explicitly
+with `-march=rv32e -mabi=ilp32e`.
 
 Without M the compiler expands division and remainder in integer code.
 Without M or Zmmul it also expands multiplication. These operations

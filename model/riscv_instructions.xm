@@ -38,6 +38,11 @@ instruction "jalr" {
     builtin = false;
 }
 
+instruction "nop" {
+    architecture = "riscv";
+    encoding = "000000000000 00000 000 00000 0010011";
+}
+
 instruction "ret" {
     architecture = "riscv";
     encoding = "000000000000 00001 000 00000 1100111";

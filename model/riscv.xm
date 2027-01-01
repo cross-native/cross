@@ -92,6 +92,15 @@ abi "ilp32" {
         unit_bits = 32;
         stack_alignment = "value";
     }
+    # Pointers to arguments are part of the ordinary register save area.
+    # The hidden result pointer has no corresponding return register.
+    rule "large-argument" {
+        applies_to = ["fixed_arguments", "variadic_arguments"];
+        match = ["any"];
+        members = "none";
+        action = "indirect";
+        bank = "integer";
+    }
     rule "large" {
         match = ["any"];
         members = "none";
@@ -311,6 +320,15 @@ abi "lp64" {
         bank = "integer";
         unit_bits = 64;
         stack_alignment = "value";
+    }
+    # Pointers to arguments are part of the ordinary register save area.
+    # The hidden result pointer has no corresponding return register.
+    rule "large-argument" {
+        applies_to = ["fixed_arguments", "variadic_arguments"];
+        match = ["any"];
+        members = "none";
+        action = "indirect";
+        bank = "integer";
     }
     rule "large" {
         match = ["any"];

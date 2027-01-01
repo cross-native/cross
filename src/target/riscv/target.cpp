@@ -42,7 +42,8 @@ const SubtargetTable extensions{
         RV_FEATURE(svinval), RV_FEATURE(smstateen), RV_FEATURE(smrnmi), RV_FEATURE(smctr), RV_FEATURE(ssctr), RV_FEATURE(zvl128b),
 #undef RV_FEATURE
     },
-    {{"load", 1, 64, true}, {"mul", 1, 64, true}, {"div-min", 1, 128, true}, {"div-max", 1, 128, true}}
+    {{"load", 1, 64, true}, {"mul", 1, 64, true}, {"div-min", 1, 128, true}, {"div-max", 1, 128, true}},
+    {}, {{"x", "e", 32, "ilp32e"}}
 };
 
 std::optional<unsigned> reg_number(std::string_view name) {
@@ -94,7 +95,7 @@ TargetInfo make_target() {
     TargetInfo t;
     t.architecture = "riscv";
     t.triple_prefixes = {{"riscv32-", 32}, {"riscv64-", 64}};
-    t.data_layout = {ByteOrder::Little, 8, 16, 16, BitFieldOrder::LeastSignificantFirst, CodeAddressRepresentation::Flat, {}};
+    t.data_layout = {ByteOrder::Little, 16, 16, 16, BitFieldOrder::LeastSignificantFirst, CodeAddressRepresentation::Flat, {}};
     t.options = {
         {"m.cmodel", {}, OptionValueKind::Enumeration, std::string("medlow"), {"medlow", "medany", "small", "medium"},
          0, 0, OptionCategory::Target, false, OptionImplementation::Implemented, "RISC-V address model"},

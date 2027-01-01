@@ -34,11 +34,11 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
                 else:
                     assert ".table." in text
                 assert ".cfi_startproc" in text and ".loc " in text
-for isa in ["i", "i_zmmul", "imac_zba_zbb_zbs"] + (["e"] if bits == "32" else []):
+for isa in ["i", "ia", "i_zmmul", "imac_zba_zbb_zbs"] + (["e", "ec"] if bits == "32" else []):
     target = ["-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}{isa}"]
     if isa == "e":
         target.append("-mabi=ilp32e")
-    number = "t0" if isa == "e" else "a7"
+    number = "t0" if isa.startswith("e") else "a7"
     Path("start.s").write_text(f".text\n.globl _start\n_start:\n call test_main\n li {number},93\n ecall\n")
     run(assembler, *target, "start.s", "-o", "start.o")
     sources = [root / "integer.x", root / "soft.x"]

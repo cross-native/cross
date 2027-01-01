@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+$::static_assert($::alignof(f128) == 16 && $::alignof(i128) == 16, "quad alignment");
+
 global volatile f32 x = 1.25f32;
 global volatile f64 y = 2.5f64;
 global volatile f128 z = 0x1.0000000000000000000000000001p0f128;

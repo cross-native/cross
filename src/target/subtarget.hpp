@@ -83,6 +83,14 @@ struct SubtargetTable {
     std::vector<ScheduleParameter> schedule_parameters{};
     // A change of instruction set in either direction requires a call.
     std::string_view instruction_state{};
+    // A reduced register set can change the compilation convention.
+    struct AbiVariant {
+        std::string_view abi;
+        std::string_view feature;
+        unsigned address_bits;
+        std::string_view replacement;
+    };
+    std::vector<AbiVariant> abi_variants{};
 };
 
 class Subtarget {

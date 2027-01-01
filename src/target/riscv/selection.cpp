@@ -96,11 +96,19 @@ private:
                     load_bytes(expected, Address::at(i.uses[1]), bits / 8, bits >= 32, false);
                     i.uses.push_back(expected);
                 } else if (v.atomic == A::FetchUpdate) {
-                    if (v.binary == B::Multiply && !has("zmmul")) return unsupported(v.location, "atomic multiply without Zmmul");
-                    if (v.binary >= B::SignedDivide && v.binary <= B::UnsignedRemainder && !has("m"))
-                        return unsupported(v.location, "atomic divide without M");
                     const bool sign = v.binary == B::SignedDivide || v.binary == B::SignedRemainder;
-                    i.uses[1] = extend(i.uses[1], bits, sign, word_bits_);
+                    auto rhs = extend(i.uses[1], bits, sign, word_bits_);
+                    if ((v.binary == B::Multiply && !has("zmmul")) ||
+                        (v.binary >= B::SignedDivide && v.binary <= B::UnsignedRemainder && !has("m"))) {
+                        i.defs.push_back(temp());
+                        i.defs.push_back(temp());
+                        if (sign) {
+                            i.uses.push_back(rhs);
+                            const auto mask = unary(Op::Srai, rhs, word_bits_ - 1);
+                            rhs = magnitude(rhs, mask);
+                        }
+                    }
+                    i.uses[1] = rhs;
                 }
             }
             if (v.atomic == A::FetchSub) i.uses[1] = calc(Op::Sub, zero(), i.uses[1]);
@@ -370,7 +378,7 @@ private:
             copy(to, extend(raw, bytes * 8, sign, word_bits_));
             return;
         }
-        auto i = target(access(true, bytes, sign || word_bits_ == 32));
+        auto i = target(access(true, bytes, sign || bytes == word_bits_ / 8));
         i.defs = {to};
         i.may_load = true;
         i.has_side_effects = vol;
