@@ -29,7 +29,7 @@ struct NakedBinding {
 
 // A naked tail jump does no transport. Each lowerer supplies the bindings
 // visible at the jump, including local register objects.
-bool check_naked_tail(const hir::Module& module, const TargetInfo& target, Diagnostics& diagnostics,
+bool check_naked_tail(const hir::Module& module, const Subtarget& processor, Diagnostics& diagnostics,
                       const hir::Function& caller, const EndpointRegisters& incoming,
                       const hir::Function& callee, const EndpointRegisters& outgoing, const Expr& call,
                       const std::function<std::optional<NakedBinding>(const NameKey&)>& lookup);

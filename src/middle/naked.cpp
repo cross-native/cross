@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/naked.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 
@@ -30,10 +31,11 @@ EndpointRegisters naked_endpoints(const hir::Function& function, EndpointRegiste
     return result;
 }
 
-bool check_naked_tail(const hir::Module& module, const TargetInfo& target, Diagnostics& diagnostics,
+bool check_naked_tail(const hir::Module& module, const Subtarget& processor, Diagnostics& diagnostics,
                       const hir::Function& caller, const EndpointRegisters& incoming,
                       const hir::Function& callee, const EndpointRegisters& placed, const Expr& call,
                       const std::function<std::optional<NakedBinding>(const NameKey&)>& lookup) {
+    const auto& target = processor.target();
     const auto refuse = [&](SourceLocation location, const std::string& reason) {
         diagnostics.error(location, "musttail in a naked function " + reason);
         return false;
@@ -131,6 +133,9 @@ bool check_naked_tail(const hir::Module& module, const TargetInfo& target, Diagn
         }
     } else if (const auto* abi = find_abi(target, callee.abi); abi && !hir::fully_custom(module, callee)) {
         for (const auto& name : abi->call_clobbers) {
+            // A shared ABI can name banks absent from the caller's CPU.
+            if (const auto* reg = find_register(target, name);
+                reg && !processor.supports_registry_feature(reg->feature)) continue;
             if (covered(name) ||
                 std::ranges::find(abi->call_preserved_views, name) != abi->call_preserved_views.end()) continue;
             warn(name);

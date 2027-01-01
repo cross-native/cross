@@ -1073,7 +1073,7 @@ private:
                 return;
             }
         }
-        if (!mir::check_naked_tail(hir_, target_, diagnostics_, *current_function_, incoming_.registers,
+        if (!mir::check_naked_tail(hir_, processor(), diagnostics_, *current_function_, incoming_.registers,
                                    *callee, outgoing.registers, *call, lookup)) return;
         const auto* own = find_abi(target_, current_function_->abi);
         const auto* theirs = find_abi(target_, callee->abi);

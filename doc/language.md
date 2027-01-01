@@ -1293,7 +1293,8 @@ stack as they stand. Supply the entry state yourself. Use `[[musttail]]`
 when you want the compiler to check the arguments and result. A jump
 cannot restore registers on the way back. If the callee's contract allows
 it to change a register the naked function promises to keep, the compiler
-warns under `-Wnaked-tail-clobbers`.
+warns under `-Wnaked-tail-clobbers`. For registers listed by the ABI,
+the warning considers only those available to the caller's target.
 
 A parameter or result without a location, or with `"auto"`, uses the
 function's registered ABI. An input that fits one register in a mode of

@@ -783,7 +783,7 @@ void ManagedLowerer::lower_naked_return(const Statement& statement) {
         return NakedBinding{current_.slots[binding->slot.value].physical_location,
                             naked_mode(hir_, binding->type)};
     };
-    if (!check_naked_tail(hir_, target_, diagnostics_, hir_.function(current_.source), naked_endpoints_,
+    if (!check_naked_tail(hir_, current_.processor(subtarget_), diagnostics_, hir_.function(current_.source), naked_endpoints_,
                           *callee, endpoint_registers(*callee), *call, lookup)) {
         failed_ = true;
         return;

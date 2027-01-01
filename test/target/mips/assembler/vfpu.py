@@ -157,3 +157,15 @@ global void raw(in quad *a) {
 }
 """, *flags, '-O2')
 assert 0xd0078082 in raw and not any(x >> 23 == 0xc0 for x in raw)
+
+# An ABI can list a register bank disabled for this translation.
+forward = """
+[[noinline]] static u32 product(in u32 a, in u32 b) { return a * b; }
+[[naked, clobber()]]
+global u32 forward(in u32 a, in u32 b) {
+    [[musttail]] return product(a,b);
+}
+"""
+for options, first in (((profile,), 'at'), (flags, 'vfpu0')):
+    warning = compile_unit(forward, *options, '-Werror=naked-tail-clobbers', reject=True)
+    assert f"may change '{first}'" in warning, warning
