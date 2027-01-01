@@ -115,6 +115,7 @@ const AbiRegisterBank* abi_bank(const AbiEntry& abi, std::string_view name) {
 // Whether calls under `abi` may change the register `name`; with
 // -mabicalls also its pic_call_clobbers.
 bool abi_clobbers(const AbiEntry& abi, std::string_view name, bool pic) {
+    if (abi.no_caller) return true;
     const auto contains = [&](const std::vector<std::string>& names) {
         return std::find(names.begin(), names.end(), name) != names.end();
     };

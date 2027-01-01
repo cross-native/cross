@@ -2255,3 +2255,26 @@ profile "x86_64-darwin" {
     constructors = "x86_64-darwin-init";
     destructors = "x86_64-darwin-fini";
 }
+
+abi "linux-start" {
+    architecture = "x86-64";
+    address_bits = 64;
+    no_caller = true;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    variadic_supported = true;
+    variadic_va_list_bytes = 8;
+    variadic_va_list_alignment = 8;
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "stack_address";
+        alignment = 8;
+    }
+    rule "word" {
+        match = ["integer", "pointer"];
+        min_bits = 64;
+        max_bits = 64;
+        applies_to = ["arguments"];
+        action = "stack";
+    }
+}

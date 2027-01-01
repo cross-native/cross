@@ -317,7 +317,7 @@ EvaluationTask<bool> expand_evaluation_impl_async(Program& program, Diagnostics&
         if (diagnostics.errors() != body_errors) note_instance(diagnostics, *function);
         if (stopped()) co_return false;
         if (diagnostics.errors() == errors_before_validation &&
-            (typed_warnings || (diagnostics.enabled(Warning::InvalidNoreturn) &&
+            (typed_warnings || no_caller(program, *function) || (diagnostics.enabled(Warning::InvalidNoreturn) &&
                                 function_entity_attribute(program, *function, "noreturn")))) {
             co_await TypedWarnings(program, diagnostics, *function, checkers).run_async();
             if (stopped()) co_return false;

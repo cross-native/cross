@@ -6,6 +6,7 @@
 #include "frontend/builtin_registry.hpp"
 #include "frontend/evaluation_task.hpp"
 #include "frontend/intrinsic_constraints.hpp"
+#include "frontend/semantic_attributes.hpp"
 #include "frontend/semantic_labels.hpp"
 #include "frontend/semantic_lookup.hpp"
 #include "frontend/source_type_query.hpp"
@@ -529,6 +530,9 @@ std::optional<EvaluationError> source_name_error(const Expr& node, Program& prog
     // Translation-only functions have no address, even in unselected or
     // unevaluated source. A local pointer with the same spelling is a different
     // entity; query the non-decayed bound type before resolving a function.
+    if (type && type->kind == Type::Kind::Function && type->function &&
+        !type->function->abi.empty() && program.no_caller_abi && program.no_caller_abi(type->function->abi))
+        return "cannot call or take the address of entry function '" + node.text + "'";
     if (direct_callee && (!type || type->kind == Type::Kind::Function))
         if (const auto* function = resolve_function(program, caller, node,
                 [](const FunctionDecl& candidate) {

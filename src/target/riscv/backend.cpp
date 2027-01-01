@@ -150,7 +150,7 @@ public:
                 return "the single-float ABI requires the F extension";
             if (abi.elf_abi_tag == "double" && !processor.has_feature("d"))
                 return "the double-float ABI requires the D extension";
-            if (processor.has_feature("e") && abi.interrupt.empty() && abi.elf_abi_tag != "embedded")
+            if (processor.has_feature("e") && !abi.no_caller && abi.interrupt.empty() && abi.elf_abi_tag != "embedded")
                 return "the reduced RISC-V register set requires the ilp32e ABI";
             return {};
         };

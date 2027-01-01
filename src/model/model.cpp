@@ -1834,7 +1834,7 @@ private:
         if (!known_properties(
                 properties,
                 {"architecture", "address_bits", "aliases",
-                 "interrupt", "requires_features", "forbids_features", "entry_stack_residue",
+                 "no_caller", "interrupt", "requires_features", "forbids_features", "entry_stack_residue",
                  "interrupt_return", "save_exception_state", "interrupt_parameters",
                  "llvm_calling_convention", "gcc_calling_attribute",
                  "compilation_selectable", "function_selectable",
@@ -2634,6 +2634,15 @@ private:
                        "a packed variadic ABI and no home bank");
             return std::nullopt;
         }
+        result.no_caller = bool_property(properties, "no_caller").value_or(false);
+        if (result.no_caller) {
+            result.compilation_selectable = false;
+            if (result.return_address_bytes || result.link_word || properties.contains("interrupt") ||
+                result.private_carrier_bits) {
+                fail(line, "no_caller ABI cannot have a return address, interrupt or private calls");
+                return std::nullopt;
+            }
+        }
         if (const auto names = list_property(properties, "interrupt")) {
             if (names->empty() || std::ranges::any_of(*names, &std::string::empty)) {
                 fail(line, "interrupt requires nonempty names");
@@ -2699,7 +2708,7 @@ private:
             return std::nullopt;
         }
         if ((result.interrupt.empty() || result.frame_parameter) &&
-            (result.banks.empty() || result.rules.empty())) {
+            ((!result.no_caller && result.banks.empty()) || result.rules.empty())) {
             fail(line, "ABI entries require at least one bank and one rule");
             return std::nullopt;
         }

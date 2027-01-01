@@ -72,6 +72,12 @@ bool is_known_attribute(std::string_view name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
+bool no_caller(const Program& program, const FunctionDecl& function) {
+    const auto* abi = function.attribute("abi");
+    return abi && abi->arguments.size() == 1 && program.no_caller_abi &&
+           program.no_caller_abi(decode_string_literal(abi->arguments.front()).value_or(""));
+}
+
 bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right) {
     return left.name == right.name && left.fresh == right.fresh &&
         ((left.linkage != Linkage::Static && right.linkage != Linkage::Static) ||

@@ -13,6 +13,8 @@ namespace cross {
 const Attribute* function_entity_attribute(const Program& program,
     const FunctionDecl& function, std::string_view name);
 
+bool no_caller(const Program& program, const FunctionDecl& function);
+
 bool same_object_entity(const ObjectDecl& left, const ObjectDecl& right);
 
 const Attribute* object_entity_attribute(const Program& program, const ObjectDecl& object,

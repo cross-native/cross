@@ -1051,6 +1051,7 @@ struct Program {
     // Semantic service supplied by the resolved model. An empty spelling means
     // that model's default callable ABI, not a compiler-owned default profile.
     std::function<std::optional<std::string>(std::string_view)> canonical_callable_abi;
+    std::function<bool(std::string_view)> no_caller_abi;
     // The ABI with which the runtime calls the entries of the profile's
     // [[constructor]] and [[destructor]] tables (empty: the compilation's);
     // unset when the profile names no such table.

@@ -1322,6 +1322,10 @@ void FunctionPlanner::emit_selected_call(const machine::Function& function, cons
     bool remembers = false;
     for (const auto& word : code) {
         const auto opcode = decode_opcode(word.opcode);
+        if (opcode == Opcode::LateLabel) {
+            code_label(std::get<machine::SymbolOperand>(word.operands.front()).name);
+            continue;
+        }
         const bool transfer = selected_call_transfer(opcode);
         if (call.tail_transfer && !remembers && (word.frame_effect || transfer)) {
             if (plan_.cfi && (!plan_.records || debug_frames_) && !scheduled_debug_cfi())

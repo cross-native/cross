@@ -1650,6 +1650,8 @@ private:
                 return;
             }
             const auto* abi = find_abi(target_, type.function->abi);
+            if (abi && abi->no_caller)
+                diagnostics_.error(location, "a function pointer cannot use an entry ABI");
             if (!abi || abi->address_bits != module_.address_bits ||
                 (!abi->function_selectable && abi->id != module_.default_abi)) {
                 diagnostics_.error(location,
@@ -2101,6 +2103,14 @@ private:
             } else if (selected_abi) {
                 const auto* abi = selected_abi;
                 function.abi = abi->id;
+                if (abi->no_caller && (!function.noreturn() || !is_void(module_, function.result_type) ||
+                    function.result_location || twice || representative->attribute("naked") ||
+                    representative->attribute("raw_inline") ||
+                    std::ranges::any_of(function.parameters, [](const auto& p) {
+                        return p.mode != ParameterMode::In || !automatic(p.physical_location);
+                    })))
+                    diagnostics_.error(representative->location,
+                        "entry ABI requires a managed noreturn void function with automatic input parameters");
                 const auto* abi_attribute = representative->attribute("abi");
                 if (!abi_text.empty() && !abi->function_selectable &&
                     !(abi_attribute && abi_attribute->implied)) {

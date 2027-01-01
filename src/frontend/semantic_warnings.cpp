@@ -1001,13 +1001,16 @@ EvaluationTask<void> TypedWarnings::run_async() {
             types_.local_types.emplace_back(name_key(binding), binding.type);
     const bool nonreturning = function_entity_attribute(program_, function_, "noreturn");
     const auto warning = nonreturning ? Warning::InvalidNoreturn : Warning::ReturnType;
-    if (!library_ && diagnostics_.enabled(warning) &&
-        (nonreturning || (!is_void_type(function_.return_type) && !function_.attribute("naked"))))
+    const bool entry = no_caller(program_, function_);
+    if (entry || (!library_ && diagnostics_.enabled(warning) &&
+        (nonreturning || (!is_void_type(function_.return_type) && !function_.attribute("naked")))))
         end_.emplace(program_, function_);
     co_await statement_async(*function_.body);
-    if (end_ && end_->reaches_end(*function_.body))
-        warn(warning, function_.body->scope_end, nonreturning
+    if (end_ && end_->reaches_end(*function_.body)) {
+        if (entry) diagnostics_.error(function_.body->scope_end, "control reaches end of entry function");
+        else warn(warning, function_.body->scope_end, nonreturning
             ? "control reaches end of noreturn function" : "control reaches end of non-void function");
+    }
 }
 
 EvaluationTask<void> TypedWarnings::root_async(const Expr& expression, const TypePtr& destination,

@@ -978,6 +978,7 @@ private:
     bool large_code_model() const;
     bool far_calls() const;
     bool got_call(const machine::Instruction& call) const;
+    bool pc_relative_call(const machine::Function& function, const machine::Instruction& call) const;
     bool call_clobbers_gp(const machine::Instruction& call) const;
     bool reads_gp(const machine::Function& function, const machine::Instruction& value) const;
     void analyze_gp(const machine::Function& function);

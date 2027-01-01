@@ -1024,6 +1024,11 @@ std::optional<ManagedFunction> ManagedLowerer::lower_function(const hir::Functio
             !function.noreturn()) {
             copy_out_parameters(function.location);
             terminate(TerminatorKind::Return, function.location, std::nullopt, {});
+        } else if (find_abi(target_, function.abi)->no_caller) {
+            const auto end = function.definition->body->scope_end;
+            const auto trap = add_effectful(ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), end);
+            current_.values[trap.value].intrinsic = IntrinsicOperation::Trap;
+            terminate(TerminatorKind::Trap, end, std::nullopt, {});
         } else {
             terminate(TerminatorKind::Unreachable, function.location, std::nullopt, {});
         }

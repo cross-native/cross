@@ -3406,3 +3406,26 @@ profile "switch" {
     m.arch = "armv8-a+crc+crypto";
     m.tune = "cortex-a57";
 }
+
+abi "linux-start" {
+    architecture = "aarch64";
+    address_bits = 64;
+    no_caller = true;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    variadic_supported = true;
+    variadic_va_list_bytes = 8;
+    variadic_va_list_alignment = 8;
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "stack_address";
+        alignment = 8;
+    }
+    rule "word" {
+        match = ["integer", "pointer"];
+        min_bits = 64;
+        max_bits = 64;
+        applies_to = ["arguments"];
+        action = "stack";
+    }
+}

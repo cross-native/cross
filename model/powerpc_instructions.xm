@@ -3796,7 +3796,6 @@ instruction "sc" {
     writes = ["memory", "cr0", "reservation"];
     volatile = true;
     latency = 2;
-    builtin = false;
 }
 
 instruction "rfi" {

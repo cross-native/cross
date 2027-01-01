@@ -1165,6 +1165,10 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_call_async(const 
             co_return std::nullopt;
         }
         const bool returns = expression.left->text == "$::return_address";
+        if (returns && find_abi(target_, hir_.function(current_.source).abi)->no_caller) {
+            diagnostics_.error(expression.location, "entry function has no return address");
+            co_return std::nullopt;
+        }
         if (naked_ && returns) {
             diagnostics_.error(expression.location,
                 "$::return_address requires managed entry state and is not permitted in a naked function");
@@ -1424,7 +1428,7 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_indirect_call_asy
     const auto type = *pointer.pointee;
     const auto signature = *hir_.type(type).function;
     const auto* abi = find_abi(target_, signature.abi);
-    if (!abi || (!abi->function_selectable && abi->id != hir_.default_abi) ||
+    if (!abi || abi->no_caller || (!abi->function_selectable && abi->id != hir_.default_abi) ||
         abi->address_bits != hir_.address_bits ||
         (signature.variadic && !abi->variadic_supported)) {
         diagnostics_.error(

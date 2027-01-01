@@ -5173,6 +5173,15 @@ Mandatory translation-time evaluation diagnoses a reached normal return or
 fallthrough from a `noreturn` function, including an ordinary helper. Failed
 evaluation retains its original failure; it is not a normal return.
 `[[returns_twice]]` requires a stable ABI and only `in` parameters.
+An ABI with `no_caller` designates an entry function. It requires
+a managed `[[noreturn]]` function returning `void`, with only `in`
+parameters in automatic locations. It may be variadic. A `return`
+statement or a reachable closing brace is an error. If the compiler
+cannot determine reachability and execution reaches the brace, it traps.
+The entry has no return address. Using `$::return_address()` in its
+body, calling the entry, taking its address or using its ABI on a
+function pointer is an error. Its link name has no effect on these rules.
+
 `interrupt` uses the complete entry and exit contract of its registered
 ABI. All declarations of the function must select the same interrupt name.
 The function is managed, nonvariadic and returns `void`. Its parameters

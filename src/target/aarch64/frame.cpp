@@ -70,8 +70,8 @@ public:
                                                   slot.kind != machine::StackSlotKind::IncomingArgument;
                                        });
         function_.frame.elide_incoming_saves =
-            !realign && !function_.frame.dynamic_stack && function_.frame.elide_noreturn_saves &&
-            !selected_.returns && !machine::may_return(function_);
+            abi_.no_caller || (!realign && !function_.frame.dynamic_stack && function_.frame.elide_noreturn_saves &&
+            !selected_.returns && !machine::may_return(function_));
         if (function_.frame.elide_incoming_saves) {
             saves.clear();
             function_.callee_saved_registers.clear();
@@ -106,7 +106,7 @@ public:
             const auto bytes = (reg.mode.bits + 7U) / 8U;
             save_bytes = align_up(save_bytes, bytes) + bytes;
         }
-        const auto save_area = record ? 16U + align_up(save_bytes, 16U) : align_up(save_bytes, 16U);
+        const auto save_area = (record && !abi_.no_caller ? 16U : 0U) + align_up(save_bytes, 16U);
         const auto total = std::uint64_t{locals} + save_area;
         const auto slot_out_of_range = [](const machine::StackSlot& slot) {
             return !slot.elided && slot.kind != machine::StackSlotKind::IncomingArgument &&
@@ -160,8 +160,11 @@ public:
             const auto fp = gpr(frame_pointer, 64);
             const auto lr = gpr(link_register, 64);
             if (above) allocate_locals(program, above, false, true);
-            const auto fp_slot = save_slot(fp, locals);
-            const auto lr_slot = save_slot(lr, locals + 8U);
+            machine::StackSlotId fp_slot, lr_slot;
+            if (!abi_.no_caller) {
+                fp_slot = save_slot(fp, locals);
+                lr_slot = save_slot(lr, locals + 8U);
+            }
             std::vector<std::pair<Register, machine::StackSlotId>> pieces;
             std::uint32_t save_offset = locals + 16U;
             for (auto reg : saves) {
@@ -170,11 +173,11 @@ public:
                 save_offset += (reg.mode.bits + 7U) / 8U;
             }
             // stp x29, x30, [sp, #-S]!; mov x29, sp; the saves above them.
-            if (save_area <= 512) {
+            if (!abi_.no_caller && save_area <= 512) {
                 program.prologue.push_back(transfer(
                     FrameOperation::Save, -static_cast<std::int32_t>(save_area),
                     FrameUpdate::BeforeMemory, {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
-            } else {
+            } else if (!abi_.no_caller) {
                 adjust(program.prologue, -static_cast<std::int64_t>(save_area));
                 program.prologue.push_back(transfer(FrameOperation::Save, 0, FrameUpdate::None,
                                                      {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
@@ -217,11 +220,11 @@ public:
                 program.epilogue.push_back(
                     transfer(FrameOperation::Restore, 0, FrameUpdate::None, group));
             }
-            if (save_area <= 504) {
+            if (!abi_.no_caller && save_area <= 504) {
                 program.epilogue.push_back(transfer(
                     FrameOperation::Restore, static_cast<std::int32_t>(save_area),
                     FrameUpdate::AfterMemory, {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
-            } else {
+            } else if (!abi_.no_caller) {
                 program.epilogue.push_back(transfer(FrameOperation::Restore, 0, FrameUpdate::None,
                                                      {{fp, 0, fp_slot}, {lr, 8, lr_slot}}));
                 adjust(program.epilogue, save_area);
@@ -289,6 +292,7 @@ public:
             function_.stack_slots[slot.value].frame_offset =
                 static_cast<std::int32_t>(size + offset);
         }
+        if (abi_.no_caller) program.epilogue.clear();
         function_.frame.program = std::move(program);
         function_.frame.finalized = true;
         needs_scratch = mark_frame_accesses(function_, abi_, options_, diagnostics_);

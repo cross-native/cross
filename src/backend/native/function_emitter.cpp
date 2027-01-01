@@ -283,7 +283,12 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     };
     start_tables("unwind");
     const bool print_cfi = cfi_ && (!options_.unwind_records || (debug_ && debug_->frames()));
-    if (print_cfi) out_ << ".cfi_startproc\n";
+    const auto start_cfi = [&] {
+        out_ << ".cfi_startproc\n";
+        if (abi_model(function.abi, subtarget_.target())->no_caller)
+            cfi_frame_.undefined(out_, facts_.dwarf_register(facts_.link_register));
+    };
+    if (print_cfi) start_cfi();
     // A hardware entry can save machine state above the ordinary frame.
     const auto initial_offset = cfi_state_.stack_offset;
     emit_entry();
@@ -375,7 +380,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
             if (records_) records_->begin(out_, unwind_label_prefix(format_, entity) + ".cold", cfi_body_,
                                           options_.asynchronous_unwind_tables);
             if (print_cfi) {
-                out_ << ".cfi_startproc\n";
+                start_cfi();
                 cfi_state_ = cfi_frame_.entry();
             }
             block_profile.begin(out_, profile_label + ".cold");

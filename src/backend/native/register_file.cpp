@@ -74,6 +74,10 @@ RegisterFile build_register_file(const TargetInfo& target, const CompilerOptions
 CallPreservation call_preservation(const RegisterFile& file, const TargetInfo& target,
     const AbiEntry& abi, bool pic, const RegisterIdentity& identity) {
     CallPreservation result;
+    if (abi.no_caller) {
+        result.preserved_bits.resize(file.units.size());
+        return result;
+    }
     for (const auto& unit : file.units) {
         const auto bits = unit.register_class == "integer" && unit.writable
             ? preserved_integer_bits(abi, unit.bits) : unit.bits;

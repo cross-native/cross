@@ -380,9 +380,20 @@ bool FunctionPlanner::call_clobbers_gp(const machine::Instruction& call) const {
     return !site || abi_clobbers(*site->first, "gp", true);
 }
 
+// The entry can reach non-preemptible code before a static PIE has
+// applied its GOT relocations. The callee still receives its PC in $t9.
+bool FunctionPlanner::pc_relative_call(const machine::Function& function,
+                                      const machine::Instruction& call) const {
+    if (pic_ != PicModel::Pic || !call.direct_callee || !abi_model(function.abi)->no_caller ||
+        large_code_model()) return false;
+    const auto& callee = hir_.function(*call.direct_callee);
+    return !callee.weak && !callee.weakref_target &&
+        (options_.pie || (callee.linkage != Linkage::Global && callee.definition));
+}
+
 // Whether emitting `value` reads $gp, the GOT pointer.
 bool FunctionPlanner::reads_gp(const machine::Function& function, const machine::Instruction& value) const {
-    if (value.kind == machine::InstructionKind::Call) return got_call(value);
+    if (value.kind == machine::InstructionKind::Call) return got_call(value) && !pc_relative_call(function, value);
     if (value.kind != machine::InstructionKind::Target || value.operands.empty()) {
         return false;
     }
@@ -584,22 +595,33 @@ void FunctionPlanner::select_gp_entry(machine::Function& function) {
     using enum MipsRelocation;
     using enum Opcode;
     const auto gp = control_register(gpr_name(plan_.got_base));
-    const auto t9 = control_register("t9");
+    auto pc = control_register("t9");
     auto& frame = *function.frame.program;
     auto& setup = plan_.gp_after_prologue ? frame.after_prologue : frame.before_prologue;
+    // No caller supplied the function address. Anchor both kinds of
+    // GOT displacement at the first instruction after the link.
+    auto origin = function.symbol;
+    if (pic_ == PicModel::Pic && abi_model(function.abi)->no_caller) {
+        machine::SymbolOperand here;
+        here.name = origin = label_prefix(function) + ".gp";
+        pc = control_register("ra");
+        setup.push_back(control_word(LateGetPc, {pc}, {}, here));
+        setup.push_back(control_word(LateNop));
+        setup.push_back(control_word(LateLabel, {}, {}, here));
+    }
     if (pic_ == PicModel::Executable || !wide_addresses_) {
         machine::SymbolOperand base;
         base.name = pic_ == PicModel::Executable ? "__gnu_local_gp" : "_gp_disp";
         setup.push_back(control_word(LateLui, {gp}, {}, relocated(base, Hi)));
         setup.push_back(control_word(LateAddiu, {gp}, {gp}, relocated(base, Lo)));
         if (pic_ != PicModel::Executable)
-            setup.push_back(control_word(LateAddu, {gp}, {gp, t9}));
+            setup.push_back(control_word(LateAddu, {gp}, {gp, pc}));
     } else {
         machine::SymbolOperand base;
-        base.name = function.symbol;
-        const auto high = gp == t9 ? control_register("at") : gp;
+        base.name = origin;
+        const auto high = gp == pc ? control_register("at") : gp;
         setup.push_back(control_word(LateLui, {high}, {}, relocated(base, GpRelNegHi)));
-        setup.push_back(control_word(LateDaddu, {gp}, {high, t9}));
+        setup.push_back(control_word(LateDaddu, {gp}, {high, pc}));
         setup.push_back(control_word(LateDaddiu, {gp}, {gp}, relocated(base, GpRelNegLo)));
     }
     if (!plan_.gp_reloads.empty()) {
@@ -827,7 +849,8 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
             subtarget_.has_feature(Feature::Mips3) ? 64 : 32)});
     if (plan_.saves_fp) add_slot(saved_fp, plan_.saved_fp_offset, "$frame.fp");
     if (plan_.saves_ra) add_slot(ra, plan_.saved_ra_offset, "$frame.ra");
-    if (!plan_.anchor.empty()) add_slot(saved_anchor, plan_.saved_anchor_offset, "$frame.anchor");
+    if (!plan_.anchor.empty() && !function.frame.elide_incoming_saves)
+        add_slot(saved_anchor, plan_.saved_anchor_offset, "$frame.anchor");
 
     const auto adjustment = [&](std::int32_t delta) {
         FrameEffect effect;
@@ -903,7 +926,7 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
         if (plan_.saves_fp) entry.push_back(transfer(saved_fp, sp, false));
     }
     if (!plan_.anchor.empty()) {
-        entry.push_back(transfer(saved_anchor, sp, false));
+        if (!function.frame.elide_incoming_saves) entry.push_back(transfer(saved_anchor, sp, false));
         entry.push_back(copy(fixed, sp));
         entry.back().frame_unwind.push_back({FrameUnwindKind::CfaRegister, fixed.id});
     }
@@ -1080,6 +1103,10 @@ std::optional<std::uint32_t> FunctionPlanner::storage_id(
 // does a planned function, which saves only the frame pointer. Recorded
 // without debug information too: shared endings compare the lost values.
 void FunctionPlanner::select_entry_unwind(machine::Function& function) {
+    if (abi_model(function.abi)->no_caller) {
+        function.frame.program->entry_unwind.push_back({machine::FrameUnwindKind::Undefined, 31});
+        return;
+    }
     const bool planned = hir_.function(function.source).dynamic_registers.has_value();
     if ((!function.frame.elide_incoming_saves && !planned) || !plan_.active_signature) return;
     const auto& clobbers = plan_.active_signature->abi->call_clobbers;
@@ -1287,7 +1314,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     }
     // The anchor is preserved like a callee-saved register.
     const auto anchor_bytes = subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
-    if (!plan_.anchor.empty()) {
+    if (!plan_.anchor.empty() && !function.frame.elide_incoming_saves) {
         offset = align_up(offset, anchor_bytes);
         plan_.saved_anchor_offset = offset;
         offset += anchor_bytes;
@@ -1761,8 +1788,20 @@ void FunctionPlanner::select_calls(machine::Function& function) {
             };
             if (through_t9 && symbol) {
                 const auto* entity = call.direct_callee ? &hir_.function(*call.direct_callee) : nullptr;
-                if (pic_ == PicModel::Pic && entity && (entity->definition || mir::shared_operation(*entity)) &&
-                    entity->linkage != Linkage::Global && !entity->weak && !entity->weakref_target) {
+                if (pc_relative_call(function, call)) {
+                    SymbolOperand here;
+                    here.name = label_prefix(function) + ".pc." + std::to_string(block.id.value) +
+                                "." + std::to_string(index);
+                    emit(LateGetPc, {ra}, {}, here);
+                    emit(LateNop);
+                    emit(LateLabel, {}, {}, here);
+                    auto low = *symbol;
+                    low.addend += 4;
+                    emit(LateLui, {t9}, {}, relocated(*symbol, PcHi));
+                    emit(address_adjustment(), {t9}, {t9}, relocated(low, PcLo));
+                    emit(wide_addresses_ ? LateDaddu : LateAddu, {t9}, {t9, ra});
+                } else if (pic_ == PicModel::Pic && entity && (entity->definition || mir::shared_operation(*entity)) &&
+                           entity->linkage != Linkage::Global && !entity->weak && !entity->weakref_target) {
                     append_jump_address(code, t9, *symbol, true);
                 } else {
                     emit(load, {t9}, {gp}, relocated(*symbol, Call16));

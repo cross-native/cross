@@ -1090,7 +1090,8 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
     const bool dynamic = has_dynamic_stack(function);
     const auto& abi = *abi_model(function.abi);
     const bool hardware = abi.interrupt_return == InterruptReturn::Iretq;
-    const auto residue = abi.entry_stack_residue.value_or(8U);
+    const auto return_bytes = abi.return_address_bytes;
+    const auto residue = abi.entry_stack_residue.value_or((16U - return_bytes) % 16U);
     const bool realigned = frame.stack_alignment > 16 || (hardware && !abi.entry_stack_residue);
     const bool anchored = realigned && dynamic;
     const bool fp_save = frame.has_frame_pointer &&
@@ -1221,12 +1222,12 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
             home + (anchored ? 16 : frame.has_frame_pointer ? static_cast<std::int32_t>(fp_bytes)
                                                  : static_cast<std::int32_t>(local + pushed))},
         red_zone ? storage : 0U,
-        program.stack_size + (red_zone ? span : 0U) + 8U,
+        program.stack_size + (red_zone ? span : 0U) + return_bytes,
         dynamic,
         prefix != 0 ? std::optional(anchor) : std::nullopt,
     };
 
-    auto unwind = frame_cfi();
+    auto unwind = frame_cfi(function);
     auto cfi_state = unwind.entry();
     auto* code = &program.prologue;
     const auto place = [&](machine::Instruction inst, bool describe = true) -> machine::Instruction& {
@@ -1320,7 +1321,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
         transfer(function.stack_slots[anchor_slot->value], sp, 0, true, false);
         seh_record({SehPush, frame_dwarf_reg(anchor)});
         auto& inst = place(frame_copy(sp, anchor, function.location));
-        record_cfa(inst, anchor, 24 + home);
+        record_cfa(inst, anchor, 16LL + return_bytes + home);
     }
 
     const auto push_pop = [&](StackSlotId id, bool load) {
@@ -1389,7 +1390,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
         const bool stack_cfa = !frame.has_frame_pointer;
         const auto probe_save = [&](StackSlotId slot, Register scratch, unsigned word) {
             transfer(function.stack_slots[slot.value], sp, 0, true, false, false);
-            if (stack_cfa) record_cfa(code->back(), sp, word + 8U + home_bytes);
+            if (stack_cfa) record_cfa(code->back(), sp, word + return_bytes + home_bytes);
             const auto reg = frame_dwarf_reg(scratch);
             const bool already_saved = std::ranges::any_of(cfi_state.saves, [&](const auto& save) {
                 return save.first == reg;
@@ -1413,13 +1414,13 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
             {FrameAddressOperand{scratch_base, frame.has_frame_pointer
                 ? -static_cast<std::int32_t>(local + frame_prefix)
                 : 16 - static_cast<std::int32_t>(local)}, register_operand(r11)}, r11));
-        if (stack_cfa) record_cfa(goal, r11, local + 8U + home_bytes);
+        if (stack_cfa) record_cfa(goal, r11, local + return_bytes + home_bytes);
         if (realigned) place(frame_align(r11, frame.stack_alignment, function.location));
         const auto done = append_frame_probe(*code, FrameLabel::StaticProbe, r10, r11,
                                              function.location);
-        cfi_state.stack_offset = local + 8U + (fp_save ? 8U : 0U) + prefix + home_bytes;
+        cfi_state.stack_offset = local + return_bytes + (fp_save ? 8U : 0U) + prefix + home_bytes;
         if (cfi && stack_cfa) {
-            const FrameUnwindRecord cfa{Cfa, 7, local + 8U + home_bytes};
+            const FrameUnwindRecord cfa{Cfa, 7, local + return_bytes + home_bytes};
             (*code)[done].frame_unwind.push_back(cfa);
             native::FrameCfi::apply(cfi_state, cfa);
         }
@@ -1747,7 +1748,7 @@ void AssemblyEmitter::emit_frame_instruction(const machine::Function& function,
 }
 
 void AssemblyEmitter::emit_frame_unwind(std::span<const machine::FrameUnwindRecord> records) {
-    const auto unwind = frame_cfi();
+    const auto unwind = frame_cfi(*active_function_);
     for (const auto& record : records) {
         if (!records_ || cfi_) unwind.emit(output_, record);
         unwind.replay(cfi_state_, record);
@@ -1837,8 +1838,8 @@ unsigned AssemblyEmitter::frame_dwarf_reg(machine::Register reg) {
 
 // Frame programs are described in DWARF register numbers, printed with
 // their assembler names.
-native::FrameCfi AssemblyEmitter::frame_cfi() {
-    return {7, 8,
+native::FrameCfi AssemblyEmitter::frame_cfi(const machine::Function& function) {
+    return {7, abi_model(function.abi)->return_address_bytes,
             [](machine::Register reg) {
                 return frame_dwarf_reg(reg);
             },
@@ -1855,6 +1856,11 @@ native::FrameCfi AssemblyEmitter::frame_cfi() {
 // incoming values of the preserved registers it overwrites.
 void AssemblyEmitter::plan_unsaved_registers(const machine::Function& function,
                            machine::FrameProgram& program, bool saved_fp) {
+    if (abi_model(function.abi)->no_caller) {
+        program.entry_unwind.push_back({machine::FrameUnwindKind::CfaOffset, 0, 0});
+        program.entry_unwind.push_back({machine::FrameUnwindKind::Undefined, 16});
+        return;
+    }
     if (!function.frame.elide_incoming_saves) return;
     std::set<unsigned> lost;
     const auto add = [&](std::uint32_t storage) {
@@ -1886,8 +1892,8 @@ void AssemblyEmitter::plan_unsaved_registers(const machine::Function& function,
 void AssemblyEmitter::cfi_enter_block(const machine::Function& function, machine::BlockId id) {
     if (!cfi_ && !records_) return;
     const auto state = framed_[id.value] && !function.frame.begins_at(id)
-        ? cfi_body_ : frame_cfi().entry();
-    if (cfi_) frame_cfi().transition(output_, cfi_state_, state);
+        ? cfi_body_ : frame_cfi(function).entry();
+    if (cfi_) frame_cfi(function).transition(output_, cfi_state_, state);
     else cfi_state_ = state;
 }
 

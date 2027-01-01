@@ -180,7 +180,7 @@ machine::Instruction FunctionPlanner::control_word(
         if (reg.id != hi_storage.value && reg.id != lo_storage.value)
             word.operands.emplace_back(machine::RegisterOperand{reg});
     };
-    const bool link = opcode == Opcode::LateJal || opcode == Opcode::LateJalPic0 ||
+    const bool link = opcode == Opcode::LateGetPc || opcode == Opcode::LateJal || opcode == Opcode::LateJalPic0 ||
                       opcode == Opcode::LateJalr || opcode == Opcode::LateBal;
     if (!link) for (const auto reg : word.defs) operand(reg);
     const auto address = field &&

@@ -132,7 +132,7 @@ bool frame(native::FunctionLowering& lowering) {
                 mask |= 3ULL << ((slot.saved_register->id - 16) & ~1U);
         for (unsigned i = 0; i < 64; ++i) if (mask & (1ULL << i)) save(i + 16);
     }
-    if (link && !interrupt) save(lr);
+    if (link && !interrupt && !lowering.abi.no_caller) save(lr);
     if (frame.has_frame_pointer) save(fp);
     const auto register_home = [](const machine::StackSlot& slot) {
         return slot.name == "$variadic.home" || slot.name == "$record.home";

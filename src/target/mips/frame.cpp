@@ -104,9 +104,10 @@ std::optional<machine::PhysicalRegisterId> MachineLowerer::find_frame_anchor(
     const auto available = [&](unsigned id) {
         const auto name = gpr_name({id});
         return !unavailable.contains(id) && !hard_units_.test(id) &&
-            !abi_clobbers(*abi, name, pic_ != PicModel::None) &&
-            gpr_preserved_view_bits(*abi, name, subtarget_.integer_register_bits()) >=
-                hir_.address_bits &&
+            (abi->no_caller ||
+             (!abi_clobbers(*abi, name, pic_ != PicModel::None) &&
+              gpr_preserved_view_bits(*abi, name, subtarget_.integer_register_bits()) >=
+                  hir_.address_bits)) &&
             std::ranges::find(entity.clobbers, name) == entity.clobbers.end() &&
             !register_reserved(subtarget_.target(), options_, *abi, name);
     };

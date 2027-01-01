@@ -60,7 +60,7 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
         if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == reg; }))
             native::add_callee_save(f, reg, "$save." + reg_name(id));
     };
-    if (link && (lowering.abi.interrupt.empty() || !f.expansion_registers)) save(ra);
+    if (link && !lowering.abi.no_caller && (lowering.abi.interrupt.empty() || !f.expansion_registers)) save(ra);
     if (layout.has_frame_pointer) save(base(f));
     unsigned outgoing = 0;
     machine::StackSlot* home = nullptr;

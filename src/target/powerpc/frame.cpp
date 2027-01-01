@@ -117,6 +117,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
         if (i.opcode == Opcode::GotBase ||
             (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer)) link = true;
     });
+    if (abi.no_caller) link = false;
     const auto address = frame_scratch(f);
     const auto data = (*f.expansion_registers)[1].value;
     const auto sp = hard(stack_pointer);

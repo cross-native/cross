@@ -369,6 +369,7 @@ abi "example-regs" {
 | `stack_slot_bytes` | integer | | yes |
 | `promote_stack` | boolean | `true` | no |
 | `aliases` | list | `[]` | no |
+| `no_caller` | boolean | `false` | no |
 | `interrupt` | list | none | no |
 | `interrupt_return` | list | ordinary return | no |
 | `interrupt_parameters` | list | `[]` | no |
@@ -1102,6 +1103,26 @@ state before it that its alignment allows; its size is the end of the last
 field, rounded up to the larger of `variadic_va_list_alignment` and the
 largest field alignment, and 0 without states. Its pointer fields follow the
 entry's address width. These properties do not affect native code.
+
+### Entries without a caller
+
+`no_caller = true` describes a transfer to a function with an initialized
+stack and no return address. The incoming stack pointer is aligned to
+`stack_alignment`. The first stack argument starts at `argument_stack_base`
+relative to that pointer. The entry preserves no incoming registers and
+ends the call chain. Outgoing calls follow their own ABIs.
+
+Such an entry is never compilation-selectable. It cannot specify
+`interrupt`, `private_carrier_bits`, a `link_word` or nonzero
+`return_address_bytes`. It may omit all banks when its rules use none.
+See [function attributes](spec.md#attributes-and-code-generation-control) for the source restrictions.
+
+The shipped `linux-start` entries use 16-byte alignment, zero argument
+base, and a single stack rule for integers and pointers of the address
+width. Each occupies one slot of that width. The only variadic state,
+`va_list`, is a `void*` of kind `stack_address`. No register save area
+is allocated. On MIPS and RISC-V the name is an alias of `linux-start32`
+or `linux-start64` according to the triple.
 
 ### Interrupt entries
 

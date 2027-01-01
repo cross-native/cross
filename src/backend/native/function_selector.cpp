@@ -429,7 +429,20 @@ void FunctionSelector::count_uses() {
         if (id.value < uses_.size()) ++uses_[id.value];
     };
     for (const auto& item : source_->values) {
-        for (const auto operand : item.operands) use(operand);
+        // A naked builtin may depend on the incoming value of a register
+        // it also clobbers. Never use it to materialize an encoded literal.
+        if (item.kind == mir::ValueKind::MachineInstruction && hir_.function(source_->source).naked) {
+            const auto& form = instruction_form(target_, item.instruction_form);
+            std::size_t next = 0;
+            for (std::size_t index = 0; index < form.operands.size(); ++index) {
+                const auto& field = form.operands[index];
+                if (item.zero_register_input(index) || field.role == InstructionOperandRole::Output) continue;
+                if (field.allow_register || field.allow_memory) use(item.operands[next]);
+                ++next;
+            }
+        } else {
+            for (const auto operand : item.operands) use(operand);
+        }
         for (const auto& argument : item.call_arguments) {
             if (argument.value) use(*argument.value);
         }
@@ -655,7 +668,10 @@ void FunctionSelector::lower_value(const mir::ManagedValue& item) {
     switch (item.kind) {
     case ValueKind::Undefined: emit(machine::implicit_def(reg(item.id), item.location)); return;
     case ValueKind::Parameter: lower_parameter(item); return;
-    case ValueKind::ConstantInteger: constant(reg(item.id), item.integer); return;
+    case ValueKind::ConstantInteger:
+        if (uses_[item.id.value] == 0 && hir_.function(source_->source).naked) return;
+        constant(reg(item.id), item.integer);
+        return;
     case ValueKind::ConstantFloating:
         if (floating_register(reg(item.id))) floating_constant(reg(item.id), item.integer);
         else constant(reg(item.id), item.integer);

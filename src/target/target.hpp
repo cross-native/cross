@@ -273,6 +273,7 @@ struct AbiRule {
 enum class InterruptReturn { Ordinary, Iretq, ArmMovs, ArmSubs, Eret, Rfe, Rfi, Mret, Sret };
 
 struct AbiEntry {
+    bool no_caller{};
     std::vector<std::string> interrupt;
     std::vector<std::string> required_features;
     std::vector<std::string> forbidden_features;

@@ -25,6 +25,40 @@ PlayStation example runs as a RAM payload on a QEMU Malta board. The
 Switch example runs with a test loader under QEMU user mode. Neither
 emulates the console OS. Hardware operation is unverified.
 
+## Choosing an entry
+
+Check the loader's contract before using a managed function. When it
+jumps with a usable stack, no return address and no arguments, define a
+[model ABI](models.md#entries-without-a-caller) with `no_caller = true`
+and the guaranteed stack alignment. For a 16-byte aligned stack the
+shipped stack-only entry also works without parameters.
+
+```x
+[[abi("linux-start"), noreturn]]
+global void _start() {
+    run();
+    for (;;) {}
+}
+```
+
+Declare `run` first. The name of the ABI does not install Linux services.
+The loader must also have set up any bases, initialized data, cleared
+BSS and enabled the processor features the program uses.
+
+* A PS-X EXE loader can supply the header's stack, global pointer and
+  zero range. The example repeats that work for less complete loaders.
+  PSP startup has a stack but also sets the global pointer and calls an
+  imported exit function. Wii U code requires both small-data bases and
+  a stack from its loader.
+* The Switch example receives a return address and relocates the image.
+  Keep the loader's return convention when the module can return.
+* The Nintendo 64, GBA, both DS processors, 3DS and GameCube/Wii
+  examples establish their own stacks. Keep the start file or write a
+  `naked` bootstrap that sets the stack pointer before transferring to
+  managed code. A managed prologue can use the stack before the first
+  statement. An ABI for a jump with no valid stack would also need a way
+  to specify where the new stack comes from.
+
 ## Nintendo 64
 
 For a general exception vector you install yourself, use

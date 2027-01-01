@@ -379,7 +379,7 @@ void AssemblyEmitter::emit_simd_form(const machine::Function& function, const ma
         };
         const auto* imm = std::get_if<machine::ImmediateOperand>(&value.operands[0]);
         instruction("pushq", imm ? "$" + std::to_string(static_cast<std::int64_t>(imm->value)) : name(0));
-        const auto unwind = frame_cfi();
+        const auto unwind = frame_cfi(function);
         if (cfi_ && cfi_state_.cfa_register == unwind.entry().cfa_register && !cfi_state_.anchor_home) {
             // Replayed unwind records describe the CFA directly.
             // The frame planner's running stack offset is unavailable here.
@@ -1198,10 +1198,10 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     // Mach-O temporary block labels keep every CFI row in the function's atom.
     cfi_ = !entity.naked && describe_frame_with_cfi();
     const auto& program = *function.frame.program;
-    cfi_state_ = cfi_body_ = frame_cfi().entry();
+    cfi_state_ = cfi_body_ = frame_cfi(function).entry();
     for (const auto& inst : program.prologue)
         for (const auto& record : inst.frame_unwind)
-            frame_cfi().replay(cfi_body_, record);
+            frame_cfi(function).replay(cfi_body_, record);
     records_.reset();
     if (options_.unwind_records && !entity.naked) {
         records_.emplace(*options_.unwind_records, format_, diagnostics_, function.location,
@@ -1269,7 +1269,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
                     << "\n.type " << cold_symbol << ",@function\n" << cold_symbol << ":\n";
             if (cfi_) {
                 output_ << ".cfi_startproc\n";
-                cfi_state_ = frame_cfi().entry();
+                cfi_state_ = frame_cfi(function).entry();
                 emit_frame_unwind(program.entry_unwind);
             }
             if (records_) records_->begin(output_, native::unwind_label_prefix(format_, entity) + ".cold", cfi_body_,

@@ -1593,12 +1593,112 @@ can write an error variable whose address the program can obtain.
 
 ## Program entry
 
-`main` is an ordinary function. A program defines its own entry symbol, such
-as a `global` function with `[[link_name("_start")]]`, and sets up whatever
-stack and machine state it needs. It is linked with an ordinary linker
-together with any libraries the user chooses.
+`main` and `_start` are ordinary names. On Linux use
+`[[abi("linux-start"), noreturn]]` on the function the kernel enters.
+Give it the link name `_start`, or select a different symbol with
+`ld -e`. The initial stack is aligned and has no return address. An
+ordinary x86-64 function expects one, so merely naming it `_start`
+misaligns the stack at calls.
 
-On x86-64 Linux the kernel enters `_start` with `rsp` aligned to 16 bytes
-and no return address. An ordinary System V function expects `rsp + 8`
-to be aligned to 16 bytes. A `call` from an assembly entry point supplies
-the return address and the required alignment.
+This complete program prints its argument list, one argument per line,
+including the program name. The system call numbers and registers depend
+on the target. The entry and its stack traversal are the same everywhere.
+For brevity the example assumes successful, complete writes.
+
+```x
+#if $::has_abi("sysv_abi")
+#define WRITE 1
+#define EXIT 60
+[[naked, clobber("rax", "rcx", "r11", "flags", "memory")]]
+static void sys(uptr n "rax", uptr a "rdi", const u8 *p "rsi", uptr len "rdx") {
+    $::_syscall();
+    $::_ret();
+}
+#elif $::has_abi("aapcs64")
+#define WRITE 64
+#define EXIT 93
+[[naked, clobber("x0", "memory")]]
+static void sys(uptr n "x8", uptr a "x0", const u8 *p "x1", uptr len "x2") {
+    $::_svc(0);
+    $::_ret();
+}
+#elif $::has_abi("aapcs")
+#define WRITE 4
+#define EXIT 1
+[[naked, clobber("r0", "memory")]]
+static void sys(uptr n "r7", uptr a "r0", const u8 *p "r1", uptr len "r2") {
+    $::_svc(0);
+    $::_ret();
+}
+#elif $::has_abi("sysv_ppc")
+#define WRITE 4
+#define EXIT 1
+[[naked, clobber("r3", "cr0", "memory")]]
+static void sys(uptr n "r0", uptr a "r3", const u8 *p "r4", uptr len "r5") {
+    $::_sc();
+    $::_blr();
+}
+#elif $::has_abi("rvx64") || $::has_abi("rvx32")
+#define WRITE 64
+#define EXIT 93
+[[naked, clobber("a0", "a1", "memory")]]
+static void sys(uptr n "a7", uptr a "a0", const u8 *p "a1", uptr len "a2") {
+    $::_ecall();
+    $::_ret();
+}
+#else
+#if $::target::pointer_bytes == 8
+#define WRITE 5001
+#define EXIT 5058
+#else
+#define WRITE 4004
+#define EXIT 4001
+#endif
+[[naked, clobber("v0", "a3", "memory")]]
+static void sys(uptr n "v0", uptr a "a0", const u8 *p "a1", uptr len "a2") {
+    register void *link "ra";
+    $::_syscall();
+    $::_jr(link);
+}
+#endif
+
+[[always_inline]]
+static void print(const u8 *s) {
+    uptr len = 0;
+    while (s[len]) len++;
+    sys(WRITE, 1, s, len);
+    u8 nl = '\n';
+    sys(WRITE, 1, &nl, 1);
+}
+
+[[always_inline, noreturn]]
+static void exit(uptr status) {
+    sys(EXIT, status, (const u8 *)0, 0);
+    $::trap();
+}
+[[abi("linux-start"), noreturn, link_name("_start"), variadic(void *ap "va_list")]]
+global void start(uptr argc, ...) {
+    for (uptr i = 0; i < argc; i++) print($::variadic_next(ap, const u8 *));
+    exit(0);
+}
+```
+
+Save it as `args.x`. For example, on x86-64 Linux run
+
+```sh
+cc -target x86_64-unknown-linux-gnu -O2 -c args.x -o args.o
+ld -static -e _start args.o -o args
+./args red blue
+```
+
+Use `uptr` even for the count. The initial `va_list` points at `argv[0]`.
+After the last argument, read and discard one null pointer. Then read
+environment strings until the next null pointer. The auxiliary vector
+follows as pairs of `uptr` words, a type and a value, ending with type zero.
+A program that needs none of this can define `global void start()`.
+
+End the entry with a nonreturning call, trap or infinite loop. A return
+or fallthrough is an error. Use an ordinary helper for code you need to
+call. `naked` still leaves all frame management to the programmer.
+See [Linux process entry](targets.md#linux-process-entry) for the machine
+state and [console images](consoles.md) for other loaders.

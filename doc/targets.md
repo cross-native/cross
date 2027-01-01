@@ -57,6 +57,54 @@ For [variadic arguments](language.md#functions-and-parameters), use
 the cursor. `$::variadic_copy(ap)` saves the position. Forward a list
 only between matching ABIs.
 
+## Linux process entry
+
+All six architectures provide `[[abi("linux-start"), noreturn]]`.
+See the [complete program](language.md#program-entry) and the
+[ABI model](models.md#entries-without-a-caller). A symbol called `_start`
+alone has the ordinary calling convention. In particular, an ordinary
+x86-64 function expects a return address at the stack pointer and
+enters eight bytes away from a 16-byte boundary.
+
+Linux [builds the initial ELF stack](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c#L126-L135)
+on a 16-byte boundary. Its first [word](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c#L271-L310)
+is the argument count, followed immediately by the argument pointers.
+Each word occupies `sizeof(uptr)` bytes in native byte order. This holds
+on big-endian MIPS and PowerPC too. No argument registers, return address,
+register homes or preserved registers are part of this interface.
+Calls from the entry use the callee's own ABI.
+
+The last column describes direct kernel entry for ordinary static ELF
+in Linux 6.12. Generated code does not depend on those zeroes. An
+interpreter may already have used the registers.
+
+| Target | Stack pointer | Word bytes | Kernel initialization |
+| --- | --- | --- | --- |
+| [x86-64](#x86-64) | `rsp` | 8 | [Clears](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/elf.h#L144-L159) `rbx`, `rcx`, `rdx`, `rsi`, `rdi`, `rbp`, `r8` through `r15`. `rax` gets the exec result. |
+| [AArch64](#aarch64) | `sp` | 8 | [Clears](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/include/asm/processor.h#L265-L281) `x0` through `x30`. |
+| [ARM](#arm) | `r13` | 4 | [Clears](https://github.com/torvalds/linux/blob/v6.12/arch/arm/include/asm/processor.h#L47-L74) `r0` through `r12` and `lr` with an MMU and ordinary ELF. FDPIC and no-MMU startup differ. |
+| [MIPS](#mips) | `$29` | 4 for o32, 8 for n64 | [Clears](https://github.com/torvalds/linux/blob/v6.12/arch/mips/include/asm/elf.h#L409-L418) `$1` through `$28`, `$30` and `$31`. In particular `$25` does not hold the function address. |
+| [PowerPC](#powerpc) | `r1` | 4 | [Clears](https://github.com/torvalds/linux/blob/v6.12/arch/powerpc/kernel/process.c#L1787-L1815) `r2` through `r31` and the link register on 32-bit PowerPC. |
+| [RISC-V](#risc-v) | `x2` | 4 for RV32, 8 for RV64 | [Sets PC and SP](https://github.com/torvalds/linux/blob/v6.12/arch/riscv/kernel/process.c#L130-L152). Do not assume general registers are zero apart from `x0`. |
+
+The [ELF32 compatibility loader](https://github.com/torvalds/linux/blob/v6.12/fs/compat_binfmt_elf.c#L29-L35)
+uses four-byte words even with 64-bit registers. Linux x86 x32 and MIPS
+n32 do not have Cross profiles. The Cross MIPS `x32` ABI is unrelated
+to x86 x32. On MIPS the triple selects the address width even with the
+Cross `x64` calling convention. The RISC-V [ILP32E calling convention](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc#ilp32e-calling-convention)
+reduces ordinary call alignment to four bytes. The entry still assumes
+a Linux ELF stack. The example needs a full register file for system
+calls (`a7` is absent on E).
+
+A dynamic loader can pass a finalizer for registration with `atexit`
+in [x86-64 `rdx`](https://github.com/bminor/glibc/blob/master/sysdeps/x86_64/start.S)
+or [MIPS `$2`](https://github.com/bminor/glibc/blob/master/sysdeps/mips/start.S).
+The stack-only entry ignores it. Use a loader-specific wrapper if you
+need to retain it. A static PIE must apply its own dynamic relocations
+before using relocated pointers, including GOT entries. The example
+uses direct calls and stack data. Build it with `cc -fPIE` and link
+with `ld -static -pie -e _start`.
+
 ## Shared operations
 
 With `-fshare-operations`, the compiler can put long software floating-point

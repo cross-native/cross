@@ -2179,9 +2179,9 @@ instruction "svc" {
     architecture = "arm";
     operands = ["cc:cond", "imm:uimm24"];
     encoding = "cc:4 1111 imm:24";
-    reads = ["apsr"];
-    writes = ["system"];
-    builtin = false;
+    reads = ["apsr", "memory"];
+    writes = ["system", "memory"];
+    volatile = true;
 }
 
 instruction "bkpt" {

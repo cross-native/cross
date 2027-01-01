@@ -523,8 +523,9 @@ machine::Function MachineLowerer::lower_function_body(const mir::ManagedFunction
     select_frame_anchor(entity);
     odd_fpr_colors_ = permits_odd_fpr_colors(current_);
     current_.frame.elide_noreturn_saves = machine::can_elide_saves(options_, entity);
-    current_.frame.elide_incoming_saves = current_.frame.elide_noreturn_saves &&
-        !mir::has_reachable_return(source) && !machine::may_return(current_);
+    current_.frame.elide_incoming_saves = abi_model(entity.abi)->no_caller ||
+        (current_.frame.elide_noreturn_saves &&
+         !mir::has_reachable_return(source) && !machine::may_return(current_));
     optimize_machine_function(entry_copies);
     return std::move(current_);
 }

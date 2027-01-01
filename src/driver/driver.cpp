@@ -310,6 +310,7 @@ void print_abis(const CompilerOptions& options) {
                 std::cout << ' ' << alias;
             }
         }
+        if (abi.no_caller) std::cout << "  no caller";
         if (!abi.interrupt.empty()) {
             std::cout << "  interrupt:";
             for (const auto& name : abi.interrupt) std::cout << ' ' << name;
@@ -1943,6 +1944,10 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto& program = group.program;
         const auto& group_options = group.options;
         program.canonical_callable_abi = canonical_abi;
+        program.no_caller_abi = [&](std::string_view name) {
+            const auto* abi = find_abi(*target, name, options.target);
+            return abi && abi->no_caller;
+        };
         program.abi_named_type = [&](std::string_view abi_name, std::string_view type_name)
             -> std::optional<BuiltinType> {
             const auto* abi = find_abi(*target, abi_name, options.target);

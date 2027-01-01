@@ -759,6 +759,11 @@ if(BUILD_TESTING)
                 SKIP_RETURN_CODE 77
                 ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
         endif()
+        cross_target_tests(cross_process_entry "${CMAKE_SOURCE_DIR}/test/backend/native/process_entry.py"
+            ARCHS x86_64 aarch64 arm powerpc mips riscv
+            LABELS feature.abi feature.frame feature.variadic feature.debug check.runtime check.diagnostic
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>)
         cross_target_tests(cross_interrupt "${CMAKE_SOURCE_DIR}/test/backend/native/interrupt.py"
             ARCHS x86_64
             LABELS feature.attributes feature.abi feature.frame check.runtime check.diagnostic

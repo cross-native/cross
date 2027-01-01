@@ -246,12 +246,10 @@ std::string AssemblyEmitter::indexed_frame_memory(std::int32_t offset,
 }
 
 std::string AssemblyEmitter::incoming_memory(std::size_t caller_offset) const {
-    // The caller's stack arguments begin just above the return
-    // address. A sibling transfer can write them on a path that
-    // never ran the prologue. RSP still points to the return PC.
-    if (!frame_active_) return std::to_string(caller_offset + 8) + "(%rsp)";
+    caller_offset += abi_model(active_function_->abi)->return_address_bytes;
+    if (!frame_active_) return std::to_string(caller_offset) + "(%rsp)";
     auto address = active_function_->frame.program->addresses->return_address;
-    address.offset += static_cast<std::int32_t>(static_cast<std::uint32_t>(caller_offset) + 8U);
+    address.offset += static_cast<std::int32_t>(caller_offset);
     return frame_memory(address);
 }
 

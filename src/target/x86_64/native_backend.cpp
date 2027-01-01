@@ -325,8 +325,9 @@ std::optional<machine::Function> MachineLowerer::lower_function(const mir::Manag
     current_.entry = {source.entry.value};
     current_.frame.elide_noreturn_saves = machine::can_elide_saves(options_, entity) &&
         !manual_plans_.find(entity.id);
-    current_.frame.elide_incoming_saves = current_.frame.elide_noreturn_saves &&
-        !mir::has_reachable_return(source);
+    current_.frame.elide_incoming_saves = abi_model(entity.abi)->no_caller ||
+        (current_.frame.elide_noreturn_saves &&
+         !mir::has_reachable_return(source));
     promoted_.clear();
     implied_masks_.clear();
     tail_input_homes_.clear();

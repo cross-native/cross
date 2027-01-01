@@ -55,6 +55,16 @@ links x86-64, MIPS, AArch64, ARM, PowerPC, and RISC-V objects, with a linker
 script or a layout of its own. Without `-target`, `cc` compiles for the host it
 was built on.
 
+To run a whole Linux program, save the [argument printer](doc/language.md#program-entry)
+as `args.x`. Its `linux-start` ABI reads the initial stack directly.
+On x86-64 Linux run
+
+```sh
+build/bin/cc -target x86_64-unknown-linux-gnu -O2 -c args.x -o args.o
+build/bin/ld -static -e _start args.o -o args
+./args red blue
+```
+
 ## Documentation
 
 - [doc/install.md](doc/install.md): building, configuration, and tests.

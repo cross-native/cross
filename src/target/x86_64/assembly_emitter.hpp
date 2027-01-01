@@ -191,7 +191,7 @@ private:
 
     static unsigned frame_dwarf_reg(machine::Register reg);
 
-    static native::FrameCfi frame_cfi();
+    static native::FrameCfi frame_cfi(const machine::Function& function);
 
     void plan_unsaved_registers(const machine::Function& function,
                                machine::FrameProgram& program, bool saved_fp);

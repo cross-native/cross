@@ -38,6 +38,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
         if (id == Tied) value.encoding = OperandType::Encoding::Tied;
         value.implicit_builtin = id == Condition || id == Always || id == Unconditional ||
                                  id == Shift || id == Rotation;
+        if (id == Immediate) value.exposable = true;
         if (id == Core || id == Single || id == Double) {
             value.exposable = true;
             value.widths = {{id == Double ? 64U : 32U}};

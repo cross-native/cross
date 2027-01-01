@@ -835,3 +835,26 @@ profile "thumbv7em-eabihf" {
     m.arch = "cortex-m4f";
     abi = "aapcs_vfp";
 }
+
+abi "linux-start" {
+    architecture = "arm";
+    address_bits = 32;
+    no_caller = true;
+    stack_alignment = 16;
+    stack_slot_bytes = 4;
+    variadic_supported = true;
+    variadic_va_list_bytes = 4;
+    variadic_va_list_alignment = 4;
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "stack_address";
+        alignment = 4;
+    }
+    rule "word" {
+        match = ["integer", "pointer"];
+        min_bits = 32;
+        max_bits = 32;
+        applies_to = ["arguments"];
+        action = "stack";
+    }
+}
